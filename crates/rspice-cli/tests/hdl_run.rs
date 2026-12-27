@@ -267,6 +267,76 @@ endmodule"#;
 }
 
 #[test]
+fn sv_pwm_visits_every_count_and_gate_value_at_each_duty() {
+    let dir = common::test_dir("SV PWM trajectories");
+    for (width, duties) in [
+        (1, &[0, 1][..]),
+        (4, &[0, 1, 5, 8, 15][..]),
+        (12, &[0, 1, 2048, 4095][..]),
+    ] {
+        let stimulus = duties
+            .iter()
+            .map(|duty| {
+                format!(
+                    r#"duty={duty};
+    repeat (1 << W) begin
+      #5 clk=1; #4 $display("%0d %b", count, gate);
+      #1 clk=0;
+    end
+    "#
+                )
+            })
+            .collect::<String>();
+        let source = format!(
+            r#"`timescale 1ns/1ps
+module pwm #(parameter integer WIDTH=4) (
+    input logic clk, rst, input logic [WIDTH-1:0] duty,
+    output logic [WIDTH-1:0] count, output logic gate);
+  always @(posedge clk)
+    if (rst) count <= '0;
+    else count <= count + 1'b1;
+  always @* gate = !rst && (count < duty);
+endmodule
+module tb;
+  localparam integer W = {width};
+  logic clk, rst;
+  logic [W-1:0] duty;
+  wire logic [W-1:0] count;
+  wire logic gate;
+  pwm #(.WIDTH(W)) dut(clk,rst,duty,count,gate);
+  initial begin
+    clk=0; rst=1; duty='1;
+    #5 clk=1; #4 $display("%0d %b", count, gate);
+    #1 clk=0; rst=0;
+    {stimulus}
+    $finish;
+  end
+endmodule"#
+        );
+        fs::write(dir.join("pwm.sv"), source).unwrap();
+        let out = invoke(&dir, &["--isolated", "--top", "tb", "pwm.sv"], 0);
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        let mut samples = stdout.lines();
+        assert_eq!(samples.next(), Some("0 0"), "reset with maximum duty");
+        // Sample after the NBA. A one-clock shift preserves the duty total
+        // but fails this absolute sequence, including the wrap to zero.
+        let period = 1 << width;
+        for duty in duties {
+            for edge in 1..=period {
+                let count = edge % period;
+                let expected = format!("{count} {}", u8::from(count < *duty));
+                assert_eq!(
+                    samples.next(),
+                    Some(expected.as_str()),
+                    "width {width}, duty {duty}, edge {edge}"
+                );
+            }
+        }
+        assert_eq!(samples.next(), None);
+    }
+}
+
+#[test]
 fn a_delta_pulse_runs_its_handler_before_the_inactive_write() {
     let dir = common::test_dir("hdl delta pulse");
     // Both controls settle to the same value at every reported VCD time.
