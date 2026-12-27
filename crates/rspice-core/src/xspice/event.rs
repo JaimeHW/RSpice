@@ -351,6 +351,23 @@ impl XspiceEventScheduler {
             .map(|(at, instance)| (instance, at.seconds()))
     }
 
+    /// No event other than the indicated group is at or between the
+    /// proposed arrival and the first pending date.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn isolated_group(
+        &self,
+        at: Value,
+        proposed: Value,
+        accepts: impl Fn(&str) -> bool,
+    ) -> bool {
+        let Some(through) = Instant::from_seconds(at.max(proposed)) else {
+            return false;
+        };
+        self.inner
+            .instances_through(through)
+            .all(|(date, name)| date.seconds() == at && accepts(name))
+    }
+
     /// Every circuit net an event at the earliest pending instant writes.
     #[doc(hidden)]
     pub fn next_event_nodes(&self) -> impl Iterator<Item = usize> + '_ {
@@ -762,6 +779,24 @@ mod tests {
             Some(("aslow", 4.0e-12)),
             "with the ring's event executed the next schedule is the other driver's"
         );
+    }
+
+    #[cfg(feature = "veriloga")]
+    #[test]
+    fn adc_arrivals_require_an_isolated_group() {
+        let mut queue = XspiceEventScheduler::new();
+        let at: f64 = 10.162375e-9;
+        let after = at.next_up().next_up();
+        let adc = |name: &str| matches!(name, "adc1" | "adc2");
+        queue.schedule_delayed(0.0, at, 1, "out", "adc1", DigitalValue::one());
+        queue.schedule_delayed(0.0, at, 2, "out", "adc2", DigitalValue::one());
+        queue.schedule_delayed(0.0, after.next_up(), 3, "out", "gate", DigitalValue::one());
+        assert!(queue.isolated_group(at, after, adc));
+        queue.schedule_delayed(0.0, at.next_up(), 3, "out", "gate", DigitalValue::one());
+        assert!(!queue.isolated_group(at, after, adc));
+        assert!(queue.isolated_group(at, at.next_down(), adc));
+        queue.schedule_delayed(0.0, at, 3, "out", "gate", DigitalValue::one());
+        assert!(!queue.isolated_group(at, at.next_down(), adc));
     }
 
     /// A clock edge one rounding past the 1.000102 ms tick image, and the

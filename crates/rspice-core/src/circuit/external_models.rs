@@ -2168,6 +2168,33 @@ impl CircuitData {
         }
 
         if !converter_outputs.is_empty() {
+            // Compare the whole batch with one fixed queued group. Only
+            // independent A/D drivers at its first date can supply that
+            // date. A gate at the same date or in between forbids a move.
+            #[cfg(feature = "veriloga")]
+            if let Some(grid) = event_queue.lattice()
+                && let Some(at) = event_queue.next_event_time()
+                && at > time
+                && let Some(last) = converter_outputs
+                    .iter()
+                    .filter_map(|&index| {
+                        instances[index].last_adc_arrival_near(at, grid.window(at))
+                    })
+                    .reduce(f64::max)
+            {
+                let prior: rustc_hash::FxHashSet<_> = dispatch
+                    .threshold_instances(instances)
+                    .iter()
+                    .map(|&index| index as usize)
+                    .filter(|index| converter_outputs.binary_search(index).is_err())
+                    .map(|index| instances[index].name.as_str())
+                    .collect();
+                if event_queue.isolated_group(at, last, |owner| prior.contains(owner)) {
+                    for &index in &converter_outputs {
+                        instances[index].make_mut().align_adc_arrival(at, grid);
+                    }
+                }
+            }
             for index in converter_outputs {
                 instances[index]
                     .make_mut()

@@ -1537,6 +1537,71 @@ impl CmContext {
         }
     }
 
+    /// Cheap preflight before inspecting the queue for intervening events.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn last_adc_arrival_near(&self, at: Value, window: Value) -> Option<Value> {
+        if self.located_crossings.is_empty() {
+            return None;
+        }
+        self.pending_events
+            .iter()
+            .filter(|event| event.delay > 0.0)
+            .map(|event| self.time + event.delay)
+            .filter(|&date| date != at && (date - at).abs() < window)
+            .reduce(Value::max)
+    }
+
+    /// Equal delayed ADC arrivals can be sums of different interpolated
+    /// crossings and delays. Only a located edge can borrow the queued
+    /// instant, and only where the delay represents that instant exactly.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn align_adc_arrival(
+        &mut self,
+        at: Value,
+        grid: super::event_scheduler::EventLattice,
+        stock_adc: bool,
+    ) {
+        let delay = at - self.time;
+        if delay <= 0.0 || self.time + delay != at {
+            return;
+        }
+        let samples = self
+            .inputs
+            .get("in")
+            .filter(|_| stock_adc)
+            .and_then(InputValue::try_analog_vector);
+        for event in &mut self.pending_events {
+            let proposed = self.time + event.delay;
+            if event.delay <= 0.0 || (proposed - at).abs() >= grid.window(at) {
+                continue;
+            }
+            let [value] = event.values.as_slice() else {
+                continue;
+            };
+            let Some(input) = self.located_crossings.iter().find(|input| {
+                input.element == event.start_index && input.crossing.state == value.state
+            }) else {
+                continue;
+            };
+            // Only the stock bridge compares this raw sample directly
+            // against the located threshold. Project one voltage ulp onto
+            // the landed chord, never more than half its clearance.
+            let root = input.crossing;
+            let rounding = samples.and_then(|v| v.get(input.element)).map_or(0.0, |v| {
+                let delta = (v.value - root.threshold).abs();
+                let clearance = self.time - root.time;
+                if delta > 0.0 && clearance > 0.0 {
+                    (f64::EPSILON * root.threshold.abs() / delta * clearance).min(0.5 * clearance)
+                } else {
+                    0.0
+                }
+            });
+            if grid.same_adc_arrival(at, proposed, rounding) {
+                event.delay = delay;
+            }
+        }
+    }
+
     /// Whether a coupled run's root locates the crossings on this model's
     /// declared thresholds and hands them in ([`Self::located_crossing`]).
     /// A converter with none locates its own, where it dates by the crossing.

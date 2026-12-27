@@ -1852,6 +1852,21 @@ impl XspiceInstance {
         self.mixed_input_thresholds_bound
     }
 
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn last_adc_arrival_near(&self, at: Value, window: Value) -> Option<Value> {
+        self.context.last_adc_arrival_near(at, window)
+    }
+
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn align_adc_arrival(
+        &mut self,
+        at: Value,
+        grid: super::event_scheduler::EventLattice,
+    ) {
+        let stock_adc = self.model_name() == "adc_bridge";
+        self.context.align_adc_arrival(at, grid, stock_adc);
+    }
+
     /// The crossing function of the `threshold`-th threshold declared on
     /// `port[element]`, at the connected input's present value; see
     /// [`super::CodeModel::analog_threshold_input_at`].

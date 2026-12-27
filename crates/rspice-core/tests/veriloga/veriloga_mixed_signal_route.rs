@@ -6188,6 +6188,40 @@ endmodule
             );
         }
     }
+
+    // The second crossing trails by 125 ps, but its propagation delay
+    // is 125 ps shorter. Both decisions reach the off-grid bus at
+    // 10.162375 ns. Delaying the second by another 125 fs exposes 01.
+    let adc = "AF [fast] [lsb] adcf\n.model adcf adc_bridge(in_low=1 in_high=1 rise_delay=162p)";
+    // A buffer output queued a few ulps earlier is an independent edge.
+    let gate = "AF [fast] [src] adcs\nAB src lsb buf\n\
+                .model buf d_buffer(rise_delay=124.999999999995p fall_delay=125p)";
+    for (ramp, fast, skew) in [
+        ("0.875 20.25075n 1.125", adc, false),
+        ("0.984375 20.25075n 1.015625", adc, false),
+        ("0.875 20.251n 1.125", adc, true),
+        ("0 20.25075n 2", gate, true),
+    ] {
+        let deck = format!(
+            "* matching converter arrivals\n.param vcc=2\nV1 fast 0 pwl(0 0 20.00075n 2)\n\
+             V2 slow 0 pwl(0 {ramp})\nAS [slow] [msb] adcs\n{fast}\n\
+             .model adcs adc_bridge(in_low=1 in_high=1 rise_delay=37p)\n\
+             X1 msb lsb bad atomic_adc\nRbad bad 0 1k\n.va \"{}\" atomic_adc\n.end\n",
+            model.deck_path()
+        );
+        let result = run(&deck, 30e-9, 5e-9);
+        let bad = result.digital_trace_named("bad").unwrap();
+        let edge = |net| {
+            result
+                .digital_trace_named(net)
+                .unwrap()
+                .last()
+                .unwrap()
+                .time
+        };
+        assert_eq!(edge("lsb") == edge("msb"), !skew, "{deck}");
+        assert_eq!(bad.len(), 1 + usize::from(skew), "{deck}{bad:?}");
+    }
 }
 
 #[test]

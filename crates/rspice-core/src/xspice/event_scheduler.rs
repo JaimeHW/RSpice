@@ -589,6 +589,30 @@ impl EventLattice {
             .max(crate::numerics::integration::clock_resolution(seconds));
         floor.min(self.resolution.seconds_per_tick() * Self::MAX_WINDOW_PER_TICK)
     }
+
+    /// Whether two independently computed converter arrivals are the same
+    /// off-grid instant. Never move across either dialect's tick boundary,
+    /// or substitute a neighbouring event for an HDL image.
+    pub(crate) fn same_adc_arrival(self, queued: f64, proposed: f64, rounding: f64) -> bool {
+        // A shallow ramp can lose more precision to voltage rounding
+        // than to the clock. Limit that extra allowance to four clock
+        // resolutions even if the solver has a much larger floor.
+        let clock = crate::numerics::integration::clock_resolution(queued);
+        let gap = (queued - proposed).abs();
+        if gap == 0.0 || gap > clock.max(rounding.min(4.0 * clock)) || gap >= self.window(queued) {
+            return false;
+        }
+        let r = self.resolution;
+        let (Ok(tick), Ok(floor)) = (r.seconds_to_ticks(queued), r.seconds_to_floor_ticks(queued))
+        else {
+            return false;
+        };
+        let image = r.tick_instant(tick);
+        r.seconds_to_ticks(proposed).ok() == Some(tick)
+            && r.seconds_to_floor_ticks(proposed).ok() == Some(floor)
+            && (queued - image).abs() >= self.window(queued)
+            && (proposed - image).abs() >= self.window(proposed)
+    }
 }
 
 /// One exact physical instant: the IEEE-754 bit pattern of a non-negative
@@ -1607,24 +1631,23 @@ impl EventQueues {
             .map(|event| (event.at, event.target))
     }
 
-    /// The driver of every live event dated at `at`, in neither tier's
-    /// order. A scan of both tiers, so it is for a question asked once per
-    /// accepted point rather than once per event.
-    fn targets_at(&self, at: Instant) -> impl Iterator<Item = TargetId> + '_ {
+    /// Every live event through `at`, in neither tier's order. Scans both
+    /// tiers, so keep this outside the per-event scheduling path.
+    fn events_through(&self, at: Instant) -> impl Iterator<Item = &PendingEvent> + '_ {
         let slot = self
             .slot
             .iter()
             .flatten()
-            .filter(move |event| event.at == at);
+            .filter(move |event| event.at <= at);
         let future = self
             .future
             .iter()
             .map(|Reverse(queued)| &queued.0)
             .filter(move |event| {
-                event.at == at
+                event.at <= at
                     && (self.cancelled.is_empty() || !self.cancelled.contains(&event.sequence))
             });
-        slot.chain(future).map(|event| event.target)
+        slot.chain(future)
     }
 
     /// [`Self::future_min_instant`] with the driver that event names.
@@ -1938,7 +1961,17 @@ impl EventScheduler {
     pub(crate) fn next_instant_targets(&self) -> impl Iterator<Item = TargetId> + '_ {
         self.next_instant()
             .into_iter()
-            .flat_map(|at| self.queues.targets_at(at))
+            .flat_map(|at| self.queues.events_through(at))
+            .map(|event| event.target)
+    }
+
+    /// Live event dates and driver names, for checking a possible
+    /// collision before a converter batch is published.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn instances_through(&self, at: Instant) -> impl Iterator<Item = (Instant, &str)> {
+        self.queues
+            .events_through(at)
+            .map(|event| (event.at, self.queues.target(event.target).instance.as_str()))
     }
 
     /// [`Self::next_instant_target`], resolved to the driver's own identity.
@@ -3100,6 +3133,22 @@ mod tests {
         let image = Instant::from_tick(tick, resolution);
         let floor = crate::numerics::integration::clock_resolution(image.seconds());
         (EventLattice::new(resolution, floor), tick, image)
+    }
+
+    #[test]
+    fn adc_arrivals_preserve_resolvable_skew_and_hdl_boundaries() {
+        let grid = EventLattice::new(TimeResolution::new(-12).unwrap(), 1e-18);
+        let edge: f64 = 10.162375e-9;
+        assert!(grid.same_adc_arrival(edge, edge.next_up(), 0.0));
+        assert!(!grid.same_adc_arrival(edge, edge + 1e-19, 0.0));
+        let half: f64 = 10.0005e-9;
+        assert!(!grid.same_adc_arrival(half.next_down(), half.next_up(), 1e-15));
+        let on: f64 = 10e-9;
+        assert!(!grid.same_adc_arrival(on, on.next_up(), 0.0));
+        let late = EventLattice::new(TimeResolution::new(-9).unwrap(), 1e-9);
+        let at: f64 = 10.0 + 0.25e-9;
+        assert!(!late.same_adc_arrival(at, at + 100e-15, 1e-12));
+        assert!(!grid.same_adc_arrival(at, at.next_up(), 1e-12));
     }
 
     /// Under the floor rule, an instant less than one floor before a tick
