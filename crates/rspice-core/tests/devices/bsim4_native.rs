@@ -618,6 +618,37 @@ fn bsim4_stress_defaults_sd_to_twice_drawn_dmcg() {
     }
 }
 
+#[test]
+fn bsim4_gate_body_and_nqs_overrides_stay_local_to_each_instance() {
+    let net = Netlist::parse(
+        "* BSIM4 instance controls\nV1 g 0 1.1 AC 1\nV2 b 0 -.15\nV10 d 0 1\nV11 z 0 1\nV12 a 0 1\n\
+         M1 d g 0 b mx W=10u L=1u RGATEMOD=1 NGCON=2 XGW=1u\n\
+         M2 z g 0 b mx W=10u L=1u\n\
+         M3 a g 0 b mx W=10u L=1u RGATEMOD=0 RBODYMOD=1 RBDB=101 RBSB=111 RBPS=200 RBPD=300 \
+         RBPB=400 AD=1p AS=1p PD=25u PS=25u ACNQSMOD=1 TRNQSMOD=1\n\
+         .model mx NMOS(level=54 TOXE=8n VTH0=.45 RSHG=400 RGATEMOD=2)\n.end\n",
+    )
+    .unwrap();
+    let ac = engine().run_ac(&net, &[1e9]).unwrap().remove(0);
+    // Terminal currents from ngspice 46 and LTspice 26.1.1.
+    for (name, re, im) in [
+        ("v10", -755.9527802e-6, 201.6726728e-6),
+        ("v11", -653.8973658e-6, 344.0832689e-6),
+        ("v12", -780.9104729e-6, 122.3141550e-6),
+    ] {
+        let i = ac
+            .branch_names
+            .iter()
+            .position(|s| s.eq_ignore_ascii_case(name))
+            .unwrap();
+        assert!(
+            (ac.currents[i] - Complex64::new(re, im)).norm() < 1e-10,
+            "{name}: {:?}",
+            ac.currents[i]
+        );
+    }
+}
+
 fn bsim4_nmos_op_id(instance_suffix: &str) -> Result<f64, String> {
     let deck = format!(
         "* bsim4 native multiplier op\n\
@@ -837,6 +868,10 @@ fn native_bsim4_capmod3_and_diomod_neg1_reset_to_defaults_like_ngspice46() {
 #[test]
 fn native_bsim4_rejects_invalid_integer_instance_selectors_without_truncating() {
     for (param, value) in [
+        ("RGATEMOD", "4"),
+        ("RBODYMOD", "3"),
+        ("TRNQSMOD", "2"),
+        ("ACNQSMOD", "2"),
         ("GEOMOD", "10.5"),
         ("GEOMOD", "11"),
         ("RGEOMOD", "8.5"),

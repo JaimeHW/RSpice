@@ -1192,6 +1192,7 @@ impl Engine {
                     model,
                     model_temp,
                     size_cache: SizeDepCache::new(),
+                    overrides: HashMap::new(),
                 })
             }
         };
@@ -1223,14 +1224,17 @@ impl Engine {
             defaults.min_sd,
             &[0, 1],
         )?;
+        let model = entry.instance_model(&element.name, instance_params)?;
         let nf = given(&["NF"]).unwrap_or(defaults.nf);
         let xyce = spice_dialect == SpiceDialect::Xyce;
-        if !nf.is_finite() || nf <= 0.0 || (!xyce && nf < 1.0) {
-            let bound = if xyce { "positive" } else { "at least 1" };
-            return Err(SimulationError::Circuit(format!(
-                "MOSFET '{}': BSIM4 NF={nf} must be finite and {bound}",
-                element.name
-            )));
+        for (key, value) in [("NF", nf), ("NGCON", model.ngcon)] {
+            if !value.is_finite() || value <= 0.0 || (!xyce && value < 1.0) {
+                let bound = if xyce { "positive" } else { "at least 1" };
+                return Err(SimulationError::Circuit(format!(
+                    "MOSFET '{}': BSIM4 {key}={value} must be finite and {bound}",
+                    element.name
+                )));
+            }
         }
         let geom = Bsim4v8Geometry {
             l: given(&["L"]).unwrap_or(defaults.l),
@@ -1259,7 +1263,7 @@ impl Engine {
             sa: given(&["SA"]).unwrap_or(0.0),
             sb: given(&["SB"]).unwrap_or(0.0),
             // b4set.c uses the drawn spacing, before the DMCGT correction.
-            sd: given(&["SD"]).unwrap_or(2.0 * entry.model.dmcg),
+            sd: given(&["SD"]).unwrap_or(2.0 * model.dmcg),
             sc: given(&["SC"]).unwrap_or(0.0),
             sc_given: given(&["SC"]).is_some(),
             sca: given(&["SCA"]).unwrap_or(0.0),
@@ -1273,7 +1277,7 @@ impl Engine {
 
         let core = Bsim4v8::new_shared(
             element.name.clone(),
-            std::sync::Arc::clone(&entry.model),
+            model,
             std::sync::Arc::clone(&entry.model_temp),
             &mut entry.size_cache,
             geom,
@@ -1492,4 +1496,56 @@ pub(super) struct Bsim4v8SharedModel {
     model: std::sync::Arc<crate::device::Bsim4v8Model>,
     model_temp: std::sync::Arc<crate::device::mosfet::bsim4v8::Bsim4v8ModelTemp>,
     size_cache: crate::device::mosfet::bsim4v8::SizeDepCache,
+    overrides: HashMap<Bsim4OverrideKey, std::sync::Arc<crate::device::Bsim4v8Model>>,
+}
+
+// b4set.c permits these model settings to be overridden on an M card.
+// They affect instance preprocessing and topology, never the shared model
+// temperature or size knots. Cache one model per distinct set of overrides.
+type Bsim4OverrideKey = ([i32; 4], [u64; 7]);
+
+impl Bsim4v8SharedModel {
+    fn instance_model(
+        &mut self,
+        name: &str,
+        params: &[(String, f64)],
+    ) -> Result<std::sync::Arc<crate::device::Bsim4v8Model>, SimulationError> {
+        let m = &self.model;
+        let selector = |key, default, allowed: &[i32]| {
+            native_bsim4v8_instance_selector(name, "BSIM4", params, key, default, allowed)
+                .map(|(value, _)| value)
+        };
+        let selectors = [
+            selector("RGATEMOD", m.rgate_mod, &[0, 1, 2, 3])?,
+            selector("RBODYMOD", m.rbody_mod, &[0, 1, 2])?,
+            selector("TRNQSMOD", m.trnqs_mod, &[0, 1])?,
+            selector("ACNQSMOD", m.acnqs_mod, &[0, 1])?,
+        ];
+        let defaults = [m.ngcon, m.xgw, m.rbdb, m.rbsb, m.rbpb, m.rbps, m.rbpd];
+        let mut values = defaults;
+        for (value, key) in values
+            .iter_mut()
+            .zip(["NGCON", "XGW", "RBDB", "RBSB", "RBPB", "RBPS", "RBPD"])
+        {
+            if let Some(v) = instance_param(params, &[key]) {
+                *value = v;
+            }
+            if !value.is_finite() {
+                return Err(SimulationError::Circuit(format!(
+                    "BSIM4 '{name}': {key} must be finite"
+                )));
+            }
+        }
+        if selectors == [m.rgate_mod, m.rbody_mod, m.trnqs_mod, m.acnqs_mod] && values == defaults {
+            return Ok(std::sync::Arc::clone(m));
+        }
+        let key = (selectors, values.map(f64::to_bits));
+        let effective = self.overrides.entry(key).or_insert_with(|| {
+            let mut m = (**m).clone();
+            [m.rgate_mod, m.rbody_mod, m.trnqs_mod, m.acnqs_mod] = selectors;
+            [m.ngcon, m.xgw, m.rbdb, m.rbsb, m.rbpb, m.rbps, m.rbpd] = values;
+            std::sync::Arc::new(m)
+        });
+        Ok(std::sync::Arc::clone(effective))
+    }
 }
