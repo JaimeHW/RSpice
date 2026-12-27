@@ -664,7 +664,7 @@ fn located_term(
 /// within resolution has no instant to land on and is decided by the sample
 /// ([`crossing_below_resolution`]).
 ///
-/// `time` is the crossing, and `land` whether a landing can still refine it.
+/// `time` is the crossing and `landing` the step the converter requests.
 fn chord_crossing(
     ctx: &CmContext,
     band: AnalogBandLaw,
@@ -726,6 +726,23 @@ fn chord_crossing(
         if crossing_below_resolution(accepted, sample, edge) {
             return None;
         }
+        if entering && ahead == 0.0 {
+            // A sample resting on the edge can stay there for many steps.
+            // Chasing it a solver floor at a time would stall the run.
+            // Land on the timeout, or use the far edge if it comes first.
+            let deadline = band.deadline(start);
+            let exit = edges[1];
+            if (sample - exit) * motion.signum() > 0.0
+                && threshold_crossing_time(ctx.time, start, span, accepted, sample, exit)
+                    <= deadline
+            {
+                continue;
+            }
+            return Some(ChordCrossing {
+                time: start,
+                landing: (deadline > start + window).then_some(deadline),
+            });
+        }
         // An accepted sample on the edge is the crossing itself.
         let time = if ahead == 0.0 {
             start
@@ -734,7 +751,8 @@ fn chord_crossing(
         };
         return Some(ChordCrossing {
             time,
-            land: (ahead > 0.0 || entering) && ctx.time - time > window,
+            landing: (ahead > 0.0 && ctx.time - time > window)
+                .then(|| root_landing(time, start, first_landing_after(start, ctx.coincidence))),
         });
     }
     None
@@ -743,7 +761,7 @@ fn chord_crossing(
 /// A crossing [`chord_crossing`] located.
 struct ChordCrossing {
     time: Value,
-    land: bool,
+    landing: Option<Value>,
 }
 
 /// Without a coupled run there is no root to locate a crossing.
@@ -906,15 +924,12 @@ fn adc_candidate_event_time(
     width: usize,
 ) -> Option<Value> {
     let supply = tracking.then(|| tracked_supply(ctx));
-    let start = ctx.time_prev;
-    let first = first_landing_after(start, ctx.coincidence);
     (0..width)
         .filter_map(|index| {
             let (sample, low, high) =
                 law.terms(analog_vector_input_value(ctx, slots.input, index), supply);
             let crossing = chord_crossing(ctx, law.band, slots, index, sample, low, high)?;
-            let landing = root_landing(crossing.time, start, first);
-            (crossing.land && landing < ctx.time).then_some(landing)
+            crossing.landing.filter(|&landing| landing < ctx.time)
         })
         .reduce(Value::min)
 }

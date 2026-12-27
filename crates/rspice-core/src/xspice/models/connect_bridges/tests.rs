@@ -227,7 +227,11 @@ fn an_uncoupled_band_dates_timeout_at_entry_and_hysteresis_at_exit() {
         adc_step(&model, &mut timed, "in", 0.0, &[from], None);
         let mut on_edge = timed.clone();
         adc_step(&model, &mut on_edge, "in", 1.0e-6, &[input(1.0e-6)], None);
-        assert!(probe(&mut on_edge, 1.5e-6, 1.5) < 1.1e-6);
+        // Resting on the edge cannot force an endless sequence of minimum
+        // steps. Use the deadline unless the opposite edge comes first.
+        assert!((probe(&mut on_edge, 1.5e-6, 1.5) - 1.1e-6).abs() < 1.0e-18);
+        let exit = probe(&mut on_edge, 1.05e-6, input(3.0e-6));
+        assert!((exit - 1.025e-6).abs() < 1.0e-18);
         let entry = probe(&mut timed, 1.5e-6, 1.5);
         assert!((entry - 1.0e-6).abs() < 1.0e-18);
         assert!(adc_step(&model, &mut timed, "in", entry, &[input(entry)], None).is_empty());
