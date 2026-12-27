@@ -38,6 +38,26 @@ fn terminal_current(device: &mut VerilogADevice, voltages: &[f64]) -> f64 {
 }
 
 #[test]
+fn array_initializers_size_packed_elements_before_assignment() {
+    for kind in ["parameter", "localparam", ""] {
+        let source = format!(
+            "module packed_init(p); inout p; electrical p;
+             parameter integer k=1;
+             {kind} real a[1:0][0:0]='{{'{{8'd255+8'd2}},'{{(k?8'd255:8'd253)+8'd2}}}};
+             {kind} integer b[0:0]='{{8'd255+8'd2}};
+             analog I(p)<+a[1][0]*1000.0+a[0][0]+b[0]; endmodule"
+        );
+        for (k, expected) in [(1.0, 1258.0), (0.0, 1512.0)] {
+            let mut device = compile(&source).device("X", &[1]);
+            device.try_set_parameter("k", k).unwrap();
+            device.try_resolve_parameter_defaults().unwrap();
+            device.update_voltages(&[0.0]);
+            assert_eq!(device.try_evaluate().unwrap(), [expected], "{kind} at {k}");
+        }
+    }
+}
+
+#[test]
 fn array_element_defaults_follow_array_direction_and_scalar_overrides() {
     let source = r#"module defaults(p); inout p; electrical p;
         parameter real gain=3;

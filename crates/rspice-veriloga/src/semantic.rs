@@ -2380,7 +2380,9 @@ impl SemanticAnalyzer {
             };
             if is_parameter_array {
                 materialized_array_default = materialized_array_default
-                    .map(|expression| self.normalize_integer_expression(&expression))
+                    .map(|expression| {
+                        self.normalize_parameter_array_default(expression, param.param_type)
+                    })
                     .transpose()?;
                 let errors_before = self.errors.len();
                 self.validate_parameter_array_declaration(

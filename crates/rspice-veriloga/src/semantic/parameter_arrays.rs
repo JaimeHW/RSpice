@@ -268,7 +268,7 @@ impl SemanticAnalyzer {
                     &format!("default of localparam array '{}'", parameter.name),
                     false,
                 )?;
-                self.normalize_integer_expression(&materialized)
+                self.normalize_parameter_array_default(materialized, parameter.param_type)
             })
             .transpose()?;
         let errors = self.errors.len();
@@ -346,6 +346,35 @@ impl SemanticAnalyzer {
             .collect()
     }
 
+    /// Preserve each leaf's packed width before integer normalization
+    /// converts arithmetic to the signed 32-bit execution operators. The
+    /// normalized values also feed range checks and later defaults.
+    pub(super) fn normalize_parameter_array_default(
+        &self,
+        mut initializer: Expression,
+        kind: ParamType,
+    ) -> CompileResult<Expression> {
+        let target = match kind {
+            ParamType::Integer => ValueType::Integer,
+            ParamType::Real => ValueType::Real,
+            ParamType::String => ValueType::String,
+        };
+        let mut pending = vec![&mut initializer];
+        while let Some(value) = pending.pop() {
+            if let Expression::ArrayLiteral(array) = value {
+                for element in array.elements.iter_mut().rev() {
+                    if let ArrayLiteralElement::Value(child) = element {
+                        pending.push(child);
+                    }
+                }
+            } else {
+                let sized = self.size_analog_operands(value, target);
+                *value = self.normalize_integer_expression(sized.as_ref().unwrap_or(value))?;
+            }
+        }
+        Ok(initializer)
+    }
+
     pub(super) fn initialize_array_storage(
         &mut self,
         item: &VariableItem,
@@ -363,10 +392,9 @@ impl SemanticAnalyzer {
         };
         for (offset, element) in self.array_initializer_values(item, module)? {
             let var_index = layout.base + offset;
-            let expression =
-                self.lower_expression_with_side_effects(element, module, statements)?;
-            let (expression, expr_type) = self
-                .coerce_assignment_expression(expression, module.variables[var_index].value_type)?;
+            let target = module.variables[var_index].value_type;
+            let expression = self.lower_typed_expression(element, target, module, statements)?;
+            let (expression, expr_type) = self.coerce_assignment_expression(expression, target)?;
             let site = self.next_analog_site();
             let assignment = AnalyzedAssignment {
                 occurrence_source: None,

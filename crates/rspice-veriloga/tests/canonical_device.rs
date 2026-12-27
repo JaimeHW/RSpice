@@ -2252,6 +2252,7 @@ fn generated_parameter_array_values_preserve_initialization_jacobians_and_atomic
 module coefficients(p,n); inout p,n; electrical p,n;
  parameter real gain=2.0;
  parameter real taps[2:1][0:1]='{'{gain,gain+1.0},'{gain+2.0,gain+3.0}};
+ parameter real offset[0:0]='{8'd255+8'd2};
  parameter integer weights[3:2]='{1.5,-1.5};
  aliasparam tuning=taps;
  real copied[4:5][-1:0];
@@ -2259,7 +2260,7 @@ module coefficients(p,n); inout p,n; electrical p,n;
  analog begin
    copied=taps;
    index=1;
-   I(p,n)<+taps[index][0]*V(p,n)*V(p,n)+copied[4][-1]*V(p,n)+weights[3];
+   I(p,n)<+taps[index][0]*V(p,n)*V(p,n)+copied[4][-1]*V(p,n)+weights[3]+offset[0];
  end
 endmodule
 "#,
@@ -2286,7 +2287,7 @@ for gain in [2.0_f64,4.0] {
         instance.stamp(&ctx,&mut runtime::GeneratedStamper{sink:Some(&mut sink)});
         assert!(!ctx.evaluation_failed());
         assert!((sink[10]-(2.0*(gain+2.0)*v+gain)).abs()<1e-12,"Jacobian: {sink:?}");
-        let expected_current=(gain+2.0)*v*v+gain*v+2.0;
+        let expected_current=(gain+2.0)*v*v+gain*v+3.0;
         assert!((sink[28]-expected_current).abs()<1e-12,"positive terminal current: {sink:?}");
         assert!((sink[29]+expected_current).abs()<1e-12,"negative terminal current: {sink:?}");
         let before=instance.capture_rollback_state();
