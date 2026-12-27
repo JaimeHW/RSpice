@@ -5379,6 +5379,8 @@ pub mod autodiff {
             Constant(x) => arena.push(Node::Const(x)),
             Abs(x) => arena.push_call(IrFunction::Abs, &[x]),
             Exp(x) => arena.push_call(IrFunction::Exp, &[x]),
+            Sinh(x) => arena.push_call(IrFunction::Sinh, &[x]),
+            Cosh(x) => arena.push_call(IrFunction::Cosh, &[x]),
             Floor(x) => arena.push_call(IrFunction::Floor, &[x]),
             Pow(a, b) => arena.push(Node::Binary(BinaryOp::Pow, a, b)),
             Add(a, b) => arena.push(Node::Binary(BinaryOp::Add, a, b)),
@@ -5543,7 +5545,30 @@ pub mod autodiff {
                             {
                                 let (a, b, divisor, tail) =
                                     scale.factors(|op| factor_op(arena, op));
+                                // Unary chain rules put the derivative function
+                                // first, while exp uses the split tail rule.
+                                let (a, b) = if matches!(
+                                    arena.node(primal),
+                                    Node::Call {
+                                        func: IrFunction::Sinh | IrFunction::Cosh,
+                                        ..
+                                    }
+                                ) {
+                                    (b, a)
+                                } else {
+                                    (a, b)
+                                };
                                 let (b, divisor) = match *arena.node(b) {
+                                    Node::Call {
+                                        func: func @ (IrFunction::Sinh | IrFunction::Cosh),
+                                        a: Some(arg),
+                                        ..
+                                    } => crate::derivative_rules::scaled_hyperbolic_pair(
+                                        arg,
+                                        matches!(func, IrFunction::Cosh),
+                                        divisor,
+                                        |op| factor_op(arena, op),
+                                    ),
                                     Node::Call {
                                         func: IrFunction::Exp,
                                         a: Some(arg),

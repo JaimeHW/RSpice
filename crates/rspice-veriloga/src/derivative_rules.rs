@@ -534,6 +534,8 @@ pub(crate) enum Factor<T> {
     Constant(f64),
     Abs(T),
     Exp(T),
+    Sinh(T),
+    Cosh(T),
     Floor(T),
     Pow(T, T),
     Add(T, T),
@@ -630,6 +632,39 @@ pub(crate) fn scaled_exp_pair<T: Copy>(
     let one = emit(Constant(1.));
     let scale = emit(Select(large, decay, one));
     (emit(Exp(shifted)), emit(Mul(divisor, scale)))
+}
+
+/// The same range reduction for both tails using the hyperbolic
+/// addition formulas. tanh(512) rounds to one in binary64, so the
+/// shifted factor is (sinh(y) ± cosh(y)) times cosh(512), or vice versa.
+/// Shift the argument before evaluation, including on eager routes.
+pub(crate) fn scaled_hyperbolic_pair<T: Copy>(
+    argument: T,
+    cosh: bool,
+    divisor: T,
+    mut emit: impl FnMut(Factor<T>) -> T,
+) -> (T, T) {
+    use Factor::*;
+    let threshold = emit(Constant(512.));
+    let zero = emit(Constant(0.));
+    let one = emit(Constant(1.));
+    let minus = emit(Constant(-1.));
+    let magnitude = emit(Abs(argument));
+    let large = emit(Lt(threshold, magnitude));
+    let negative = emit(Lt(argument, zero));
+    let sign = emit(Select(negative, minus, one));
+    let offset = emit(Constant(-512.));
+    let offset = emit(Mul(offset, sign));
+    let delta = emit(Select(large, offset, zero));
+    let y = emit(Add(argument, delta));
+    let (s, c) = (emit(Sinh(y)), emit(Cosh(y)));
+    let (base, other) = if cosh { (c, s) } else { (s, c) };
+    let correction = emit(Mul(sign, other));
+    let adjusted = emit(Add(base, correction));
+    let factor = emit(Select(large, adjusted, base));
+    let decay = emit(Constant(8.754982074106102e-223)); // 1/cosh(512)
+    let scale = emit(Select(large, decay, one));
+    (factor, emit(Mul(divisor, scale)))
 }
 
 /// Return factors for dx*exp(x). Shift only the tail. In particular, never

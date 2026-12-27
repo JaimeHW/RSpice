@@ -295,6 +295,16 @@ fn tiny_coefficients_rescue_large_finite_function_slopes() {
         ("5e-324*exp(708.0*V(p))", tiny, tiny * 708.),
         ("sinh(708.0*V(p))*1e-307", e * 0.5, e * 354.),
         ("1e-307*cosh(708.0*V(p))", e * 0.5, e * 354.),
+        (
+            "ddx(1e-307*sinh(708.0*V(p)),V(p))",
+            e * 354.,
+            e * 354. * 708.,
+        ),
+        (
+            "ddx(1e-307*cosh(-708.0*V(p)),V(p))",
+            e * 354.,
+            e * 354. * 708.,
+        ),
         ("1e-307*pow(2.0*V(p),1023.0)", p, p * 1023.),
         (
             "1e-307*pow(2.0,1023.0*V(p))",

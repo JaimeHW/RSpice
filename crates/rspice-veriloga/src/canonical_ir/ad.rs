@@ -1018,6 +1018,8 @@ fn factor_op(op: crate::derivative_rules::Factor<ValueId>) -> (CfgValueType, Cfg
         Constant(x) => CfgValueKind::RealConstant(x),
         Abs(x) => unary(CfgUnaryOp::Abs, x),
         Exp(x) => unary(CfgUnaryOp::Exp, x),
+        Sinh(x) => unary(CfgUnaryOp::Sinh, x),
+        Cosh(x) => unary(CfgUnaryOp::Cosh, x),
         Floor(x) => unary(CfgUnaryOp::Floor, x),
         Pow(a, b) => binary(CfgBinaryOp::Pow, a, b),
         Add(a, b) => binary(CfgBinaryOp::Add, a, b),
@@ -2029,6 +2031,18 @@ impl<'a> ScalarDdxBuilder<'a> {
                 self.push(ty, kind)
             });
             let (b, divisor) = match self.values[usize::from(b)].kind {
+                CfgValueKind::Unary {
+                    op: op @ (CfgUnaryOp::Sinh | CfgUnaryOp::Cosh),
+                    input,
+                } => crate::derivative_rules::scaled_hyperbolic_pair(
+                    input,
+                    op == CfgUnaryOp::Cosh,
+                    divisor,
+                    |op| {
+                        let (ty, kind) = factor_op(op);
+                        self.push(ty, kind)
+                    },
+                ),
                 CfgValueKind::Unary {
                     op: CfgUnaryOp::Exp,
                     input,
