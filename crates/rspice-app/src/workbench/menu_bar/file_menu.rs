@@ -154,7 +154,8 @@ pub(crate) fn save_everything(
     if !state.platform.project_lifecycle.is_open() {
         return save_without_project(state, file_workflow_io);
     }
-    let mut model_left = None;
+    // Why the save is not complete, though the project file may be.
+    let mut left_out = None;
     if ModelsPort::model_editor_has_unsaved_changes(&*state.models)
         && let Err(error) = rspice_app_models::workbench::surfaces::workspace::save_edit(
             &mut state.models.workspace,
@@ -163,22 +164,23 @@ pub(crate) fn save_everything(
         )
     {
         state.report_failure("Model not saved", error.clone());
-        model_left = Some(error);
+        left_out = Some(error);
     }
     let configurations = &state.model.workspace.content.configuration_sets;
     if let Some(name) = state.project.configuration.unapplied_edits(configurations) {
-        state.model.report_warning(
-            "Configuration edits not saved",
-            format!(
-                "The edits to {name} are not applied, so the save leaves them out. Apply them on the Configuration page to save them with the project, or discard them."
-            ),
+        let edits = format!(
+            "The edits to {name} are not applied, so the save leaves them out. Apply them on the Configuration page to save them with the project, or discard them."
         );
+        state
+            .model
+            .report_warning("Configuration edits not saved", edits.clone());
+        left_out.get_or_insert(edits);
     }
     let saved = state.save_project_scope(
         rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
     );
-    match (saved, model_left) {
-        (SaveRequestOutcome::CanonicalComplete, Some(error)) => SaveRequestOutcome::Failed(error),
+    match (saved, left_out) {
+        (SaveRequestOutcome::CanonicalComplete, Some(why)) => SaveRequestOutcome::Failed(why),
         (saved, _) => saved,
     }
 }

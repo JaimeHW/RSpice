@@ -409,6 +409,59 @@ fn a_refused_apply_before_leaving_stays_on_the_configuration_page() {
     assert_eq!(app.state.project.project_page, ProjectPage::Configuration);
 }
 
+/// Configuration edits that are not applied are not in what Save writes, so
+/// a Save chosen before leaving saves the rest and leaves the project open
+/// with the edits.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_save_that_leaves_configuration_edits_out_keeps_the_project_open() {
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+        ProjectCloseDestination, has_unsaved_changes,
+    };
+    use rspice_app_workbench::workbench::app::dialogs::confirmation::ConfirmationHost;
+    use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationResponse;
+
+    let folder = std::env::temp_dir().join(format!("rspice-edits-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("a scratch folder");
+    for leaving in ["exit", "close"] {
+        let (mut app, id) = reference_app();
+        assert!(
+            app.state
+                .save_project_to_path(&folder.join(format!("{leaving}.rspiceproj")))
+        );
+        app.state
+            .model
+            .workspace
+            .content
+            .project
+            .rename("renamed")
+            .expect("the project is renamed");
+        edit_views(&mut app, id, &["schematic", "spice"], &[]);
+
+        if leaving == "exit" {
+            app.state
+                .workbench
+                .confirmation_dialog
+                .show(ConfirmationAction::Exit);
+            app.answer_confirmation(ConfirmationResponse::Yes);
+        } else {
+            app.close_project_after_save(ProjectCloseDestination::EmptyWorkbench);
+        }
+
+        assert!(!app.state.shell.exit_requested, "{leaving}");
+        assert!(app.state.platform.project_lifecycle.is_open(), "{leaving}");
+        assert!(
+            app.state
+                .project
+                .configuration
+                .is_dirty(&app.state.model.workspace.content.configuration_sets),
+            "{leaving} keeps the edits"
+        );
+        assert!(!has_unsaved_changes(&app.state), "{leaving} saves the rest");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
 /// Going on leaving, handed to the shell, ends where the dialog once went on
 /// in place: the question about the project's unsaved work asked about the
 /// action that was held.
