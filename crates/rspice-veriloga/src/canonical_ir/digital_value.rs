@@ -708,11 +708,17 @@ impl FourStateValue {
     /// VAMS-2023 4.2.1.2/3: numeric conversion at the operand's own width/sign.
     /// X/Z is an error; it is never reinterpreted as a floating-point bit pattern.
     pub fn to_real(&self, signed: bool) -> Result<f64, &'static str> {
+        if let Some(bits) = self.to_u64() {
+            // Sign-extend at the declared width before the single rounding
+            // to f64. The zero-width value is unsigned and has no sign bit.
+            if signed && self.width != 0 {
+                let shift = 64 - self.width;
+                return Ok(((bits << shift) as i64 >> shift) as f64);
+            }
+            return Ok(bits as f64);
+        }
         if self.has_unknown() {
             return Err("integer-to-real conversion contains X/Z bits");
-        }
-        if let Some(value) = self.to_integer(signed) {
-            return Ok(value as f64);
         }
         self.to_wide_integer(signed)
             .and_then(|value| value.to_f64())
@@ -2406,6 +2412,30 @@ mod tests {
         let mut unknown = FourStateValue::from_u64(64, 0);
         unknown.set_bit(63, FourStateBit::Unknown);
         assert_eq!(unknown.to_u64(), None);
+    }
+
+    #[test]
+    fn real_conversion_rounds_once_after_sign_extension_and_rejects_xz() {
+        for width in 0..=64 {
+            for bits in [0, 1, 1 << 31, (1 << 53) + 1, (1 << 63) + 3, u64::MAX] {
+                let value = FourStateValue::from_u64(width, bits);
+                for signed in [false, true] {
+                    assert_eq!(
+                        value.to_real(signed),
+                        Ok(value.to_integer(signed).unwrap() as f64),
+                        "width {width}, bits {bits}, signed {signed}"
+                    );
+                }
+            }
+        }
+        for width in [1, 32, 64, 65] {
+            let mut value = FourStateValue::zero(width);
+            for bit in [FourStateBit::Unknown, FourStateBit::HighImpedance] {
+                value.set_bit(width - 1, bit);
+                assert!(value.to_real(false).is_err());
+                assert!(value.to_real(true).is_err());
+            }
+        }
     }
 
     /// Resizing over the boundary in both directions, which is the one
