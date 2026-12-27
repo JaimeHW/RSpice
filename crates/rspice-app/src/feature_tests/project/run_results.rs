@@ -416,6 +416,36 @@ fn a_run_after_an_unsaved_model_file_is_written_without_it() {
     remove(&path);
 }
 
+/// The project's own settings put back as saved after a run made on a
+/// change to them: the runs stay, the next one is written, and the project
+/// saves. Its revision goes on from the latest a run may name.
+#[test]
+fn runs_made_before_the_projects_settings_were_reverted_are_kept() {
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectDocumentId;
+
+    let (mut user, path) = saved_example("run-results-reverted-settings");
+    let _ = add_model_file(&mut user);
+    run(&mut user);
+    let ran_at = user.app.state.model.workspace.content.project.revision();
+    crate::workbench::app_state::services_access::revert_document(
+        &mut user.app.state,
+        ProjectDocumentId::ProjectConfiguration,
+    )
+    .expect("the settings are put back");
+    user.settle();
+    assert!(user.app.state.model.workspace.content.project.revision() > ran_at);
+    run(&mut user);
+    written(&mut user);
+    user.app.execute_command_key(ProjectCommand::SaveAll.key());
+    user.wait_for("the save", |app| !has_unsaved_changes_fresh(&app.state));
+    assert!(!refused(&user.app), "nothing is said against the results");
+    let ran = run_ids(&user.app);
+    assert_eq!(ran.len(), 2);
+    drop(user);
+    assert_eq!(run_ids(&reopened(&path)), ran, "both runs are in the file");
+    remove(&path);
+}
+
 /// A drawing of two sheets moves the project's revision with each part
 /// placed on it. Every run after a save is in the file when the project is
 /// closed and opened again.

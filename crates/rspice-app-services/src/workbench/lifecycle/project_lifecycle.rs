@@ -2467,7 +2467,15 @@ pub fn revert_document_model(
 
     let follow_up = match id {
         ProjectDocumentId::ProjectConfiguration => {
-            state.model.workspace.content.project = baseline.file.workspace.project;
+            // A run names the project revision it was made at, so the project
+            // goes on from the latest one given out, not from the saved one.
+            let given_out = state.model.workspace.content.project.revision();
+            let mut project = baseline.file.workspace.project;
+            project.raise_revision(given_out);
+            project
+                .advance_revision()
+                .map_err(|error| ProjectLifecycleError::InvalidState(error.to_string()))?;
+            state.model.workspace.content.project = project;
             state.model.workspace.content.configuration_sets =
                 baseline.file.workspace.configuration_sets;
             state.model.workspace.content.design_management =
