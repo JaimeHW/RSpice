@@ -1616,9 +1616,10 @@ pub(crate) fn finish_decoding(
         ));
     }
     if let Some(context) = &mut project.execution_context {
-        context.prepare_after_restore().map_err(|error| {
+        let lost = context.prepare_after_restore().map_err(|error| {
             ProjectIoError::InvalidData(format!("execution context restore failed: {error}"))
         })?;
+        load_repairs.extend(lost);
     }
     if let Some(context) = &project.execution_context {
         load_repairs.extend(

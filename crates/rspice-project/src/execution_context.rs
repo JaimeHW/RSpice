@@ -16,8 +16,8 @@ use rspice_model_library::{
     DatasheetCurve, DeviceModel, ModelDefinitionMetadata, ModelLibrary, ModelSourceAuthority,
     ModelSourceContent, ModelSourceEdge, ModelSourcePin, ModelSubcircuitInterface,
     ParameterDataType, ParameterValue, ProcessCorner as LibraryProcessCorner,
-    ProjectModelDefinition, ProjectModelRevisionDefinition, first_unreachable_source,
-    is_portable_absolute_path, subcircuit_interface_key,
+    ProjectModelDefinition, ProjectModelRevisionDefinition, SkippedDefinition,
+    first_unreachable_source, is_portable_absolute_path, subcircuit_interface_key,
 };
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::setup_state::SimulationSetup;
@@ -26,7 +26,7 @@ mod kept_reading;
 
 use kept_reading::{KEPT_READINGS, KeptReading};
 
-pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 39;
+pub const PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION: u32 = 40;
 
 /// Versioned, project-owned inputs required to reproduce a simulation plan.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -84,6 +84,10 @@ pub struct ProjectModelLibrary {
     /// The sections the file declares, in its own order.
     #[serde(default)]
     pub declared_sections: Vec<String>,
+    /// The definitions of the file that could not be read when it was added
+    /// or last read again, each with the reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_definitions: Vec<SkippedDefinition>,
     pub version: String,
 }
 
@@ -125,8 +129,10 @@ impl ProjectExecutionContext {
     }
 
     /// Accept only the current execution-context schema, then rebuild the
-    /// plan state that is never persisted.
-    pub fn prepare_after_restore(&mut self) -> Result<(), String> {
+    /// plan state that is never persisted. The definitions of a kept file
+    /// that were read when it was saved and cannot be read now are returned,
+    /// a sentence for each.
+    pub fn prepare_after_restore(&mut self) -> Result<Vec<String>, String> {
         if self.schema_version != PROJECT_EXECUTION_CONTEXT_SCHEMA_VERSION {
             return Err(saved_in_another_format(self.schema_version));
         }
@@ -134,10 +140,14 @@ impl ProjectExecutionContext {
         // A kept file is kept as its bytes: its models, sections and
         // subcircuits are read from them again, so a project saved before
         // the reader changed opens with what this build reads.
+        let mut lost = Vec::new();
         for (index, library) in self.model_libraries.iter_mut().enumerate() {
-            reread_kept_library(&format!("model_libraries[{index}]"), library)?;
+            lost.extend(reread_kept_library(
+                &format!("model_libraries[{index}]"),
+                library,
+            )?);
         }
-        Ok(())
+        Ok(lost)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -187,6 +197,7 @@ impl From<&ModelLibrary> for ProjectModelLibrary {
             datasheets: library.datasheets.clone(),
             corners: library.corners.clone(),
             declared_sections: library.declared_sections.clone(),
+            skipped_definitions: library.skipped_definitions.clone(),
             version: library.version.clone(),
         }
     }
@@ -241,7 +252,7 @@ impl ProjectModelLibrary {
             corners: self.corners,
             declared_sections: self.declared_sections,
             version: self.version,
-            skipped_definitions: Vec::new(),
+            skipped_definitions: self.skipped_definitions,
         };
         library.refresh_effective_model_projection();
         library
@@ -432,123 +443,52 @@ fn rebuild_complete_model_section_catalog(library: &mut ProjectModelLibrary) -> 
                  {error}; add the model file again"
         )
     })?;
-    let parsed = &reading.parsed;
-    if !parsed.is_ok() {
+    if let Some(refusal) = &reading.refusal {
         return Err(format!(
-            "the text the project keeps of a model file cannot be read, so add the model file again: {}",
-            parsed
-                .errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
+            "the text the project keeps of a model file cannot be read, so add the model file again: {refusal}"
         ));
     }
-    let (top_level_models, section_models) = parsed_complete_model_catalog(parsed, root);
-    library.top_level_models = top_level_models;
-    library.section_models = section_models;
+    if let Some(lost) = lost_definitions(library, &reading).first() {
+        return Err(format!(
+            "{} was read from the model file and cannot be read from the text the project keeps of it, so add the model file again: {}",
+            lost.name, lost.reason
+        ));
+    }
+    let definitions = &reading.definitions;
+    library
+        .top_level_models
+        .clone_from(&definitions.top_level_models);
+    library
+        .section_models
+        .clone_from(&definitions.section_models);
+    library
+        .skipped_definitions
+        .clone_from(&definitions.skipped_definitions);
     Ok(())
 }
 
-fn parsed_complete_model_catalog(
-    parsed: &rspice_core::library::LibParseResult,
-    root: &std::path::Path,
-) -> (
-    HashMap<String, DeviceModel>,
-    HashMap<String, HashMap<String, DeviceModel>>,
-) {
-    let top_level_models = parsed
-        .top_level_models
+/// The definitions `reading` leaves out that `library` does not list as left
+/// out: each was read from the file once, and cannot be now.
+fn lost_definitions<'a>(
+    library: &ProjectModelLibrary,
+    reading: &'a KeptReading,
+) -> Vec<&'a SkippedDefinition> {
+    let mut known = library
+        .skipped_definitions
         .iter()
-        .map(|model| {
-            let model = DeviceModel::from_parsed(model, root, None);
-            (model.name.clone(), model)
-        })
-        .collect();
-    let section_models = parsed
-        .sections
+        .map(|skipped| skipped.name.as_str())
+        .collect::<Vec<_>>();
+    reading
+        .definitions
+        .skipped_definitions
         .iter()
-        .map(|section| {
-            let models = section
-                .models
+        .filter(|skipped| {
+            let listed = known
                 .iter()
-                .map(|model| {
-                    let model = DeviceModel::from_parsed(model, root, Some(&section.name));
-                    (model.name.clone(), model)
-                })
-                .collect();
-            (section.name.clone(), models)
+                .position(|name| name.eq_ignore_ascii_case(&skipped.name));
+            listed.map(|at| known.swap_remove(at)).is_none()
         })
-        .collect();
-    (top_level_models, section_models)
-}
-
-/// Every definition the closure holds, for browsing: each section's in the
-/// order the file declares them, then its top level, a name an earlier one
-/// gives kept from it, as the library builds it.
-fn parsed_model_projection(
-    parsed: &rspice_core::library::LibParseResult,
-    root: &std::path::Path,
-) -> HashMap<String, DeviceModel> {
-    let mut projection = HashMap::<String, DeviceModel>::new();
-    let sectioned = parsed.sections.iter().flat_map(|section| {
-        section
-            .models
-            .iter()
-            .map(move |model| (model, Some(section.name.as_str())))
-    });
-    let read = sectioned.chain(parsed.top_level_models.iter().map(|model| (model, None)));
-    let mut names = HashSet::new();
-    for (parsed_model, section) in read {
-        if !names.insert(parsed_model.name.to_ascii_lowercase()) {
-            continue;
-        }
-        let model = DeviceModel::from_parsed(parsed_model, root, section);
-        projection.insert(model.name.clone(), model);
-    }
-    projection
-}
-
-/// The closure's subcircuits, a card a body names read from `top_level_models`
-/// and `section_models` as the first read of the file reads it.
-fn parsed_subcircuit_projection(
-    parsed: &rspice_core::library::LibParseResult,
-    root: &std::path::Path,
-    top_level_models: &HashMap<String, DeviceModel>,
-    section_models: &HashMap<String, HashMap<String, DeviceModel>>,
-) -> Result<HashMap<String, ModelSubcircuitInterface>, String> {
-    let mut projection = HashMap::new();
-    let mut canonical_names = HashMap::<String, String>::new();
-    let mut insert = |subcircuit: &rspice_core::library::ParsedSubcircuit,
-                      section: Option<&str>|
-     -> Result<(), String> {
-        let interface = ModelSubcircuitInterface::from_parsed(
-            subcircuit,
-            root,
-            section,
-            section.and_then(|section| section_models.get(section)),
-            top_level_models,
-        );
-        let key = subcircuit_interface_key(interface.section.as_deref(), &interface.name);
-        let canonical = key.to_ascii_lowercase();
-        if let Some(first) = canonical_names.insert(canonical, key.clone()) {
-            return Err(format!(
-                "subcircuit identity '{key}' duplicates '{first}' case-insensitively"
-            ));
-        }
-        projection.insert(key, interface);
-        Ok(())
-    };
-
-    for subcircuit in &parsed.top_level_subcircuits {
-        insert(subcircuit, None)?;
-    }
-    for section in &parsed.sections {
-        for subcircuit in &section.subcircuits {
-            insert(subcircuit, Some(&section.name))?;
-        }
-    }
-    Ok(projection)
+        .collect()
 }
 
 fn validate_model_libraries(libraries: &[ProjectModelLibrary]) -> Result<(), String> {
@@ -961,8 +901,7 @@ fn validate_authenticated_source_projection(
         ));
     }
     let observed_dependencies = reading
-        .parsed
-        .resolved_dependencies
+        .dependencies
         .iter()
         .map(|edge| (&edge.owner, edge.requested_path.as_str(), &edge.target))
         .collect::<BTreeSet<_>>();
@@ -980,7 +919,7 @@ fn validate_authenticated_source_projection(
     Ok(())
 }
 
-/// The closure a library keeps as bytes, read, when it reads with no error.
+/// The closure a library keeps as bytes, read, when it can be used.
 fn read_kept_closure(
     context: &str,
     library: &ProjectModelLibrary,
@@ -993,48 +932,50 @@ fn read_kept_closure(
     let reading = KEPT_READINGS
         .of(library, root)
         .map_err(|error| format!("{context}.source_contents cannot be authenticated: {error}"))?;
-    if !reading.parsed.is_ok() {
+    if let Some(refusal) = &reading.refusal {
         return Err(format!(
-            "{context}.source_contents do not form a valid authenticated library closure: {}",
-            reading
-                .parsed
-                .errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
+            "{context}.source_contents do not form a valid authenticated library closure: {refusal}"
         ));
     }
 
     Ok(reading)
 }
 
-/// Read a kept library's models, sections and subcircuits from its bytes.
-fn reread_kept_library(context: &str, library: &mut ProjectModelLibrary) -> Result<(), String> {
+/// Read a kept library's models, sections and subcircuits from its bytes,
+/// and say which of them it gave when it was saved and gives no longer.
+fn reread_kept_library(
+    context: &str,
+    library: &mut ProjectModelLibrary,
+) -> Result<Vec<String>, String> {
     if library.source_contents.is_empty() || library.root_path.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let reading = read_kept_closure(context, library)?;
-    let parsed = &reading.parsed;
-    let root = library
-        .root_path
-        .clone()
-        .expect("a kept library has a root path");
-    let models = parsed_model_projection(parsed, &root);
-    let (top_level_models, section_models) = parsed_complete_model_catalog(parsed, &root);
-    let subcircuits =
-        parsed_subcircuit_projection(parsed, &root, &top_level_models, &section_models)
-            .map_err(|error| format!("{context}.subcircuits cannot be read: {error}"))?;
-    library.declared_sections = parsed
-        .section_names()
+    let lost = lost_definitions(library, &reading)
         .into_iter()
-        .map(str::to_owned)
+        .map(|lost| {
+            format!(
+                "The model file {} no longer gives {}, so nothing that uses it can run: {}",
+                library.name, lost.name, lost.reason
+            )
+        })
         .collect();
-    library.subcircuits = subcircuits;
-    library.models = models;
-    library.top_level_models = top_level_models;
-    library.section_models = section_models;
-    Ok(())
+    let definitions = &reading.definitions;
+    library
+        .declared_sections
+        .clone_from(&definitions.declared_sections);
+    library.subcircuits.clone_from(&definitions.subcircuits);
+    library.models.clone_from(&definitions.models);
+    library
+        .top_level_models
+        .clone_from(&definitions.top_level_models);
+    library
+        .section_models
+        .clone_from(&definitions.section_models);
+    library
+        .skipped_definitions
+        .clone_from(&definitions.skipped_definitions);
+    Ok(lost)
 }
 
 fn validate_retained_model_source_dialects(

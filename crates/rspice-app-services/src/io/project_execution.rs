@@ -32,9 +32,9 @@ pub fn capture_execution_context(
 pub fn restore_execution_context(
     mut context: ProjectExecutionContext,
 ) -> Result<(SimSetupState, ModelLibraryManager, Vec<String>), String> {
-    context.prepare_after_restore()?;
+    let mut warnings = context.prepare_after_restore()?;
     context.validate()?;
-    let warnings = model_source_warnings(&context.model_libraries);
+    warnings.extend(model_source_warnings(&context.model_libraries));
     let mut manager = ModelLibraryManager::new();
     for library in context.model_libraries {
         manager.add_library(library.into_model_library());

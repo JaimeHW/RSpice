@@ -11,7 +11,7 @@
 //! `$NAME` names another folder reads them there. A copied file is kept as
 //! its bytes, and its paths are written as they are.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rspice_design::library::folder::{
@@ -36,6 +36,11 @@ impl ProjectModelLibrary {
     /// Every path of a file the library reads, each put through `place`
     /// once.
     pub(crate) fn map_source_paths(&mut self, mut place: impl FnMut(&Path) -> PathBuf) {
+        let read = self
+            .source_closure
+            .iter()
+            .map(|source| source.path.clone())
+            .collect::<HashSet<_>>();
         let mut placed = HashMap::<PathBuf, PathBuf>::new();
         let mut place = |path: &mut PathBuf| {
             let new = placed
@@ -73,6 +78,15 @@ impl ProjectModelLibrary {
         }
         for subcircuit in self.subcircuits.values_mut() {
             if let Some(path) = subcircuit.file_path.as_mut() {
+                place(path);
+            }
+        }
+        for skipped in &mut self.skipped_definitions {
+            if let Some(path) = skipped
+                .file
+                .as_mut()
+                .filter(|path| read.contains(path.as_path()))
+            {
                 place(path);
             }
         }

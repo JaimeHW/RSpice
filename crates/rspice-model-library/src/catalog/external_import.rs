@@ -173,10 +173,7 @@ impl ModelCatalog {
 /// Refuse a parse that leaves nothing to import, or whose errors concern the
 /// file rather than one definition. A definition that fails on its own is
 /// skipped and reported by the projection; the rest of its file imports.
-pub(crate) fn refuse_unimportable_parse(
-    result: &LibParseResult,
-    subject: &str,
-) -> Result<(), String> {
+pub fn refuse_unimportable_parse(result: &LibParseResult, subject: &str) -> Result<(), String> {
     let file_errors = result
         .errors
         .iter()

@@ -149,6 +149,69 @@ fn a_project_moved_to_another_folder_runs_its_linked_and_its_copied_model_file()
     );
 }
 
+/// A vendor's file with one subcircuit RSpice cannot read joins the project
+/// with the rest of its parts, and the project is saved, closed, opened and
+/// run with one of them.
+#[test]
+fn a_project_with_a_file_one_part_of_which_cannot_be_read_is_saved_opened_and_run() {
+    let folder = Folder::new();
+    let vendor = folder.0.join("vendor.lib");
+    std::fs::write(
+        &vendor,
+        ".model dgood D (IS=2e-14)\n.subckt CUT IN OUT\nR1 IN OUT 1k\n",
+    )
+    .expect("the vendor's file is written");
+    let file = folder.0.join("amp.rspiceproj");
+
+    let mut state = AppState::default();
+    let manager = &mut state.model.model_library_manager;
+    manager.clear();
+    let added = manager
+        .load_library_file(&vendor, None)
+        .expect("the parts that can be read are added");
+    manager
+        .copy_library_into_project(&added)
+        .expect("the file is copied into the project");
+    state
+        .model
+        .sim_setup
+        .model_file_choices
+        .push(ModelFileChoice {
+            file: added.clone(),
+            enabled: true,
+            sections: Vec::new(),
+        });
+    place_diode(&mut state, "D1", "dgood", 160);
+    assert!(state.save_project_to_path(&file), "the project is saved");
+    drop(state);
+
+    let mut opened = AppState::default();
+    assert!(opened.load_project_from_path(&file), "the project opens");
+    let library = opened
+        .model
+        .model_library_manager
+        .get_library(&added)
+        .expect("the file is in the project");
+    assert_eq!(
+        library
+            .skipped_definitions
+            .iter()
+            .map(|skipped| skipped.name.as_str())
+            .collect::<Vec<_>>(),
+        ["CUT"]
+    );
+    let cards = opened
+        .model
+        .run_reference_model_cards()
+        .expect("the project runs")
+        .join("\n")
+        .to_ascii_lowercase();
+    assert!(
+        cards.contains(".model dgood ") && cards.contains("2e-14"),
+        "the run reads the part:\n{cards}"
+    );
+}
+
 /// Linked files not found when a project opens are said once, however many
 /// there are, in one notice that offers Locate…; Locate… there asks for the
 /// first of them, and the others that moved with it are offered next.

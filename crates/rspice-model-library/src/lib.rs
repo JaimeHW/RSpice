@@ -38,7 +38,7 @@ pub use binding::CornerModelBinding;
 pub use catalog::{CATALOG_LIBRARY_SERIALIZATIONS, CATALOG_SORTS};
 pub use catalog::{
     CapturedHdlSources, ModelCatalog, ProjectModelCommit, ProjectModelTarget, corners_read,
-    model_library_source_digest, sections_read,
+    model_library_source_digest, refuse_unimportable_parse, sections_read,
 };
 pub use corner::*;
 pub use datasheet::{DatasheetAxis, DatasheetCondition, DatasheetCurve};

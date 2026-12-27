@@ -242,6 +242,59 @@ impl ModelSubcircuitInterface {
 }
 
 impl ModelLibrary {
+    /// Read what the file `root` defines from its parse: every section's
+    /// definitions and those outside them. A definition that cannot be read,
+    /// or repeats one, is left out and listed with the reason. Adding a file,
+    /// saving the project that keeps it and opening it again all read it
+    /// here, so they agree on what it defines.
+    pub fn read_definitions(
+        &mut self,
+        result: &rspice_core_netlist::library::LibParseResult,
+        root: &Path,
+    ) {
+        self.models.clear();
+        self.top_level_models.clear();
+        self.section_models.clear();
+        self.subcircuits.clear();
+        self.declared_sections = result
+            .section_names()
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        self.skipped_definitions = skipped_definitions(result);
+
+        for model in &result.top_level_models {
+            let device_model = DeviceModel::from_parsed(model, root, None);
+            self.top_level_models
+                .insert(device_model.name.clone(), device_model);
+        }
+        // The cards come first: a subcircuit's MOSFET may use one.
+        for lib_section in &result.sections {
+            let section_models = self
+                .section_models
+                .entry(lib_section.name.clone())
+                .or_default();
+            for model in &lib_section.models {
+                let device_model = DeviceModel::from_parsed(model, root, Some(&lib_section.name));
+                section_models.insert(device_model.name.clone(), device_model);
+            }
+        }
+
+        // Every section's interfaces are retained, not just the selected one:
+        // a subcircuit is addressable by section-qualified identity, and a
+        // library that declares only `.subckt` definitions is still a library.
+        insert_parsed_subcircuits(self, &result.top_level_subcircuits, root, None);
+        for lib_section in &result.sections {
+            insert_parsed_subcircuits(
+                self,
+                &lib_section.subcircuits,
+                root,
+                Some(&lib_section.name),
+            );
+        }
+        self.refresh_effective_model_projection();
+    }
+
     /// Replace the parsed catalog while retaining the caller's source authority.
     /// The caller receives a complete value only after section, interface, and
     /// executable-content validation succeeds; failed imports cannot publish it.
@@ -252,18 +305,9 @@ impl ModelLibrary {
         section: Option<&str>,
         diagnostic_name: &str,
     ) -> Result<Self, String> {
-        self.models.clear();
-        self.top_level_models.clear();
-        self.section_models.clear();
-        self.subcircuits.clear();
+        self.read_definitions(result, root);
         self.model_definition_metadata.clear();
         self.corners.clear();
-        self.declared_sections = result
-            .section_names()
-            .iter()
-            .map(|name| (*name).to_owned())
-            .collect();
-        self.skipped_definitions = skipped_definitions(result);
 
         for section_name in result.section_names() {
             // Build the corner through its section contract rather than by
@@ -283,37 +327,6 @@ impl ModelLibrary {
                 .map(|name| (*name).to_owned())
         });
 
-        for model in &result.top_level_models {
-            let device_model = DeviceModel::from_parsed(model, root, None);
-            self.top_level_models
-                .insert(device_model.name.clone(), device_model.clone());
-            self.models.insert(device_model.name.clone(), device_model);
-        }
-        // The cards come first: a subcircuit's MOSFET may use one.
-        for lib_section in &result.sections {
-            let section_models = self
-                .section_models
-                .entry(lib_section.name.clone())
-                .or_default();
-            for model in &lib_section.models {
-                let device_model = DeviceModel::from_parsed(model, root, Some(&lib_section.name));
-                section_models.insert(device_model.name.clone(), device_model);
-            }
-        }
-
-        // Every section's interfaces are retained, not just the selected one:
-        // a subcircuit is addressable by section-qualified identity, and a
-        // library that declares only `.subckt` definitions is still a library.
-        insert_parsed_subcircuits(&mut self, &result.top_level_subcircuits, root, None);
-        for lib_section in &result.sections {
-            insert_parsed_subcircuits(
-                &mut self,
-                &lib_section.subcircuits,
-                root,
-                Some(&lib_section.name),
-            );
-        }
-
         if let Some(section_name) = selected_section.as_deref() {
             if let Some(lib_section) = result.get_section(section_name) {
                 if let Some(corner) = self.corners.get_mut(&lib_section.name) {
@@ -327,7 +340,6 @@ impl ModelLibrary {
                 ));
             }
         }
-        self.refresh_effective_model_projection();
         if self.top_level_models.is_empty()
             && self.section_models.values().all(HashMap::is_empty)
             && self.subcircuits.is_empty()

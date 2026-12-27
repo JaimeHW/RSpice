@@ -259,7 +259,8 @@ pub fn subcircuit_interface_key(section: Option<&str>, name: &str) -> String {
 }
 
 /// One definition an import refused while keeping the rest of its file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SkippedDefinition {
     /// The `.model` or `.subckt` name, or the file name for a file-wide refusal.
     pub name: String,
@@ -357,9 +358,10 @@ pub struct ModelLibrary {
     pub declared_sections: Vec<String>,
     /// Version string
     pub version: String,
-    /// Definitions the last import refused: broken, duplicated or encrypted.
-    /// Every import recomputes it, so it is never persisted.
-    #[serde(skip)]
+    /// Definitions the last reading of the file left out: broken, duplicated
+    /// or encrypted. The project keeps the list with the file, so one that
+    /// was read then and cannot be read now is told apart from these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_definitions: Vec<SkippedDefinition>,
 }
 

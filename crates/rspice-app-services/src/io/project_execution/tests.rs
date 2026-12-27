@@ -8,7 +8,7 @@ use super::*;
 use crate::product::ContentDigest;
 use crate::state::model_library::{CornerSectionBinding, CornerSectionDomain};
 use crate::state::model_library::{
-    ModelSourceContent, ModelSourceEdge, ModelSourcePin, ProjectModelDefinition,
+    ModelLibrary, ModelSourceContent, ModelSourceEdge, ModelSourcePin, ProjectModelDefinition,
     ProjectModelRevisionDefinition, is_portable_absolute_path,
 };
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind, AnalysisLifecycleState};
@@ -135,6 +135,74 @@ fn retained_subcircuit_interfaces_round_trip_and_are_read_again_from_the_bytes()
         Some(vec!["inp".to_owned(), "inn".to_owned(), "out".to_owned()]),
         "the ports come from the kept bytes, not from what was saved beside them"
     );
+}
+
+/// A vendor's file with definitions RSpice cannot read is kept as it was
+/// added: it is saved and opened with the rest of its definitions and the
+/// list of those left out. A definition that was read when the file was
+/// saved and cannot be read now is found: opening names it, and a save that
+/// would lose it is refused.
+#[test]
+fn a_file_with_definitions_left_out_is_saved_and_opened_and_a_lost_one_is_named() {
+    let mut manager = ModelLibraryManager::new();
+    manager
+        .load_library_bytes(
+            "vendor.lib",
+            b".model GOOD D (IS=2e-14)\n\
+              .model BROKEN D (IS=1e-14 N=1\n\
+              .subckt BUF IN OUT\nR1 IN OUT 1k\n.ends BUF\n\
+              .subckt BUF IN OUT\nR1 IN OUT 2k\n.ends BUF\n\
+              .subckt CUT IN OUT\nR1 IN OUT 1k\n"
+                .to_vec(),
+            None,
+        )
+        .expect("the rest of the file is added");
+    let added = manager.get_library("vendor").expect("the file").clone();
+    let left_out = |library: &ModelLibrary| {
+        library
+            .skipped_definitions
+            .iter()
+            .map(|skipped| skipped.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert!(left_out(&added).iter().any(|name| name == "BROKEN"));
+    assert!(left_out(&added).iter().any(|name| name == "CUT"));
+
+    let context = context_from_state(&SimSetupState::new(), &manager).expect("the file is saved");
+    let written = serde_json::to_value(&context).expect("the context is written");
+    let read: ProjectExecutionContext =
+        serde_json::from_value(written.clone()).expect("the context is read");
+    let (_, opened, warnings) =
+        crate::io::restore_execution_context(read).expect("the file is opened");
+    assert_eq!(warnings, Vec::<String>::new());
+    let opened_file = opened.get_library("vendor").expect("the file");
+    assert_eq!(left_out(opened_file), left_out(&added));
+    assert!(opened_file.models.contains_key("GOOD"));
+    assert_eq!(
+        opened_file.subcircuits["BUF"].source_line,
+        added.subcircuits["BUF"].source_line
+    );
+    context_from_state(&SimSetupState::new(), &opened).expect("the opened file is saved again");
+
+    let mut lost = written;
+    lost["model_libraries"][0]["skipped_definitions"]
+        .as_array_mut()
+        .expect("the list is written")
+        .retain(|skipped| skipped["name"] != "CUT");
+    let mut lost: ProjectExecutionContext =
+        serde_json::from_value(lost).expect("the context is read");
+    let error = ProjectExecutionContext::from_setup(
+        lost.simulation_plan.clone(),
+        lost.model_libraries.clone(),
+    )
+    .expect_err("a save does not lose a definition without a word");
+    assert!(
+        error.contains("CUT was read from the model file"),
+        "{error}"
+    );
+    let named = lost.prepare_after_restore().expect("the file is opened");
+    assert_eq!(named.len(), 1, "{named:?}");
+    assert!(named[0].contains("vendor no longer gives CUT"), "{named:?}");
 }
 
 #[test]
@@ -895,6 +963,7 @@ fn foreign_platform_source_binding_is_retained_without_filesystem_probe() {
             datasheets: BTreeMap::new(),
             corners: HashMap::new(),
             declared_sections: Vec::new(),
+            skipped_definitions: Vec::new(),
             version: String::new(),
         }],
         library_devices: Vec::new(),
@@ -970,6 +1039,7 @@ fn source_ordering_is_enforced_for_either_desktop_path_syntax() {
                     datasheets: BTreeMap::new(),
                     corners: HashMap::new(),
                     declared_sections: Vec::new(),
+                    skipped_definitions: Vec::new(),
                     version: String::new(),
                 }],
                 library_devices: Vec::new(),
@@ -1072,6 +1142,7 @@ fn disconnected_source_subgraph_is_rejected_even_when_every_member_has_an_edge()
             datasheets: BTreeMap::new(),
             corners: HashMap::new(),
             declared_sections: Vec::new(),
+            skipped_definitions: Vec::new(),
             version: String::new(),
         }],
         library_devices: Vec::new(),

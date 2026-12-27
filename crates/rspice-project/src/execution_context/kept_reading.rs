@@ -10,8 +10,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use rspice_core::library::{LibParseResult, LibParser, ResolvedLibDependency};
-use rspice_model_library::ModelSourceEdge;
+use rspice_core::library::{LibParser, ResolvedLibDependency};
+use rspice_model_library::{ModelLibrary, ModelSourceEdge, refuse_unimportable_parse};
 
 use super::ProjectModelLibrary;
 
@@ -24,9 +24,13 @@ pub(super) struct KeptReading {
     edges: Vec<ModelSourceEdge>,
     /// Every source the reading consumed, with the bytes it read.
     pub(super) sources: Vec<(PathBuf, Arc<[u8]>)>,
-    /// What the closure defines. Its own list of sources is moved to
-    /// [`Self::sources`], without their decoded text.
-    pub(super) parsed: LibParseResult,
+    /// The path each source names another by, as the reading followed it.
+    pub(super) dependencies: Vec<ResolvedLibDependency>,
+    /// What the closure defines, as adding the file reads it: a definition
+    /// that cannot be read is left out and listed.
+    pub(super) definitions: ModelLibrary,
+    /// Why the closure as a whole cannot be used, when it cannot.
+    pub(super) refusal: Option<String>,
 }
 
 /// Readings, one to a file.
@@ -35,8 +39,8 @@ pub(super) struct KeptReadings(Mutex<Vec<Arc<KeptReading>>>);
 impl KeptReadings {
     /// The closure `library` keeps, rooted at `root`: the reading held of
     /// exactly these bytes and paths, or one made now and held. The reason,
-    /// when the closure cannot be put together; a closure that reads with
-    /// errors is a reading, and says them.
+    /// when the closure cannot be put together; one that is put together and
+    /// cannot be used is a reading, and says why.
     pub(super) fn of(
         &self,
         library: &ProjectModelLibrary,
@@ -86,17 +90,22 @@ impl KeptReading {
                 requested_path: edge.requested_path.clone(),
                 target: edge.target.clone(),
             });
-        let mut parsed = LibParser::new(root.parent().unwrap_or_else(|| Path::new(".")))
+        let parsed = LibParser::new(root.parent().unwrap_or_else(|| Path::new(".")))
             .parse_authenticated_closure(root, sources, dependencies)?;
-        let sources = std::mem::take(&mut parsed.resolved_sources)
-            .into_iter()
-            .map(|source| (source.path, source.bytes))
-            .collect();
+        let refusal = refuse_unimportable_parse(&parsed, "The model file").err();
+        let mut definitions = ModelLibrary::new(library.name.clone());
+        definitions.read_definitions(&parsed, root);
         Ok(Self {
             root: root.to_path_buf(),
             edges: library.source_edges.clone(),
-            sources,
-            parsed,
+            sources: parsed
+                .resolved_sources
+                .into_iter()
+                .map(|source| (source.path, source.bytes))
+                .collect(),
+            dependencies: parsed.resolved_dependencies,
+            definitions,
+            refusal,
         })
     }
 
@@ -120,7 +129,7 @@ impl KeptReading {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rspice_model_library::{ModelLibrary, ModelSourceContent};
+    use rspice_model_library::ModelSourceContent;
 
     fn kept(root: &Path, text: &str) -> ProjectModelLibrary {
         let mut library = ProjectModelLibrary::from(&ModelLibrary::new("kit"));
@@ -140,7 +149,12 @@ mod tests {
         let root = Path::new("/kits/kit.lib");
         let slow = kept(root, ".lib ss\n.model nch nmos (vto=0.8)\n.endl ss\n");
         let fast = kept(root, ".lib ss\n.model nch nmos (vto=0.6)\n.endl ss\n");
-        let vto = |reading: &KeptReading| reading.parsed.sections[0].models[0].get_param("vto");
+        let vto = |reading: &KeptReading| {
+            reading.definitions.section_models["ss"]["nch"]
+                .parameters
+                .get("vto")
+                .copied()
+        };
 
         let first = readings.of(&slow, root).expect("the file reads");
         assert_eq!(vto(&first), Some(0.8));
