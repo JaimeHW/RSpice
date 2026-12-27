@@ -10,6 +10,7 @@ use crate::{
 };
 
 const TAG: f64 = 3.;
+const SAMPLED_TAG: f64 = 6.;
 
 #[derive(Clone, Debug)]
 pub struct GeneratedDelay {
@@ -28,6 +29,20 @@ pub(crate) struct DelayTrial {
 }
 
 impl GeneratedDelay {
+    pub(crate) fn set_sampled_input(&mut self) {
+        self.buffer.set_sampled_input();
+    }
+
+    // Older continuous histories may have discarded a sampled input's
+    // left limits. Never interpret them as a sampled checkpoint.
+    fn tag(&self) -> f64 {
+        if self.buffer.sampled_input {
+            SAMPLED_TAG
+        } else {
+            TAG
+        }
+    }
+
     pub(crate) fn new(slot: usize, bounded: bool) -> Self {
         Self {
             slot,
@@ -182,7 +197,7 @@ impl GeneratedDelay {
     pub(crate) fn write_accepted(&self, out: &mut Vec<f64>) {
         let b = &self.buffer;
         out.extend([
-            TAG,
+            self.tag(),
             self.slot as f64,
             f64::from(self.bounded),
             f64::from(b.configuration.is_some()),
@@ -203,11 +218,12 @@ impl GeneratedDelay {
         }
     }
     pub(crate) fn read_accepted(&self, r: &mut Lanes<'_>) -> Result<Self, String> {
-        r.expect(TAG, "absdelay kind")?;
+        r.expect(self.tag(), "absdelay kind")?;
         r.expect(self.slot as f64, "absdelay slot")?;
         r.expect(f64::from(self.bounded), "absdelay definition")?;
         let mut site = Self::new(self.slot, self.bounded);
         if !r.flag()? {
+            site.buffer.sampled_input = self.buffer.sampled_input;
             return Ok(site);
         }
         let horizon = r.value()?;
@@ -239,6 +255,7 @@ impl GeneratedDelay {
             data.event_orders.push((r.value()?, r.word()?));
         }
         site.buffer = DelayBuffer::from_checkpoint(data)?;
+        site.buffer.sampled_input = self.buffer.sampled_input;
         Ok(site)
     }
 }

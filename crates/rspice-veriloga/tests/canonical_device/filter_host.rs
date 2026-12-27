@@ -222,6 +222,46 @@ fn sampled_filters() {
     assert!(j.validate_advance_state().is_err());
 }
 
+fn delayed_samples() {
+    let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
+    let mut d = sampled_delay::Instance::new(&[1, 2]);
+    let mut previous = 0.;
+    for (time, x, expected) in [
+        (0., 0., 1.),
+        (0.75, 0.75, 1.),
+        (1., 1., 1.),
+        (1.125, 1., 1.),
+        (1.25, 1., 3.),
+        (1.75, 0.25, 3.),
+        (2., 0., 3.),
+        (2.125, 0., 3.),
+        (2.25, 0., 1.),
+    ] {
+        let dt = time - previous;
+        if time == 1. || time == 2. {
+            // A rejected sample must neither enter the incoming interval
+            // nor supply the outgoing value after a checkpoint.
+            let (y, g, ..) = sample!(d, 9., time, dt, be(dt), false);
+            assert_eq!((y, g), (expected, 0.));
+        }
+        let (y, g, ..) = sample!(d, x, time, dt, be(dt), false);
+        assert_eq!(
+            (y, g),
+            (expected, if time == 0. { 2. } else { 0. }),
+            "at {time}"
+        );
+        d.validate_advance_state().unwrap();
+        d.apply_validated_advance_state();
+        let saved = d.capture_persistent_state();
+        d = sampled_delay::Instance::new(&[1, 2]);
+        d.restore_persistent_state(&saved).unwrap();
+        if time == 1. || time == 2. {
+            assert_eq!(d.next_filter_event_time(time).unwrap(), Some(time + 0.125));
+        }
+        previous = time;
+    }
+}
+
 fn transport() {
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
     // At this frequency even a round trip through angular frequency
@@ -510,6 +550,9 @@ fn compare_runtime() {
     compare!(asym);
     compare!(pair);
     compare!(fixed);
+    compare!(sampled_delay);
+    compare!(ramp_delay);
+    compare!(continuous_mix);
     compare!(limited);
     compare!(delayed_step);
     compare!(znd);
@@ -522,6 +565,7 @@ fn main() {
     slew_limit();
     refresh_rollback();
     transport();
+    delayed_samples();
     sampled_filters();
     let be = |dt| GeneratedDdtCoefficients::backward_euler(dt).unwrap();
     let trap =

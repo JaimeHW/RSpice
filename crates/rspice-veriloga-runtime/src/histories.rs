@@ -58,6 +58,18 @@ impl GeneratedHistories {
         self
     }
 
+    /// Register fixed delays whose inputs hold a discrete level between
+    /// samples. The generated instance proves this from the model.
+    pub fn with_sampled_delay_inputs(mut self, slots: &[usize]) -> Result<Self, String> {
+        for &slot in slots {
+            self.delay
+                .get_mut(slot)
+                .ok_or_else(|| format!("unknown sampled absdelay site {slot}"))?
+                .set_sampled_input();
+        }
+        Ok(self)
+    }
+
     pub fn with_slew(mut self, count: usize) -> Self {
         self.slew = (0..count).map(GeneratedSlew::new).collect();
         self

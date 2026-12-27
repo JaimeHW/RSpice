@@ -25,6 +25,7 @@ pub(super) struct FilterPlan {
     pub(super) laplace: Vec<LaplaceSite>,
     pub(super) zi: Vec<(ExprId, ZiRuntimeLayout)>,
     pub(super) delay: Vec<(ExprId, bool)>,
+    sampled_delays: Vec<usize>,
     pub(super) slew: Vec<ExprId>,
     transition: Vec<Option<f64>>,
     history_fields: HashMap<ExprId, &'static str>,
@@ -181,7 +182,79 @@ impl FilterPlan {
                 });
             }
         }
+        if !plan.delay.is_empty() && (!plan.zi.is_empty() || !plan.transition.is_empty()) {
+            plan.find_sampled_delays(function, artifact.hir.default_transition);
+        }
         Ok(plan)
+    }
+
+    /// A delay fed by an instantaneous sample has a left limit at each
+    /// sample time. Track the same distinction as the runtime landing
+    /// analysis. A ramp or a continuous summand still needs interpolation.
+    fn find_sampled_delays(&mut self, function: &CfgFunction, default_transition: f64) {
+        use CfgValueKind as Kind;
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        enum Hold {
+            Fixed,
+            Sampled,
+            Unknown,
+        }
+        use Hold::*;
+        let mut hold = vec![Unknown; function.values.len()];
+        let mut sampled = vec![true; self.delay.len()];
+        let zero = |id| matches!(function.value(id).kind, Kind::RealConstant(0.0));
+        for value in &function.values {
+            let mode = |id| hold[usize::from(id)];
+            let output = match value.kind {
+                Kind::RealConstant(_)
+                | Kind::BooleanConstant(_)
+                | Kind::Parameter(_)
+                | Kind::ParameterGiven(_)
+                | Kind::PortConnected(_)
+                | Kind::EventState(_)
+                | Kind::Temperature
+                | Kind::ThermalVoltage
+                | Kind::ThermalVoltagePerKelvin
+                | Kind::Multiplicity
+                | Kind::SimParamValue(_)
+                | Kind::SimParamPresent(_) => Fixed,
+                Kind::Zi {
+                    direct_assignment: false,
+                    transition,
+                    ..
+                } if zero(transition) => Sampled,
+                Kind::Transition {
+                    input,
+                    timing: [delay, rise, fall],
+                    ..
+                } if default_transition == 0.0
+                    && zero(rise)
+                    && zero(fall)
+                    && mode(delay) == Fixed
+                    && mode(input) != Unknown =>
+                {
+                    Sampled
+                }
+                Kind::Unary { input, .. } => mode(input),
+                Kind::Binary { left, right, .. } => mode(left).max(mode(right)),
+                Kind::AbsDelay {
+                    operator,
+                    input,
+                    max_delay,
+                    ..
+                } => {
+                    sampled[self.slots[&operator]] &= max_delay.is_none() && mode(input) == Sampled;
+                    Unknown
+                }
+                _ => Unknown,
+            };
+            hold[usize::from(value.id)] = output;
+        }
+        self.sampled_delays = sampled
+            .into_iter()
+            .enumerate()
+            .filter_map(|(slot, held)| held.then_some(slot))
+            .collect();
     }
 
     pub(super) fn active(&self) -> bool {
@@ -311,6 +384,14 @@ impl FilterPlan {
         if !self.delay.is_empty() {
             let bounded = self.delay.iter().map(|(_, flag)| *flag).collect::<Vec<_>>();
             write!(ext.new_initializers, ".with_delay(&{bounded:?})").unwrap();
+            if !self.sampled_delays.is_empty() {
+                write!(
+                    ext.new_initializers,
+                    ".with_sampled_delay_inputs(&{:?})?",
+                    self.sampled_delays
+                )
+                .unwrap();
+            }
             writeln!(ext.impl_methods,r#"    /// Accepted-event hooks in canonical transport site order.
     pub fn delay_sites(&mut self)->&mut [{runtime}::transport_delay::GeneratedDelay] {{ &mut self.histories.delay }}"#).unwrap();
         }

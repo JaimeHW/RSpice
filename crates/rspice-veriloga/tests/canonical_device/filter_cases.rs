@@ -6,7 +6,16 @@ use std::fmt::Write;
 fn runtime_reference(name: &str, source: &str) -> String {
     if !matches!(
         name,
-        "asym" | "pair" | "fixed" | "limited" | "delayed_step" | "znd" | "zchain"
+        "asym"
+            | "pair"
+            | "fixed"
+            | "limited"
+            | "delayed_step"
+            | "znd"
+            | "zchain"
+            | "sampled_delay"
+            | "ramp_delay"
+            | "continuous_mix"
     ) {
         return String::new();
     }
@@ -107,6 +116,18 @@ fn generated_filters_stamp_retry_and_resume_with_the_real_runtime() {
             "aux=zi_nd(V(x),'{1},'{1},0.25,0); I(y)<+aux+idtmod(V(x),0,10); if(V(x)>0) $finish(2);",
         ),
         ("fixed", "I(y)<+absdelay(V(x,y),0.25);"),
+        (
+            "sampled_delay",
+            "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(2*aux+1,0.125);",
+        ),
+        (
+            "ramp_delay",
+            "aux=zi_nd(V(x),'{1},'{1},1,0.5); I(y)<+absdelay(aux,0.125);",
+        ),
+        (
+            "continuous_mix",
+            "aux=zi_nd(V(x),'{1},'{1},1,0); I(y)<+absdelay(aux+V(x),0.125);",
+        ),
         ("moving", "I(y)<+absdelay(V(x),0.125*V(x),0.5);"),
         (
             "mixed_delay",
