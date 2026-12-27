@@ -1028,6 +1028,29 @@ mod hfet1_tests {
     }
 
     #[test]
+    fn hfet1_schottky_conductance_tracks_the_gate_leakage_approximation() {
+        let mut jfet = Jfet::njf("z1", 1, 2, 3).enable_hfet_model();
+        jfet.width = 20e-6;
+        jfet.params.hfet_ggr = 0.0;
+        for resistance in [0.0, 90.0] {
+            jfet.params.hfet_rgs = resistance;
+            let branch = |v| jfet.gate_junctions(v, 0.0, 300.15);
+            for v in [0.0, 0.3, 0.45, 0.6] {
+                let slope = (branch(v + 1e-6).0 - branch(v - 1e-6).0) / 2e-6;
+                let g = branch(v).2;
+                assert!(
+                    (g - slope).abs() < 1e-15 + 1e-6 * slope.abs(),
+                    "RGS={resistance} V={v}: {g} vs {slope}"
+                );
+            }
+            for v in [-50.0, -0.342, -0.341, 50.0] {
+                let (i, _, g, _) = branch(v);
+                assert!(i.is_finite() && g.is_finite());
+            }
+        }
+    }
+
+    #[test]
     fn hfet1_gatemod_internals_match_the_gdb_oracle() {
         // gdb on the ngspice debug build, break hfetload.c:736 running the
         // gatemod=1 pin deck (20u/1u, vto=0.1, a1=0.1, a2=0.01): at the

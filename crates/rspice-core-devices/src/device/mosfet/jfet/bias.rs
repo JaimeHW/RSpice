@@ -1,5 +1,6 @@
 //! Bias limiting, gate leakage, temperature, and operating-point helpers.
 
+use super::super::dual::Dual;
 use super::*;
 
 const NG_REFTEMP: Value = 300.15;
@@ -581,23 +582,23 @@ impl Jfet {
     }
 
     /// ngspice HFET helper (`hfetload.c:diode`) used by `leak()`.
-    pub(super) fn hfet_diode_aux(u: Value) -> Value {
+    fn hfet_diode_aux(u: Dual<1>) -> Dual<1> {
         const U0: Value = -2.303;
         const A: Value = 2.221;
         const B: Value = 6.804;
         const C: Value = 1.685;
 
-        let expu = u.exp();
-        let it = if u <= U0 {
+        let it = if u.value <= U0 {
+            let expu = u.exp();
             expu * (1.0 - expu)
         } else {
             let b = 0.5 * (u - U0);
             u + A * ((U0 - u) / B).exp() - (b + (b * b + 0.25 * C * C).sqrt()).ln()
         };
-        let it = if it.is_finite() && it > 1e-30 {
+        let it = if it.value.is_finite() && it.value > 1e-30 {
             it
         } else {
-            1e-30
+            Dual::constant(1e-30)
         };
         let ut = it + it.ln();
         let b = u - ut;
@@ -606,8 +607,8 @@ impl Jfet {
     }
 
     /// ngspice HFET Schottky branch model (`hfetload.c:leak`).
-    pub(super) fn hfet_leak(
-        gmin: Value,
+    fn hfet_leak(
+        &self,
         vt: Value,
         v: Value,
         rs: Value,
@@ -619,9 +620,13 @@ impl Jfet {
         let rs = rs.max(0.0);
         let is1 = is1.max(0.0);
         let is2 = is2.max(0.0);
-        let gmin = gmin.max(1e-30);
+        let gmin = self.junction_gmin.max(1e-30);
 
         if v > -10.0 * vt1 {
+            // The reference takes just one correction from the approximate
+            // diode currents. Differentiate that actual function of V, since
+            // the implicit diode equation need not yet hold at this current.
+            let v = Dual::<1>::variable(v, 0);
             let vteff = (vt1 + vt2).max(1e-18);
             let msum = (m1 + m2).max(1e-18);
             let ratio = if is2 > 0.0 { is1 / is2 } else { 0.0 };
@@ -646,19 +651,28 @@ impl Jfet {
                 )
             };
 
-            let iaprox = if (iaprox1 * iaprox2) != 0.0 {
+            let iaprox = if iaprox1.value * iaprox2.value != 0.0 {
                 1.0 / (1.0 / iaprox1 + 1.0 / iaprox2)
             } else {
                 0.5 * (iaprox1 + iaprox2)
             };
 
-            let dvdi0 = rs + vt1 / (iaprox + is1).max(1e-30) + vt2 / (iaprox + is2).max(1e-30);
+            let dvdi0 =
+                rs + vt1 / (iaprox + is1).max_const(1e-30) + vt2 / (iaprox + is2).max_const(1e-30);
             let v0 =
                 rs * iaprox + vt1 * (iaprox / is1 + 1.0).ln() + vt2 * (iaprox / is2 + 1.0).ln();
-            let il = (iaprox + (v - v0) / dvdi0).max(-is1) * 0.99999;
-            let gl = 1.0 / (rs + vt1 / (il + is1).max(1e-30) + vt2 / (il + is2).max(1e-30));
+            let current = (iaprox + (v - v0) / dvdi0).max_const(-is1) * 0.99999;
+            let il = current.value;
+            let slope = current.derivative[0];
+            let gl = if self.ngspice_hfet || !slope.is_finite() {
+                // The implicit slope also provides a finite fallback if the
+                // intermediate derivative overflows near an asymptote.
+                1.0 / (rs + vt1 / (il + is1).max(1e-30) + vt2 / (il + is2).max(1e-30))
+            } else {
+                slope
+            };
             let il = if il.is_finite() { il } else { -is1 };
-            let gl = if gl.is_finite() { gl.max(0.0) } else { gmin };
+            let gl = if gl.is_finite() { gl } else { gmin };
             (il, gl)
         } else {
             let gl = gmin;
@@ -710,8 +724,7 @@ impl Jfet {
         let is2 = js2.max(0.0) * scale;
 
         let (mut il, mut gl) = if is1 > 0.0 && is2 > 0.0 {
-            Self::hfet_leak(
-                self.junction_gmin,
+            self.hfet_leak(
                 vt,
                 v_int,
                 rg.max(0.0),

@@ -82,6 +82,16 @@ impl<const N: usize> Dual<N> {
     }
 
     #[inline]
+    pub(super) fn ln(self) -> Self {
+        let value = self.value.ln();
+        if value.is_finite() {
+            self.map_unary(value, self.value.recip())
+        } else {
+            Self::constant(value)
+        }
+    }
+
+    #[inline]
     pub(super) fn max_const(self, floor: Value) -> Self {
         if self.value > floor {
             self
