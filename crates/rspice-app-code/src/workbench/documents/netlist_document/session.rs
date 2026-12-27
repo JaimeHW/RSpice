@@ -131,7 +131,7 @@ impl NetlistSession {
             generated_closed: netlist.generated_closed,
             generated_includes: includes_of(generated),
             run_input: netlist.open_run_input,
-            comparison: netlist.comparison_sides,
+            comparison: netlist.comparison_sides.clone(),
             front: netlist
                 .active_document_initialized
                 .then(|| netlist.front.clone()),

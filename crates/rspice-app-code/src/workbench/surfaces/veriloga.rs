@@ -31,6 +31,9 @@ use crate::workbench::documents::source_editing::{
     EditorFindings, SourceEditingState, SourceEditorLanguage, show_veriloga_document_versioned,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
+use super::netlist::deck_bands::DiskAnswer;
+
 const EDITOR_TOOLBAR_HEIGHT: f32 = 33.0;
 const EDITOR_SCROLLBAR_INSET: f32 = 14.0;
 
@@ -236,6 +239,65 @@ pub fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
         Some(InterfaceAction::BuildSettings) => {
             cx.wb.outbox.push(SourceRequest::VerilogABuildSettings)
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(InterfaceAction::ChangedOnDisk(answer, path)) => {
+            answer_disk_change(cx, answer, &path);
+        }
+    }
+}
+
+/// Carry out what the reader answered the band over the file at
+/// `logical_path`, changed on disk while it has an edit not saved yet.
+#[cfg(not(target_arch = "wasm32"))]
+fn answer_disk_change(cx: &mut Cx<'_, SourceFeature>, answer: DiskAnswer, logical_path: &str) {
+    use crate::workbench::documents::netlist_document::{CompareSide, compare, source_file_name};
+    use crate::workbench::documents::source_editing::disk_changes;
+
+    let messages = cx.wb.messages();
+    let Some(id) = cx
+        .model
+        .workspace
+        .active_source_bundle()
+        .map(crate::state::ProjectSourceBundle::id)
+    else {
+        return;
+    };
+    let answered = match answer {
+        DiskAnswer::Reload => disk_changes::reload_from_disk(
+            cx.model,
+            &mut cx.state.source_editing,
+            id,
+            logical_path,
+            messages,
+        )
+        .map(|()| MessageId::NetlistDeckReloaded),
+        DiskAnswer::KeepMine => {
+            disk_changes::keep_mine(cx.model, logical_path);
+            Ok(MessageId::NetlistDeckKeptMine)
+        }
+        DiskAnswer::Compare => {
+            let path = logical_path.to_owned();
+            compare(
+                cx.model,
+                &mut cx.state.netlist,
+                cx.runs,
+                CompareSide::SourceOnDisk {
+                    id,
+                    path: path.clone(),
+                },
+                CompareSide::Source { id, path },
+                messages,
+            )
+            .map(|()| {
+                cx.wb.activate(crate::workbench::state::Workspace::Netlist);
+                MessageId::NetlistDeckComparedWithDisk
+            })
+        }
+    };
+    let name = source_file_name(logical_path);
+    match answered {
+        Ok(said) => cx.wb.prompt(messages.format(said, &[("name", &name)])),
+        Err(failure) => cx.wb.prompt_error(failure),
     }
 }
 
@@ -590,7 +652,17 @@ fn source_editor(
         path_font,
         t.color.text_dim,
     );
-    let pressed = interface_strip(ui, cx, selected);
+    #[cfg(not(target_arch = "wasm32"))]
+    let answered = (editable && selected.bundle().changed_under_edit(active_path))
+        .then(|| {
+            let name = crate::workbench::documents::netlist_document::source_file_name(active_path);
+            super::netlist::deck_bands::changed_on_disk(ui, &name, messages)
+        })
+        .flatten()
+        .map(|answer| InterfaceAction::ChangedOnDisk(answer, active_path.to_owned()));
+    #[cfg(target_arch = "wasm32")]
+    let answered = None;
+    let pressed = interface_strip(ui, cx, selected).or(answered);
     let editor = page_editor(
         cx.model,
         &cx.state.source_editing,
@@ -1052,6 +1124,10 @@ enum InterfaceAction {
     /// Build settings, where the source declares many modules to compile
     /// instead.
     BuildSettings,
+    /// The answer to the band over the file at the path, changed on disk
+    /// while it has an edit not saved yet.
+    #[cfg(not(target_arch = "wasm32"))]
+    ChangedOnDisk(DiskAnswer, String),
 }
 
 /// What the interface strip offers.

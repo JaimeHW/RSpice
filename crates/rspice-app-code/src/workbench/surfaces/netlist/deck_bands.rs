@@ -63,27 +63,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     };
     let name = file.name();
     if file.disk_change.is_some() {
-        let mut pressed = None;
-        super::advisory_band(ui, Some(super::Problem::Warning), |ui| {
-            pressed = band_row(
-                ui,
-                &messages.format(MessageId::NetlistDeckChangedOnDisk, &[("name", &name)]),
-                &[
-                    (
-                        DiskAnswer::Reload,
-                        messages.text(MessageId::NetlistDeckReload),
-                    ),
-                    (
-                        DiskAnswer::KeepMine,
-                        messages.text(MessageId::NetlistDeckKeepMine),
-                    ),
-                    (
-                        DiskAnswer::Compare,
-                        messages.text(MessageId::NetlistDeckCompare),
-                    ),
-                ],
-            );
-        });
+        let pressed = changed_on_disk(ui, &name, messages);
         let include = cx.state.netlist.front.include().map(str::to_owned);
         let answered = match pressed {
             Some(DiskAnswer::Reload) => deck_files::reload_from_disk(
@@ -145,10 +125,41 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
 
 /// What the change band's buttons answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DiskAnswer {
+pub(in crate::workbench::surfaces) enum DiskAnswer {
     Reload,
     KeepMine,
     Compare,
+}
+
+/// The band over a file changed on disk while its page holds edits, a deck's
+/// or a source's. Returns the button pressed, if one was.
+pub(in crate::workbench::surfaces) fn changed_on_disk(
+    ui: &mut Ui,
+    name: &str,
+    messages: MessageCatalog,
+) -> Option<DiskAnswer> {
+    let mut pressed = None;
+    super::advisory_band(ui, Some(super::Problem::Warning), |ui| {
+        pressed = band_row(
+            ui,
+            &messages.format(MessageId::NetlistDeckChangedOnDisk, &[("name", name)]),
+            &[
+                (
+                    DiskAnswer::Reload,
+                    messages.text(MessageId::NetlistDeckReload),
+                ),
+                (
+                    DiskAnswer::KeepMine,
+                    messages.text(MessageId::NetlistDeckKeepMine),
+                ),
+                (
+                    DiskAnswer::Compare,
+                    messages.text(MessageId::NetlistDeckCompare),
+                ),
+            ],
+        );
+    });
+    pressed
 }
 
 /// The page's body for a deck whose file is missing: the file is missing,

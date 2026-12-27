@@ -175,7 +175,7 @@ pub fn netlist_workspace_documents(reads: NetlistTabsReads<'_>) -> Vec<Workspace
         });
     }
 
-    if let Some((left, right)) = netlist.comparison_sides {
+    if let Some((left, right)) = &netlist.comparison_sides {
         documents.push(WorkspaceDocument {
             id: WorkspaceDocumentId::NetlistComparison,
             library: None,
@@ -222,8 +222,8 @@ fn comparison_label(
     model: &Model,
     netlist: &NetlistDocumentState,
     messages: MessageCatalog,
-    left: CompareSide,
-    right: CompareSide,
+    left: &CompareSide,
+    right: &CompareSide,
 ) -> String {
     use crate::workbench::MessageId;
     messages.format(
@@ -241,7 +241,7 @@ pub fn compare_side_name(
     model: &Model,
     netlist: &NetlistDocumentState,
     messages: MessageCatalog,
-    side: CompareSide,
+    side: &CompareSide,
 ) -> String {
     use crate::workbench::MessageId;
     let deck_name = |id: crate::state::DeckId| {
@@ -272,10 +272,21 @@ pub fn compare_side_name(
     match side {
         CompareSide::Generated => messages.text(MessageId::CodeGeneratedNetlist),
         CompareSide::PreviousGenerated(_) => messages.text(MessageId::NetlistComparePreviousBuild),
-        CompareSide::Deck(id) => file_name(id),
-        CompareSide::DiskFile(id) => {
-            messages.format(MessageId::NetlistCompareOnDisk, &[("name", &file_name(id))])
+        CompareSide::Deck(id) => file_name(*id),
+        CompareSide::DiskFile(id) => messages.format(
+            MessageId::NetlistCompareOnDisk,
+            &[("name", &file_name(*id))],
+        ),
+        CompareSide::Source { path, .. } => {
+            crate::workbench::documents::netlist_document::source_file_name(path)
         }
+        CompareSide::SourceOnDisk { path, .. } => messages.format(
+            MessageId::NetlistCompareOnDisk,
+            &[(
+                "name",
+                &crate::workbench::documents::netlist_document::source_file_name(path),
+            )],
+        ),
         CompareSide::RunInput(run) => messages.format(
             MessageId::NetlistRunSnapshotDocument,
             &[("id", &run.to_string())],

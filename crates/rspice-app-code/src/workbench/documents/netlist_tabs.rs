@@ -47,7 +47,7 @@ pub enum NetlistTab {
 }
 
 /// One side of a comparison.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CompareSide {
     /// The generated netlist as it is now.
     Generated,
@@ -60,6 +60,17 @@ pub enum CompareSide {
     DiskFile(DeckId),
     /// The input a run executed.
     RunInput(u64),
+    /// A file of a cell's Verilog-A or SystemVerilog source as the project
+    /// holds it, by its logical path in the source.
+    Source {
+        id: crate::state::ProjectSourceId,
+        path: String,
+    },
+    /// The same file as it is on disk.
+    SourceOnDisk {
+        id: crate::state::ProjectSourceId,
+        path: String,
+    },
 }
 
 impl NetlistTab {

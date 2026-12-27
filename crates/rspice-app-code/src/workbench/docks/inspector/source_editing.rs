@@ -431,7 +431,7 @@ fn local_time(unix_seconds: f64) -> Option<String> {
 /// the second adds to the first and takes from it.
 fn comparison_facts(ui: &mut Ui, reads: &SourceInspector<'_>) {
     use crate::workbench::MessageId;
-    let Some((left, right)) = reads.netlist.comparison_sides else {
+    let Some((left, right)) = &reads.netlist.comparison_sides else {
         return;
     };
     let messages = reads.messages;

@@ -32,7 +32,7 @@ pub fn diff_line_counts(diff: &str) -> (usize, usize) {
 /// comparison remains an explicit revision workflow; a tab switch is only a
 /// presentation transition.
 pub fn open_netlist_comparison(model: &mut Model, netlist: &mut NetlistDocumentState) -> bool {
-    let Some((left, right)) = netlist.comparison_sides else {
+    let Some((left, right)) = netlist.comparison_sides.clone() else {
         return false;
     };
     netlist.set_front(NetlistTab::Compare { left, right });
@@ -80,8 +80,17 @@ pub fn compare(
     right: CompareSide,
     messages: MessageCatalog,
 ) -> Result<(), String> {
-    let (before, before_label) = side_text(model, netlist, runs, left, messages)?;
-    let (after, after_label) = side_text(model, netlist, runs, right, messages)?;
+    let (before, before_label) = side_text(model, netlist, runs, &left, messages)?;
+    let (after, after_label) = side_text(model, netlist, runs, &right, messages)?;
+    // The version of the file shown here is the one Keep mine writes over.
+    #[cfg(not(target_arch = "wasm32"))]
+    if let CompareSide::SourceOnDisk { path, .. } = &left {
+        model
+            .workspace
+            .content
+            .project_sources
+            .note_disk_text(path, Some(crate::state::source_text_digest(&before)));
+    }
     let diff = similar::TextDiff::from_lines(before.as_str(), after.as_str())
         .unified_diff()
         .context_radius(3)
@@ -124,14 +133,22 @@ fn side_text(
     model: &Model,
     netlist: &NetlistDocumentState,
     runs: &RunsState,
-    side: CompareSide,
+    side: &CompareSide,
     messages: MessageCatalog,
 ) -> Result<(String, String), String> {
-    let open_deck = |id| {
+    let open_deck = |id: &crate::state::DeckId| {
         netlist
             .decks
-            .get(id)
+            .get(*id)
             .ok_or_else(|| messages.text(MessageId::NetlistDeckClosed))
+    };
+    let source = |id: &crate::state::ProjectSourceId| {
+        model
+            .workspace
+            .content
+            .project_sources
+            .get_bundle(*id)
+            .ok_or_else(|| messages.text(MessageId::SourceRemoved))
     };
     match side {
         CompareSide::Generated => model
@@ -147,7 +164,7 @@ fn side_text(
             .ok_or_else(|| messages.text(MessageId::NetlistCompareNoGenerated)),
         CompareSide::PreviousGenerated(index) => netlist
             .generated_history
-            .get(index)
+            .get(*index)
             .map(|previous| {
                 (
                     previous.source().to_owned(),
@@ -171,15 +188,42 @@ fn side_text(
         }
         CompareSide::RunInput(run) => Ok((
             match &netlist.manual_run_input {
-                Some((held, text)) if *held == run => text.as_str().to_owned(),
-                _ => run_input_text(model, runs, run, messages)?,
+                Some((held, text)) if held == run => text.as_str().to_owned(),
+                _ => run_input_text(model, runs, *run, messages)?,
             },
             messages.format(
                 MessageId::NetlistRunSnapshotDocument,
                 &[("id", &run.to_string())],
             ),
         )),
+        CompareSide::Source { id, path } => source(id)?
+            .file_content(path)
+            .map(|text| (text.to_owned(), source_file_name(path)))
+            .ok_or_else(|| messages.text(MessageId::SourceRemoved)),
+        CompareSide::SourceOnDisk { id, path } => {
+            let name = source_file_name(path);
+            let file = source(id)?.disk_path(path).ok_or_else(|| {
+                messages.format(MessageId::NetlistDeckKeptInProject, &[("name", &name)])
+            })?;
+            let bytes = std::fs::read(&file).map_err(|error| {
+                messages.format(
+                    MessageId::NetlistFileUnreadable,
+                    &[("name", &name), ("error", &error.to_string())],
+                )
+            })?;
+            Ok((
+                String::from_utf8_lossy(&bytes).into_owned(),
+                messages.format(MessageId::NetlistCompareOnDisk, &[("name", &name)]),
+            ))
+        }
     }
+}
+
+/// The name of the source file at the logical path `path`, without its
+/// folders.
+#[must_use]
+pub fn source_file_name(path: &str) -> String {
+    path.rsplit('/').next().unwrap_or(path).to_owned()
 }
 
 /// The text of the open deck's file as it is on disk now.
@@ -305,7 +349,7 @@ fn put_comparison_in_front(
     left: CompareSide,
     right: CompareSide,
 ) {
-    netlist.comparison_sides = Some((left, right));
+    netlist.comparison_sides = Some((left.clone(), right.clone()));
     netlist.comparison_include = None;
     netlist.set_front(NetlistTab::Compare { left, right });
 }

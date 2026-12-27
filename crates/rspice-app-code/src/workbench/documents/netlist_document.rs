@@ -49,7 +49,7 @@ pub use comparison::{
     open_netlist_comparison, open_run_deck_snapshot_in, run_deck_snapshot_artifact_name_in,
     run_deck_snapshot_run_id_in, show_manual_run_input_in,
 };
-pub use comparison::{compare, compare_generated_revision, diff_line_counts};
+pub use comparison::{compare, compare_generated_revision, diff_line_counts, source_file_name};
 pub use diagnostics::DiagnosticSeverity;
 pub use editor::show as show_editor;
 pub(crate) use editor::{bring_findings_current, is_missing_file_finding, poll_findings};
