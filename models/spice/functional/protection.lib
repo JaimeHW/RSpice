@@ -20,12 +20,12 @@ CP A B {CP}
 * melting and an overload I above 1.026*IRATED melts it after
 * -T*ln(1-(IRATED/I)^2/0.95), which tends to I2T/I^2 as the overload grows.
 * Once the heat reaches I2T the element opens: over TARC its resistance rises
-* from RCOLD to ROPEN, and the integral that opens it never falls, so it stays
-* open after the current stops. A transient starts with the element cold, and
-* .op, .dc and .ac take it as intact at any current. The heat ripples on AC, so
-* a fuse whose I2T is under 0.032 s times IRATED^2 melts just below its rated
-* current at 50 Hz. Nothing limits the voltage across the opening element. The
-* defaults are a 1 A fast-acting fuse.
+* from RCOLD to ROPEN, and the integral that opens it never falls, so once a
+* thousandth of the way it stays open after the current stops. A transient
+* starts with the element cold, and .op, .dc and .ac take it as intact at any
+* current. The heat ripples on AC, so a fuse whose I2T is under 0.032 s times
+* IRATED^2 melts just below its rated current at 50 Hz. Nothing limits the
+* voltage across the opening element. The defaults are a 1 A fast-acting fuse.
 .subckt RSPICE_FN_FUSE A B IRATED=1 I2T=0.5 RCOLD=0.1 ROPEN=1G TARC=100u
 .param RC={max(RCOLD,1u)} QM={max(I2T,1p)}
 VS A N1 0
@@ -34,7 +34,7 @@ BH 0 NTH I=I(VS)*I(VS)
 .ic V(NTH)=0
 CTH NTH 0 1
 RTH NTH 0 {0.95*QM/max(IRATED,1u)^2} NOISY=0
-BL NL 0 V=idt(max(stp(V(NTH)-QM), stp(V(NL))*stp(1-V(NL)))/{max(TARC,1n)})
+BL NL 0 V=idt(max(stp(V(NTH)-QM), stp(V(NL)-1m)*stp(1-V(NL)))/{max(TARC,1n)})
 RNL NL 0 1Meg NOISY=0
 .ends RSPICE_FN_FUSE
 
