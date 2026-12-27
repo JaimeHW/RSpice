@@ -112,7 +112,7 @@ impl Jfet {
             conducts: true,
             stores,
         };
-        let channel = self.channel_law(self.analysis_temperature());
+        let channel = self.channel_law(temperature);
         let gate_law = self.gate_law(temperature);
         let current = channel.at(0.0, 1.0);
         let finite = [

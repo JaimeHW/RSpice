@@ -350,6 +350,27 @@ fn classic_jfet_capacitance_is_continuous_and_has_no_reverse_bias_floor() {
 }
 
 #[test]
+fn jfet_instance_temperature_survives_the_transient_handoff() {
+    for instance in ["TEMP=87", "DTEMP=60"] {
+        let netlist = Netlist::parse(&format!(
+            "Static JFET bias\nVg g 0 -0.5\nVd d 0 3\nJ1 d g 0 jm {instance}\n\
+             .model jm NJF(VTO=-2 BETA=1m VTOTC=0.01 IS=0)\n.end\n"
+        ))
+        .unwrap();
+        let result = engine().run_tran(&netlist, 10e-6, 1e-6).unwrap();
+        let drain = result.try_branch_current_waveform_named("Vd").unwrap();
+        // At 87 C, VTO = -1.4 V and Id = BETA * (Vgs - VTO)^2.
+        assert!(drain.len() > 1);
+        for (&time, &current) in result.time.iter().zip(drain.iter()) {
+            assert!(
+                (current + 810e-6).abs() < 1e-10,
+                "{instance} {time} {current}"
+            );
+        }
+    }
+}
+
+#[test]
 fn classic_jfet_transient_delivers_the_analytic_charge_on_every_step() {
     use rspice_core::engine::SpiceDialect;
     use rspice_core::numerics::integration::IntegrationMethod;
