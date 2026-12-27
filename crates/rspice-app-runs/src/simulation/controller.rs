@@ -312,6 +312,11 @@ pub struct SimulationController {
     point_families: crate::simulation::point_family::PointFamilyRegistry,
     /// The completion whose result is being converted away from the frame.
     finishing: Option<completion::Finishing>,
+    /// What the followed transient had solved when it was stopped or failed,
+    /// converted, until its ending is taken.
+    partial: Option<completion::Converted>,
+    /// How the view shows that partial result, until the run has kept it.
+    partial_view: Option<completion::KeptView>,
     /// The ended run some of whose tasks are running again in it, as it was
     /// before they began.
     filling: Option<run_again::Filling>,
@@ -395,6 +400,23 @@ fn task_result<'a>(
     })
 }
 
+/// What a partial result says of a task the reader stopped.
+const ABORTED_BY_USER: &str = "Simulation aborted by user";
+
+/// Take the outputs that are one number, and those that could not be had,
+/// from the partial result of a stopped task. A maximum or a delay of the
+/// part it solved is not the circuit's, and an output without a value would
+/// count the task as a point that failed its specification.
+fn forget_figures(analysis: &mut AnalysisResult) {
+    use rspice_results::saved_output::SavedOutputMaterializationStatus as Status;
+    analysis.saved_output_receipts.retain(|receipt| {
+        !matches!(
+            receipt.status,
+            Status::Evaluated { .. } | Status::Unavailable { .. }
+        )
+    });
+}
+
 /// What a run keeps in the place of a task Stop ended with nothing to keep,
 /// where a finished task follows it. It has no value for any of the test's
 /// outputs, so a specification does not count it as a point that failed.
@@ -449,6 +471,8 @@ impl SimulationController {
             execution_artifacts: HashMap::new(),
             point_families: crate::simulation::point_family::PointFamilyRegistry::default(),
             finishing: None,
+            partial: None,
+            partial_view: None,
             filling: None,
             looked_over: None,
             view_current_for: None,
@@ -537,8 +561,12 @@ impl SimulationController {
                     // that had finished follow it into the run; the run is
                     // sealed after the last of them. Tasks running again in
                     // a run leave it as it was, so none of them is kept.
+                    let filling = self.filling.is_some();
+                    if filling {
+                        self.runner.keep_partial_transients(false);
+                    }
                     self.stop_unfinished_tasks();
-                    if self.filling.is_some() {
+                    if filling {
                         self.clear_pending_tasks();
                     }
                     self.active_monte_carlo = None;
@@ -840,6 +868,10 @@ impl SimulationController {
         // storage budget as they write it.
         self.runner
             .begin_storage_budget(dispatched_save_policy.maximum_storage_bytes());
+        // A transient that is stopped or fails keeps its waveforms so far, where the plan
+        // asks for them.
+        self.runner
+            .keep_partial_transients(dispatched_save_policy.retain_failure_diagnostics());
         // One guard on the drive the run's results go to: every task pauses where the drive
         // comes down to the reserve Preferences keep, until it is resumed or stopped.
         self.begin_disk_guard(model.preferences.disk_reserve_bytes());
@@ -1051,6 +1083,8 @@ impl SimulationController {
         if let Some(finishing) = self.finishing.take() {
             self.release(finishing);
         }
+        self.partial = None;
+        self.partial_view = None;
 
         let interrupted = self.current_run_id.filter(|run_sequence| {
             model
@@ -1550,10 +1584,49 @@ impl SimulationController {
         self.finish_simulation_batch(state);
     }
 
+    /// The analysis the followed task runs and the name it goes by, or
+    /// `analysis_type` and `label` where neither is known.
+    fn followed_analysis(
+        &self,
+        analysis_type: AnalysisType,
+        label: &str,
+    ) -> (AnalysisType, String) {
+        let (spec, config) = (self.current_spec.as_ref(), self.current_config.as_ref());
+        let analysis_type = spec
+            .map(|spec| self.spec_to_analysis_type(spec))
+            .or_else(|| config.map(|config| self.config_to_analysis_type(config)))
+            .unwrap_or(analysis_type);
+        let label = self
+            .current_analysis_label
+            .as_deref()
+            .or_else(|| spec.map(Self::analysis_name_for_spec))
+            .or_else(|| config.map(|config| self.analysis_name(config)))
+            .unwrap_or(label)
+            .to_owned();
+        (analysis_type, label)
+    }
+
+    /// Whether anything of what the followed task had solved is there for
+    /// its run to keep, and the run keeps it.
+    fn holds_partial(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let previewed = self.live_segment.rows().is_some();
+        #[cfg(target_arch = "wasm32")]
+        let previewed = false;
+        self.current_save_policy.retain_failure_diagnostics()
+            && (self.partial.is_some() || previewed || !self.live_transient.is_empty())
+    }
+
     /// The followed task as a task stopped with nothing to keep, where the
-    /// run keeps a finished task after it.
-    fn stopped_in_its_place(&mut self) -> Option<AnalysisResult> {
-        if self.pending_analyses.is_empty() {
+    /// run keeps a finished task after it or would otherwise be left with
+    /// the live plot of a task whose waveforms it does not keep.
+    fn stopped_in_its_place(&mut self, model: &Model) -> Option<AnalysisResult> {
+        let previewed = !self.current_save_policy.retain_failure_diagnostics()
+            && self
+                .target_run_id()
+                .and_then(|run| model.simulation.retained.run_by_sequence(run))
+                .is_some_and(|run| run.analyses.iter().any(|kept| kept.is_live_partial()));
+        if self.pending_analyses.is_empty() && !previewed {
             return None;
         }
         let analysis_type = self.spec_to_analysis_type(self.current_spec.as_ref()?);
@@ -1725,14 +1798,15 @@ impl SimulationController {
         {
             errors.push(error);
         }
-        // A checkpoint can be the only retained evidence when no transient
-        // prefix exists, or when the full terminal result exceeded the budget.
-        // Seal it as interrupted instead of leaving a stale running marker.
+        // A live plot can be all the run has of a task that ended: with the
+        // checkpoint it took, or because its result went past the budget.
+        // It ends with its task: a save drops the samples of a task still
+        // marked running, and its row would say so for good.
         for analysis in &mut run.analyses {
-            if analysis.is_live_partial() && analysis.transient_checkpoint.is_some() {
+            if analysis.is_live_partial() {
                 analysis.error_message = Some(
                     if self.stopped_short || terminal == Some(SimulationRunLifecycle::Aborted) {
-                        "Simulation aborted by user"
+                        ABORTED_BY_USER
                     } else {
                         "Transient ended before its result could be retained"
                     }
@@ -2221,12 +2295,21 @@ impl SimulationController {
     }
 
     fn partial_failure_analysis(
-        &self,
+        &mut self,
         analysis_type: AnalysisType,
         label: &str,
         error: impl Into<String>,
         provenance: AnalysisResultProvenance,
     ) -> AnalysisResult {
+        // Every row the task solved, converted as a result is.
+        if let Some(converted) = self.partial.take() {
+            let (mut analysis, view) = converted.into_kept(provenance.source_instance_id());
+            analysis.success = false;
+            analysis.error_message = Some(error.into());
+            analysis.provenance = Some(provenance);
+            self.partial_view = Some(view);
+            return analysis;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let rows = self.live_segment.rows();
         #[cfg(target_arch = "wasm32")]
@@ -2238,8 +2321,8 @@ impl SimulationController {
         } else {
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut analysis = self.live_transient.source_analysis(analysis_type, label);
-            // The rows a run that wrote its segment had written when it stopped, thinned as
-            // the live history of any other run is: the segment of a run that failed is not kept.
+            // The rows last read of a run whose segment could not be kept, thinned as the live
+            // history of any other run is.
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(rows) = rows
                 && analysis.waveforms.is_empty()
@@ -2258,6 +2341,7 @@ impl SimulationController {
             analysis
         };
         analysis.provenance = Some(provenance);
+        self.materialize_current_saved_outputs(&mut analysis);
         analysis
     }
 

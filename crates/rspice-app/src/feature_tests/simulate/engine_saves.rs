@@ -153,6 +153,95 @@ fn a_missing_duty_cycle_stays_unavailable_after_reopening_and_fails_yield() {
     assert_eq!((results[0].pass_count, results[0].total_runs), (1, 2));
 }
 
+/// F5, and Stop once the run's transient is under way, framed until the run
+/// has ended.
+fn stopped_run(e: &mut Engineer) -> SimulationRun {
+    use rspice_app_state::state::SimulationRunLifecycle;
+    use std::time::{Duration, Instant};
+
+    e.key(egui::Key::F5, egui::Modifiers::NONE);
+    let started = Instant::now();
+    let mut pressed = false;
+    loop {
+        e.step(Vec::new());
+        let simulation = &mut e.replay.app.state.model.simulation;
+        let under_way = simulation
+            .execution
+            .started_tasks
+            .iter()
+            .any(|task| task.progress.is_some_and(|at| at > 0.01));
+        if under_way && !pressed {
+            pressed = true;
+            simulation
+                .request_abort_active_run()
+                .expect("the run is stoppable");
+        }
+        if let Some(run) = simulation.retained.runs.first()
+            && run.lifecycle.is_terminal()
+        {
+            assert_eq!(run.lifecycle, SimulationRunLifecycle::Aborted);
+            return run.clone();
+        }
+        assert!(started.elapsed() < Duration::from_secs(120), "the run ends");
+    }
+}
+
+/// Stop pressed on a transient keeps the waveforms it had solved, all of
+/// them and at every point, and the project opened again has them: what the
+/// save choice for failed and stopped runs promises. With the choice off
+/// none are kept, not even the live plot's. An output that is one number is
+/// not read off the part that was solved, nor counted as one without a
+/// value.
+#[test]
+fn a_stopped_transient_keeps_its_waveforms_with_the_project_where_the_plan_asks() {
+    for keeps in [true, false] {
+        let mut e = Engineer::new_project("stopped-run");
+        divider_from(&mut e, sine_source);
+        e.transient("10n", "20m");
+        add_output(&mut e, "peak", "max(V(in))");
+        save_policy(&mut e, |policy| policy.retain_failure_diagnostics = keeps);
+        let run = stopped_run(&mut e);
+        let reopened = e.reopened();
+        let stored = reopened
+            .state
+            .model
+            .simulation
+            .retained
+            .runs
+            .iter()
+            .find(|stored| stored.run_id == run.run_id)
+            .expect("the run reopens");
+        let read = |run: &SimulationRun| {
+            run.analyses
+                .iter()
+                .flat_map(|analysis| {
+                    assert!(!analysis.is_live_partial(), "nothing of it is running");
+                    assert!(
+                        analysis
+                            .saved_output_receipts
+                            .iter()
+                            .all(|receipt| receipt.name != "peak"),
+                        "{:?}",
+                        analysis.saved_output_receipts
+                    );
+                    &analysis.waveforms
+                })
+                .map(|waveform| {
+                    let values = waveform.y.read_whole().expect("the samples are read");
+                    (waveform.name.clone(), values.to_vec())
+                })
+                .collect::<Vec<_>>()
+        };
+        let kept = read(&run);
+        assert_eq!(!kept.is_empty(), keeps, "kept as the plan asks");
+        assert!(
+            kept.iter().all(|(_, values)| values.len() > 1000),
+            "every point is kept"
+        );
+        assert_eq!(read(stored), kept, "the project has what the run kept");
+    }
+}
+
 /// An enabled AC analysis, its defaults, added to the plan.
 fn add_ac(e: &mut Engineer) {
     use rspice_app_state::product::AnalysisInstanceId;

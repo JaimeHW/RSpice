@@ -14,6 +14,11 @@ impl SimulationController {
         export_io: &(impl ExportWorkflowIo + ?Sized),
         result: Result<crate::simulation::SimulationResult, SimulationError>,
     ) {
+        if let Err(error) = &result
+            && let Some(conversion) = self.partial_conversion(&*state, error)
+        {
+            self.partial = Some(conversion.convert(|_| {}));
+        }
         if let Some((head, conversion)) = self.begin_completion(state, result) {
             let converted = self.convert_here(conversion);
             self.end_completion(state, export_io, head, converted);
@@ -30,6 +35,27 @@ impl SimulationController {
         export_io: &(impl ExportWorkflowIo + ?Sized),
         result: Result<crate::simulation::SimulationResult, SimulationError>,
     ) {
+        // What a transient had solved when it ended is as large as a result,
+        // and is converted as one; its ending is taken once it has been.
+        let result = match result {
+            Err(error) => match self.partial_conversion(&*state, &error) {
+                Some(conversion) => match convert_off_frame(conversion) {
+                    Ok(converting) => {
+                        self.finishing = Some(Finishing {
+                            ending: Ending::Partial(error),
+                            converting,
+                        });
+                        return;
+                    }
+                    Err(conversion) => {
+                        self.partial = Some(conversion.convert(|_| {}));
+                        Err(error)
+                    }
+                },
+                None => Err(error),
+            },
+            solved => solved,
+        };
         let Some((head, conversion)) = self.begin_completion(state, result) else {
             return;
         };
@@ -42,7 +68,10 @@ impl SimulationController {
         } else {
             match convert_off_frame(conversion) {
                 Ok(converting) => {
-                    self.finishing = Some(Finishing { head, converting });
+                    self.finishing = Some(Finishing {
+                        ending: Ending::Result(Box::new(head)),
+                        converting,
+                    });
                     return;
                 }
                 Err(conversion) => *conversion,
@@ -68,7 +97,16 @@ impl SimulationController {
         }
         match finishing.converting.join() {
             Ok(converted) => {
-                self.end_completion(state, export_io, finishing.head, converted);
+                match finishing.ending {
+                    Ending::Result(head) => {
+                        self.end_completion(state, export_io, *head, converted);
+                    }
+                    Ending::Partial(error) => {
+                        self.partial = Some(converted);
+                        // An ending is taken whole, and leaves nothing to convert.
+                        let _ = self.begin_completion(state, Err(error));
+                    }
+                }
                 false
             }
             // A conversion that failed fails the frame.
@@ -89,6 +127,35 @@ impl SimulationController {
                 families.capture_result(instance, analysis);
             }
         })
+    }
+
+    /// What the task had solved when it ended with `error`, with what
+    /// converting it into the run's analysis takes, where the run keeps the
+    /// waveforms of a task that is stopped or fails.
+    fn partial_conversion(
+        &mut self,
+        state: &impl RunHost,
+        error: &SimulationError,
+    ) -> Option<Conversion> {
+        let partial = self.runner.take_partial_transient()?;
+        if !self.current_save_policy.retain_failure_diagnostics() {
+            return None;
+        }
+        let stopped = matches!(error, SimulationError::Aborted);
+        let message = if stopped {
+            ABORTED_BY_USER.to_owned()
+        } else {
+            Self::limit_refusal(state, error).unwrap_or_else(|| error.sentence())
+        };
+        let (analysis_type, label) = self.followed_analysis(AnalysisType::Transient, "Transient");
+        self.forget_released_segments(state);
+        // The run did not reach its stop time for want of storage: it says
+        // what ended it.
+        let _ = self.note_results_store(&partial, &label, self.target_run_id());
+        let mut conversion = self.conversion(partial, analysis_type, &label, Some(message));
+        conversion.label = label;
+        conversion.stopped = stopped;
+        Some(conversion)
     }
 
     /// What converting `result` into the run's analysis takes, owned so it
@@ -136,6 +203,7 @@ impl SimulationController {
                 .then(|| self.current_deck_outputs.clone()),
             provenance: self.current_provenance.clone(),
             monte_carlo_draws,
+            stopped: false,
         }
     }
 
@@ -333,54 +401,26 @@ impl SimulationController {
             Err(SimulationError::Aborted) => {
                 log::info!("Analysis aborted; retaining any accepted transient prefix");
                 self.stopped_short = true;
-                let partial = if self.live_transient.is_empty()
-                    || !self.current_save_policy.retain_failure_diagnostics()
-                {
-                    None
-                } else {
-                    let analysis_type = self
-                        .current_spec
-                        .as_ref()
-                        .map(|spec| self.spec_to_analysis_type(spec))
-                        .or_else(|| {
-                            self.current_config
-                                .as_ref()
-                                .map(|config| self.config_to_analysis_type(config))
-                        })
-                        .unwrap_or(AnalysisType::Transient);
-                    let label = self
-                        .current_analysis_label
-                        .clone()
-                        .or_else(|| {
-                            self.current_spec
-                                .as_ref()
-                                .map(|spec| Self::analysis_name_for_spec(spec).to_owned())
-                        })
-                        .or_else(|| {
-                            self.current_config
-                                .as_ref()
-                                .map(|config| self.analysis_name(config).to_owned())
-                        })
-                        .unwrap_or_else(|| "Transient".to_owned());
+                let partial = if self.holds_partial() {
+                    let (analysis_type, label) =
+                        self.followed_analysis(AnalysisType::Transient, "Transient");
                     self.current_provenance.take().map(|provenance| {
-                        self.partial_failure_analysis(
+                        let mut analysis = self.partial_failure_analysis(
                             analysis_type,
                             &label,
-                            "Simulation aborted by user",
+                            ABORTED_BY_USER,
                             provenance,
-                        )
+                        );
+                        forget_figures(&mut analysis);
+                        analysis
                     })
+                } else {
+                    None
                 };
-                let partial = partial.map(|mut analysis| {
-                    self.materialize_current_saved_outputs(&mut analysis);
-                    analysis
-                });
                 // The finished tasks after this one are kept behind it, so
                 // it keeps its place in the run even with nothing to keep.
-                let kept = partial.or_else(|| self.stopped_in_its_place());
-                let errors =
-                    self.seal_failed_run(state.model_mut(), self.target_run_id(), kept, None);
-                self.report_seal_errors(state.model_mut(), errors);
+                let kept = partial.or_else(|| self.stopped_in_its_place(state.model()));
+                self.seal_ended_task(state, kept);
                 if self.pending_analyses.is_empty() {
                     self.finish_simulation_batch(state);
                 } else {
@@ -447,7 +487,6 @@ impl SimulationController {
                             .map(|cfg| self.config_to_analysis_type(cfg))
                     })
                     .unwrap_or(AnalysisType::DcOp);
-                let target_run_id = self.target_run_id();
                 let failed_analysis = if let Some(provenance) = self.current_provenance.take() {
                     let mut analysis =
                         self.partial_failure_analysis(failed_type, &failed_label, why, provenance);
@@ -458,7 +497,6 @@ impl SimulationController {
                         }
                         _ => None,
                     };
-                    self.materialize_current_saved_outputs(&mut analysis);
                     Some(analysis)
                 } else {
                     self.run_line(
@@ -470,9 +508,7 @@ impl SimulationController {
                     );
                     None
                 };
-                let errors =
-                    self.seal_failed_run(state.model_mut(), target_run_id, failed_analysis, None);
-                self.report_seal_errors(state.model_mut(), errors);
+                self.seal_ended_task(state, failed_analysis);
 
                 // Continue with remaining analyses (commercial behavior: don't abort batch)
                 if !self.pending_analyses.is_empty() {
@@ -489,6 +525,64 @@ impl SimulationController {
             }
         }
         None
+    }
+
+    /// Keep `ended`, what is left of a task that was stopped or failed, in
+    /// its run, and show it.
+    fn seal_ended_task(&mut self, state: &mut impl RunHost, ended: Option<AnalysisResult>) {
+        let run_id = self.target_run_id();
+        let errors = self.seal_failed_run(state.model_mut(), run_id, ended, None);
+        let kept = errors.is_empty();
+        self.report_seal_errors(state.model_mut(), errors);
+        if let (Some(view), Some(run_id)) = (self.partial_view.take(), run_id) {
+            self.show_kept(state, run_id, Some(view).filter(|_| kept));
+        }
+    }
+
+    /// Show what the last completion left of the run: the analysis it kept
+    /// from the view's copy built with it, letting go of what the view showed
+    /// away from the frame.
+    fn show_kept(&mut self, state: &mut impl RunHost, run_id: u64, view: Option<KeptView>) {
+        let (index, shown, looked_over) = match view {
+            Some(view) => {
+                let index = state
+                    .model()
+                    .simulation
+                    .retained
+                    .run_by_sequence(run_id)
+                    .and_then(|run| {
+                        run.analyses.iter().rposition(|analysis| {
+                            analysis.provenance.as_ref().is_some_and(|provenance| {
+                                provenance.source_instance_id() == view.instance
+                            })
+                        })
+                    });
+                (index, view.shown, view.looked_over)
+            }
+            None => (None, None, None),
+        };
+        // What looking the result over found is the kept analysis's; the
+        // viewers are told once this frame has changed the runs for the last
+        // time.
+        if let (Some(index), Some(looked_over)) = (index, looked_over)
+            && let Some(run) = state.model().simulation.retained.run_by_sequence(run_id)
+        {
+            self.looked_over = Some(looked_over.found_of(run, index));
+        }
+        match (index, shown) {
+            (Some(index), Some(shown)) => {
+                let previous = state
+                    .model_mut()
+                    .simulation
+                    .refresh_run_samples_with(run_id, index, shown);
+                self.release(previous);
+            }
+            (_, shown) => {
+                state.model_mut().simulation.refresh_run_samples(run_id);
+                self.release(shown);
+            }
+        }
+        self.view_current_for = Some(run_id);
     }
 
     /// Keep a converted result in its run, show it, and go on to the run's
@@ -626,48 +720,22 @@ impl SimulationController {
             self.report_seal_errors(state.model_mut(), errors);
         }
 
-        // Display the just-completed analysis from the view's copy built with
-        // it, letting go of what the view showed away from the frame.
-        match target_run_id {
-            Some(run_id) => {
-                let index = retained.and_then(|instance| {
-                    state
-                        .model()
-                        .simulation
-                        .retained
-                        .run_by_sequence(run_id)?
-                        .analyses
-                        .iter()
-                        .rposition(|analysis| {
-                            analysis.provenance.as_ref().is_some_and(|provenance| {
-                                provenance.source_instance_id() == instance
-                            })
-                        })
-                });
-                // What looking the result over found is the kept analysis's;
-                // the viewers are told once this frame has changed the runs
-                // for the last time.
-                if let (Some(index), Some(looked_over)) = (index, looked_over)
-                    && let Some(run) = state.model().simulation.retained.run_by_sequence(run_id)
-                {
-                    self.looked_over = Some(looked_over.found_of(run, index));
-                }
-                match (index, shown) {
-                    (Some(index), Some(shown)) => {
-                        let previous = state
-                            .model_mut()
-                            .simulation
-                            .refresh_run_samples_with(run_id, index, shown);
-                        self.release(previous);
-                    }
-                    (_, shown) => {
-                        state.model_mut().simulation.refresh_run_samples(run_id);
-                        self.release(shown);
-                    }
-                }
-                self.view_current_for = Some(run_id);
+        // Display the just-completed analysis.
+        match (target_run_id, retained) {
+            (Some(run_id), Some(instance)) => self.show_kept(
+                state,
+                run_id,
+                Some(KeptView {
+                    instance,
+                    shown,
+                    looked_over,
+                }),
+            ),
+            (Some(run_id), None) => {
+                self.show_kept(state, run_id, None);
+                self.release(shown);
             }
-            None => self.release(shown),
+            (None, _) => self.release(shown),
         }
 
         // The run reached its plan's storage budget: the analyses it
@@ -819,6 +887,8 @@ pub(super) struct Conversion {
     provenance: Option<AnalysisResultProvenance>,
     /// What the task's trial drew, where it solved one.
     monte_carlo_draws: Option<rspice_results::monte_carlo_draws::MonteCarloDraws>,
+    /// The result is what a task the reader stopped had solved.
+    stopped: bool,
 }
 
 /// A converted result, the view's copy of its waveforms when that copy is
@@ -830,6 +900,30 @@ pub(super) struct Converted {
     looked_over: Option<LookedOver>,
     /// Whether keeping it has samples to put in the results store.
     samples: super::Samples,
+}
+
+/// How the view shows an analysis its run has just kept.
+pub(super) struct KeptView {
+    /// The task the analysis is the result of.
+    instance: crate::product::AnalysisInstanceId,
+    shown: Option<ShownWaveforms>,
+    looked_over: Option<LookedOver>,
+}
+
+impl Converted {
+    /// The analysis for the run to keep as the task `instance`'s, and how the
+    /// view shows it.
+    pub(super) fn into_kept(
+        self,
+        instance: crate::product::AnalysisInstanceId,
+    ) -> (AnalysisResult, KeptView) {
+        let view = KeptView {
+            instance,
+            shown: self.shown,
+            looked_over: self.looked_over,
+        };
+        (self.analysis, view)
+    }
 }
 
 /// What the frames that show a finished result would otherwise work out of
@@ -951,6 +1045,9 @@ impl Conversion {
             self.save_policy,
             &self.contracts,
         );
+        if self.stopped {
+            forget_figures(&mut analysis);
+        }
         if let Some(outputs) = &self.deck_outputs {
             for waveform in &mut analysis.waveforms {
                 waveform.visible = outputs.plots(&waveform.name);
@@ -975,9 +1072,18 @@ impl Conversion {
     }
 }
 
+/// What a completion goes on with once its conversion is done.
+enum Ending {
+    /// The task came to its result: what it said before the conversion.
+    Result(Box<CompletionHead>),
+    /// The task was stopped or failed, with this error, and what it had
+    /// solved is being converted.
+    Partial(SimulationError),
+}
+
 /// A completion whose result is being converted away from the frame.
 pub(super) struct Finishing {
-    head: CompletionHead,
+    ending: Ending,
     converting: std::thread::JoinHandle<Converted>,
 }
 

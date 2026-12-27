@@ -1091,6 +1091,8 @@ mod transient_checkpoint;
 mod autonomous_periodic;
 #[cfg(not(target_arch = "wasm32"))]
 mod disk_pause;
+#[cfg(not(target_arch = "wasm32"))]
+mod partial_results;
 mod periodic_ac_carrier;
 mod periodic_own_dc_solve;
 mod periodic_port_noise;

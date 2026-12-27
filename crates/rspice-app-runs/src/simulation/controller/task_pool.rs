@@ -192,7 +192,8 @@ impl TaskPool {
     }
 
     /// Stop `runner`'s task, and keep the runner until its thread ends.
-    pub(super) fn stop(&mut self, runner: SimulationRunner) {
+    pub(super) fn stop(&mut self, mut runner: SimulationRunner) {
+        runner.keep_partial_transients(false);
         runner.abort();
         self.stopping.push(runner);
     }
