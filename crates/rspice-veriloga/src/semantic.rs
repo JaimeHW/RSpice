@@ -2354,6 +2354,9 @@ impl SemanticAnalyzer {
             }
             if let Some(range) = &mut expanded.range {
                 local_defaults.expand_range(range)?;
+                if !expanded.dimensions.is_empty() {
+                    self.normalize_range_operands(range)?;
+                }
             }
             // Readonly local dependencies become typed expressions over public
             // slots. They never become independently overridable parameters.
@@ -2701,21 +2704,7 @@ impl SemanticAnalyzer {
             {
                 let mut range = range.clone();
                 local_defaults.expand_range(&mut range)?;
-                for bound in &mut range.bounds {
-                    bound.lower = bound
-                        .lower
-                        .as_ref()
-                        .map(|e| self.normalize_integer_expression(e))
-                        .transpose()?;
-                    bound.upper = bound
-                        .upper
-                        .as_ref()
-                        .map(|e| self.normalize_integer_expression(e))
-                        .transpose()?;
-                }
-                for excluded in &mut range.exclude {
-                    *excluded = self.normalize_integer_expression(excluded)?;
-                }
+                self.normalize_range_operands(&mut range)?;
                 self.check_range_arithmetic(parameter, &range, &param_names)?;
                 let range = self.parse_range(&range, &param_names);
                 if let Some((min, max)) = range
@@ -12507,6 +12496,22 @@ impl SemanticAnalyzer {
                 )),
                 expr.span(),
             )));
+        }
+        Ok(())
+    }
+
+    /// A range endpoint or exclusion is a numeric expression, independent
+    /// of the storage width of the parameter under test.
+    fn normalize_range_operands(&self, range: &mut ParameterRange) -> CompileResult<()> {
+        let operands = range
+            .bounds
+            .iter_mut()
+            .flat_map(|bound| [bound.lower.as_mut(), bound.upper.as_mut()])
+            .flatten()
+            .chain(&mut range.exclude);
+        for value in operands {
+            let sized = self.size_analog_operands(value, ValueType::Real);
+            *value = self.normalize_integer_expression(sized.as_ref().unwrap_or(value))?;
         }
         Ok(())
     }

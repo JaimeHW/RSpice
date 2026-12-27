@@ -20,6 +20,37 @@ fn integer_parameter_defaults_and_overrides_use_numeric_assignment_conversion() 
 }
 
 #[test]
+fn packed_range_endpoints_and_exclusions_are_sized_before_validation() {
+    // The eight-bit sum wraps to one at the numeric comparison boundary.
+    for range in ["from [8'd255+8'd2:inf)", "from (-inf:8'd255+8'd2]"] {
+        let model = DeviceFixture::compile(&format!(
+            "module m(p); inout p; electrical p;
+             parameter real x=1.0 {range};
+             parameter real a[0:0]='{{1.0}} {range};
+             analog I(p)<+x+a[0]; endmodule"
+        ));
+        let mut device = model.device("X", &[1]);
+        assert_eq!(device.try_evaluate().unwrap(), [2.0]);
+    }
+
+    let model = DeviceFixture::compile(
+        "module m(p); inout p; electrical p;
+         parameter integer k=0;
+         parameter real x=1.0 exclude ((k?8'd255:8'd253)+8'd2);
+         analog I(p)<+x; endmodule",
+    );
+    let mut device = model.device("X", &[1]);
+    device.try_set_parameter("k", 1.0).unwrap();
+    assert!(device.try_resolve_parameter_defaults().is_err());
+
+    let invalid = "module m(p); inout p; electrical p;
+                   parameter real a[0:0]='{1.0} exclude (8'd255+8'd2);
+                   analog I(p)<+a[0]; endmodule";
+    let error = VerilogACompiler::default().compile(invalid).unwrap_err();
+    assert!(error.to_string().contains("a[0]"), "{error}");
+}
+
+#[test]
 fn instance_overrides_precede_default_range_validation() {
     let model = DeviceFixture::compile(
         "module required_parameter(p,n); inout p,n; electrical p,n; parameter real gain=0 from (0:inf); parameter integer derived=1.0/gain; analog I(p,n)<+derived*gain*V(p,n); endmodule",
