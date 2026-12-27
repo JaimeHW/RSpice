@@ -319,6 +319,96 @@ fn invalid_casts_fail_before_a_process_can_run() {
 }
 
 #[test]
+fn enum_literals_and_aliases_keep_nominal_identity_and_four_state_values() {
+    let source = r#"package fsm;
+        typedef enum logic [2:0] {IDLE=1, ACTIVE, ERROR=3'b1xz} state_t;
+    endpackage
+    module m;
+        import fsm::state_t;
+        import fsm::ACTIVE;
+        typedef state_t alias_t;
+        alias_t state=fsm::IDLE;
+        state_t saved;
+        enum {ZERO, ONE, TWO, THREE} count;
+        typedef enum logic signed [2:0] {NEG=-2, NEXT, REST} sign_t;
+        sign_t signed_state;
+        logic [7:0] copied;
+        logic [8:0] transitions='0;
+        logic [3:0] result;
+        initial begin
+            begin : nested
+                int state;
+                state=42;
+            end
+            transitions[8:6]=state;
+            saved=ACTIVE;
+            state=1 ? saved : fsm::IDLE;
+            transitions[5:3]=state;
+            state=fsm::ERROR;
+            transitions[2:0]=state;
+            count=TWO;
+            signed_state=NEXT;
+            copied=signed_state;
+            saved=alias_t'(7);
+            result={$bits(count)==32, saved===7, count==2, signed_state<0};
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["copied", "transitions", "result"]),
+        ["11111111", "0010101xz", "1111"]
+    );
+}
+
+#[test]
+fn enum_definition_and_assignment_errors_do_not_disappear_on_truncation() {
+    let reject = |source: &str, expected: &str| {
+        let error = VerilogACompiler::default()
+            .prepare_testbench_roots(&[("bad.sv".into(), source.into())], SystemVerilog, None)
+            .and_then(|unit| unit.compile(Some("m")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(expected), "{source}: {error}");
+    };
+    for (values, reason) in [
+        ("logic [1:0]{A=1,B=1}", "duplicates"),
+        ("logic [1:0]{A=3,B}", "overflows"),
+        ("logic signed [1:0]{A=1,B}", "overflows"),
+        ("logic [2:0]{A=8}", "outside"),
+        ("logic [2:0]{A=-1}", "outside"),
+        ("logic [2:0]{A=2'b11}", "sized literal"),
+        ("logic [2:0]{A=1.5}", "integral"),
+        ("logic [1:0]{A='x,B}", "X or Z"),
+        ("bit [1:0]{A=2'b0z}", "two-state"),
+        ("logic [1:0]{A=2'bxz,B=2'bxz}", "duplicates"),
+    ] {
+        reject(
+            &format!("module m; typedef enum {values} e; endmodule"),
+            reason,
+        );
+        reject(
+            &format!("package p; typedef enum {values} e; endpackage module m; endmodule"),
+            reason,
+        );
+    }
+    for write in [
+        "initial a=0;",
+        "initial a=C;",
+        "initial a<=b;",
+        "assign a=b;",
+        "initial a=1?A:C;",
+        "e x=C;",
+        "initial begin : nested int A; a=A; end",
+    ] {
+        reject(
+            &format!(
+                "module m; typedef enum logic {{A,B}} e; typedef enum logic {{C,D}} f; e a; f b; {write} endmodule"
+            ),
+            "same enum",
+        );
+    }
+}
+
+#[test]
 fn named_casts_resolve_before_size_casts_without_evaluating_a_type() {
     let source = r#"package types;
         localparam int W=5;

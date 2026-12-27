@@ -7,16 +7,23 @@ impl Parser<'_> {
         self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("typedef")
     }
 
-    pub(super) fn parse_typedef(&mut self) -> Result<SvTypedef, ParseError> {
+    pub(super) fn parse_typedef(
+        &mut self,
+        parameters: &mut Vec<ParameterDecl>,
+    ) -> Result<SvTypedef, ParseError> {
         let start = self.current_span();
         self.advance();
-        let data = self.parse_named_data_type()?;
+        let data = if self.at_enum() {
+            self.parse_enum_type(parameters)?
+        } else {
+            self.parse_named_data_type()?
+        };
         let name = self.expect_identifier("typedef name")?.into();
         let span = start.extend(self.expect(TokenKind::Semicolon)?.span);
         Ok(SvTypedef { name, data, span })
     }
 
-    fn parse_named_data_type(&mut self) -> Result<SvTypeSpec, ParseError> {
+    pub(super) fn parse_named_data_type(&mut self) -> Result<SvTypeSpec, ParseError> {
         let span = self.current_span();
         let integral = match self.current().kind {
             TokenKind::Reg => SvIntegralType::Logic,
@@ -34,6 +41,7 @@ impl Parser<'_> {
                     self.parse_signedness()
                 };
                 return Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+                    enumeration: None,
                     integral: SvIntegralType::Logic,
                     signedness,
                     range: Some(digital_routines::fixed_range(
@@ -50,6 +58,7 @@ impl Parser<'_> {
         self.advance();
         let (signedness, range) = self.sv_integral_shape(integral, span)?;
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            enumeration: None,
             integral,
             signedness,
             range,

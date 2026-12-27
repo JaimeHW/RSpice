@@ -1752,6 +1752,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<AnalyzedModule> {
         crate::compile_stack::reading_module(&module.name, module.span);
         self.sv_types = module.sv_types.clone();
+        crate::canonical_ir::digital_lower::validate_enums(module)?;
         let substituted = string_parameters::substituted(module)?;
         let module = substituted.as_ref().unwrap_or(module);
         self.string_parameter_values = string_parameters::closed_values(module)?;

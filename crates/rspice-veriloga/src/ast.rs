@@ -225,13 +225,30 @@ pub enum SvTypeSpec {
 
 #[derive(Debug, Clone)]
 pub struct SvPackedType {
+    /// The defining enum is nominal. Aliases of it share the same origin.
+    pub enumeration: Option<std::sync::Arc<SvEnumeration>>,
     pub integral: SvIntegralType,
     pub signedness: Signedness,
     pub range: Option<VectorRange>,
 }
 
+#[derive(Debug)]
+pub struct SvEnumeration {
+    pub span: Span,
+    pub members: Vec<SvEnumMember>,
+}
+
+#[derive(Debug)]
+pub struct SvEnumMember {
+    pub name: SmolStr,
+    pub span: Span,
+    pub implicit: bool,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct SvTypes {
+    /// Enumerators actually visible here, including scoped spellings.
+    pub enumerators: std::collections::BTreeMap<SmolStr, Span>,
     pub aliases: std::collections::BTreeMap<SmolStr, SvPackedType>,
     pub objects: std::collections::BTreeMap<SmolStr, SmolStr>,
 }

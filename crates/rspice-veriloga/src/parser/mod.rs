@@ -14,6 +14,7 @@ mod bits;
 mod config;
 mod digital;
 mod digital_routines;
+mod enums;
 mod gate_arrays;
 mod generate;
 mod hierarchical_names;
@@ -411,7 +412,14 @@ impl<'a> Parser<'a> {
                         .map(|import| Item::UnitItem(UnitItem::Import(import))),
                 );
             } else if self.at_typedef() {
-                items.push(Item::UnitItem(UnitItem::Typedef(self.parse_typedef()?)));
+                let mut parameters = Vec::new();
+                let ty = self.parse_typedef(&mut parameters)?;
+                items.push(Item::UnitItem(UnitItem::Typedef(ty)));
+                items.extend(
+                    parameters
+                        .into_iter()
+                        .map(|p| Item::UnitItem(UnitItem::Parameter(Box::new(p)))),
+                );
             } else if self.check(TokenKind::Nettype) {
                 items.push(Item::UnitItem(UnitItem::Nettype(
                     self.parse_nettype_declaration()?,
@@ -1318,7 +1326,10 @@ impl<'a> Parser<'a> {
                 let imports = self.parse_import_declaration()?;
                 module.imports.extend(imports);
             }
-            _ if self.at_typedef() => module.typedefs.push(self.parse_typedef()?),
+            _ if self.at_typedef() => module
+                .typedefs
+                .push(self.parse_typedef(&mut module.localparams)?),
+            _ if self.at_enum() => self.parse_enum_declaration(module)?,
             TokenKind::Nettype => {
                 let nettype = self.parse_nettype_declaration()?;
                 module.nettypes.push(nettype);

@@ -43,7 +43,9 @@ impl Parser<'_> {
                 }
                 TokenKind::Import => package.imports.extend(self.parse_import_declaration()?),
                 TokenKind::Nettype => package.nettypes.push(self.parse_nettype_declaration()?),
-                _ if self.at_typedef() => package.typedefs.push(self.parse_typedef()?),
+                _ if self.at_typedef() => package
+                    .typedefs
+                    .push(self.parse_typedef(&mut package.parameters)?),
                 TokenKind::Parameter | TokenKind::Localparam => {
                     package.parameters.extend(self.parse_parameter(&[])?);
                 }

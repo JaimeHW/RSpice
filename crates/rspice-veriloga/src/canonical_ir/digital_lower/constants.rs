@@ -661,6 +661,9 @@ fn fixed_assignment(
     lowerer.resize(block, value, width, false)
 }
 
+mod enums;
+pub(crate) use enums::validate_enums;
+
 fn resolve_one(
     name: &str,
     declaration: &ParameterDecl,

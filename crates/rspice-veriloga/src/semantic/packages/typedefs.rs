@@ -62,6 +62,26 @@ impl Unit {
         for decl in &d.typedefs {
             self.type_source(scope, decl)?;
         }
+        if d.typedefs.iter().any(|decl| decl.enumeration().is_some()) {
+            // Package constants are checked even if the importing module
+            // uses only a subset of the enumeration (or no member at all).
+            let mut parameters = Parameters::new(self);
+            for decl in &d.typedefs {
+                if let Some(enumeration) = decl.enumeration() {
+                    for member in &enumeration.members {
+                        if let Some(Declared::Parameter(value)) = d.own(&member.name) {
+                            parameters.add(member.name.clone(), scope, value)?;
+                        }
+                    }
+                }
+            }
+            let mut module = Module::new("$enum", d.span.unwrap_or(d.typedefs[0].span));
+            module.language = SourceLanguage::SystemVerilog;
+            module.typedefs = d.typedefs.clone();
+            module.localparams = parameters.finish();
+            module.digital_routines = d.functions.clone();
+            crate::canonical_ir::digital_lower::validate_enums(&module)?;
+        }
         Ok(())
     }
 
@@ -146,7 +166,21 @@ impl<'u> ModuleScope<'_, 'u> {
         scoped: &[((Scope<'u>, Declared<'u>), Span)],
     ) -> Result<Option<Arc<SvTypes>>, SemanticError> {
         let mut types = SvTypes::default();
+        let mut member = |scope, found, name: SmolStr| {
+            if let Declared::Parameter(parameter) = found
+                && let Some(enumeration) = self
+                    .unit
+                    .declarations(scope)
+                    .typedefs
+                    .iter()
+                    .filter_map(SvTypedef::enumeration)
+                    .find(|e| e.members.iter().any(|m| m.name == parameter.name))
+            {
+                types.enumerators.insert(name, enumeration.span);
+            }
+        };
         for (&name, &(scope, found)) in self.bound {
+            member(scope, found, name.into());
             if let Declared::Typedef(ty) = found {
                 types
                     .aliases
@@ -154,6 +188,9 @@ impl<'u> ModuleScope<'_, 'u> {
             }
         }
         for &((scope, found), _) in scoped {
+            if let Declared::Parameter(parameter) = found {
+                member(scope, found, scope.qualify(&parameter.name));
+            }
             if let Declared::Typedef(ty) = found {
                 let name = scope.qualify(&ty.name);
                 if let std::collections::btree_map::Entry::Vacant(entry) = types.aliases.entry(name)
@@ -165,6 +202,16 @@ impl<'u> ModuleScope<'_, 'u> {
         // Resolve local aliases in declaration order, including local
         // aliases of imported aliases. Keep parameter-dependent bounds.
         for decl in &self.module.typedefs {
+            if let Some(enumeration) = decl.enumeration() {
+                for item in &enumeration.members {
+                    if let Some(first) = types
+                        .enumerators
+                        .insert(item.name.clone(), enumeration.span)
+                    {
+                        return Err(duplicate(&item.name, first, item.span));
+                    }
+                }
+            }
             let data = match &decl.data {
                 SvTypeSpec::Integral(ty) => (**ty).clone(),
                 SvTypeSpec::Alias(target) => types
@@ -175,7 +222,7 @@ impl<'u> ModuleScope<'_, 'u> {
             };
             types.aliases.insert(decl.name.clone(), data);
         }
-        if types.aliases.is_empty() {
+        if types.aliases.is_empty() && types.enumerators.is_empty() {
             return Ok(None);
         }
         for net in &self.module.digital_nets {
@@ -203,6 +250,7 @@ impl<'u> ModuleScope<'_, 'u> {
 impl SvTypes {
     pub(super) fn apply(&self, module: &mut Module) -> Result<(), SemanticError> {
         let mut wires = BTreeSet::new();
+        let mut error_at = None;
         for port in &mut module.port_declarations {
             let Some(target) = &port.nettype else {
                 continue;
@@ -248,6 +296,13 @@ impl SvTypes {
                 net.signedness = data.signedness;
                 true
             } else {
+                for item in &net.items {
+                    if let Some(value) = &item.init
+                        && !self.can_assign(&item.name, value, |_| false)
+                    {
+                        error_at = Some(self.assignment_error(&item.name, value.span()));
+                    }
+                }
                 module.digital_variables.push(DigitalVariableDecl {
                     kind: DigitalVariableKind::Integral(data.integral),
                     signedness: data.signedness,
@@ -258,6 +313,67 @@ impl SvTypes {
                 false
             }
         });
-        Ok(())
+        error_at.map_or(Ok(()), Err)
+    }
+}
+
+impl SvTypedef {
+    pub(crate) fn enumeration(&self) -> Option<&SvEnumeration> {
+        match &self.data {
+            SvTypeSpec::Integral(base) => base.enumeration.as_deref(),
+            SvTypeSpec::Alias(_) => None,
+        }
+    }
+}
+
+impl SvTypes {
+    fn object_enum(&self, name: &str) -> Option<Span> {
+        let ty = self.aliases.get(self.objects.get(name)?)?;
+        Some(ty.enumeration.as_ref()?.span)
+    }
+
+    pub(crate) fn can_assign(
+        &self,
+        name: &SmolStr,
+        value: &Expression,
+        shadowed: impl Fn(&SmolStr) -> bool,
+    ) -> bool {
+        let Some(expected) = self.object_enum(name) else {
+            return true;
+        };
+        if shadowed(name) {
+            return true;
+        }
+        let mut pending = vec![value];
+        while let Some(expr) = pending.pop() {
+            let found = match expr {
+                Expression::Identifier(id) if !shadowed(&id.name) => self
+                    .enumerators
+                    .get(&id.name)
+                    .copied()
+                    .or_else(|| self.object_enum(&id.name)),
+                Expression::Digital(DigitalExpr::IntegralCast(cast)) => cast
+                    .type_name(Some(self))
+                    .and_then(|id| self.aliases[&id.name].enumeration.as_ref().map(|e| e.span)),
+                Expression::Conditional(c) => {
+                    pending.extend([&*c.then_expr, &*c.else_expr]);
+                    continue;
+                }
+                _ => None,
+            };
+            if found != Some(expected) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn assignment_error(&self, name: &str, span: Span) -> SemanticError {
+        error(
+            format!(
+                "assignment to enum `{name}` requires a value of the same enum type or an explicit cast"
+            ),
+            span,
+        )
     }
 }

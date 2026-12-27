@@ -3176,6 +3176,20 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn check_enum_assignment(&mut self, target: &DigitalLValue, value: &Expression) {
+        if let Some(types) = self.sv_types.as_deref()
+            && let DigitalLValue::Identifier { name, .. } = target
+            && !types.can_assign(name, value, |id| {
+                self.digital_scopes
+                    .iter()
+                    .rev()
+                    .any(|scope| scope.iter().any(|local| local.name == *id))
+            })
+        {
+            self.errors.push(types.assignment_error(name, value.span()));
+        }
+    }
+
     fn check_digital_assignment(
         &mut self,
         assign: &DigitalAssign,
@@ -3183,6 +3197,7 @@ impl SemanticAnalyzer {
         index: &HashMap<SmolStr, usize>,
     ) {
         self.check_digital_lvalue(&assign.target, signals, index, true);
+        self.check_enum_assignment(&assign.target, &assign.value);
         if let Some(timing) = &assign.timing {
             self.check_timing_control(timing, signals, index);
         }
@@ -3844,6 +3859,7 @@ impl SemanticAnalyzer {
         for value in assignment.delay.iter().flat_map(|delay| &delay.values) {
             self.check_digital_expression(value, signals, index);
         }
+        self.check_enum_assignment(&assignment.target, &assignment.value);
         self.check_digital_expression(&assignment.value, signals, index);
 
         let (target, _) = *assignment.target.written_names().first()?;
