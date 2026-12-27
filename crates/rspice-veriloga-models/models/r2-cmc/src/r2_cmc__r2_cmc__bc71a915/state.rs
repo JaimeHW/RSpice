@@ -479,7 +479,7 @@ impl Instance {
 	pub fn capture_rollback_state(&self) -> GeneratedVerilogARollbackState {
 		let mut values = Vec::with_capacity(16);
 		values.extend_from_slice(&*self.canonical_output_record);
-		let mut flags = Vec::with_capacity(0);
+		let flags = Vec::with_capacity(0);
 		GeneratedVerilogARollbackState { values, flags, analog_effects: self.analog_effects.clone(), ..Default::default() }
 	}
 
@@ -489,7 +489,7 @@ impl Instance {
 		debug_assert_eq!(state.flags.len(), 0);
 		debug_assert_eq!(state.idtmod.len(), Self::IDTMOD_STATE_COUNT);
 		let mut rollback_values = state.values.as_slice();
-		let mut rollback_flags = state.flags.as_slice();
+		let rollback_flags = state.flags.as_slice();
 		let (record, remaining) = rollback_values.split_at(16);
 		self.canonical_output_record.copy_from_slice(record);
 		rollback_values = remaining;
