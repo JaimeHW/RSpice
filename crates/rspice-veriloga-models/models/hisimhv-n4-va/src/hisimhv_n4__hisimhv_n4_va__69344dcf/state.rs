@@ -1756,11 +1756,11 @@ impl Instance {
 	pub const INTERNAL_STATE_NODES: &[usize] = &[14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25];
 	pub const BRANCH_COUNT: usize = 0;
 	pub const PARAMETER_COUNT: usize = 864;
-	pub const VARIABLE_COUNT: usize = 3667;
+	pub const VARIABLE_COUNT: usize = 3625;
 	pub const DDT_STATE_COUNT: usize = 21;
 	pub const IDT_STATE_COUNT: usize = 0;
 	pub const IDTMOD_STATE_COUNT: usize = 0;
-	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([108, 164, 173, 58, 68, 245, 80, 152, 146, 251, 78, 12, 57, 117, 51, 74, 45, 218, 195, 237, 12, 138, 215, 160, 220, 238, 101, 255, 208, 34, 245, 207]);
+	pub const ACCEPTED_STATE_SHAPE_IDENTITY: GeneratedVerilogAAcceptedStateShapeIdentity = GeneratedVerilogAAcceptedStateShapeIdentity::from_bytes([113, 96, 187, 244, 187, 96, 88, 153, 109, 87, 35, 138, 233, 143, 90, 236, 77, 237, 30, 25, 180, 185, 99, 51, 123, 241, 81, 197, 210, 106, 25, 40]);
 	pub const EVENT_STATE_COUNT: usize = 12;
 	pub const ONE_STEP_DAE_SPLIT_SAFE: bool = false;
 	pub const HB_ADMISSIBLE: bool = true;
