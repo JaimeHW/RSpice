@@ -2028,6 +2028,16 @@ impl<'a> ScalarDdxBuilder<'a> {
                 let (ty, kind) = factor_op(op);
                 self.push(ty, kind)
             });
+            let (b, divisor) = match self.values[usize::from(b)].kind {
+                CfgValueKind::Unary {
+                    op: CfgUnaryOp::Exp,
+                    input,
+                } => crate::derivative_rules::scaled_exp_pair(input, divisor, |op| {
+                    let (ty, kind) = factor_op(op);
+                    self.push(ty, kind)
+                }),
+                _ => (b, divisor),
+            };
             let product = self.push(
                 CfgValueType::Real,
                 CfgValueKind::SumProductsDiv {

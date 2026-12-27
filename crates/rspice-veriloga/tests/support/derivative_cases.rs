@@ -1,6 +1,6 @@
 //! Shared value and Jacobian oracles for the VM, native and Wasm plans
 //! (including forced postfix), and the generated Rust device ABI.
-pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 7] {
+pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 8] {
     let e = 1e-307 * 708f64.exp();
     [
         (
@@ -51,6 +51,13 @@ pub fn cases() -> [(&'static str, &'static str, f64, f64, f64); 7] {
             1.,
             e,
             708. * e,
+        ),
+        (
+            "tail_ddx",
+            "analog I(y)<+ddx(1e-307*exp(708.0*V(x)),V(x));",
+            1.,
+            e * 708.,
+            e * 708. * 708.,
         ),
     ]
 }

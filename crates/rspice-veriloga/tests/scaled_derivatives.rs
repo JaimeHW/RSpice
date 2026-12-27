@@ -286,6 +286,11 @@ fn tiny_coefficients_rescue_large_finite_function_slopes() {
     let p = 1e-307 * 2f64.powi(1023);
     for (expression, value, slope) in [
         ("1e-307*exp(708.0*V(p))", e, e * 708.),
+        (
+            "ddx(1e-307*exp(708.0*V(p)),V(p))",
+            e * 708.,
+            e * 708. * 708.,
+        ),
         ("-1e-307*exp(708.0*V(p))", -e, -e * 708.),
         ("5e-324*exp(708.0*V(p))", tiny, tiny * 708.),
         ("sinh(708.0*V(p))*1e-307", e * 0.5, e * 354.),

@@ -572,6 +572,28 @@ pub(crate) fn exp_tail(x: f64, primal: f64) -> f64 {
     }
 }
 
+/// In a scalar ddx expression the exponential itself will be
+/// differentiated again. Shift its large positive tail and the checked
+/// divisor together, so the inner exp'(x) * dx need not overflow before
+/// the outer division. The literal divisor has magnitude in [1, MAX].
+pub(crate) fn scaled_exp_pair<T: Copy>(
+    argument: T,
+    divisor: T,
+    mut emit: impl FnMut(Factor<T>) -> T,
+) -> (T, T) {
+    use Factor::*;
+    let threshold = emit(Constant(512.));
+    let large = emit(Lt(threshold, argument));
+    let shift = emit(Constant(-512.));
+    let zero = emit(Constant(0.));
+    let delta = emit(Select(large, shift, zero));
+    let shifted = emit(Add(argument, delta));
+    let decay = emit(Constant(4.377491037053051e-223)); // exp(-512)
+    let one = emit(Constant(1.));
+    let scale = emit(Select(large, decay, one));
+    (emit(Exp(shifted)), emit(Mul(divisor, scale)))
+}
+
 /// Return factors for dx*exp(x). Shift only the tail. In particular, never
 /// multiply a large dx by exp(+shift) or evaluate a positive shifted exponent
 /// on an inactive path. Keeping the shift constant also preserves curvature.

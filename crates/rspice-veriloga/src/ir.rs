@@ -5524,6 +5524,18 @@ pub mod autodiff {
                             {
                                 let (a, b, divisor, tail) =
                                     scale.factors(|op| factor_op(arena, op));
+                                let (b, divisor) = match *arena.node(b) {
+                                    Node::Call {
+                                        func: IrFunction::Exp,
+                                        a: Some(arg),
+                                        ..
+                                    } => crate::derivative_rules::scaled_exp_pair(
+                                        arg,
+                                        divisor,
+                                        |op| factor_op(arena, op),
+                                    ),
+                                    _ => (b, divisor),
+                                };
                                 let product =
                                     arena.push_call(IrFunction::SumProductsDiv, &[a, b, divisor]);
                                 return match tail {
