@@ -3624,6 +3624,35 @@ fn a_thyristor_drops_its_on_voltage_at_any_slope_resistance() {
 }
 
 #[test]
+fn a_thyristor_with_a_low_on_voltage_gives_out_no_power() {
+    // Fired, with 0.5 Ohm across it and no source but the gate's; and 1.2 A
+    // or 5 A through it, which must still drop VTM.
+    for (part, rated) in [("RSPICE_FN_SCR", 1.2), ("RSPICE_FN_TRIAC", 5.0)] {
+        let fired = format!("VG h 0 5\nRG h g 100\nX1 a g 0 {part} VTM=0.1");
+        let alone = op_voltages(&format!("* alone\n{fired}\nRA a 0 0.5\n.end\n"), &["a"])[0];
+        assert!(alone.abs() < 1e-5, "{part} drives {alone} V into 0.5 Ohm");
+        let deck = format!("* on\nI1 0 a {rated}\n{fired}\n.end\n");
+        // A half per cent: 26 mV of a double-sided junction is not far under
+        // the triac's 0.1 V.
+        assert_close(part, op_voltages(&deck, &["a"])[0], 0.1, 5e-4);
+    }
+}
+
+#[test]
+fn a_thyristor_with_no_latching_current_does_not_latch_on_its_leakage() {
+    for part in ["RSPICE_FN_SCR", "RSPICE_FN_TRIAC"] {
+        let deck = format!(
+            "* off\nV1 v 0 PULSE(0 100 1u 1u 1u 1)\nR1 v a 100\nRG g 0 100\n\
+             X1 a g 0 {part} IL=0 IH=0\n.end\n"
+        );
+        let tran = transient(&deck, 50e-6, 1e-6);
+        let blocked = value_at(&tran.time, waveform(&tran, "a"), 50e-6);
+        // It drops its leakage, 5 uA at most, across 100 Ohm.
+        assert!(blocked > 99.99, "{part} let its anode fall to {blocked} V");
+    }
+}
+
+#[test]
 fn a_thyristor_fires_beside_one_that_stays_off() {
     // 100 V, 10 Ohm and 1 mH, which X1 connects at 10 us. X2 is across it the
     // other way round, or beside it from a source of its own, and off. As X1
