@@ -357,7 +357,7 @@ pub fn results_storage<'a>(
                     .flat_map(|complex| [&complex.real, &complex.imag]);
                 for values in [&waveform.x, &waveform.y].into_iter().chain(complex) {
                     match values.stored_window() {
-                        None => storage.loaded_bytes += values.len() as u64 * 8,
+                        None => storage.loaded_bytes += values.memory_bytes(),
                         Some((source, _)) => {
                             if let Some((digest, _)) = source.identity()
                                 && segments.insert(digest)

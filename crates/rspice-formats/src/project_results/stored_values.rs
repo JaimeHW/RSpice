@@ -9,12 +9,13 @@
 //! snapshot, a command-line artifact) samples in memory are written as they are, and a snapshot
 //! for a reader in another memory writes each stored window with the rows it reads
 //! ([`super::carrying_rows`]). A file for another person has no results store beside it and holds
-//! the samples ([`super::TextWithSamples`]).
+//! the samples ([`super::TextWithSamples`]). A series kept as its changes is written as those
+//! everywhere: it is in no segment, and holds as much as the event history beside it.
 
 use std::cell::{Cell, RefCell};
 
 use rspice_results::store_reader::{ColumnReference, SegmentDigest as Digest, writing_references};
-use rspice_results::waveform::SharedWaveformValues;
+use rspice_results::waveform::{SampleChanges, SharedWaveformValues};
 use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -93,6 +94,9 @@ pub fn serialize_samples<S: Serializer>(
     values: &SharedWaveformValues,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
+    if let Some(changes) = values.changes() {
+        return ChangesWire::serialize(changes, serializer);
+    }
     if holds_samples() {
         return with_samples::serialize_column(values, serializer);
     }
@@ -205,6 +209,69 @@ struct Values {
     nullable: bool,
 }
 
+/// The key that tells a series kept as its changes from a window of a stored column.
+const CHANGES: &str = "changes";
+
+/// A series kept as its changes, under [`CHANGES`]: how many rows it holds, the rows it changes
+/// at and the value it takes at each, an unavailable one null.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangesWire {
+    rows: usize,
+    at: Vec<usize>,
+    #[serde(deserialize_with = "sample_serde::deserialize")]
+    values: Vec<f64>,
+}
+
+impl ChangesWire {
+    fn serialize<S: Serializer>(changes: &SampleChanges, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Changes<'a> {
+            rows: usize,
+            at: &'a [usize],
+            #[serde(serialize_with = "sample_serde::serialize")]
+            values: &'a [f64],
+        }
+        serializer.collect_map([(
+            CHANGES,
+            Changes {
+                rows: changes.rows(),
+                at: changes.at(),
+                values: changes.values(),
+            },
+        )])
+    }
+}
+
+/// A map whose first key was read to see what the map is.
+struct FirstKey<A> {
+    key: Option<String>,
+    rest: A,
+}
+
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for FirstKey<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        match self.key.take() {
+            Some(key) => seed
+                .deserialize(serde::de::value::StringDeserializer::new(key))
+                .map(Some),
+            None => self.rest.next_key_seed(seed),
+        }
+    }
+
+    fn next_value_seed<V: serde::de::DeserializeSeed<'de>>(
+        &mut self,
+        seed: V,
+    ) -> Result<V::Value, A::Error> {
+        self.rest.next_value_seed(seed)
+    }
+}
+
 impl<'de> Visitor<'de> for Values {
     type Value = SharedWaveformValues;
 
@@ -239,7 +306,20 @@ impl<'de> Visitor<'de> for Values {
             .ok_or_else(|| E::custom("a waveform names an x axis its run does not hold"))
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let key = map.next_key::<String>()?;
+        if self.nullable && key.as_deref() == Some(CHANGES) {
+            let ChangesWire { rows, at, values } = map.next_value()?;
+            if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::custom(
+                    "a series kept as its changes states something else beside them",
+                ));
+            }
+            return SampleChanges::new(rows, at, values)
+                .map(SharedWaveformValues::from)
+                .map_err(serde::de::Error::custom);
+        }
+        let map = FirstKey { key, rest: map };
         let (reference, held) =
             WindowWire::deserialize(serde::de::value::MapAccessDeserializer::new(map))?
                 .into_parts();

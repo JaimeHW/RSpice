@@ -1,4 +1,5 @@
-//! A waveform's samples: in memory, or a window of a column a results store holds.
+//! A waveform's samples: in memory, a window of a column a results store holds, or the changes
+//! of a series that holds its value between them.
 //!
 //! An analysis written to a results store keeps its samples on disk. Its waveforms hold a window
 //! of each stored column instead of the values, and nothing ever reads a window whole and keeps
@@ -12,6 +13,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::ops::{Bound, Range, RangeBounds};
 use std::sync::{Arc, Mutex, OnceLock};
+
+use super::changes::SampleChanges;
 
 /// A column of samples kept outside memory and read on demand: one signal of a run in a results
 /// store.
@@ -208,6 +211,33 @@ pub struct ValueExtent {
     pub min_positive: f64,
 }
 
+impl ValueExtent {
+    /// The extent of the available values among `values`.
+    fn of(values: impl Iterator<Item = f64>) -> Self {
+        let mut extent = Self {
+            min: f64::INFINITY,
+            max: f64::NEG_INFINITY,
+            min_positive: f64::INFINITY,
+        };
+        for value in values.filter(|value| value.is_finite()) {
+            extent.min = extent.min.min(value);
+            extent.max = extent.max.max(value);
+            if value > 0.0 {
+                extent.min_positive = extent.min_positive.min(value);
+            }
+        }
+        extent
+    }
+
+    /// The extent of what `tile` shows.
+    fn of_tile(tile: ColumnTile) -> Self {
+        match tile {
+            ColumnTile::Samples { y, .. } => Self::of(y.into_iter()),
+            ColumnTile::Envelope { min, max, .. } => Self::of(min.into_iter().chain(max)),
+        }
+    }
+}
+
 /// What a stored window holds before its first row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum WindowLead {
@@ -218,6 +248,18 @@ pub enum WindowLead {
     /// The value between the row before the first and the first, `fraction` of the way from the
     /// one to the other: a waveform's value at its axis's start.
     Interpolated(f64),
+}
+
+/// The bits a digest reads `value` as: each signed zero as zero and each NaN as the one quiet
+/// NaN.
+pub(super) fn canonical_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0
+    } else if value.is_nan() {
+        0x7ff8_0000_0000_0000
+    } else {
+        value.to_bits()
+    }
 }
 
 /// The digest of a column held in memory, as a results store digests each column it stores
@@ -234,14 +276,7 @@ impl ColumnHasher {
         for block in values.chunks(staged.len() / 8) {
             let bytes = &mut staged[..8 * block.len()];
             for (out, &value) in bytes.chunks_exact_mut(8).zip(block) {
-                let bits = if value == 0.0 {
-                    0
-                } else if value.is_nan() {
-                    0x7ff8_0000_0000_0000
-                } else {
-                    value.to_bits()
-                };
-                out.copy_from_slice(&bits.to_le_bytes());
+                out.copy_from_slice(&canonical_bits(value).to_le_bytes());
             }
             self.0.update(bytes);
         }
@@ -259,7 +294,8 @@ impl ColumnHasher {
 pub struct SamplesIdentity {
     /// The digest of the column the samples are a window of: the SHA-256 of its rows as
     /// little-endian binary64, signed zeros and NaN payloads normalized, as a results store
-    /// digests each column it stores (`rspice_results_store::ColumnDigest`).
+    /// digests each column it stores (`rspice_results_store::ColumnDigest`). A series kept as
+    /// its changes is digested as those, which no column's digest equals.
     pub column: [u8; 32],
     /// The rows that column holds.
     pub column_rows: u64,
@@ -287,7 +323,7 @@ pub struct SharingKey(Sharing);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Sharing {
-    /// Samples in memory: their allocation.
+    /// Samples or changes in memory: their allocation.
     Memory(usize),
     /// A window of a column that states no identity: the column's allocation.
     Source(usize, WindowKey),
@@ -408,6 +444,10 @@ pub fn set_whole_read_budget(bytes: u64) {
 /// value at an x, its extent or its ends) and keeps what it read itself. A window that cannot be
 /// read shows as unavailable samples (NaN) to a reader that takes no failure, and its failure
 /// goes to [`take_column_read_failures`] once. [`Self::len`] never reads.
+///
+/// A series kept as its changes ([`SampleChanges`]) is read the same way as a stored window, by
+/// range, block, sample, tile or point, so a pass over it holds one block of its rows; its reads
+/// never wait and never fail for want of a store.
 #[derive(Clone)]
 pub struct WaveformValues(Repr);
 
@@ -415,6 +455,7 @@ pub struct WaveformValues(Repr);
 enum Repr {
     Memory(Arc<Vec<f64>>),
     Stored(Arc<Stored>),
+    Changes(Arc<SampleChanges>),
 }
 
 struct Stored {
@@ -637,6 +678,7 @@ impl WaveformValues {
         match &self.0 {
             Repr::Memory(values) => values.len(),
             Repr::Stored(stored) => stored.len(),
+            Repr::Changes(changes) => changes.rows(),
         }
     }
 
@@ -645,9 +687,27 @@ impl WaveformValues {
         self.len() == 0
     }
 
-    /// Whether the samples are a window of a stored column.
+    /// Whether the samples are read as they are asked for and are no slice of memory: a window
+    /// of a stored column, or a series kept as its changes.
     pub fn is_stored(&self) -> bool {
-        matches!(self.0, Repr::Stored(_))
+        !matches!(self.0, Repr::Memory(_))
+    }
+
+    /// The changes the samples are kept as, when they are.
+    pub fn changes(&self) -> Option<&SampleChanges> {
+        match &self.0 {
+            Repr::Changes(changes) => Some(changes),
+            Repr::Memory(_) | Repr::Stored(_) => None,
+        }
+    }
+
+    /// The bytes of memory the samples take: none for a stored window.
+    pub fn memory_bytes(&self) -> u64 {
+        match &self.0 {
+            Repr::Memory(values) => std::mem::size_of_val(values.as_slice()) as u64,
+            Repr::Stored(_) => 0,
+            Repr::Changes(changes) => changes.bytes(),
+        }
     }
 
     /// Whether the samples can be read now. A window of a store still being checked
@@ -662,7 +722,7 @@ impl WaveformValues {
     /// The stored column and the window of it these samples are, if they are one.
     pub fn stored_window(&self) -> Option<(&Arc<dyn ColumnSource>, StoredWindow)> {
         match &self.0 {
-            Repr::Memory(_) => None,
+            Repr::Memory(_) | Repr::Changes(_) => None,
             Repr::Stored(stored) => Some((&stored.source, stored.window)),
         }
     }
@@ -680,6 +740,18 @@ impl WaveformValues {
                 column,
                 column_rows: source.rows(),
                 window,
+            };
+        }
+        if let Some(changes) = self.changes() {
+            let rows = changes.rows() as u64;
+            return SamplesIdentity {
+                column: changes.digest(),
+                column_rows: rows,
+                window: StoredWindow {
+                    first: 0,
+                    rows,
+                    lead: WindowLead::None,
+                },
             };
         }
         let mut digest = ColumnHasher::default();
@@ -720,6 +792,10 @@ impl WaveformValues {
         match &self.0 {
             Repr::Memory(values) => Some((*values.first()?, *values.last()?)),
             Repr::Stored(stored) => stored.ends(),
+            Repr::Changes(changes) => {
+                let values = changes.values();
+                Some((*values.first()?, *values.last()?))
+            }
         }
     }
 
@@ -731,7 +807,7 @@ impl WaveformValues {
                 column_work::view(self);
                 Some(values)
             }
-            Repr::Stored(_) => None,
+            Repr::Stored(_) | Repr::Changes(_) => None,
         }
     }
 
@@ -750,7 +826,33 @@ impl WaveformValues {
                     Err(_) => f64::NAN,
                 }
             }
+            Repr::Changes(changes) => changes.value(index),
         })
+    }
+
+    /// A buffer for `samples` samples read for a caller, or the failure of a range larger than
+    /// memory can hold.
+    fn room_for(&self, samples: usize) -> Result<Vec<f64>, ColumnReadFailure> {
+        let mut out = Vec::new();
+        out.try_reserve_exact(samples).map_err(|_| {
+            self.refused(format!(
+                "{samples} samples do not fit in this process's memory"
+            ))
+        })?;
+        out.resize(samples, 0.0);
+        Ok(out)
+    }
+
+    /// The failure of a read of these samples for `cause`.
+    fn refused(&self, cause: String) -> ColumnReadFailure {
+        match &self.0 {
+            Repr::Stored(stored) => stored.failed(cause),
+            Repr::Memory(_) | Repr::Changes(_) => ColumnReadFailure {
+                column: "a signal".to_owned(),
+                store: "memory".to_owned(),
+                cause,
+            },
+        }
     }
 
     /// Samples `range`: borrowed from memory, or read from a stored window for this caller
@@ -769,15 +871,13 @@ impl WaveformValues {
                 if range.len() == self.len() && range.len() > 1 {
                     column_work::whole_read();
                 }
-                let mut out = Vec::new();
-                out.try_reserve_exact(range.len()).map_err(|_| {
-                    stored.failed(format!(
-                        "{} samples do not fit in this process's memory",
-                        range.len()
-                    ))
-                })?;
-                out.resize(range.len(), 0.0);
+                let mut out = self.room_for(range.len())?;
                 stored.read_into(range.start, &mut out)?;
+                Ok(Cow::Owned(out))
+            }
+            Repr::Changes(changes) => {
+                let mut out = self.room_for(range.len())?;
+                changes.read(range.start, &mut out);
                 Ok(Cow::Owned(out))
             }
         }
@@ -789,12 +889,10 @@ impl WaveformValues {
     /// the loaded-results budget ([`set_whole_read_budget`]) is refused with a typed failure; a
     /// reader of a long window reads it by range, block, tile or point instead.
     pub fn read_whole(&self) -> Result<Cow<'_, [f64]>, ColumnReadFailure> {
-        if let Repr::Stored(stored) = &self.0
-            && !self.fits_whole_read()
-        {
+        if !self.fits_whole_read() {
             let bytes = (self.len() as u64).saturating_mul(8);
             let budget = WHOLE_READ_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
-            return Err(stored.failed(format!(
+            return Err(self.refused(format!(
                 "its {} samples ({bytes} bytes) are more than the {budget} bytes the loaded \
                  results may hold",
                 self.len()
@@ -806,7 +904,7 @@ impl WaveformValues {
     /// Whether [`Self::read_whole`] reads these samples rather than refusing them: samples held
     /// in memory, or a stored window no larger than the loaded-results budget.
     pub fn fits_whole_read(&self) -> bool {
-        !matches!(self.0, Repr::Stored(_))
+        !self.is_stored()
             || (self.len() as u64).saturating_mul(8)
                 <= WHOLE_READ_BUDGET.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -825,7 +923,7 @@ impl WaveformValues {
         if range.len() == self.len() && range.len() > 1 {
             match &self.0 {
                 Repr::Memory(_) => column_work::view(self),
-                Repr::Stored(_) => column_work::pass(),
+                Repr::Stored(_) | Repr::Changes(_) => column_work::pass(),
             }
         }
         Blocks {
@@ -854,6 +952,9 @@ impl WaveformValues {
     /// another: compared without reading when both are the same samples, otherwise a block at a
     /// time.
     pub fn same_samples(&self, other: &Self) -> bool {
+        if let (Some(left), Some(right)) = (self.changes(), other.changes()) {
+            return left.same_samples(right);
+        }
         Self::ptr_eq(self, other)
             || (self.len() == other.len()
                 && self
@@ -959,6 +1060,9 @@ impl WaveformValues {
         if pixels == 0 || !(x0.is_finite() && x1.is_finite() && x0 <= x1) {
             return None;
         }
+        if let Some(changes) = self.changes() {
+            return changes.tile(x.ascending_rows()?, false, (x0, x1), pixels);
+        }
         let (stored, lead_x) = self.stored_against(x)?;
         stored.tile(lead_x, x0, x1, pixels)
     }
@@ -973,6 +1077,9 @@ impl WaveformValues {
     pub fn log_tile_over(&self, x: &Self, x0: f64, x1: f64, pixels: usize) -> Option<ColumnTile> {
         if pixels == 0 || !(x0 > 0.0 && x1.is_finite() && x0 < x1) {
             return None;
+        }
+        if let Some(changes) = self.changes() {
+            return changes.tile(x.ascending_rows()?, true, (x0, x1), pixels);
         }
         let (stored, lead_x) = self.stored_against(x)?;
         let (l0, l1) = (x0.log10(), x1.log10());
@@ -1072,41 +1179,46 @@ impl WaveformValues {
         at: f64,
         interpolation: crate::sampling::SampleInterpolation,
     ) -> Option<f64> {
+        if let Some(changes) = self.changes() {
+            return changes.value_at(x.ascending_rows()?, at, interpolation);
+        }
         let (stored, lead_x) = self.stored_against(x)?;
         stored.value_at(lead_x, at, interpolation)
+    }
+
+    /// These samples as the axis of a series kept as its changes: they are when their rows
+    /// ascend strictly.
+    fn ascending_rows(&self) -> Option<&Self> {
+        let ascends = match &self.0 {
+            Repr::Memory(rows) => rows.is_sorted_by(|before, after| before < after),
+            Repr::Stored(stored) => stored.source.ascending(),
+            Repr::Changes(_) => false,
+        };
+        ascends.then_some(self)
     }
 
     /// The least and greatest available value, and the least positive one, over x in `window`
     /// (all of the samples when `None`), `x` being their run's axis over the same rows, from a
     /// fine tile. The least positive value is a pixel's extreme, so where one pixel's rows cross
     /// zero it may stand above the least positive sample. `None` when these samples cannot tile.
+    /// Of a series kept as its changes the whole extent is that of its values, and stands for a
+    /// window's while the axis is still to be read.
     pub fn extent_over(&self, x: &Self, window: Option<(f64, f64)>) -> Option<ValueExtent> {
+        if let Some(changes) = self.changes() {
+            x.ascending_rows()?;
+            let tile = window
+                .and_then(|(x0, x1)| self.tile_over(x, x0.min(x1), x0.max(x1), EXTENT_PIXELS));
+            return Some(match tile {
+                Some(tile) => ValueExtent::of_tile(tile),
+                None => ValueExtent::of(changes.values().iter().copied()),
+            });
+        }
         let (x0, x1) = match window {
             Some(window) => window,
             None => x.ends()?,
         };
         let tile = self.tile_over(x, x0.min(x1), x0.max(x1), EXTENT_PIXELS)?;
-        let mut extent = ValueExtent {
-            min: f64::INFINITY,
-            max: f64::NEG_INFINITY,
-            min_positive: f64::INFINITY,
-        };
-        let mut take = |value: f64| {
-            if value.is_finite() {
-                extent.min = extent.min.min(value);
-                extent.max = extent.max.max(value);
-                if value > 0.0 {
-                    extent.min_positive = extent.min_positive.min(value);
-                }
-            }
-        };
-        match tile {
-            ColumnTile::Samples { y, .. } => y.into_iter().for_each(&mut take),
-            ColumnTile::Envelope { min, max, .. } => {
-                min.into_iter().chain(max).for_each(&mut take);
-            }
-        }
-        Some(extent)
+        Some(ValueExtent::of_tile(tile))
     }
 
     /// The values to change, held in memory from now on. A stored window is copied into memory
@@ -1118,7 +1230,9 @@ impl WaveformValues {
         }
         match &mut self.0 {
             Repr::Memory(values) => Arc::make_mut(values),
-            Repr::Stored(_) => unreachable!("a stored window was just copied into memory"),
+            Repr::Stored(_) | Repr::Changes(_) => {
+                unreachable!("the samples were just copied into memory")
+            }
         }
     }
 
@@ -1127,7 +1241,7 @@ impl WaveformValues {
     pub fn into_vec(self) -> Vec<f64> {
         match self.0 {
             Repr::Memory(values) => Arc::unwrap_or_clone(values),
-            Repr::Stored(_) => self.samples(..).collect(),
+            Repr::Stored(_) | Repr::Changes(_) => self.samples(..).collect(),
         }
     }
 
@@ -1136,6 +1250,7 @@ impl WaveformValues {
     pub fn ptr_eq(left: &Self, right: &Self) -> bool {
         match (&left.0, &right.0) {
             (Repr::Memory(left), Repr::Memory(right)) => Arc::ptr_eq(left, right),
+            (Repr::Changes(left), Repr::Changes(right)) => Arc::ptr_eq(left, right),
             (Repr::Stored(left), Repr::Stored(right)) => {
                 Arc::ptr_eq(left, right)
                     || (std::ptr::addr_eq(Arc::as_ptr(&left.source), Arc::as_ptr(&right.source))
@@ -1155,6 +1270,7 @@ impl WaveformValues {
     pub fn sharing_key(&self) -> SharingKey {
         SharingKey(match &self.0 {
             Repr::Memory(values) => Sharing::Memory(Arc::as_ptr(values).addr()),
+            Repr::Changes(changes) => Sharing::Memory(Arc::as_ptr(changes).addr()),
             Repr::Stored(stored) => {
                 let window = window_key(stored.window);
                 match stored.source.identity() {
@@ -1219,6 +1335,14 @@ impl<'a> Iterator for Blocks<'a> {
                         Some(Err(failure))
                     }
                 }
+            }
+            Repr::Changes(changes) => {
+                let start = self.next;
+                let mut block = vec![0.0; (self.end - start).min(BLOCK_SAMPLES)];
+                self.next += block.len();
+                count_read(block.len());
+                changes.read(start, &mut block);
+                Some(Ok(Cow::Owned(block)))
             }
         }
     }
@@ -1363,6 +1487,12 @@ impl From<Arc<Vec<f64>>> for WaveformValues {
     }
 }
 
+impl From<SampleChanges> for WaveformValues {
+    fn from(changes: SampleChanges) -> Self {
+        Self(Repr::Changes(Arc::new(changes)))
+    }
+}
+
 impl FromIterator<f64> for WaveformValues {
     fn from_iter<T: IntoIterator<Item = f64>>(iter: T) -> Self {
         Vec::from_iter(iter).into()
@@ -1395,6 +1525,7 @@ impl fmt::Debug for WaveformValues {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.0 {
             Repr::Memory(values) => fmt::Debug::fmt(&**values, formatter),
+            Repr::Changes(changes) => fmt::Debug::fmt(&**changes, formatter),
             Repr::Stored(stored) => formatter
                 .debug_struct("StoredColumn")
                 .field("name", &stored.source.name())

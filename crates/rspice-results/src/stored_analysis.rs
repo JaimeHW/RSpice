@@ -2,7 +2,8 @@
 //! written to a segment, one segment per distinct x axis, and its series become windows of the
 //! segment's columns. The desktop writes those segments into its store folder and the browser
 //! through its store worker; both group the waveforms here, so a run keeps the same segments on
-//! either.
+//! either. A series kept as its changes stays as it is: it holds no more than a segment of
+//! events would, and a saved file writes the changes.
 //!
 //! An x axis that ascends strictly is the segment's own axis, so a view tiles the waveforms on it
 //! from the segment's summaries. Any other axis (a DC sweep that runs down, a nested sweep that
@@ -48,6 +49,8 @@ enum Part {
 #[derive(Debug)]
 pub struct SegmentGroup {
     x: WaveformValues,
+    /// The waveforms on the axis, those whose series the segment does not keep included.
+    waveforms: Vec<usize>,
     /// (waveform index, series) per value column, in column order.
     columns: Vec<(usize, Part)>,
     /// The x axis ascends strictly, so it is the segment's own axis.
@@ -164,16 +167,16 @@ impl StoredAnalysis {
     /// that states its digest. An analysis that does not validate is refused, since validation
     /// never reads a stored series again.
     pub fn plan<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) -> Result<Self, String> {
-        let mut groups: Vec<(WaveformValues, Vec<(usize, Part)>)> = Vec::new();
+        let mut groups: Vec<(WaveformValues, Vec<usize>, Vec<(usize, Part)>)> = Vec::new();
         for (index, waveform) in analysis.waveforms.iter().enumerate() {
             let waveform = waveform.as_ref();
             if !holds_memory(waveform) {
                 continue;
             }
-            let group = match groups.iter().position(|(x, _)| same_axis(x, &waveform.x)) {
+            let group = match groups.iter().position(|(x, ..)| same_axis(x, &waveform.x)) {
                 Some(group) => group,
                 None => {
-                    groups.push((waveform.x.clone(), Vec::new()));
+                    groups.push((waveform.x.clone(), Vec::new(), Vec::new()));
                     groups.len() - 1
                 }
             };
@@ -182,9 +185,10 @@ impl StoredAnalysis {
             } else {
                 &[Part::Y]
             };
-            groups[group]
-                .1
-                .extend(parts.iter().map(|&part| (index, part)));
+            groups[group].1.push(index);
+            let kept = |part: &Part| series(waveform, *part).is_none_or(|v| v.changes().is_none());
+            let columns = parts.iter().copied().filter(kept);
+            groups[group].2.extend(columns.map(|part| (index, part)));
         }
         if groups.is_empty() {
             return Ok(Self::default());
@@ -196,7 +200,9 @@ impl StoredAnalysis {
             .map_err(|reason| format!("the results store keeps only valid results: {reason}"))?;
         let groups = groups
             .into_iter()
-            .map(|(x, columns)| group(&analysis.label, &analysis.waveforms, x, columns))
+            .map(|(x, on_axis, columns)| {
+                group(&analysis.label, &analysis.waveforms, x, on_axis, columns)
+            })
             .collect::<Result<_, _>>()?;
         Ok(Self { groups })
     }
@@ -234,10 +240,11 @@ impl StoredAnalysis {
             kept.push((x, values));
         }
         for (group, (x, values)) in self.groups.iter().zip(kept) {
+            for &index in &group.waveforms {
+                analysis.waveforms[index].as_mut().x = x.clone();
+            }
             for (&(index, part), values) in group.columns.iter().zip(values) {
-                let waveform = analysis.waveforms[index].as_mut();
-                waveform.x = x.clone();
-                if let Some(series) = series_mut(waveform, part) {
+                if let Some(series) = series_mut(analysis.waveforms[index].as_mut(), part) {
                     *series = values;
                 }
             }
@@ -290,6 +297,7 @@ fn group<W: AsRef<RetainedWaveform>>(
     label: &str,
     waveforms: &[W],
     x: WaveformValues,
+    on_axis: Vec<usize>,
     columns: Vec<(usize, Part)>,
 ) -> Result<SegmentGroup, String> {
     let axis = x.is_ascending_axis() || ascends_finite(&x)?;
@@ -312,6 +320,7 @@ fn group<W: AsRef<RetainedWaveform>>(
     }
     Ok(SegmentGroup {
         x,
+        waveforms: on_axis,
         columns,
         axis,
         schema: Schema {
@@ -328,12 +337,14 @@ fn group<W: AsRef<RetainedWaveform>>(
     })
 }
 
-/// Whether a saved file can name `values`: a window of a segment that states its digest. A
-/// segment its run left without `END` states none, and is kept again as if in memory, read once.
-fn named_by_store(values: &WaveformValues) -> bool {
-    values
-        .stored_window()
-        .is_some_and(|(source, _)| source.identity().is_some())
+/// Whether a saved file can write `values`: a window of a segment that states its digest, or a
+/// series kept as its changes. A segment its run left without `END` states none, and is kept
+/// again as if in memory, read once.
+fn written_by_file(values: &WaveformValues) -> bool {
+    values.changes().is_some()
+        || values
+            .stored_window()
+            .is_some_and(|(source, _)| source.identity().is_some())
 }
 
 /// Whether any series of `waveform` is held in memory, or in a segment that states no digest.
@@ -345,7 +356,7 @@ pub fn holds_memory(waveform: &RetainedWaveform) -> bool {
     [&waveform.x, &waveform.y]
         .into_iter()
         .chain(complex)
-        .any(|values| !named_by_store(values))
+        .any(|values| !written_by_file(values))
 }
 
 fn series(waveform: &RetainedWaveform, part: Part) -> Option<&WaveformValues> {

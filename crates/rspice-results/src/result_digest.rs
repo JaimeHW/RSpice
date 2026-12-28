@@ -211,13 +211,10 @@ impl ResultDigestWriter {
                 self.raw(&canonical_bits(fraction).to_be_bytes());
             }
         }
-        let bytes = u64::try_from(values.len())
-            .unwrap_or(u64::MAX)
-            .saturating_mul(8);
-        if values.is_stored() {
+        if values.stored_window().is_some() {
             self.held_values(values.len(), 8);
         } else {
-            self.retained_bytes = self.retained_bytes.saturating_add(bytes);
+            self.retained_bytes = self.retained_bytes.saturating_add(values.memory_bytes());
         }
     }
 

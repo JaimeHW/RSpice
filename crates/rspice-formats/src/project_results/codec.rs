@@ -85,14 +85,18 @@ impl ProjectWaveformData {
         }
         // A stored run's rows were checked as its run ended, and reading them here would read
         // the whole run to open it.
-        if self.x.is_stored() || self.y.is_stored() {
+        if self.y.stored_window().is_some() {
             return Ok(());
         }
-        let (Some(x), Some(y)) = (self.x.in_memory(), self.y.in_memory()) else {
+        let Some(x) = self.x.in_memory() else {
             return Ok(());
         };
         require_finite_values(x, &format!("{prefix}.x"))?;
         require_monotonic_non_decreasing(x, &format!("{prefix}.x"))?;
+        // A series kept as its changes was checked as it was read.
+        let Some(y) = self.y.in_memory() else {
+            return Ok(());
+        };
         if y.iter().any(|value| value.is_infinite()) {
             return Err(format!("{prefix}.y contains an infinite value"));
         }

@@ -385,6 +385,19 @@ impl WaveformValues {
         if let Some(value) = self.value_at(x, at, interpolation) {
             return value;
         }
+        if let Some(changes) = self.changes() {
+            // The axis alone has to arrive: a browser's page reads none of it at once.
+            return match x.fetch_whole() {
+                Fetched::Ready(x) if x.is_sorted_by(|before, after| before < after) => changes
+                    .value_at(&x[..], at, interpolation)
+                    .unwrap_or(f64::NAN),
+                Fetched::Ready(x) => match self.read_whole() {
+                    Ok(y) => crate::sampling::sample_at_with(&x, &y, at, interpolation),
+                    Err(_) => f64::NAN,
+                },
+                Fetched::Pending | Fetched::Refused(_) => f64::NAN,
+            };
+        }
         match (x.fetch_whole(), self.fetch_whole()) {
             (Fetched::Ready(xs), Fetched::Ready(ys)) => {
                 crate::sampling::sample_at_with(&xs, &ys, at, interpolation)
@@ -422,6 +435,9 @@ impl WaveformValues {
         x1: f64,
         columns: usize,
     ) -> Fetched<ViewTile> {
+        if self.changes().is_some() {
+            return self.changes_tile(service.is_some(), x, log, (x0, x1), columns);
+        }
         let service = service.filter(|_| self.in_memory().is_none());
         let Some(service) = service else {
             let read = tile_read(log, x0, x1, columns);
@@ -491,12 +507,46 @@ impl WaveformValues {
         if log && x0 <= 0.0 {
             return Fetched::Refused("a decade axis from zero has no tile".to_owned());
         }
+        if self.changes().is_some() {
+            return self.changes_tile(service.is_some(), x, log, (x0, x1), pixels);
+        }
         let read = tile_read(log, x0, x1, pixels);
         let value = match service.filter(|_| self.in_memory().is_none()) {
             Some(service) => service.request(0, self, x, read),
             None => Some(perform(self, x, read)),
         };
         view_tile(value, log, x0, x1, true)
+    }
+
+    /// The tile of a series kept as its changes: made now, from the changes in the view. Its
+    /// axis, when it is stored, is asked of the installed service whole and held there once for
+    /// every signal on it, since a browser's page reads none of a store at once; an axis that is
+    /// more than the service holds is read a row at a time.
+    fn changes_tile(
+        &self,
+        serviced: bool,
+        x: &Self,
+        log: bool,
+        (x0, x1): (f64, f64),
+        pixels: usize,
+    ) -> Fetched<ViewTile> {
+        if serviced
+            && x.is_ascending_axis()
+            && let Some(changes) = self.changes()
+        {
+            match x.fetch_whole() {
+                Fetched::Pending => return Fetched::Pending,
+                Fetched::Ready(rows) => {
+                    if let Some(tile) = changes.tile(&rows[..], log, (x0, x1), pixels) {
+                        let tile = ReadValue::Tile(Arc::new(tile));
+                        return view_tile(Some(tile), log, x0, x1, true);
+                    }
+                }
+                Fetched::Refused(_) => {}
+            }
+        }
+        let read = tile_read(log, x0, x1, pixels);
+        view_tile(Some(perform(self, x, read)), log, x0, x1, true)
     }
 
     /// The tile of these samples across their run's whole axis `x` at `pixels` pixels (evenly in
@@ -516,7 +566,8 @@ impl WaveformValues {
         if self.in_memory().is_some() {
             return Fetched::Ready(HeldColumn(Held::Memory(self.clone())));
         }
-        let Some(service) = read_service() else {
+        let service = read_service().filter(|_| self.changes().is_none());
+        let Some(service) = service else {
             return match self.read_whole() {
                 Ok(samples) => Fetched::Ready(samples.into_owned().into()),
                 Err(failure) => Fetched::Refused(failure.to_string()),
@@ -546,6 +597,9 @@ impl WaveformValues {
         }
         if self.len() != other.len() {
             return Some(false);
+        }
+        if self.changes().is_some() && other.changes().is_some() {
+            return Some(self.same_samples(other));
         }
         let stated = |values: &Self| {
             let (source, window) = values.stored_window()?;

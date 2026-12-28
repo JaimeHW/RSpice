@@ -260,6 +260,80 @@ fn a_snapshot_for_another_memory_carries_the_rows_of_its_stored_windows() {
     assert!(reason.contains("carries none of their rows"), "{reason}");
 }
 
+/// A run whose signals are kept as their changes, as an imported dump's are, saves them in its
+/// record, with its times in the results store, and reopens as it was: the same samples, the
+/// same digest, and still as changes.
+#[test]
+fn a_run_kept_as_changes_saves_them_and_reopens_as_it_was() {
+    use rspice_formats::project_results::{ProjectSimulationResults, carrying_rows, saving_file};
+    use rspice_results::waveform::{SampleChanges, SharedWaveformValues};
+    const ROWS: usize = 10_000;
+    let times = SharedWaveformValues::from((0..ROWS).map(|n| n as f64 * 1e-9).collect::<Vec<_>>());
+    let waveforms = (1..=3)
+        .map(|k| {
+            let at: Vec<usize> = (0..ROWS).step_by(7 * k).collect();
+            let values = at
+                .iter()
+                .map(|row| {
+                    if row % 5 == 4 {
+                        f64::NAN
+                    } else {
+                        (row % 2) as f64
+                    }
+                })
+                .collect();
+            let changes = SampleChanges::new(ROWS, at, values).unwrap();
+            RetainedTrace::new(format!("top.n{k}"), times.clone(), changes, "#ffffff")
+        })
+        .collect();
+    let mut run = SimulationRun::new(1);
+    let mut analysis =
+        AnalysisResult::new(1, AnalysisType::Transient, "Dump").with_waveforms(waveforms);
+    analysis.import_source = Some(rspice_results::result_import::ResultImportSource {
+        source_name: "dump.vcd".to_owned(),
+        format: rspice_results::result_import::ResultImportFormat::Vcd,
+        coordinate: None,
+        family_member: None,
+        event_dump: None,
+    });
+    run.keep_analysis(analysis);
+    super::seal_legacy_unattributed(&mut run);
+    run.mark_running().unwrap();
+    run.finish_lifecycle(SimulationRunLifecycle::Completed)
+        .unwrap();
+    let mut simulation = SimulationState::default();
+    simulation.retained.runs = vec![run].into();
+    simulation.retained.next_run_id = 1;
+
+    let results = crate::io::capture_simulation_results(&simulation);
+    assert_eq!(results.stored_segments().len(), 1, "the times' segment");
+    let before = &simulation.retained.runs[0];
+    let saved = saving_file(|| serde_json::to_string(&results)).expect("the changes are written");
+    let carried = carrying_rows(|| serde_json::to_string(&results)).expect("and carried");
+    for (text, in_another_memory) in [(saved, false), (carried, true)] {
+        assert!(text.contains(r#""changes":{"rows":10000"#), "{text}");
+        let read = || serde_json::from_str::<ProjectSimulationResults>(&text);
+        let read = if in_another_memory {
+            carrying_rows(read)
+        } else {
+            read()
+        };
+        let restored = crate::io::simulation_state_from_results(read.expect("the text is read"))
+            .expect("its run restores");
+        let after = &restored.retained.runs[0];
+        assert_eq!(after.unread_results(), None);
+        assert_eq!(run_bits(after), run_bits(before));
+        assert_eq!(
+            after.dataset_content_digest(),
+            before.dataset_content_digest()
+        );
+        for waveform in &after.analyses[0].waveforms {
+            assert!(waveform.x.stored_window().is_some());
+            assert!(waveform.y.changes().is_some());
+        }
+    }
+}
+
 /// Each sample of each waveform of `run`'s first analysis, bit for bit.
 fn run_bits(run: &SimulationRun) -> Vec<Vec<u64>> {
     run.analyses[0]
