@@ -21,6 +21,35 @@ fn assert_close(actual: f64, expected: f64, what: &str) {
 }
 
 #[test]
+fn a_small_transconductance_survives_cancelling_parallel_sources_in_ac_and_tf() {
+    // Only 1 mS remains, driving 1 kΩ from half the input voltage.
+    for value in ["1e12", "1e15"] {
+        let deck = Netlist::parse(&format!(
+            "parallel sources\nVin in 0 DC 1 AC 1\nR1 in mid 1k\nR2 mid 0 1k\n\
+             G1 out 0 mid 0 {value}\nG2 0 out mid 0 1m\nG3 0 out mid 0 {value}\n\
+             Rload out 0 1k\n.end\n"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let tf = engine
+            .run_transfer_function_with_abort(&deck, "out", None, false, "vin", &NoAbort)
+            .unwrap();
+        let ac = &engine.run_ac(&deck, &[1e3]).unwrap()[0];
+        let index = ac
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("out"))
+            .unwrap();
+        assert!((tf.gain - 0.5).abs() < 1e-12, "gain {}", tf.gain);
+        assert!(
+            (ac.voltages[index] - 0.5).norm() < 1e-12,
+            "{:?}",
+            ac.voltages[index]
+        );
+    }
+}
+
+#[test]
 fn tf_suppresses_hierarchical_ac_drives() {
     let netlist = Netlist::parse(
         "hierarchical TF\n\

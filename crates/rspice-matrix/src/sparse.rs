@@ -449,10 +449,10 @@ pub struct StaticMatrix {
     /// the exact sum of the values stamped there through [`Self::add`],
     /// [`Self::try_add`] and [`Self::stamp_direct`]. A milliohm link's 1000 S
     /// diagonal rounds away the picosiemens beside it; refinement reads them
-    /// back from here. Raw value access zeroes it, and it stays all zero
-    /// while `remainders` is [`RemainderTracking::Off`].
+    /// back from here. Raw value access zeroes it. Even when refinement
+    /// is off, overlapping stamps can expose a hidden term before LU.
     values_lo: Vec<Value>,
-    /// Whether stamping keeps `values_lo`.
+    /// Whether the solver uses `values_lo`.
     remainders: RemainderTracking,
     /// Identity shared by matrices cloned from this exact sparsity pattern.
     /// Precomputed stamp tokens carry the same identity, preventing a valid
@@ -601,15 +601,16 @@ enum CertificateMiss {
     ReturnToNewton,
 }
 
-/// When a [`StaticMatrix`] keeps its stamps' rounding remainders. Keeping
-/// them costs every stamp a few operations, so only the matrices whose solves
-/// need them keep them past the first assembly.
+/// When a [`StaticMatrix`] uses its stamps' rounding remainders in a
+/// solve. Stamping itself can need them when two terms cancel, before
+/// the solver sees the matrix.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemainderTracking {
     /// Until the first solve, so a system solved once, a linear operating
     /// point among them, is refined from its stamps' exact sums.
     FirstAssembly,
-    /// No solve has needed them since the first assembly.
+    /// No solve has needed them since the first assembly. Enhanced
+    /// stamping still recovers terms exposed by cancellation in one entry.
     Off,
     /// A solve found pivots that lost digits to cancellation, or missed its
     /// backward-error certificate: kept from then on, so the next assembly
@@ -641,7 +642,7 @@ impl RemainderTracking {
 /// the resulting pivots can be perfectly well conditioned. Keep tracking on
 /// reassembly once this happens, but preserve the backend's plain sums when
 /// its rounding is part of the requested policy.
-#[inline]
+#[inline(always)]
 fn add_stamp(
     high: &mut Value,
     low: &mut Value,
@@ -651,30 +652,61 @@ fn add_stamp(
 ) {
     let previous = *high;
     let sum = previous + stamp;
-    let virtual_stamp = sum - *high;
-    *low += (*high - (sum - virtual_stamp)) + (stamp - virtual_stamp);
     *high = sum;
-    if sum.abs() < previous.abs()
-        && low.abs() > Value::EPSILON * sum.abs()
-        && robustness == CircuitLuRobustness::Enhanced
-        && tracking.serves_refinement()
-    {
-        let corrected = sum + *low;
-        let virtual_low = corrected - sum;
-        *low = (sum - (corrected - virtual_low)) + (*low - virtual_low);
-        *high = corrected;
-        if *tracking == RemainderTracking::FirstAssembly {
-            *tracking = RemainderTracking::Latched;
-        }
+    if recover_stamp(
+        high,
+        low,
+        previous,
+        stamp,
+        robustness == CircuitLuRobustness::Enhanced,
+    ) && matches!(
+        *tracking,
+        RemainderTracking::FirstAssembly | RemainderTracking::Off
+    ) {
+        *tracking = RemainderTracking::Latched;
     }
 }
 
-/// End the first assembly's remainder tracking after a solve that did not
-/// need it, returning the remainders to zero.
-fn end_first_assembly_remainders(remainders: &mut RemainderTracking, values_lo: &mut [Value]) {
+/// Error of an IEEE addition (Knuth's TwoSum).
+#[inline(always)]
+fn stamp_error(sum: Value, previous: Value, stamp: Value) -> Value {
+    let virtual_stamp = sum - previous;
+    (previous - (sum - virtual_stamp)) + (stamp - virtual_stamp)
+}
+
+/// Fold the rounding remainder back only when cancellation has made
+/// it significant at the new magnitude.
+#[inline(always)]
+fn recover_stamp(
+    high: &mut Value,
+    low: &mut Value,
+    previous: Value,
+    stamp: Value,
+    correct: bool,
+) -> bool {
+    let sum = *high;
+    *low += stamp_error(sum, previous, stamp);
+    if sum.abs() < previous.abs() && correct && low.abs() > Value::EPSILON * sum.abs() {
+        expose_stamp(high, low);
+        return true;
+    }
+    false
+}
+
+#[cold]
+fn expose_stamp(high: &mut Value, low: &mut Value) {
+    let sum = *high;
+    let corrected = sum + *low;
+    let virtual_low = corrected - sum;
+    *low = (sum - (corrected - virtual_low)) + (*low - virtual_low);
+    *high = corrected;
+}
+
+/// A solve can be followed by incremental stamps. Keep the low parts
+/// until the entries are cleared even when the solver no longer uses them.
+fn end_first_assembly_remainders(remainders: &mut RemainderTracking) {
     if *remainders == RemainderTracking::FirstAssembly {
         *remainders = RemainderTracking::Off;
-        values_lo.fill(0.0);
     }
 }
 
@@ -688,7 +720,7 @@ fn latch_remainders(
 ) {
     match *remainders {
         RemainderTracking::Extended => {}
-        RemainderTracking::Measured => {
+        RemainderTracking::Off | RemainderTracking::Measured => {
             values_lo.fill(0.0);
             *holds_exact_sums = false;
             *remainders = RemainderTracking::Latched;
@@ -3086,9 +3118,7 @@ impl StaticMatrix {
         let mut scratch_lo = self.probe_values_lo.take().unwrap_or_default();
         scratch_lo.resize(self.values.len(), 0.0);
         let tracked_remainders = self.tracks_remainders();
-        if tracked_remainders {
-            scratch_lo.fill(0.0);
-        }
+        scratch_lo.fill(0.0);
         let mut rhs = self.probe_rhs.take().unwrap_or_default();
         rhs.resize(self.nrows, 0.0);
         rhs.fill(0.0);
@@ -3459,9 +3489,7 @@ impl StaticMatrix {
         self.add_sequences[self.add_sequence].cursor = 0;
         self.values.fill(0.0);
         self.holds_exact_sums = self.tracks_remainders();
-        if self.tracks_remainders() {
-            self.values_lo.fill(0.0);
-        }
+        self.values_lo.fill(0.0);
     }
 
     /// Add a value at `(row, col)`: at the offset the same call of the last
@@ -3507,7 +3535,7 @@ impl StaticMatrix {
         Ok(())
     }
 
-    /// Whether stamping keeps the stamps' rounding remainders.
+    /// Whether an assembly provides remainders to its solver.
     #[inline]
     fn tracks_remainders(&self) -> bool {
         self.remainders != RemainderTracking::Off
@@ -3523,38 +3551,29 @@ impl StaticMatrix {
             && self.solver_options.circuit_lu_robustness != CircuitLuRobustness::BackendFaithful
     }
 
-    /// Add one stamp, keeping the sum's rounding remainder while the matrix
-    /// tracks remainders.
-    #[inline]
+    /// Zero entries have no rounding error. For an overlap, save what
+    /// later cancellation might make the leading term of this entry.
+    #[inline(always)]
     fn accumulate(&mut self, idx: usize, value: Value) {
-        if self.tracks_remainders() {
-            self.accumulate_with_remainder(idx, value);
+        let previous = self.values[idx];
+        if previous.to_bits() == 0 {
+            self.values[idx] = previous + value;
         } else {
-            self.values[idx] += value;
+            add_stamp(
+                &mut self.values[idx],
+                &mut self.values_lo[idx],
+                value,
+                &mut self.remainders,
+                self.solver_options.circuit_lu_robustness,
+            );
         }
-    }
-
-    /// Add one stamp and its sum's rounding remainder (Knuth's TwoSum). Kept
-    /// out of line so that every inlined stamp site stays as small as a
-    /// plain add.
-    #[inline(never)]
-    fn accumulate_with_remainder(&mut self, idx: usize, value: Value) {
-        add_stamp(
-            &mut self.values[idx],
-            &mut self.values_lo[idx],
-            value,
-            &mut self.remainders,
-            self.solver_options.circuit_lu_robustness,
-        );
     }
 
     /// Drop the stamps' rounding remainders before raw value access.
     #[inline]
     fn drop_remainders(&mut self) {
         self.holds_exact_sums = false;
-        if self.tracks_remainders() {
-            self.values_lo.fill(0.0);
-        }
+        self.values_lo.fill(0.0);
     }
 
     #[inline]
@@ -3884,10 +3903,10 @@ impl StaticMatrix {
                 return Err(missing.into_solver_error());
             };
             let (value, remainder) = (self.values[from], self.values_lo[from]);
+            // Add the source tail first: cancelling the high parts can
+            // leave either row's remainder as the entire coefficient.
+            self.values_lo[to] += remainder;
             self.accumulate(to, value);
-            if self.tracks_remainders() {
-                self.values_lo[to] += remainder;
-            }
         }
         Ok(())
     }
@@ -3929,6 +3948,9 @@ impl StaticMatrix {
     pub fn values_and_remainders_mut(&mut self) -> (&mut [Value], Option<&mut [Value]>) {
         self.holds_exact_sums = false;
         self.assembly += 1;
+        if !self.tracks_remainders() {
+            self.values_lo.fill(0.0);
+        }
         let remainders = self
             .tracks_remainders()
             .then_some(self.values_lo.as_mut_slice());
@@ -4779,7 +4801,7 @@ impl StaticMatrix {
             solution.clear();
             return Ok(());
         }
-        end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+        end_first_assembly_remainders(&mut self.remainders);
         self.holds_exact_sums &= self.tracks_remainders();
         let solved =
             self.solve_many_sparse_into(rhs, rhs_count, solution, operation, factorization);
@@ -5678,7 +5700,7 @@ impl StaticMatrix {
         }
         self.unsettled_correction.clear();
         self.refined_from_rounded_sums = false;
-        end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+        end_first_assembly_remainders(&mut self.remainders);
         self.holds_exact_sums &= self.tracks_remainders();
         true
     }
@@ -5759,7 +5781,7 @@ impl StaticMatrix {
             });
         } else {
             self.remainders = tracking;
-            end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+            end_first_assembly_remainders(&mut self.remainders);
         }
         if let Some(times) = self.phase_times.as_mut() {
             // A fallback after Circuit LU refused is part of certifying the
@@ -5983,7 +6005,7 @@ impl StaticMatrix {
                 "Real row denominator floors are supported only for A*x=b solves".to_string(),
             ));
         }
-        end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+        end_first_assembly_remainders(&mut self.remainders);
         self.ensure_lu_workspace()?;
 
         let par = get_global_parallelism();
@@ -6450,7 +6472,7 @@ impl StaticMatrix {
     ) -> Option<BackwardError> {
         self.unsettled_correction.clear();
         let remainders_kept = self.remainders.serves_refinement();
-        if self.remainders == RemainderTracking::Measured {
+        if !remainders_kept {
             self.latch_remainders();
         }
         let partial = self.partial_pivots.as_mut()?;
@@ -6722,7 +6744,7 @@ impl StaticMatrix {
                 "Circuit LU refined a solve of {n} unknowns whose pivots lost digits to cancellation: {steps} steps, last componentwise correction {correction:.3e}"
             );
         } else {
-            end_first_assembly_remainders(remainders, values_lo);
+            end_first_assembly_remainders(remainders);
         }
         if faithful {
             // The backend's own answer, except that an unknown the system's
@@ -8475,6 +8497,9 @@ pub struct ComplexMatrix {
     residual_layout: Arc<ResidualLayout>,
     /// Complex values (updated for each frequency)
     values: Vec<Complex64>,
+    /// Allocated per component only on its first inexact addition.
+    real_lo: Vec<Value>,
+    imag_lo: Vec<Value>,
     /// Identity of the real sparsity pattern from which this matrix was made.
     pattern_id: u64,
     /// Reusable LU workspace.
@@ -8504,6 +8529,8 @@ impl ComplexMatrix {
             csc: real_matrix.csc.clone(),
             residual_layout: real_matrix.residual_layout.clone(),
             values: vec![Complex64::new(0.0, 0.0); nnz],
+            real_lo: Vec::new(),
+            imag_lo: Vec::new(),
             pattern_id: real_matrix.pattern_id,
             lu: None,
             extended: None,
@@ -8589,10 +8616,43 @@ impl ComplexMatrix {
         }
     }
 
+    #[inline(always)]
+    fn add_component<const IMAG: bool>(&mut self, index: usize, stamp: Value) {
+        let len = self.values.len();
+        let (sum, tails) = if IMAG {
+            (&mut self.values[index].im, &mut self.imag_lo)
+        } else {
+            (&mut self.values[index].re, &mut self.real_lo)
+        };
+        let previous = *sum;
+        *sum += stamp;
+        if previous.to_bits() != 0
+            && self.solver_options.circuit_lu_robustness == CircuitLuRobustness::Enhanced
+        {
+            if let Some(low) = tails.get_mut(index) {
+                recover_stamp(sum, low, previous, stamp, true);
+            } else {
+                let low = stamp_error(*sum, previous, stamp);
+                if low != 0.0 {
+                    Self::allocate_tail(tails, index, len, low);
+                }
+            }
+        }
+        self.factorization_valid = false;
+    }
+
+    #[cold]
+    fn allocate_tail(tails: &mut Vec<Value>, index: usize, len: usize, low: Value) {
+        tails.resize(len, 0.0);
+        tails[index] = low;
+    }
+
     /// Zero all values
     #[inline]
     pub fn clear_values(&mut self) {
         self.values.fill(Complex64::new(0.0, 0.0));
+        self.real_lo.fill(0.0);
+        self.imag_lo.fill(0.0);
         self.factorization_valid = false;
     }
 
@@ -8606,8 +8666,7 @@ impl ComplexMatrix {
                 return;
             }
         };
-        self.values[idx] += Complex64::new(value, 0.0);
-        self.factorization_valid = false;
+        self.add_component::<false>(idx, value);
     }
 
     /// Add complex value at (row, col)
@@ -8620,8 +8679,8 @@ impl ComplexMatrix {
                 return;
             }
         };
-        self.values[idx] += value;
-        self.factorization_valid = false;
+        self.add_component::<false>(idx, value.re);
+        self.add_component::<true>(idx, value.im);
     }
 
     /// Add imaginary value (for frequency-dependent terms like jwC)
@@ -8634,8 +8693,7 @@ impl ComplexMatrix {
                 return;
             }
         };
-        self.values[idx] += Complex64::new(0.0, value);
-        self.factorization_valid = false;
+        self.add_component::<true>(idx, value);
     }
 
     /// Direct real add using a precomputed CSC index.
@@ -8644,8 +8702,7 @@ impl ComplexMatrix {
         if !self.validate_direct_index("ComplexMatrix::stamp_direct_real", idx) {
             return;
         }
-        self.values[idx.0] += Complex64::new(value, 0.0);
-        self.factorization_valid = false;
+        self.add_component::<false>(idx.0, value);
     }
 
     /// Direct imaginary add using a precomputed CSC index.
@@ -8654,8 +8711,7 @@ impl ComplexMatrix {
         if !self.validate_direct_index("ComplexMatrix::stamp_direct_imag", idx) {
             return;
         }
-        self.values[idx.0] += Complex64::new(0.0, value);
-        self.factorization_valid = false;
+        self.add_component::<true>(idx.0, value);
     }
 
     /// Checked real add for callers that want an immediate structural error.
@@ -8679,8 +8735,7 @@ impl ComplexMatrix {
         if !value.is_finite() || !combined.is_finite() {
             return Err(SolverError::Overflow);
         }
-        self.values[idx].re = combined;
-        self.factorization_valid = false;
+        self.add_component::<false>(idx, value);
         Ok(())
     }
 
@@ -8700,8 +8755,8 @@ impl ComplexMatrix {
         if !complex_is_finite(value) || !complex_is_finite(combined) {
             return Err(SolverError::Overflow);
         }
-        self.values[idx] = combined;
-        self.factorization_valid = false;
+        self.add_component::<false>(idx, value.re);
+        self.add_component::<true>(idx, value.im);
         Ok(())
     }
 
@@ -12249,6 +12304,102 @@ mod tests {
             );
         }
         assert!(wrong > 0, "no link left the solve wrong");
+    }
+
+    #[test]
+    fn complex_stamps_keep_small_components_through_cancellation() {
+        let real = StaticMatrix::from_triplets(1, 1, &[(0, 0, 0.0)]).unwrap();
+        let index = real.get_index(0, 0).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&real);
+        let weak = Complex64::new(0.001, -0.02);
+        let large = Complex64::new(1e15, -1e12);
+        for mode in 0..3 {
+            matrix.clear_values();
+            match mode {
+                0 => {
+                    matrix.add(0, 0, large);
+                    matrix.add_real(0, 0, weak.re);
+                    matrix.add_imag(0, 0, weak.im);
+                    matrix.try_add(0, 0, -large).unwrap();
+                }
+                1 => {
+                    matrix.try_add(0, 0, weak).unwrap();
+                    matrix.stamp_direct_real(index, large.re);
+                    matrix.stamp_direct_imag(index, large.im);
+                    matrix.try_add_real(0, 0, -large.re).unwrap();
+                    matrix.add_imag(0, 0, -large.im);
+                }
+                _ => {
+                    matrix.add(0, 0, -large);
+                    matrix.add(0, 0, weak);
+                    matrix.stamp_direct_imag(index, large.im);
+                    matrix.stamp_direct_real(index, large.re);
+                }
+            }
+            assert_eq!(matrix.values[0], weak);
+            let answer = matrix.solve(&[weak]).unwrap();
+            assert!((answer[0] - 1.).norm() < 1e-13, "{answer:?}");
+            matrix.add(0, 0, large);
+        }
+    }
+
+    #[test]
+    fn incremental_stamps_can_expose_a_term_hidden_before_the_first_solve() {
+        let mut matrix = StaticMatrix::from_triplets(1, 1, &[(0, 0, 1e15), (0, 0, 0.001)]).unwrap();
+        matrix.solve(&[1.]).unwrap();
+        matrix.add(0, 0, -1e15);
+        assert_eq!(matrix.solve(&[0.001]).unwrap()[0], 1.);
+    }
+
+    #[test]
+    fn a_row_fold_can_expose_the_rounding_remainder_from_either_row() {
+        for first in [0, 1] {
+            let mut m =
+                StaticMatrix::from_triplets(2, 2, &[(0, 0, 1.), (1, 0, 0.), (1, 1, 1.)]).unwrap();
+            for _ in 0..2 {
+                m.clear_values();
+                m.add(0, 0, 1.);
+                m.add(1, 1, 1.);
+                m.solve(&[1., 1.]).unwrap();
+                m.clear_values();
+                m.add(0, 0, 1e15);
+                m.add(1, 0, -1e15);
+                m.add(first, 0, 0.001);
+                m.add_row_into(0, 1).unwrap();
+                assert_eq!(m.values[m.get_index(1, 0).unwrap().0], 0.001);
+            }
+        }
+    }
+
+    #[test]
+    fn cancellation_can_first_appear_after_a_well_conditioned_solve() {
+        for backend in [RealSolverBackend::Klu, RealSolverBackend::Faer] {
+            let mut matrix = StaticMatrix::from_triplets_with_options(
+                1,
+                1,
+                &[(0, 0, 1.)],
+                SolverOptions {
+                    real_backend: backend,
+                    ..SolverOptions::default()
+                },
+            )
+            .unwrap();
+            let index = matrix.get_index(0, 0).unwrap();
+            assert_eq!(matrix.solve(&[1.]).unwrap()[0], 1.);
+            // The second stamp is too small even to change the first,
+            // but it is all that survives the third.
+            for g in [1e15, -1e15, 1e12] {
+                matrix.clear_values();
+                matrix.add(0, 0, g);
+                matrix.try_add(0, 0, 0.001).unwrap();
+                matrix.stamp_direct(index, -g);
+                let solution = matrix.solve(&[0.001]).unwrap();
+                assert!(
+                    (solution[0] - 1.).abs() < 1e-13,
+                    "{backend:?} {g} {solution:?}"
+                );
+            }
+        }
     }
 
     #[test]
