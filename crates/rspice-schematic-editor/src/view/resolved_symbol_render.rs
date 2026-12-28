@@ -528,11 +528,18 @@ fn draw_symbol_pins(
     named: bool,
     leads: &PinLeads<'_>,
 ) {
-    // Leads are drawn in the body's stroke: one symbol weight.
+    // Vector leads retain the symbol colour but match the bus weight.
+    // The scalar lead matcher would narrow them at the connection point.
     let ppp = painter.pixels_per_point();
     for pin in symbol.connectable_pins() {
+        let (lead, matching) = if pin.vector {
+            let width = lod::stroke_pt(lod::StrokeRole::Bus, scale, ppp, lod::Emphasis::Plain);
+            (Stroke::new(width, stroke.color), &PinLeads::NONE)
+        } else {
+            (stroke, leads)
+        };
         draw_symbol_pin(
-            painter, origin, scale, component, symbol, pin, stroke, leads,
+            painter, origin, scale, component, symbol, pin, lead, matching,
         );
         if named
             && !pin.name_hidden

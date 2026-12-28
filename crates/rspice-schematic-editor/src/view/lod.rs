@@ -72,7 +72,7 @@ const CRISP_BELOW_DPX: f32 = 6.0;
 const fn limits(role: StrokeRole) -> StrokeLimits {
     let (nominal_wu, floor_pt, ceiling_pt) = match role {
         StrokeRole::Wire => (drawing_metrics::WIRE_WIDTH_WORLD, 1.0, 3.0),
-        StrokeRole::Bus => (drawing_metrics::BUS_WIDTH_WORLD, 2.0, 7.0),
+        StrokeRole::Bus => (drawing_metrics::BUS_WIDTH_WORLD, 2.0, 6.0),
         StrokeRole::BusTap => (drawing_metrics::BUS_TAP_WIDTH_WORLD, 2.0, 4.0),
         StrokeRole::Symbol => (drawing_metrics::SYMBOL_WIDTH_WORLD, 1.0, 2.5),
         StrokeRole::VectorPort => (1.2, 1.0, 2.5),

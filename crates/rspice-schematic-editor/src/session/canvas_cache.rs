@@ -9,7 +9,6 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rspice_design::fast_hash::{FastMap, FastSet};
-use rspice_design::schematic::bus_route::BusPinEnds;
 use rspice_design::schematic::net_label::Junction;
 use rspice_design::schematic::wire::Wire;
 use rspice_design_model::Point;
@@ -51,18 +50,8 @@ pub struct CanvasCache {
     /// cache through a shared borrow.
     junction_candidates: Mutex<Option<(JunctionCandidateScope, Arc<Vec<Point>>)>>,
 
-    /// Vector-pin locations depend on symbol artwork as well as topology.
-    bus_pins: Mutex<Option<HeldBusPins>>,
-
     /// The conductor chains last painted, with what they were chained from.
     conductor_chains: Mutex<Option<HeldConductorChains>>,
-}
-
-#[derive(Debug)]
-struct HeldBusPins {
-    scope: JunctionCandidateScope,
-    symbols: u64,
-    pins: Arc<BusPinEnds>,
 }
 
 /// One frame's conductors to paint: per ink, in paint order, the indices of
@@ -125,28 +114,6 @@ impl Clone for CanvasCache {
 }
 
 impl CanvasCache {
-    pub(crate) fn bus_pin_ends(
-        &self,
-        scope: JunctionCandidateScope,
-        symbols: u64,
-        find: impl FnOnce() -> BusPinEnds,
-    ) -> Arc<BusPinEnds> {
-        let mut held = self.bus_pins.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(last) = held.as_ref()
-            && last.scope == scope
-            && last.symbols == symbols
-        {
-            return Arc::clone(&last.pins);
-        }
-        let pins = Arc::new(find());
-        *held = Some(HeldBusPins {
-            scope,
-            symbols,
-            pins: Arc::clone(&pins),
-        });
-        pins
-    }
-
     /// The cache, if it matches `version`; `None` means callers must fall
     /// back to scanning live data.
     pub fn fresh(&self, version: u64) -> Option<&Self> {
@@ -159,10 +126,6 @@ impl CanvasCache {
         self.junctions.clear();
         self.wire_cells.clear();
         self.oversized_wires.clear();
-        *self
-            .bus_pins
-            .get_mut()
-            .unwrap_or_else(PoisonError::into_inner) = None;
         *self
             .junction_candidates
             .get_mut()
@@ -335,25 +298,6 @@ impl CanvasCache {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn bus_pin_ends_follow_topology_sheet_and_symbol_revisions() {
-        let mut cache = CanvasCache::default();
-        cache.rebuild(&[], &[], 1);
-        let pins = cache.bus_pin_ends(None, 1, BusPinEnds::default);
-        let repeated =
-            cache.bus_pin_ends(None, 1, || panic!("unchanged frame rescanned the sheet"));
-        assert!(Arc::ptr_eq(&pins, &repeated));
-        let symbol = cache.bus_pin_ends(None, 2, BusPinEnds::default);
-        assert!(!Arc::ptr_eq(&pins, &symbol));
-        let sheet = cache.bus_pin_ends(Some((None, 3)), 2, BusPinEnds::default);
-        assert!(!Arc::ptr_eq(&symbol, &sheet));
-        cache.rebuild(&[], &[], 2);
-        assert!(!Arc::ptr_eq(
-            &sheet,
-            &cache.bus_pin_ends(Some((None, 3)), 2, BusPinEnds::default)
-        ));
-    }
 
     fn corner_wires() -> Vec<Wire> {
         vec![

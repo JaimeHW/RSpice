@@ -255,6 +255,36 @@ mod tests {
         assert!(name.min.x > 4.0 && name.min.y > 0.0 && name.max.y < 120.0);
     }
 
+    #[test]
+    fn both_bus_ends_read_the_width_and_leave_the_name_clear() {
+        use super::super::bus::BusDeclaration;
+        let mut bus = Bus::segment(
+            1,
+            Point::origin(),
+            Point::new(220, 0),
+            Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+        )
+        .unwrap();
+        let marks = |bus: &Bus| {
+            let title = text_box(
+                bus_declaration_placement(bus).unwrap(),
+                "RX[7:0]",
+                SMALL_TEXT_WORLD,
+            );
+            bus_width_marks(bus, title, "8").collect::<Vec<_>>()
+        };
+        let ends = marks(&bus);
+        assert_eq!(ends.len(), 2);
+        assert_eq!(ends[0].slash[0].x, 17.);
+        assert_eq!(ends[1].slash[1].x, 203.);
+        bus.points.reverse();
+        assert_eq!(marks(&bus), [ends[1], ends[0]]);
+        bus.points = vec![Point::origin(), Point::new(0, 140)];
+        assert_eq!(marks(&bus).len(), 2);
+        bus.points = vec![Point::origin(), Point::new(80, 0)];
+        assert!(marks(&bus).is_empty());
+    }
+
     /// A connector whose name reads left of its point stands its tab at the
     /// far end of the name, clear of the point and the pin or wire there,
     /// and turns its arrow so an arriving signal still points at the name.
@@ -513,6 +543,80 @@ pub fn bus_declaration_placement(bus: &Bus) -> Option<PlacedText> {
         };
         PlacedText::new(LayoutPoint::new(x + dx, y + gap.y), edge, TextEdge::End)
     })
+}
+
+/// A width slash and its bit count. The pin lead itself belongs to the symbol.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BusWidthMark {
+    pub slash: [LayoutPoint; 2],
+    pub number: PlacedText,
+}
+
+/// Mark both ends of a declared bus. Keep the count inward of the slash
+/// and on the same side as the title. A short run loses its mark before
+/// either the pin or the declaration is crowded.
+pub fn bus_width_marks(
+    bus: &Bus,
+    title: LayoutRect,
+    count: &str,
+) -> impl Iterator<Item = BusWidthMark> {
+    let end = |a: Point, b: Point| {
+        let dx = (b.x as f32 - a.x as f32).signum();
+        let dy = (b.y as f32 - a.y as f32).signum();
+        let x = a.x as f32;
+        let y = a.y as f32;
+        let (slash, number) = if a.y == b.y && a.x.abs_diff(b.x) >= 36 + 7 * count.len() as u32 {
+            let x = x + dx * 20.;
+            (
+                [
+                    LayoutPoint::new(x - 3., y + 5.),
+                    LayoutPoint::new(x + 3., y - 5.),
+                ],
+                PlacedText::new(
+                    LayoutPoint::new(x + dx * 5., y - 8.),
+                    if dx > 0. {
+                        TextEdge::Start
+                    } else {
+                        TextEdge::End
+                    },
+                    TextEdge::End,
+                ),
+            )
+        } else if a.x == b.x && a.y.abs_diff(b.y) >= 50 {
+            let y = y + dy * 20.;
+            (
+                [
+                    LayoutPoint::new(x - 5., y + 3.),
+                    LayoutPoint::new(x + 5., y - 3.),
+                ],
+                PlacedText::new(
+                    LayoutPoint::new(x + 8., y + dy * 5.),
+                    TextEdge::Start,
+                    if dy > 0. {
+                        TextEdge::Start
+                    } else {
+                        TextEdge::End
+                    },
+                ),
+            )
+        } else {
+            return None;
+        };
+        let bounds = text_box(number, count, SMALL_TEXT_WORLD);
+        let clear = bounds.max.x + 4. <= title.min.x
+            || bounds.min.x >= title.max.x + 4.
+            || bounds.max.y + 4. <= title.min.y
+            || bounds.min.y >= title.max.y + 4.;
+        clear.then_some(BusWidthMark { slash, number })
+    };
+    let mut runs = bus.points.windows(2);
+    let mut reverse = runs.clone();
+    [
+        runs.next().and_then(|p| end(p[0], p[1])),
+        reverse.next_back().and_then(|p| end(p[1], p[0])),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// Where a tap's bit slice (`DATA[3]`) stands: its bottom-left corner off

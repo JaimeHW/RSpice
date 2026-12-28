@@ -692,7 +692,18 @@ pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
             }));
         }
     }
-    ink.extend(bus_title(bus).map(Ink::Letters));
+    if let (Some(title), Some(declaration)) = (bus_title(bus), &bus.declaration) {
+        ink.push(Ink::Letters(title));
+        let width = declaration.width().to_string();
+        for mark in super::label_layout::bus_width_marks(bus, title, &width) {
+            ink.push(Ink::Stroke(mark.slash[0], mark.slash[1]));
+            ink.push(Ink::Letters(text_box(
+                mark.number,
+                &width,
+                SMALL_TEXT_WORLD,
+            )));
+        }
+    }
     ink
 }
 

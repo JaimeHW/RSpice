@@ -4,8 +4,8 @@ use super::super::{
     design_notes::draw_design_note,
     documentation_shapes::draw_documentation_shape,
     drawing::{
-        ConductorInk, JunctionPaint, bus_pin_ends, draw_bus, draw_bus_tap, draw_component,
-        draw_junction, draw_wire,
+        ConductorInk, JunctionPaint, draw_bus, draw_bus_tap, draw_component, draw_junction,
+        draw_wire,
     },
     net_labels::draw_net_label,
     symbol_context::SchematicSymbolContext,
@@ -102,7 +102,7 @@ pub fn draw_move_diff(
 ) {
     let tokens = Tokens::get(painter.ctx());
     let palette = &tokens.color;
-    draw_changed_conductors(painter, viewport, diff, palette, view, style.symbol_context);
+    draw_changed_conductors(painter, viewport, diff, palette);
 
     for component in &diff.components {
         draw_component(
@@ -144,15 +144,9 @@ pub fn draw_move_diff(
 }
 
 /// Paint what a stretch changes, over the unchanged drawing.
-pub fn draw_stretch_diff(
-    painter: &Painter,
-    viewport: &Viewport,
-    diff: &TransformCandidateDiff,
-    view: &PreviewView<'_>,
-    symbols: &SchematicSymbolContext,
-) {
+pub fn draw_stretch_diff(painter: &Painter, viewport: &Viewport, diff: &TransformCandidateDiff) {
     let tokens = Tokens::get(painter.ctx());
-    draw_changed_conductors(painter, viewport, diff, &tokens.color, view, symbols);
+    draw_changed_conductors(painter, viewport, diff, &tokens.color);
     draw_changed_documentation_shapes(painter, viewport, diff, &tokens.color);
 }
 
@@ -169,11 +163,8 @@ pub fn draw_array_candidate(
     for wire in preview.wires() {
         draw_wire(painter, viewport, wire, ConductorInk::Selected, palette);
     }
-    if !preview.buses().is_empty() {
-        let ends = bus_pin_ends(view.design, style.symbol_context, preview.components());
-        for bus in preview.buses() {
-            draw_bus(painter, viewport, bus, true, palette, &ends);
-        }
+    for bus in preview.buses() {
+        draw_bus(painter, viewport, bus, true, palette);
     }
     for tap in preview.bus_taps() {
         draw_bus_tap(painter, viewport, tap, true, palette);
@@ -223,17 +214,12 @@ fn draw_changed_conductors(
     viewport: &Viewport,
     diff: &TransformCandidateDiff,
     palette: &Palette,
-    view: &PreviewView<'_>,
-    symbols: &SchematicSymbolContext,
 ) {
     for wire in &diff.wires {
         draw_wire(painter, viewport, wire, ConductorInk::Selected, palette);
     }
-    if !diff.buses.is_empty() {
-        let ends = bus_pin_ends(view.design, symbols, &diff.components);
-        for bus in &diff.buses {
-            draw_bus(painter, viewport, bus, true, palette, &ends);
-        }
+    for bus in &diff.buses {
+        draw_bus(painter, viewport, bus, true, palette);
     }
     for tap in &diff.bus_taps {
         draw_bus_tap(painter, viewport, tap, true, palette);

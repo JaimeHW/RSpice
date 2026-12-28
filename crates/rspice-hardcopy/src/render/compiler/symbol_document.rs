@@ -277,15 +277,25 @@ impl SemanticSceneCompiler<'_> {
             let Some(position) = pin.position else {
                 continue;
             };
-            // A pin's lead and the marks its style puts where the lead meets
-            // the body print in the body's ink: one symbol weight.
+            // Vector leads meet a bus at its weight, in the pin's own ink.
             let drawing =
                 rspice_design::symbol::pin_drawing(position, pin.side, pin.length, pin.style);
             if let Some((from, to)) = drawing.lead {
+                let stroke = if component.is_some()
+                    && pin.name.contains(':')
+                    && rspice_design::schematic::bus::declared_vector(&pin.name).is_some()
+                {
+                    StrokeStyle {
+                        width: super::schematic_marks::width_um(drawing_metrics::BUS_WIDTH_WORLD),
+                        ..body_stroke
+                    }
+                } else {
+                    body_stroke
+                };
                 self.primitives.push(ScenePrimitive::Line {
                     from: convert(self, from)?,
                     to: convert(self, to)?,
-                    stroke: body_stroke,
+                    stroke,
                 });
             }
             if let Some((centre, radius)) = drawing.bubble {

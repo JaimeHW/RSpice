@@ -34,73 +34,38 @@ pub(super) fn width_um(world: f32) -> Length {
 }
 
 impl SemanticSceneCompiler<'_> {
-    /// A single bus path with pin tapers in the mapped conductor ink.
+    /// A single bus path in the mapped conductor ink.
     pub(super) fn schematic_bus(
         &mut self,
         bus: &Bus,
         stroke: StrokeStyle,
-        pin_width: Length,
-        ends: &bus_route::BusPinEnds,
     ) -> Result<(), HardcopyRenderError> {
         if bus.points.len() >= 2 {
-            let mut centreline = bus
-                .points
-                .iter()
-                .map(|point| {
-                    (
-                        f64::from(point.x) * SCHEMATIC_UNIT_UM as f64,
-                        f64::from(point.y) * SCHEMATIC_UNIT_UM as f64,
-                    )
-                })
-                .collect::<Vec<_>>();
-            let last = centreline.len() - 1;
-            let runs = [(0, centreline[1]), (last, centreline[last - 1])];
-            let unit = SCHEMATIC_UNIT_UM as f64;
-            for (end, next) in runs {
-                if ends.meets(bus, bus.points[end])
-                    && let Some(taper) = bus_route::pin_taper(
-                        centreline[end],
-                        next,
-                        stroke.width.micrometres() as f64,
-                        pin_width.micrometres() as f64,
-                        unit,
-                    )
-                {
-                    centreline[end] = taper.heel;
-                    let points = taper
-                        .corners
-                        .into_iter()
-                        .map(|(x, y)| {
-                            self.signed_micrometre_point(x.round() as i64, y.round() as i64)
-                        })
-                        .collect::<Result<_, _>>()?;
-                    self.primitives.push(ScenePrimitive::Polyline {
-                        points,
-                        closed: true,
-                        // A polygon needs a stroke. Its fill defines the
-                        // whole silhouette, so use the smallest outline.
-                        stroke: StrokeStyle::try_new(
-                            stroke.color,
-                            Length::from_micrometres(1),
-                            StrokePattern::Solid,
-                            None,
-                        )?,
-                        fill: Some(SceneFill::solid(stroke.color)),
-                    });
-                }
-            }
-            let points = centreline
-                .into_iter()
-                .map(|(x, y)| self.signed_micrometre_point(x.round() as i64, y.round() as i64))
-                .collect::<Result<_, _>>()?;
             self.primitives.push(ScenePrimitive::Polyline {
-                points,
+                points: self.schematic_polyline(&bus.points)?,
                 closed: false,
                 stroke,
                 fill: None,
             });
         }
-        if let Some(declaration) = bus_declaration_text(bus) {
+        if let (Some(declaration), Some(vector)) = (bus_declaration_text(bus), &bus.declaration) {
+            let count = vector.width().to_string();
+            for mark in label_layout::bus_width_marks(bus, declaration.bounds(), &count) {
+                self.primitives.push(ScenePrimitive::Line {
+                    from: self.layout_point(mark.slash[0])?,
+                    to: self.layout_point(mark.slash[1])?,
+                    stroke: StrokeStyle {
+                        width: width_um(drawing_metrics::SYMBOL_WIDTH_WORLD),
+                        color: SemanticColor::Exact(SYMBOL_INK),
+                        ..stroke
+                    },
+                });
+                self.schematic_text(&crate::sources::SchematicText {
+                    placed: mark.number,
+                    text: count.clone(),
+                    ..declaration.clone()
+                })?;
+            }
             self.schematic_text(&declaration)?;
         }
         Ok(())

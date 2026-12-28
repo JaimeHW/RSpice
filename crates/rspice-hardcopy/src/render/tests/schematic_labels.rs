@@ -1286,9 +1286,9 @@ fn a_printed_bus_reads_as_the_canvas_draws_it() {
     let sheet = review_sheet();
     let compiled = compile(&sheet);
 
-    // Neither end touches a pin. The entire route is one 3.5-wu stroke.
+    // Neither end touches a pin. The entire route is one 2.2-wu stroke.
     assert_eq!(
-        polylines_at(&compiled, 875),
+        polylines_at(&compiled, 550),
         [vec![compiled.at(120.0, 160.0), compiled.at(400.0, 160.0)]]
     );
 
@@ -1320,7 +1320,7 @@ fn a_printed_bus_reads_as_the_canvas_draws_it() {
 }
 
 #[test]
-fn a_printed_bus_tapers_only_at_a_matching_pin_and_keeps_its_bend() {
+fn a_printed_bus_keeps_its_weight_through_the_bend_and_pin_lead() {
     let mut page = sheet(vec![part(
         1,
         ComponentType::CellInstance,
@@ -1353,21 +1353,14 @@ fn a_printed_bus_tapers_only_at_a_matching_pin_and_keeps_its_bend() {
     );
     let printed = compile(&page);
     assert_eq!(
-        polylines_at(&printed, 875),
+        polylines_at(&printed, 550),
         [vec![
-            printed.at(-50.0, 0.0),
+            printed.at(-40.0, 0.0),
             printed.at(-120.0, 0.0),
             printed.at(-120.0, 80.0)
         ]]
     );
-    let ends = polylines_at(&printed, 1);
-    assert_eq!(ends.len(), 1);
-    assert_eq!(ends[0][0], printed.at(-40.0, 0.5));
-    assert_eq!(ends[0][3], printed.at(-40.0, -0.5));
-    page.buses[0].declaration = Some(BusDeclaration::parse("RX[3:0]").unwrap());
-    let rejected = compile(&page);
-    assert!(polylines_at(&rejected, 1).is_empty());
-    assert_eq!(polylines_at(&rejected, 875)[0][0], rejected.at(-40.0, 0.0));
+    assert!(lines_at(&printed, 550).contains(&[printed.at(-40.0, 0.0), printed.at(-30.0, 0.0)]));
 }
 
 /// Every straight line drawn at `width`, as scene-micrometre endpoints.
@@ -1604,9 +1597,9 @@ fn a_printed_sheet_draws_in_the_export_inks_and_weights() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    // D1: wires 1.1 wu, buses 3.5, taps 2.0, all in the wire ink;
+    // D1: wires 1.1 wu, buses 2.2, taps 2.0, all in the wire ink;
     // symbols 1.0 wu in the symbol ink.
-    for (width, ink, count) in [(275, wire, 2), (875, wire, 1), (500, wire, 2)] {
+    for (width, ink, count) in [(275, wire, 2), (550, wire, 1), (500, wire, 2)] {
         let drawn = strokes
             .iter()
             .filter(|stroke| stroke.0 == width)

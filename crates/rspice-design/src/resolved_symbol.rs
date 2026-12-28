@@ -41,6 +41,8 @@ pub struct ResolvedSymbolIssue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedSymbolPin {
+    /// Cache the declared pin width class when resolving the interface.
+    pub vector: bool,
     pub name: String,
     pub direction: PortDirection,
     /// The side of the symbol the pin sits on. Its lead and its name both
@@ -68,6 +70,7 @@ impl ResolvedSymbolPin {
     fn of(pin: &SymbolPin, name: &str, direction: PortDirection, tip: Point) -> Self {
         Self {
             name: name.to_owned(),
+            vector: name.contains(':') && crate::schematic::bus::declared_vector(name).is_some(),
             direction,
             side: pin.side,
             offset: tip,

@@ -192,8 +192,17 @@ pub fn schematic_bounds(
             bounds.include_i64(x - bus_reach, y - bus_reach);
             bounds.include_i64(x + bus_reach, y + bus_reach);
         }
-        if let Some(text) = super::bus_declaration_text(bus) {
-            bounds.include_layout_rect(text.bounds());
+        if let (Some(text), Some(vector)) = (super::bus_declaration_text(bus), &bus.declaration) {
+            let title = text.bounds();
+            bounds.include_layout_rect(title);
+            use rspice_design::schematic::label_layout::{bus_width_marks, text_box};
+            let count = vector.width().to_string();
+            for mark in bus_width_marks(bus, title, &count) {
+                bounds.include_layout_rect(text_box(mark.number, &count, text.size_world()));
+                for p in mark.slash {
+                    bounds.include_i64(p.x as i64, p.y as i64);
+                }
+            }
         }
     }
     for tap in &schematic.bus_taps {
