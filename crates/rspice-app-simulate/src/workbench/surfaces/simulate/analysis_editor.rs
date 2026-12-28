@@ -546,7 +546,19 @@ pub(super) fn analysis_editor(
     // a fragile action whitelist.
     cx.state.simulation_surface_editor_anchor_y = Some((selected.id, form_anchor_content_y));
 
-    if settle_fields(
+    // Escape puts back what the test holds in the field being typed in and in
+    // one refused and left, and lets go of both. A list open under the field
+    // has the key first.
+    let given_up = drafts::escape_pressed(ui)
+        && !rspice_ui_kit::widgets::menu_was_open(ui.ctx())
+        && cx
+            .state
+            .open_draft
+            .take_if(|open| open.edit.instance() == selected.id)
+            .is_some();
+    if given_up {
+        ui.ctx().request_repaint();
+    } else if settle_fields(
         ui,
         cx,
         selected.id,
@@ -637,8 +649,9 @@ fn settle_fields(
             match &held.edit {
                 DraftEdit::Analysis { .. } if drafts::same_draft(&working, committed) => Ok(()),
                 DraftEdit::Analysis { .. } => {
-                    let problem = drafts::unread_field(ui, held.field.id)
-                        .or_else(|| drafts::new_problem(cx.model, &working, committed));
+                    let problem = drafts::unread_field(ui, held.field.id).or_else(|| {
+                        drafts::new_problem(cx.model, &working, committed, &held.field.label)
+                    });
                     match problem {
                         None => {
                             commit_draft(cx, instance, working.clone(), Some(&held.field.label));
@@ -1299,17 +1312,6 @@ fn test_facts(
 /// Who a pick on the schematic for one of `analysis`'s fields answers.
 fn pick_owner(analysis: AnalysisInstanceId) -> String {
     format!("analysis/{analysis}")
-}
-
-pub(super) fn analysis_validation_error(
-    model: &Model,
-    draft: &AnalysisDraft,
-    envelope_sources: Option<&EnvelopeSourceCatalog>,
-) -> Option<String> {
-    analysis_refusals(model, draft, envelope_sources)
-        .into_iter()
-        .next()
-        .map(|refusal| refusal.reason)
 }
 
 /// Every refusal of `draft`, each keyed to its form's field where one field

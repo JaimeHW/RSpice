@@ -522,8 +522,8 @@ pub(super) fn field_reason(label: &str, reason: &str) -> String {
 }
 
 /// Commit an analysis's fields as its form holds them, after the field
-/// labelled `field` was typed in. Refused, with the reason, when they hold a
-/// problem the committed fields do not.
+/// labelled `field` was typed in. Refused, with the reason, when that field
+/// holds a problem.
 pub(super) fn commit_analysis(
     cx: &mut Cx<'_, SimulateFeature>,
     instance: AnalysisInstanceId,
@@ -536,7 +536,7 @@ pub(super) fn commit_analysis(
     if same_draft(working, &committed) {
         return Ok(());
     }
-    if let Some(problem) = new_problem(cx.model, working, &committed) {
+    if let Some(problem) = new_problem(cx.model, working, &committed, field) {
         return Err(problem);
     }
     super::commit_draft(cx, instance, working.clone(), Some(field));
@@ -564,26 +564,37 @@ pub(super) fn same_draft(left: &AnalysisDraft, right: &AnalysisDraft) -> bool {
     }
 }
 
-/// The problem `working` has that `committed` does not: what an edit to one
-/// field brought, since every other field of it is committed already.
+/// The problem an edit of the field labelled `field` brought, which turned
+/// `committed` into `working`. A problem of another field is not the edit's:
+/// an analysis is filled in one field at a time, and until its last one it
+/// is unfinished, which its form and its row say. A problem of the settings
+/// together, which names no field, is the edit's where there was none before.
 pub(super) fn new_problem(
     model: &Model,
     working: &AnalysisDraft,
     committed: &AnalysisDraft,
+    field: &str,
 ) -> Option<String> {
     let reads_sources =
         |draft: &AnalysisDraft| matches!(draft, AnalysisDraft::Envelope(_) | AnalysisDraft::Pss(_));
     let sources = (reads_sources(working) || reads_sources(committed))
         .then(|| super::build_envelope_source_catalog(model));
-    let problem = |draft: &AnalysisDraft| {
-        super::analysis_validation_error(
+    let problems = |draft: &AnalysisDraft| {
+        super::analysis_refusals(
             model,
             draft,
             sources.as_ref().filter(|_| reads_sources(draft)),
         )
     };
-    let after = problem(working)?;
-    (problem(committed).as_deref() != Some(after.as_str())).then_some(after)
+    let before = problems(committed);
+    problems(working)
+        .into_iter()
+        .filter(|problem| !before.contains(problem))
+        .find(|problem| match problem.field {
+            Some(at) => at == field,
+            None => before.is_empty(),
+        })
+        .map(|problem| problem.reason)
 }
 
 /// Commit one option field of `instance` holding `text`. Refused, with the
@@ -649,7 +660,10 @@ fn commit_option_edit(
 
 #[cfg(test)]
 mod tests {
-    use super::{field_reason, under_field};
+    use super::{field_reason, new_problem, under_field};
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+    use crate::workbench::simulate::test_host::SimulateTestHost;
+    use rspice_simulation_contract::drafts::NoiseDraft;
 
     #[test]
     fn a_refusal_names_its_field_once() {
@@ -695,6 +709,78 @@ mod tests {
         assert_eq!(
             under_field("Stop", "Stop must not be below Start"),
             "Must not be below Start"
+        );
+    }
+
+    /// An analysis is filled in one field at a time: what its other fields
+    /// still need keeps none of them from taking what was typed in it.
+    #[test]
+    fn a_field_is_kept_while_another_is_still_empty() {
+        type Fill = fn(&mut AnalysisDraft);
+        let fills: [(AnalysisKind, &str, Fill); 4] = [
+            (AnalysisKind::Noise, "Output", |draft| {
+                if let AnalysisDraft::Noise(noise) = draft {
+                    noise.output = "out".to_owned();
+                }
+            }),
+            (AnalysisKind::Noise, "Input source", |draft| {
+                if let AnalysisDraft::Noise(noise) = draft {
+                    noise.input = "V1".to_owned();
+                }
+            }),
+            (AnalysisKind::TransferFunction, "Input source", |draft| {
+                if let AnalysisDraft::TransferFunction(xf) = draft {
+                    xf.input_source = "V1".to_owned();
+                }
+            }),
+            (
+                AnalysisKind::TransferFunction,
+                "Output expression",
+                |draft| {
+                    if let AnalysisDraft::TransferFunction(xf) = draft {
+                        xf.output_expression = "V(out)".to_owned();
+                    }
+                },
+            ),
+        ];
+        let model = SimulateTestHost::default().model;
+        for (kind, field, fill) in fills {
+            let empty = AnalysisDraft::for_kind(kind);
+            let mut filled = empty.clone();
+            fill(&mut filled);
+            assert!(!super::same_draft(&filled, &empty));
+
+            assert_eq!(
+                new_problem(&model, &filled, &empty, field),
+                None,
+                "{kind:?}: {field}"
+            );
+        }
+    }
+
+    /// A sweep that ends below its start is refused in the field that says
+    /// where it ends, and is that field's to put right when the other one
+    /// moved.
+    #[test]
+    fn a_field_is_refused_for_its_own_problem_alone() {
+        let model = SimulateTestHost::default().model;
+        let sweep = |start: &str, stop: &str| {
+            AnalysisDraft::Noise(NoiseDraft {
+                output: "out".to_owned(),
+                input: "V1".to_owned(),
+                fstart: start.to_owned(),
+                fstop: stop.to_owned(),
+                ..NoiseDraft::default()
+            })
+        };
+        let committed = sweep("1k", "1meg");
+        assert_eq!(
+            new_problem(&model, &sweep("1k", "10"), &committed, "Stop").as_deref(),
+            Some("noise stop frequency must be at least the start frequency")
+        );
+        assert_eq!(
+            new_problem(&model, &sweep("10meg", "1meg"), &committed, "Start"),
+            None
         );
     }
 }

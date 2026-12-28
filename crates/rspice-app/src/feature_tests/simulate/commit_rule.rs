@@ -9,11 +9,12 @@ use std::time::{Duration, Instant};
 
 use egui::accesskit::{Role, TreeUpdate};
 use egui::{Event, Key, Modifiers, Pos2, vec2};
-use rspice_app_state::simulation::plan::AnalysisDraft;
+use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
 use rspice_app_state::state::{ComponentType, Point, SimulationPage, SimulationRun, Wire};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_results::run::SimulationRunLifecycle;
+use rspice_simulation_contract::drafts::NoiseDraft;
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
 use crate::feature_tests::replay::{Control, PRIMARY, Replay, controls, only};
@@ -351,6 +352,75 @@ fn an_option_typed_and_not_left_is_committed_by_run_and_by_a_workspace_switch() 
         "5",
         "the option keeps what was typed"
     );
+}
+
+/// The page with a noise analysis just added to its plan and selected.
+fn noise_page() -> Replay {
+    let mut replay = analyses_page();
+    let state = &mut replay.app.state;
+    let (noise, _) = state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan")
+        .insert(AnalysisKind::Noise)
+        .expect("a noise analysis inserts");
+    state.simulate.active_analysis_instance = Some(noise);
+    replay.frames(Vec::new());
+    replay
+}
+
+/// The noise analysis as the plan holds it.
+fn planned_noise(app: &RSpiceApp) -> NoiseDraft {
+    app.state
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("the plan resolves")
+        .instances()
+        .iter()
+        .find_map(|instance| match instance.draft() {
+            AnalysisDraft::Noise(noise) => Some(noise.clone()),
+            _ => None,
+        })
+        .expect("the plan holds the noise analysis")
+}
+
+/// A new noise analysis needs an output and an input source. Filling one of
+/// them keeps it, and the reader can go to the drawing to look up the other.
+#[test]
+fn a_half_filled_analysis_keeps_what_was_typed_and_lets_the_reader_leave() {
+    let mut replay = noise_page();
+    type_into(&mut replay, "Output", "out");
+
+    replay.app.execute_command_key(ids::DESIGN_WORKSPACE);
+    replay.frames(Vec::new());
+    replay.frames(Vec::new());
+
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Design);
+    let noise = planned_noise(&replay.app);
+    assert_eq!((noise.output.as_str(), noise.input.as_str()), ("out", ""));
+}
+
+/// Text a field cannot read holds the page until it is put right, or until
+/// Escape puts back what the test holds.
+#[test]
+fn escape_puts_back_what_a_refused_field_held_and_lets_the_reader_leave() {
+    let mut replay = analyses_page();
+    type_into(&mut replay, "Stop time", "10q");
+    replay.key(Key::Tab, Modifiers::NONE);
+    replay.app.execute_command_key(ids::DESIGN_WORKSPACE);
+    replay.frames(Vec::new());
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Simulate);
+
+    replay.key(Key::Escape, Modifiers::NONE);
+    let (field, _) = field_and_focus(&mut replay, "Stop time");
+    assert_eq!(field.value, PLANNED_STOP);
+    replay.app.execute_command_key(ids::DESIGN_WORKSPACE);
+    replay.frames(Vec::new());
+
+    assert_eq!(replay.app.state.workbench.workspace, Workspace::Design);
+    assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
 }
 
 /// What the Console holds from the plan, oldest first.
