@@ -622,13 +622,14 @@ impl<'a> MasterWalk<'a> {
     }
 
     /// Resolve every cell instance placed in `schematic`, as the children of
-    /// `node`, returning the closure digests of the masters they bind to.
+    /// `node`, returning the name and the closure digest of each that binds
+    /// to a master.
     fn visit(
         &mut self,
         schematic: &'a SchematicDocument,
         path: &InstancePath,
         node: usize,
-    ) -> Vec<ContentDigest> {
+    ) -> Vec<(&'a str, ContentDigest)> {
         let mut digests = Vec::new();
         for component in &schematic.components {
             if component.kind != ComponentType::CellInstance {
@@ -675,7 +676,7 @@ impl<'a> MasterWalk<'a> {
                 .children
                 .push(EmissionEdge::new(&component.name, child));
             if let Some(digest) = digest {
-                digests.push(digest);
+                digests.push((component.name.as_str(), digest));
             }
         }
         digests

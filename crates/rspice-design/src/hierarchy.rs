@@ -377,16 +377,17 @@ impl ConfigurationExecutionPlan {
 
 /// Digest over one occurrence's whole binding closure.
 ///
-/// Post-order by construction: the caller passes its children's digests, so two
-/// occurrences agree only when their entire subtrees resolve identically. The
-/// children are sorted before folding, because the order a walk happens to
-/// reach siblings in is not part of what the master is.
+/// Post-order by construction: the caller passes the name and the digest of
+/// each child, so two occurrences agree only when their entire subtrees
+/// resolve identically, instance by instance. The children are sorted by name
+/// before folding, because the order a walk happens to reach siblings in is
+/// not part of what the master is.
 pub fn master_closure_digest(
     reference: &CellViewRef,
     view_type: ViewType,
     stop_boundary: bool,
     project_veriloga: Option<ContentDigest>,
-    children: &[ContentDigest],
+    children: &[(&str, ContentDigest)],
 ) -> ContentDigest {
     fn absorb(hasher: &mut sha2::Sha256, value: &str) {
         hasher.update((value.len() as u64).to_le_bytes());
@@ -404,11 +405,15 @@ pub fn master_closure_digest(
         }
         None => hasher.update([0_u8]),
     }
-    let mut ordered = children.to_vec();
+    let mut ordered = children
+        .iter()
+        .map(|(name, digest)| (name.to_ascii_lowercase(), digest))
+        .collect::<Vec<_>>();
     ordered.sort_unstable();
     hasher.update((ordered.len() as u64).to_le_bytes());
-    for child in ordered {
-        hasher.update(child.as_bytes());
+    for (name, digest) in ordered {
+        absorb(&mut hasher, &name);
+        hasher.update(digest.as_bytes());
     }
     ContentDigest::from_bytes(hasher.finalize().into())
 }
@@ -2280,7 +2285,7 @@ fn seal_plan(
         let children = graph.nodes[node]
             .children
             .iter()
-            .filter_map(|edge| digests[edge.node])
+            .filter_map(|edge| Some((edge.name.as_str(), digests[edge.node]?)))
             .collect::<Vec<_>>();
         digests[node] = Some(master_closure_digest(
             &binding.resolved_reference,

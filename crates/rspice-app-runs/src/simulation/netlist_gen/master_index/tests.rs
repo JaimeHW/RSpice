@@ -1000,6 +1000,9 @@ fn configured_exact_paths_materialize_distinct_schematic_and_source_views() {
     let _ = std::fs::remove_file(source_path);
 }
 
+/// Two copies of a cell that holds two copies of another, one inner copy of
+/// each bound to another view, and not the same one: each copy of the outer
+/// cell is a master of its own, and its instances run what they are bound to.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn two_instances_with_different_descendant_bindings_emit_v2() {
@@ -1035,12 +1038,13 @@ fn two_instances_with_different_descendant_bindings_emit_v2() {
     work.add_cell(wrap);
     libraries.add_library(work);
 
-    // `wrap` presents p/q and contains exactly one `div`, so the only thing
-    // that can distinguish two `wrap` occurrences is what their child binds to.
+    // `wrap` presents p/q and contains two copies of `div`, so the only thing
+    // that can distinguish two `wrap` occurrences is which copy binds to what.
     let mut wrap_master = SchematicState::default();
     place_port(&mut wrap_master, "p", Point::new(20, 0));
     place_port(&mut wrap_master, "q", Point::new(60, 0));
     wrap_master.add_library_cell_component(Point::new(120, 0), binding("div", &["a", "b"]));
+    wrap_master.add_library_cell_component(Point::new(120, 200), binding("div", &["a", "b"]));
 
     let mut workspace = ProjectWorkspace::default();
     workspace.insert_schematic_editor(
@@ -1067,13 +1071,15 @@ fn two_instances_with_different_descendant_bindings_emit_v2() {
             unresolved_policy: UnresolvedBindingPolicy::BlockNetlist,
             black_box_policy:
                 crate::state::ConfigurationBlackBoxPolicy::MaterializedSourceBoundariesOnly,
-            overrides: vec![ConfigurationSetOverride {
-                instance_path: "/X2/X1".to_owned(),
-                executable_views: vec!["spice".to_owned()],
-                stop_view: Some("spice".to_owned()),
-                eligible_platforms: vec![crate::state::ConfigurationPlatform::Desktop],
-                target: None,
-            }],
+            overrides: ["/X1/X2", "/X2/X1"]
+                .map(|instance_path| ConfigurationSetOverride {
+                    instance_path: instance_path.to_owned(),
+                    executable_views: vec!["spice".to_owned()],
+                    stop_view: Some("spice".to_owned()),
+                    eligible_platforms: vec![crate::state::ConfigurationPlatform::Desktop],
+                    target: None,
+                })
+                .to_vec(),
             cell_bindings: Vec::new(),
             model_profile: crate::state::ConfigurationModelProfile::ProjectRunSetSections,
             owner: "test".to_owned(),
@@ -1111,6 +1117,18 @@ fn two_instances_with_different_descendant_bindings_emit_v2() {
     );
     assert!(instance_line(&result.netlist, "X1").ends_with(" wrap"));
     assert!(instance_line(&result.netlist, "X2").ends_with(" wrap__v2"));
+    let runs = |master: &str| {
+        result
+            .netlist
+            .lines()
+            .skip_while(|line| !line.starts_with(&format!(".subckt {master} ")))
+            .take_while(|line| !line.starts_with(".ends"))
+            .filter(|line| line.starts_with('X'))
+            .filter_map(|line| line.split_whitespace().next_back())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(runs("wrap"), ["div", "div_sp"]);
+    assert_eq!(runs("wrap__v2"), ["div_sp", "div"]);
 
     let _ = std::fs::remove_file(source_path);
 }
