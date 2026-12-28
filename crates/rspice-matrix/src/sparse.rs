@@ -970,7 +970,7 @@ enum RealSolveOp {
     Transpose,
 }
 
-// A branch equation Vp - Vn + d I = 0 can meet its relative residual
+// A branch equation Vp - Vn + d I = b can meet its relative residual
 // bound even when the entire drop is missing. In a mesh KCL alone then
 // puts no constraint on the circulating current. Track these equations
 // once per set of Circuit-LU factors, outside the repeated-solve path.
@@ -997,15 +997,12 @@ impl VoltageDrop {
     ) -> Option<Self> {
         let start = offsets[row];
         let entries = &columns[start..offsets[row + 1]];
-        let [a, b, c] = *entries else { return None };
-        let (d, p, n) = if a == row {
-            (0, 1, 2)
-        } else if b == row {
-            (1, 0, 2)
-        } else if c == row {
-            (2, 0, 1)
-        } else {
-            return None;
+        let (d, p, n) = match *entries {
+            [a, b] if a != row && b != row => (None, 0, 1),
+            [a, _, _] if a == row => (Some(0), 1, 2),
+            [_, b, _] if b == row => (Some(1), 0, 2),
+            [_, _, c] if c == row => (Some(2), 0, 1),
+            _ => return None,
         };
         let (positive, negative) = match (value(start + p), value(start + n)) {
             (1., -1.) => (entries[p], entries[n]),
@@ -1016,12 +1013,20 @@ impl VoltageDrop {
             row,
             positive,
             negative,
-            diagonal: value(start + d),
+            diagonal: d.map_or(0., |d| value(start + d)),
         })
     }
 
     fn unresolved(self, solution: &[Value], rhs: &[Value]) -> bool {
-        if self.diagonal == 0. || rhs[self.row] != 0. {
+        // The prescribed voltage of a floating source can disappear
+        // in its common mode. A controlled source still needs the drop.
+        if rhs[self.row] != 0. {
+            let v = solution[self.positive]
+                .abs()
+                .min(solution[self.negative].abs());
+            return rhs[self.row].abs() < 32. * Value::EPSILON.sqrt() * v;
+        }
+        if self.diagonal == 0. {
             return false;
         }
         let (p, n) = (solution[self.positive], solution[self.negative]);
@@ -11432,6 +11437,42 @@ mod tests {
             for x in [ac.solve(&excitation).unwrap(), transpose] {
                 check(x[0].re / phase.re, x[1].re / phase.re, x[3].re / phase.re);
                 check(x[0].im / phase.im, x[1].im / phase.im, x[3].im / phase.im);
+            }
+        }
+    }
+
+    #[test]
+    fn dependent_sources_see_the_bias_below_their_control_nodes_resolution() {
+        // V1 c d 1a, V2 d 0 1, Eout o 0 c d 2 or Gout 0 o c d 2 with Ro=1.
+        let [c, d, out, v1, v2, e] = [0, 1, 2, 3, 4, 5];
+        for current in [false, true] {
+            for explicit_diagonal in [false, true] {
+                let n = if current { 5 } else { 6 };
+                let mut entries = vec![
+                    (c, v1, 1.),
+                    (v1, c, 1.),
+                    (d, v1, -1.),
+                    (v1, d, -1.),
+                    (d, v2, 1.),
+                    (v2, d, 1.),
+                ];
+                if current {
+                    entries.extend([(out, c, -2.), (out, d, 2.), (out, out, 1.)]);
+                } else {
+                    entries.extend([(out, e, 1.), (e, out, 1.), (e, c, -2.), (e, d, 2.)]);
+                }
+                if explicit_diagonal {
+                    entries.push((v1, v1, 0.));
+                }
+                let mut matrix = StaticMatrix::from_triplets(n, n, &entries).unwrap();
+                let mut rhs = vec![0.; n];
+                rhs[v2] = 1.;
+                for drive in [1e-18, -1e-18] {
+                    rhs[v1] = drive;
+                    let x = matrix.solve(&rhs).unwrap();
+                    assert_eq!(x[c], x[d]);
+                    assert!((x[out] / drive - 2.).abs() < 1e-12, "{x:?}");
+                }
             }
         }
     }
