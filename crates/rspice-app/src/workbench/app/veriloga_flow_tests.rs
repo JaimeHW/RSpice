@@ -160,7 +160,7 @@ impl User {
                 }
             }
             if node.role() == egui::accesskit::Role::Status
-                && node.live() == Some(egui::accesskit::Live::Polite)
+                && node.live().is_some()
                 && let Some(label) = node.label()
             {
                 live.push(label.to_owned());

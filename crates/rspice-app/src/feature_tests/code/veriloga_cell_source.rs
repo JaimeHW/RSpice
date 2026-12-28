@@ -318,7 +318,7 @@ fn import_of_an_unparseable_file_creates_nothing() {
                     .is_some_and(|value| value.starts_with("broken.va cannot be read"))
             })
         });
-    assert!(refusal, "the status line states the refusal");
+    assert!(refusal, "a notice states the refusal");
 
     assert!(app.commit_veriloga_import().is_err());
     assert_eq!(app.state.model.workspace.content.project_sources, sources);

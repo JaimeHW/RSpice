@@ -361,7 +361,7 @@ fn a_reviewed_op_amp_compiles_clean_and_each_of_its_errors_is_reached_where_it_w
     assert!(
         user.live
             .iter()
-            .any(|said| said == "Compile failed: 2 errors"),
+            .any(|said| said == "Warning: Compile failed: 2 errors."),
         "{:?}",
         user.live
     );

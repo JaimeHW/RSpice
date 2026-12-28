@@ -529,7 +529,7 @@ pub fn show(
         );
     }
     // Text typed into a tab that cannot be edited changes nothing, and the
-    // status line says why.
+    // notice says why.
     if refused_edit && let Some(why) = read_only_reason(model, netlist, workbench.messages()) {
         workbench.prompt_warning(why);
     }

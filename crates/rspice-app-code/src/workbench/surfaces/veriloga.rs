@@ -414,7 +414,7 @@ fn update_symbol_and_instances(cx: &mut Cx<'_, SourceFeature>) {
         cx.model
             .publish_compiled_interface(&reference, receipt.compilation.report(), true);
     if let crate::state::VerilogAInterfaceOutcome::Refused(reason) = &outcome {
-        cx.wb.prompt(reason.clone());
+        cx.wb.prompt_warning(reason.clone());
     }
     receipt.interface = Some(outcome);
 }
@@ -810,7 +810,7 @@ fn source_editor(
         )
         .filter(|_| editable)
         .unwrap_or(MessageId::SourceHeaderReadOnly);
-        cx.wb.prompt(messages.text(why));
+        cx.wb.prompt_warning(messages.text(why));
     } else if let Some(announcement) = interaction.announcement.clone() {
         cx.wb.prompt(announcement);
     }

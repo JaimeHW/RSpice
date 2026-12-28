@@ -50,14 +50,14 @@ impl AppState {
         use rspice_app_services::workbench::browser::file_import;
         let new_project = !self.platform.project_lifecycle.is_open();
         if let Some(reason) = self.deck_open_refusal(new_project) {
-            self.prompt(reason);
+            self.prompt_warning(reason);
             return false;
         }
         let token =
             match file_import::try_begin_text_import(file_import::BrowserTextImportKind::Netlist) {
                 Ok(token) => token,
                 Err(error) => {
-                    self.prompt(error);
+                    self.prompt_warning(error);
                     return false;
                 }
             };
@@ -145,7 +145,7 @@ impl AppState {
         };
         let new_project = !self.platform.project_lifecycle.is_open();
         if let Some(reason) = self.deck_open_refusal(new_project) {
-            self.prompt(reason);
+            self.prompt_warning(reason);
             return false;
         }
         let mut candidate = self.clone();
@@ -163,7 +163,7 @@ impl AppState {
         ) {
             Ok(names) => names,
             Err(error) => {
-                self.prompt(error);
+                self.prompt_warning(error);
                 return false;
             }
         };
@@ -283,7 +283,7 @@ impl AppState {
     pub(crate) fn open_deck(&mut self) -> bool {
         let new_project = !self.platform.project_lifecycle.is_open();
         if let Some(reason) = self.deck_open_refusal(new_project) {
-            self.prompt(reason);
+            self.prompt_warning(reason);
             return false;
         }
         let Some(path) =
@@ -310,7 +310,7 @@ impl AppState {
         {
             let new_project = !self.platform.project_lifecycle.is_open();
             if let Some(reason) = self.deck_open_refusal(new_project) {
-                self.prompt(reason);
+                self.prompt_warning(reason);
                 return false;
             }
             let folder = self
@@ -339,7 +339,7 @@ impl AppState {
     pub(crate) fn save_deck_as(&mut self) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
-            self.prompt(
+            self.prompt_warning(
                 self.workbench
                     .messages()
                     .text(MessageId::NetlistDecksSavedOnDesktop),
@@ -350,7 +350,7 @@ impl AppState {
         {
             let messages = self.workbench.messages();
             let Some(deck) = self.code.netlist.front_deck() else {
-                self.prompt(messages.text(MessageId::NetlistNoDeckOpen));
+                self.prompt_warning(messages.text(MessageId::NetlistNoDeckOpen));
                 return false;
             };
             if !deck.is_stored() {
@@ -410,7 +410,7 @@ impl AppState {
             ) {
                 Ok(export) => export,
                 Err(error) => {
-                    self.prompt(error);
+                    self.prompt_warning(error);
                     return false;
                 }
             };
@@ -499,7 +499,7 @@ impl AppState {
             .trim()
             .is_empty()
         {
-            self.prompt(
+            self.prompt_warning(
                 self.workbench
                     .messages()
                     .text(MessageId::NetlistGenerateBeforeSavingDeck),
@@ -514,7 +514,7 @@ impl AppState {
         #[cfg(not(target_arch = "wasm32"))]
         {
             if let Some(reason) = self.deck_open_refusal(false) {
-                self.prompt(reason);
+                self.prompt_warning(reason);
                 return false;
             }
             let folder = self
@@ -548,7 +548,7 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn save_generated_as_deck_at(&mut self, path: &std::path::Path) -> bool {
         if let Some(reason) = self.deck_open_refusal(false) {
-            self.prompt(reason);
+            self.prompt_warning(reason);
             return false;
         }
         let messages = self.workbench.messages();
@@ -640,7 +640,7 @@ impl AppState {
     fn add_stored_deck(&mut self, text: Option<String>) -> bool {
         let new_project = !self.platform.project_lifecycle.is_open();
         if let Some(reason) = self.deck_open_refusal(new_project) {
-            self.prompt(reason);
+            self.prompt_warning(reason);
             return false;
         }
         let mut candidate = self.clone();
@@ -982,7 +982,7 @@ impl AppState {
     #[cfg(not(target_arch = "wasm32"))]
     fn may_open_deck(&mut self, new_project: bool) -> bool {
         if let Some(reason) = self.deck_open_refusal(new_project) {
-            self.prompt(reason);
+            self.prompt_warning(reason);
             return false;
         }
         true

@@ -1095,7 +1095,7 @@ fn announce_compiled(
     workbench.prompt(announcement);
 }
 
-/// Say on the status bar that the compile was refused, and how many errors
+/// Say in a notice that the compile was refused, and how many errors
 /// refused it: "Compile failed: 2 errors".
 fn announce_compile_failed(workbench: &mut WorkbenchSession, failure: &SourceDiagnosticCollection) {
     let messages = workbench.messages();
@@ -1112,7 +1112,7 @@ fn announce_compile_failed(workbench: &mut WorkbenchSession, failure: &SourceDia
         MessageId::VerilogACompileFailedAnnouncement,
         &[("errors", &errors)],
     );
-    workbench.prompt(announcement);
+    workbench.prompt_warning(announcement);
 }
 
 /// Keep a finished compile in its source's compile history, which is saved

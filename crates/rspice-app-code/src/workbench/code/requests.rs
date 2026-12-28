@@ -62,7 +62,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                 &cx.state.netlist,
                 cx.platform, cx.wb.messages(),
             ) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         SourceRequest::GoToDefinition => navigate_active_source(cx, SourceCommand::GoToDefinition),
@@ -79,7 +79,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
             if let Err(error) =
                 source_editing::request_veriloga_compile(&mut SourceFeature::workspace_parts(cx))
             {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         SourceRequest::VerilogABuildSettings => {
@@ -90,7 +90,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
                     &mut cx.state.veriloga_build_settings,
                 )
             {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         SourceRequest::VerilogAOpenSymbol => return Some(CodeHandOff::VerilogAOpenSymbol),
@@ -170,7 +170,7 @@ pub fn answer(cx: &mut Cx<'_, SourceFeature>, request: SourceRequest) -> Option<
             );
             if let Err(error) = opened {
                 cx.state.source_editing.source_file_dialog = None;
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         SourceRequest::OpenCellInstance(usage) => {
@@ -318,7 +318,7 @@ fn navigate_active_source(cx: &mut Cx<'_, SourceFeature>, command: SourceCommand
                 command,
             )
         {
-            cx.wb.prompt(error);
+            cx.wb.prompt_warning(error);
         }
         return;
     }

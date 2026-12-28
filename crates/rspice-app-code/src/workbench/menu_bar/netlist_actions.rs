@@ -2,7 +2,7 @@
 //! every enabled analysis's card and its Verilog-A beside it, so the file runs
 //! in the CLI as the design runs here. With a deck in front of the Netlist
 //! workspace it writes a copy of that deck instead. It records in the
-//! model's Console, and a refusal is prompted on the session's status bar.
+//! model's Console, and a refusal is raised as a notice.
 
 use std::sync::{Arc, Mutex, mpsc};
 

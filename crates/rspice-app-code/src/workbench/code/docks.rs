@@ -124,17 +124,16 @@ fn remove_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId)
         }
     }
     let messages = cx.wb.messages();
-    let notice = match deck_files::remove_deck(
+    let removed = deck_files::remove_deck(
         cx.model,
         &mut cx.state.netlist,
         &mut cx.state.netlist_open_documents,
         id,
         messages,
-    ) {
-        Ok(name) => messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)]),
-        Err(why) => why,
-    };
-    cx.wb.prompt(notice);
+    );
+    let _ = cx.wb.report(
+        removed.map(|name| messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)])),
+    );
 }
 
 /// Bring the project's deck `id` to the front, opening it beside the decks

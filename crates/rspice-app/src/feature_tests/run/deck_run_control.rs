@@ -171,7 +171,7 @@ fn open_in_results_opens_the_run_in_the_frame_it_is_released() {
 /// Open deck on the empty deck page is greyed on a project open read-only,
 /// so no file is asked for, and a press of it is answered at once: the
 /// frame of the release asks for the next straight away, and that frame's
-/// status line says why no deck can be added.
+/// notice says why no deck can be added.
 #[test]
 fn open_deck_is_answered_in_the_frame_it_is_released() {
     let mut replay = Replay::new();
@@ -208,6 +208,6 @@ fn open_deck_is_answered_in_the_frame_it_is_released() {
     let said = replay.app.state.prompt_text().unwrap_or_default();
     assert!(
         said.contains("read-only"),
-        "the status line says why no deck can be added: {said:?}"
+        "a notice says why no deck can be added: {said:?}"
     );
 }

@@ -199,7 +199,7 @@ fn veriloga_place_tool(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout
         if let Err(refusal) =
             crate::workbench::surfaces::veriloga::place_veriloga_device(cx, Some(target))
         {
-            cx.wb.prompt(refusal.sentence(&device.view));
+            cx.wb.prompt_warning(refusal.sentence(&device.view));
         }
         true
     } else {

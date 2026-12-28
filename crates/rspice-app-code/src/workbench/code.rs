@@ -761,7 +761,7 @@ impl CommandSet for SourceCommand {
                     && let Some(device) =
                         front_veriloga_device(cx.model, &cx.state.source_editing.veriloga)
                 {
-                    cx.wb.prompt(refusal.sentence(&device.view));
+                    cx.wb.prompt_warning(refusal.sentence(&device.view));
                 }
             }
         }
