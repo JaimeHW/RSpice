@@ -769,6 +769,14 @@ fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
         ("I(p,q)<+absdelay(V(p,q),0.5)*a*b;", (-0.5 * j).exp(), 0.),
         ("I(p,q)<+idt(V(p,q),0)*a*b;", -j, 0.),
         ("I(p,q)<+ddt(V(p,q))*a*a*a*b*b*b;", j, 1.),
+        // The DC path still rounds at each scalar multiplication.
+        ("I(p,q)<+V(p,q)*a*a*a*b*b*b;", 0. * j, 0.),
+        ("I(p,q)<+V(p,q)*a*a*a*b*b*b+ddt(V(p,q))*a*a*a*b*b*b;", j, 1.),
+        (
+            "I(p,q)<+V(p,q)*a*b*a*b*a*b+ddt(V(p,q))*a*a*a*b*b*b;",
+            1. + j,
+            1.,
+        ),
         ("I(p,q)<+ddt(V(p,q))*b*b*b*a*a*a;", j, 1.),
         ("I(p,q)<+ddt(V(p,q)*a*a*a)*b*b*b;", j, 1.),
         ("I(p,q)<+ddt(V(p,q)*b*b*b)*a*a*a;", j, 1.),

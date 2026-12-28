@@ -9508,7 +9508,7 @@ impl VerilogADevice {
                 .take()
                 .expect("the tape stays installed for the run");
             replay.finish(&mut tape);
-            let mut entries = entries?;
+            let entries = entries?;
             if let Some(error) = tape.error {
                 return Err(error);
             }
@@ -9516,7 +9516,7 @@ impl VerilogADevice {
                 if tape.cuts.iter().any(|(_, v)| !v.is_normal())
                     || (!tape.cuts.is_empty() && !device.facts.parallel_charges(&device.model))
                 {
-                    device.direct_products(low, structural_values.len(), &tape.cuts, &mut entries)
+                    device.direct_products(low, structural_values.len(), &tape.cuts, entries.len())
                 } else {
                     crate::small_signal::DirectProducts::Inputs(Vec::new())
                 }

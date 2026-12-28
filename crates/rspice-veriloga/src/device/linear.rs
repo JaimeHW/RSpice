@@ -26,7 +26,7 @@ impl VerilogADevice {
         low: usize,
         mut entry: usize,
         cuts: &[(Cut, f64)],
-        entries: &mut [f64],
+        count: usize,
     ) -> DirectProducts {
         let mut gains = Vec::new();
         let mut trace = ProductTrace::default();
@@ -70,8 +70,8 @@ impl VerilogADevice {
             }
         }
         if complete
-            && entry == entries.len()
-            && let Some(products) = trace.resolve(cuts, terminals, entries)
+            && entry == count
+            && let Some(products) = trace.resolve(cuts, terminals, count, None)
         {
             return products;
         }
@@ -117,7 +117,12 @@ impl VerilogADevice {
         if !trace.lost || terminals.len() != gains.len() {
             return None;
         }
-        trace.resolve(&run.tape.cuts, terminals, &mut run.entries)
+        trace.resolve(
+            &run.tape.cuts,
+            terminals,
+            run.entries.len(),
+            Some(&mut run.entries),
+        )
     }
 }
 
@@ -176,20 +181,22 @@ impl ProductTrace {
     }
 
     /// Resolve only sums of independent linear paths ending at the matrix.
-    /// Keep the original zero-cut evaluation unless a static derivative
-    /// also crossed the binary64 range on its way to the entry.
+    /// A source has no DC counterpart. Its direct gain can be recovered
+    /// here, but a physical conductance must retain the same rounding as
+    /// the DC Jacobian, even beside a transfer that needs wider products.
     fn resolve(
         &self,
         cuts: &[(Cut, f64)],
         terminals: Vec<(usize, Factor, f64)>,
-        entries: &mut [f64],
+        count: usize,
+        mut sources: Option<&mut [f64]>,
     ) -> Option<DirectProducts> {
         // Independent terms with the same transfer need only one dot
         // product per entry. A nested path still requires the full tape.
         if !self.lost && !cuts.iter().all(|(cut, _)| cut.same_transfer(cuts[0].0)) {
             return None;
         }
-        let mut flat = (!self.lost).then(|| vec![0.; entries.len()]);
+        let mut flat = (!self.lost).then(|| vec![0.; count]);
         let mut direct = Vec::new();
         let mut pairs = Vec::new();
         let mut paths = Vec::new();
@@ -208,7 +215,7 @@ impl ProductTrace {
             while let Some((term, sign)) = pending.pop() {
                 budget = budget.checked_sub(1)?;
                 match term {
-                    Factor::Slope(value, wide) if self.lost => {
+                    Factor::Slope(value, wide) if sources.is_some() => {
                         direct.push([value, ScaledValue::new(sign)]);
                         restore |= wide;
                     }
@@ -258,7 +265,7 @@ impl ProductTrace {
                     _ => return None,
                 }
             }
-            if restore {
+            if restore && let Some(entries) = sources.as_deref_mut() {
                 entries[entry] =
                     ScaledValue::sum_products_div(direct.iter().copied(), ScaledValue::new(1.))
                         .ok()?
