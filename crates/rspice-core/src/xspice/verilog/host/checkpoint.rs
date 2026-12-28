@@ -56,6 +56,8 @@ pub struct HostCheckpoint {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     threads: Vec<ThreadImage>,
     delayed: Vec<(u64, Vec<DigitalDeferredCheckpoint>)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    delayed_order: Option<DelayedOrderSection>,
     events: Vec<EventImage>,
     expressions: Vec<(u64, DigitalDeferredCheckpoint)>,
     /// Randomness, `$timeformat`, the active `$monitor`, severity counts.
@@ -148,14 +150,35 @@ impl DigitalHost {
                 rekey(token)?;
             }
         }
+        // A periodic image compares only relative capture order. Within each
+        // timed bucket the vector already fixes the order among timed writes.
+        if let Some(section) = &mut image.delayed_order {
+            for token in &mut section.sequences {
+                *token = (image.events.partition_point(|e| e.sequence < *token)
+                    + image.expressions.partition_point(|(t, _)| *t < *token))
+                    as u64;
+            }
+        }
+        for (order, event) in image.events.iter_mut().enumerate() {
+            let earlier = image
+                .expressions
+                .partition_point(|(t, _)| *t < event.sequence);
+            event.sequence = (order + earlier) as u64;
+        }
         for (token, _) in &mut image.expressions {
             rekey(token)?;
         }
-        for (order, event) in image.events.iter_mut().enumerate() {
-            event.sequence = order as u64;
-        }
         Ok(PeriodicHostState(image))
     }
+}
+
+/// The timed buckets already order their own captures. Only an earlier
+/// pending event or expression capture needs a common execution order.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DelayedOrderSection {
+    version: u32,
+    sequences: Vec<u64>,
 }
 
 const SDF_SECTION_VERSION: u32 = 1;
@@ -378,6 +401,20 @@ impl DigitalHost {
         Ok(())
     }
 
+    fn needs_delayed_order(&self) -> bool {
+        self.event_updates
+            .keys()
+            .next()
+            .into_iter()
+            .chain(self.expression_updates.keys().next())
+            .min()
+            .is_some_and(|first| {
+                self.delayed_updates
+                    .values()
+                    .any(|bucket| bucket.last().is_some_and(|c| c.order > *first))
+            })
+    }
+
     #[doc(hidden)]
     pub fn checkpoint(&self, limits: HostCheckpointLimits) -> Result<HostCheckpoint, String> {
         self.checkpoint_boundary()?;
@@ -516,11 +553,20 @@ impl DigitalHost {
                         *tick,
                         updates
                             .iter()
-                            .map(|u| DigitalDeferredCheckpoint::capture(&self.plan, u))
+                            .map(|u| DigitalDeferredCheckpoint::capture(&self.plan, &u.update))
                             .collect(),
                     )
                 })
                 .collect(),
+            delayed_order: self.needs_delayed_order().then(|| DelayedOrderSection {
+                version: 1,
+                sequences: self
+                    .delayed_updates
+                    .values()
+                    .flatten()
+                    .map(|c| c.order)
+                    .collect(),
+            }),
             events: self
                 .event_updates
                 .values()
@@ -853,6 +899,16 @@ impl DigitalHost {
                 }
             }
         }
+        // Older images lack the order between pending timed and conditional
+        // captures. Only overlapping writes released in the same NBA pass are
+        // ambiguous. Treat the timed buckets as older, retaining vector order.
+        let mut orders = match &image.delayed_order {
+            Some(section) if image.version >= 2 && section.version == 1 => {
+                Some(section.sequences.iter())
+            }
+            Some(_) => return Err("delayed capture order version differs".into()),
+            None => None,
+        };
         let mut previous = None;
         for (tick, images) in &image.delayed {
             if previous.is_some_and(|previous| previous >= *tick) || images.is_empty() {
@@ -860,7 +916,13 @@ impl DigitalHost {
             }
             let mut updates = Vec::with_capacity(images.len());
             for image in images {
-                updates.push(reader.restore_deferred(image).map_err(|e| e.to_string())?);
+                updates.push(ReadyUpdate {
+                    order: match &mut orders {
+                        Some(seq) => *seq.next().ok_or("missing delayed capture order")?,
+                        None => 0,
+                    },
+                    update: reader.restore_deferred(image).map_err(|e| e.to_string())?,
+                });
             }
             restored.delayed_updates.insert(*tick, updates);
             previous = Some(*tick);
@@ -906,6 +968,9 @@ impl DigitalHost {
             let update = reader.restore_deferred(image).map_err(|e| e.to_string())?;
             restored.expression_updates.insert(*token, update);
             previous = Some(*token);
+        }
+        if orders.is_some_and(|seq| seq.len() != 0 || !restored.needs_delayed_order()) {
+            return Err("unexpected delayed capture order".into());
         }
         restored.restore_annotations(annotations)?;
         restored.validate_checkpoint_links(&image.scheduler, &reader)?;
@@ -1045,17 +1110,28 @@ impl DigitalHost {
                 return Err("event capture identity, count or ownership differs".into());
             }
         }
+        let mixed_order = self.needs_delayed_order();
         for updates in self.delayed_updates.values() {
-            if updates.is_empty()
-                || updates.iter().any(|update| {
-                    !matches!(update.wait, Some(DigitalWaitRequest::Delay(delay)) if delay > 0)
-                        || self
-                            .properties
-                            .as_ref()
-                            .is_some_and(|p| !p.valid_skew(update))
-                })
-            {
-                return Err("delayed bucket contains an invalid timed capture".into());
+            let mut previous = 0;
+            for ReadyUpdate { order, update } in updates {
+                if *order < previous
+                    || *order > sequence
+                    || (mixed_order
+                        && *order != 0
+                        && (self.event_updates.contains_key(order)
+                            || !expression_owners.insert(*order)))
+                {
+                    return Err("invalid delayed capture order".into());
+                }
+                previous = *order;
+                if !matches!(update.wait, Some(DigitalWaitRequest::Delay(delay)) if delay > 0)
+                    || self
+                        .properties
+                        .as_ref()
+                        .is_some_and(|p| !p.valid_skew(update))
+                {
+                    return Err("delayed bucket contains an invalid timed capture".into());
+                }
             }
         }
 
@@ -1949,6 +2025,96 @@ endmodule
             }
             assert_eq!(image(&original), image(&resumed));
         }
+    }
+
+    #[test]
+    fn delayed_nba_keeps_its_order_before_a_later_same_tick_write() {
+        // Icarus 13 -g2012 gives 1101 for both forms. The process due at
+        // tick 5 is queued before the whole-vector NBA is captured at 1.
+        for delay in ["", "#0"] {
+            let mut direct = host(&format!(
+                "`timescale 1ns/1ns
+                 module overlap;
+                   reg [3:0] y, seen;
+                   initial begin y=0; #5 y[2:1] <= {delay} 2'd2; #0 seen=y; end
+                   initial begin #1 y<=#4 4'hb; end
+                 endmodule"
+            ));
+            direct.start().unwrap();
+            direct.advance_to(1).unwrap();
+            let saved = transport(&image(&direct));
+            assert!(saved.delayed_order.is_none());
+            let mut resumed = direct
+                .restored_checkpoint(&saved, Default::default())
+                .unwrap();
+            for h in [&mut direct, &mut resumed] {
+                h.advance_to(5).unwrap();
+                assert_eq!(h.read(signal(h, "seen")).unwrap().to_u64(), Some(0));
+                assert_eq!(h.read(signal(h, "y")).unwrap().to_u64(), Some(0b1101));
+            }
+            assert_eq!(image(&direct), image(&resumed));
+        }
+    }
+
+    #[test]
+    fn timed_and_conditional_nbas_share_execution_order_across_restore() {
+        // IEEE 1800-2023 §§4.6, 10.4.2: both statements execute in this
+        // process before the clock edge, so the second write wins. Verilator
+        // 5.048 --timing gives 0101. Icarus 13 gives 1111, favoring the
+        // delayed write in either order.
+        let mut direct = host(
+            "`timescale 1ns/1ns
+             module overlap;
+               reg s, clk, enable, a, b, c, d;
+               initial begin s=0; #1 s=1; end
+               always @(posedge s) begin
+                 clk=0; enable=1;
+                 a<=#5 1; a<=@(posedge clk) 0;
+                 b<=@(posedge clk) 0; b<=#5 1;
+                 c<=#5 1; c<=@(posedge (clk & enable)) 0;
+                 d<=@(posedge (clk & enable)) 0; d<=#5 1;
+                 #5 clk=1;
+               end
+             endmodule",
+        );
+        direct.start().unwrap();
+        direct.advance_to(1).unwrap();
+        let saved = transport(&image(&direct));
+        let mut resumed = direct
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&resumed), saved);
+        let mut legacy = saved.clone();
+        legacy.delayed_order = None;
+        let mut old = direct
+            .restored_checkpoint(&transport(&legacy), Default::default())
+            .unwrap();
+        assert_eq!(image(&old), legacy);
+        for corrupt in 0..6 {
+            let mut bad = saved.clone();
+            let order = bad.delayed_order.as_mut().unwrap();
+            match corrupt {
+                0 => order.version += 1,
+                1 => order.sequences.truncate(1),
+                2 => order.sequences.push(0),
+                3 => order.sequences.swap(1, 2),
+                4 => order.sequences[0] = saved.events[0].sequence,
+                _ => order.sequences[3] = u64::MAX,
+            }
+            assert!(direct.restore_checkpoint(&bad, Default::default()).is_err());
+            assert_eq!(image(&direct), saved);
+        }
+        for (h, expected) in [(&mut direct, 1), (&mut resumed, 1), (&mut old, 0)] {
+            h.advance_to(6).unwrap();
+            for (name, value) in [("a", 0), ("b", expected), ("c", 0), ("d", expected)] {
+                assert_eq!(
+                    h.read(signal(h, name)).unwrap().to_u64(),
+                    Some(value),
+                    "{name}"
+                );
+            }
+        }
+        assert_eq!(image(&direct), image(&resumed));
     }
 
     #[test]

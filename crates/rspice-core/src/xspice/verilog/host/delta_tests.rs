@@ -235,13 +235,13 @@ endmodule"#,
         assert!(frame.repeats(&frame.clone()));
 
         let mut pending = h.clone();
-        pending.delayed_updates.get_mut(&2).unwrap()[0].value = DigitalUpdate::Real(value);
+        pending.delayed_updates.get_mut(&2).unwrap()[0].update.value = DigitalUpdate::Real(value);
         assert!(!h.repeats(&pending));
         assert!(pending.repeats(&pending.clone()));
 
         let mut before = h.clone();
         let mut after = h.clone();
-        let mut update = h.delayed_updates[&2][0].clone();
+        let mut update = h.delayed_updates[&2][0].update.clone();
         update.wait = None;
         before.store.defer_update(update.clone());
         update.value = DigitalUpdate::Real(value);

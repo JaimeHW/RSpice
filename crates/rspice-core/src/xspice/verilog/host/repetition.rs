@@ -263,7 +263,10 @@ impl DigitalHost {
                 .all(|((due, now), (at, then))| {
                     due == at
                         && now.len() == then.len()
-                        && now.iter().zip(then).all(|(a, b)| a.same_step_state(b))
+                        && now
+                            .iter()
+                            .zip(then)
+                            .all(|(a, b)| a.update.same_step_state(&b.update))
                 })
             && bits(analog_activation_seconds) == bits(&saved.analog_activation_seconds)
             && bits(analog_exchange_seconds) == bits(&saved.analog_exchange_seconds)

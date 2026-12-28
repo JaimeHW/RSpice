@@ -127,8 +127,8 @@ const ZERO_DELAY_SUSPICION: u32 = 1 << 16;
 use super::effects::{CallOrigin, HdlEffects, HdlEffectsConfig, MonitorTask};
 
 use super::store::{
-    DigitalSignalStore, EventCapture, ExternalBitDriverId, SignalTransition, StoreError,
-    TransitionValues, signal_name,
+    DigitalSignalStore, EventCapture, ExternalBitDriverId, ReadyUpdate, SignalTransition,
+    StoreError, TransitionValues, signal_name,
 };
 use crate::xspice::EventValue;
 use crate::xspice::digital::DigitalValue;
@@ -602,7 +602,7 @@ pub struct DigitalHost {
     external_targets: Vec<TargetId>,
     external_real_targets: Vec<TargetId>,
     elaboration_closed: bool,
-    delayed_updates: BTreeMap<u64, Vec<DigitalDeferredUpdate>>,
+    delayed_updates: BTreeMap<u64, Vec<ReadyUpdate>>,
     event_updates: BTreeMap<u64, EventCapture>,
     expression_updates: BTreeMap<u64, DigitalDeferredUpdate>,
     expression_processes: BTreeMap<u64, usize>,
@@ -2032,16 +2032,17 @@ impl DigitalHost {
                         .is_some_and(|(due, _)| *due <= tick)
                     {
                         let (_, updates) = self.delayed_updates.pop_first().unwrap();
-                        for update in updates {
+                        for capture in updates {
                             if let Some(properties) = &mut self.properties
-                                && let Some(index) = properties.output_index(update.target.signal)
+                                && let Some(index) =
+                                    properties.output_index(capture.update.target.signal)
                             {
                                 self.scheduler
                                     .note_external_activation(bound, self.nba_target)
                                     .map_err(|error| name_oscillating_tick(resolution, error))?;
-                                properties.drive(index, update, &self.store)?;
+                                properties.drive(index, capture.update, &self.store)?;
                             } else {
-                                self.store.release_delayed_update(update);
+                                self.store.release_delayed_update(capture);
                             }
                         }
                     }
@@ -2690,8 +2691,8 @@ impl DigitalHost {
     fn queue_delayed(&mut self, tick: u64, process: Option<usize>) -> Result<(), DigitalRunError> {
         // Capture requests were emitted at their statement, and retain that
         // order even if the process has completed or now suspends elsewhere.
-        for update in self.store.take_delayed_updates() {
-            let Some(DigitalWaitRequest::Delay(delay)) = update.wait else {
+        for capture in self.store.take_delayed_updates() {
+            let Some(DigitalWaitRequest::Delay(delay)) = capture.update.wait else {
                 unreachable!("timed capture")
             };
             let due =
@@ -2713,7 +2714,7 @@ impl DigitalHost {
                     EventValue::Digital(DigitalValue::default()),
                 )?;
             }
-            self.delayed_updates.entry(due).or_default().push(update);
+            self.delayed_updates.entry(due).or_default().push(capture);
         }
         Ok(())
     }

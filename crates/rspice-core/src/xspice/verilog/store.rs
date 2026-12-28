@@ -337,9 +337,9 @@ pub(crate) struct EventCapture {
 }
 
 #[derive(Clone)]
-struct ReadyUpdate {
-    order: u64,
-    update: DigitalDeferredUpdate,
+pub(super) struct ReadyUpdate {
+    pub(super) order: u64,
+    pub(super) update: DigitalDeferredUpdate,
 }
 
 #[derive(Clone)]
@@ -409,7 +409,7 @@ pub(crate) struct DigitalSignalStore {
     sequence: Option<u64>,
     /// Captures awaiting transfer to the host's future event queue. Kept apart
     /// so an untimed process never scans every update already ready for NBA.
-    delayed: Vec<DigitalDeferredUpdate>,
+    delayed: Vec<ReadyUpdate>,
     /// Value changes since the host last drained, oldest first.
     transitions: Vec<SignalTransition>,
     /// How many of the host's consumers of a change watch each signal: a
@@ -1298,16 +1298,15 @@ impl DigitalSignalStore {
     }
 
     /// Remove timed captures for transfer to the host's event schedule.
-    pub(crate) fn take_delayed_updates(&mut self) -> Vec<DigitalDeferredUpdate> {
+    pub(super) fn take_delayed_updates(&mut self) -> Vec<ReadyUpdate> {
         std::mem::take(&mut self.delayed)
     }
 
-    /// The scheduler has reached this capture's due tick. It now waits for its
-    /// NBA region, with the same ordering as other updates already made ready.
-    pub(crate) fn release_delayed_update(&mut self, mut update: DigitalDeferredUpdate) {
-        update.wait = None;
-        let sequence = self.next_sequence();
-        self.ready_update(update, sequence);
+    /// IEEE 1800-2023 §4.6 orders NBAs by execution, not by wakeup.
+    /// An active process may already have queued a newer write this tick.
+    pub(super) fn release_delayed_update(&mut self, mut capture: ReadyUpdate) {
+        capture.update.wait = None;
+        self.ready_update(capture.update, capture.order);
     }
 
     /// Apply every deferred update belonging to one region, oldest first.
@@ -1328,8 +1327,8 @@ impl DigitalSignalStore {
         {
             return Ok(false);
         }
-        // Normal NBA traffic is append-only and already ordered. Event capture
-        // delivery can arrive from replaying an earlier transition, so sort
+        // Normal NBA traffic is append-only and already ordered. Timed and
+        // event-controlled captures can become ready out of order, so sort
         // only when that happened, before any update in the region is applied.
         if !self.deferred_ordered {
             self.deferred.sort_by_key(|ready| ready.order);
@@ -2370,7 +2369,10 @@ impl DigitalEnvironment for DigitalSignalStore {
             }),
             Some(DigitalWaitRequest::Delay(delay)) if delay != 0 => {
                 update.wait = Some(DigitalWaitRequest::Delay(delay));
-                self.delayed.push(update);
+                self.delayed.push(ReadyUpdate {
+                    order: sequence,
+                    update,
+                });
             }
             Some(DigitalWaitRequest::Repeated { .. }) => {
                 unreachable!("interpreter emits a single repeat control")

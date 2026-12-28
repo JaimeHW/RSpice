@@ -105,7 +105,7 @@ impl DigitalSignalStore {
             && delayed
                 .iter()
                 .zip(&saved.delayed)
-                .all(|(now, then)| now.same_step_state(then))
+                .all(|(now, then)| now.update.same_step_state(&then.update))
             && analog_samples.len() == saved.analog_samples.len()
             && analog_samples
                 .iter()
