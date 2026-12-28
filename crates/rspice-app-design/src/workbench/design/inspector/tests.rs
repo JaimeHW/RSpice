@@ -1078,6 +1078,66 @@ fn a_level_1_mosfet_is_offered_only_the_parameters_its_card_reads() {
     assert!(offered.iter().any(|key| key == "sa"), "{offered:?}");
 }
 
+/// Each parameter below was run in a deck of its own at its level: the engine
+/// names the ones a card does not read, and the form does not offer those.
+#[test]
+fn a_bsim3_or_soi_mosfet_is_offered_only_the_parameters_its_card_reads() {
+    use rspice_simulation_contract::options::SimulationCompatibility;
+    let mut state = DesignTestHost::default();
+    state.model.model_library_manager.clear();
+    state
+        .model
+        .model_library_manager
+        .load_library_bytes(
+            "mos.lib",
+            b".model n49 nmos level=49 vth0=0.5\n.model n57 nmos level=57 vth0=0.5\n".to_vec(),
+            None,
+        )
+        .expect("the fixture source parses");
+    let offered = |state: &DesignTestHost, kind, name: &str| {
+        let part = Component::new(77, kind, Point::origin()).with_name_value("M1", name);
+        let declared = crate::state::parse_params_string(&part.params);
+        inline_parameter_contract(&state.design, &state.model, &part, &declared)
+            .iter()
+            .map(|row| row.key.to_ascii_lowercase())
+            .collect::<Vec<_>>()
+    };
+    let bsim4_only = [
+        "nf", "geomod", "rgeomod", "min", "sa", "sb", "sd", "sc", "sca", "scb", "scc",
+    ];
+    for (kind, name, read, unread) in [
+        (
+            ComponentType::Nmos,
+            "n49",
+            ["w", "l", "m", "nrd", "delvto", "mulu0"].as_slice(),
+            ["temp", "dtemp"].as_slice(),
+        ),
+        (
+            ComponentType::NmosSoi,
+            "n57",
+            ["w", "l", "m", "nrb", "rth0", "nseg", "ic_ves"].as_slice(),
+            ["temp", "dtemp", "delvto", "mulu0"].as_slice(),
+        ),
+    ] {
+        let keys = offered(&state, kind, name);
+        for key in read {
+            assert!(
+                keys.iter().any(|row| row == key),
+                "{name} reads {key}: {keys:?}"
+            );
+        }
+        for key in unread.iter().chain(&bsim4_only) {
+            assert!(
+                !keys.iter().any(|row| row == key),
+                "{name} does not read {key}: {keys:?}"
+            );
+        }
+    }
+    state.model.sim_setup.options.compatibility = SimulationCompatibility::Xyce;
+    let keys = offered(&state, ComponentType::Nmos, "n49");
+    assert!(keys.iter().any(|row| row == "temp"), "{keys:?}");
+}
+
 /// A device below the design root is reported under its instance path. The
 /// inspector used to look the bare card name up, which below the root read
 /// another instance's operating point, or the top sheet's device of that name.

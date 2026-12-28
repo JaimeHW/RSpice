@@ -536,6 +536,37 @@ const CLASSIC_MOS_INSTANCE_PARAMETERS: &[&str] = &[
     "ic_vbs",
 ];
 
+/// The instance parameters of a LEVEL 9 MOSFET, which its card makes a MOS9,
+/// built as the classic levels are, or a BSIM3: what either of them reads.
+const LEVEL_9_INSTANCE_PARAMETERS: &[&str] = &[
+    "w", "l", "m", "ad", "as", "pd", "ps", "nrd", "nrs", "temp", "dtemp", "ic_vds", "ic_vgs",
+    "ic_vbs", "delvto", "mulu0",
+];
+
+/// The instance parameters a BSIM3 reads, those of [`INSTANCE_TEMPERATURE`]
+/// last. It has no fingers.
+const BSIM3_INSTANCE_PARAMETERS: &[&str] = &[
+    "w", "l", "m", "ad", "as", "pd", "ps", "nrd", "nrs", "delvto", "mulu0", "temp", "dtemp",
+];
+
+/// The instance parameters a partially or dynamically depleted BSIM-SOI
+/// reads, those of [`INSTANCE_TEMPERATURE`] last.
+const SOI_INSTANCE_PARAMETERS: &[&str] = &[
+    "w", "l", "m", "ad", "as", "pd", "ps", "nrd", "nrs", "nrb", "rth0", "cth0", "ic_vds", "ic_vgs",
+    "ic_vbs", "ic_ves", "ic_vps", "nseg", "frbody", "temp", "dtemp",
+];
+
+/// The instance parameters a fully depleted BSIM-SOI reads: it has no body
+/// segments.
+const FULLY_DEPLETED_SOI_INSTANCE_PARAMETERS: &[&str] = &[
+    "w", "l", "m", "ad", "as", "pd", "ps", "nrd", "nrs", "nrb", "rth0", "cth0", "ic_vds", "ic_vgs",
+    "ic_vbs", "ic_ves", "ic_vps",
+];
+
+/// The instance's own temperature, which a BSIM3 of LEVEL 49 and a BSIM-SOI
+/// of LEVEL 10 read in a run with Xyce's behaviour and in no other.
+const INSTANCE_TEMPERATURE: [&str; 2] = ["temp", "dtemp"];
+
 /// The SPICE `LEVEL` of the model this instance runs.
 ///
 /// The card it binds, or — for a bare placement, which runs its family's
@@ -575,16 +606,35 @@ fn generic_model_spice_level(component: &Component) -> Option<u32> {
 ///
 /// The MOSFET property sheet is the union of every MOS level's instance set,
 /// so without this a LEVEL=1 inverter offers BSIM4 geometry modes, stress
-/// distances, mismatch terms and body squares that nothing in its deck reads.
+/// distances, mismatch terms and body squares that nothing in its deck reads,
+/// and a BSIM3 one offers a finger count.
 pub fn level_supported_instance_parameters(
     model: &Model,
     component: &Component,
 ) -> Option<&'static [&'static str]> {
-    if !matches!(component.kind, ComponentType::Nmos | ComponentType::Pmos) {
+    if !matches!(
+        component.kind,
+        ComponentType::Nmos | ComponentType::Pmos | ComponentType::NmosSoi | ComponentType::PmosSoi
+    ) {
         return None;
     }
-    matches!(bound_model_spice_level(model, component)?, 1..=6)
-        .then_some(CLASSIC_MOS_INSTANCE_PARAMETERS)
+    let level = bound_model_spice_level(model, component)?;
+    let read = match level {
+        1..=6 => return Some(CLASSIC_MOS_INSTANCE_PARAMETERS),
+        9 => return Some(LEVEL_9_INSTANCE_PARAMETERS),
+        55 => return Some(FULLY_DEPLETED_SOI_INSTANCE_PARAMETERS),
+        7 | 8 | 49 => BSIM3_INSTANCE_PARAMETERS,
+        10 | 56 | 57 => SOI_INSTANCE_PARAMETERS,
+        _ => return None,
+    };
+    let reads_temperature = matches!(level, 10 | 49)
+        && model.sim_setup.options.compatibility
+            == rspice_simulation_contract::options::SimulationCompatibility::Xyce;
+    Some(if reads_temperature {
+        read
+    } else {
+        &read[..read.len() - INSTANCE_TEMPERATURE.len()]
+    })
 }
 
 /// The model cards the project's libraries state for `module`, by name.

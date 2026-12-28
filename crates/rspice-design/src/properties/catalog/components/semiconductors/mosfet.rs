@@ -203,7 +203,13 @@ impl PropertyCatalog {
         // Geometry Category (order 20-39)
         // =========================================================================
         for (name, display, description, placed, order) in [
-            ("w", "Width", "Channel width (drawn)", "1u", 20),
+            (
+                "w",
+                "Width",
+                "Total channel width of one device, shared by its fingers",
+                "1u",
+                20,
+            ),
             ("l", "Length", "Channel length (drawn)", "180n", 21),
         ] {
             let size = PropertyDefinition::new(name)
@@ -228,7 +234,9 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("m")
                 .with_display_name("Multiplier")
-                .with_description("Number of parallel devices (total W = m × nf × w)")
+                .with_description(
+                    "Number of copies of the whole device in parallel, each with all its fingers",
+                )
                 .with_type(PropertyType::Number)
                 .with_default(PropertyValue::number(1.0))
                 .with_range(1.0, 10000.0)
@@ -238,7 +246,7 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("nf")
                 .with_display_name("# fingers")
-                .with_description("Number of gate fingers")
+                .with_description("Number of gate fingers the width is divided among")
                 .with_type(PropertyType::Number)
                 .with_default(PropertyValue::number(1.0))
                 .with_range(1.0, 1000.0)
