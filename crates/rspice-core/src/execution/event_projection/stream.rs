@@ -394,7 +394,8 @@ impl<S: EventSource> EventVcdStream<S> {
                 .signals
                 .iter()
                 .filter(|signal| signal.kind == VcdSignalKind::Logic)
-                .map(|signal| signal.variables[0].name.as_str()),
+                .filter_map(|signal| signal.variables.first())
+                .map(|variable| variable.name.as_str()),
         )?;
         for (bus, positions) in buses.iter().zip(members) {
             if let Some(mut word) = bus.vcd_word(0) {

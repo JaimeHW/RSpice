@@ -386,9 +386,7 @@ pub fn event_vcd_document_as_declared(
     let mut pending: Vec<PendingSignal> = Vec::new();
     let mut claimed = BTreeSet::new();
     for (bus, members) in digital_buses.iter().zip(resolved) {
-        let mut signal = bus_signal(bus, digital_traces, &members)?;
-        signal.bus = Some(pending.len());
-        pending.push(signal);
+        pending.push(bus_signal(bus, digital_traces, &members)?);
         claimed.extend(members);
     }
     for (index, trace) in digital_traces.iter().enumerate() {
@@ -469,7 +467,7 @@ pub fn event_vcd_document_as_declared(
     if !digital_buses.is_empty() {
         for (index, signal) in pending.iter().enumerate() {
             if let Some(bus) = signal.bus {
-                document.words.extend(digital_buses[bus].vcd_word(index));
+                document.words.extend(bus.vcd_word(index));
             }
         }
     }
@@ -516,8 +514,8 @@ impl DigitalBusDeclaration {
 }
 
 /// One trace, converted but not yet placed on a tick grid.
-struct PendingSignal {
-    bus: Option<usize>,
+struct PendingSignal<'a> {
+    bus: Option<&'a DigitalBusDeclaration>,
     /// The bus or node name an `order` names it by.
     declared: String,
     name: String,
@@ -540,11 +538,11 @@ fn bus_reference(bus: &DigitalBusDeclaration) -> String {
 }
 
 /// Convert one declared bus into the vector variable that carries it.
-fn bus_signal(
-    bus: &DigitalBusDeclaration,
+fn bus_signal<'a>(
+    bus: &'a DigitalBusDeclaration,
     digital_traces: &[DigitalTrace],
     indices: &[usize],
-) -> Result<PendingSignal, EventProjectionError> {
+) -> Result<PendingSignal<'a>, EventProjectionError> {
     let reference = bus_reference(bus);
     let name = checked_node_name(&reference)?;
 
@@ -604,7 +602,7 @@ fn bus_signal(
     }
 
     Ok(PendingSignal {
-        bus: None,
+        bus: Some(bus),
         declared: bus.name.clone(),
         name,
         kind: VcdSignalKind::Logic,
@@ -689,7 +687,7 @@ pub fn vcd_event_histories(
         .words
         .iter()
         .filter(|word| !word.expanded)
-        .map(|word| (word.signals[0], word))
+        .filter_map(|word| word.signals.first().map(|&index| (index, word)))
         .collect();
     let shared = shared_scope_depth(&document.signals);
     let mut histories = VcdEventHistories {
@@ -828,7 +826,20 @@ pub fn vcd_event_histories(
     }
 
     for word in document.words.iter().filter(|word| word.expanded) {
-        let first = &document.signals[word.signals[0]].variables[0];
+        let variable = |index: &usize| {
+            document
+                .signals
+                .get(*index)
+                .and_then(|signal| signal.variables.first())
+                .ok_or_else(|| {
+                    EventProjectionError::Packed(format!("missing variable for signal {index}"))
+                })
+        };
+        let first = variable(
+            word.signals
+                .first()
+                .ok_or_else(|| EventProjectionError::Packed("empty expanded word".into()))?,
+        )?;
         let name = trailing_scoped_name(
             &VcdVariable {
                 name: word.name.clone(),
@@ -839,8 +850,8 @@ pub fn vcd_event_histories(
         let members = word
             .signals
             .iter()
-            .map(|&index| trailing_scoped_name(&document.signals[index].variables[0], shared))
-            .collect();
+            .map(|index| variable(index).map(|var| trailing_scoped_name(var, shared)))
+            .collect::<Result<Vec<_>, _>>()?;
         histories.digital_buses.push(
             DigitalBusDeclaration::new(
                 name,
