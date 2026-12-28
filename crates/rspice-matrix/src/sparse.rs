@@ -6,7 +6,7 @@
 //! Key optimization: Static structure matrix that caches topology
 //! and allows updates to values only, avoiding O(N log N) rebuild.
 
-use crate::extended::{ExtendedLu, Side};
+use crate::extended::{ExtendedLu, LongSum, Side};
 use crate::{
     CircuitLuOrientation, CircuitLuRobustness, CircuitLuRowScaling, DivisionPolicy,
     FactorizationRequest, NumericFactorizationPolicy, PivotRepairs, RealSolverBackend, SolverError,
@@ -7620,34 +7620,62 @@ impl ComplexLuWorkspace {
                 .resize_with(rhs.len(), 1, |_, _| Complex64::default());
             &mut self.branch_correction
         };
-        // A correction that changed a leading digit can itself carry
-        // roundoff into a much smaller branch. Recheck once in that case.
-        // A nearly correct current can still miss the certificate on
-        // a row containing only tiny currents. Refine that candidate
-        // without publishing it or allocating another solution vector.
+        // Even a one-ulp shift in terminal voltage can expose a load
+        // obscured by cancellation on the first pass. After that only
+        // continue while a leading digit moves or a tiny-current row
+        // still misses its certificate. Bound the extra solves even
+        // when an ill-conditioned system makes no progress.
         let mut retry_candidate = false;
-        for _ in 0..2 {
+        for pass in 0..8 {
             let input = if retry_candidate {
                 correction.col_as_slice(0)
             } else {
                 &*solution
             };
-            if compensated_complex_componentwise_backward_error(
-                csc,
-                values,
-                Some(low),
-                input,
-                rhs,
-                None,
-                &mut self.residual,
-                &mut self.denominator,
-                &mut self.compensation,
-                &mut self.row_nnz,
-                operation,
-            )
-            .is_err()
-            {
-                return;
+            // Opposite shunt currents can cancel at both terminals
+            // while each product has roundoff larger than the load.
+            // Accumulate the conductance and susceptance terms separately
+            // so opposite products meet before the components are mixed.
+            for (eq, out) in self.residual.iter_mut().enumerate() {
+                let mut g_re = LongSum::default();
+                let mut g_im = LongSum::default();
+                let mut b_re = LongSum::default();
+                let mut b_im = LongSum::default();
+                g_re.add(rhs[eq].re);
+                g_im.add(rhs[eq].im);
+                let mut subtract = |k: usize, j: usize| {
+                    let x = input[j];
+                    let mut stamp = |y: Complex64| {
+                        g_re.add_product(-y.re, x.re);
+                        g_im.add_product(-y.re, x.im);
+                        b_re.add_product(y.im, x.im);
+                        b_im.add_product(-y.im, x.re);
+                    };
+                    stamp(values[k]);
+                    let tail = Complex64::new(
+                        low.0.get(k).copied().unwrap_or_default(),
+                        low.1.get(k).copied().unwrap_or_default(),
+                    );
+                    if tail != Complex64::default() {
+                        stamp(tail);
+                    }
+                };
+                match operation {
+                    ComplexSolveOp::Normal => {
+                        for p in layout.row_ptr[eq]..layout.row_ptr[eq + 1] {
+                            subtract(layout.csc_idx[p], layout.col_idx[p]);
+                        }
+                    }
+                    ComplexSolveOp::Transpose => {
+                        for p in csc.col_ptr()[eq]..csc.col_ptr()[eq + 1] {
+                            subtract(p, csc.row_idx()[p]);
+                        }
+                    }
+                }
+                *out = Complex64::new(g_re.combined(b_re), g_im.combined(b_im));
+                if !complex_is_finite(*out) {
+                    return;
+                }
             }
             // On a retry the compensation buffer is free after the
             // residual. Save the trial here before overwriting its column.
@@ -7675,7 +7703,8 @@ impl ComplexLuWorkspace {
             for ((v, &x), &scale) in candidate.iter_mut().zip(base).zip(col) {
                 let delta = *v * scale;
                 *v = x + delta;
-                changed |= complex_abs1(delta) > Value::EPSILON.sqrt() * complex_abs1(*v);
+                changed |= (pass == 0 && *v != x)
+                    || complex_abs1(delta) > Value::EPSILON.sqrt() * complex_abs1(*v);
             }
             if complex_componentwise_backward_error(
                 csc,
@@ -8301,7 +8330,6 @@ fn complex_componentwise_backward_error(
     compensated_complex_componentwise_backward_error(
         csc,
         values,
-        None,
         solution,
         rhs,
         denominator_floor,
@@ -8450,7 +8478,6 @@ fn fast_complex_componentwise_backward_error(
 fn compensated_complex_componentwise_backward_error(
     csc: &SymbolicSparseColMat<usize>,
     values: &[Complex64],
-    low: Option<(&[Value], &[Value])>,
     solution: &[Complex64],
     rhs: &[Complex64],
     denominator_floor: Option<&[Value]>,
@@ -8505,22 +8532,6 @@ fn compensated_complex_componentwise_backward_error(
                 value,
                 x,
             );
-            // A small shunt can be the entire load on a driven branch
-            // even when it rounded out of a much larger diagonal stamp.
-            if let Some((real, imag)) = low {
-                let tail = Complex64::new(
-                    real.get(idx).copied().unwrap_or_default(),
-                    imag.get(idx).copied().unwrap_or_default(),
-                );
-                if tail != Complex64::default() {
-                    complex_dd_subtract(
-                        &mut residual[equation],
-                        &mut compensation[equation],
-                        tail,
-                        x,
-                    );
-                }
-            }
             denominator[equation] = (denominator[equation] + magnitude).min(Value::MAX);
         }
     }
@@ -13828,9 +13839,16 @@ mod tests {
                 let real = real_matrix_with_equations(n, &entries, RealSolveOp::Normal, backend);
                 let mut matrix = ComplexMatrix::from_real_structure(&real);
                 let mut rhs = vec![Complex64::default(); n];
-                rhs[drive] = one;
-                let block = [rhs.clone(), rhs.iter().map(|v| -v).collect()].concat();
-                for (load, susceptance) in [(1e-12, 1.), (1e-18, 99.), (1e-12, 0.)] {
+                let phased = Complex64::from_polar(1., (-47_f64).to_radians());
+                for (load, susceptance, source) in [
+                    (1e-12, 1., one),
+                    (1e-18, 99., one),
+                    (1e-12, 0., one),
+                    (1e-22, 4.5, phased),
+                    (1e-36, 99.1, phased),
+                ] {
+                    rhs[drive] = source;
+                    let block = [rhs.clone(), rhs.iter().map(|v| -v).collect()].concat();
                     matrix.clear_values();
                     for &(i, j, v) in &entries {
                         matrix.add_real(i, j, v);
@@ -13841,7 +13859,7 @@ mod tests {
                         matrix.add(i, j, y * sign);
                     }
                     matrix.add_real(c, c, load);
-                    let expected = load / (one + load * (r / 2. + r / split));
+                    let expected = source * load / (one + load * (r / 2. + r / split));
                     for transpose in [false, true] {
                         let mut x = Vec::new();
                         let mut both = Vec::new();

@@ -139,11 +139,29 @@ impl Wide {
 
 /// A sum kept to four doubles, the largest first.
 #[derive(Clone, Copy, Debug, Default)]
-struct LongSum([Value; 4]);
+pub(crate) struct LongSum([Value; 4]);
 
 impl LongSum {
+    /// Round a pair of independently accumulated dot products only after
+    /// their leading terms have had a chance to cancel.
+    #[inline]
+    pub(crate) fn combined(self, other: Self) -> Value {
+        self.rounded().plus(other.rounded()).hi
+    }
+
+    #[inline]
+    pub(crate) fn add_product(&mut self, a: Value, b: Value) {
+        if a != 0.0 && b != 0.0 {
+            let (product, error) = two_product::<true>(a, b);
+            self.add(product);
+            if error != 0.0 {
+                self.add(error);
+            }
+        }
+    }
+
     #[inline(always)]
-    fn add(&mut self, mut term: Value) {
+    pub(crate) fn add(&mut self, mut term: Value) {
         for part in &mut self.0[..3] {
             (*part, term) = two_sum(*part, term);
         }
