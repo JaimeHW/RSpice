@@ -1297,6 +1297,37 @@ endmodule
     }
 
     #[test]
+    fn checkpoint_identity_includes_the_assertion_contract() {
+        let source = r#"`timescale 1ns/1ns
+            module tb;
+                logic c,req,q;
+                p: assert property (@(posedge c) req |-> ##2 q);
+                initial begin c=0; req=1; q=0; #1 c=1; #1 c=0; end
+            endmodule"#;
+        let mut host = sv_host(source);
+        host.start().unwrap();
+        host.advance_to(1).unwrap();
+        let saved = transport(&image(&host));
+        sv_host(source)
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        // Keep all offsets and the shape of the live state unchanged.
+        for (was, now) in [
+            ("##2", "##3"),
+            ("|->", "|=>"),
+            ("posedge", "negedge"),
+            ("##2 q", "##2 c"),
+        ] {
+            let other = sv_host(&source.replace(was, now));
+            assert_ne!(host.plan.content_identity, other.plan.content_identity);
+            assert!(matches!(
+                other.restored_checkpoint(&saved, Default::default()),
+                Err(e) if e.contains("plan or timing differs")
+            ));
+        }
+    }
+
+    #[test]
     fn pending_implications_and_sampled_history_resume_once_after_retry() {
         let mut accepted = sv_host(
             r#"`timescale 1ns/1ns

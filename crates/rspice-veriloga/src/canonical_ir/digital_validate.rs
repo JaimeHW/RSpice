@@ -317,6 +317,7 @@ impl CanonicalDigitalPlan {
                     &self.strength,
                     &self.delays,
                     &self.real_resolvers,
+                    &self.properties,
                 ),
             ),
         )
