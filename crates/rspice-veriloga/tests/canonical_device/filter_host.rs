@@ -475,6 +475,14 @@ fn transition_queue() {
     check(y, 0.);
     check(g, 0.);
     assert_eq!(dated.transition_corner_refinement_time(), None);
+    dated.validate_advance_state().unwrap();
+    dated.apply_validated_advance_state();
+    dated.set_transition_input_step_origin(Some(0.25)).unwrap();
+    // The rise reaches 0.5 when the fall starts at 0.5. Only the
+    // following 0.125 seconds of the fall depend on the new input.
+    let (y, g, ..) = sample!(dated, -1., 0.625, 0.375, be(0.375), false);
+    check(y, -0.25);
+    check(g, 0.25);
 
     // Explicit zero uses the effective default, including for the omitted fall.
     let mut defaulted = default_step::Instance::new(&[1, 2]);

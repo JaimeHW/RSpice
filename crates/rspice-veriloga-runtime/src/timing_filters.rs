@@ -226,10 +226,10 @@ impl TransitionFilter {
     /// Read-only exact local Jacobian action for one transition candidate.
     ///
     /// Transient evaluation recomputes the same branch from accepted history
-    /// as the primal candidate. Delayed and finite-duration segments therefore
-    /// have zero dependence on the current Newton input, while an
-    /// instantaneous direct transition has unit dependence. Operating-point
-    /// and small-signal analyses use the LRM unity approximation.
+    /// as the primal candidate. A new ramp has zero gain at its start.
+    /// A step dated at an earlier accepted point can already be partway
+    /// through the ramp. Operating-point and small-signal analyses use the
+    /// LRM unity approximation.
     pub fn eval_derivative(
         &self,
         input: f64,
@@ -352,15 +352,22 @@ impl TransitionFilter {
                     Self::next_corner(&state, origin).filter(|corner| time - corner > tolerance);
             }
             Self::advance_to(&mut state, time)?;
-            // The output now lies part-way along the dated segment: it moves
-            // with its destination by the fraction of the segment elapsed.
-            input_coefficient = match state.active {
-                Some(active) if active.destination == input => ((time - active.origin_time)
-                    / (active.end_time - active.origin_time))
-                    .clamp(0.0, 1.0),
-                Some(_) => 0.0,
-                None if state.pending.is_empty() && state.output == input => 1.0,
-                None => 0.0,
+            // The new edge is last in the queue. An earlier ramp may have
+            // the same destination but cannot depend on this trial's input.
+            input_coefficient = if !state.pending.is_empty() {
+                0.0
+            } else if let Some(active) = state.active {
+                // On interruption the effective origin moves with the new
+                // target. Only the slope since the actual edge changes:
+                // y = y_at_edge + (time - edge) * (input - reference) / T.
+                let duration = if active.destination > active.origin_value {
+                    rise_time
+                } else {
+                    fall_time
+                };
+                ((time - (origin + delay)) / duration).clamp(0.0, 1.0)
+            } else {
+                1.0
             };
         }
         state.time = time;
@@ -1436,6 +1443,53 @@ mod tests {
         let mut seen = accepted_at_one(0.0);
         seen.set_input_step_origin(Some(0.5));
         assert_eq!(seen.eval(1.0, 1.25, 0.0, 1.0, 1.0), Ok(0.0));
+    }
+
+    #[test]
+    fn dated_transition_differentiates_only_the_new_part_of_an_interrupted_ramp() {
+        let mut filter = seeded_transition(0.0);
+        filter.eval(2.0, 1.0, 0.0, 4.0, 2.0).unwrap();
+        filter.commit();
+        assert_eq!(filter.eval(2.0, 2.0, 0.0, 4.0, 2.0), Ok(0.5));
+        filter.commit();
+        filter.set_input_step_origin(Some(2.0));
+        let accepted = filter.checkpoint();
+
+        for (input, delay, gain) in [(3.0, 0.0, 0.125), (-1.0, 0.0, 0.25), (-1.0, 0.25, 0.125)] {
+            let step = 1.0 / 65536.0;
+            let plus = filter.eval(input + step, 2.5, delay, 4.0, 2.0).unwrap();
+            let minus = filter.eval(input - step, 2.5, delay, 4.0, 2.0).unwrap();
+            assert!(((plus - minus) / (2.0 * step) - gain).abs() < 1e-9);
+            let trial = filter
+                .eval_with_input_coefficient(input, 2.5, delay, 4.0, 2.0)
+                .unwrap();
+            assert_eq!(trial.input_coefficient, gain);
+            assert_eq!(
+                filter.eval_derivative(input, 3.0, 2.5, delay, 4.0, 2.0, 2),
+                Ok(3.0 * gain)
+            );
+        }
+        assert_eq!(filter.checkpoint(), accepted);
+    }
+
+    #[test]
+    fn dated_transition_does_not_differentiate_an_older_edge_to_the_same_target() {
+        let mut filter = seeded_transition(0.0);
+        filter.eval(2.0, 1.0, 0.0, 4.0, 4.0).unwrap();
+        filter.commit();
+        filter.eval(-1.0, 2.0, 3.0, 4.0, 4.0).unwrap();
+        filter.commit();
+        filter.set_input_step_origin(Some(2.0));
+
+        // The returning edge replaces the pending fall. Until time 3 the
+        // accepted ramp alone drives the output, even at the same target.
+        for (time, gain) in [(2.5, 0.0), (3.0, 0.0), (3.25, 0.0625), (5.5, 1.0)] {
+            let trial = filter
+                .eval_with_input_coefficient(2.0, time, 1.0, 4.0, 4.0)
+                .unwrap();
+            assert_eq!(trial.output, f64::min((time - 1.0) * 0.5, 2.0));
+            assert_eq!(trial.input_coefficient, gain, "time {time}");
+        }
     }
 
     #[test]

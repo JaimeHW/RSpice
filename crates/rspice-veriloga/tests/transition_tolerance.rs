@@ -50,6 +50,28 @@ fn a_late_discrete_edge_refines_only_outside_the_authored_window() {
 }
 
 #[test]
+fn delayed_reversal_stamps_only_the_slope_since_the_new_edge() {
+    let fixture = DeviceFixture::compile(
+        "module ramp(p); inout p; electrical p; analog I(p)<+transition(V(p),0.25,1,0.5); endmodule",
+    );
+    let mut device = fixture.device("X", &[1]);
+    device.set_analysis_type(2);
+    assert_eq!(trial(&mut device, 0., 0.), 0.);
+    device.advance_state();
+    device.set_transition_input_step_origin(Some(0.));
+    assert_eq!(trial(&mut device, 0.25, 2.), 0.);
+    device.advance_state();
+    device.set_transition_input_step_origin(Some(0.25));
+    device.set_time(0.625);
+    let (mut gain, mut rhs) = (0., 0.);
+    device
+        .try_stamp(&[-1.], |_, _, g| gain += g, |_, i| rhs += i)
+        .unwrap();
+    assert_eq!(gain, 0.25);
+    assert_eq!(-gain - rhs, -0.25);
+}
+
+#[test]
 fn specialization_preserves_distinct_policies_on_sibling_sites() {
     let source = "module timing(p); inout p; electrical p; parameter real tt=0.125;
         analog I(p)<+transition(V(p),0.25,1,1,tt/2)+transition(V(p),0.5,1,1,0);
