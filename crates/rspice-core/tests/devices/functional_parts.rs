@@ -3604,6 +3604,26 @@ fn thyristors_fire_into_a_coil_that_carries_their_cathode() {
 }
 
 #[test]
+fn a_thyristor_drops_its_on_voltage_at_any_slope_resistance() {
+    // ITM through the thyristor with its gate fired, for a slope resistance
+    // of nothing, of far less than the junction's own, and of more.
+    for (part, rated, on) in [("RSPICE_FN_SCR", 1.2, 1.7), ("RSPICE_FN_TRIAC", 5.0, 1.4)] {
+        for slope in ["0", "1m", "10m", "0.1"] {
+            let deck = format!(
+                "* on\nI1 0 a {rated}\nVG h 0 5\nRG h g 100\nX1 a g 0 {part} RT={slope}\n.end\n"
+            );
+            // The solve may miss by its relative tolerance of 1e-3.
+            assert_close(
+                &format!("{part} with RT={slope}"),
+                op_voltages(&deck, &["a"])[0],
+                on,
+                1e-3 * on,
+            );
+        }
+    }
+}
+
+#[test]
 fn a_thyristor_fires_beside_one_that_stays_off() {
     // 100 V, 10 Ohm and 1 mH, which X1 connects at 10 us. X2 is across it the
     // other way round, or beside it from a source of its own, and off. As X1
