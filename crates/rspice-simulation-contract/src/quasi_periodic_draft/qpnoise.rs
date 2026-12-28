@@ -171,8 +171,14 @@ impl QuasiPeriodicNoiseDraft {
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_frequencies) =
             if self.explicit_frequencies.trim().is_empty() {
                 (
-                    refused.read("Start", value(&self.sweep.start, "QPNOISE start frequency")),
-                    refused.read("Stop", value(&self.sweep.stop, "QPNOISE stop frequency")),
+                    refused.read(
+                        "Start",
+                        super::frequency(&self.sweep.start, "QPNOISE start frequency"),
+                    ),
+                    refused.read(
+                        "Stop",
+                        super::frequency(&self.sweep.stop, "QPNOISE stop frequency"),
+                    ),
                     refused.read(
                         crate::field_refusal::sweep_point_label(self.sweep.sweep),
                         parse_positive_usize(&self.sweep.points, "QPNOISE frequency points"),
@@ -200,7 +206,7 @@ impl QuasiPeriodicNoiseDraft {
                             self.explicit_frequencies
                                 .split(|c: char| c == ',' || c.is_whitespace())
                                 .filter(|s| !s.is_empty())
-                                .map(|s| value(s, "QPNOISE frequency"))
+                                .map(|s| super::frequency(s, "QPNOISE frequency"))
                                 .collect::<Result<Vec<_>, _>>(),
                         ),
                     ),
@@ -284,11 +290,11 @@ impl QuasiPeriodicNoiseDraft {
             Some([
                 refused.read(
                     "Band start (Hz, optional)",
-                    value(&self.band_start, "integration lower frequency"),
+                    super::frequency(&self.band_start, "integration lower frequency"),
                 ),
                 refused.read(
                     "Band stop (Hz, optional)",
-                    value(&self.band_stop, "integration upper frequency"),
+                    super::frequency(&self.band_stop, "integration upper frequency"),
                 ),
             ])
         };

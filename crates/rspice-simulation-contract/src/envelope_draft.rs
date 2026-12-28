@@ -13,6 +13,7 @@ use crate::envelope_policy::{
     EnvelopeAdaptiveMode, EnvelopeExtractionPath, EnvelopeInitialPeriodicSolve,
 };
 use crate::options::{format_freq, parse_si_value};
+use crate::spice_value::parse_frequency_checked;
 use rspice_vocabulary::quantity::{
     QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale, parse_ui_quantity,
 };
@@ -340,19 +341,14 @@ fn parse_carrier_tones(value: &str) -> Result<Vec<f64>, String> {
     tokens
         .into_iter()
         .map(|token| {
-            match parse_ui_quantity(
+            parse_ui_quantity(
                 token,
                 QuantityInputKind::Frequency,
                 QuantityPresentationPolicy::default(),
                 UiNumberLocale::default(),
-            ) {
-                Ok(value) => Ok(value),
-                Err(quantity_error) => parse_si_value(token).map_err(|spice_error| {
-                    format!(
-                        "Invalid carrier tone '{token}': {quantity_error}; SPICE form: {spice_error}"
-                    )
-                }),
-            }
+            )
+            .or_else(|_| parse_frequency_checked(token))
+            .map_err(|error| format!("Invalid carrier tone '{token}': {error}"))
         })
         .collect()
 }

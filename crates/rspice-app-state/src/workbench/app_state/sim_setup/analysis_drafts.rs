@@ -245,8 +245,8 @@ fn dc_sweep_refusals(dc: &DcSetup) -> Vec<FieldRefusal> {
 /// and, where `ordered`, a Stop below Start.
 fn sweep_refusals(ac: &AcSetup, ordered: bool) -> Vec<FieldRefusal> {
     let mut refused = Refusals::default();
-    let start = refused.value("Start", "start frequency", &ac.fstart);
-    let stop = refused.value("Stop", "stop frequency", &ac.fstop);
+    let start = refused.frequency("Start", "start frequency", &ac.fstart);
+    let stop = refused.frequency("Stop", "stop frequency", &ac.fstop);
     if ordered
         && let (Some(start), Some(stop)) = (start, stop)
         && stop < start

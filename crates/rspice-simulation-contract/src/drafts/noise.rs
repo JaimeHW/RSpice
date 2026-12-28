@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::parse::{parse_positive, parse_positive_usize};
+use super::parse::{parse_positive_frequency, parse_positive_usize};
 use crate::config::FrequencySweep;
 use crate::config::{
     NoiseAnalysisConfig, NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType,
@@ -146,10 +146,12 @@ impl NoiseDraft {
                 );
                 let start_freq = refused.read(
                     "Start",
-                    parse_positive(&self.fstart, "noise start frequency"),
+                    parse_positive_frequency(&self.fstart, "noise start frequency"),
                 );
-                let stop_freq =
-                    refused.read("Stop", parse_positive(&self.fstop, "noise stop frequency"));
+                let stop_freq = refused.read(
+                    "Stop",
+                    parse_positive_frequency(&self.fstop, "noise stop frequency"),
+                );
                 if refused.reads(&["Start", "Stop"]) && stop_freq < start_freq {
                     refused.refuse(
                         "Stop",

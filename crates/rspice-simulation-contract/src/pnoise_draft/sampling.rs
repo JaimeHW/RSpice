@@ -1,6 +1,6 @@
 //! Editable sampling controls; inactive text stays in the saved draft.
 
-use super::parse_si_value;
+use crate::options::parse_si_value;
 use rspice_core::analysis::pnoise::{
     PeriodicNoiseEdge, PeriodicNoiseEdgeDirection, PeriodicNoiseSampling,
 };

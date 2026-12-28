@@ -176,10 +176,8 @@ impl VariableSweep {
         if text.is_empty() {
             return Err("type the frequency it runs at".to_owned());
         }
-        let frequency = crate::options::parse_si_value(text)
-            .ok()
-            .filter(|value| value.is_finite())
-            .ok_or_else(|| format!("the frequency {text} does not read"))?;
+        let frequency = crate::spice_value::parse_frequency_checked(text)
+            .map_err(|error| format!("frequency: {error}"))?;
         if frequency < 0.0 || (positive && frequency == 0.0) {
             return Err(if positive {
                 "the frequency must be above zero".to_owned()

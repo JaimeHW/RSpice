@@ -1,8 +1,16 @@
 //! Shared parsing of authored numeric draft fields.
 
 pub fn parse_positive(text: &str, field: &str) -> Result<f64, String> {
-    let value = crate::options::parse_si_value(text)
-        .map_err(|error| format!("invalid {field}: {error}"))?;
+    positive(crate::options::parse_si_value(text), field)
+}
+
+/// [`parse_positive`] for a frequency, whose bare `M` is refused.
+pub fn parse_positive_frequency(text: &str, field: &str) -> Result<f64, String> {
+    positive(crate::spice_value::parse_frequency_checked(text), field)
+}
+
+fn positive<E: std::fmt::Display>(read: Result<f64, E>, field: &str) -> Result<f64, String> {
+    let value = read.map_err(|error| format!("invalid {field}: {error}"))?;
     if value <= 0.0 {
         Err(format!("{field} must be greater than zero"))
     } else {

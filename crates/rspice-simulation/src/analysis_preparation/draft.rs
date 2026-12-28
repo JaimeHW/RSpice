@@ -3,7 +3,7 @@
 use super::AnalysisInputs;
 use rspice_simulation_contract::analysis_spec::{AnalysisSpec, SpPort};
 use rspice_simulation_contract::config::FrequencySweep;
-use rspice_simulation_contract::spice_value::parse_spice_value_checked;
+use rspice_simulation_contract::spice_value::{parse_frequency_checked, parse_spice_value_checked};
 
 pub fn analysis_draft_spec<'a, R, A, W>(
     state: &AnalysisInputs<'a, R, A>,
@@ -50,12 +50,12 @@ where
                     start_time,
                     max_timestep,
                     seed: noise.parsed_seed()?,
-                    noise_fmax: parse_si(&noise.fmax, "maximum noise frequency")?,
+                    noise_fmax: parse_frequency(&noise.fmax, "maximum noise frequency")?,
                     // Empty asks the engine for its own `1/tstop` floor.
                     noise_fmin: if noise.fmin.trim().is_empty() {
                         None
                     } else {
-                        Some(parse_si(&noise.fmin, "minimum noise frequency")?)
+                        Some(parse_frequency(&noise.fmin, "minimum noise frequency")?)
                     },
                     scale: parse_si(&noise.scale, "noise scale")?,
                     uic: draft.uic,
@@ -85,9 +85,9 @@ where
                 }
             }
             None => AnalysisSpec::Ac {
-                start_freq: parse_spice_value_checked(&draft.fstart)
+                start_freq: parse_frequency_checked(&draft.fstart)
                     .map_err(|e| format!("invalid start frequency: {}", e))?,
-                stop_freq: parse_spice_value_checked(&draft.fstop)
+                stop_freq: parse_frequency_checked(&draft.fstop)
                     .map_err(|e| format!("invalid stop frequency: {}", e))?,
                 points_per_unit: crate::analysis_preparation::parse_positive_points(
                     &draft.points,
@@ -164,9 +164,9 @@ where
             crate::analysis_preparation::build_stb_spec(draft)?.around_periodic_steady_state()
         }
         AnalysisDraft::Disto(draft) => AnalysisSpec::Disto {
-            start_freq: parse_spice_value_checked(&draft.sweep.fstart)
+            start_freq: parse_frequency_checked(&draft.sweep.fstart)
                 .map_err(|e| format!("invalid DISTO start frequency: {e}"))?,
-            stop_freq: parse_spice_value_checked(&draft.sweep.fstop)
+            stop_freq: parse_frequency_checked(&draft.sweep.fstop)
                 .map_err(|e| format!("invalid DISTO stop frequency: {e}"))?,
             points_per_unit: crate::analysis_preparation::parse_positive_points(
                 &draft.sweep.points,
@@ -363,6 +363,10 @@ fn parse_si(text: &str, field: &str) -> Result<f64, String> {
         .map_err(|error| format!("invalid {field}: {error}"))
 }
 
+fn parse_frequency(text: &str, field: &str) -> Result<f64, String> {
+    parse_frequency_checked(text).map_err(|error| format!("invalid {field}: {error}"))
+}
+
 fn parse_positive_value(text: &str, field: &str) -> Result<f64, String> {
     let value = parse_si(text, field)?;
     if !value.is_finite() || value <= 0.0 {
@@ -391,8 +395,8 @@ fn parse_manifest_sweep(
             ),
         };
     Ok((
-        parse_si(&draft.start, "start frequency")?,
-        parse_si(&draft.stop, "stop frequency")?,
+        parse_frequency(&draft.start, "start frequency")?,
+        parse_frequency(&draft.stop, "stop frequency")?,
         parse_usize(&draft.points, "sweep point count")?,
         sweep,
     ))

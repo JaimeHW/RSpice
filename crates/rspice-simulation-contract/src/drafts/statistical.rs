@@ -130,7 +130,7 @@ impl AcMismatchDraft {
     /// read. Ranges are the specification's to refuse.
     pub fn to_spec(&self) -> Result<crate::analysis_spec::AnalysisSpec, String> {
         let frequency = |text: &str, which: &str| {
-            crate::options::parse_si_value(text)
+            crate::spice_value::parse_frequency_checked(text)
                 .map_err(|error| format!("invalid {which} frequency: {error}"))
         };
         let points_per_unit = self
@@ -198,7 +198,7 @@ fn refuse_moment_options(
 pub fn ac_mismatch_refusals(draft: &AcMismatchDraft) -> Vec<crate::field_refusal::FieldRefusal> {
     let mut refused = crate::field_refusal::Refusals::default();
     let frequency = |text: &str, which: &str| {
-        crate::options::parse_si_value(text)
+        crate::spice_value::parse_frequency_checked(text)
             .map_err(|error| format!("invalid {which} frequency: {error}"))
     };
     let point_label = crate::field_refusal::sweep_point_label(draft.sweep.sweep);

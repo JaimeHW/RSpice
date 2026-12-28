@@ -12,7 +12,7 @@
 //! column keyword or one ordering rule would produce a deck that parses and
 //! sweeps a different axis than the form shows.
 
-use crate::spice_value::parse_spice_value_checked;
+use crate::spice_value::parse_frequency_checked;
 
 /// Frequency column keyword written into a generated `.DATA` table.
 ///
@@ -100,7 +100,7 @@ fn parse_frequency_values(text: &str) -> Result<Vec<f64>, String> {
     text.split(|character: char| character == ',' || character == ';' || character.is_whitespace())
         .filter(|value| !value.is_empty())
         .map(|value| {
-            parse_spice_value_checked(value).map_err(|error| format!("frequency list: {error}"))
+            parse_frequency_checked(value).map_err(|error| format!("frequency list: {error}"))
         })
         .collect()
 }

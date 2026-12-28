@@ -9,7 +9,8 @@
 
 use crate::config::FrequencySweep;
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
-use crate::options::{format_freq, parse_si_value};
+use crate::options::format_freq;
+use crate::spice_value::parse_frequency_checked;
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Where a loop-probe name came from.
@@ -350,11 +351,11 @@ impl StbDialogState {
         let mut refused = Refusals::default();
         let start = refused.read(
             "Start",
-            parse_si_value(&self.start_freq).map_err(|e| format!("Bad start: {}", e)),
+            parse_frequency_checked(&self.start_freq).map_err(|e| format!("Bad start: {}", e)),
         );
         let stop = refused.read(
             "Stop",
-            parse_si_value(&self.stop_freq).map_err(|e| format!("Bad stop: {}", e)),
+            parse_frequency_checked(&self.stop_freq).map_err(|e| format!("Bad stop: {}", e)),
         );
         let points: u32 = refused.read(
             crate::field_refusal::sweep_point_label(self.sweep_type_idx),

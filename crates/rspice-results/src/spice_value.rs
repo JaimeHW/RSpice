@@ -16,6 +16,10 @@
 use std::fmt;
 
 use rspice_core::netlist::lexer::{parse_spice_value_complete, spice_suffix_scale};
+use rspice_vocabulary::quantity::{
+    QuantityInputError, QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale,
+    parse_ui_quantity,
+};
 
 /// Why a typed value does not read as a number.
 ///
@@ -35,6 +39,8 @@ pub enum SpiceValueError {
     UnknownUnit { typed: String, unit: String },
     /// A number too large to hold.
     TooLarge,
+    /// A frequency whose scale could mean two things, and how to write each.
+    AmbiguousScale(String),
 }
 
 impl fmt::Display for SpiceValueError {
@@ -47,6 +53,7 @@ impl fmt::Display for SpiceValueError {
                 "'{typed}' ends in '{unit}', which is not a unit; use f, p, n, u, m, k, meg, g or t."
             ),
             Self::TooLarge => f.write_str("the value is too large."),
+            Self::AmbiguousScale(ways) => f.write_str(ways),
         }
     }
 }
@@ -116,6 +123,24 @@ pub fn parse_spice_value_checked(s: &str) -> Result<f64, SpiceValueError> {
     finite(s, value)
 }
 
+/// [`parse_spice_value_checked`] for a frequency a form holds. A deck reads
+/// `10M` as ten millihertz where the reader most often means megahertz, so
+/// it is refused with the two ways to write it.
+pub fn parse_frequency_checked(s: &str) -> Result<f64, SpiceValueError> {
+    let typed = parse_ui_quantity(
+        s,
+        QuantityInputKind::Frequency,
+        QuantityPresentationPolicy::default(),
+        UiNumberLocale::default(),
+    );
+    match typed {
+        Err(error @ QuantityInputError::AmbiguousScale { .. }) => {
+            Err(SpiceValueError::AmbiguousScale(error.to_string()))
+        }
+        _ => parse_spice_value_checked(s),
+    }
+}
+
 /// [`parse_spice_value_checked`] with its refusal in words: the number hook
 /// the calculator's parser takes, which states the refusal at the place in
 /// the expression it stopped.
@@ -125,7 +150,7 @@ pub fn parse_spice_literal(s: &str) -> Result<f64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SpiceValueError, parse_spice_value_checked};
+    use super::{SpiceValueError, parse_frequency_checked, parse_spice_value_checked};
 
     #[test]
     fn parses_scientific_notation_and_spice_suffixes_without_non_finite_values() {
@@ -134,6 +159,20 @@ mod tests {
         assert_eq!(parse_spice_value_checked("10u").unwrap(), 10e-6);
         assert!(parse_spice_value_checked("NaN").is_err());
         assert!(parse_spice_value_checked("1wat").is_err());
+    }
+
+    /// A frequency is read as a deck reads it, but for a bare `M`, which is
+    /// refused with both ways to write it.
+    #[test]
+    fn a_frequency_with_a_bare_m_is_refused_with_both_spellings() {
+        for (typed, hertz) in [("10Meg", 1e7), ("10MHz", 1e7), ("1.57542G", 1.57542e9)] {
+            assert_eq!(parse_frequency_checked(typed), Ok(hertz), "{typed}");
+        }
+        for typed in ["100M", "100m"] {
+            let refusal = parse_frequency_checked(typed).unwrap_err().to_string();
+            assert_eq!(refusal, format!("{typed}: write 100 MHz or 0.1 Hz"));
+        }
+        assert_eq!(parse_frequency_checked(""), Err(SpiceValueError::Empty));
     }
 
     /// Nothing typed asks for a value.

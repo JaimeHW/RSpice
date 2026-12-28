@@ -9,6 +9,7 @@ use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::options::{IntegrationMethod, format_freq, parse_si_value};
+use crate::spice_value::parse_frequency_checked;
 
 /// Fully parsed PSS contract.
 #[derive(Debug, Clone, PartialEq)]
@@ -474,7 +475,8 @@ impl PssDialogState {
         let mut refused = Refusals::default();
         let fund_freq = refused.read(
             "Fundamental",
-            parse_si_value(&self.fund_freq).map_err(|error| format!("Bad frequency: {error}")),
+            parse_frequency_checked(&self.fund_freq)
+                .map_err(|error| format!("Bad frequency: {error}")),
         );
         let tone_sources = refused.read("Tones", parse_tone_sources(&self.tone_sources));
         let tstab_periods = refused.read(

@@ -276,8 +276,14 @@ impl QuasiPeriodicSParameterDraft {
         let (start_freq, stop_freq, points_per_unit, sweep, explicit_offsets) =
             if self.explicit_offsets.trim().is_empty() {
                 (
-                    refused.read("Start", value(&self.sweep.start, "QPSP start frequency")),
-                    refused.read("Stop", value(&self.sweep.stop, "QPSP stop frequency")),
+                    refused.read(
+                        "Start",
+                        super::frequency(&self.sweep.start, "QPSP start frequency"),
+                    ),
+                    refused.read(
+                        "Stop",
+                        super::frequency(&self.sweep.stop, "QPSP stop frequency"),
+                    ),
                     refused.read(
                         crate::field_refusal::sweep_point_label(self.sweep.sweep),
                         parse_positive_usize(&self.sweep.points, "QPSP frequency points"),
@@ -299,7 +305,7 @@ impl QuasiPeriodicSParameterDraft {
                     self.explicit_offsets
                         .split(|c: char| c == ',' || c.is_whitespace())
                         .filter(|v| !v.is_empty())
-                        .map(|v| value(v, "QPSP offset"))
+                        .map(|v| super::frequency(v, "QPSP offset"))
                         .collect::<Result<Vec<_>, _>>(),
                 );
                 (0.0, 0.0, 1, FrequencySweep::Linear, Some(offsets))
