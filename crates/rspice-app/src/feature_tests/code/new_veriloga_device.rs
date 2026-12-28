@@ -474,6 +474,70 @@ fn a_device_made_without_ports_starts_a_module_that_declares_none() {
     );
 }
 
+/// Replacing a starter module used to keep its empty rectangle. The third
+/// pin sat on the border and the two columns of lettering met over the bus.
+#[test]
+fn compiling_spi_ports_into_a_starter_fits_the_whole_symbol_before_placement() {
+    use super::veriloga_interface::compile_and_publish;
+    use crate::workbench::app::veriloga_interface_tests::edit_source;
+    use rspice_app_state::state::SymbolElectricalType;
+
+    for (cell, ports, stimulus, third) in [
+        (
+            "spi_link",
+            "output reg cs_n, output reg sclk, output reg mosi",
+            "cs_n = 1; sclk = 0; mosi = 0;",
+            "mosi",
+        ),
+        (
+            "spi_rx",
+            "input cs_n, input sclk, input mosi, output reg [7:0] rx, output reg valid, output reg bad",
+            "rx = 0; valid = 0; bad = 0;",
+            "bad",
+        ),
+        (
+            "scoreboard",
+            "input [7:0] rx, input valid, input bad, output reg pass, output reg fail",
+            "pass = 0; fail = 0;",
+            "bad",
+        ),
+    ] {
+        let mut app = app_with_draft(cell, &[]);
+        let reference = app.commit_new_veriloga_device().expect("create a starter");
+        let symbol = CellViewRef::new(LIBRARY, cell, "symbol");
+        edit_source(
+            &mut app,
+            &format!("module {cell}({ports});\n  initial begin {stimulus} end\nendmodule\n"),
+        );
+        compile_and_publish(&mut app);
+
+        let model = &app.state.model;
+        let actual = model
+            .load_symbol_document(&symbol)
+            .expect("compiled symbol");
+        let expected = model.generated_symbol_document(&symbol, &model.symbol_ports(&symbol));
+        assert_eq!(actual, expected, "{cell} should match a fresh layout");
+        let (min, max) = actual.body_bounds();
+        assert_eq!(actual.pin(third).unwrap().position.unwrap().y, 20);
+        for pin in &actual.pins {
+            let at = pin.position.expect("every pin is placed");
+            assert!(at.y >= min.y + 10 && at.y <= max.y - 10, "{}", pin.name);
+            assert_eq!(pin.electrical_type, Some(SymbolElectricalType::Logic));
+        }
+        if cell != "spi_link" {
+            assert!(actual.pin("rx[7:0]").is_some());
+            assert!(max.x - min.x >= 80, "leave room for both columns");
+        }
+        let revision = model.workspace.content.project.revision().get();
+        compile_and_publish(&mut app);
+        assert_eq!(
+            app.state.model.workspace.content.project.revision().get(),
+            revision
+        );
+        assert_eq!(app.state.model.workspace.content.active_view, reference);
+    }
+}
+
 /// The form opens on the library holding the active design when it can be
 /// written, and on the first writable one when it cannot.
 #[test]
