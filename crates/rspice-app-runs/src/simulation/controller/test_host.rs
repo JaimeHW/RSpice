@@ -27,6 +27,8 @@ pub struct RunTestHost {
     pub runs: Box<RunsState>,
     /// The deck in front of the netlist editor.
     pub manual_deck: Option<ManualDeckCopy>,
+    /// How the spectrum's sheet reads its record.
+    pub fft_options: FftInputOptions,
 }
 
 impl Default for RunTestHost {
@@ -41,6 +43,7 @@ impl Default for RunTestHost {
             model,
             runs: Box::default(),
             manual_deck: None,
+            fft_options: FftState::default().input_options_for_waveform(),
         }
     }
 }
@@ -93,9 +96,8 @@ impl ViewerHost for RunTestHost {
         }
     }
 
-    /// The FFT prepares its input as a new session's does.
     fn fft_input_options(&self) -> FftInputOptions {
-        FftState::default().input_options_for_waveform()
+        self.fft_options
     }
 
     /// The reader stated no bit period.

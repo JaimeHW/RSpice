@@ -89,6 +89,9 @@ pub struct TransientPostCoordinator {
     pub fft_task: Option<PendingDerivedViewTask>,
     pub(super) eye_loaded: Option<LoadedDerivedView>,
     pub fft_loaded: Option<LoadedDerivedView>,
+    /// The signal and the settings the spectrum being prepared, or refused,
+    /// was asked for with.
+    fft_asked: Option<(String, FftInputOptions)>,
     /// What the eye being folded, or on screen, was asked to be folded by.
     eye_fold: Option<EyeFold>,
 }
@@ -162,8 +165,33 @@ impl SimulationController {
             self.transient_post.fft_loaded = None;
         }
 
+        self.drop_spectrum_asked_otherwise(state);
         self.poll_transient_task(state, DerivedViewKind::EyeDiagram, active_analysis);
         self.poll_transient_task(state, DerivedViewKind::Fft, active_analysis);
+    }
+
+    /// Let go of a spectrum still being prepared, or refused, once its sheet
+    /// asks for another signal or another record: what comes of it answers a
+    /// question the reader no longer asks. A spectrum that was shown follows
+    /// its settings by itself.
+    fn drop_spectrum_asked_otherwise(&mut self, state: &impl ViewerHost) {
+        let Some((source, options)) = &self.transient_post.fft_asked else {
+            return;
+        };
+        let shown = self
+            .transient_post
+            .fft_loaded
+            .is_some_and(|loaded| loaded.availability == DerivedViewAvailability::Ready);
+        if shown || state.viewer_reading().fft_has_data {
+            return;
+        }
+        let same = Self::current_transient_waveform_source(state, DerivedViewKind::Fft)
+            .is_some_and(|now| now.source_name == *source && now.fft_options == *options);
+        if !same {
+            self.cancel_task_slot(DerivedViewKind::Fft);
+            self.transient_post.fft_loaded = None;
+            self.transient_post.fft_asked = None;
+        }
     }
 
     /// Retire the spectrum and the eye a finished transient replaces. Neither is
@@ -174,6 +202,7 @@ impl SimulationController {
         self.cancel_task_slot(DerivedViewKind::Fft);
         self.transient_post.eye_loaded = None;
         self.transient_post.fft_loaded = None;
+        self.transient_post.fft_asked = None;
         self.transient_post.eye_fold = None;
         state.apply_run_event(RunEvent::TransientResultReplaced);
     }
@@ -291,6 +320,7 @@ impl SimulationController {
         state.apply_run_event(RunEvent::FftSourceChosen {
             source: source.source_name.clone(),
         });
+        self.transient_post.fft_asked = Some((source.source_name.clone(), source.fft_options));
         self.spawn_derived_view_task(DerivedViewKind::Fft, source);
         DerivedViewerLoadState::Loading
     }
@@ -631,7 +661,62 @@ fn build_fft_prepared_input(
 mod tests {
     use super::*;
     use crate::simulation::controller::test_execution::clock;
+    use crate::simulation::controller::test_host::RunTestHost;
     use rspice_results::eye_fold::build_eye_from_waveform;
+
+    /// A rate that gives no spectrum is refused once and stays refused, until
+    /// the reader sets another. A setting changed while a spectrum is being
+    /// prepared drops that one and prepares the one asked for now.
+    #[test]
+    fn new_settings_ask_for_a_spectrum_again() {
+        let mut host = RunTestHost::default();
+        let mut run = crate::state::SimulationRun::new(1);
+        run.add_analysis(
+            crate::state::AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(
+                vec![crate::state::RetainedTrace::new(
+                    "V(out)",
+                    (0..=128).map(f64::from).collect::<Vec<_>>(),
+                    (0..=128)
+                        .map(|t| (f64::from(t) * std::f64::consts::TAU / 16.0).sin())
+                        .collect::<Vec<_>>(),
+                    "#fff",
+                )],
+            ),
+        );
+        host.model.simulation.retained.runs = vec![run].into();
+        assert!(host.model.simulation.select_run(0));
+        let mut controller = SimulationController::new();
+        let as_opened = host.fft_options;
+
+        host.fft_options = as_opened.with_target_rate(Some(1.0e9));
+        assert_eq!(
+            controller.ensure_transient_viewer_data(&mut host, ActiveViewer::Fft),
+            DerivedViewerLoadState::Loading
+        );
+        let refused = controller.transient_post.fft_task.as_ref().expect("a task");
+        assert!(refused.job.wait(std::time::Duration::from_secs(10)));
+        for _ in 0..2 {
+            assert_eq!(
+                controller.ensure_transient_viewer_data(&mut host, ActiveViewer::Fft),
+                DerivedViewerLoadState::Unavailable
+            );
+        }
+
+        host.fft_options = as_opened;
+        assert_eq!(
+            controller.ensure_transient_viewer_data(&mut host, ActiveViewer::Fft),
+            DerivedViewerLoadState::Loading
+        );
+        let first = controller.transient_post.fft_task.as_ref().expect("a task");
+        let first = first.job.clone();
+        host.fft_options = as_opened.with_target_samples(Some(64));
+        assert_eq!(
+            controller.ensure_transient_viewer_data(&mut host, ActiveViewer::Fft),
+            DerivedViewerLoadState::Loading
+        );
+        assert!(first.is_cancelled());
+        assert!(controller.transient_post.fft_task.is_some());
+    }
 
     /// A stated rate is the rate. The builder must fold at it rather than at
     /// whatever it would have recovered, or the control is decorative.
