@@ -19,6 +19,10 @@ use crate::canonical_ir::{
     EquationId, ExprId, HirAnalogOperator, HirExprKind, HirLimiterArgument, MirEquationKind,
     MirModel, NodeId,
 };
+pub(crate) use crate::codegen::math::{
+    BinaryMathOp, UnaryMathOp, constant_binary_math, constant_unary_math,
+};
+use crate::codegen::math::{binary_math_op, unary_math_op};
 use crate::codegen::{
     BytecodeProgram, CompiledModel, Instruction, LookupTable, TableDerivative, ZiRuntimeLayout,
 };
@@ -31,7 +35,6 @@ use crate::integer_runtime::{
     integer_binary, real_to_integer, shift_count,
 };
 use crate::vm::{CURRENT_PAIR_GROUND, terminal_pair_current_index};
-use rspice_veriloga_runtime::PortableMath as _;
 use rspice_veriloga_runtime::{LIMEXP_MAX, LIMEXP_THRESHOLD, LIMITED_EXP_THRESHOLD};
 use smol_str::SmolStr;
 use std::collections::HashMap;
@@ -510,41 +513,6 @@ pub(crate) enum LogicalOp {
 pub(crate) enum ExtremumOp {
     Min,
     Max,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UnaryMathOp {
-    Exp,
-    Log,
-    Log10,
-    Sin,
-    Cos,
-    Tan,
-    Sinh,
-    Cosh,
-    Tanh,
-    Asinh,
-    Acosh,
-    Atanh,
-    Limexp,
-    LimitedExp,
-    Asin,
-    Acos,
-    Atan,
-    Floor,
-    Ceil,
-    ExpM1,
-    Ln1p,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BinaryMathOp {
-    Pow,
-    Atan2,
-    Hypot,
-    Mod,
-    RemainderQuotient,
-    ExpTail,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2003,7 +1971,7 @@ impl NativeProgram {
                         depth,
                     )?;
                     depth -= 1;
-                    let op = binary_math_op(instruction);
+                    let op = binary_math_op(instruction).expect("matched binary math instruction");
                     if lower_constant_binary_math(&mut ops, op) {
                         continue;
                     }
@@ -2511,7 +2479,7 @@ impl NativeProgram {
                         depth,
                         1,
                     )?;
-                    let op = unary_math_op(instruction);
+                    let op = unary_math_op(instruction).expect("matched unary math instruction");
                     if lower_constant_unary_math(&mut ops, op) {
                         continue;
                     }
@@ -10546,19 +10514,6 @@ pub(crate) fn constant_extremum(op: ExtremumOp, left: f64, right: f64) -> f64 {
     }
 }
 
-pub(crate) fn constant_binary_math(op: BinaryMathOp, left: f64, right: f64) -> f64 {
-    match op {
-        BinaryMathOp::Pow => left.va_powf(right),
-        BinaryMathOp::Atan2 => left.va_atan2(right),
-        BinaryMathOp::Hypot => left.va_hypot(right),
-        BinaryMathOp::Mod => left % right,
-        BinaryMathOp::ExpTail => crate::derivative_rules::exp_tail(left, right),
-        BinaryMathOp::RemainderQuotient => {
-            rspice_veriloga_runtime::arithmetic::remainder_quotient(left, right)
-        }
-    }
-}
-
 pub(crate) fn constant_integer_binary(op: IntegerBinaryOp, left: f64, right: f64) -> Option<f64> {
     integer_binary(runtime_integer_operation(op), left, right).ok()
 }
@@ -10576,36 +10531,6 @@ pub(crate) fn runtime_integer_operation(op: IntegerBinaryOp) -> RuntimeIntegerBi
         IntegerBinaryOp::BitXor => RuntimeIntegerBinaryOperation::BitXor,
         IntegerBinaryOp::Arithmetic(op) => RuntimeIntegerBinaryOperation::Arithmetic(op),
     }
-}
-
-pub(crate) fn constant_unary_math(op: UnaryMathOp, value: f64) -> f64 {
-    match op {
-        UnaryMathOp::Exp => value.va_exp(),
-        UnaryMathOp::Log => value.va_ln(),
-        UnaryMathOp::Log10 => value.va_log10(),
-        UnaryMathOp::Sin => value.va_sin(),
-        UnaryMathOp::Cos => value.va_cos(),
-        UnaryMathOp::Tan => value.va_tan(),
-        UnaryMathOp::Sinh => value.va_sinh(),
-        UnaryMathOp::Cosh => value.va_cosh(),
-        UnaryMathOp::Tanh => value.va_tanh(),
-        UnaryMathOp::Asinh => value.va_asinh(),
-        UnaryMathOp::Acosh => value.va_acosh(),
-        UnaryMathOp::Atanh => value.va_atanh(),
-        UnaryMathOp::ExpM1 => value.va_exp_m1(),
-        UnaryMathOp::Ln1p => value.va_ln_1p(),
-        UnaryMathOp::Limexp => constant_limexp(value),
-        UnaryMathOp::LimitedExp => rspice_veriloga_runtime::rspice_limited_exp(value),
-        UnaryMathOp::Asin => value.va_asin(),
-        UnaryMathOp::Acos => value.va_acos(),
-        UnaryMathOp::Atan => value.va_atan(),
-        UnaryMathOp::Floor => value.floor(),
-        UnaryMathOp::Ceil => value.ceil(),
-    }
-}
-
-fn constant_limexp(value: f64) -> f64 {
-    rspice_veriloga_runtime::rspice_limexp(value)
 }
 
 pub(crate) fn constant_dynamic_variable_slot(
@@ -11058,45 +10983,6 @@ fn extremum_op(instruction: &Instruction) -> ExtremumOp {
         Instruction::Min => ExtremumOp::Min,
         Instruction::Max => ExtremumOp::Max,
         _ => unreachable!("extremum lowering only accepts min/max instructions"),
-    }
-}
-
-fn unary_math_op(instruction: &Instruction) -> UnaryMathOp {
-    match instruction {
-        Instruction::Exp => UnaryMathOp::Exp,
-        Instruction::Log => UnaryMathOp::Log,
-        Instruction::Log10 => UnaryMathOp::Log10,
-        Instruction::Sin => UnaryMathOp::Sin,
-        Instruction::Cos => UnaryMathOp::Cos,
-        Instruction::Tan => UnaryMathOp::Tan,
-        Instruction::Sinh => UnaryMathOp::Sinh,
-        Instruction::Cosh => UnaryMathOp::Cosh,
-        Instruction::Tanh => UnaryMathOp::Tanh,
-        Instruction::Limexp => UnaryMathOp::Limexp,
-        Instruction::LimitedExp => UnaryMathOp::LimitedExp,
-        Instruction::Asin => UnaryMathOp::Asin,
-        Instruction::Acos => UnaryMathOp::Acos,
-        Instruction::Atan => UnaryMathOp::Atan,
-        Instruction::Asinh => UnaryMathOp::Asinh,
-        Instruction::Acosh => UnaryMathOp::Acosh,
-        Instruction::Atanh => UnaryMathOp::Atanh,
-        Instruction::ExpM1 => UnaryMathOp::ExpM1,
-        Instruction::Ln1p => UnaryMathOp::Ln1p,
-        Instruction::Floor => UnaryMathOp::Floor,
-        Instruction::Ceil => UnaryMathOp::Ceil,
-        _ => unreachable!("unary math lowering only accepts supported unary math instructions"),
-    }
-}
-
-fn binary_math_op(instruction: &Instruction) -> BinaryMathOp {
-    match instruction {
-        Instruction::Pow | Instruction::FnPow => BinaryMathOp::Pow,
-        Instruction::Atan2 => BinaryMathOp::Atan2,
-        Instruction::Hypot => BinaryMathOp::Hypot,
-        Instruction::Mod => BinaryMathOp::Mod,
-        Instruction::RemainderQuotient => BinaryMathOp::RemainderQuotient,
-        Instruction::ExpTail => BinaryMathOp::ExpTail,
-        _ => unreachable!("binary math lowering only accepts supported binary math instructions"),
     }
 }
 
@@ -14771,13 +14657,13 @@ endmodule
                 "limexp-linear",
                 Instruction::Limexp,
                 45.0,
-                constant_limexp(45.0),
+                constant_unary_math(UnaryMathOp::Limexp, 45.0),
             ),
             (
                 "limexp-negative",
                 Instruction::Limexp,
                 -50.0,
-                constant_limexp(-50.0),
+                constant_unary_math(UnaryMathOp::Limexp, -50.0),
             ),
             (
                 "limited-exp-linear",

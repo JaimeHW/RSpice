@@ -17,6 +17,7 @@ pub(crate) mod cfg_bytecode;
 mod generator;
 pub(crate) mod grid;
 mod lookup_table;
+pub(crate) mod math;
 mod model;
 pub(crate) mod state_renumbering;
 pub(crate) mod state_slots;

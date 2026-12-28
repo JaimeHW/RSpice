@@ -428,6 +428,9 @@ fn scaled_source_paths_keep_their_polarity_and_copy_count() {
         ("ddt(x*a*a*(-b)*b)+x", 1. - j),
         ("x*b*b*b*a*a*a+ddt(x)", 1. + j),
         ("(x+2*ddt(x))*a*a*a*b*b*b", 1. + 2. * j),
+        ("cos(V(p))*x+ddt(x)*a*a*a*b*b*b", 1. + j),
+        ("ddt(exp(V(p))*x)*a*a*a*b*b*b", j),
+        ("x*a*a*a*b*b*b+sin(V(q))*x", Complex64::new(1., 0.)),
         ("(ddt(x)-3*ddt(x))*a*a*a*b*b*b", -2. * j),
         ("ddt(x*a*a*a+2*x*a*a*a)*b*b*b", 3. * j),
         ("ddt(ddt(x)*a*a*a+2*ddt(x)*a*a*a)*b*b*b", 3. * j * j),
@@ -773,6 +776,21 @@ fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
         ("I(p,q)<+absdelay(V(p,q),0.5)*a*b;", (-0.5 * j).exp(), 0.),
         ("I(p,q)<+idt(V(p,q),0)*a*b;", -j, 0.),
         ("I(p,q)<+ddt(V(p,q))*a*a*a*b*b*b;", j, 1.),
+        (
+            "x=V(p,q); I(p,q)<+exp(x)+ddt(tanh(x))*a*a*a*b*b*b;",
+            1. + j,
+            1.,
+        ),
+        (
+            "x=V(p,q); I(p,q)<+2/(2+x)+ddt(x)*a*a*a*b*b*b;",
+            -0.5 + j,
+            1.,
+        ),
+        (
+            "x=V(p,q); I(p,q)<+ddt(x)*a*a*a*b*b*b*pow(2+x,2);",
+            4. * j,
+            4.,
+        ),
         // The DC path still rounds at each scalar multiplication.
         ("I(p,q)<+V(p,q)*a*a*a*b*b*b;", 0. * j, 0.),
         ("I(p,q)<+V(p,q)*a*a*a*b*b*b+ddt(V(p,q))*a*a*a*b*b*b;", j, 1.),
@@ -834,6 +852,46 @@ fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
             })
             .unwrap();
         assert!((direct - charge).abs() < 1e-12, "{body}: {direct}");
+    }
+}
+
+#[test]
+fn scaled_transfers_keep_the_bias_of_neighboring_nonlinear_terms() {
+    let fixture = DeviceFixture::compile(&module(
+        "p,q",
+        "parameter real a=1e-250,b=1e250; real x;",
+        "x=V(p,q); I(p,q)<+sin(x)+x*x+ddt(x*x)*a*a*a*b*b*b*(x>0 ? 3 : -2);",
+    ));
+    let mut device = fixture.device("X", &[1, 2]);
+    device.begin_analysis(1);
+    for bias in [0.5_f64, -1.25, 0.] {
+        let mut ac = Admittance::new();
+        let v = [bias, 0.];
+        device
+            .try_small_signal_model(&v)
+            .unwrap()
+            .stamp(1. / TAU, |r, c, re, im| {
+                *ac.entry((r, c)).or_default() += Complex64::new(re, im);
+            })
+            .unwrap();
+        let gain = if bias > 0. { 3. } else { -2. };
+        let want = Complex64::new(bias.cos() + 2. * bias, 2. * bias * gain);
+        assert_close(
+            "nonlinear bias",
+            1. / TAU,
+            &ac,
+            &branch_admittance(want),
+            1e-12,
+        );
+        let mut charge = 0.;
+        device
+            .try_stamp_reactive(&v, |r, c, x| {
+                if (r, c) == (0, 0) {
+                    charge += x
+                }
+            })
+            .unwrap();
+        assert!((charge - want.im).abs() < 1e-12, "{bias}: {charge}");
     }
 }
 

@@ -11,9 +11,12 @@
 use super::VerilogADevice;
 use super::model_facts::ModelFacts;
 use crate::canonical_ir::state::CanonicalStateOperator as State;
+use crate::codegen::math::{
+    binary_math_op, constant_binary_math, constant_unary_math, unary_math_op,
+};
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
 use crate::small_signal::{Cut, DirectCascade, DirectInput, DirectProducts, DirectSite};
-use crate::vm::{Shared, VmError};
+use crate::vm::{Shared, VmContext, VmError};
 use rspice_veriloga_runtime::arithmetic::ScaledValue;
 use rspice_veriloga_runtime::{AnalogAnalysisPhase, GeneratedSimulationParameters};
 use std::sync::Arc;
@@ -32,11 +35,7 @@ impl VerilogADevice {
         let mut trace = ProductTrace::default();
         let mut terminals = Vec::new();
         let direction = Direction::Physical(low);
-        let assigned = trace.assignments(
-            &self.model.assignment_steps,
-            direction,
-            &self.context.parameters,
-        );
+        let assigned = trace.assignments(&self.model.assignment_steps, direction, &self.context);
         let mut complete = assigned.is_some();
         let slots = assigned.unwrap_or_default();
         for (index, mapped) in self.matrix_indices.jacobian.iter().enumerate() {
@@ -51,7 +50,7 @@ impl VerilogADevice {
                 let factor = direct_product(
                     &jacobians[m.jacobian_idx].program.instructions,
                     direction,
-                    &self.context.parameters,
+                    &self.context,
                     &slots,
                     &mut trace,
                     &mut |site, gain| gains.push(DirectInput { entry, site, gain }),
@@ -91,7 +90,7 @@ impl VerilogADevice {
         let slots = trace.assignments(
             self.model.noise_assignment_replay(),
             direction,
-            &self.context.parameters,
+            &self.context,
         )?;
         let mut terminals = Vec::with_capacity(gains.len());
         for (entry, &(source, injection, scale)) in gains.iter().enumerate() {
@@ -105,7 +104,7 @@ impl VerilogADevice {
             let result = direct_product(
                 &gain.instructions,
                 direction,
-                &self.context.parameters,
+                &self.context,
                 &slots,
                 &mut trace,
                 &mut |_, _| {},
@@ -154,7 +153,7 @@ impl ProductTrace {
         &mut self,
         steps: &[AssignmentStep],
         direction: Direction,
-        parameters: &[f64],
+        context: &VmContext,
     ) -> Option<Vec<Option<Factor>>> {
         let mut slots = Vec::new();
         for step in steps {
@@ -165,7 +164,7 @@ impl ProductTrace {
             let value = direct_product(
                 &assignment.program.instructions,
                 direction,
-                parameters,
+                context,
                 &slots,
                 self,
                 &mut |_, _| {},
@@ -324,6 +323,22 @@ enum Factor {
 }
 
 impl Factor {
+    fn sum(left: Self, right: Self, subtract: bool, sums: &mut Vec<(Self, Self, f64)>) -> Self {
+        use Factor::*;
+        match (left, right) {
+            (Scalar(a), Scalar(b)) => Scalar(if subtract { a - b } else { a + b }),
+            (Slope(a, aw), Slope(b, bw)) => {
+                let gain = a.plus(if subtract { b.negated() } else { b });
+                Slope(gain, aw || bw || !gain.is_regular())
+            }
+            _ => {
+                let index = sums.len();
+                sums.push((left, right, if subtract { -1. } else { 1. }));
+                Sum(index, ScaledValue::new(1.), false)
+            }
+        }
+    }
+
     fn scaled(self, x: f64, divide: bool, lost: &mut bool) -> Option<Self> {
         let factor = ScaledValue::new(x);
         let scale = |gain: ScaledValue| {
@@ -363,6 +378,16 @@ impl Factor {
         }
     }
 
+    fn slope_product(self, other: Self) -> Option<([ScaledValue; 2], bool)> {
+        match (self, other) {
+            (Self::Slope(value, wide), Self::Scalar(gain))
+            | (Self::Scalar(gain), Self::Slope(value, wide)) => {
+                Some(([value, ScaledValue::new(gain)], wide))
+            }
+            _ => None,
+        }
+    }
+
     fn product(left: Self, right: Self, lost: &mut bool) -> Option<Self> {
         match (left, right) {
             (Self::Scalar(x), value) | (value, Self::Scalar(x)) => value.scaled(x, false, lost),
@@ -377,7 +402,7 @@ impl Factor {
 fn direct_product(
     mut ops: &[Instruction],
     direction: Direction,
-    parameters: &[f64],
+    context: &VmContext,
     slots: &[Option<Factor>],
     trace: &mut ProductTrace,
     emit: &mut dyn FnMut(DirectSite, ScaledValue),
@@ -390,12 +415,6 @@ fn direct_product(
         sums,
         lost,
     } = trace;
-    if ops
-        .iter()
-        .any(|op| matches!(op, Jump(_) | JumpBack(_) | JumpIfFalse(_)))
-    {
-        return None;
-    }
     stack.clear();
     while let [op, rest @ ..] = ops {
         // (1 - probe) + low or its exact half when a gain has been
@@ -426,8 +445,37 @@ fn direct_product(
         }
         ops = rest;
         let result = match *op {
+            // Differentiation inserts lazy range guards. Follow only
+            // decisions fixed at bias. A loop or a transfer-dependent
+            // test needs the original program and its ordinary probes.
+            JumpBack(_) => return None,
+            Jump(skip) => {
+                ops = rest.get(skip..)?;
+                continue;
+            }
+            JumpIfFalse(skip) => {
+                let Scalar(condition) = stack.pop()? else {
+                    return None;
+                };
+                if condition == 0. {
+                    ops = rest.get(skip..)?;
+                }
+                continue;
+            }
+            IfElse => {
+                let no = stack.pop()?;
+                let yes = stack.pop()?;
+                let Scalar(condition) = stack.pop()? else {
+                    return None;
+                };
+                Some(if condition == 0. { no } else { yes })
+            }
             PushConst(v) => Some(Scalar(v)),
-            PushParam(i) => parameters.get(i).copied().map(Scalar),
+            PushParam(i) => context.parameters.get(i).copied().map(Scalar),
+            PushParamGiven(i) => context
+                .param_given
+                .get(i)
+                .map(|&given| Scalar(f64::from(given != 0))),
             PushVariable(i) => {
                 let value = slots.get(i).copied().flatten();
                 if let Some(Action { stage, .. }) = value
@@ -438,7 +486,12 @@ fn direct_product(
                 }
                 Some(value.unwrap_or(Unknown))
             }
-            PushVoltage(..) | PushBranchCurrent(_) | PushInternalVoltage(_) => Some(Primal),
+            // A bias read is a scalar in a differentiated program. The
+            // solver direction is the separate probe expression above.
+            PushVoltage(p, n) => context.try_voltage(p, n).ok().map(Scalar),
+            PushCurrent(p, n) => context.try_current(p, n).ok().map(Scalar),
+            PushBranchCurrent(i) => context.branch_current_values.get(i).copied().map(Scalar),
+            PushInternalVoltage(i) => context.internal_voltages.get(i).copied().map(Scalar),
             DdtState(_) | IdtState(_) | LaplaceState(_) | ZiState(_) | AbsDelayState(_)
             | AbsDelayStateMax(_) => {
                 let count = match *op {
@@ -448,24 +501,21 @@ fn direct_product(
                     _ => 1,
                 };
                 stack.truncate(stack.len().saturating_sub(count));
-                Some(Primal)
+                if matches!(op, DdtState(_))
+                    && matches!(context.analysis_type, 1 | 3)
+                    && !context.analysis_phase.is_equilibrium()
+                {
+                    // The primal ddt is zero at this bias. Its tangent
+                    // still has its own independent site below.
+                    Some(Scalar(0.))
+                } else {
+                    Some(Primal)
+                }
             }
             Add | Sub if stack.len() >= 2 => {
                 let right = stack.pop()?;
                 let left = stack.pop()?;
-                let subtract = matches!(op, Sub);
-                match (left, right) {
-                    (Scalar(a), Scalar(b)) => Some(Scalar(if subtract { a - b } else { a + b })),
-                    (Slope(a, aw), Slope(b, bw)) => {
-                        let gain = a.plus(if subtract { b.negated() } else { b });
-                        Some(Slope(gain, aw || bw || !gain.is_regular()))
-                    }
-                    _ => {
-                        let index = sums.len();
-                        sums.push((left, right, if subtract { -1. } else { 1. }));
-                        Some(Sum(index, ScaledValue::new(1.), false))
-                    }
-                }
+                Some(Factor::sum(left, right, matches!(op, Sub), sums))
             }
             Neg => match stack.pop() {
                 Some(Scalar(x)) => Some(Scalar(-x)),
@@ -479,14 +529,53 @@ fn direct_product(
                 }
                 _ => None,
             },
-            // A negative parameter can leave the zero term of the product
-            // rule explicit. Follow the only live term, never a sum.
+            // A product-rule tangent can sit beside, or feed, a
+            // transfer. Do not discard the other stack entries when
+            // the two terms have known bias multipliers.
+            SumProductsDiv(1) if stack.len() >= 3 => {
+                let divisor = stack.pop()?;
+                let right = stack.pop()?;
+                let left = stack.pop()?;
+                match (left, right, divisor) {
+                    (Scalar(a), Scalar(b), Scalar(d)) => Some(Scalar(
+                        rspice_veriloga_runtime::arithmetic::sum_products_div(&[[a, b]], d),
+                    )),
+                    (a, b, Scalar(d)) if d.is_finite() && d != 0. => {
+                        Factor::product(a, b, lost)?.scaled(d, true, lost)
+                    }
+                    _ => None,
+                }
+            }
             SumProductsDiv(2) if stack.len() >= 5 => {
                 let i = stack.len() - 5;
                 let live = match stack[i..] {
+                    [Scalar(a), Scalar(b), Scalar(c), Scalar(d), Scalar(div)] => Some(Scalar(
+                        rspice_veriloga_runtime::arithmetic::sum_products_div(
+                            &[[a, b], [c, d]],
+                            div,
+                        ),
+                    )),
                     [Scalar(0.), Primal | Scalar(_), a, b, Scalar(1.)]
                     | [a, b, Scalar(0.), Primal | Scalar(_), Scalar(1.)] => {
                         Factor::product(a, b, lost)
+                    }
+                    [a, b, c, d, Scalar(div)] if div.is_finite() && div != 0. => {
+                        if let Some((left, lw)) = a.slope_product(b)
+                            && let Some((right, rw)) = c.slope_product(d)
+                        {
+                            let value = ScaledValue::sum_products_div(
+                                [left, right].into_iter(),
+                                ScaledValue::new(div),
+                            )
+                            .ok()?;
+                            Some(Slope(value, lw || rw || !value.is_regular()))
+                        } else {
+                            let left = Factor::product(a, b, lost);
+                            let right = Factor::product(c, d, lost);
+                            left.zip(right).and_then(|(l, r)| {
+                                Factor::sum(l, r, false, sums).scaled(div, true, lost)
+                            })
+                        }
                     }
                     _ => None,
                 };
@@ -547,7 +636,50 @@ fn direct_product(
                     segment: ScaledValue::new(1.),
                 })
             }
-            _ => None,
+            // Fold only proven scalar operands, with the same operations
+            // as JIT constant folding. Never use a dynamic sample as a gain.
+            Abs | Sqrt | Not => match stack.pop() {
+                Some(Scalar(v)) => Some(Scalar(match op {
+                    Abs => v.abs(),
+                    Sqrt => v.sqrt(),
+                    _ => f64::from(v == 0.),
+                })),
+                // The normalization of a product or hyperbolic
+                // derivative uses the magnitude of the input tangent.
+                Some(Slope(v, false)) if matches!(op, Abs) => Some(Scalar(v.binary64().abs())),
+                _ => None,
+            },
+            Min | Max | Gt | Lt | Ge | Le | Eq | Ne | And | Or => {
+                let (Scalar(b), Scalar(a)) = (stack.pop()?, stack.pop()?) else {
+                    return None;
+                };
+                Some(Scalar(match op {
+                    Min => rspice_veriloga_runtime::rspice_min(a, b),
+                    Max => rspice_veriloga_runtime::rspice_max(a, b),
+                    Gt => f64::from(a > b),
+                    Lt => f64::from(a < b),
+                    Ge => f64::from(a >= b),
+                    Le => f64::from(a <= b),
+                    Eq => f64::from(a == b),
+                    Ne => f64::from(a != b),
+                    And => f64::from(a != 0. && b != 0.),
+                    Or => f64::from(a != 0. || b != 0.),
+                    _ => unreachable!(),
+                }))
+            }
+            _ => {
+                if let Some(op) = unary_math_op(op)
+                    && let Some(Scalar(v)) = stack.pop()
+                {
+                    Some(Scalar(constant_unary_math(op, v)))
+                } else if let Some(op) = binary_math_op(op)
+                    && let (Some(Scalar(b)), Some(Scalar(a))) = (stack.pop(), stack.pop())
+                {
+                    Some(Scalar(constant_binary_math(op, a, b)))
+                } else {
+                    None
+                }
+            }
         };
         if let Some(factor) = result {
             // Unlike physical directions, a source has no low part for
