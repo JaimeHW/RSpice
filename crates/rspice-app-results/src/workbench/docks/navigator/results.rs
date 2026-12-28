@@ -8,7 +8,9 @@ use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::chrome::document_bar::results::shown_document;
 use crate::workbench::docks::RunDetailsDialogState;
-use crate::workbench::documents::result_document::browser_plot::result_quantity_ticked;
+use crate::workbench::documents::result_document::browser_plot::{
+    BUS_ROW_PREFIX, EVENT_NET_ROW_PREFIX,
+};
 use crate::workbench::documents::result_document::operational_state::RunMark;
 use crate::workbench::documents::result_document::{
     AnalysisPresentationKey, ResultsParts, ResultsReads, retained_evidence_is_valid,
@@ -30,10 +32,9 @@ use super::results_actions::{
 use super::results_catalogue::{ListedArtifact, ListedSignals, ListingAsk, Quantity};
 use super::results_rows::{
     ResultCompletenessClass, artifact_hierarchical_name, artifact_signal_kind, expression_header,
-    is_plottable_artifact, result_analysis_browser_status, result_analysis_completeness,
-    result_analysis_domain, result_run_completeness, result_run_operational_label,
-    retained_result_artifacts, sheet_drawn_payload, show_virtualized_result_signals, signal_row,
-    signal_rows,
+    result_analysis_browser_status, result_analysis_completeness, result_analysis_domain,
+    result_run_completeness, result_run_operational_label, retained_result_artifacts,
+    sheet_drawn_payload, show_virtualized_result_signals, signal_row, signal_rows,
 };
 use super::results_sets::{save_ticked_as_set, signal_sets_menu};
 use super::results_tree::{BrowserQuery, SignalKind, signal_name_cmp};
@@ -773,6 +774,8 @@ pub(super) struct TickedQuantities {
     visibility: rspice_vocabulary::source_revision::SourceRevision,
     fingerprint: u64,
     pub(super) ticked: std::sync::Arc<std::collections::HashSet<ResultBrowserSelectionKey>>,
+    /// A mixed parent is an indicator, not another quantity for batch actions.
+    pub(super) partial_buses: std::sync::Arc<std::collections::HashSet<ResultBrowserSelectionKey>>,
     /// Read the first time an action asks after the ticks changed.
     listed: std::sync::Arc<std::sync::OnceLock<TickedList>>,
 }
@@ -862,13 +865,25 @@ pub(super) fn read_ticked(
     // An event net's or a bus's row is ticked while its lane is on the plot,
     // as a curve's row is while the curve is, and a payload's while its
     // sheet draws it.
-    ticked.extend(plotted_event_rows(state));
+    let mut partial_buses = std::collections::HashSet::new();
+    if let Some(run) = state.model.simulation.active_run() {
+        for analysis in &run.analyses {
+            update_event_ticks(
+                state,
+                AnalysisPresentationKey::new(run.dataset_id, analysis),
+                analysis,
+                &mut ticked,
+                &mut partial_buses,
+            );
+        }
+    }
     ticked.extend(drawn_payload_rows(state));
     TickedQuantities {
         revision,
         visibility,
         fingerprint,
         ticked: std::sync::Arc::new(ticked),
+        partial_buses: std::sync::Arc::new(partial_buses),
         listed: std::sync::Arc::default(),
     }
 }
@@ -1047,17 +1062,13 @@ pub(super) fn follow_ticks(
         // them: an edit of a net may tick or untick a bus that holds it.
         for at in events {
             let (key, analysis, ..) = &analyses[at];
-            for artifact in retained_result_artifacts(analysis, *key) {
-                if !is_plottable_artifact(artifact.identity.canonical_name()) {
-                    continue;
-                }
-                let row = ResultBrowserSelectionKey::Artifact(artifact.identity);
-                if result_quantity_ticked(state, &row) || checked.contains(&row) {
-                    ticked.insert(row);
-                } else {
-                    ticked.remove(&row);
-                }
-            }
+            update_event_ticks(
+                state,
+                *key,
+                analysis,
+                ticked,
+                std::sync::Arc::make_mut(&mut kept.partial_buses),
+            );
         }
     }
     kept.visibility = visibility;
@@ -1894,28 +1905,101 @@ pub(super) fn drawn_payload_rows(state: &ResultsParts<'_>) -> Vec<ResultBrowserS
     .collect()
 }
 
-pub(super) fn plotted_event_rows(state: &ResultsParts<'_>) -> Vec<ResultBrowserSelectionKey> {
-    let Some(run) = state.model.simulation.active_run() else {
-        return Vec::new();
+/// Read each event net once per tick change, including bits hidden by a
+/// closed folder. Bus states follow the bits without scanning all the
+/// retained columns and event histories again for each member.
+fn update_event_ticks(
+    state: &ResultsParts<'_>,
+    key: AnalysisPresentationKey,
+    analysis: &crate::state::AnalysisResult,
+    ticked: &mut std::collections::HashSet<ResultBrowserSelectionKey>,
+    partial: &mut std::collections::HashSet<ResultBrowserSelectionKey>,
+) {
+    use std::collections::HashSet;
+    let Some(crate::state::AnalysisResultPayload::TransientEvents {
+        digital_traces,
+        real_traces,
+        digital_buses,
+        ..
+    }) = analysis.result_payload.as_ref()
+    else {
+        return;
     };
-    run.analyses
+    let index = state.results.session.signal_indices.index(
+        &state.model.simulation.retained.runs.revision(),
+        key,
+        &analysis.data,
+    );
+    let columns: HashSet<&str> = if index.is_none() {
+        analysis
+            .waveforms
+            .iter()
+            .map(|waveform| waveform.name.as_str())
+            .filter(|name| name.starts_with("D(") || name.starts_with("E("))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let artifact =
+        |name| ResultBrowserSelectionKey::Artifact(ResultArtifactPresentationKey::new(key, name));
+    let mut plotted = HashSet::new();
+    for (prefix, net) in digital_traces
         .iter()
-        .filter(|analysis| {
-            matches!(
-                analysis.result_payload,
-                Some(crate::state::AnalysisResultPayload::TransientEvents { .. })
-            )
-        })
-        .flat_map(|analysis| {
-            retained_result_artifacts(
-                analysis,
-                AnalysisPresentationKey::new(run.dataset_id, analysis),
-            )
-        })
-        .filter(|artifact| is_plottable_artifact(artifact.identity.canonical_name()))
-        .map(|artifact| ResultBrowserSelectionKey::Artifact(artifact.identity))
-        .filter(|key| result_quantity_ticked(state, key))
-        .collect()
+        .map(|trace| ("D", trace.node_name.as_str()))
+        .chain(
+            real_traces
+                .iter()
+                .map(|trace| ("E", trace.node_name.as_str())),
+        )
+    {
+        let name = format!("{prefix}({net})");
+        let source = SourceWaveformPresentationKey::new(key, &name);
+        let has_column = match &index {
+            Some(index) => index.columns_named(&analysis.data, &name).next().is_some(),
+            None => columns.contains(name.as_str()),
+        };
+        let on = if has_column {
+            ticked.contains(&ResultBrowserSelectionKey::Waveform(source))
+        } else {
+            let row = artifact(format!("{EVENT_NET_ROW_PREFIX}{name}"));
+            let shown = crate::workbench::documents::result_document::waveform_plotted(
+                state.model,
+                state.results,
+                &source,
+                &name,
+                false,
+            );
+            if shown {
+                ticked.insert(row);
+            } else {
+                ticked.remove(&row);
+            }
+            shown
+        };
+        if prefix == "D" && on {
+            plotted.insert(net);
+        }
+    }
+    for bus in digital_buses {
+        let row = artifact(format!(
+            "{BUS_ROW_PREFIX}{}[{}:{}]",
+            bus.name, bus.msb, bus.lsb
+        ));
+        let count = bus
+            .members
+            .iter()
+            .filter(|net| plotted.contains(net.as_str()))
+            .count();
+        partial.remove(&row);
+        if count > 0 && count == bus.members.len() {
+            ticked.insert(row);
+        } else {
+            ticked.remove(&row);
+            if count > 0 {
+                partial.insert(row);
+            }
+        }
+    }
 }
 
 /// The kind list, closing with the switch that shows internal nodes: as in

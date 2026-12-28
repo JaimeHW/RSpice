@@ -1495,7 +1495,10 @@ pub(super) fn show_virtualized_result_signals(
                                     // event net's or a bus's row is ticked while its
                                     // lane is plotted, however it got there, and a
                                     // payload's while its sheet draws it.
-                                    ticked.contains(&selection_key),
+                                    (
+                                        ticked.contains(&selection_key),
+                                        ticked.partial_buses.contains(&selection_key),
+                                    ),
                                 );
                                 if let Some(fold) = &responses.fold
                                     && fold.clicked()
@@ -2953,7 +2956,7 @@ fn result_artifact_row(
     value: Option<&str>,
     bus: Option<bool>,
     selected: bool,
-    checked: bool,
+    (checked, partial): (bool, bool),
 ) -> ArtifactRowResponses {
     let name = label.full_name;
     let t = Tokens::get(ui.ctx());
@@ -2978,6 +2981,11 @@ fn result_artifact_row(
             format!("Select {name}"),
         )
     });
+    if partial {
+        ui.ctx().accesskit_node_builder(check.id, |node| {
+            node.set_toggled(egui::accesskit::Toggled::Mixed);
+        });
+    }
     // A bus's caret hangs left of its tick with a clear gap, and right of the
     // column its instance's caret takes, so a bus reads as inside its instance
     // and its member nets' ticks, one level in, sit right of it.
@@ -3040,12 +3048,25 @@ fn result_artifact_row(
     ui.painter().rect_stroke(
         box_rect,
         3.0,
-        egui::Stroke::new(1.0, if checked { c.accent } else { c.border_strong }),
+        egui::Stroke::new(
+            1.0,
+            if checked || partial {
+                c.accent
+            } else {
+                c.border_strong
+            },
+        ),
         egui::StrokeKind::Inside,
     );
     if checked {
         ui.painter()
             .rect_filled(box_rect.shrink(3.0), 1.0, c.accent);
+    } else if partial {
+        ui.painter().rect_filled(
+            egui::Rect::from_center_size(box_rect.center(), egui::vec2(7.0, 2.0)),
+            1.0,
+            c.accent,
+        );
     }
     if let Some((_, caret_rect, expanded)) = &fold {
         if *expanded {
@@ -3098,7 +3119,9 @@ fn result_artifact_row(
     ArtifactRowResponses {
         fold,
         selection: selection.on_hover_text(format!("Inspect {name}")),
-        check: check.on_hover_text(if checked {
+        check: check.on_hover_text(if partial {
+            format!("Some bits plotted. Plot all bits of {name}")
+        } else if checked {
             format!("Deselect {name}")
         } else {
             format!("Select {name} for a batch action")

@@ -250,6 +250,50 @@ fn a_net_on_the_lanes_is_a_ticked_row() {
     );
 }
 
+#[test]
+fn a_bus_tick_tracks_independent_bit_clicks_across_folds() {
+    let mut host = ResultsTestHost::default();
+    host.model
+        .simulation
+        .start_run()
+        .add_analysis(test_fixtures::events_analysis());
+    let mut browser = Browser::new(host);
+    browser.frame(Vec::new());
+    let mut nodes = browser.frame(Vec::new());
+    let parent = "Select addr [1:0]";
+    let high = "Select addr[1]";
+    let low = "Select addr[0]";
+    let click = |browser: &mut Browser, nodes: &[Node], name: &str| {
+        let node =
+            find(nodes, name).unwrap_or_else(|| panic!("missing {name}: {:?}", labels(nodes)));
+        browser.click(node.rect.center())
+    };
+    nodes = click(&mut browser, &nodes, parent);
+    assert!(find(&nodes, parent).unwrap().ticked);
+    nodes = click(&mut browser, &nodes, "addr [1:0] bits, collapsed");
+    assert!(find(&nodes, low).unwrap().ticked);
+    nodes = click(&mut browser, &nodes, low);
+    assert!(!find(&nodes, low).unwrap().ticked);
+    assert!(find(&nodes, high).unwrap().ticked);
+    assert!(!find(&nodes, parent).unwrap().ticked);
+    nodes = click(&mut browser, &nodes, "addr [1:0] bits, expanded");
+    assert!(find(&nodes, low).is_none());
+    let mixed = ticked_quantities(&browser.ctx, &browser.host.results_parts());
+    assert_eq!(mixed.partial_buses.len(), 1);
+    nodes = click(&mut browser, &nodes, parent);
+    assert!(find(&nodes, parent).unwrap().ticked);
+    nodes = click(&mut browser, &nodes, parent);
+    assert!(!find(&nodes, parent).unwrap().ticked);
+    nodes = click(&mut browser, &nodes, "addr [1:0] bits, collapsed");
+    assert!(!find(&nodes, high).unwrap().ticked);
+    assert!(!find(&nodes, low).unwrap().ticked);
+    assert!(
+        ticked_quantities(&browser.ctx, &browser.host.results_parts())
+            .partial_buses
+            .is_empty()
+    );
+}
+
 /// A payload its sheet draws whole is a ticked row: the pole-zero plane draws
 /// the active analysis' roots, and the row and the count both say so, while
 /// another sheet draws none of them.
