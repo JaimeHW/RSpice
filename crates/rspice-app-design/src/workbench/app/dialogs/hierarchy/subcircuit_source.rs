@@ -94,7 +94,7 @@ pub fn open_subcircuit_source(
         .iter()
         .find(|content| content.path == *path)
     {
-        Some(content) => String::from_utf8_lossy(&content.bytes).into_owned(),
+        Some(content) => content.text(),
         None => std::fs::read_to_string(path)
             .map_err(|error| format!("Could not read {}: {error}", display_source_path(path)))?,
     };

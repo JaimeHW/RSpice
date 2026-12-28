@@ -384,7 +384,7 @@ fn library_files(library: &ModelLibrary) -> Option<Vec<ModelSourceFile>> {
         .iter()
         .map(|file| ModelSourceFile {
             name: name(&file.path),
-            text: String::from_utf8_lossy(&file.bytes).into_owned(),
+            text: file.text(),
         })
         .collect::<Vec<_>>();
     if let Some(root) = library.root_path.as_deref().map(name)

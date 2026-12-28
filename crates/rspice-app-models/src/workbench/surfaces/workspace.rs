@@ -298,10 +298,7 @@ fn parameters_of(workspace: &mut ModelsWorkspace, model: &Model) -> Arc<FilePara
                         !rspice_model_library::file_contents::is_veriloga(&content.path)
                     })
                     .flat_map(|content| {
-                        rspice_core::library::parameter_names(
-                            &content.path,
-                            &String::from_utf8_lossy(&content.bytes),
-                        )
+                        rspice_core::library::parameter_names(&content.path, &content.text())
                     })
                     .filter(|name| seen.insert(name.to_ascii_lowercase()))
                     .collect();

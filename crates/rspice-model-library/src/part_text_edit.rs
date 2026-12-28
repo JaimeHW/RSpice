@@ -10,6 +10,7 @@
 //! A subcircuit the project writes itself is kept the same way: as its text,
 //! in a library of its own.
 
+use std::borrow::Cow;
 use std::path::Path;
 
 use rspice_core_base::source_location::display_source_path;
@@ -76,10 +77,8 @@ pub fn splice_part_text_at(
     edit: PartTextEdit<'_>,
     site: Option<&ModelEditSite>,
 ) -> Result<Vec<u8>, String> {
-    if utf16(bytes) {
-        return Err(format!(
-            "{file} is written as UTF-16 text, which RSpice reads but does not write."
-        ));
+    if let Some(refusal) = unwritable(bytes, file) {
+        return Err(refusal);
     }
     let bom = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3
@@ -87,7 +86,16 @@ pub fn splice_part_text_at(
         0
     };
     let lines = lines_of(bytes, bom);
-    let text_of = |line: &Line| String::from_utf8_lossy(&bytes[line.start..line.end]);
+    // A file that is not UTF-8 is Latin-1, a byte for each character.
+    let latin = std::str::from_utf8(&bytes[bom..]).is_err();
+    let text_of = |line: &Line| {
+        let bytes = &bytes[line.start..line.end];
+        if latin {
+            Cow::Owned(bytes.iter().copied().map(char::from).collect())
+        } else {
+            String::from_utf8_lossy(bytes)
+        }
+    };
     let kind = if edit.subcircuit {
         "subcircuit"
     } else {
@@ -156,12 +164,20 @@ pub fn splice_part_text_at(
     {
         return Err(format!("{file} already holds a {kind} named {name}."));
     }
-    if std::str::from_utf8(&bytes[bom..]).is_err() && !text.is_ascii() {
-        return Err(format!(
-            "{file} is not UTF-8 text, so the text written into it can hold only plain ASCII \
-             characters."
-        ));
-    }
+    let encoded = |line: &str| {
+        if !latin {
+            return Ok(line.as_bytes().to_vec());
+        }
+        line.chars()
+            .map(|character| {
+                u8::try_from(character).map_err(|_| {
+                    format!(
+                        "{file} is written as Latin-1 text, which has no \u{201c}{character}\u{201d}."
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()
+    };
 
     // The part's own line ending, else the file's first, else a newline.
     let ending = |line: &Line| &bytes[line.end..line.next];
@@ -175,7 +191,7 @@ pub fn splice_part_text_at(
         if at > 0 {
             written.extend_from_slice(eol);
         }
-        written.extend_from_slice(line.as_bytes());
+        written.extend(encoded(line)?);
     }
     written.extend_from_slice(&bytes[lines[range.end - 1].end..]);
     Ok(written)
@@ -227,6 +243,14 @@ fn declared(line: &str, subcircuit: bool) -> Option<&str> {
         .next()
         .filter(|word| word.eq_ignore_ascii_case(opener))?;
     words.next()
+}
+
+/// Why text cannot be written into the file `file` of `bytes`: RSpice writes
+/// no UTF-16.
+pub(crate) fn unwritable(bytes: &[u8], file: &str) -> Option<String> {
+    utf16(bytes).then(|| {
+        format!("{file} is written as UTF-16 text, which RSpice reads but does not write.")
+    })
 }
 
 /// Whether `bytes` are UTF-16 text, as the library reader decides it.
@@ -487,24 +511,31 @@ mod tests {
         assert_eq!(gone, "f.lib no longer holds the model z.");
     }
 
-    /// A file that is not UTF-8 takes only plain ASCII text, and a UTF-16
-    /// file is not written at all.
+    /// A file that is not UTF-8 is written a byte for each character, every
+    /// line around the part keeping its own, and takes no character it has no
+    /// byte for. A UTF-16 file is not written at all.
     #[test]
     fn a_file_is_written_only_in_its_own_encoding() {
-        let latin = b"* \xB5\n.model a D(IS=1f)\n";
-        let refused = splice_part_text(
-            latin,
-            "l.lib",
-            edit("a", ".model a D(IS=1f)", ".model a D(IS=1\u{b5})"),
-        )
-        .expect_err("Latin-1 holds no UTF-8");
-        assert!(refused.contains("plain ASCII"), "{refused}");
-        splice_part_text(
-            latin,
-            "l.lib",
-            edit("a", ".model a D(IS=1f)", ".model a D(IS=2f)"),
-        )
-        .expect("ASCII goes into any file");
+        let latin = b"* \xB5 25\xB0C\r\n.model a D(IS=1f) ; \xB5A\r\n.model b D(IS=1\xB5)\r\n";
+        let was = ".model a D(IS=1f) ; \u{b5}A";
+        assert_eq!(
+            splice_part_text(
+                latin,
+                "l.lib",
+                edit("a", was, ".model a D(IS=2\u{b5}) ; 25\u{b0}C"),
+            )
+            .expect("Latin-1 has both characters"),
+            b"* \xB5 25\xB0C\r\n.model a D(IS=2\xB5) ; 25\xB0C\r\n.model b D(IS=1\xB5)\r\n"
+        );
+        assert_eq!(
+            splice_part_text(
+                latin,
+                "l.lib",
+                edit("a", was, ".model a D(IS=1f) ; \u{3a9}")
+            )
+            .expect_err("Latin-1 has no ohm sign"),
+            "l.lib is written as Latin-1 text, which has no \u{201c}\u{3a9}\u{201d}."
+        );
         let wide = [0xFF, 0xFE, b'*', 0, b'\n', 0];
         assert!(
             splice_part_text(&wide, "w.lib", edit("a", ".model a D", ".model a D"))

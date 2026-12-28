@@ -131,6 +131,23 @@ pub struct ModelSourceContent {
     pub bytes: Vec<u8>,
 }
 
+impl ModelSourceContent {
+    /// The file's text as a run reads it, in whichever encoding it is kept.
+    /// Bytes no run reads as text show as replacement marks.
+    #[must_use]
+    pub fn text(&self) -> String {
+        rspice_core_netlist::netlist::decode_source_bytes(&self.bytes)
+            .unwrap_or_else(|_| String::from_utf8_lossy(&self.bytes).into_owned())
+    }
+
+    /// Why the file's text cannot be written, when it is kept in an encoding
+    /// RSpice only reads. `file` is what the sentence calls it.
+    #[must_use]
+    pub fn unwritable(&self, file: &str) -> Option<String> {
+        crate::part_text_edit::unwritable(&self.bytes, file)
+    }
+}
+
 mod base64_bytes {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;

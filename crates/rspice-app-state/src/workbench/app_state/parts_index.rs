@@ -14,8 +14,8 @@ use std::sync::Arc;
 
 use rspice_core::library::definition_lines;
 use rspice_design::schematic::component_palette::device_class_keywords;
-use rspice_model_library::DatasheetCurve;
 use rspice_model_library::shipped::{DeviceRecord, RSPICE_LIBRARY, device_record};
+use rspice_model_library::{DatasheetCurve, ModelSourceContent};
 
 use crate::state::model_library::{
     DeviceModel, ModelLevel, ModelLibrary, ModelLibraryManager, ModelSourceAuthority,
@@ -1115,7 +1115,7 @@ fn listing(model: &Model) -> Listing {
             .source_contents
             .iter()
             .find(|content| Some(&content.path) == library.root_path.as_ref())
-            .map(|content| String::from_utf8_lossy(&content.bytes).into_owned())
+            .map(ModelSourceContent::text)
             .unwrap_or_default();
         let sections = sections_of(&root_text, &read);
         let about = header_of(&root_text);
@@ -1462,22 +1462,14 @@ fn library_parts(
     let texts = library
         .source_contents
         .iter()
-        .map(|content| {
-            (
-                content.path.clone(),
-                String::from_utf8_lossy(&content.bytes).into_owned(),
-            )
-        })
+        .map(|content| (content.path.clone(), content.text()))
         .collect::<BTreeMap<_, _>>();
     // Index once per member. Distinguish the defining section from
     // the corner which includes it.
     let members = texts
         .iter()
         .map(|(path, source)| {
-            let lines = source
-                .trim_start_matches('\u{feff}')
-                .lines()
-                .collect::<Vec<_>>();
+            let lines = source.lines().collect::<Vec<_>>();
             let mut sections = BTreeMap::new();
             for (i, line) in lines.iter().enumerate() {
                 let mut words = line.split_whitespace();
@@ -1549,7 +1541,7 @@ fn library_parts(
     // text writes a part comes before the corners that read it.
     let mut writers = BTreeMap::<String, Vec<String>>::new();
     for content in &library.source_contents {
-        for held in held_by_section(&String::from_utf8_lossy(&content.bytes)) {
+        for held in held_by_section(&content.text()) {
             if let Some(section) = held.section {
                 for name in held.names {
                     writers
@@ -2035,7 +2027,7 @@ pub fn sections_run(library: &ModelLibrary, read: &[String]) -> Vec<String> {
     let held = library
         .source_contents
         .iter()
-        .flat_map(|content| held_by_section(&String::from_utf8_lossy(&content.bytes)))
+        .flat_map(|content| held_by_section(&content.text()))
         .collect::<Vec<_>>();
     let mut run: Vec<String> = Vec::new();
     for section in read {
@@ -2453,6 +2445,26 @@ e1 out vss in vss 1
         assert_eq!(taken(ComponentType::Pmos), ["pfet_01v8", "quad"]);
         assert!(taken(ComponentType::NVdmos).is_empty());
         assert!(taken(ComponentType::NpnBjt).is_empty());
+    }
+
+    /// A part shows its file's text in the characters the run reads, in every
+    /// encoding a run can read.
+    #[test]
+    fn a_part_shows_its_text_as_the_run_reads_it() {
+        let text = ".model fast D(Is=1n) ; 5\u{b5}s\n";
+        let wide = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let latin = text.chars().map(|letter| letter as u8).collect();
+        for (encoding, bytes) in [("UTF-16", wide), ("Latin-1", latin)] {
+            let mut model = Model::session_start();
+            model
+                .model_library_manager
+                .load_library_bytes("diodes.lib", bytes, None)
+                .unwrap_or_else(|error| panic!("{encoding}: {error}"));
+            let catalog = build(&model);
+            let part = catalog.part_named("diodes", "fast").expect("the part");
+            assert_eq!(part.text.as_deref(), Some(text.trim_end()), "{encoding}");
+            assert_eq!(part.line, Some(0), "{encoding}");
+        }
     }
 
     /// A model file's subcircuit is used by the built-in transistors that

@@ -247,12 +247,9 @@ fn file_statistics<'p>(model: &Model, page: &'p mut MonteCarloPage) -> &'p FileS
         let mut rows = Vec::new();
         for library in model.files_read() {
             for source in &library.source_contents {
-                let Ok(text) = std::str::from_utf8(&source.bytes) else {
-                    continue;
-                };
                 let file = file_name(Some(&source.path), &library.name);
                 if let Ok(stated) =
-                    rspice_simulation::monte_carlo::file_statistics(&source.path, text)
+                    rspice_simulation::monte_carlo::file_statistics(&source.path, &source.text())
                 {
                     rows.extend(stated.into_iter().map(|row| (file.clone(), row)));
                 }
