@@ -150,6 +150,24 @@ impl egui::Plugin for FocusPlugin {
     }
 }
 
+/// The response of widget `id`, which keeps the keyboard if it has it.
+///
+/// Reading a widget's response applies egui's rule that a press elsewhere
+/// takes the keyboard from it once more, now after the widget was drawn, when
+/// a field given the keyboard by that press, as a form opening on a click
+/// gives it, would lose it again. The rule is held off while it is read.
+pub fn read_keeping_focus(ctx: &Context, id: egui::Id) -> Option<egui::Response> {
+    let surrender = ctx.options_mut(|options| {
+        std::mem::replace(
+            &mut options.input_options.surrender_focus_on,
+            egui::SurrenderFocusOn::Never,
+        )
+    });
+    let response = ctx.read_response(id);
+    ctx.options_mut(|options| options.input_options.surrender_focus_on = surrender);
+    response
+}
+
 /// Give the focused text field its idle border back: egui draws a text field
 /// holding the keyboard framed in `selection.stroke`, whose colour is also
 /// the ink of selected text and of selected labels, so the frame is changed
@@ -163,19 +181,7 @@ fn idle_border_on_open_field(ctx: &Context) {
     if egui::text_edit::TextEditState::load(ctx, id).is_none() {
         return;
     }
-    // Reading a widget's response applies egui's rule that a press elsewhere
-    // takes the keyboard from it once more, now after the pass, when a field
-    // given the keyboard this pass, as a form opening on a click gives it,
-    // would lose it again. The rule is held off while the field is read.
-    let surrender = ctx.options_mut(|options| {
-        std::mem::replace(
-            &mut options.input_options.surrender_focus_on,
-            egui::SurrenderFocusOn::Never,
-        )
-    });
-    let field = ctx.read_response(id);
-    ctx.options_mut(|options| options.input_options.surrender_focus_on = surrender);
-    let Some(field) = field else {
+    let Some(field) = read_keeping_focus(ctx, id) else {
         return;
     };
     let style = ctx.global_style();

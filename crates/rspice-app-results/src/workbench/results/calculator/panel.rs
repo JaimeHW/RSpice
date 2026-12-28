@@ -35,7 +35,7 @@ impl CalculatorPanel {
         &mut self,
         ui: &mut Ui,
         simulation: &SimulationState,
-        insert: &mut Option<(String, usize)>,
+        insert: &mut Option<String>,
     ) {
         let t = Tokens::get(ui.ctx());
         let c = t.color;
@@ -100,7 +100,7 @@ impl CalculatorPanel {
                         subsection_header(ui, &format!("run #{} · {}", run.id, analysis.label));
                         for row in rows {
                             if signal_row(ui, &row).clicked() {
-                                *insert = Some((signal_formula(&row.name), 0));
+                                *insert = Some(signal_formula(&row.name));
                             }
                         }
                     }

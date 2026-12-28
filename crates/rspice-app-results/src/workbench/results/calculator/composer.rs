@@ -572,8 +572,12 @@ impl CalculatorPanel {
             form.arguments = draft.arguments;
         }
         if insert && let Ok(call) = call {
-            self.expression = call;
-            self.error_at = None;
+            // The form edits the call the field holds alone; beside anything
+            // else its call goes in at the caret, as a function does.
+            if split_call(&self.expression).is_some_and(|(held, _)| held.name == spec.name) {
+                self.expression.clear();
+            }
+            self.put_in(ui.ctx(), |_| after(call));
             self.form = None;
         } else if close {
             self.form = None;
@@ -713,14 +717,28 @@ impl CalculatorPanel {
     pub(super) fn signals(&mut self, ui: &mut Ui, simulation: &SimulationState) {
         let mut insert = None;
         self.signals_pane(ui, simulation, &mut insert);
-        if let Some((name, _)) = insert {
-            self.insert_call(ui.ctx(), "", &name);
+        if let Some(name) = insert {
+            self.put_in(ui.ctx(), |_| after(name));
         }
     }
 
     /// Put `name`'s call in at the caret: around the selection when there is
     /// one, else its empty template with the caret inside it.
     fn insert_call(&mut self, ctx: &egui::Context, name: &str, template: &str) {
+        self.put_in(ctx, |selected| {
+            if selected.is_empty() {
+                let inside = template.find('(').map_or(template.len(), |open| open + 1);
+                (template.to_owned(), template[..inside].chars().count())
+            } else {
+                after(format!("{name}({selected})"))
+            }
+        });
+    }
+
+    /// Put what `write` makes of the selected text in its place, or in at
+    /// the caret when none is selected, with the caret as many characters
+    /// into it as `write` says. The field takes the keyboard.
+    fn put_in(&mut self, ctx: &egui::Context, write: impl FnOnce(&str) -> (String, usize)) {
         let id = Self::expression_id();
         let mut state = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
         let chars = self.expression.chars().count();
@@ -735,29 +753,24 @@ impl CalculatorPanel {
                 .map_or(self.expression.len(), |(byte, _)| byte)
         };
         let (start, end) = (byte(from), byte(to));
-        let selected = self.expression[start..end].to_owned();
-        let (text, caret) = if selected.is_empty() || name.is_empty() {
-            let inside = template.find('(').map_or(template.len(), |open| open + 1);
-            (
-                template.to_owned(),
-                from + template[..inside].chars().count(),
-            )
-        } else {
-            let text = format!("{name}({selected})");
-            let caret = from + text.chars().count();
-            (text, caret)
-        };
+        let (text, caret) = write(&self.expression[start..end]);
         self.expression.replace_range(start..end, &text);
         state
             .cursor
             .set_char_range(Some(egui::text::CCursorRange::one(
-                egui::text::CCursor::new(caret),
+                egui::text::CCursor::new(from + caret),
             )));
         state.store(ctx, id);
         ctx.memory_mut(|memory| memory.request_focus(id));
         self.outcome = None;
         self.error_at = None;
     }
+}
+
+/// `text`, and the caret after it.
+fn after(text: String) -> (String, usize) {
+    let end = text.chars().count();
+    (text, end)
 }
 
 /// What the argument form reads the active result against: its signals and

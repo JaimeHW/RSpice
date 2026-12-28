@@ -2271,7 +2271,8 @@ fn record_key_area(ui: &Ui, results: &mut ResultsState) {
 fn focus_in_key_area(ctx: &egui::Context) -> Option<bool> {
     let focused = ctx.memory(|memory| memory.focused())?;
     let area = ctx.data(|data| data.get_temp::<egui::Rect>(key_area_id()));
-    Some(match (area, ctx.read_response(focused)) {
+    let response = rspice_ui_kit::theme::read_keeping_focus(ctx, focused);
+    Some(match (area, response) {
         (Some(area), Some(response)) => area.contains(response.rect.center()),
         _ => false,
     })
