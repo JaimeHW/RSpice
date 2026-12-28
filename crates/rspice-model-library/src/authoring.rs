@@ -7,8 +7,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    DeviceModel, FiniteF64, ModelDefinitionMetadata, ParameterDataType, ParameterDefinition,
-    ParameterSource, ParameterValue,
+    DeviceModel, FiniteF64, ModelDefinitionMetadata, ParameterDefinition, ParameterSource,
+    ParameterValue,
 };
 
 /// Complete editable definition for one project-owned SPICE `.model` card.
@@ -32,7 +32,7 @@ pub struct ProjectModelDefinition {
 
 impl ProjectModelDefinition {
     /// Reconcile typed parameter metadata while preserving existing schema annotations.
-    /// Invalid base definitions and implicit parameter type changes are rejected.
+    /// Invalid base definitions are rejected.
     pub fn reconcile_metadata(
         &self,
         previous: Option<&ModelDefinitionMetadata>,
@@ -40,63 +40,47 @@ impl ProjectModelDefinition {
         self.validate()?;
         let mut metadata = previous.cloned().unwrap_or_default();
         let previous_parameters = metadata.parameters;
-        let mut parameters =
-            Vec::with_capacity(self.numeric_parameters.len() + self.string_parameters.len());
-        for (name, value) in &self.numeric_parameters {
-            let mut parameter = previous_parameters
-                .iter()
-                .find(|parameter| parameter.name.eq_ignore_ascii_case(name))
-                .cloned()
-                .unwrap_or_else(|| ParameterDefinition {
-                    name: name.clone(),
-                    data_type: ParameterDataType::Numeric,
-                    value: ParameterValue::Numeric(
-                        FiniteF64::new(*value)
-                            .expect("project definitions reject non-finite values"),
-                    ),
-                    unit: None,
-                    bounds: None,
-                    source: ParameterSource::Declared {
-                        source: "project model source".to_owned(),
+        let numbers = self.numeric_parameters.iter().map(|(name, value)| {
+            let value =
+                FiniteF64::new(*value).expect("project definitions reject non-finite values");
+            (name, ParameterValue::Numeric(value))
+        });
+        let words = self
+            .string_parameters
+            .iter()
+            .map(|(name, value)| (name, ParameterValue::String(value.clone())));
+        let mut parameters = numbers
+            .chain(words)
+            .map(|(name, value)| {
+                let held = previous_parameters
+                    .iter()
+                    .find(|parameter| parameter.name.eq_ignore_ascii_case(name));
+                let kind = value.data_type();
+                match held {
+                    Some(held) if held.data_type == kind => ParameterDefinition {
+                        name: name.clone(),
+                        value,
+                        ..held.clone()
                     },
-                    description: format!("Project-owned {name} model parameter"),
-                });
-            if parameter.data_type != ParameterDataType::Numeric {
-                return Err(format!(
-                    "Model parameter '{name}' cannot change from string to numeric without an explicit schema migration"
-                ));
-            }
-            parameter.name = name.clone();
-            parameter.value = ParameterValue::Numeric(
-                FiniteF64::new(*value).expect("project definitions reject non-finite values"),
-            );
-            parameters.push(parameter);
-        }
-        for (name, value) in &self.string_parameters {
-            let mut parameter = previous_parameters
-                .iter()
-                .find(|parameter| parameter.name.eq_ignore_ascii_case(name))
-                .cloned()
-                .unwrap_or_else(|| ParameterDefinition {
-                    name: name.clone(),
-                    data_type: ParameterDataType::String,
-                    value: ParameterValue::String(value.clone()),
-                    unit: None,
-                    bounds: None,
-                    source: ParameterSource::Declared {
-                        source: "project model source".to_owned(),
+                    // A number that is now an expression, or the other way
+                    // round, keeps what says what the parameter is.
+                    _ => ParameterDefinition {
+                        name: name.clone(),
+                        data_type: kind,
+                        value,
+                        unit: held.and_then(|held| held.unit.clone()),
+                        bounds: None,
+                        source: ParameterSource::Declared {
+                            source: "project model source".to_owned(),
+                        },
+                        description: held.map_or_else(
+                            || format!("Project-owned {name} model parameter"),
+                            |held| held.description.clone(),
+                        ),
                     },
-                    description: format!("Project-owned {name} model parameter"),
-                });
-            if parameter.data_type != ParameterDataType::String {
-                return Err(format!(
-                    "Model parameter '{name}' cannot change from numeric to string without an explicit schema migration"
-                ));
-            }
-            parameter.name = name.clone();
-            parameter.value = ParameterValue::String(value.clone());
-            parameters.push(parameter);
-        }
+                }
+            })
+            .collect::<Vec<_>>();
         parameters.sort_by(|left, right| {
             left.name
                 .to_ascii_lowercase()
@@ -330,6 +314,7 @@ fn validate_parameter_name(value: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ParameterDataType;
 
     #[test]
     fn metadata_reconciliation_rejects_nonfinite_catalog_parameters() {
@@ -386,6 +371,36 @@ mod tests {
                 .contains("more than once")
         );
     }
+    #[test]
+    fn a_parameter_changes_between_a_number_and_an_expression() {
+        let number = ProjectModelDefinition {
+            name: "n1".to_owned(),
+            spice_type: "NMOS".to_owned(),
+            description: String::new(),
+            numeric_parameters: BTreeMap::from([("vto".to_owned(), 0.7)]),
+            string_parameters: BTreeMap::new(),
+            source_text: Some(".model n1 NMOS(vto=0.7)".to_owned()),
+        };
+        let expression = ProjectModelDefinition {
+            numeric_parameters: BTreeMap::new(),
+            string_parameters: BTreeMap::from([("vto".to_owned(), "{vt}".to_owned())]),
+            source_text: Some(".model n1 NMOS(vto={vt})".to_owned()),
+            ..number.clone()
+        };
+        let mut held = number.reconcile_metadata(None).expect("metadata");
+        held.parameters[0].description = "Threshold voltage".to_owned();
+        held.parameters[0].unit = Some("V".to_owned());
+        for definition in [&expression, &number] {
+            held = definition
+                .reconcile_metadata(Some(&held))
+                .expect("the kind of a value may change");
+            assert_eq!(held.parameters.len(), 1);
+            assert_eq!(held.parameters[0].description, "Threshold voltage");
+            assert_eq!(held.parameters[0].unit.as_deref(), Some("V"));
+        }
+        assert_eq!(held.parameters[0].data_type, ParameterDataType::Numeric);
+    }
+
     #[test]
     fn a_card_kept_as_typed_holds_every_value_the_library_reads() {
         let text = ".model n1 NMOS(vto={bf0*(1 + tol)} u0='0.7 + dvt' mfg=\"\" tag=\" two words\")";

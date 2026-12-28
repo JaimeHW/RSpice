@@ -472,9 +472,6 @@ impl ModelDefinitionMetadata {
                             );
                         }
                     }
-                    if let Some(unit) = &parameter.unit {
-                        validate_display_text(&format!("{path}.unit"), unit, false)?;
-                    }
                 }
                 ParameterDataType::String => {
                     if parameter.bounds.is_some() {
@@ -483,13 +480,11 @@ impl ModelDefinitionMetadata {
                             "string parameters cannot declare numeric bounds",
                         );
                     }
-                    if parameter.unit.is_some() {
-                        return invalid(
-                            &format!("{path}.unit"),
-                            "string parameters cannot declare a physical unit",
-                        );
-                    }
                 }
+            }
+            // An expression has the unit of the number it comes to.
+            if let Some(unit) = &parameter.unit {
+                validate_display_text(&format!("{path}.unit"), unit, false)?;
             }
 
             if let ParameterSource::Declared { source } = &parameter.source {
