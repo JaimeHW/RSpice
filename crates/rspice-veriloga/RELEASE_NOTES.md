@@ -28,11 +28,15 @@ and analysis before relying on a model.
 
 ## Changes that can affect existing models
 
-* Restart simulations with runtime Verilog-A devices from time zero before
-  saving a new checkpoint. State version 20 rejects older histories because
-  a mixed event could have captured the wrong digital inputs even when the
-  device layout is unchanged. Recompile saved models from source. The model
-  cache, canonical IR, native image and Wasm emitter identifiers have changed.
+* Recompile saved models from source. Runtime Verilog-A devices now save
+  [state version 22](src/device.rs). The reader upgrades version 21 for
+  devices without the timing filters below. Earlier versions can carry
+  incorrect digital inputs, delay histories or derivatives.
+* For models with `transition()`, rate-limited `slew()` or a `zi_*` filter,
+  rerun from time zero before saving a new checkpoint. Both runtime and
+  generated devices reject histories from before the timing fixes. Older
+  runs could finish a short ramp early or sample the input just before
+  its clock edge.
 * An explicit analog event in a mixed model returns to its digital subscribers
   in the Active region. A second event after a nonblocking assignment sees
   the updated inputs. Independent timers and crossings see settled inputs.
@@ -53,13 +57,9 @@ and analysis before relying on a model.
   for the retry. Noise operands resolve derivatives at the contribution that
   reads them.
 
-* Scheduled checkpoints taken while the solver is landing a device event
-  now preserve the interrupted timestep. These images use checkpoint
-  format 68 and require an updated reader. Recreate older checkpoints
-  taken at an event to reproduce the uninterrupted time grid.
-* For `absdelay` models, rerun from time zero before saving a new checkpoint.
-  Runtime state version 16 could miss input events. Version 17 rejects those
-  delay histories and upgrades version 16 instances without delay buffers.
+* Scheduled checkpoints taken at a device event preserve the interrupted
+  timestep. The [transient checkpoint format](../rspice-core/src/engine/transient/checkpoint.rs)
+  has its own version. Recreate checkpoints in format 68 or earlier.
 * Analog loop control, short-circuit evaluation and guarded derivatives
   preserve the selected execution path. Check [control-flow examples](tests/analog_control_flow.rs)
   before relying on side effects in a condition.
