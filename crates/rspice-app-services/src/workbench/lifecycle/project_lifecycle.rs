@@ -886,7 +886,7 @@ pub fn hold_as_never_saved(state: &mut dyn LifecycleSourceMut) {
 /// Remember the open, never-saved project's content as what it started
 /// from, so that replacing, closing or leaving it untouched asks nothing.
 /// Called where a project is made new: New project, and the session a first
-/// start opens on.
+/// start opens on. Its drawings and tabs carry no unsaved mark from then on.
 pub fn mark_pristine(state: &mut dyn LifecycleSourceMut) {
     let state = &mut state.lifecycle_parts();
     if let Ok(snapshot) = capture_snapshot(state, SnapshotContent::Current) {
@@ -895,6 +895,7 @@ pub fn mark_pristine(state: &mut dyn LifecycleSourceMut) {
             .project_lifecycle
             .authority
             .mark_pristine(&snapshot.file);
+        let _ = refresh_registry(state);
     }
 }
 

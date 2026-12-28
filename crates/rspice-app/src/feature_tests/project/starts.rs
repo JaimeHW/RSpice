@@ -10,6 +10,7 @@ use super::recovery_frames::{app_frame, offscreen, paint_until};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
+use rspice_app_workbench::workbench::framework::workbench_host::WorkbenchHost;
 
 /// RSpice as it starts with the settings in `settings`.
 fn start(settings: &Path) -> RSpiceApp {
@@ -118,12 +119,20 @@ fn an_untouched_project_stays_untouched_at_the_next_start() {
             !has_unsaved_changes_fresh(&app.state),
             "start {start_number}"
         );
+        // Its title and its tab carry no mark of unsaved work either.
+        assert!(!app.title_has_unsaved_work(), "start {start_number}");
+        assert!(
+            !app.state.model.workspace.any_dirty(),
+            "start {start_number}"
+        );
         close(app);
     }
     let mut app = start(&folder);
     edit(&mut app, 1);
+    assert!(app.title_has_unsaved_work());
     close(app);
-    assert!(has_unsaved_changes_fresh(&start(&folder).state));
+    let app = start(&folder);
+    assert!(has_unsaved_changes_fresh(&app.state) && app.title_has_unsaved_work());
     let _ = std::fs::remove_dir_all(folder);
 }
 

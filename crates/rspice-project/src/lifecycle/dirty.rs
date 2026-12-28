@@ -347,8 +347,15 @@ impl ProjectLifecycle {
             .map(AcceptedProject::fingerprints)
             .transpose()
             .map_err(ProjectLifecycleError::InvalidState)?;
+        // A never-saved project that still holds what it started from has no
+        // document with an edit of the reader's.
+        let untouched = accepted.is_none()
+            && self
+                .pristine
+                .is_some_and(|pristine| working.saved_content_digest() == pristine);
         let mut registry = DocumentRegistry::default();
-        registry.rebuild_from_fingerprints(working, accepted);
+        registry
+            .rebuild_from_fingerprints(working, if untouched { Some(working) } else { accepted });
         Ok(registry)
     }
 
