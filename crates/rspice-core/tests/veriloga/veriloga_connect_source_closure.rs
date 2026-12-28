@@ -22,6 +22,14 @@ impl SourceTree {
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
+    fn editable_gain_header(&self) -> PathBuf {
+        // These tests edit the header from a compile progress callback.
+        // The disk cache follows a source tree across directory changes,
+        // so make the initial bytes unique to force the first compilation.
+        let id = self.0.file_name().unwrap().to_string_lossy();
+        self.write("gain.vh", &format!("// {id}\n`define GAIN 1e-3\n"))
+    }
+
     fn write(&self, name: &str, source: &str) -> PathBuf {
         let path = self.0.join(name);
         std::fs::write(&path, source).unwrap();
@@ -68,7 +76,7 @@ impl rspice_core::abort_signal::AbortSignal for EditDuringCompilation {
 #[test]
 fn connection_library_and_selected_modules_use_one_snapshot_then_refresh_changed_dependencies() {
     let tree = SourceTree::new();
-    let header = tree.write("gain.vh", "`define GAIN 1e-3\n");
+    let header = tree.editable_gain_header();
     let mut source = String::from("`include \"gain.vh\"\n");
     for name in ["first", "second"] {
         source.push_str(&format!(
@@ -201,7 +209,7 @@ fn virtual_models_share_active_included_connection_rules_after_transport_and_cac
 #[test]
 fn different_roots_of_one_unit_share_one_source_snapshot() {
     let tree = SourceTree::new();
-    let header = tree.write("gain.vh", "`define GAIN 1e-3\n");
+    let header = tree.editable_gain_header();
     let root_source = |name: &str| {
         format!(
             "`include \"gain.vh\"\nmodule {name}(p,n,q); inout p,n; electrical p,n; output q; reg q; parameter real gain=`GAIN; initial q=1; analog I(p,n)<+gain*V(p,n); endmodule\n"
