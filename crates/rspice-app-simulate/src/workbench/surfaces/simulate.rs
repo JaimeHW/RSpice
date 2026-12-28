@@ -145,13 +145,11 @@ pub(in crate::workbench) fn open_asked_page(cx: &mut Cx<'_, SimulateFeature>) {
         return;
     }
     match cx.state.asked_page.take() {
-        Some(AskedPage::Simulate(page)) => {
-            if drafts::commit_open_drafts(cx).is_ok() {
-                cx.state.simulation_page = page;
-            }
+        Some(AskedPage::Simulate(page)) if drafts::commit_open_drafts(cx).is_ok() => {
+            cx.state.simulation_page = page;
         }
         Some(AskedPage::Verify(page)) => cx.state.verification_page = page,
-        None => {}
+        Some(AskedPage::Simulate(_)) | None => {}
     }
 }
 

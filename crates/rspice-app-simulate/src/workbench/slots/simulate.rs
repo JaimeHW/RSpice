@@ -126,11 +126,11 @@ impl SimulateState {
         self.refused_wave_file = None;
         self.tests_list = Default::default();
         self.connect_rules = Default::default();
-        self.run_set = Default::default();
+        *self.run_set = Default::default();
         self.variables = Default::default();
-        self.options = Default::default();
+        *self.options = Default::default();
         self.outputs = Default::default();
-        self.setup_panel = Default::default();
+        *self.setup_panel = Default::default();
         self.verification.checks_soa_draft = None;
         self.verification.specification_draft = None;
         self.verification.reference_edit = None;
