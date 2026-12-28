@@ -1,0 +1,281 @@
+//! IEEE 1800-2017 sections 16.5, 16.9, 16.12 and 16.15.
+use super::*;
+
+fn exercise(body: &str, check: impl Fn(&HdlTestbenchReport)) {
+    let src = format!("`timescale 1ns/1ns\n{body}");
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("prop.sv", &src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        check(&report)
+    }
+}
+
+#[test]
+fn preponed_operands_and_live_disable_see_opposite_sides_of_the_nba() {
+    exercise(
+        r#"module top;
+ logic clk,req,ack,reset;
+ sampled: assert property (@(posedge clk) req |-> ack) else $error("sampled");
+ disabled: assert property (@(posedge clk) disable iff (reset) req |-> ack) else $error("disabled");
+ initial begin
+   clk=0; req=1;ack=0;reset=0;
+   #1 clk=1;ack<=1;reset<=1;
+   #1 clk=0;
+   #1 clk=1;ack<=0;reset<=0;
+   #1 clk=0;
+   #1 clk=1;
+   #1 $finish;
+ end
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 3, "{r:?}");
+            let failures: Vec<_> = r
+                .records
+                .iter()
+                .map(|f| {
+                    assert_eq!(f.origin.scope, "top");
+                    assert!(f.origin.file.ends_with("prop.sv"));
+                    assert!(f.text.contains("sampled result 0"), "{f:?}");
+                    assert!(f.text.contains("ack=0"), "{f:?}");
+                    assert!(f.text.contains("req=1"), "{f:?}");
+                    (f.tick, f.origin.line, f.text.rsplit_once(" - ").unwrap().1)
+                })
+                .collect();
+            assert_eq!(
+                failures,
+                [(1, 4, "sampled"), (5, 4, "sampled"), (5, 5, "disabled")]
+            );
+        },
+    );
+}
+
+#[test]
+fn a_grant_can_discharge_two_attempts_and_a_reset_between_edges_cancels_one() {
+    // Attempts launched at 1 and 3 both see a grant at 5. For |=> the
+    // first already expired at 3. Attempts at 7 are canceled at 8.
+    // The request at 10 expires at 12 or 14. At 12 req is X (vacuous).
+    // At 14 ack is X (a failure) and a new request is still incomplete.
+    exercise(
+        r#"module top;
+ logic clk,req,ack,reset;
+ grant: assert property (@(posedge clk) disable iff(reset) req |-> ##[1:2] ack);
+ next: assert property (@(posedge clk) disable iff(reset) req |=> ack);
+ initial begin
+   clk=0;req=1;ack=0;reset=0;
+   #1 clk=1;
+   #1 clk=0;
+   #1 clk=1;
+   #1 clk=0;req=0;ack=1;
+   #1 clk=1;
+   #1 clk=0;req=1;ack=0;
+   #1 clk=1;
+   #1 clk=0;reset=1;
+   #1 reset=0;
+   #1 clk=1;
+   #1 clk=0;req=1'bx;
+   #1 clk=1;
+   #1 clk=0;ack=1'bx;req=1;
+   #1 clk=1;
+   #1 $finish;
+ end
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 3, "{r:?}");
+            let events: Vec<_> = r
+                .records
+                .iter()
+                .map(|f| {
+                    let HdlStream::Diagnostic { severity } = f.stream else {
+                        panic!("{f:?}")
+                    };
+                    let (_, detail) = f.text.split_once("from tick ").unwrap();
+                    let start: u64 = detail.split([',', ')']).next().unwrap().parse().unwrap();
+                    (f.tick, f.origin.line, severity, start)
+                })
+                .collect();
+            use HdlSeverity::{Error, Info};
+            assert_eq!(
+                events,
+                [
+                    (3, 5, Error, 1),
+                    (12, 5, Error, 10),
+                    (14, 4, Error, 10),
+                    (15, 4, Info, 14),
+                    (15, 5, Info, 14)
+                ]
+            );
+            assert!(r.records[2].text.contains("sampled result x"));
+            assert!(r.records[3..].iter().all(|f| f.text.contains("incomplete")));
+        },
+    );
+}
+
+#[test]
+fn history_advances_even_while_the_assertion_is_disabled() {
+    exercise(
+        r#"module top;
+ logic clk,q,d,reset;
+ match_d: assert property (@(posedge clk) disable iff(reset) q == $past(d));
+ rise: assert property (@(posedge clk) $rose(d) |-> !$stable(d));
+ fall: assert property (@(posedge clk) $fell(d) |-> !$stable(d));
+ initial begin
+   clk=0;d=1;q=0;reset=1;
+   #1 clk=1;
+   #1 clk=0;d=0;q=1;reset=0;
+   #1 clk=1;
+   #1 clk=0;d=0;q=1;
+   #1 clk=1;
+   #1 $finish;
+ end
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 1, "{r:?}");
+            assert!(r.records[0].text.contains("match_d"));
+            assert_eq!(r.records[0].tick, 5);
+        },
+    );
+}
+
+#[test]
+fn startup_uses_type_defaults_and_history_keeps_all_four_states() {
+    exercise(
+        r#"module top;
+    bit b;
+    logic clk, d, unset;
+    initial begin
+        clk=0;d=1;b=1;
+        #1 clk=1;
+        #1 clk=0; d=1'bz;
+        #1 clk=1;
+        #1 clk=0; d=0;
+        #1 clk=1;
+        #1 clk=0;
+        #1 clk=1;
+        #1 $finish;
+    end
+    init_bit: assert property (@(posedge clk) !$past(b));
+    init_logic: assert property (@(posedge clk) $past(d,2) === unset);
+    rose: assert property (@(posedge clk) $rose(d));
+    fell: assert property (@(posedge clk) $fell(d));
+    stable: assert property (@(posedge clk) $stable(d));
+endmodule"#,
+        |r| {
+            let failures = |label: &str| {
+                r.records
+                    .iter()
+                    .filter(|f| f.text.split_whitespace().nth(2) == Some(label))
+                    .map(|f| f.tick)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(failures("init_bit"), [3, 5, 7], "{r:?}");
+            assert_eq!(failures("init_logic"), [5, 7]);
+            assert_eq!(failures("rose"), [3, 5, 7]);
+            assert_eq!(failures("fell"), [1, 3, 7]);
+            assert_eq!(failures("stable"), [1, 3, 5]);
+        },
+    );
+}
+
+#[test]
+fn reactive_write_reenters_active_and_nba_before_postponed_output() {
+    exercise(
+        r#"module top;
+ logic clk,d,bad,seen;
+ check_d: assert property (@(posedge clk) d) else bad=1'b1;
+ always @(posedge bad) seen<=1'b1;
+ initial begin
+   bad=0;seen=0;clk=0;d=0;
+   #1 clk=1;
+   $strobe("reactive: %b %b",bad,seen);
+   #1 $finish;
+ end
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 0, "{r:?}");
+            assert_eq!(stdout(r), "reactive: 1 1\n");
+        },
+    );
+}
+
+#[test]
+fn a_reactive_clock_uses_the_same_snapshot_and_runs_before_strobe() {
+    exercise(
+        r#"module top;
+    logic clk, data, late, bad;
+    a: assert property (@(posedge clk) data) else late=1;
+    b: assert property (@(posedge late) data) else bad=1;
+    initial begin
+        clk=0; data=0; late=0; bad=0;
+        #1 clk=1; data=1;
+        $strobe("%b %b %b", data,late,bad);
+        #1 $finish;
+    end
+endmodule"#,
+        |r| {
+            assert_eq!(stdout(r), "1 1 1\n");
+        },
+    );
+}
+
+#[test]
+fn properties_in_process_free_children_keep_their_scope_and_clock() {
+    exercise(
+        r#"module check_bit(input logic clk, d);
+    must: assert property (@(negedge clk) d);
+endmodule
+module top;
+    logic c, a, b;
+    check_bit left(c,a);
+    check_bit right(c,b);
+    initial begin
+        c=1; a=0; b=1;
+        #1 c=0;
+        #1 c=1; a=1; b=0;
+        #1 c=0;
+        #1 $finish;
+    end
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 2, "{r:?}");
+            let hits: Vec<_> = r
+                .records
+                .iter()
+                .map(|f| (f.tick, f.origin.scope.as_str(), f.origin.line))
+                .collect();
+            assert_eq!(hits, [(1, "top.left", 3), (3, "top.right", 3)]);
+        },
+    );
+}
+
+#[test]
+fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes() {
+    for body in [
+        "assert property (d);",
+        "assert property (@(c) d);",
+        "assert property (@(posedge c) d |-> ##[2:1] d);",
+        "assert property (@(posedge c) d |-> ##[1:$] d);",
+        "assert property (@(posedge c) d |=> ##4096 d);",
+        "assert property (@(posedge c) d |-> @(posedge d) d);",
+        "assert property (@(posedge c) d |-> d[*2]);",
+        "assert property (@(posedge c) $past(d,0));",
+        "assert property (@(posedge c) $past(d,4097));",
+        "assert property (@(posedge c) $past(d,1,c));",
+        "assert property (@(posedge c) bus);",
+        "assert property (@(posedge c) d) else d<=1;",
+        "assert property (@(posedge c) d) else n=1;",
+        "assert property (@(posedge c) d) else d=1; always_ff @(posedge c) d<=0;",
+        "q: assert property (@(posedge c) d); q: assert property (@(posedge c) d);",
+        "d: assert property (@(posedge c) d);",
+    ] {
+        let src = format!("module bad; logic c,d; wire n; logic [2:0] bus;\n{body}\nendmodule");
+        assert!(
+            run_digital_testbench(&[("bad.sv".into(), src)], &Default::default()).is_err(),
+            "{body}"
+        );
+    }
+}

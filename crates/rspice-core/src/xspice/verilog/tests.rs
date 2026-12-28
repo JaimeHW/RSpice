@@ -1614,6 +1614,7 @@ mod hierarchical;
 mod overrides;
 mod packages;
 mod ports;
+mod properties;
 mod qualified;
 mod sdf;
 mod specify;
