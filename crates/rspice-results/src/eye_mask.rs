@@ -118,24 +118,24 @@ impl EyeMask {
     pub fn validate(&self) -> Result<(), String> {
         let positive = |value: f64| value.is_finite() && value > 0.0;
         if !positive(self.width_ui) {
-            return Err("The mask's width must be a positive number of unit intervals".into());
+            return Err("The mask has to be wider than 0 UI.".into());
         }
         if !(self.flat_ui.is_finite() && (0.0..self.width_ui).contains(&self.flat_ui)) {
-            return Err("The hexagon's flat must be narrower than the mask".into());
+            return Err("The hexagon's flat has to be narrower than the mask.".into());
         }
         if self.height.is_some_and(|height| !positive(height)) {
-            return Err("The mask's height must be a positive number of volts".into());
+            return Err("The mask has to be higher than 0 V.".into());
         }
         if self.shape == MaskShape::Custom && self.vertices.len() < MIN_MASK_VERTICES {
             return Err(format!(
-                "A custom mask needs at least {MIN_MASK_VERTICES} vertices"
+                "A custom mask needs at least {MIN_MASK_VERTICES} vertices."
             ));
         }
         if !(self.offset_ui.is_finite() && self.offset_v.is_finite()) {
-            return Err("The mask's offset must be a number".into());
+            return Err("The mask's offset has to be a number.".into());
         }
         if !(self.margin.is_finite() && self.margin > -1.0) {
-            return Err("The mask's margin must be above −100 %".into());
+            return Err("The mask's margin has to be above −100 %.".into());
         }
         Ok(())
     }
@@ -285,7 +285,7 @@ impl EyeMask {
                 (Some(x), Some(y), None) => vertices.push((x, y)),
                 _ => {
                     return Err(format!(
-                        "Line {} is not a vertex: write unit intervals then volts",
+                        "Line {} is not a vertex: write unit intervals, then volts.",
                         number + 1
                     ));
                 }

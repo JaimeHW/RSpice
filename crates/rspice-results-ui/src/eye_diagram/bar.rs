@@ -5,13 +5,11 @@
 //! Display menu, so nothing runs under the mask verdict or the export button.
 
 use egui::Ui;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens;
 use rspice_ui_kit::widgets::{
-    Button, SegmentedWidth, segmented, select_value_width, select_with_response,
-};
-use rspice_vocabulary::quantity::engineering::{
-    EngineeringPrecision, format_engineering_value_with, parse_engineering_value,
+    Button, EntryField, SegmentedWidth, segmented, select_value_width, select_with_response,
 };
 
 use super::state::{EyeMask, MaskShape};
@@ -20,6 +18,7 @@ use super::{
     OPENING_RATES, parse_eye_timebase,
 };
 use crate::chrome::bars::bar_label;
+use crate::quantity_field::{QuantityField, RowRefusal};
 
 /// Width of the signal and clock selects while the bar has room.
 const SELECT_WIDTH: f32 = 140.0;
@@ -58,12 +57,7 @@ pub struct BarChange {
 
 /// The sheet's controls, left in its bar. `sources` are the signals the
 /// analysis saved, in the order it saved them.
-pub fn domain_bar(
-    ui: &mut Ui,
-    eye: &EyeDiagramState,
-    sources: &[String],
-    significant_digits: usize,
-) -> BarChange {
+pub fn domain_bar(ui: &mut Ui, eye: &EyeDiagramState, sources: &[String]) -> BarChange {
     let before = eye.settings().clone();
     let mut settings = before.clone();
     let fold = Fold::measure(ui, &settings);
@@ -93,7 +87,7 @@ pub fn domain_bar(
     if !fold.clock {
         ui.add_space(GROUP_GAP);
         bar_label(ui, "Clock");
-        clock_controls(ui, &mut settings, sources, significant_digits);
+        clock_controls(ui, &mut settings, sources).on_bar(ui);
     }
 
     if !fold.levels {
@@ -109,15 +103,7 @@ pub fn domain_bar(
 
     ui.add_space(GROUP_GAP);
     let mut mask_file = None;
-    display_menu(
-        ui,
-        eye,
-        &mut settings,
-        sources,
-        significant_digits,
-        fold,
-        &mut mask_file,
-    );
+    display_menu(ui, eye, &mut settings, sources, fold, &mut mask_file);
     settings.mask.clear_test();
     let mut held = before;
     held.mask.clear_test();
@@ -167,13 +153,10 @@ fn significant(value: f64, digits: usize) -> String {
 }
 
 /// The clock that folds the eye and what it needs: an ideal clock's rate and
-/// offset, or a clock signal and its threshold.
-fn clock_controls(
-    ui: &mut Ui,
-    settings: &mut EyeSettings,
-    sources: &[String],
-    significant_digits: usize,
-) {
+/// offset, or a clock signal and its threshold. Hands back why one of its
+/// fields refused what was typed.
+fn clock_controls(ui: &mut Ui, settings: &mut EyeSettings, sources: &[String]) -> RowRefusal {
+    let mut refused = RowRefusal::default();
     let kind = if settings.fold.clock.is_some() {
         2
     } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
@@ -224,14 +207,20 @@ fn clock_controls(
     if let EyeTimebase::Explicit { unit_interval } = settings.fold.timebase
         && settings.fold.clock.is_none()
     {
-        let shown = rspice_ui_kit::plot::fmt_column_reading(unit_interval, "s", significant_digits);
-        if let Some(text) = text_field(ui, "rspice.eye.rate", &shown, "2.5G · 400p")
-            && let Ok(unit_interval) = parse_eye_timebase(&text)
-        {
+        let time = FieldUnit::new("s");
+        let shown = time.print(unit_interval);
+        let id = egui::Id::new("rspice.eye.rate");
+        let typed = EntryField::new(id, "Data rate or unit interval", &shown, NUMBER_WIDTH)
+            .hint("2.5G · 400p")
+            .show(ui, parse_eye_timebase);
+        if let Some(unit_interval) = refused.note(typed) {
             settings.fold.timebase = EyeTimebase::Explicit { unit_interval };
         }
         bar_label(ui, "from");
-        if let Some(offset) = number_field(ui, "rspice.eye.offset", settings.fold.offset, "s") {
+        let typed = quantity("offset", "Fold offset", settings.fold.offset, &time)
+            .may_be_empty("start")
+            .show(ui, |_| Ok(()));
+        if let Some(offset) = refused.note(typed) {
             settings.fold.offset = offset;
         }
     }
@@ -249,12 +238,19 @@ fn clock_controls(
             clock.signal = sources[index].clone();
         }
         bar_label(ui, "at");
-        if let Some(Some(threshold)) =
-            number_field(ui, "rspice.eye.clock-threshold", Some(clock.threshold), "V")
-        {
+        let volts = FieldUnit::new("V");
+        let typed = quantity(
+            "clock-threshold",
+            "Clock threshold",
+            Some(clock.threshold),
+            &volts,
+        )
+        .show(ui, |_| Ok(()));
+        if let Some(Some(threshold)) = refused.note(typed) {
             clock.threshold = threshold;
         }
     }
+    refused
 }
 
 fn levels_control(ui: &mut Ui, settings: &mut EyeSettings) {
@@ -332,13 +328,9 @@ impl Fold {
         };
         let mut clock = GROUP_GAP + words("Clock") + select(kind, SHORT_SELECT_WIDTH);
         if let Some(signal) = &settings.fold.clock {
-            clock += select(&signal.signal, SELECT_WIDTH)
-                + words("at")
-                + NUMBER_WIDTH
-                + gap
-                + words("V");
+            clock += select(&signal.signal, SELECT_WIDTH) + words("at") + NUMBER_WIDTH + gap;
         } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
-            clock += NUMBER_WIDTH + gap + words("from") + NUMBER_WIDTH + gap + words("s");
+            clock += NUMBER_WIDTH + gap + words("from") + NUMBER_WIDTH + gap;
         }
         let levels = GROUP_GAP + words("Levels") + 3.0 * 32.0 + gap;
         let rate = GROUP_GAP
@@ -367,7 +359,6 @@ fn display_menu(
     eye: &EyeDiagramState,
     settings: &mut EyeSettings,
     sources: &[String],
-    significant_digits: usize,
     fold: Fold,
     mask_file: &mut Option<MaskFile>,
 ) {
@@ -386,10 +377,11 @@ fn display_menu(
                 .show(ui, |ui| {
                     if fold.clock {
                         bar_label(ui, "Clock");
-                        ui.horizontal(|ui| {
-                            clock_controls(ui, settings, sources, significant_digits);
-                        });
+                        let refused = ui
+                            .horizontal(|ui| clock_controls(ui, settings, sources))
+                            .inner;
                         ui.end_row();
+                        refused.in_grid(ui);
                     }
                     if fold.levels {
                         bar_label(ui, "Levels");
@@ -418,6 +410,7 @@ fn mask_rows(
     ui.checkbox(&mut settings.show_mask, "Draw and test");
     ui.end_row();
 
+    let (intervals, volts) = (FieldUnit::new("UI"), FieldUnit::new("V"));
     let mask = &mut settings.mask;
     bar_label(ui, "Shape");
     let names: Vec<String> = MaskShape::ALL
@@ -444,53 +437,109 @@ fn mask_rows(
 
     if mask.shape != MaskShape::Custom {
         bar_label(ui, "Size");
+        let mut refused = RowRefusal::default();
         ui.horizontal(|ui| {
-            if let Some(Some(width)) =
-                number_field(ui, "rspice.eye.mask-width", Some(mask.width_ui), "UI")
-            {
+            let typed = quantity("mask-width", "Mask width", Some(mask.width_ui), &intervals).show(
+                ui,
+                |typed| {
+                    let width_ui = typed.unwrap_or(mask.width_ui);
+                    EyeMask {
+                        width_ui,
+                        ..mask.clone()
+                    }
+                    .validate()
+                },
+            );
+            if let Some(Some(width)) = refused.note(typed) {
                 mask.width_ui = width;
             }
-            if let Some(height) = number_field(ui, "rspice.eye.mask-height", mask.height, "V") {
+            let typed = quantity("mask-height", "Mask height", mask.height, &volts)
+                .may_be_empty("auto")
+                .show(ui, |height| {
+                    EyeMask {
+                        height,
+                        ..mask.clone()
+                    }
+                    .validate()
+                });
+            if let Some(height) = refused.note(typed) {
                 mask.height = height;
             }
         });
         ui.end_row();
+        refused.in_grid(ui);
     }
     if mask.shape == MaskShape::Hexagon {
         bar_label(ui, "Flat");
-        ui.horizontal(|ui| {
-            if let Some(Some(flat)) =
-                number_field(ui, "rspice.eye.mask-flat", Some(mask.flat_ui), "UI")
-            {
-                mask.flat_ui = flat;
-            }
-        });
+        let typed =
+            quantity("mask-flat", "Mask flat", Some(mask.flat_ui), &intervals).show(ui, |typed| {
+                let flat_ui = typed.unwrap_or(mask.flat_ui);
+                EyeMask {
+                    flat_ui,
+                    ..mask.clone()
+                }
+                .validate()
+            });
+        let mut refused = RowRefusal::default();
+        if let Some(Some(flat)) = refused.note(typed) {
+            mask.flat_ui = flat;
+        }
         ui.end_row();
+        refused.in_grid(ui);
     }
 
     bar_label(ui, "Offset");
+    let mut refused = RowRefusal::default();
     ui.horizontal(|ui| {
-        if let Some(offset) =
-            number_field(ui, "rspice.eye.mask-offset-ui", Some(mask.offset_ui), "UI")
-        {
+        let typed = quantity(
+            "mask-offset-ui",
+            "Mask offset in time",
+            Some(mask.offset_ui),
+            &intervals,
+        )
+        .may_be_empty("0 UI")
+        .show(ui, |_| Ok(()));
+        if let Some(offset) = refused.note(typed) {
             mask.offset_ui = offset.unwrap_or(0.0);
         }
-        if let Some(offset) = number_field(ui, "rspice.eye.mask-offset-v", Some(mask.offset_v), "V")
-        {
+        let typed = quantity(
+            "mask-offset-v",
+            "Mask offset in level",
+            Some(mask.offset_v),
+            &volts,
+        )
+        .may_be_empty("0 V")
+        .show(ui, |_| Ok(()));
+        if let Some(offset) = refused.note(typed) {
             mask.offset_v = offset.unwrap_or(0.0);
         }
     });
     ui.end_row();
+    refused.in_grid(ui);
 
     bar_label(ui, "Margin");
-    ui.horizontal(|ui| {
-        if let Some(margin) =
-            number_field(ui, "rspice.eye.mask-margin", Some(100.0 * mask.margin), "%")
-        {
-            mask.margin = margin.unwrap_or(0.0) / 100.0;
+    let percent = FieldUnit::new("%");
+    let typed = quantity(
+        "mask-margin",
+        "Mask margin",
+        Some(100.0 * mask.margin),
+        &percent,
+    )
+    .may_be_empty("0 %")
+    .show(ui, |typed| {
+        let margin = typed.unwrap_or(0.0) / 100.0;
+        EyeMask {
+            margin,
+            ..mask.clone()
         }
+        .validate()
     });
+    let mut refused = RowRefusal::default();
+    if let Some(margin) = refused.note(typed) {
+        mask.margin = margin.unwrap_or(0.0) / 100.0;
+    }
     ui.end_row();
+    refused.in_grid(ui);
 
     ui.label("");
     ui.horizontal(|ui| {
@@ -540,14 +589,15 @@ fn mask_rows(
     ui.end_row();
 
     bar_label(ui, "Vertices");
-    vertices_field(ui, mask);
+    let mut refused = RowRefusal::default();
+    vertices_field(ui, mask, &mut refused);
     ui.end_row();
+    refused.in_grid(ui);
 }
 
 /// A custom mask's vertices as the text file spells them, edited in place:
 /// paste a mask file here to use it.
-fn vertices_field(ui: &mut Ui, mask: &mut EyeMask) {
-    let id = ui.make_persistent_id("rspice.eye.mask-vertices");
+fn vertices_field(ui: &mut Ui, mask: &mut EyeMask, refused: &mut RowRefusal) {
     let shown = if mask.shape == MaskShape::Custom {
         mask.vertices
             .iter()
@@ -557,71 +607,28 @@ fn vertices_field(ui: &mut Ui, mask: &mut EyeMask) {
     } else {
         String::new()
     };
-    let mut text = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| shown.clone());
-    let response = ui.add(
-        egui::TextEdit::multiline(&mut text)
-            .desired_rows(4)
-            .desired_width(2.0 * NUMBER_WIDTH + 40.0)
-            .font(theme::field_mono())
-            .hint_text("unit intervals volts, one per line"),
-    );
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-        return;
-    }
-    ui.data_mut(|data| data.remove::<String>(id));
-    if !response.lost_focus() || text == shown {
-        return;
-    }
-    match EyeMask::from_text(&text) {
-        Ok(read) => {
-            mask.shape = MaskShape::Custom;
-            mask.vertices = read.vertices;
-        }
-        Err(message) => {
-            response.on_hover_text(message);
-        }
+    let output = EntryField::new(
+        egui::Id::new("rspice.eye.mask-vertices"),
+        "Mask vertices",
+        &shown,
+        2.0 * NUMBER_WIDTH + 40.0,
+    )
+    .rows(4)
+    .hint("unit intervals volts, one per line")
+    .show(ui, EyeMask::from_text);
+    if let Some(read) = refused.note(output) {
+        mask.shape = MaskShape::Custom;
+        mask.vertices = read.vertices;
     }
 }
 
-/// A text field that hands back what the reader typed when they commit it
-/// with Enter or by leaving the field; `None` while nothing was committed.
-fn text_field(ui: &mut Ui, id: &str, shown: &str, hint: &str) -> Option<String> {
-    let id = ui.make_persistent_id(id);
-    let mut text = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| shown.to_owned());
-    let response = ui.add_sized(
-        [NUMBER_WIDTH, ui.spacing().interact_size.y],
-        egui::TextEdit::singleline(&mut text)
-            .font(theme::field_mono())
-            .hint_text(hint),
-    );
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-        return None;
-    }
-    ui.data_mut(|data| data.remove::<String>(id));
-    (response.lost_focus() && text != shown).then_some(text)
-}
-
-/// A number typed in engineering notation, its unit beside it: `Some(None)`
-/// for an emptied field, `Some(Some(value))` for a number read, `None` while
-/// nothing was committed.
-fn number_field(ui: &mut Ui, id: &str, value: Option<f64>, unit: &str) -> Option<Option<f64>> {
-    let shown = value.map_or_else(String::new, |value| {
-        format_engineering_value_with(value, EngineeringPrecision::UpTo(6))
-    });
-    let text = text_field(ui, id, &shown, "");
-    bar_label(ui, unit);
-    let text = text?;
-    if text.trim().is_empty() {
-        return Some(None);
-    }
-    parse_engineering_value(&text)
-        .ok()
-        .filter(|value| value.is_finite())
-        .map(Some)
+/// A field of the bar or the Display menu for `value`.
+fn quantity<'a>(
+    id: &str,
+    label: &'a str,
+    value: Option<f64>,
+    unit: &'a FieldUnit,
+) -> QuantityField<'a> {
+    let id = egui::Id::new("rspice.eye").with(id);
+    QuantityField::new(id, label, value, unit, NUMBER_WIDTH)
 }

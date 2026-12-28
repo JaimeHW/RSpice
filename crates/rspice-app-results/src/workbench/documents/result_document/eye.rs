@@ -62,13 +62,7 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
                 .collect()
         })
         .unwrap_or_default();
-    let significant_digits = significant_digits(state.results_reads());
-    let change = bar::domain_bar(
-        ui,
-        &state.analysis.eye_diagram_state,
-        &sources,
-        significant_digits,
-    );
+    let change = bar::domain_bar(ui, &state.analysis.eye_diagram_state, &sources);
     if let Some(settings) = change.settings {
         keep_settings(state, settings);
     }

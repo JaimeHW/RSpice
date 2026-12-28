@@ -7,6 +7,7 @@
 //! and shows what it is currently folding at. This module carries both
 //! halves: the reader's choice, and the provenance of whatever is on screen.
 
+use rspice_results::number_format::typed::FieldUnit;
 use serde::{Deserialize, Serialize};
 
 use crate::eye_diagram::UiEstimateRejection;
@@ -153,6 +154,10 @@ impl EyeTimebaseProvenance {
     }
 }
 
+const NOT_A_TIMEBASE: &str =
+    "Type a data rate, such as 2.5 Gb/s, or a unit interval, such as 400 ps.";
+const NOT_ABOVE_ZERO: &str = "The unit interval has to be above 0 s.";
+
 /// Read a data rate or a unit interval from what the reader typed.
 ///
 /// Both spellings are in daily use — a SerDes is quoted in gigabits per
@@ -163,7 +168,7 @@ impl EyeTimebaseProvenance {
 pub fn parse_eye_timebase(input: &str) -> Result<f64, String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
-        return Err("Enter a data rate (2.5G, 1Gb/s) or a unit interval (400p, 1ns)".to_owned());
+        return Err(NOT_A_TIMEBASE.to_owned());
     }
 
     let lowered = trimmed.to_ascii_lowercase();
@@ -178,14 +183,17 @@ pub fn parse_eye_timebase(input: &str) -> Result<f64, String> {
     }
 
     let magnitude = magnitude.trim();
-    // Nobody states a rate in millibits, so an M before the unit is mega.
-    let magnitude = match magnitude.strip_suffix(['M', 'm']) {
-        Some(number) if is_rate => std::borrow::Cow::Owned(format!("{number}Meg")),
+    // Nobody states a rate in millibits, so an m before the unit is mega.
+    let magnitude = match magnitude.strip_suffix('m') {
+        Some(number) if is_rate => std::borrow::Cow::Owned(format!("{number}M")),
         _ => std::borrow::Cow::Borrowed(magnitude),
     };
-    let value = rspice_vocabulary::quantity::parse_engineering_value(&magnitude)?;
-    if !(value.is_finite() && value > 0.0) {
-        return Err("The unit interval must be a positive time".to_owned());
+    let unit = FieldUnit::new(if is_rate { "" } else { "s" });
+    let value = unit
+        .read(&magnitude)
+        .map_err(|_| NOT_A_TIMEBASE.to_owned())?;
+    if value <= 0.0 {
+        return Err(NOT_ABOVE_ZERO.to_owned());
     }
 
     let unit_interval = if is_rate || value > 1e3 {
@@ -194,7 +202,7 @@ pub fn parse_eye_timebase(input: &str) -> Result<f64, String> {
         value
     };
     if !(unit_interval.is_finite() && unit_interval > 0.0) {
-        return Err("The unit interval must be a positive time".to_owned());
+        return Err(NOT_ABOVE_ZERO.to_owned());
     }
     Ok(unit_interval)
 }
@@ -209,7 +217,14 @@ mod tests {
         assert!((parse_eye_timebase("1Gb/s").unwrap() - 1e-9).abs() < 1e-18);
         assert!((parse_eye_timebase("2.5 Gbps").unwrap() - 400e-12).abs() < 1e-18);
         assert!((parse_eye_timebase("10Gbaud").unwrap() - 100e-12).abs() < 1e-18);
-        for rate in ["100 Mb/s", "100Mbps", "100 Mbaud", "100Megb/s"] {
+        for rate in [
+            "100 Mb/s",
+            "100Mbps",
+            "100 Mbaud",
+            "100Megb/s",
+            "100M",
+            "100mb/s",
+        ] {
             assert_eq!(parse_eye_timebase(rate), Ok(1.0 / 100e6), "{rate}");
         }
         // A bare magnitude above a kilo is a rate; nobody folds at 1e9 s.
