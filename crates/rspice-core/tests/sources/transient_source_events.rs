@@ -158,6 +158,44 @@ fn a_fractional_pulse_train_stops_inside_its_last_plateau() {
 }
 
 #[test]
+fn advancing_a_pulse_by_whole_periods_preserves_its_edges_and_ramps() {
+    // Exactly representable periods. The entire rise is shorter than
+    // the gap between adjacent represented delays at -3600 seconds.
+    let tick = 2.0_f64.powi(-43);
+    let period = 32.0 * tick;
+    let stop = 3.25 * period;
+    let step = 2.0 * tick;
+    let engine = Engine::default();
+    for profile in ["rspice", "qspice"] {
+        for count in [None, Some(2.0), Some(2.25)] {
+            let simulate = |delay: f64| {
+                let np = count.map_or_else(String::new, |cycles| {
+                    format!(" {}", cycles - delay / period)
+                });
+                let netlist = Netlist::parse(&format!(
+                    "advanced pulse\n.options rspice_dialect={profile}\n\
+                     V1 v 0 PULSE(0 1 {delay} {} {tick} {} {period}{np})\nR1 v 0 1k\n.end",
+                    3.0 * tick,
+                    9.0 * tick,
+                ))
+                .unwrap();
+                let events = engine
+                    .transient_source_event_times_with_abort(&netlist, stop, step, &[], &NoAbort)
+                    .unwrap();
+                let result = engine.run_tran(&netlist, stop, step).unwrap();
+                let trace = result.try_voltage_waveform_named("v").unwrap().to_vec();
+                (events, result.time, trace)
+            };
+            let expected = simulate(0.0);
+            if let Some(cycles) = count {
+                assert_eq!(expected.0.last(), Some(&(period * cycles)));
+            }
+            assert_eq!(simulate(-3600.0), expected, "{profile} NP={count:?}");
+        }
+    }
+}
+
+#[test]
 fn repeated_file_events_skip_inactive_cycles_before_zero() {
     use rspice_core::device::pwl_file::{register_table, unregister_table};
     use rspice_core::engine::TransientStartupMode;

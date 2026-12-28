@@ -2130,14 +2130,30 @@ impl VoltageSources {
             .unwrap_or(cycles * 1e3)
     }
 
-    /// Whether a bounded PULSE train has already delivered all its periods at
-    /// `t_rel` seconds past TD.
-    ///
-    /// `pulse_count` is ngspice's `NP`: zero or negative leaves the train
-    /// unbounded, which is the ordinary seven-argument PULSE.
+    /// Reduce an advance of multiple cycles before adding the sample time.
+    /// Otherwise all samples inside one ulp of a large TD can look identical.
     #[inline]
-    pub(crate) fn pulse_train_has_ended(t_rel: Value, period: Value, pulse_count: Value) -> bool {
-        pulse_count > 0.0 && period.is_finite() && period > 0.0 && t_rel > pulse_count * period
+    fn pulse_elapsed(time: Value, delay: Value, period: Value) -> Value {
+        if delay < -period && period > 0.0 && time >= 0.0 {
+            time + (-delay) % period
+        } else {
+            time - delay
+        }
+    }
+
+    /// The last clock of a bounded train. Retain the small residual if
+    /// the authored count almost cancels a large negative delay.
+    #[inline]
+    pub(crate) fn pulse_train_end(delay: Value, period: Value, pulse_count: Value) -> Value {
+        if pulse_count > 0.0 && period.is_finite() && period > 0.0 {
+            if delay < 0.0 {
+                period.mul_add(pulse_count, delay)
+            } else {
+                delay + pulse_count * period
+            }
+        } else {
+            Value::INFINITY
+        }
     }
 
     #[inline]

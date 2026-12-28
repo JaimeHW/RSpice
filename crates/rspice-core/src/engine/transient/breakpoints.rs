@@ -661,11 +661,8 @@ impl Engine {
                 // A bounded train produces no edges past its final period, so
                 // scheduling them would force timesteps at times where the
                 // waveform is flat.
-                let train_end = if per_valid && *pulse_count > 0.0 {
-                    td + pulse_count * per
-                } else {
-                    Value::INFINITY
-                };
+                let train_end =
+                    crate::circuit::VoltageSources::pulse_train_end(td, per, *pulse_count);
                 let last_relevant_start = (tstop - minimum_offset).min(train_end);
                 let mut previous_cycle_start = None;
                 if per_valid && last_relevant_start.is_finite() {

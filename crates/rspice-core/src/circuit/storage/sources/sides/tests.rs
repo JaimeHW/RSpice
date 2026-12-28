@@ -118,6 +118,22 @@ fn physical_source_sides_agree_at_a_rounded_pulse_fall_endpoint() {
 }
 
 #[test]
+fn advanced_fractional_pulse_ends_on_its_residual_clock() {
+    let period = 1e-9_f64;
+    let count = 1e9 + 0.25;
+    let end = period.mul_add(count, -1.0);
+    let pair = sources(
+        pulse([-1.0, 0.1e-9, 0.1e-9, 0.6e-9, period], count),
+        SpiceDialect::BestAvailable,
+    );
+    check(&pair, end.next_down(), [1.0, 1.0]);
+    check(&pair, end, [1.0, 0.0]);
+    check(&pair, end.next_up(), [0.0, 0.0]);
+    assert_eq!(pair.0.transient_value_at(0, end), 1.0);
+    assert_eq!(pair.0.transient_value_at(0, end.next_up()), 0.0);
+}
+
+#[test]
 fn physical_source_sides_preserve_corners_and_truncated_pulse_cycles() {
     for scale in [2.0_f64.powi(-900), 1.0, 2.0_f64.powi(900)] {
         let pair = sources(

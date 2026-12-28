@@ -563,19 +563,21 @@ impl VoltageSources {
                 if time < delay {
                     return if DERIVATIVE { 0.0 } else { *v1 };
                 }
-                let t_rel = time - delay;
                 // ngspice vsrcload.c: a positive eighth argument bounds the
                 // waveform to that many periods, after which it holds V1 for
                 // the rest of the run.
-                if Self::pulse_train_has_ended(t_rel, period, *pulse_count) {
+                if time > Self::pulse_train_end(delay, period, *pulse_count) {
                     return if DERIVATIVE { 0.0 } else { *v1 };
                 }
+                let t_rel = Self::pulse_elapsed(time, delay, period);
                 let repeating_period = if xyce_boundaries {
                     period.is_finite() && period != 0.0
                 } else {
                     period.is_finite() && period > 0.0
                 };
-                let t = if repeating_period && t_rel > period {
+                let t = if repeating_period
+                    && (t_rel > period || (t_rel == period && delay < -period))
+                {
                     t_rel - period * (t_rel / period).floor()
                 } else {
                     t_rel

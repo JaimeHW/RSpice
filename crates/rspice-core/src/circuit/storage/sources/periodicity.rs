@@ -218,7 +218,7 @@ impl VoltageSources {
                     }
                 } else if *pulse_count > 0.0 {
                     SteadyDrive::Settles {
-                        at: delay + pulse_count * period,
+                        at: Self::pulse_train_end(delay, period, *pulse_count),
                     }
                 } else {
                     SteadyDrive::periodic([period], delay)

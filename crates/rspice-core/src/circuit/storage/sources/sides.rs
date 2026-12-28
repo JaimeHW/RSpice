@@ -87,7 +87,16 @@ impl VoltageSources {
         // occur. Such offsets cannot bring an earlier cycle into view.
         let earliest = -maximum_offset.min(period);
         if delay < earliest {
-            earliest + (delay - earliest).rem_euclid(period)
+            // Remove complete cycles from TD itself. Adding an edge offset
+            // first loses it when TD is much larger than the period.
+            let phase = (-delay) % period;
+            if phase == 0.0 {
+                if earliest == -period { -period } else { 0.0 }
+            } else if -phase < earliest {
+                period - phase
+            } else {
+                -phase
+            }
         } else {
             delay
         }
@@ -171,11 +180,11 @@ impl VoltageSources {
         if before(time, delay, side) || period < 0.0 {
             return if DERIVATIVE { 0.0 } else { low };
         }
-        let elapsed = time - delay;
         let repeating = period.is_finite() && period > 0.0;
-        if repeating && count > 0.0 && !before(time, delay + count * period, side) {
+        if !before(time, Self::pulse_train_end(delay, period, count), side) {
             return if DERIVATIVE { 0.0 } else { low };
         }
+        let elapsed = Self::pulse_elapsed(time, delay, period);
         let mut phase = elapsed;
         if repeating && elapsed >= period {
             let cycle = (elapsed / period).floor();
