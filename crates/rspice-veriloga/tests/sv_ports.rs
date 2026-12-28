@@ -43,6 +43,37 @@ fn initial(plan: &CanonicalDigitalPlan, name: &str) -> String {
 }
 
 #[test]
+fn input_defaults_require_sv_ansi_constants_and_never_hide_bad_connections() {
+    for src in [
+        "module leaf(input logic d=q); logic q; endmodule module top; leaf u(1'b1); endmodule",
+        "module leaf(input logic d=1); endmodule module top; leaf u(.d); endmodule",
+        "module leaf(input wire d=1); endmodule module top; wire [1:0] d; leaf u(.*); endmodule",
+        "module leaf(input wire [7:0] d[2]='{1}); endmodule module top; leaf u(); endmodule",
+        "module top(d); input d=0; endmodule",
+        "module top(inout wire d=1); endmodule",
+        "module top(output wire d=1); endmodule",
+    ] {
+        assert!(compile(src).is_err(), "{src}");
+    }
+    for (file, mode) in [
+        ("device.v", SourceLanguage::Verilog2005),
+        ("device.vams", SourceLanguage::VerilogAms),
+    ] {
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(
+                    &[(file.into(), "module top(input wire d=1); endmodule".into())],
+                    mode,
+                    None,
+                )
+                .and_then(|unit| unit.compile(Some("top")))
+                .is_err(),
+            "{file}"
+        );
+    }
+}
+
+#[test]
 fn verilog_primitive_output_on_a_variable_is_a_language_error() {
     for driver in ["and(y, a, b);", "assign #1 y = a;", "tranif1(y, a, b);"] {
         let source = format!("module top; reg y; wire a,b; {driver} endmodule");

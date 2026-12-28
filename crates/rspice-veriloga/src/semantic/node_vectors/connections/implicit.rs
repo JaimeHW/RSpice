@@ -14,7 +14,8 @@ pub(super) fn resolve(
     formal: &AnalyzedDigitalSignal,
     direction: PortDirection,
     span: Span,
-) -> CompileResult<Expression> {
+    allow_default: bool,
+) -> CompileResult<Option<Expression>> {
     let fail = |reason: &str| {
         error(
             format!(
@@ -46,14 +47,16 @@ pub(super) fn resolve(
             ));
         }
         if formal.width == width {
-            return Ok(value);
+            return Ok(Some(value));
         }
         // An array takes either one shared value or the elements of a packed
         // aggregate, in declaration order. Use the explicit binding's bounds.
         if let Some(InstanceArray::Element { position, count }) = instance.array
             && formal.width.checked_mul(count) == Some(width)
         {
-            return parent.array_slice(&value, formal.width, (position, count), name);
+            return parent
+                .array_slice(&value, formal.width, (position, count), name)
+                .map(Some);
         }
         Err(fail("requires equivalent widths"))
     };
@@ -70,7 +73,7 @@ pub(super) fn resolve(
             if formal.unpacked.is_some() {
                 let value = Expression::Identifier(Identifier { name: actual, span });
                 parent.check_array_connection(formal, &value, &instance.name)?;
-                return Ok(value);
+                return Ok(Some(value));
             }
             if signal.event || !signal.dimensions.is_empty() {
                 return Err(fail("does not name an equivalent scalar or packed signal"));
@@ -122,5 +125,11 @@ pub(super) fn resolve(
         };
         scope = prefix.rsplit_once('.').map(|(scope, _)| scope);
     }
-    Err(fail("has no matching declaration in the parent scope"))
+    // A wildcard can use a default only when no declaration matched. A
+    // misspelled .name, a later declaration or a type mismatch still fails.
+    if allow_default {
+        Ok(None)
+    } else {
+        Err(fail("has no matching declaration in the parent scope"))
+    }
 }

@@ -596,7 +596,7 @@ pub(in crate::semantic) fn bind(
             ));
         }
     };
-    let implicit = |name: &SmolStr, lanes: &[SmolStr], span| {
+    let implicit = |name: &SmolStr, lanes: &[SmolStr], span, wildcard: bool| {
         let [lane] = lanes else {
             return Err(error(
                 format!("Implicit connection `{path}.{name}` requires a single digital port"),
@@ -611,7 +611,16 @@ pub(in crate::semantic) fn bind(
                 span,
             )
         })?;
-        let actual = implicit::resolve(instance, parent, name, formal, direction, span)?;
+        let allow_default = wildcard && child.digital.input_default(lane).is_some();
+        let actual = implicit::resolve(
+            instance,
+            parent,
+            name,
+            formal,
+            direction,
+            span,
+            allow_default,
+        )?;
         Ok((position, actual))
     };
     let mut bound = vec![None; child.ports.len()];
@@ -667,8 +676,8 @@ pub(in crate::semantic) fn bind(
                 ..
             }
         ) {
-            let (position, actual) = implicit(formal, lanes, span)?;
-            bound[position] = Some(actual);
+            let (position, actual) = implicit(formal, lanes, span, false)?;
+            bound[position] = actual;
             continue;
         }
         let Some(actual) = actual else { continue };
@@ -792,8 +801,8 @@ pub(in crate::semantic) fn bind(
     if let Some(span) = wildcard {
         for (formal, lanes) in groups {
             if !lanes.iter().any(|lane| seen.contains(lane)) {
-                let (position, actual) = implicit(formal, lanes, span)?;
-                bound[position] = Some(actual);
+                let (position, actual) = implicit(formal, lanes, span, true)?;
+                bound[position] = actual;
             }
         }
     }

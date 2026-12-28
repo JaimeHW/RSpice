@@ -1230,7 +1230,12 @@ impl<'a> Parser<'a> {
                         name: name.clone(),
                         span,
                     });
-                    let initializers = self.parse_port_initializer(direction, net_type, &name)?;
+                    let initializers = self.parse_port_initializer(
+                        direction,
+                        net_type,
+                        &name,
+                        discipline.is_none(),
+                    )?;
                     let mut declaration = PortDeclaration {
                         direction,
                         discipline: discipline.clone(),
@@ -1280,6 +1285,7 @@ impl<'a> Parser<'a> {
                             context.direction,
                             context.net_type,
                             &name,
+                            context.discipline.is_none(),
                         )?;
                         let mut declaration = PortDeclaration {
                             direction: context.direction,
@@ -2155,7 +2161,7 @@ impl<'a> Parser<'a> {
             if !inner.is_empty() {
                 module.packed_rows.insert(name.clone(), inner.clone());
             }
-            initializers.extend(self.parse_port_initializer(direction, net_type, &name)?);
+            initializers.extend(self.parse_port_initializer(direction, net_type, &name, false)?);
             names.push(name);
             if !self.match_token(TokenKind::Comma) {
                 break;
@@ -2414,12 +2420,17 @@ impl<'a> Parser<'a> {
         direction: PortDirection,
         net_type: Option<PortNetType>,
         name: &SmolStr,
+        ansi_digital: bool,
     ) -> Result<Vec<(SmolStr, Expression)>, ParseError> {
         if !self.check(TokenKind::Assign_) {
             return Ok(Vec::new());
         }
-        if direction != PortDirection::Output
-            || !matches!(
+        let input_default = direction == PortDirection::Input
+            && ansi_digital
+            && self.language == SourceLanguage::SystemVerilog
+            && !matches!(net_type, Some(PortNetType::Wreal(_)));
+        let variable_initial = direction == PortDirection::Output
+            && matches!(
                 net_type,
                 Some(
                     PortNetType::Reg
@@ -2428,8 +2439,8 @@ impl<'a> Parser<'a> {
                         | PortNetType::Time
                         | PortNetType::Real
                 )
-            )
-        {
+            );
+        if !input_default && !variable_initial {
             return Err(self.error(ParseErrorKind::InvalidPort));
         }
         self.advance();
@@ -2448,7 +2459,9 @@ impl<'a> Parser<'a> {
         declaration: &mut PortDeclaration,
         dimensions: impl IntoIterator<Item = Vec<ArrayDimension>> + AsRef<[Vec<ArrayDimension>]>,
     ) {
-        if dimensions.as_ref().iter().any(|d| !d.is_empty())
+        let input = declaration.direction == PortDirection::Input;
+        if (input && !declaration.initializers.is_empty())
+            || dimensions.as_ref().iter().any(|d| !d.is_empty())
             || declaration
                 .names
                 .first()
@@ -2474,11 +2487,17 @@ impl<'a> Parser<'a> {
             .map(|(name, dimensions)| DigitalDeclItem {
                 name: name.clone(),
                 dimensions,
-                init: declaration
-                    .initializers
-                    .iter()
-                    .find(|(port, _)| port == name)
-                    .map(|(_, expression)| expression.clone()),
+                // A default drives only an omitted input at instantiation.
+                // It must not introduce a competing declaration assignment.
+                init: if input {
+                    None
+                } else {
+                    declaration
+                        .initializers
+                        .iter()
+                        .find(|(port, _)| port == name)
+                        .map(|(_, expression)| expression.clone())
+                },
                 span: declaration.span,
             })
             .collect();

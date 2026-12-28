@@ -149,6 +149,91 @@ fn automatic_array_copy_requires_equivalent_elements_and_blocking_storage() {
 }
 
 #[test]
+fn omitted_inputs_use_specialized_defaults_without_driving_connected_ports() {
+    let src = r#"module leaf #(parameter int W=5, parameter int K=-2) (
+        input wire signed [W-1:0] d = K, output wire [W-1:0] q,
+        input var bit [3:0] b = 4'b1xz0
+    );
+        assign q = d;
+    endmodule
+    module m;
+        localparam int K=7;
+        wire [4:0] first, second, third, q;
+        logic signed [4:0] live;
+        leaf a(,first);
+        leaf #(.K(-8)) b1(.q(second));
+        leaf c(live,third);
+        leaf d1(.*);
+        leaf #(.W(67)) wide();
+    endmodule"#;
+    let mut h = sv_array_fixture(src);
+    for bits in ["10101", "00011"] {
+        h.set("live", bits);
+        for _ in 0..3 {
+            for i in 0..h.plan.processes.len() {
+                h.start(i);
+            }
+            h.resolve_drivers();
+        }
+        assert_eq!(h.get("first"), "11110");
+        assert_eq!(h.get("second"), "11000");
+        assert_eq!(h.get("third"), bits);
+        assert_eq!(h.get("q"), "11110");
+        assert_eq!(h.get("a.b"), "1000");
+        assert_eq!(h.get("wide.d"), format!("{}0", "1".repeat(66)));
+    }
+}
+
+#[test]
+fn named_empty_input_suppresses_its_default_even_with_a_wildcard() {
+    let mut h = sv_array_fixture(
+        "module leaf(input wire [3:0] d=4'd5); endmodule
+         module m;
+            wire [3:0] d;
+            leaf explicit_open(.d(), .*);
+            leaf omitted();
+            leaf found(.*);
+         endmodule",
+    );
+    h.set("explicit_open.d", "zzzz");
+    h.set("d", "1001");
+    for i in 0..h.plan.processes.len() {
+        h.start(i);
+    }
+    h.resolve_drivers();
+    assert_eq!(h.get("explicit_open.d"), "zzzz");
+    assert_eq!(h.get("omitted.d"), "0101");
+    assert_eq!(h.get("d"), "1001");
+}
+
+#[test]
+fn array_input_defaults_follow_each_declared_axis_and_connected_arrays_win() {
+    let mut h = sv_array_fixture(
+        "module leaf(input [3:0] d[2:1][-1:0]='{'{4'bz01x,2},'{3,4}});
+         endmodule
+         module m;
+             logic [3:0] a[2][1:0];
+             leaf omitted();
+             leaf connected(a);
+         endmodule",
+    );
+    h.set("a[0][1]", "1010");
+    for i in 0..h.plan.processes.len() {
+        h.start(i);
+    }
+    h.resolve_drivers();
+    for (name, bits) in [
+        ("omitted.d[2][-1]", "z01x"),
+        ("omitted.d[2][0]", "0010"),
+        ("omitted.d[1][-1]", "0011"),
+        ("omitted.d[1][0]", "0100"),
+        ("a[0][1]", "1010"),
+    ] {
+        assert_eq!(h.get(name), bits, "{name}");
+    }
+}
+
+#[test]
 fn packed_port_slices_map_by_position_across_opposite_unpacked_bounds() {
     let src = r#"module leaf #(parameter int W=2) (
         input var logic [0:1][W-1:0] a[2], b,

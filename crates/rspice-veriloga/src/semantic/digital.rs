@@ -35,6 +35,8 @@ use std::collections::HashMap;
 #[derive(Debug, Clone, Default)]
 pub struct AnalyzedDigital {
     pub(crate) has_sdf: bool,
+    /// Omitted inputs borrow the typed constant words of this specialization.
+    input_defaults: Option<std::sync::Arc<HashMap<SmolStr, Vec<Expression>>>>,
     /// The library binding this module stands for: its `library.cell` is
     /// what `%l` prints at the root (IEEE 1364-2005 section 13.6); `None`
     /// outside a library binding.
@@ -310,6 +312,10 @@ impl DigitalConstants {
 }
 
 impl AnalyzedDigital {
+    pub(super) fn input_default(&self, name: &str) -> Option<&[Expression]> {
+        self.input_defaults.as_ref()?.get(name).map(Vec::as_slice)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.elaboration_parameters.is_empty() && !self.has_executable_content()
     }
@@ -1080,7 +1086,43 @@ impl SemanticAnalyzer {
                     .any(|resolver| resolver.function.name == analyzed.routine.name)
             })
             .collect();
+        let defaults = module
+            .port_declarations
+            .iter()
+            .filter(|port| port.direction == PortDirection::Input)
+            .flat_map(|port| &port.initializers);
+        let mut input_defaults = None;
+        for (name, value) in defaults.clone() {
+            let Some(&slot) = index.get(name) else {
+                self.record_error_at(
+                    SemanticErrorKind::UnsupportedFeature(format!(
+                        "input default on non-digital port `{name}`"
+                    )),
+                    value.span(),
+                );
+                continue;
+            };
+            match crate::canonical_ir::digital_lower::input_default(
+                &signals[slot],
+                value,
+                &self.digital_selector_constants,
+                module.time_scale,
+            ) {
+                Ok(words) => {
+                    input_defaults
+                        .get_or_insert_with(HashMap::new)
+                        .insert(name.clone(), words);
+                }
+                Err(detail) => self.record_error_at(
+                    SemanticErrorKind::InvalidExpression(format!(
+                        "default for input `{name}` must be constant: {detail}"
+                    )),
+                    value.span(),
+                ),
+            }
+        }
         analyzed.digital = AnalyzedDigital {
+            input_defaults: input_defaults.map(std::sync::Arc::new),
             has_sdf: self.digital_has_sdf,
             analog_events: Vec::new(),
             driver_updates: Vec::new(),
@@ -1191,7 +1233,8 @@ impl SemanticAnalyzer {
             .flat_map(|item| &item.dimensions);
         let shapes = ranges
             .flat_map(|range| [&range.msb, &range.lsb])
-            .chain(dimensions.flat_map(|range| [&range.start, &range.end]));
+            .chain(dimensions.flat_map(|range| [&range.start, &range.end]))
+            .chain(defaults.map(|(_, expression)| expression));
         let dependencies =
             crate::canonical_ir::digital_lower::digital_dependencies(&analyzed.digital, shapes);
         match dependencies {

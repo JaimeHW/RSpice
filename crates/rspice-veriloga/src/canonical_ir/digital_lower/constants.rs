@@ -1347,32 +1347,79 @@ fn close_override_elements(
     Ok(())
 }
 
+/// Close a default in its defining module, before the instance is connected.
+/// Reuse declaration sizing and unpacked-array storage order for every word.
+pub(crate) fn input_default(
+    signal: &AnalyzedDigitalSignal,
+    expression: &Expression,
+    source: &DigitalConstants,
+    time_scale: crate::time_scale::ModuleTimeScale,
+) -> Result<Vec<Expression>, String> {
+    use super::super::digital::DigitalInitialValue;
+    let diagnostic = |errors: Vec<DigitalLoweringDiagnostic>| {
+        errors
+            .into_iter()
+            .map(|e| e.diagnostic.message)
+            .collect::<Vec<_>>()
+            .join("; ")
+    };
+    let (expression, _) = source.given.fold(expression)?;
+    let span = expression.span();
+    let constants =
+        resolve(source, time_scale, &[], &[], &[], [&*expression]).map_err(diagnostic)?;
+    let mut port = signal.clone();
+    port.initializer = Some(expression.into_owned());
+    initializers(&port, &constants, time_scale)
+        .map_err(diagnostic)?
+        .into_iter()
+        .map(|element| match element {
+            Some(DigitalInitialValue::FourState(value)) => {
+                packed_literal(&value, signal.signedness.is_signed(), span)
+            }
+            Some(DigitalInitialValue::Real(value)) => Ok(real_literal(value, span)),
+            None => Err("input default is missing an element".into()),
+        })
+        .collect()
+}
+
 fn resolved_literal(
     name: &str,
     resolved: &ResolvedConstants,
     span: crate::source::Span,
 ) -> Result<Expression, String> {
     if let Some((value, signed)) = resolved.bits.get(name) {
-        let raw = format!(
-            "{}'{}b{}",
-            value.width(),
-            if *signed { "s" } else { "" },
-            value.spelling()
-        );
-        let literal = crate::four_state::decode(&raw).map_err(|error| error.to_string())?;
-        return Ok(Expression::Digital(crate::ast::DigitalExpr::FourState(
-            crate::ast::FourStateLit {
-                value: literal,
-                span,
-            },
-        )));
+        return packed_literal(value, *signed, span);
     }
     let value = resolved
         .real(name)
         .ok_or("non-finite parameter overrides require non-finite real execution")?;
-    Ok(Expression::Number(crate::ast::NumberLit {
+    Ok(real_literal(value, span))
+}
+
+fn packed_literal(
+    value: &FourStateValue,
+    signed: bool,
+    span: crate::source::Span,
+) -> Result<Expression, String> {
+    let raw = format!(
+        "{}'{}b{}",
+        value.width(),
+        if signed { "s" } else { "" },
+        value.spelling()
+    );
+    let literal = crate::four_state::decode(&raw).map_err(|error| error.to_string())?;
+    Ok(Expression::Digital(crate::ast::DigitalExpr::FourState(
+        crate::ast::FourStateLit {
+            value: literal,
+            span,
+        },
+    )))
+}
+
+fn real_literal(value: f64, span: crate::source::Span) -> Expression {
+    Expression::Number(crate::ast::NumberLit {
         value,
         raw: format!("{value:e}").into(),
         span,
-    }))
+    })
 }

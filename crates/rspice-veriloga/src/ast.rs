@@ -1187,7 +1187,7 @@ pub struct PortDeclaration {
     pub nettype: Option<TypeRef>,
     /// Port names
     pub names: Vec<SmolStr>,
-    /// Constant initializers on output variable ports, keyed by port name.
+    /// Input defaults or output variable initializers, keyed by port name.
     pub initializers: Vec<(SmolStr, Expression)>,
     /// Attribute instances written on the declaration, before it or after
     /// its type (`inout (* integer inh_conn_prop_name = "vdd"; *) vsup;`).

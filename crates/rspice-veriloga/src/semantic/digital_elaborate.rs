@@ -781,16 +781,13 @@ impl DigitalElaborator<'_> {
             .last()
             .and_then(|parent| self.source_modules.get(&parent.key.module))
             .copied();
-        let unconnected = child_source
-            .unconnected_drive
-            .map(|pull| (pull, instance.span));
         let (signals, mut scope, port_drivers, bit_aliases, sdf_pins) = self.bind_ports(
             child,
             parent_scope,
             parent_source,
             path,
-            &borrowed,
-            unconnected,
+            (instance, &borrowed),
+            child_source.unconnected_drive,
         )?;
         scope.connections = super::node_vectors::ConnectionScope::new(child_source, child);
         scope.constants = super::DigitalConstants::from_module(child_source);
@@ -910,8 +907,8 @@ impl DigitalElaborator<'_> {
         parent_scope: &Scope,
         parent_source: Option<&Module>,
         path: &str,
-        connections: &[Option<&Expression>],
-        unconnected: Option<(bool, Span)>,
+        (instance, connections): (&ModuleInstance, &[Option<&Expression>]),
+        unconnected: Option<bool>,
     ) -> CompileResult<(
         Vec<ElaboratedDigitalSignal>,
         Scope,
@@ -997,34 +994,17 @@ impl DigitalElaborator<'_> {
                 form = None;
             }
             let binding = match form {
-                // An unconnected port is a net of its own. IEEE 1364-2005
-                // section 12.3.9 leaves an unconnected input at high
-                // impedance, which is what a net nothing drives already is,
-                // unless `` `unconnected_drive `` (section 19.9) pulls it.
+                // A port that does not collapse keeps its own storage.
                 None => {
-                    if let Some((pull, span)) = unconnected
-                        && hoist.is_none()
-                        && port.direction == PortDirection::Input
-                        && declared.width != 0
-                    {
-                        let mut drive = |name| -> CompileResult<()> {
-                            port_drivers.push(assignment(
-                                DigitalLValue::Identifier { name, span },
-                                pulled_value(declared.width, pull, span)?,
-                                span,
-                            ));
-                            Ok(())
-                        };
-                        if declared.unpacked.is_some() {
-                            let layout = array_ports::layout(&declared.dimensions)?;
-                            for slot in 0..layout.len() {
-                                drive(
-                                    crate::array_index::element_name(&own, &layout, slot).into(),
-                                )?;
-                            }
-                        } else {
-                            drive(own.clone())?;
-                        }
+                    if hoist.is_none() && port.direction == PortDirection::Input {
+                        drive_open_input(
+                            instance,
+                            declared,
+                            &own,
+                            child.digital.input_default(&port.name),
+                            unconnected,
+                            &mut port_drivers,
+                        )?;
                     }
                     Binding {
                         elaborated: own,
@@ -1879,6 +1859,56 @@ fn constant_bound(expression: &Expression) -> Option<i64> {
         Some(crate::numeric_literal::NumericLiteralValue::Integer(value)) => Some(value),
         _ => None,
     }
+}
+
+/// IEEE 1800-2017 23.3.2. An ordered hole uses the default. An explicit
+/// .port() requests an unconnected input, which can still receive a pull.
+fn drive_open_input(
+    instance: &ModuleInstance,
+    declared: &super::AnalyzedDigitalSignal,
+    own: &SmolStr,
+    default: Option<&[Expression]>,
+    pull: Option<bool>,
+    drivers: &mut Vec<AnalyzedContinuousAssign>,
+) -> CompileResult<()> {
+    use crate::ast::{Connection, NamedPortSyntax};
+    let default = default.filter(|_| {
+        !instance.connections.iter().any(|connection| {
+            matches!(connection,
+                Connection::Named {
+                    syntax: NamedPortSyntax::Explicit, port, signal: None, ..
+                } if *port == declared.name
+            )
+        })
+    });
+    let pulled;
+    let values = match (default, pull) {
+        (Some(words), _) => words,
+        (None, Some(pull)) if declared.width != 0 => {
+            pulled = pulled_value(declared.width, pull, instance.span)?;
+            std::slice::from_ref(&pulled)
+        }
+        _ => return Ok(()),
+    };
+    let layout = declared
+        .unpacked
+        .map(|_| array_ports::layout(&declared.dimensions))
+        .transpose()?;
+    let count = layout.as_ref().map_or(1, |layout| layout.len());
+    debug_assert_eq!(values.len(), if default.is_some() { count } else { 1 });
+    for (slot, value) in values.iter().cycle().take(count).enumerate() {
+        let name = match &layout {
+            Some(layout) => crate::array_index::element_name(own, layout, slot).into(),
+            None => own.clone(),
+        };
+        let span = value.span();
+        drivers.push(assignment(
+            DigitalLValue::Identifier { name, span },
+            value.clone(),
+            span,
+        ));
+    }
+    Ok(())
 }
 
 /// A synthesized continuous assignment, in elaborated names.
