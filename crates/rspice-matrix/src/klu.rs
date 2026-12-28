@@ -879,7 +879,10 @@ impl KluSolver {
 
     pub(crate) fn set_repairs(&mut self, repairs: PivotRepairs) {
         self.repairs = repairs;
-        self.search_due = repairs.steps >= FEWEST_REPAIRS && {
+        // A factorization that failed left no factors to repair with, and the
+        // next one searches in any case.
+        let stands = self.l_col_ptr.len() > self.n;
+        self.search_due = stands && repairs.steps >= FEWEST_REPAIRS && {
             // In multiply-adds: a step solves with the factors and takes a
             // residual of twice the working precision. A search eliminates,
             // and finds its way through the pattern as it goes, which costs
@@ -3511,6 +3514,24 @@ mod tests {
         let mut solution = Vec::new();
         klu.solve(&[tiny], &mut solution).expect("solve");
         assert_eq!(solution, [1.0]);
+    }
+
+    /// A solver goes back to where it stood after a factorization that
+    /// failed, which leaves no factors to weigh a pivot search against.
+    #[test]
+    fn repairs_are_restored_after_a_failed_factorization() {
+        // A full 2 x 2 matrix, by columns.
+        let (col_ptr, rows) = (vec![0, 2, 4], vec![0, 1, 0, 1]);
+        let mut solver = KluSolver::new();
+        solver.analyze(2, &col_ptr, &rows).expect("analyzed");
+        solver.factor(&[2.0, 1.0, 1.0, 3.0]).expect("regular");
+        solver.factor(&[1.0, 1.0, 1.0, 1.0]).expect_err("singular");
+        solver.set_repairs(PivotRepairs {
+            steps: FEWEST_REPAIRS,
+            ..solver.repairs()
+        });
+        assert!(!solver.search_is_due());
+        solver.factor(&[2.0, 1.0, 1.0, 3.0]).expect("regular again");
     }
 
     /// Factors that follow their last pivots read the last pattern back where
