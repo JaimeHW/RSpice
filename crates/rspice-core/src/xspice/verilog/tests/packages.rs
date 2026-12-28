@@ -523,6 +523,29 @@ fn named_routine_signatures_require_a_visible_matching_type() {
 }
 
 #[test]
+fn a_nonterminating_resolution_fails_before_the_initial_processes_run() {
+    for ty in ["logic", "real"] {
+        let source = format!(
+            "module top;\n\
+             function automatic {ty} stuck(input {ty} d[]);\n\
+               integer i; i=0; while(i<1) i=d.size(); stuck=0;\n\
+             endfunction\n\
+             nettype {ty} resolved_t with stuck; resolved_t empty;\n\
+             initial $fatal(1, \"initial ran\");\n\
+             endmodule\n"
+        );
+        let Err(DigitalRunError::Evaluation { process, error }) = with_packages(&source) else {
+            panic!("expected an activation failure for {ty}");
+        };
+        assert!(process.contains("stuck"), "{process}");
+        assert!(
+            matches!(error, DigitalEvalError::StepLimitExceeded(_)),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn integral_net_drivers_and_port_identity_are_checked_before_execution() {
     for (decl, reason) in [
         (

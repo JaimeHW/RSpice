@@ -1632,6 +1632,9 @@ impl DigitalSignalStore {
     /// slot still leaves every member of an aliased net holding the one
     /// value: the loop reaches each of them in turn.
     fn activate_nettype_resolutions(&mut self) {
+        if self.real_resolvers.is_empty() {
+            return;
+        }
         for index in 0..self.kinds.len() {
             let signal = DigitalSignalId::from(index);
             match self.kinds[index] {
@@ -1642,7 +1645,10 @@ impl DigitalSignalStore {
                 DigitalSignalKind::ResolvedIntegral { .. } => {
                     self.values[index] = self.resolve(signal);
                 }
-                _ => {}
+                _ => continue,
+            }
+            if self.resolver_failure.get().is_some() {
+                return;
             }
         }
     }

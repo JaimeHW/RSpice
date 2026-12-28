@@ -440,9 +440,8 @@ impl RealResolverRuntime {
 
     /// Call the function over the values of one net's drivers.
     ///
-    /// No step limit is imposed: a resolution function that cannot finish is
-    /// an author's endless loop, and capping it would answer a net with a
-    /// number the function never returned.
+    /// The same execution budget applies to real and packed functions.
+    /// Exhausting it fails the run before a caller can observe a fallback.
     #[cfg_attr(feature = "vm-census", track_caller)]
     pub fn resolve(
         &self,
@@ -491,12 +490,22 @@ impl RealResolverRuntime {
         mut environment: ResolutionEnvironment<'_>,
         scratch: &mut DigitalEvaluatorScratch,
     ) -> Result<DigitalScalar, DigitalEvalError> {
-        let evaluation = DigitalEvaluation::of(
+        let mut evaluation = DigitalEvaluation::of(
             DigitalSite::Process(0),
             &self.plan,
             &self.plan.processes[0],
             &self.result,
         );
+        // A resolver runs synchronously during a store update, even with
+        // no processes scheduled. Allow a long fixed computation plus a
+        // linear pass over drivers, with a hard ceiling for runaway loops.
+        const BASE: usize = 1 << 18;
+        const PER_DRIVER: usize = 128;
+        const MAX: usize = 1 << 24;
+        let work = environment
+            .resolution_driver_count()
+            .saturating_mul(PER_DRIVER);
+        evaluation.step_limit = Some(BASE.saturating_add(work).min(MAX));
         let refuse = |detail: String| DigitalEvalError::InvalidEventExpression {
             value: self.result[0],
             detail,

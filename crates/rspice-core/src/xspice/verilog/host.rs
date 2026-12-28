@@ -1452,6 +1452,9 @@ impl DigitalHost {
                 detail: detail.clone(),
             });
         }
+        // Empty and initially undriven nets have already been resolved.
+        // Surface a failed activation before running any initial block.
+        self.check_evaluation_failures()?;
         self.elaboration_closed = true;
         if let Some(port) = self.store.unwatched_driver_update() {
             return Err(DigitalRunError::Compile {
@@ -2942,7 +2945,7 @@ impl DigitalHost {
     fn check_evaluation_failures(&mut self) -> Result<(), DigitalRunError> {
         if let Some((name, error)) = self.store.take_resolver_failure() {
             return Err(DigitalRunError::Evaluation {
-                process: format!("the resolution function `{name}` of a real nettype"),
+                process: format!("the resolution function `{name}` of a nettype"),
                 error,
             });
         }
