@@ -32,8 +32,8 @@ impl Model {
 
     /// Re-bind every stale instance of the open drawing to the interface its
     /// master presents now, as one undo step. An instance that cannot take
-    /// it is left as it was, and the rest still land. Returns what the
-    /// status line says of it either way.
+    /// it is left as it was, and the rest still land. Returns what is said of
+    /// it either way, as an error where any instance was left as it was.
     pub fn update_all_instance_interfaces(&mut self) -> Result<String, String> {
         if self.schematic.session.read_only {
             return Err(SchematicReplacementError::ReadOnly.to_string());
@@ -49,10 +49,10 @@ impl Model {
         }
         let update = self.update_interfaces(&stale, "update all instance interfaces");
         let summary = update.summary();
-        if update.repaired.is_empty() {
-            Err(summary)
-        } else {
+        if update.refused.is_empty() {
             Ok(summary)
+        } else {
+            Err(summary)
         }
     }
 

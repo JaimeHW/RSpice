@@ -364,7 +364,7 @@ pub fn apply(
                     state.model.schematic.cancel_operation();
                     state.design.interaction.drag.cancel();
                     let refusal = state.model.net_change_refusal(symbols, change);
-                    state.prompt(refusal);
+                    state.workbench.prompt_warning(refusal);
                     return;
                 }
                 turn_dragged_labels(state, symbols);

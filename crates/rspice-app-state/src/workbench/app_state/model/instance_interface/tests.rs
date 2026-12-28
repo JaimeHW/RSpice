@@ -562,7 +562,7 @@ fn an_instance_whose_new_pin_would_stand_on_another_net_is_left_as_it_was() {
 
     let summary = model
         .update_all_instance_interfaces()
-        .expect("X2 is updated");
+        .expect_err("X1 is left as it was");
 
     assert!(
         summary

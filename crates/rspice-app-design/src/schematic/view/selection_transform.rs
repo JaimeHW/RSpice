@@ -109,7 +109,7 @@ pub fn transform_selection_on_active_sheet(
         );
         if let Err(change) = turned {
             model.schematic.cancel_operation();
-            wb.prompt(model.net_change_refusal(symbol_context, change));
+            wb.prompt_warning(model.net_change_refusal(symbol_context, change));
             return false;
         }
         follow_net_labels_on_active_sheet(model, symbol_context);

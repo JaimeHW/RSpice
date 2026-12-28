@@ -1595,7 +1595,7 @@ fn lay_out_selection(cx: &mut Cx<'_, DesignFeature>, command: SelectionLayoutCom
             .prompt(format!("{} produced no geometry change.", command.label())),
         Err(SelectionLayoutError::NetsChanged(change)) => {
             let refusal = cx.model.net_change_refusal(&symbols, change);
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
         }
         Err(error) => cx
             .wb
