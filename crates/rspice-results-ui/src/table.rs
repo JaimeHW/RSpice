@@ -22,6 +22,7 @@ use egui::Ui;
 use rspice_results::{
     analysis_payload::AnalysisResultPayload,
     number_format::typed::FieldUnit,
+    operating_point::report::device_param_unit,
     result_presentation::{AnalysisPresentationKey, ResultIdentity, TracePresentationKey},
     waveform::{HeldColumn, RetainedTrace},
 };
@@ -341,7 +342,7 @@ fn operating_point_row_at(
                 source: device.name.clone(),
                 quantity: name.to_owned(),
                 value: format!("{value:.17e}"),
-                unit: String::new(),
+                unit: device_param_unit(device.device_kind, name).to_owned(),
                 status: "solved".to_owned(),
             });
         }
@@ -1604,6 +1605,22 @@ mod tests {
         assert_eq!(row(4_003), named("M1000", "vth"));
         assert_eq!(row(7_999), named("M1999", "vth"));
         assert!(operating_point_row_at(&analysis, &index, 8_000).is_none());
+    }
+
+    /// A device's values carry the unit the exported report gives them, on
+    /// the sheet and on the printed page alike.
+    #[test]
+    fn a_devices_values_have_their_units() {
+        let analysis = transistors();
+        let (_, printed) = printed_operating_point(&analysis).expect("a printed table");
+        let units: Vec<(&str, &str)> = printed[4_000..4_004]
+            .iter()
+            .map(|row| (row[1].as_str(), row[3].as_str()))
+            .collect();
+        assert_eq!(
+            units,
+            [("M1000", ""), ("id", "A"), ("gm", "S"), ("vth", "V")]
+        );
     }
 
     /// A frame of an operating point's table puts into words only the rows
