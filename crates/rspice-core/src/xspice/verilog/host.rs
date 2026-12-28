@@ -944,7 +944,7 @@ impl DigitalHost {
             holds_monitor_region: false,
             plan,
         };
-        host.properties = properties::Properties::for_plan(&host.plan, &host.store);
+        host.properties = properties::Properties::for_plan(&host.plan);
         if let Some(properties) = &host.properties {
             properties.watch(&mut host.store)
         }

@@ -188,6 +188,34 @@ endmodule"#,
 }
 
 #[test]
+fn time_zero_and_past_use_declaration_defaults_even_for_undriven_nets() {
+    exercise(
+        r#"module top;
+    logic clk, uninitialized;
+    logic initialized = 1;
+    wire floating;
+
+    at_start: assert property (@(posedge clk) floating === uninitialized);
+    old: assert property (@(posedge clk) $past(floating) === uninitialized);
+    init: assert property (@(posedge clk) $past(initialized));
+
+    initial begin
+        clk=1; initialized=0;
+        #1 clk=0;
+        #1 clk=1;
+        #1 clk=0;
+        #1 clk=1;
+        #1 $finish;
+    end
+endmodule"#,
+        |r| {
+            let hits: Vec<_> = diagnostics(r).map(|f| (f.tick, f.origin.line)).collect();
+            assert_eq!(hits, [(2, 7), (4, 7), (4, 8), (4, 9)], "{r:?}");
+        },
+    );
+}
+
+#[test]
 fn reactive_write_reenters_active_and_nba_before_postponed_output() {
     exercise(
         r#"module top;

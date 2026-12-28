@@ -103,11 +103,24 @@ fn read(store: &DigitalSignalStore, id: DigitalSignalId) -> Bit {
     store.value(id).expect("validated assertion operand").bit(0)
 }
 
+// IEEE 1800-2017 16.5.1. A net can be undriven (Z), but its default
+// sample comes from its data type. Static variables include the initializer.
+fn default_sample(plan: &CanonicalDigitalPlan, id: DigitalSignalId) -> Bit {
+    use rspice_veriloga::canonical_ir::digital::DigitalInitialValue;
+    let signal = &plan.signals[usize::from(id)];
+    if signal.procedurally_assignable
+        && let Some(DigitalInitialValue::FourState(value)) = &signal.initial_value
+    {
+        value.bit(0)
+    } else if signal.kind.is_two_state() {
+        Bit::Zero
+    } else {
+        Bit::Unknown
+    }
+}
+
 impl Properties {
-    pub(super) fn for_plan(
-        plan: &CanonicalDigitalPlan,
-        store: &DigitalSignalStore,
-    ) -> Option<Box<Self>> {
+    pub(super) fn for_plan(plan: &CanonicalDigitalPlan) -> Option<Box<Self>> {
         if plan.properties.is_empty() {
             return None;
         }
@@ -146,7 +159,7 @@ impl Properties {
             index.histories.push(
                 depths
                     .into_iter()
-                    .map(|(id, depth)| (id, depth, read(store, id)))
+                    .map(|(id, depth)| (id, depth, default_sample(plan, id)))
                     .collect(),
             );
         }
@@ -240,6 +253,9 @@ impl Properties {
             absolute_seconds: slot.time(),
         };
         let sample = |id| {
+            if clock.absolute_seconds == 0.0 {
+                return default_sample(plan, id);
+            }
             self.image
                 .previous
                 .get(&id)
