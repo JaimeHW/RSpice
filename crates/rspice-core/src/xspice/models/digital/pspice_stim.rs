@@ -268,6 +268,13 @@ fn decode_instruction(token: &str, width: usize) -> CmResult<StimInstruction> {
             }
         }
         "I" | "D" => {
+            // A direct code-model card can bypass the U-device parser's
+            // width check. Only numeric steps are limited to a u64.
+            if width > u64::BITS as usize {
+                return Err(stim_program_error(format!(
+                    "cannot step a {width}-bit bus; INCR and DECR support at most 64 bits"
+                )));
+            }
             let time = decode_time(fields.next().ok_or_else(malformed)?, fields.next())?;
             let step = fields
                 .next()
@@ -783,18 +790,30 @@ fn stim_source_key(ctx: &CmContext) -> String {
 /// The program the instance replays: its stimulus file's, when it names
 /// one, else its compiled `stim_program`.
 fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
+    let check_width = |width: usize| {
+        let connected = ctx.port_width("out");
+        if width != connected {
+            return Err(stim_program_error(format!(
+                "stimulus declares {width} signals but 'out' has {connected} connected outputs"
+            )));
+        }
+        Ok(())
+    };
     let file = stim_file_param(ctx);
     if file.is_empty() {
-        return decode_program(stim_program_param(ctx));
+        let program = decode_program(stim_program_param(ctx))?;
+        check_width(program.width)?;
+        return Ok(program);
     }
-    let text =
-        data_file::read_to_string_limited(file, ctx.resource_limits().max_external_data_bytes)
-            .map_err(|error| stim_file_error(format!("cannot read '{file}': {error}")))?;
     let signals: Vec<&str> = ctx
         .string_param(STIM_SIGNALS_PARAM)
         .unwrap_or("")
         .split_whitespace()
         .collect();
+    check_width(signals.len())?;
+    let text =
+        data_file::read_to_string_limited(file, ctx.resource_limits().max_external_data_bytes)
+            .map_err(|error| stim_file_error(format!("cannot read '{file}': {error}")))?;
     decode_stimulus_file(&text, file, &signals)
 }
 
@@ -1116,6 +1135,38 @@ mod tests {
             message.contains("has 1 bits but the bus is 2 wide"),
             "unexpected diagnostic: {message}"
         );
+    }
+
+    #[test]
+    fn direct_stimulus_cards_must_match_the_output_connections() {
+        let mut ctx = CmContext::new();
+        ctx.set_string_param(STIM_PROGRAM_PARAM, "W2 V:A:0:10");
+        for width in [1, 3] {
+            ctx.set_port_width("out", width);
+            let error = decode_source(&ctx).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("'out' has {width} connected")),
+                "{error}"
+            );
+        }
+        ctx.set_port_width("out", 2);
+        assert_eq!(decode_source(&ctx).unwrap().width, 2);
+        ctx.set_string_param(STIM_FILE_PARAM, "unused.stim");
+        ctx.set_string_param(STIM_SIGNALS_PARAM, "clk");
+        let error = decode_source(&ctx).unwrap_err().to_string();
+        assert!(error.contains("'out' has 2 connected"), "{error}");
+    }
+
+    #[test]
+    fn wide_stimulus_buses_support_drives_but_only_step_through_64_bits() {
+        let wide = format!("W65 V:A:0:{}", "1".repeat(65));
+        assert_eq!(expand(&wide, 1.0).width, 65);
+        for op in ["I", "D"] {
+            let error = decode_program(&format!("{wide} {op}:A:1:1")).unwrap_err();
+            assert!(error.to_string().contains("at most 64 bits"), "{error}");
+        }
+        let rows = expand(&format!("W64 V:A:0:{} I:A:1:1", "1".repeat(64)), 1.0);
+        assert_eq!(tokens(&rows)[1].1, "0".repeat(64));
     }
 
     #[test]
