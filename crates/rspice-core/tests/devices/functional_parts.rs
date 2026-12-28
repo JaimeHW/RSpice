@@ -3913,6 +3913,28 @@ R2 out2 0 10
     }
 }
 
+/// A supply net whose name starts with a digit feeds the parts and formulas
+/// that read it, as one named by a letter does.
+#[test]
+fn a_supply_named_by_its_voltage_feeds_parts_and_formulas() {
+    let deck = |supply: &str, logic: &str| {
+        format!(
+            "* supplies named by their voltage
+V1 {supply} 0 5
+X1 {supply} 0 out RSPICE_FN_LINREG VOUT=3.3
+R1 out 0 100
+V2 {logic} 0 3.3
+B1 sum 0 V=V({logic})*2+V({supply},{logic})
+R2 sum 0 1k
+.end
+"
+        )
+    };
+    let named = op_voltages(&deck("5V!", "3V3"), &["out", "sum"]);
+    assert_eq!(named, op_voltages(&deck("vdd", "vio"), &["out", "sum"]));
+    assert_close("the formula", named[1], 2.0 * 3.3 + 1.7, 1e-9);
+}
+
 /// The short-circuit currents of the 5 V part at 10 V in and of the 12 V part
 /// at 19 V in: the safe-area limit at the voltage across each.
 #[test]

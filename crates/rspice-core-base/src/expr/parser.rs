@@ -70,9 +70,50 @@ pub enum Token {
     Eof,
 }
 
+/// The token as it is written in an expression.
+impl std::fmt::Display for Token {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mark = match self {
+            Token::Number { lexeme, .. } | Token::InvalidNumber(lexeme) => lexeme,
+            Token::Ident(name) => name,
+            Token::StringLiteral(text) => return write!(f, "\"{text}\""),
+            Token::Invalid(character) => return write!(f, "{character}"),
+            Token::Plus => "+",
+            Token::Minus => "-",
+            Token::Star => "*",
+            Token::Slash => "/",
+            Token::Percent => "%",
+            Token::Caret => "^",
+            Token::Lt => "<",
+            Token::Le => "<=",
+            Token::Gt => ">",
+            Token::Ge => ">=",
+            Token::Eq => "=",
+            Token::Ne => "!=",
+            Token::And => "&",
+            Token::Or => "|",
+            Token::Not => "!",
+            Token::LParen => "(",
+            Token::RParen => ")",
+            Token::LBrace => "{",
+            Token::RBrace => "}",
+            Token::SingleQuote => "'",
+            Token::Comma => ",",
+            Token::Question => "?",
+            Token::Colon => ":",
+            Token::Eof => "the end",
+        };
+        f.write_str(mark)
+    }
+}
+
 /// Tokenizer for expressions
 pub struct Lexer<'a> {
     chars: Peekable<Chars<'a>>,
+    /// How many characters have been read.
+    read: usize,
+    /// How many characters stood before the last token read.
+    token_start: usize,
     abort: Option<&'a dyn AbortSignal>,
     aborted: bool,
 }
@@ -81,6 +122,8 @@ impl<'a> Lexer<'a> {
     pub fn new(input: &'a str) -> Self {
         Self {
             chars: input.chars().peekable(),
+            read: 0,
+            token_start: 0,
             abort: None,
             aborted: false,
         }
@@ -89,6 +132,8 @@ impl<'a> Lexer<'a> {
     fn with_abort(input: &'a str, abort: &'a dyn AbortSignal) -> Self {
         Self {
             chars: input.chars().peekable(),
+            read: 0,
+            token_start: 0,
             abort: Some(abort),
             aborted: false,
         }
@@ -107,6 +152,7 @@ impl<'a> Lexer<'a> {
         if self.poll_abort() {
             None
         } else {
+            self.read += 1;
             self.chars.next()
         }
     }
@@ -235,6 +281,25 @@ impl<'a> Lexer<'a> {
         Token::Number { value, lexeme }
     }
 
+    /// The name of a node or a device up to the first character that belongs
+    /// to neither, read as a device's line reads it and not as an expression:
+    /// `3V3` is no number and the sign of `IN+` no operator.
+    fn read_probed_name(&mut self) -> String {
+        self.skip_whitespace();
+        let mut name = String::new();
+        while self
+            .chars
+            .peek()
+            .is_some_and(|&next| crate::naming::is_node_name_character(next))
+        {
+            let Some(character) = self.next_char() else {
+                break;
+            };
+            name.push(character);
+        }
+        name
+    }
+
     fn read_ident(&mut self) -> String {
         let mut s = String::new();
         while let Some(&c) = self.chars.peek() {
@@ -305,6 +370,7 @@ impl<'a> Lexer<'a> {
             return Token::Eof;
         }
         self.skip_whitespace();
+        self.token_start = self.read;
 
         match self.chars.peek() {
             None => Token::Eof,
@@ -433,7 +499,8 @@ impl<'a> Lexer<'a> {
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     current: Token,
-    errors: Vec<String>,
+    /// The first fault found. Those after it mostly follow from it.
+    error: Option<String>,
     parse_depth: usize,
     depth_exceeded: bool,
 }
@@ -445,7 +512,7 @@ impl<'a> Parser<'a> {
         Self {
             lexer,
             current,
-            errors: Vec::new(),
+            error: None,
             parse_depth: 0,
             depth_exceeded: false,
         }
@@ -457,7 +524,7 @@ impl<'a> Parser<'a> {
         Self {
             lexer,
             current,
-            errors: Vec::new(),
+            error: None,
             parse_depth: 0,
             depth_exceeded: false,
         }
@@ -465,6 +532,30 @@ impl<'a> Parser<'a> {
 
     fn was_aborted(&self) -> bool {
         self.lexer.aborted
+    }
+
+    fn fail(&mut self, fault: impl Into<String>) {
+        if self.error.is_none() {
+            self.error = Some(fault.into());
+        }
+    }
+
+    /// Say that the current token cannot stand where it does, and where that
+    /// is, counted in characters from the start of the expression.
+    fn fail_at_token(&mut self, wanted: &str) {
+        let place = self.lexer.token_start + 1;
+        let fault = match (&self.current, wanted) {
+            (Token::InvalidNumber(text), _) => {
+                format!("'{text}' at character {place} is no number")
+            }
+            (Token::Eof, "") => "The expression ends too early".to_string(),
+            (Token::Eof, wanted) => format!("The expression ends where '{wanted}' is needed"),
+            (token, "") => format!("'{token}' at character {place} is not expected there"),
+            (token, wanted) => {
+                format!("'{token}' at character {place} stands where '{wanted}' is needed")
+            }
+        };
+        self.fail(fault);
     }
 
     fn advance(&mut self) {
@@ -477,7 +568,7 @@ impl<'a> Parser<'a> {
 
     fn nested(&mut self, parse: fn(&mut Self) -> Expr) -> Expr {
         if self.parse_depth >= crate::resource::MAX_EXPRESSION_PARSE_DEPTH {
-            self.errors.push(format!(
+            self.fail(format!(
                 "Expression nesting exceeds the stack safety limit of {}",
                 crate::resource::MAX_EXPRESSION_PARSE_DEPTH
             ));
@@ -505,7 +596,7 @@ impl<'a> Parser<'a> {
         let mut pending = vec![(&expression, 1)];
         while let Some((node, depth)) = pending.pop() {
             if depth > crate::resource::MAX_EXPRESSION_TREE_DEPTH {
-                self.errors.push(format!(
+                self.fail(format!(
                     "Expression tree exceeds the stack safety limit of {}",
                     crate::resource::MAX_EXPRESSION_TREE_DEPTH
                 ));
@@ -534,10 +625,7 @@ impl<'a> Parser<'a> {
             self.advance();
             true
         } else {
-            self.errors.push(format!(
-                "Expected token {:?}, found {:?}",
-                expected, self.current
-            ));
+            self.fail_at_token(&expected.to_string());
             false
         }
     }
@@ -545,20 +633,11 @@ impl<'a> Parser<'a> {
     /// Parse a complete expression
     pub fn parse(&mut self) -> Expr {
         let expr = self.parse_conditional();
-        while self.current != Token::Eof {
-            match self.current {
-                Token::Invalid(c) => self
-                    .errors
-                    .push(format!("Invalid character '{}' in expression", c)),
-                Token::InvalidNumber(ref s) => self
-                    .errors
-                    .push(format!("Invalid number '{}' in expression", s)),
-                _ => self.errors.push(format!(
-                    "Unexpected trailing token in expression: {:?}",
-                    self.current
-                )),
+        if self.current != Token::Eof {
+            self.fail_at_token("");
+            while self.current != Token::Eof {
+                self.advance();
             }
-            self.advance();
         }
         expr
     }
@@ -706,84 +785,31 @@ impl<'a> Parser<'a> {
                 if self.current == Token::SingleQuote {
                     self.advance();
                 } else {
-                    self.errors.push("Missing closing single quote".to_string());
+                    self.fail("Missing closing single quote");
                 }
                 expr
-            }
-            Token::Invalid(c) => {
-                self.errors
-                    .push(format!("Invalid character '{}' in expression", c));
-                self.advance();
-                Expr::Const(0.0)
-            }
-            Token::InvalidNumber(s) => {
-                self.errors
-                    .push(format!("Invalid number '{}' in expression", s));
-                self.advance();
-                Expr::Const(0.0)
             }
             Token::StringLiteral(value) => {
                 self.advance();
                 Expr::StringLiteral(value)
             }
-            other => {
-                self.errors
-                    .push(format!("Unexpected token {:?} in expression", other));
+            _ => {
+                self.fail_at_token("");
                 self.advance();
                 Expr::Const(0.0)
             }
         }
     }
 
-    /// The node or element a probe names, its last token left as the current
-    /// token. A sign written against a name, with no blank between, is part
-    /// of it: LTspice's supply nodes are commonly `+V` and `-V`, and its nets
-    /// `IN+`, `IN-A` or `TC-HEATSINK`, so `V(x,+V)` reads node `+V` and
-    /// `V(IN+)` node `IN+`.
+    /// The node or device a probe names, read from behind the bracket or the
+    /// comma that is the current token; what follows the name becomes the
+    /// current token. The name is every character a device's line takes into
+    /// one: `V(3V3)` reads node `3V3`, `V(5V!)` node `5V!`, `V(x,+V)` node
+    /// `+V` and `V(IN+)` node `IN+`.
     fn probe_reference(&mut self) -> Option<String> {
-        let mut name = match &self.current {
-            Token::Ident(arg) => arg.clone(),
-            Token::Number { lexeme, .. } => lexeme.clone(),
-            Token::Plus => "+".to_string(),
-            Token::Minus => "-".to_string(),
-            _ => return None,
-        };
-        if matches!(self.current, Token::Plus | Token::Minus) {
-            if !self.name_continues() {
-                return None;
-            }
-            self.advance();
-            name.push_str(&self.name_piece()?);
-        }
-        while let Some(&sign) = self.lexer.chars.peek() {
-            if !matches!(sign, '+' | '-') {
-                break;
-            }
-            self.advance();
-            name.push(sign);
-            if !self.name_continues() {
-                break;
-            }
-            self.advance();
-            name.push_str(&self.name_piece()?);
-        }
-        Some(name)
-    }
-
-    /// Whether the next character, with no blank before it, continues a name.
-    fn name_continues(&mut self) -> bool {
-        self.lexer
-            .chars
-            .peek()
-            .is_some_and(|next| next.is_alphanumeric() || matches!(next, '_' | '$'))
-    }
-
-    fn name_piece(&self) -> Option<String> {
-        match &self.current {
-            Token::Ident(name) => Some(name.clone()),
-            Token::Number { lexeme, .. } => Some(lexeme.clone()),
-            _ => None,
-        }
+        let name = self.lexer.read_probed_name();
+        self.advance();
+        (!name.is_empty()).then_some(name)
     }
 
     fn parse_ident_or_call(&mut self, name: &str) -> Expr {
@@ -791,36 +817,28 @@ impl<'a> Parser<'a> {
 
         // Check for V(node) or I(element)
         if (upper == "V" || upper == "I") && self.current == Token::LParen {
-            self.advance(); // consume (
+            let Some(first_arg) = self.probe_reference() else {
+                let named = if upper == "V" { "net" } else { "device" };
+                self.fail(format!("{name}() names no {named}"));
+                return Expr::Const(0.0);
+            };
 
-            if let Some(first_arg) = self.probe_reference() {
-                self.advance();
-
-                // Differential voltage probe form: V(node_pos, node_neg)
-                if upper == "V" && self.current == Token::Comma {
-                    self.advance();
-                    if let Some(second_arg) = self.probe_reference() {
-                        self.advance();
-                        self.expect(Token::RParen);
-                        return Expr::sub(
-                            Expr::NodeVoltage(first_arg),
-                            Expr::NodeVoltage(second_arg),
-                        );
-                    }
-                    self.errors.push(
-                        "Expected node name after comma in differential voltage probe".to_string(),
-                    );
-                    self.expect(Token::RParen);
+            // Differential voltage probe form: V(node_pos, node_neg)
+            if upper == "V" && self.current == Token::Comma {
+                let Some(second_arg) = self.probe_reference() else {
+                    self.fail(format!("{name}({first_arg},) names no second net"));
                     return Expr::Const(0.0);
-                }
-
-                self.expect(Token::RParen);
-                return if upper == "V" {
-                    Expr::NodeVoltage(first_arg)
-                } else {
-                    Expr::BranchCurrent(first_arg)
                 };
+                self.expect(Token::RParen);
+                return Expr::sub(Expr::NodeVoltage(first_arg), Expr::NodeVoltage(second_arg));
             }
+
+            self.expect(Token::RParen);
+            return if upper == "V" {
+                Expr::NodeVoltage(first_arg)
+            } else {
+                Expr::BranchCurrent(first_arg)
+            };
         }
 
         // Check for constants and analysis variables.
@@ -890,14 +908,12 @@ impl<'a> Parser<'a> {
                 return self.logical_inverse(name, args);
             }
 
-            self.errors
-                .push(format!("Unknown function '{}' in expression", name));
+            self.fail(format!("Unknown function '{}' in expression", name));
             return Expr::Const(0.0);
         }
 
         // Unknown identifier is an error in strict behavioral expressions.
-        self.errors
-            .push(format!("Unknown identifier '{}' in expression", name));
+        self.fail(format!("Unknown identifier '{}' in expression", name));
         Expr::Const(0.0)
     }
 
@@ -910,8 +926,7 @@ impl<'a> Parser<'a> {
     /// derivative reads it exactly.
     fn soft_limit(&mut self, name: &str, upper: bool, rational: bool, args: Vec<Expr>) -> Expr {
         let Ok([x, limit, zone]) = <[Expr; 3]>::try_from(args) else {
-            self.errors
-                .push(format!("{name} expects 3 arguments (value, limit, zone)"));
+            self.fail(format!("{name} expects 3 arguments (value, limit, zone)"));
             return Expr::Const(0.0);
         };
         // The distance past the knee, toward the limit.
@@ -962,7 +977,7 @@ impl<'a> Parser<'a> {
     /// and QSPICE read it, whatever LTspice's help says of `x = 0.5`.
     fn logical_inverse(&mut self, name: &str, args: Vec<Expr>) -> Expr {
         let Ok([x]) = <[Expr; 1]>::try_from(args) else {
-            self.errors.push(format!("{name} expects 1 argument"));
+            self.fail(format!("{name} expects 1 argument"));
             return Expr::Const(0.0);
         };
         Expr::Function {
@@ -985,7 +1000,7 @@ impl<'a> Parser<'a> {
     fn circular_integral(&mut self, mut args: Vec<Expr>) -> Expr {
         for (value, role) in args.iter().skip(1).zip(["initial value", "modulus"]) {
             if !fixed_for_a_run(value) {
-                self.errors.push(format!(
+                self.fail(format!(
                     "the {role} of idtmod() must be a number or an expression of parameters: \
                      it cannot read the circuit, the time or the frequency"
                 ));
@@ -1049,12 +1064,12 @@ impl<'a> Parser<'a> {
 
     fn validate_inline_lookup_arity(&mut self, function_name: &str, arg_count: usize) {
         if arg_count < 3 {
-            self.errors.push(format!(
+            self.fail(format!(
                 "{} inline lookup expects an input followed by at least one x/y pair, got {} arguments",
                 function_name, arg_count
             ));
         } else if arg_count.is_multiple_of(2) {
-            self.errors.push(format!(
+            self.fail(format!(
                 "{} inline lookup expects complete x/y pairs after its input, got {} arguments",
                 function_name, arg_count
             ));
@@ -1069,7 +1084,7 @@ impl<'a> Parser<'a> {
         max: usize,
     ) {
         if arg_count < min {
-            self.errors.push(format!(
+            self.fail(format!(
                 "{} expects at least {} argument{}, got {}",
                 function_name,
                 min,
@@ -1077,7 +1092,7 @@ impl<'a> Parser<'a> {
                 arg_count
             ));
         } else if arg_count > max {
-            self.errors.push(format!(
+            self.fail(format!(
                 "{} expects at most {} arguments, got {}",
                 function_name, max, arg_count
             ));
@@ -1163,10 +1178,9 @@ fn binary_operator(token: &Token) -> Option<(BinaryOp, BinaryLevel)> {
 pub fn parse_expression_strict(input: &str) -> Result<Expr, ParseError> {
     let mut parser = Parser::new(input);
     let expr = parser.parse();
-    if parser.errors.is_empty() {
-        Ok(expr)
-    } else {
-        Err(ParseError::new(parser.errors.join("; ")))
+    match parser.error {
+        None => Ok(expr),
+        Some(fault) => Err(ParseError::new(fault)),
     }
 }
 
@@ -1185,13 +1199,11 @@ pub fn parse_expression_strict_with_abort(
     let mut parser = Parser::with_abort(input, abort);
     let expression = parser.parse();
     if parser.was_aborted() {
-        Err(ParseExpressionWithAbortError::Aborted)
-    } else if parser.errors.is_empty() {
-        Ok(expression)
-    } else {
-        Err(ParseExpressionWithAbortError::Parse(ParseError::new(
-            parser.errors.join("; "),
-        )))
+        return Err(ParseExpressionWithAbortError::Aborted);
+    }
+    match parser.error {
+        None => Ok(expression),
+        Some(fault) => Err(ParseExpressionWithAbortError::Parse(ParseError::new(fault))),
     }
 }
 
@@ -1275,9 +1287,30 @@ mod tests {
         assert_eq!(eval_const("1+{{2*3}}"), 7.0);
         let error = parse_expression_strict("{1+2").expect_err("missing brace must fail");
         assert!(
-            error.to_string().contains("RBrace"),
+            error.to_string().contains("'}'"),
             "missing-brace diagnostic lost its delimiter: {error}"
         );
+    }
+
+    /// A fault is said once, in the reader's words, with its place. Those
+    /// that follow from it say nothing new.
+    #[test]
+    fn a_fault_is_said_once_with_its_place() {
+        for (input, fault) in [
+            (
+                "2*(V(a) 3)",
+                "'3' at character 9 stands where ')' is needed",
+            ),
+            ("2*(V(a)", "The expression ends where ')' is needed"),
+            ("V(a)*", "The expression ends too early"),
+            ("V(a) ; 2", "';' at character 6 is not expected there"),
+            ("V()+I(V1)", "V() names no net"),
+            ("V(a,)", "V(a,) names no second net"),
+            ("I()", "I() names no device"),
+        ] {
+            let error = parse_expression_strict(input).expect_err("the fault is refused");
+            assert_eq!(error.to_string(), fault, "{input}");
+        }
     }
 
     fn eval_const_xyce(input: &str) -> f64 {
@@ -1590,6 +1623,30 @@ mod tests {
         );
     }
 
+    /// Inside the brackets of a probe stands a name and no number, so a
+    /// supply net keeps every character after its first letters.
+    #[test]
+    fn a_probed_net_may_start_with_a_digit() {
+        let node = |name: &str| Expr::NodeVoltage(name.to_string());
+        for (written, expected) in [
+            ("V(3V3)", node("3V3")),
+            ("V(5V!)", node("5V!")),
+            ("V(1V8,0)", Expr::sub(node("1V8"), node("0"))),
+            ("V( 1V8 , 3V3_IO )", Expr::sub(node("1V8"), node("3V3_IO"))),
+            ("V(+V)", node("+V")),
+            ("V(IN+,IN-)", Expr::sub(node("IN+"), node("IN-"))),
+            ("V(X1.3V3)", node("X1.3V3")),
+            ("V(D[3])", node("D[3]")),
+            ("I(V_3V3!)", Expr::BranchCurrent("V_3V3!".to_string())),
+        ] {
+            assert_eq!(
+                parse_expression_strict(written).expect(written),
+                expected,
+                "{written}"
+            );
+        }
+    }
+
     #[test]
     fn a_sign_written_against_a_probed_name_belongs_to_it() {
         assert_eq!(
@@ -1654,7 +1711,7 @@ mod tests {
             let err = parse_expression_strict(input)
                 .expect_err("invalid numeric expression must not be coerced to zero");
             assert!(
-                err.to_string().contains("Invalid number"),
+                err.to_string().contains("is no number"),
                 "unexpected error for {input}: {err}"
             );
         }

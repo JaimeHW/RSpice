@@ -2048,14 +2048,7 @@ fn split_probe_args(inner: &str) -> Option<Vec<&str>> {
 }
 
 pub(super) fn is_simple_probe_reference(raw: &str) -> bool {
-    !raw.is_empty()
-        && raw.chars().all(|c| {
-            c.is_alphanumeric()
-                || matches!(
-                    c,
-                    '_' | '.' | '#' | ':' | '$' | '@' | '/' | '\\' | '|' | '+' | '-' | '!'
-                )
-        })
+    !raw.is_empty() && raw.chars().all(crate::naming::is_node_name_character)
 }
 
 pub(super) fn expand_spice_poly_expression(

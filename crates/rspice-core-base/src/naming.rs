@@ -22,6 +22,43 @@ pub fn is_spice_ground_name(name: &str) -> bool {
     name.trim() == "0"
 }
 
+/// Whether `character` belongs to a node's name as a device's line reads one:
+/// everything but a blank, a comma, a bracket that groups, a quote, and the
+/// marks that assign or end a line. A net may start with a digit (`3V3`), end
+/// in `!` (`5V!`), carry a sign (`IN+`) or index a bus (`D[3]`).
+#[doc(hidden)]
+pub fn is_node_name_character(character: char) -> bool {
+    character.is_alphanumeric()
+        || matches!(
+            character,
+            // LTspice's netlister joins a card's letter to a schematic name
+            // with the section sign: `X§U1`.
+            '_' | '§'
+                | '.'
+                | ':'
+                | '#'
+                | '$'
+                | '!'
+                | '+'
+                | '-'
+                | '*'
+                | '/'
+                | '\\'
+                | '|'
+                | '&'
+                | '@'
+                | '~'
+                | '%'
+                | '`'
+                | '^'
+                | '<'
+                | '>'
+                | '?'
+                | '['
+                | ']'
+        )
+}
+
 /// The position among `names`, each a `(device, parameter)`, of the value
 /// `parameter` of `device`: spelled so first, then in any case.
 ///
