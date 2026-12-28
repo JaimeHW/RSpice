@@ -280,6 +280,7 @@ impl Engine {
             _ => return refuse_all("replaying the deck does not reproduce the solved circuit"),
         }
 
+        let drops = circuit.dc_voltage_drops(solution);
         let mut excitations = Vec::new();
         let mut pending = Vec::with_capacity(parameters.len());
         for (name, value) in parameters {
@@ -287,7 +288,7 @@ impl Engine {
                 return Err(SimulationError::Aborted);
             }
             if let Ok(excitation) = Self::exact_design_excitation(
-                engine, limits, netlist, name, *value, &layout, solution, abort,
+                engine, limits, netlist, name, *value, &layout, solution, &drops, abort,
             )? {
                 excitations.push(excitation);
                 pending.push(Ok(PendingTangent::Exact(excitations.len() - 1)));
@@ -380,6 +381,7 @@ impl Engine {
         value: Value,
         layout: &UnknownLayout,
         solution: &[Value],
+        drops: &crate::circuit::DcVoltageDrops,
         abort: &dyn AbortSignal,
     ) -> Result<Result<Vec<Value>, &'static str>, SimulationError> {
         if let Some(reason) = Self::linear_parameter_refusal(netlist, parameter, false) {
@@ -445,8 +447,11 @@ impl Engine {
             &super::parameter::MeteredRows::new(&built),
             &capture,
             directed.options.rshunt,
-            &at,
-            None,
+            super::parameter::DirectionPoint {
+                solution: &at,
+                frequency: None,
+                voltage: |[p, n]: [usize; 2]| Complex64::new(drops.voltage(solution, p, n), 0.),
+            },
             abort,
         ))?
         .is_err()

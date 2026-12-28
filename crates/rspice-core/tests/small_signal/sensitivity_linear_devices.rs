@@ -47,6 +47,41 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn resistor_and_capacitor_directions_use_their_solved_differential_voltage() {
+    let phase = -47_f64.to_radians();
+    let drive = ComplexValue::new(phase.cos(), phase.sin());
+    for (source, probe, common) in [
+        ("V1 c d 1 AC 1 -47", "I(V1)", "1"),
+        ("V1 c d 1 AC 1 -47", "I(V1)", "1e18"),
+        ("V1 x 0 1 AC 1 -47\nE1 c d x 0 1", "I(E1)", "1e18"),
+    ] {
+        let body = format!(
+            "Plate directions\n.param rr=1 cc=1p\n{source}\nV2 d 0 {common} AC {common} -47\n\
+             R1 c d {{rr}}\nC1 c d {{cc}}\n"
+        );
+        let SensitivityCardResult::Dc(dc) = run(&body, probe, "R1 PARAM:RR", "") else {
+            unreachable!()
+        };
+        let SensitivityCardResult::Ac(ac) =
+            run(&body, probe, "R1 C1 PARAM:RR PARAM:CC", " AC LIN 1 1 1")
+        else {
+            unreachable!()
+        };
+        for key in ["R1", "PARAM:RR"] {
+            assert!((dc.get(key).unwrap().absolute - 1.).abs() < 1e-9);
+            close(ac.get(key).unwrap().absolute[0], drive);
+        }
+        for key in ["C1", "PARAM:CC"] {
+            close(
+                ac.get(key).unwrap().absolute[0],
+                drive * ComplexValue::new(0., -std::f64::consts::TAU),
+            );
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn ac_source_fields_keep_their_direction_beside_a_dominant_drive() {
     for (source, name, magnitude) in [
         ("V1 a 0 0 AC 1 30\nR1 a out 1", "V1", 1f64),

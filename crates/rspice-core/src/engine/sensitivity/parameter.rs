@@ -3,7 +3,7 @@
 //! eligible primitive-value fields contribute their native unit direction.
 
 use super::*;
-use crate::engine::transfer::{DirectTransfer, cancellation};
+use crate::engine::transfer::{DirectTransfer, TerminalProbe, cancellation};
 use crate::expr::Derivative;
 use crate::netlist::expr::ComplexDirection;
 use crate::netlist::{Element, ElementParameterDirection, ElementProvenance};
@@ -323,9 +323,12 @@ fn node_index(circuit: &CircuitData, name: &str) -> Result<Option<usize>, Simula
         .ok_or_else(|| SimulationError::Circuit(format!("Sensitivity node '{name}' was not found")))
 }
 
-fn voltage(solution: &[Complex64], pair: [Option<usize>; 2]) -> Complex64 {
-    pair[0].map_or(Complex64::new(0.0, 0.0), |index| solution[index])
-        - pair[1].map_or(Complex64::new(0.0, 0.0), |index| solution[index])
+/// The solved state and the terminal-voltage readout of that same solve.
+#[derive(Clone, Copy)]
+pub(super) struct DirectionPoint<'a, V> {
+    pub(super) solution: &'a [Complex64],
+    pub(super) frequency: Option<Value>,
+    pub(super) voltage: V,
 }
 
 /// A lead meter takes the device's public name and can split a terminal.
@@ -522,9 +525,14 @@ fn add_element_direction(
     meters: &MeteredRows,
     element: &Element,
     direction: ElementParameterDirection,
-    solution: &[Complex64],
-    frequency: Option<Value>,
+    point: DirectionPoint<'_, impl Fn([usize; 2]) -> Complex64>,
 ) -> Result<(), SimulationError> {
+    let DirectionPoint {
+        solution,
+        frequency,
+        voltage,
+    } = point;
+    let voltage = |pair: [Option<usize>; 2]| voltage(pair.map(|i| i.map_or(0, |i| i + 1)));
     let terminals = match meters.nodes.get(&element.name) {
         Some(&nodes) => nodes,
         None => [
@@ -557,10 +565,7 @@ fn add_element_direction(
             if let Some(row) = passive_row() {
                 add(row, times_phasor(direction, solution[row]));
             } else {
-                inject(times_phasor(
-                    -direction / value / value,
-                    voltage(solution, terminals),
-                ));
+                inject(times_phasor(-direction / value / value, voltage(terminals)));
             }
         }
         (
@@ -574,7 +579,7 @@ fn add_element_direction(
                     add(row, times_phasor(direction / value * scale, solution[row]));
                     return Ok(());
                 }
-                let value = voltage(solution, terminals);
+                let value = voltage(terminals);
                 inject(times_phasor(
                     direction * (2.0 * std::f64::consts::PI) * frequency,
                     Complex64::new(-value.im, value.re),
@@ -607,7 +612,7 @@ fn add_element_direction(
                 node_index(circuit, &control_nodes.0)?,
                 node_index(circuit, &control_nodes.1)?,
             ];
-            let effect = times_phasor(direction, voltage(solution, control));
+            let effect = times_phasor(direction, voltage(control));
             if matches!(element.kind, ElementKind::Vcvs { .. }) {
                 let row = branch_row(circuit, &element.name)?;
                 add(row, effect);
@@ -685,15 +690,13 @@ fn add_element_direction(
 /// conductances and, at a frequency, the CSHUNT capacitors the builder
 /// generated from a parameter-dependent option. `frequency` is `None` for the
 /// operating-point equations.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn add_parameter_forcing(
     rhs: &mut [ComplexDirection],
     circuit: &CircuitData,
     meters: &MeteredRows,
     capture: &crate::netlist::ParameterDirectionCapture,
     rshunt: Option<Value>,
-    solution: &[Complex64],
-    frequency: Option<Value>,
+    point: DirectionPoint<'_, impl Fn([usize; 2]) -> Complex64 + Copy>,
     abort: &dyn AbortSignal,
 ) -> Result<(), SimulationError> {
     for (index, element) in capture.owners.iter().enumerate() {
@@ -706,10 +709,14 @@ pub(super) fn add_parameter_forcing(
             meters,
             element,
             capture.elements[&element.name],
-            solution,
-            frequency,
+            point,
         )?;
     }
+    let DirectionPoint {
+        solution,
+        frequency,
+        ..
+    } = point;
     if let (Some(direction), Some(resistance)) = (capture.rshunt, rshunt)
         && direction != 0.0
     {
@@ -1056,10 +1063,15 @@ impl Engine {
                 abort,
             )?
         } else {
-            let mut prepared = self.prepare_dc_sensitivity_circuit(netlist, circuit, abort)?;
-            prepared.circuit.linearize_the_operating_point();
-            prepared
+            self.prepare_dc_sensitivity_circuit(netlist, circuit, abort)?
         };
+        let dc_drops = frequencies.is_none().then(|| {
+            let drops = prepared
+                .circuit
+                .dc_voltage_drops(&prepared.linearization.bias);
+            prepared.circuit.linearize_the_operating_point();
+            drops
+        });
         let circuit = &prepared.circuit;
         let size = circuit.matrix_size();
         let points = frequencies.unwrap_or(&[0.0]);
@@ -1137,7 +1149,12 @@ impl Engine {
                     .map(|&value| Complex64::new(value, 0.0))
                     .collect()
             };
-            nominal.push(if frequencies.is_some() {
+            nominal.push(if let Some(drops) = &dc_drops {
+                Complex64::new(
+                    drops.voltage(&prepared.linearization.bias, selector[0], selector[1]),
+                    0.,
+                )
+            } else {
                 direct.projection.read(
                     &matrix,
                     &prepared.circuit,
@@ -1145,8 +1162,6 @@ impl Engine {
                     &solution,
                     prepared.excitation.rhs(),
                 )
-            } else {
-                solution.iter().zip(&observation).map(|(v, w)| v * w).sum()
             });
             if directions.is_empty() {
                 continue;
@@ -1175,12 +1190,33 @@ impl Engine {
             if let Some(timings) = self.phase_timings() {
                 timings.record(|record| record.linear_sensitivity_transpose_solves += 1);
             }
+            let probe = TerminalProbe::default();
             for ((_, direction), trace) in directions.iter().zip(&mut derivatives) {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
                 let mut derivative = ComplexDirection::zero();
                 let mut injection = None;
+                let point = DirectionPoint {
+                    solution: &solution,
+                    frequency: frequencies.map(|_| frequency),
+                    voltage: |nodes: [usize; 2]| {
+                        if let Some(drops) = &dc_drops {
+                            Complex64::new(
+                                drops.voltage(&prepared.linearization.bias, nodes[0], nodes[1]),
+                                0.,
+                            )
+                        } else {
+                            probe.read(
+                                &matrix,
+                                &prepared.circuit,
+                                nodes,
+                                &solution,
+                                prepared.excitation.rhs(),
+                            )
+                        }
+                    },
+                };
                 let parameter = match direction {
                     Direction::Parameter(capture, name) => {
                         rhs.resize(size, ComplexDirection::zero());
@@ -1191,8 +1227,7 @@ impl Engine {
                             &meters,
                             capture,
                             netlist.options.rshunt,
-                            &solution,
-                            frequencies.is_some().then_some(frequency),
+                            point,
                             abort,
                         )?;
                         for (&forcing, &weight) in rhs.iter().zip(&adjoint) {
@@ -1259,8 +1294,7 @@ impl Engine {
                                 &meters,
                                 element,
                                 direction,
-                                &solution,
-                                frequencies.map(|_| frequency),
+                                point,
                             )
                         };
                         contribute(element, *direction)?;

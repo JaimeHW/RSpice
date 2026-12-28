@@ -383,21 +383,40 @@ pub(super) fn ac_branch_currents(
     rhs: &[Complex64],
     omega: Value,
 ) -> Vec<Complex64> {
-    let previous = std::cell::Cell::new(None);
+    let probe = TerminalProbe::default();
     circuit.ac_branch_currents_with_voltage(solution, omega, |nodes| {
+        probe.read(matrix, circuit, nodes, solution, rhs)
+    })
+}
+
+/// A one-pair cache scoped to a single solution and its original RHS.
+#[derive(Default)]
+pub(super) struct TerminalProbe {
+    previous: std::cell::Cell<Option<([usize; 2], Complex64)>>,
+}
+
+impl TerminalProbe {
+    pub(super) fn read(
+        &self,
+        matrix: &ComplexMatrix,
+        circuit: &CircuitData,
+        nodes: [usize; 2],
+        solution: &[Complex64],
+        rhs: &[Complex64],
+    ) -> Complex64 {
         let [a, b] = terminal_voltages(solution, nodes);
         if nodes[0] != 0 && nodes[1] != 0 && nodes[0] != nodes[1] && cancellation(a, b) {
-            if let Some((pair, drop)) = previous.get()
+            if let Some((pair, drop)) = self.previous.get()
                 && nodes == pair
             {
                 return drop;
             }
             let drop = branch_voltage_drop(matrix, circuit, nodes, solution, rhs).unwrap_or(a - b);
-            previous.set(Some((nodes, drop)));
+            self.previous.set(Some((nodes, drop)));
             return drop;
         }
         a - b
-    })
+    }
 }
 
 impl DirectTransfer {
