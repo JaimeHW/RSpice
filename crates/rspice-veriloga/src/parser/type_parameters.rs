@@ -18,7 +18,7 @@ impl Parser<'_> {
                 .is_some_and(Self::type_keyword)
     }
 
-    fn parse_parameter_data_type(&mut self) -> Result<SvTypeSpec, ParseError> {
+    pub(super) fn parse_packed_data_type(&mut self) -> Result<SvTypeSpec, ParseError> {
         let vector = self.check(TokenKind::Reg)
             || self
                 .sv_integral()
@@ -69,7 +69,7 @@ impl Parser<'_> {
             } else if self.at_aggregate() {
                 self.parse_packed_aggregate()?
             } else {
-                self.parse_parameter_data_type()?
+                self.parse_packed_data_type()?
             };
             let span = start.extend(self.previous_span());
             if !local {
@@ -131,7 +131,7 @@ impl Parser<'_> {
                 *data_type = Some(Box::new(if self.at_aggregate() {
                     self.parse_packed_aggregate()?
                 } else {
-                    self.parse_parameter_data_type()?
+                    self.parse_packed_data_type()?
                 }));
                 return Ok(Expression::NullArgument(start.extend(self.previous_span())));
             }

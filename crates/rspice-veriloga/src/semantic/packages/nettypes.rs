@@ -32,6 +32,12 @@ impl<'u> Definition<'u> {
         scope: Option<Scope<'u>>,
         resolver: Option<NettypeResolver>,
     ) -> Result<Self, SemanticError> {
+        if !data.inner.is_empty() {
+            return Err(nettype_error(
+                "a multidimensional packed nettype is not supported".into(),
+                nettype.span,
+            ));
+        }
         if data.aggregate.is_some() || data.enumeration.is_some() {
             return Err(nettype_error(
                 "a user-defined net of packed aggregate or enum data is not supported".into(),

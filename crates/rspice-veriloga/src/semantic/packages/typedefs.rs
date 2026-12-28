@@ -163,7 +163,7 @@ impl<'u> Parameters<'u> {
         mut data: SvPackedType,
     ) -> Result<SvPackedType, SemanticError> {
         self.bind_fields(scope, &mut data, 0)?;
-        if let Some(range) = &mut data.range {
+        for range in data.range.iter_mut().chain(&mut data.inner) {
             for expr in [&mut range.msb, &mut range.lsb] {
                 let mut result = Ok(());
                 rewrite(expr, &mut |id| {

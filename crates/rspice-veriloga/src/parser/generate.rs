@@ -407,12 +407,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
         unroller.rewrite_items(module);
     }
     if !module.packed_rows.is_empty() {
-        unroller.packed = packed::flatten(module, &unroller.constants)?;
-        unroller.scoped_names.clear();
-        unroller.rewrite_items(module);
-        if let Some(error) = unroller.packed_error.into_inner() {
-            return Err(error);
-        }
+        unroller.flatten_packed(module)?;
     }
     module.hierarchical_scopes = unroller.hierarchy.scopes;
     scope::sort_analog_items(module);
@@ -592,6 +587,31 @@ pub(crate) fn rewrite_record_routine(routine: &mut DigitalRoutine, access: &Reco
     let mut resolver = Unroller::for_bindings(&mut id);
     resolver.records = Some(access);
     resolver.substitute_routine(routine);
+}
+
+impl Unroller<'_> {
+    fn flatten_packed(&mut self, module: &mut Module) -> Result<(), ParseError> {
+        self.packed = packed::flatten(module, &self.constants)?;
+        self.scoped_names.clear();
+        self.rewrite_items(module);
+        if let Some(error) = self.packed_error.take() {
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+/// A named type can introduce packed axes after generate expansion, once
+/// package aliases or the types of generated objects have been resolved.
+pub(crate) fn flatten_typed_objects(module: &mut Module) -> Result<(), ParseError> {
+    if module.packed_rows.is_empty() {
+        return Ok(());
+    }
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.time_scale = module.time_scale;
+    resolver.constants = module_constants(module);
+    resolver.flatten_packed(module)
 }
 
 pub(crate) fn rewrite_aggregate_accesses(

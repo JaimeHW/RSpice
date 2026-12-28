@@ -213,7 +213,12 @@ pub(super) fn apply(module: &mut Module, types: Arc<SvTypes>) -> Result<(), Sema
         template.module.sv_types = Some(types.clone());
     }
     module.sv_types = Some(types);
-    // A type actual can introduce packed axes after parsing. Preserve the
+    preserve_shape(module);
+    Ok(())
+}
+
+pub(super) fn preserve_shape(module: &mut Module) {
+    // A named type can introduce packed axes after parsing. Preserve the
     // authored shape for indexing and queries, as for an explicit packed
     // declaration. No new process IDs are needed without generate items.
     if module.generate_template.is_none() && !module.packed_rows.is_empty() {
@@ -223,7 +228,6 @@ pub(super) fn apply(module: &mut Module, types: Arc<SvTypes>) -> Result<(), Sema
             next_process_id: 0,
         }));
     }
-    Ok(())
 }
 
 /// A closed type has no expressions that can bind to the callee's names.
@@ -482,7 +486,7 @@ pub(crate) fn expand(module: &mut Module) -> crate::error::CompileResult<()> {
 }
 
 /// Generated declarations acquire their hierarchical names during expansion.
-pub(crate) fn generated_objects(module: &mut Module) -> Result<(), SemanticError> {
+pub(crate) fn generated_objects(module: &mut Module) -> crate::error::CompileResult<()> {
     if !module.digital_nets.iter().any(|net| net.nettype.is_some()) {
         return Ok(());
     }
@@ -502,12 +506,7 @@ pub(crate) fn generated_objects(module: &mut Module) -> Result<(), SemanticError
         }
     }
     types.apply(module)?;
-    if let Some(axis) = module.packed_rows.values().find_map(|axes| axes.first()) {
-        return Err(invalid(
-            "a generated declaration cannot introduce a multidimensional parameter type".into(),
-            axis.span,
-        ));
-    }
     module.sv_types = Some(types);
+    crate::parser::flatten_typed_objects(module)?;
     Ok(())
 }

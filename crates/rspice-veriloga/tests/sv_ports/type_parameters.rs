@@ -287,3 +287,25 @@ fn selections_are_checked_against_active_type_arguments() {
     let bad = source.replace("data[1]", "missing[1]");
     assert!(compile(&bad).unwrap_err().to_string().contains("missing"));
 }
+
+#[test]
+fn generated_packed_typedefs_keep_their_specialized_shapes() {
+    let plan = compile(
+        "module leaf #(parameter int N=3);
+            typedef bit [1:0][N-1:0] tuple;
+            for(genvar i=0;i<2;++i) begin:g
+                tuple data='1;
+                logic [7:0] w=$bits(data[i]), depth=$dimensions(data);
+            end
+         endmodule
+         module top; leaf a(); leaf #(.N(5)) b(); endmodule",
+    )
+    .unwrap();
+    for i in 0..2 {
+        assert_eq!(initial(&plan, &format!("a.g[{i}].data")), "111111");
+        assert_eq!(initial(&plan, &format!("b.g[{i}].data")), "1111111111");
+        assert_eq!(initial(&plan, &format!("a.g[{i}].w")), "00000011");
+        assert_eq!(initial(&plan, &format!("b.g[{i}].w")), "00000101");
+        assert_eq!(initial(&plan, &format!("b.g[{i}].depth")), "00000010");
+    }
+}

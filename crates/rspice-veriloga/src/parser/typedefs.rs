@@ -20,7 +20,7 @@ impl Parser<'_> {
         } else if self.at_aggregate() {
             self.parse_packed_aggregate()?
         } else {
-            self.parse_named_data_type()?
+            self.parse_packed_data_type()?
         };
         let name = self.expect_identifier("typedef name")?.into();
         let span = start.extend(self.expect(TokenKind::Semicolon)?.span);

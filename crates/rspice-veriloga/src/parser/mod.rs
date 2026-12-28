@@ -39,8 +39,8 @@ mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
 pub(crate) use generate::{
-    bind_package_routine, bind_routine_calls, rewrite_aggregate_accesses, rewrite_record_accesses,
-    rewrite_record_routine,
+    bind_package_routine, bind_routine_calls, flatten_typed_objects, rewrite_aggregate_accesses,
+    rewrite_record_accesses, rewrite_record_routine,
 };
 pub(crate) use paramset::PARAMSET_OVERLOAD_MARK;
 
@@ -7017,7 +7017,7 @@ pub(crate) fn expand_specialized_generates(module: &mut Module) -> crate::error:
     expanded.unspecialized_parameters = module.unspecialized_parameters.clone();
     let mut next_process_id = template.next_process_id;
     generate::expand(&mut expanded, &mut next_process_id)?;
-    if !expanded.type_parameters.is_empty() {
+    if expanded.sv_types.is_some() {
         crate::semantic::packages::type_parameters::generated_objects(&mut expanded)?;
     }
     crate::semantic::defparam::apply_generated(&mut expanded, &template.defparams)?;

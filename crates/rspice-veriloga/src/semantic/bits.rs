@@ -74,6 +74,17 @@ impl ObjectTypes {
                 }
             }
         }
+        // Generated variables have no entry in the unexpanded template.
+        if let Some(table) = &module.sv_types {
+            for (name, key) in &table.objects {
+                if let Some(data) = table.aliases.get(key)
+                    && !data.inner.is_empty()
+                    && let Some(outer) = &data.range
+                {
+                    rows.insert(name, (outer, &data.inner));
+                }
+            }
+        }
         let mut add = |name: &SmolStr,
                        range: Option<&VectorRange>,
                        dims: &[ArrayDimension],

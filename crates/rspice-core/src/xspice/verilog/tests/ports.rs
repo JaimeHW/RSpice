@@ -226,3 +226,28 @@ endmodule"#;
     let report = testbench(&[("axes.sv", src)], &Default::default());
     assert_eq!(stdout(&report), "0a40 02a0 0a40\n");
 }
+
+#[test]
+fn package_bounds_and_generated_objects_survive_a_packed_typedef_port() {
+    let src = r#"package p;
+    parameter int W=3;
+    typedef logic [1:0][W-1:0] data_t;
+endpackage
+module leaf #(type T=p::data_t)(output T d='0);
+    if ($bits(T)>4) begin : src
+        T value='0;
+        initial #1 begin
+            value[1]=3;
+            value[0][1]=1;
+            d<=value;
+        end
+    end
+endmodule
+module top;
+    p::data_t a;
+    leaf u(a);
+    initial #2 $display("%b %b %b %0d %0d %0d",a,a[1],a[0],$bits(a),$dimensions(a),$bits(a[0]));
+endmodule"#;
+    let report = testbench(&[("alias.sv", src)], &Default::default());
+    assert_eq!(stdout(&report), "011010 011 010 6 2 3\n");
+}
