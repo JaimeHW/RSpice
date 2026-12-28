@@ -5,16 +5,19 @@
 //! one strip per unit, written as the view's strip model writes a waveform
 //! pane's: a voltage and a current are never read against one axis.
 
+use super::rebuilt;
 use super::{HarmonicBalanceModel, HarmonicTrace, SpectrumResponse};
 use crate::fft::view::phase_axis;
 use crate::presentation::{PlotView, frequency_readout, well_hint};
 use crate::strip::{self, LegendChip};
 use crate::waves::ReadoutPolicy;
 use egui::Ui;
-use rspice_results::harmonic_spectrum::lines::{carrier, rebuild_waveform};
+use rspice_results::harmonic_spectrum::lines::carrier;
 use rspice_results::harmonic_spectrum::settings::{
     CoefficientQuantity, CoefficientScale, CoefficientSettings,
 };
+use rspice_results::harmonic_spectrum::waveform::waveform_at;
+use rspice_results::result_presentation::ResultPart;
 use rspice_results::visualization_document::{SignalForm, Strip, StripAxis, StripMember};
 use rspice_ui_kit::plot::{self, Axis, DrawMode, PlotSpec, Trace, XScale, fmt_column_reading};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
@@ -26,9 +29,6 @@ const QUANTITIES: [CoefficientQuantity; 3] = [
     CoefficientQuantity::Current,
     CoefficientQuantity::Other,
 ];
-
-/// How many periods of its lowest line the rebuilt waveform spans.
-const WAVEFORM_PERIODS: f64 = 2.0;
 
 /// One strip of the spectrum with the points each of its curves draws.
 pub struct SpectrumStrip {
@@ -53,7 +53,7 @@ pub fn drawn_strips(
     strips(model, settings)
         .iter()
         .map(|strip| {
-            let (form, curves) = curves(model, strip, settings);
+            let (form, curves) = curves(&rebuilt::whole, model, strip, settings);
             SpectrumStrip {
                 form,
                 unit: strip
@@ -116,14 +116,20 @@ pub(super) fn strips(model: &HarmonicBalanceModel, settings: &CoefficientSetting
     strips
 }
 
-/// One curve a strip draws: its trace and the arrays it is drawn from.
+/// One curve a strip draws: its trace and the arrays it is drawn from, empty
+/// while its waveform is being worked out.
 struct Curve<'a> {
     trace: &'a HarmonicTrace,
     x: Arc<[f64]>,
     y: Arc<[f64]>,
+    /// The finite least and greatest ordinate of all of it, in view or not.
+    extent: Option<(f64, f64)>,
+    key: ResultPart,
 }
 
+/// The curves of `strip`, whose waveforms `waveform` reads.
 fn curves<'a>(
+    waveform: &dyn Fn(&HarmonicTrace) -> Option<rebuilt::Waveform>,
     model: &'a HarmonicBalanceModel,
     strip: &Strip,
     settings: &CoefficientSettings,
@@ -142,15 +148,33 @@ fn curves<'a>(
             continue;
         };
         form = *member_form;
+        if form == SignalForm::Value {
+            let waveform = waveform(trace);
+            let key = curve_key(trace, form, settings);
+            out.push(match waveform {
+                Some(waveform) => Curve {
+                    trace,
+                    x: Arc::clone(&waveform.outline.time),
+                    y: Arc::clone(&waveform.outline.value),
+                    extent: waveform.extent,
+                    key: waveform.key,
+                },
+                None => Curve {
+                    trace,
+                    x: Arc::default(),
+                    y: Arc::default(),
+                    extent: None,
+                    key,
+                },
+            });
+            continue;
+        }
         let (x, y): (Vec<f64>, Vec<f64>) = match member_form {
             SignalForm::Phase => trace
                 .lines
                 .iter()
                 .map(|line| (line.frequency, line.phase_degrees()))
                 .unzip(),
-            SignalForm::Value => {
-                rebuild_waveform(&trace.lines, WAVEFORM_PERIODS).unwrap_or_default()
-            }
             _ => {
                 let quantity = trace.quantity();
                 let carrier = carrier(&trace.lines);
@@ -168,23 +192,28 @@ fn curves<'a>(
         };
         out.push(Curve {
             trace,
+            extent: finite_extent(&y),
             x: x.into(),
             y: y.into(),
+            key: curve_key(trace, form, settings),
         });
     }
     (form, out)
 }
 
-/// The finite (lowest, highest) of every curve's ordinate.
-fn extent(curves: &[Curve<'_>]) -> Option<(f64, f64)> {
-    curves
+/// The finite (lowest, highest) of `values`.
+fn finite_extent(values: &[f64]) -> Option<(f64, f64)> {
+    values
         .iter()
-        .flat_map(|curve| curve.y.iter().copied())
+        .copied()
         .filter(|value| value.is_finite())
-        .fold(None, |held, value| match held {
-            None => Some((value, value)),
-            Some((lo, hi)) => Some((f64::min(lo, value), f64::max(hi, value))),
-        })
+        .map(|value| (value, value))
+        .reduce(wider)
+}
+
+/// The two extents as one.
+fn wider(one: (f64, f64), other: (f64, f64)) -> (f64, f64) {
+    (one.0.min(other.0), one.1.max(other.1))
 }
 
 /// A curve's identity in the decimation cache: its trace, what it draws and
@@ -193,7 +222,7 @@ fn curve_key(
     trace: &HarmonicTrace,
     form: SignalForm,
     settings: &CoefficientSettings,
-) -> rspice_results::result_presentation::ResultPart {
+) -> ResultPart {
     let scaled = (form == SignalForm::Magnitude).then(|| {
         (
             settings.scale as u8,
@@ -264,7 +293,8 @@ fn show_strip(
 ) -> Option<plot::PlotResponse> {
     let digits = usize::from(presentation.displayed_significant_digits().get());
     let unit = strip.axes.first().map_or("", |axis| axis.unit.as_str());
-    let (form, curves) = curves(model, strip, settings);
+    let waveform = |trace: &HarmonicTrace| rebuilt::waveform(ui, trace, view.x);
+    let (form, curves) = curves(&waveform, model, strip, settings);
     let legend = curves
         .iter()
         .map(|curve| LegendChip {
@@ -285,13 +315,27 @@ fn show_strip(
         .id_salt(("rspice.results.harmonic-balance.strip", &strip.key))
         .maximizable(false)
         .show(ui);
-    let Some((lo, hi)) = extent(&curves) else {
-        well_hint(ui, "The spectral lines have no finite level to draw");
+    let Some((lo, hi)) = curves.iter().filter_map(|curve| curve.extent).reduce(wider) else {
+        well_hint(
+            ui,
+            if form == SignalForm::Value
+                && curves
+                    .iter()
+                    .any(|curve| curve.x.is_empty() && rebuilt::span(curve.trace).is_some())
+            {
+                "The waveform is being computed from the spectral lines"
+            } else {
+                "The spectral lines have no finite level to draw"
+            },
+        );
         return None;
     };
     let x_max = curves
         .iter()
-        .flat_map(|curve| curve.x.last().copied())
+        .filter_map(|curve| match form {
+            SignalForm::Value => rebuilt::span(curve.trace),
+            _ => curve.x.last().copied(),
+        })
         .fold(0.0_f64, f64::max);
     let fitted_x = match form {
         SignalForm::Value => (0.0, x_max.max(f64::MIN_POSITIVE)),
@@ -369,7 +413,7 @@ fn show_strip(
     for curve in &curves {
         let trace = Trace::new(&curve.x, &curve.y, curve.trace.color)
             .thin()
-            .cache_key(curve_key(curve.trace, form, settings));
+            .cache_key(curve.key);
         spec.traces.push(if form == SignalForm::Value {
             trace
         } else {
@@ -379,11 +423,17 @@ fn show_strip(
     let readout = |x: f64| -> Vec<(String, String)> {
         if form == SignalForm::Value {
             let mut rows = vec![("t".to_owned(), fmt_column_reading(x, "s", digits))];
+            // The lines give the waveform at the cursor itself.
             for curve in &curves {
+                let inside = (0.0..=x_max).contains(&x);
                 rows.push((
                     curve.trace.name.clone(),
                     fmt_column_reading(
-                        presentation.cursor_sample(&curve.x, &curve.y, x),
+                        if inside {
+                            waveform_at(&curve.trace.lines, x)
+                        } else {
+                            f64::NAN
+                        },
                         unit,
                         digits,
                     ),

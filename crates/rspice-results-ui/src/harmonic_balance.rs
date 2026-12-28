@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 mod bar;
 mod details;
+mod rebuilt;
 pub mod recorded_fft;
 pub mod sheet;
 

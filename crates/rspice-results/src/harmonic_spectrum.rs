@@ -4,6 +4,7 @@ use crate::{analysis_type::AnalysisType, waveform::RetainedWaveform};
 
 pub mod lines;
 pub mod settings;
+pub mod waveform;
 
 pub fn spectrum_trace_is_renderable(
     waveform: &RetainedWaveform,

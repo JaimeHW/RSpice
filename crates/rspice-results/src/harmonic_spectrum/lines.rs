@@ -1,10 +1,7 @@
 //! The lines of a coefficient spectrum and what is read from them: the
-//! harmonic each stands for, THD, the intermodulation of two tones and its
-//! intercept, and the time waveform the lines add up to.
-//!
-//! The engine keeps DC as a real value and each line above it as the
-//! physical peak-amplitude phasor, so the waveform is
-//! `x(t) = c₀ + Σ Re(c_k·e^{j2πf_k t})`.
+//! harmonic each stands for, THD, and the intermodulation of two tones and
+//! its intercept. The time waveform the lines add up to is
+//! [`super::waveform`]'s.
 
 use super::settings::{CoefficientQuantity, CoefficientSettings};
 
@@ -275,53 +272,6 @@ impl Intermodulation {
     }
 }
 
-/// How many samples the rebuilt waveform takes per period of its highest
-/// line: enough that a line drawn through them shows its shape.
-const SAMPLES_PER_HIGHEST_PERIOD: f64 = 16.0;
-/// The fewest samples a rebuilt waveform takes, so a waveform of DC and a
-/// fundamental alone still draws a smooth curve.
-const MIN_REBUILT_SAMPLES: usize = 512;
-
-/// The time waveform `lines` add up to, sampled over `periods` periods of
-/// the lowest line above DC (the fundamental of one tone, the beat of two).
-/// `None` without a line above DC.
-#[must_use]
-pub fn rebuild_waveform(lines: &[CoefficientLine], periods: f64) -> Option<(Vec<f64>, Vec<f64>)> {
-    let lowest = lines
-        .iter()
-        .map(|line| line.frequency)
-        .filter(|f| *f > 0.0)
-        .min_by(f64::total_cmp)?;
-    let highest = lines
-        .iter()
-        .map(|line| line.frequency)
-        .max_by(f64::total_cmp)?;
-    let span = periods / lowest;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let wanted = (SAMPLES_PER_HIGHEST_PERIOD * highest * span).ceil() as usize;
-    let samples = wanted.max(MIN_REBUILT_SAMPLES);
-    #[allow(clippy::cast_precision_loss)]
-    let step = span / samples as f64;
-    let time: Vec<f64> = (0..=samples).map(|n| n as f64 * step).collect();
-    let value = time
-        .iter()
-        .map(|&t| {
-            lines
-                .iter()
-                .map(|line| {
-                    if line.frequency > 0.0 {
-                        let (sin, cos) = (std::f64::consts::TAU * line.frequency * t).sin_cos();
-                        line.re * cos - line.im * sin
-                    } else {
-                        line.re
-                    }
-                })
-                .sum()
-        })
-        .collect();
-    Some((time, value))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,26 +353,5 @@ mod tests {
         assert!((oip3 - 20.0).abs() < 1.0e-9, "{oip3}");
         let named = Intermodulation::read(&lines, Some([1.1e6, 1.0e6])).expect("named tones");
         assert_eq!(named, im);
-    }
-
-    /// The rebuilt waveform of DC and a cosine is their sum at every sample.
-    #[test]
-    fn the_lines_rebuild_their_waveform() {
-        let lines = [
-            line(0.0, 0.25, 0.0),
-            line(1.0e3, 1.0, -90.0),
-            line(3.0e3, 0.2, 0.0),
-        ];
-        let (time, value) = rebuild_waveform(&lines, 2.0).expect("a waveform");
-        assert!((time.last().copied().unwrap() - 2.0e-3).abs() < 1.0e-15);
-        for (&t, &v) in time.iter().zip(&value) {
-            let expected = 0.25
-                + (std::f64::consts::TAU * 1.0e3 * t).sin()
-                + 0.2 * (std::f64::consts::TAU * 3.0e3 * t).cos();
-            assert!(
-                (v - expected).abs() < 1.0e-12,
-                "{t}: {v} against {expected}"
-            );
-        }
     }
 }
