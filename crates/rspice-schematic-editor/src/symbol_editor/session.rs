@@ -338,13 +338,38 @@ impl SymbolSelection {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SymbolClipboard {
     pub pins: Vec<rspice_design::symbol::SymbolPin>,
     pub shapes: Vec<rspice_design::symbol::SymbolShape>,
 }
 
+/// What the text of a copied piece of a symbol says it is.
+const TEXT_FORMAT: &str = "rspice-symbol-objects";
+
 impl SymbolClipboard {
+    /// The copy as text another RSpice window can paste.
+    pub fn to_text(&self) -> Result<String, String> {
+        rspice_design::copied_text::write(TEXT_FORMAT, self)
+    }
+
+    /// The copy `text` holds, checked as a symbol is when it is opened, or
+    /// why it cannot be pasted. `None` when it is not the text of a copied
+    /// piece of a symbol.
+    pub fn from_text(text: &str) -> Option<Result<Self, String>> {
+        rspice_design::copied_text::read::<Self>(TEXT_FORMAT, text).map(|read| {
+            read.and_then(|copy| {
+                rspice_design::symbol::SymbolDocument {
+                    pins: copy.pins.clone(),
+                    body: copy.shapes.clone(),
+                    ..Default::default()
+                }
+                .validate()?;
+                Ok(copy)
+            })
+        })
+    }
+
     pub fn is_empty(&self) -> bool {
         self.pins.is_empty() && self.shapes.is_empty()
     }
@@ -993,6 +1018,31 @@ mod tests {
     use super::*;
     use rspice_design::symbol::{SymbolDocument, SymbolPin, SymbolShape};
     use rspice_design_model::{Point, port::PortDirection};
+
+    /// A copied piece of a symbol reads back from its text, checked as a
+    /// symbol is.
+    #[test]
+    fn a_copied_piece_of_a_symbol_reads_back_from_its_text() {
+        let line = |points| SymbolClipboard {
+            pins: vec![SymbolPin::new(
+                "A",
+                PortDirection::In,
+                Some(Point::origin()),
+            )],
+            shapes: vec![SymbolShape::Polyline {
+                points,
+                closed: false,
+                style: Default::default(),
+            }],
+        };
+        let copy = line(vec![Point::new(0, 0), Point::new(10, 0)]);
+        let text = copy.to_text().unwrap();
+        assert_eq!(SymbolClipboard::from_text(&text), Some(Ok(copy)));
+
+        let damaged = line(vec![Point::new(0, 0)]).to_text().unwrap();
+        assert!(SymbolClipboard::from_text(&damaged).is_some_and(|read| read.is_err()));
+        assert_eq!(SymbolClipboard::from_text("A line"), None);
+    }
 
     /// A command refused while something is in flight names what it is, so
     /// a pin name being typed is not called a shape being drawn.

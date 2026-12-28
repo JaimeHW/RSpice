@@ -128,16 +128,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
         input
             .events
             .iter()
-            .filter_map(|event| match event {
-                egui::Event::Key {
-                    key,
-                    pressed: true,
-                    repeat: false,
-                    modifiers,
-                    ..
-                } => Some((*key, *modifiers)),
-                _ => None,
-            })
+            .filter_map(|event| crate::ui::input::key_press(event, input.modifiers))
             .collect::<Vec<_>>()
     });
 
@@ -146,7 +137,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
             break;
         }
         ctx.input_mut(|input| {
-            input.consume_key(modifiers, key);
+            crate::ui::input::consume_keys(input, &[(key, modifiers)], 0);
         });
         if key == Key::Escape {
             cancel_capture(editor);

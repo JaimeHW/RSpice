@@ -153,6 +153,52 @@ fn ordered_same_frame_keydowns_produce_one_multi_stroke_sequence() {
     );
 }
 
+/// The keys that copy, cut and paste are recorded like any other, though the
+/// desktop gives them as Copy, Cut and Paste.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_keys_of_copy_cut_and_paste_can_be_recorded() {
+    for (event, chord) in [
+        (egui::Event::Copy, "Ctrl+C"),
+        (egui::Event::Cut, "Ctrl+X"),
+        (egui::Event::Paste("text".to_owned()), "Ctrl+V"),
+    ] {
+        let ctx = Context::default();
+        let mut editor = ShortcutEditorState::default();
+        editor.open(&ShortcutPreferences::default());
+        editor.recording = Some(ShortcutCaptureTarget {
+            command: ids::SAVE,
+            slot: ShortcutBindingSlot::Primary,
+        });
+        let enter = egui::Event::Key {
+            key: Key::Enter,
+            physical_key: Some(Key::Enter),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        let _ = ctx.run_headless(
+            egui::RawInput {
+                events: vec![event, enter],
+                ..egui::RawInput::default()
+            },
+            |ctx| process_key_capture(ctx, &mut editor, command_registry()),
+        );
+
+        assert_eq!(
+            binding_for_slot(
+                editor.draft.as_ref().unwrap(),
+                ids::SAVE,
+                ShortcutBindingSlot::Primary,
+                egui::os::OperatingSystem::Windows,
+                command_registry(),
+            )
+            .as_deref(),
+            Some(chord)
+        );
+    }
+}
+
 #[test]
 fn editor_draft_cancel_never_mutates_live_profile() {
     let live = ShortcutPreferences::default();

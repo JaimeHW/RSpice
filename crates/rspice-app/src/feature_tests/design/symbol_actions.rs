@@ -130,7 +130,7 @@ fn cut_paste_commands_preserve_order_unique_pin_names_and_undo() {
     // The clipboard's bounds center is (-9, 1); hover wins over viewport center.
     app.state.design.canvas_hover = Some((31.0, 21.0));
     app.state.design.canvas_view_center = Some((100.0, 100.0));
-    app.execute_command_key(ids::PASTE);
+    crate::workbench::commands::tests::paste_by_key(&mut app);
     // The copy floats until a click puts it down: the symbol is as it was,
     // and the canvas draws the copy where the click would put it.
     assert_eq!(

@@ -423,6 +423,19 @@ fn escape_puts_back_what_a_refused_field_held_and_lets_the_reader_leave() {
     assert_eq!(planned_stop(&replay.app), PLANNED_STOP);
 }
 
+/// A field being typed in pastes its own text, though the desktop's Paste
+/// stands for the key of the command that pastes objects.
+#[test]
+fn a_field_with_the_keyboard_keeps_paste() {
+    let mut replay = analyses_page();
+    type_into(&mut replay, "Stop time", "7");
+
+    let shown = replay.frames(vec![Event::Paste("5u".to_owned())]);
+
+    assert_eq!(only(&shown, "Stop time", Role::TextInput).value, "75u");
+    assert!(replay.app.state.design.waiting_paste.is_none());
+}
+
 /// What the Console holds from the plan, oldest first.
 fn plan_lines(app: &RSpiceApp) -> Vec<String> {
     app.state

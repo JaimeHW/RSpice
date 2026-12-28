@@ -1026,8 +1026,15 @@ impl eframe::App for RSpiceApp {
         rspice_app_workbench::workbench::framework::requests::drain(
             self,
             |app| &mut app.state.workbench.outbox,
-            |_, rspice_app_workbench::workbench::framework::requests::ClipboardText(text)| {
-                ctx.copy_text(text)
+            |app, rspice_app_workbench::workbench::framework::requests::ClipboardText(text)| {
+                app.state.workbench.clipboard.put(&ctx, text);
+            },
+        );
+        rspice_app_workbench::workbench::framework::requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |_, rspice_app_workbench::workbench::framework::requests::ReadClipboard| {
+                rspice_app_workbench::workbench::framework::system_clipboard::ask(&ctx);
             },
         );
         rspice_app_workbench::workbench::framework::requests::drain(

@@ -510,6 +510,7 @@ impl PointsTable<'_> {
             .standard_rows()
             .cell_selection()
             .multi_select()
+            .takes_paste(!read_only)
             .max_height(height)
             .reveal_selection(std::mem::take(&mut view.reveal))
             .editing(editor)
@@ -835,8 +836,7 @@ impl PointsTable<'_> {
             }
             PointsOp::AskPaste => {
                 view.paste_asked = Some(ui.ctx().cumulative_frame_nr());
-                ui.ctx()
-                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                rspice_ui_kit::input::request_paste(ui.ctx());
             }
             PointsOp::Paste(text) => match pwl_table::pasted_points(&text) {
                 Ok(points) => {

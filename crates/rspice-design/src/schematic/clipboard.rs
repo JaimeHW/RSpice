@@ -8,7 +8,9 @@ use super::design_note::DesignNote;
 use super::documentation_shape::DocumentationShape;
 use super::net_label::NetLabel;
 use super::probe::SchematicProbe;
+use super::removed_parts::{removed_parts_in_a_copy, removed_placements_among};
 use super::wire::Wire;
+use crate::copied_text;
 use rspice_design_model::Point;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -90,7 +92,65 @@ pub struct CopiedIn {
     pub file: Option<std::path::PathBuf>,
 }
 
+/// What the text of a copy says it is.
+const TEXT_FORMAT: &str = "rspice-schematic-objects";
+
 impl ClipboardData {
+    /// The copy as text another RSpice window can paste. It leaves out which
+    /// project it was made in, so where that is saved goes to no other
+    /// program: a paste of the text meets each stimulus by what it says.
+    pub fn to_text(&self) -> Result<String, String> {
+        if self.copied_in.is_none() {
+            return copied_text::write(TEXT_FORMAT, self);
+        }
+        let mut told = self.clone();
+        told.copied_in = None;
+        copied_text::write(TEXT_FORMAT, &told)
+    }
+
+    /// The copy `text` holds, checked as a drawing file is, or why it cannot
+    /// be pasted. `None` when it is not the text of a copied drawing.
+    pub fn from_text(text: &str) -> Option<Result<Self, String>> {
+        copied_text::read::<Self>(TEXT_FORMAT, text).map(|read| {
+            read.and_then(|copy| {
+                copy.check()?;
+                Ok(copy)
+            })
+        })
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let removed = removed_placements_among(&self.components);
+        if !removed.is_empty() {
+            return Err(removed_parts_in_a_copy(&removed));
+        }
+        let damaged = |what: &str, id: u64| format!("What was copied is damaged: {what} {id}.");
+        if let Some(wire) = self.wires.iter().find(|wire| wire.points.len() < 2) {
+            return Err(damaged("the wire", wire.id));
+        }
+        if let Some(bus) = self.buses.iter().find(|bus| bus.points.len() < 2) {
+            return Err(damaged("the bus", bus.id));
+        }
+        if let Some(note) = self
+            .design_notes
+            .iter()
+            .find(|note| note.validate().is_err())
+        {
+            return Err(damaged("the note", note.id));
+        }
+        if let Some(shape) = self
+            .documentation_shapes
+            .iter()
+            .find(|shape| shape.validate().is_err())
+        {
+            return Err(damaged("the drawn shape", shape.id));
+        }
+        if let Some(probe) = self.probes.iter().find(|probe| probe.validate().is_err()) {
+            return Err(damaged("the probe", probe.id));
+        }
+        Ok(())
+    }
+
     /// Create an empty clipboard
     pub fn new() -> Self {
         Self::default()
@@ -354,6 +414,65 @@ impl ClipboardData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schematic::component_type::ComponentType;
+
+    /// The text of a copy holds the whole copy and not where its project is
+    /// saved, and reads back the same. Text of another program is no copy.
+    #[test]
+    fn a_copy_reads_back_from_its_text() {
+        let mut part = Component::new(3, ComponentType::Resistor, Point::new(100, -10));
+        part.value = "4k7".to_owned();
+        let mut copy = ClipboardData::from_selection(
+            vec![part],
+            vec![Wire::segment(4, Point::new(120, -10), Point::new(200, -10))],
+            vec![Point::new(200, -10)],
+        );
+        copy.copied_in = Some(CopiedIn {
+            project: rspice_vocabulary::product::ProjectId::new(),
+            file: Some("C:/Users/someone/amp.rspiceproj".into()),
+        });
+
+        let text = copy.to_text().unwrap();
+        let read = ClipboardData::from_text(&text).expect("a copy").unwrap();
+
+        assert!(!text.contains("someone"), "{text}");
+        assert_eq!(read.to_text().unwrap(), text);
+        assert_eq!(read.components[0].value, "4k7");
+        assert_eq!((read.count(), read.origin), (3, copy.origin));
+        for other in [
+            "",
+            "R1 out 0 1k",
+            "{\"format\":\"else\",\"version\":1}",
+            "{",
+        ] {
+            assert!(ClipboardData::from_text(other).is_none(), "{other:?}");
+        }
+    }
+
+    /// A copy that cannot be used says why, before anything of it is.
+    #[test]
+    fn a_damaged_or_newer_copy_says_why_it_cannot_be_pasted() {
+        let text = |copy: &ClipboardData| copy.to_text().unwrap();
+        let mut one_point = ClipboardData::default();
+        one_point.wires = vec![Wire::segment(4, Point::new(0, 0), Point::new(20, 0))];
+        one_point.wires[0].points.truncate(1);
+        let newer = text(&ClipboardData::default()).replace("\"version\":1", "\"version\":2");
+        let cut_short =
+            text(&ClipboardData::default()).replace("\"components\":[]", "\"parts\":[]");
+        for (text, reason) in [
+            (text(&one_point), "What was copied is damaged: the wire 4."),
+            (
+                newer,
+                "It was copied in a newer RSpice, whose copies this one cannot read.",
+            ),
+            (cut_short, "What was copied is damaged: missing field"),
+        ] {
+            let refusal = ClipboardData::from_text(&text)
+                .expect("a copy")
+                .unwrap_err();
+            assert!(refusal.starts_with(reason), "{refusal}");
+        }
+    }
 
     #[test]
     fn junction_only_clipboard_is_real_content_with_its_own_origin() {

@@ -141,10 +141,16 @@ struct Desk {
     navigator: bool,
     /// The texts the last frame painted.
     texts: Vec<String>,
+    /// Where the navigator's readout stands.
+    readout: Rect,
+    /// What the last frame put on the platform's clipboard.
+    copied: Option<String>,
 }
 
 /// The one control of the navigator a [`Desk`] may draw.
 const NAVIGATOR_CONTROL: &str = "Navigator control";
+/// The text of the navigator a reader can select.
+const NAVIGATOR_READOUT: &str = "1.144 V";
 
 impl Desk {
     fn new() -> Self {
@@ -165,6 +171,8 @@ impl Desk {
             time: 0.0,
             navigator,
             texts: Vec::new(),
+            readout: Rect::NOTHING,
+            copied: None,
         };
         desk.frame(Vec::new());
         desk.frame(Vec::new());
@@ -176,6 +184,7 @@ impl Desk {
         self.time += 0.02;
         let app = &mut self.app;
         let navigator = self.navigator;
+        let readout = &mut self.readout;
         let output = self.ctx.run_headless(
             RawInput {
                 events,
@@ -193,6 +202,8 @@ impl Desk {
                 if navigator {
                     let panel = egui::Panel::left("navigator").show(ui, |ui| {
                         let _ = ui.button(NAVIGATOR_CONTROL);
+                        let value = egui::Label::new(NAVIGATOR_READOUT).selectable(true);
+                        *readout = ui.add(value).rect;
                     });
                     app.state.workbench.pane_focus.record(
                         ui.ctx(),
@@ -222,6 +233,14 @@ impl Desk {
                 _ => None,
             })
             .collect();
+        self.copied = output
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text.clone()),
+                _ => None,
+            });
         let update = output.platform_output.accesskit_update?;
         update
             .nodes
@@ -264,6 +283,50 @@ impl Desk {
     fn zoom_x_armed(&self) -> bool {
         self.texts.iter().any(|text| text == "zoom X")
     }
+}
+
+/// Copy's key puts the cursor's readout on the clipboard, as Edit > Copy
+/// does, though the desktop gives that key as Copy.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn the_copy_key_copies_the_cursor_readout() {
+    use rspice_app_workbench::workbench::framework::requests::ClipboardText;
+
+    let mut desk = Desk::new();
+    desk.press(Key::ArrowRight, Modifiers::SHIFT);
+    assert!(desk.cursor_a().is_some());
+
+    desk.frame(vec![Event::Copy]);
+
+    let copied = desk.app.state.workbench.outbox.peek::<ClipboardText>();
+    assert!(copied.is_some_and(|ClipboardText(text)| !text.is_empty()));
+}
+
+/// Text selected in a readout beside the plot is what the key copies then,
+/// not the cursor readout.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn text_selected_in_a_readout_is_what_the_copy_key_takes() {
+    use rspice_app_workbench::workbench::framework::requests::ClipboardText;
+
+    let mut desk = Desk::with(peaked_run(), true);
+    desk.press(Key::ArrowRight, Modifiers::SHIFT);
+    let pos = desk.readout.center();
+    let button = |pressed| Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    desk.frame(vec![Event::PointerMoved(pos)]);
+    desk.frame(vec![button(true)]);
+    desk.frame(vec![button(false)]);
+
+    desk.frame(vec![Event::Copy]);
+
+    assert_eq!(desk.copied.as_deref(), Some(NAVIGATOR_READOUT));
+    let copied = desk.app.state.workbench.outbox.peek::<ClipboardText>();
+    assert!(copied.is_none(), "the cursor readout stays where it is");
 }
 
 /// Tab onto the plot, and the Results keys go on acting: Shift+Right takes

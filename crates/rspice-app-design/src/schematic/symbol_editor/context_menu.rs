@@ -23,7 +23,8 @@ use super::interaction::apply_canvas_request;
 use crate::schematic::view::CanvasParts;
 use crate::state::command_catalog::CommandKey;
 use crate::state::{SymbolDocument, SymbolEditorMetadata};
-use crate::workbench::app::actions::{duplicate_selected_symbol_shape, paste_symbol_shape};
+use crate::workbench::app::actions::duplicate_selected_symbol_shape;
+use crate::workbench::app::actions::pasting::{PasteInto, start_paste};
 use crate::workbench::design::commands::DesignCommand;
 use crate::workbench::framework::command_registry::{WorkbenchCommand, ids};
 use crate::workbench::framework::feature::Execute;
@@ -380,17 +381,9 @@ fn availability(state: &CanvasParts<'_>, action: SymbolMenuAction) -> (bool, &'s
             }
         }
         SymbolMenuAction::Copy => selection.is_empty().then_some("select an object"),
-        SymbolMenuAction::Paste => {
-            if read_only {
-                Some("the symbol is read-only")
-            } else {
-                editor
-                    .clipboard
-                    .is_empty()
-                    .then_some("the clipboard is empty")
-            }
+        SymbolMenuAction::Paste | SymbolMenuAction::Tool(_) => {
+            read_only.then_some("the symbol is read-only")
         }
-        SymbolMenuAction::Tool(_) => read_only.then_some("the symbol is read-only"),
         SymbolMenuAction::Fit | SymbolMenuAction::Cancel => None,
         SymbolMenuAction::Finish => {
             (!matches!(editor.tool, SymbolTool::Line | SymbolTool::Polygon)
@@ -435,12 +428,12 @@ fn apply_menu_request(
     let here = Some((f64::from(click.x), f64::from(click.y)));
     let modal_open = state.application_modal_open();
     match request.action {
-        SymbolMenuAction::Paste => paste_symbol_shape(
-            &mut state.design.symbol,
+        SymbolMenuAction::Paste => start_paste(
+            state.design,
             state.model,
             state.workbench,
-            here,
-            None,
+            PasteInto::Symbol,
+            Some(click),
             modal_open,
         ),
         SymbolMenuAction::Duplicate => duplicate_selected_symbol_shape(

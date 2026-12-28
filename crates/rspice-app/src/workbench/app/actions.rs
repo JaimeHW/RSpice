@@ -12,19 +12,22 @@ pub(in crate::workbench) mod file;
 pub(in crate::workbench) mod linked_page;
 pub(in crate::workbench) mod reveal;
 
-use egui::{Context, Popup};
+use egui::text_selection::LabelSelectionState;
+use egui::{Context, Key, Popup};
 
 use crate::workbench::commands::vocabulary::{CommandRegistry, ShellCommand};
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
+use rspice_app_design::workbench::app::actions::pasting::answer_paste;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::{
     KeyFocus, ShortcutEnvironment, ShortcutInputSnapshot, ShortcutResolverState,
     engineering_canvas_has_focus, escape_is_in_use, runtime_command_platform,
 };
 use rspice_app_workbench::workbench::framework::command_registry::ids;
-use rspice_ui_kit::input::{CommandKeys, command_keys_claimed};
+use rspice_app_workbench::workbench::framework::system_clipboard;
+use rspice_ui_kit::input::{CommandKeys, command_keys_claimed, paste_was_requested};
 
 fn shortcut_dispatch_blocked(state: &AppState, ctx: &Context) -> bool {
     state.application_modal_open() || state.workbench.drawer.is_some() || Popup::is_any_open(ctx)
@@ -104,6 +107,7 @@ impl RSpiceApp {
     /// command they name, in that window: a secondary window's keys are its
     /// own, read while its projection is on screen.
     pub(crate) fn dispatch_shortcut_keys(&mut self, ctx: &Context) {
+        self.answer_waiting_paste(ctx);
         self.note_editor_keys(ctx);
         if shortcut_dispatch_blocked(&self.state, ctx) {
             self.state.shortcut_resolver.reset();
@@ -140,7 +144,16 @@ impl RSpiceApp {
                 .active_source_editor
                 .is_some_and(|editor| ctx.memory(|memory| memory.has_focus(editor.id)));
         let focus = key_focus(&self.state, ctx, canvas_focus, source_editor_focus);
-        let snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
+        let mut snapshot = ctx.input(|input| ShortcutInputSnapshot::from_input_state(input, focus));
+        // Text selected in a readout is what Copy and Cut take, and a Paste
+        // chosen in a table's menu goes to that table.
+        if ctx.plugin::<LabelSelectionState>().lock().has_selection() {
+            snapshot.leave(Key::C);
+            snapshot.leave(Key::X);
+        }
+        if paste_was_requested(ctx) {
+            snapshot.leave(Key::V);
+        }
         let injected_now =
             ctx.input(|input| std::time::Duration::from_secs_f64(input.time.max(0.0)));
         let profile = self.state.model.preferences.shortcuts().clone();
@@ -181,6 +194,14 @@ impl RSpiceApp {
         } else {
             None
         };
+        // The key that pastes brings the clipboard's text, which goes to the
+        // Paste it runs and to nothing drawn after it.
+        let brought = (resolution.command == Some(ids::PASTE))
+            .then(|| {
+                let keys = &resolution.consume[..resolution.deferred_start];
+                ctx.input(|input| system_clipboard::brought_with(&input.events, keys))
+            })
+            .flatten();
         let consumed = ctx.input_mut(|input| {
             ShortcutInputSnapshot::consume_keys(
                 input,
@@ -188,6 +209,14 @@ impl RSpiceApp {
                 resolution.deferred_start,
             )
         });
+        if consumed && brought.is_some() {
+            ctx.input_mut(|input| {
+                input
+                    .events
+                    .retain(|event| !matches!(event, egui::Event::Paste(_)));
+            });
+            self.state.workbench.clipboard.brought = brought;
+        }
         // What the chord left in the frame is the editor's to apply.
         self.note_editor_keys(ctx);
         // A key has no behaviour of its own once it has been resolved: the
@@ -198,6 +227,7 @@ impl RSpiceApp {
         // above.
         if consumed && let Some(command) = resolution.command {
             self.execute_command_key(command);
+            self.state.workbench.clipboard.brought = None;
             if self.state.workbench.command_palette.open
                 && let Some(input) = palette_input
             {
@@ -207,6 +237,24 @@ impl RSpiceApp {
                 self.state.shortcut_resolver.reset();
             }
         }
+    }
+
+    /// Carry out a Paste that waited for the platform's clipboard, once it
+    /// has answered.
+    fn answer_waiting_paste(&mut self, ctx: &Context) {
+        let Some(answer) = system_clipboard::answer(ctx) else {
+            return;
+        };
+        let modal_open = self.state.application_modal_open();
+        let state = &mut self.state;
+        answer_paste(
+            ctx,
+            &mut state.design,
+            &mut state.model,
+            &mut state.workbench,
+            &answer,
+            modal_open,
+        );
     }
 
     /// Help's key while a dialog holds the keyboard: it still opens the

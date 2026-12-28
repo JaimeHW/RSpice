@@ -35,6 +35,16 @@ use rspice_app_state::state::{ComponentType, Tool};
 use rspice_app_state::state::{SimulationPage, VerificationPage};
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
 
+/// Paste as its key runs it while the platform's clipboard holds no text:
+/// what Copy kept in this window.
+pub(crate) fn paste_by_key(app: &mut RSpiceApp) {
+    use rspice_app_workbench::workbench::framework::command_registry::ids;
+    use rspice_app_workbench::workbench::framework::system_clipboard::ClipboardAnswer;
+
+    app.state.workbench.clipboard.brought = Some(ClipboardAnswer::NoText);
+    app.execute_command_key(ids::PASTE);
+}
+
 fn app_with_selected_authored_symbol() -> RSpiceApp {
     use rspice_app_state::state::{
         Cell, Component, Library, LibraryCellInstance, Point, PortDirection, PortSpec,

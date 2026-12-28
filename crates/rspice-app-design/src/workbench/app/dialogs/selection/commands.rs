@@ -26,6 +26,7 @@ use rspice_design::hierarchy::HierarchySource;
 use rspice_design::schematic::clipboard::ClipboardData;
 use rspice_design::stimulus_library::exchange::{Arrival, ClashChoice};
 
+use crate::workbench::app::actions::pasting::offer_copy;
 use crate::workbench::app::actions::stimulus::exchange as stimulus_exchange;
 use crate::workbench::app::actions::workspace::{
     capture_active_schematic_selection, sync_active_schematic,
@@ -137,6 +138,7 @@ pub fn cut_schematic_selection(
     }
     // The clipboard changes only once the cut has landed.
     *clipboard = copy;
+    offer_copy(clipboard.to_text(), wb);
     sync_active_schematic(model, wb);
 
     wb.prompt(match open_nets {
@@ -266,9 +268,8 @@ pub fn paste_schematic_clipboard_at(
 /// Why a paste of `clipboard` into the active cell view is refused before
 /// anything floats: the stimuli its sources follow cannot come into a
 /// read-only project, or it holds an instance of the cell being edited,
-/// which cannot contain itself. Nothing changes here: Paste and the
-/// canvas's Paste here are greyed with it.
-pub fn schematic_paste_refusal(model: &Model, clipboard: &ClipboardData) -> Option<String> {
+/// which cannot contain itself. Nothing changes here.
+fn schematic_paste_refusal(model: &Model, clipboard: &ClipboardData) -> Option<String> {
     if let Some(refusal) = model.stimuli_refusal()
         && stimulus_exchange::stimuli_a_paste_brings(model, clipboard)
             .iter()
@@ -300,17 +301,18 @@ pub fn paste_bringing(
     )
 }
 
-/// Float the app's clipboard at the pointer, or at the middle of the view,
-/// and say on the prompt line why nothing floats when nothing does.
+/// Float the app's clipboard at `at`, or at the pointer, or at the middle of
+/// the view, and say on the prompt line why nothing floats when nothing does.
 pub fn paste_schematic_clipboard(
     design: FloatingCopyParts<'_>,
     model: &mut Model,
     wb: &mut WorkbenchSession,
+    at: Option<Point>,
 ) {
-    let anchor = design.paste_anchor(model);
+    let anchor = at.unwrap_or_else(|| design.paste_anchor(model));
     match paste_schematic_clipboard_at(design, model, wb, anchor) {
         Ok(true) => {}
-        Ok(false) => wb.prompt("Nothing to paste."),
+        Ok(false) => wb.prompt_warning("Nothing was pasted."),
         Err(reason) => wb.prompt_warning(reason),
     }
 }

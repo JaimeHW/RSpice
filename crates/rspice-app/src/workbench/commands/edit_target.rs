@@ -186,7 +186,12 @@ impl RSpiceApp {
             | WorkbenchCommand::Copy
             | WorkbenchCommand::Duplicate
             | WorkbenchCommand::Delete => "select an editable object",
-            WorkbenchCommand::Paste => "clipboard has no compatible content",
+            WorkbenchCommand::Paste
+                if active_schematic_editor(self) || active_symbol_editor(self) =>
+            {
+                "the drawing is read-only"
+            }
+            WorkbenchCommand::Paste => "open a schematic or symbol",
             WorkbenchCommand::DeselectAll | WorkbenchCommand::ZoomToSelection => {
                 "nothing is selected"
             }

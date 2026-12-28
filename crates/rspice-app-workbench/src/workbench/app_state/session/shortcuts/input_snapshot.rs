@@ -56,7 +56,7 @@ pub struct ShortcutInputSnapshot {
 impl ShortcutInputSnapshot {
     pub fn from_input_state(input: &InputState, focus: KeyFocus) -> Self {
         Self {
-            key_presses: collect_key_presses(&input.events),
+            key_presses: collect_key_presses(&input.events, input.modifiers, focus),
             focus,
         }
     }
@@ -95,10 +95,17 @@ impl ShortcutInputSnapshot {
         )
     }
 
+    /// Leave the presses of `key` held with Command to what acts on them
+    /// itself this frame.
+    pub fn leave(&mut self, key: Key) {
+        self.key_presses
+            .retain(|press| press.key != key || !press.modifiers.command);
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn held_for_test(events: &[Event], focus: KeyFocus) -> Self {
         Self {
-            key_presses: collect_key_presses(events),
+            key_presses: collect_key_presses(events, Modifiers::NONE, focus),
             focus,
         }
     }
@@ -109,22 +116,18 @@ impl ShortcutInputSnapshot {
     }
 }
 
-fn collect_key_presses(events: &[Event]) -> Vec<ShortcutKeyPress> {
+/// The presses in `events`. Copy, Cut and Paste stand for their keys, except
+/// where a field that holds the keyboard acts on them itself.
+fn collect_key_presses(
+    events: &[Event],
+    held: Modifiers,
+    focus: KeyFocus,
+) -> Vec<ShortcutKeyPress> {
     events
         .iter()
-        .filter_map(|event| match event {
-            Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } => Some(ShortcutKeyPress {
-                key: *key,
-                modifiers: *modifiers,
-            }),
-            _ => None,
-        })
+        .filter(|event| focus != KeyFocus::Owner || matches!(event, Event::Key { .. }))
+        .filter_map(|event| crate::ui::input::key_press(event, held))
+        .map(|(key, modifiers)| ShortcutKeyPress { key, modifiers })
         .collect()
 }
 

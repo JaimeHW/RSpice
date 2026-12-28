@@ -239,6 +239,9 @@ pub struct DesignState {
     /// brings them into another, as the schematic clipboard does. Never
     /// persisted.
     pub stimulus_clipboard: Option<String>,
+    /// A Paste waiting for the platform's clipboard to say what it holds.
+    /// Never persisted.
+    pub waiting_paste: Option<crate::workbench::app::actions::pasting::WaitingPaste>,
     /// The net each hierarchy occurrence lights under "Selected net across
     /// hierarchy", keyed by root cell view and instance path. One master
     /// placed twice has one editor session, so the session cannot hold it.

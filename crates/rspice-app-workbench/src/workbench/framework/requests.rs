@@ -623,6 +623,14 @@ impl Request for ClipboardText {
     const DRAIN: Drain = Drain::AfterLiveSession;
 }
 
+/// Ask the platform clipboard for its text, for a Paste no key brought.
+#[derive(Clone, Debug)]
+pub struct ReadClipboard;
+
+impl Request for ReadClipboard {
+    const DRAIN: Drain = Drain::AfterLiveSession;
+}
+
 /// Put this picture on the platform clipboard.
 #[derive(Clone, Debug)]
 pub struct ClipboardImage(pub egui::ColorImage);

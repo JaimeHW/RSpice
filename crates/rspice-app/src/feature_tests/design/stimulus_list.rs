@@ -302,7 +302,7 @@ fn copy_and_paste_carry_a_stimulus_to_another_project() {
 
     app.state.create_new_project();
     app.state.workbench.activate(Workspace::Stimulus);
-    app.execute_command_key(ids::PASTE);
+    crate::workbench::commands::tests::paste_by_key(&mut app);
 
     let brought = held(&app, "bridge_cal_step").expect("Paste brought the stimulus");
     assert_eq!(

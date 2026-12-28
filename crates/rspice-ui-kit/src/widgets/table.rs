@@ -1375,6 +1375,7 @@ pub struct DataTable<'a> {
     band_words: Option<&'a mut BandWords<'a>>,
     cell_selection: bool,
     multi: bool,
+    pastes: bool,
     /// The room before the first column's words that the selection marks
     /// take under a coarse pointer; none elsewhere.
     lead_gutter: f32,
@@ -1844,6 +1845,7 @@ impl<'a> DataTable<'a> {
             band_words: None,
             cell_selection: false,
             multi: false,
+            pastes: false,
             lead_gutter: 0.0,
             edge: TABLE_EDGE_INSET,
             trailing: TABLE_EDGE_INSET,
@@ -2059,6 +2061,14 @@ impl<'a> DataTable<'a> {
     /// selected row keeps the selection, so its menu acts on all of them.
     pub fn multi_select(mut self) -> Self {
         self.multi = true;
+        self
+    }
+
+    /// The caller pastes into the table while it holds the keyboard, so the
+    /// key that pastes is the table's own then, as Copy is.
+    #[must_use]
+    pub fn takes_paste(mut self, pastes: bool) -> Self {
+        self.pastes = pastes;
         self
     }
 
@@ -2607,7 +2617,11 @@ impl<'a> DataTable<'a> {
             crate::input::claim_command_keys(
                 ui.ctx(),
                 table_id,
-                crate::input::CommandKeys::Only(&[Key::A, Key::C]),
+                crate::input::CommandKeys::Only(if self.pastes {
+                    &[Key::A, Key::C, Key::V]
+                } else {
+                    &[Key::A, Key::C]
+                }),
             );
             // A menu or a list open over the table owns the keyboard: the
             // table reads none of its keys until it closes.

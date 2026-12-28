@@ -1184,8 +1184,8 @@ fn cut_paste_and_mirror_vertically_rows_run_their_commands() {
     }
     assert!(action_availability(ContextAction::Cut, &app.state).0);
     assert!(
-        !action_availability(ContextAction::Paste, &app.state).0,
-        "nothing has been copied yet"
+        action_availability(ContextAction::Paste, &app.state).0,
+        "another window may have copied something"
     );
 
     run_context_action(
@@ -1201,6 +1201,8 @@ fn cut_paste_and_mirror_vertically_rows_run_their_commands() {
 
     let click = Point::new(200, 100);
     let offset = click - app.state.design.schematic_clipboard.origin;
+    app.state.workbench.clipboard.brought =
+        Some(rspice_app_workbench::workbench::framework::system_clipboard::ClipboardAnswer::NoText);
     run_context_action(&mut app, ContextAction::Paste, click, &symbol_context);
     assert!(rspice_app_design::workbench::app::dialogs::selection::commands::floating::place_floating_paste(
         &mut app.state.design.floating_paste,

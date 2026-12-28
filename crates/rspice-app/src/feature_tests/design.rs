@@ -13,6 +13,7 @@ mod canvas;
 mod canvas_input;
 mod canvas_keyboard;
 mod canvas_shortcuts;
+mod clipboard_keys;
 mod context_menu;
 mod create_array;
 mod create_symbol_drawn;

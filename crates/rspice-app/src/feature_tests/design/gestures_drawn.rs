@@ -543,7 +543,7 @@ fn float_a_pasted_resistor(fixture: &mut Fixture, x: f32) {
         )],
         true,
     );
-    fixture.app.execute_command_key(ids::PASTE);
+    crate::workbench::commands::tests::paste_by_key(&mut fixture.app);
 }
 
 /// Paste floats the copy under the pointer: nothing lands until the click,

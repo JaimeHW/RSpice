@@ -29,6 +29,7 @@ use rspice_schematic_editor::view::navigation::ZoomRequest;
 
 use crate::state::ViewType;
 use crate::state::stimulus_library::definition::StimulusId;
+use crate::workbench::app::actions::pasting::{PasteInto, offer_copy, start_paste};
 use crate::workbench::app::actions::stimulus;
 use crate::workbench::app::actions::workspace::history::tolerance_step_comes_first;
 use crate::workbench::app::actions::workspace::symbol_in_place::{
@@ -41,18 +42,16 @@ use crate::workbench::app::actions::workspace::{
 };
 use crate::workbench::app::actions::{
     cancel_symbol_gesture, copy_selected_symbol_shape, delete_selected_symbol_item,
-    duplicate_selected_symbol_shape, paste_symbol_shape, select_all_symbol_items,
+    duplicate_selected_symbol_shape, select_all_symbol_items,
 };
 use crate::workbench::app::dialogs::selection::commands::{
-    schematic_paste_refusal, schematic_selection_has_deletable_object,
-    schematic_selection_has_duplicable_object, schematic_selection_has_live_object,
-    select_all_refusal,
+    schematic_selection_has_deletable_object, schematic_selection_has_duplicable_object,
+    schematic_selection_has_live_object, select_all_refusal,
 };
 use crate::workbench::app::{
     cancel_armed_move_selection_in, cancel_armed_stretch_selection_in, cancel_floating_paste_in,
     copy_active_schematic_selection, cut_schematic_selection, delete_schematic_selection,
-    duplicate_schematic_selection, paste_schematic_clipboard, return_to_array_form,
-    select_all_schematic_objects,
+    duplicate_schematic_selection, return_to_array_form, select_all_schematic_objects,
 };
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::command_registry::ids;
@@ -458,35 +457,22 @@ fn can_copy(reads: &Reads<'_, DesignFeature>) -> bool {
 
 fn can_paste(reads: &Reads<'_, DesignFeature>) -> bool {
     if in_stimulus_library(reads) {
-        reads.model.stimuli_refusal().is_none() && reads.state.stimulus_clipboard.is_some()
+        reads.model.stimuli_refusal().is_none()
     } else if symbol_editor(reads.wb.workspace, reads.model) {
-        !reads.model.active_view_read_only() && !reads.state.symbol.editor.clipboard.is_empty()
+        !reads.model.active_view_read_only()
     } else {
         !reads.model.drawing_in_front_read_only()
-            && !reads.state.schematic_clipboard.is_empty()
-            && schematic_paste_refusal(reads.model, &reads.state.schematic_clipboard).is_none()
     }
 }
 
-/// Why Paste refuses what the clipboard holds: stimuli into a read-only
-/// project, or an instance of the cell being edited into that cell. An
-/// empty clipboard and a read-only drawing keep the shell's sentences.
+/// Why Paste is refused before the clipboard is read: a read-only project
+/// takes no stimuli. A read-only drawing keeps the shell's sentence. What
+/// the clipboard holds is known, and refused, once it is read.
 fn paste_refusal(reads: &Reads<'_, DesignFeature>) -> Option<String> {
-    if in_stimulus_library(reads) {
-        reads
-            .state
-            .stimulus_clipboard
-            .as_ref()
-            .and(reads.model.stimuli_refusal())
-            .map(str::to_owned)
-    } else if symbol_editor(reads.wb.workspace, reads.model)
-        || reads.model.drawing_in_front_read_only()
-        || reads.state.schematic_clipboard.is_empty()
-    {
-        None
-    } else {
-        schematic_paste_refusal(reads.model, &reads.state.schematic_clipboard)
-    }
+    in_stimulus_library(reads)
+        .then(|| reads.model.stimuli_refusal())
+        .flatten()
+        .map(str::to_owned)
 }
 
 fn can_duplicate(reads: &Reads<'_, DesignFeature>) -> bool {
@@ -619,38 +605,22 @@ fn copy_selection(cx: &mut Cx<'_, DesignFeature>) {
         }
     } else {
         cx.model.retain_selection_on_active_sheet();
-        copy_active_schematic_selection(&mut cx.state.schematic_clipboard, cx.model);
+        if copy_active_schematic_selection(&mut cx.state.schematic_clipboard, cx.model) {
+            offer_copy(cx.state.schematic_clipboard.to_text(), cx.wb);
+        }
     }
 }
 
 fn paste_clipboard(cx: &mut Cx<'_, DesignFeature>) {
-    if cx.wb.workspace == Workspace::Stimulus {
-        let state = &mut *cx.state;
-        let clipboard = state.stimulus_clipboard.clone();
-        stimulus::paste_stimuli(
-            clipboard.as_deref(),
-            &mut state.stimulus_exchange,
-            crate::workbench::app::actions::stimulus::LibraryParts {
-                selection: &mut state.selected_stimulus_definition,
-                editor: &mut state.stimulus_editor,
-                browser: &mut state.stimulus_browser,
-            },
-            cx.model,
-            cx.wb,
-        );
+    let into = if cx.wb.workspace == Workspace::Stimulus {
+        PasteInto::StimulusLibrary
     } else if symbol_editor(cx.wb.workspace, cx.model) {
-        let modal_open = cx.application_modal_open();
-        paste_symbol_shape(
-            &mut cx.state.symbol,
-            cx.model,
-            cx.wb,
-            cx.state.canvas_hover,
-            cx.state.canvas_view_center,
-            modal_open,
-        );
+        PasteInto::Symbol
     } else {
-        paste_schematic_clipboard(cx.state.floating_copy_parts(), cx.model, cx.wb);
-    }
+        PasteInto::Schematic
+    };
+    let modal_open = cx.application_modal_open();
+    start_paste(cx.state, cx.model, cx.wb, into, None, modal_open);
 }
 
 fn duplicate_selection(cx: &mut Cx<'_, DesignFeature>) {

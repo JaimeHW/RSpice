@@ -4,6 +4,8 @@
 //! The engine still runs every code model on a deck's A-cards; only the
 //! schematic parts that placed them are gone.
 
+use super::component::Component;
+
 /// One removed part: the name a file stored it under, the name it was shown
 /// by, and what replaces it, written to follow "use".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,9 +333,23 @@ pub fn removed_placements(file: &serde_json::Value) -> Vec<RemovedPlacement> {
 pub fn removed_placements_in<'a>(
     documents: impl IntoIterator<Item = &'a super::document::SchematicDocument>,
 ) -> Vec<RemovedPlacement> {
-    let found = documents
+    placements_of_removed_models(
+        documents
+            .into_iter()
+            .flat_map(|document| &document.components),
+    )
+}
+
+/// Every placement of a removed code model among `components`.
+pub fn removed_placements_among(components: &[Component]) -> Vec<RemovedPlacement> {
+    placements_of_removed_models(components)
+}
+
+fn placements_of_removed_models<'a>(
+    components: impl IntoIterator<Item = &'a Component>,
+) -> Vec<RemovedPlacement> {
+    let found = components
         .into_iter()
-        .flat_map(|document| &document.components)
         .filter_map(|component| {
             let binding = component.library_cell.as_ref()?;
             let part = removed_code_model(&binding.library, &binding.cell, &binding.view)?;
@@ -397,6 +413,27 @@ pub fn removed_parts_refusal(contents: &str) -> Option<String> {
 /// opened or changed, how to open it, and what each part was and what
 /// replaces it, the placements of one part in one sentence.
 pub fn removed_parts_message(placements: &[RemovedPlacement]) -> String {
+    with_replacements(
+        "This file was not opened because it uses parts RSpice no longer has, and it was not \
+         changed. To open it, delete those parts in the earlier version of RSpice that saved \
+         it and save the file, then open it here and place their replacements.",
+        placements,
+    )
+}
+
+/// What a reader is told of a copy holding removed parts, as
+/// [`removed_parts_message`] tells it of a file.
+pub fn removed_parts_in_a_copy(placements: &[RemovedPlacement]) -> String {
+    with_replacements(
+        "The copy uses parts this RSpice no longer has. Copy the rest without them, and place \
+         their replacements here.",
+        placements,
+    )
+}
+
+/// `opening`, then what each part was and what replaces it, the placements
+/// of one part in one sentence.
+fn with_replacements(opening: &str, placements: &[RemovedPlacement]) -> String {
     let mut by_part: Vec<(&RemovedPart, Vec<&str>)> = Vec::new();
     for placement in placements {
         match by_part.iter_mut().find(|(part, _)| *part == placement.part) {
@@ -404,11 +441,7 @@ pub fn removed_parts_message(placements: &[RemovedPlacement]) -> String {
             None => by_part.push((placement.part, vec![&placement.reference])),
         }
     }
-    let mut message = String::from(
-        "This file was not opened because it uses parts RSpice no longer has, and it was not \
-         changed. To open it, delete those parts in the earlier version of RSpice that saved \
-         it and save the file, then open it here and place their replacements.",
-    );
+    let mut message = opening.to_owned();
     for (part, references) in by_part {
         let (verb, place) = if references.len() == 1 {
             ("was", "its")

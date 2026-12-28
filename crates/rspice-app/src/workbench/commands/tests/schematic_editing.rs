@@ -1458,7 +1458,7 @@ fn a_pasted_wire_ending_inside_another_splits_it_and_dots_the_t() {
     let stub = Wire::segment(2, Point::new(300, 0), Point::new(300, 50));
     let mut app = app_with_copied_wire(vec![through.clone(), stub.clone()], 2, (10.0, 5.0));
 
-    app.execute_command_key(ids::PASTE);
+    super::paste_by_key(&mut app);
     assert!(rspice_app_design::workbench::app::dialogs::selection::commands::floating::place_floating_paste(
         &mut app.state.design.floating_paste,
         &mut app.state.model,
@@ -1523,7 +1523,7 @@ fn a_pasted_pin_landing_inside_a_wire_splits_it() {
     let target = Point::new(100 - left.x, 100 - left.y);
     app.state.design.canvas_hover = Some((f64::from(target.x) / grid, f64::from(target.y) / grid));
 
-    app.execute_command_key(ids::PASTE);
+    super::paste_by_key(&mut app);
     assert!(rspice_app_design::workbench::app::dialogs::selection::commands::floating::place_floating_paste(
         &mut app.state.design.floating_paste,
         &mut app.state.model,
@@ -1622,7 +1622,7 @@ fn a_copy_in_one_cell_pastes_into_another_with_its_coupling() {
         "a copy from cell A pastes here"
     );
 
-    app.execute_command_key(ids::PASTE);
+    super::paste_by_key(&mut app);
     assert!(rspice_app_design::workbench::app::dialogs::selection::commands::floating::place_floating_paste(
         &mut app.state.design.floating_paste,
         &mut app.state.model,

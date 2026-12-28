@@ -843,6 +843,9 @@ pub struct WorkbenchSession {
     /// waiting for the frame point that takes each. Runtime-only: a request
     /// is an intent of this process, never session or project data.
     pub outbox: crate::workbench::framework::requests::Outbox,
+    /// What this window last put on the platform's clipboard, and what the
+    /// key that pastes brought. Runtime-only.
+    pub clipboard: crate::workbench::framework::system_clipboard::SystemClipboard,
     /// The pick on the schematic a field asked for, and the names it gave
     /// that their fields have not taken yet. Runtime-only.
     pub schematic_pick: super::schematic_pick::SchematicPick,
@@ -930,6 +933,7 @@ impl Default for WorkbenchSession {
             active_source_editor: None,
             pane_focus: Default::default(),
             outbox: Default::default(),
+            clipboard: Default::default(),
             schematic_pick: Default::default(),
             design_dock_page: DesignDockPage::Inspector,
         }

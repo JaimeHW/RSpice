@@ -1,6 +1,7 @@
 //! App authority, history and publication for symbol editor commands.
 
 use crate::state::Point;
+use crate::workbench::app::actions::pasting::offer_copy;
 use crate::workbench::app::actions::workspace::deny_read_only_edit;
 use crate::workbench::app::actions::workspace::symbol_document::{
     SymbolUiState, active_symbol_ports, finish_symbol_parent_edit,
@@ -126,6 +127,7 @@ pub fn copy_selected_symbol_shape(
     wb: &mut WorkbenchSession,
 ) {
     if let Some(clipboard) = selected_symbol_items(symbol, model, wb) {
+        offer_copy(clipboard.to_text(), wb);
         symbol.editor.clipboard = clipboard;
     }
 }
@@ -386,6 +388,7 @@ pub fn apply_symbol_edit_request(
     let capabilities = SymbolEditCapabilities {
         edit: !model.schematic_edit_read_only(),
     };
+    let cuts = matches!(request.action, SymbolEditAction::Delete { cut: true });
     let naming = match &request.action {
         SymbolEditAction::RenamePlacedPin { pin, name } => Some((pin.clone(), name.clone())),
         _ => None,
@@ -407,6 +410,9 @@ pub fn apply_symbol_edit_request(
         if !folded {
             record_symbol_edit(symbol, model, &before, &outcome.step);
         }
+    }
+    if cuts && outcome.changed {
+        offer_copy(symbol.editor.clipboard.to_text(), wb);
     }
     if outcome.changed {
         let stored = match metadata {

@@ -365,7 +365,7 @@ fn paste_selection_moved_by(state: &mut DesignTestHost, offset: Point) -> bool {
     let origin = state.design.schematic_clipboard.origin;
     let anchor = Point::new(origin.x + offset.x, origin.y + offset.y);
     assert!(
-        crate::workbench::app::paste_schematic_clipboard_at(
+        crate::workbench::app::dialogs::selection::commands::paste_schematic_clipboard_at(
             state.design.floating_copy_parts(),
             &mut state.model,
             &mut state.workbench,

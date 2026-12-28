@@ -1116,6 +1116,7 @@ fn duplicate_and_delete_rows_run_the_real_undoable_commands() {
 /// dotted, and one undo takes the paste and its wiring back.
 #[test]
 fn a_paste_joins_wiring_on_its_own_sheet_only() {
+    use crate::workbench::app::dialogs::selection::commands::paste_schematic_clipboard_at;
     use rspice_design::schematic::clipboard::ClipboardData;
 
     let mut state = DesignTestHost::default();

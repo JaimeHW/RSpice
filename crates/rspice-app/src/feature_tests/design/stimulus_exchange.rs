@@ -487,7 +487,7 @@ fn a_follower_pasted_into_another_project_brings_its_stimulus_under_a_new_id() {
             .stimulus_library
             .is_empty()
     );
-    app.execute_command_key(ids::PASTE);
+    crate::workbench::commands::tests::paste_by_key(&mut app);
     assert!(place_floating_paste(
         &mut app.state.design.floating_paste,
         &mut app.state.model,
@@ -543,7 +543,7 @@ fn a_follower_pasted_in_its_own_project_keeps_its_link() {
         .selection
         .select_only_component(drive);
     app.execute_command_key(ids::COPY);
-    app.execute_command_key(ids::PASTE);
+    crate::workbench::commands::tests::paste_by_key(&mut app);
     assert!(place_floating_paste(
         &mut app.state.design.floating_paste,
         &mut app.state.model,

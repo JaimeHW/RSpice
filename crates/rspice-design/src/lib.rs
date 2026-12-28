@@ -2,6 +2,7 @@
 
 pub mod configuration_set;
 pub mod connectivity;
+pub mod copied_text;
 pub mod deck;
 pub mod drc;
 pub mod fast_hash;
