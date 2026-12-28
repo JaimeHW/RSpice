@@ -76,6 +76,29 @@ enum Factor {
     Scalar(f64),
     Slope(ScaledValue, bool),
     Action(Cut, ScaledValue),
+    Primal,
+}
+
+impl Factor {
+    fn scaled(self, x: f64, divide: bool) -> Option<Self> {
+        let Self::Slope(gain, wide) = self else {
+            return matches!(self, Self::Primal).then_some(Self::Primal);
+        };
+        let x = ScaledValue::new(x);
+        let gain = if divide {
+            gain.divide(x)
+        } else {
+            gain.multiply(x)
+        };
+        Some(Self::Slope(gain, wide || !gain.is_regular()))
+    }
+
+    fn product(left: Self, right: Self) -> Option<Self> {
+        match (left, right) {
+            (Self::Scalar(x), value) | (value, Self::Scalar(x)) => value.scaled(x, false),
+            _ => None,
+        }
+    }
 }
 
 /// Track only an unbranched product of a single solver direction and
@@ -126,35 +149,64 @@ fn direct_product(
             PushConst(v) => Some(Scalar(v)),
             PushParam(i) => parameters.get(i).copied().map(Scalar),
             PushVariable(i) => slots.get(i).copied().flatten(),
+            PushVoltage(..) | PushBranchCurrent(_) | PushInternalVoltage(_) => Some(Primal),
             Neg => match stack.pop() {
+                Some(Scalar(x)) => Some(Scalar(-x)),
                 Some(Slope(v, w)) => Some(Slope(v.negated(), w)),
                 _ => None,
             },
             Mul | Div => match (stack.pop(), stack.pop()) {
-                (Some(Scalar(x)), Some(Slope(v, w))) => {
-                    let factor = ScaledValue::new(x);
-                    let next = if matches!(op, Mul) {
-                        v.multiply(factor)
-                    } else {
-                        v.divide(factor)
-                    };
-                    Some(Slope(next, w || !next.is_regular()))
-                }
-                (Some(Slope(v, w)), Some(Scalar(x))) if matches!(op, Mul) => {
-                    let next = v.multiply(ScaledValue::new(x));
-                    Some(Slope(next, w || !next.is_regular()))
-                }
+                (Some(Scalar(x)), Some(left)) if matches!(op, Div) => left.scaled(x, true),
+                (Some(right), Some(left)) if matches!(op, Mul) => Factor::product(left, right),
                 _ => None,
             },
-            DdtDerivativeState(k) | IdtDerivativeState(k) => {
-                let site = if matches!(op, DdtDerivativeState(_)) {
-                    Cut::Derivative(k)
-                } else {
-                    stack.pop();
-                    Cut::Integral(Some(k))
+            // A negative parameter can leave the zero term of the product
+            // rule explicit. Follow the only live term, never a sum.
+            SumProductsDiv(2) if stack.len() >= 5 => {
+                let i = stack.len() - 5;
+                let live = match stack[i..] {
+                    [Scalar(0.), Primal | Scalar(_), a, b, Scalar(1.)]
+                    | [a, b, Scalar(0.), Primal | Scalar(_), Scalar(1.)] => Factor::product(a, b),
+                    _ => None,
+                };
+                stack.truncate(i);
+                live
+            }
+            DdtDerivativeState(_)
+            | IdtDerivativeState(_)
+            | LaplaceStateDerivative(_)
+            | ZiStateDerivative(_)
+            | AbsDelayStateDerivative(_)
+            | AbsDelayStateDerivativeMax(_) => {
+                let (site, preceding) = match *op {
+                    DdtDerivativeState(k) => (Cut::Derivative(k), 1),
+                    IdtDerivativeState(k) => {
+                        stack.pop();
+                        (Cut::Integral(Some(k)), 1)
+                    }
+                    LaplaceStateDerivative(k) => (Cut::Laplace(k), 0),
+                    ZiStateDerivative(layout) => {
+                        stack.pop();
+                        (
+                            Cut::Zi(layout.filter_id),
+                            layout.checked_operand_count()? - 2,
+                        )
+                    }
+                    AbsDelayStateDerivative(buffer) | AbsDelayStateDerivativeMax(buffer) => {
+                        if matches!(op, AbsDelayStateDerivativeMax(_)) {
+                            stack.pop();
+                        }
+                        stack.pop();
+                        let Some(Scalar(delay)) = stack.pop() else {
+                            stack.clear();
+                            continue;
+                        };
+                        (Cut::Delay { buffer, delay }, 1)
+                    }
+                    _ => unreachable!(),
                 };
                 let value = stack.pop();
-                stack.pop();
+                stack.truncate(stack.len().saturating_sub(preceding));
                 match value {
                     Some(Slope(v, true)) if v.is_finite() && !v.is_zero() => Some(Action(site, v)),
                     _ => None,

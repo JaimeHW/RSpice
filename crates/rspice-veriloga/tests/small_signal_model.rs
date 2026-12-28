@@ -664,6 +664,23 @@ fn stacked_input_gains_keep_their_range_until_after_the_operator() {
 fn products_outside_the_probe_range_reach_nested_operators() {
     for (input, omega, expected) in [
         ("ddt(ddt(a*(a*(a*V(p,q)))))", 1e300, -1e-150),
+        ("ddt(ddt(-a*(a*(a*V(p,q)))))", 1e300, 1e-150),
+        ("ddt(ddt(V(p,q)*(-a)*a*a))", 1e300, 1e-150),
+        (
+            "ddt(ddt(laplace_nd(V(p,q)*a*a*a,'{1},'{1})))",
+            1e300,
+            -1e-150,
+        ),
+        (
+            "ddt(ddt(zi_nd(V(p,q)*a*a*a,'{1},'{1},1,0.25)))",
+            1e300,
+            -1e-150,
+        ),
+        (
+            "ddt(ddt(absdelay(V(p,q)*a*a*a,1e-300)))",
+            1e300,
+            -1e-150 * 1_f64.cos(),
+        ),
         ("ddt(ddt(V(p,q)/b/b/b))", 1e300, -1e-150),
         ("ddt(ddt(1e-250*(1e-250*(1e-250*V(p,q)))))", 1e300, -1e-150),
         ("idt(idt(V(p,q)*b*b*b,0),0)", 1e300, -1e150),
