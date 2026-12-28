@@ -1462,7 +1462,7 @@ fn eno1d_eval_with_scratch(
         }
         stencil_count += 1;
 
-        let relative = offset + index as Value - start as Value;
+        let relative = offset + (index - start) as Value;
         let mut basis = 1.0;
         let mut basis_derivative = 0.0;
 
@@ -1763,7 +1763,7 @@ fn evaluate_table2d_data_with_scratch(
     let derivatives = if order == 2 {
         linear_eno_plane(
             [[v00, v10], [v01, v11]],
-            x_axis.eno_offset + x_axis.eno_index as Value - x0 as Value,
+            x_axis.linear_offset(),
             y_axis.linear_offset(),
         )
     } else {
@@ -1859,7 +1859,7 @@ fn evaluate_table3d_data_with_scratch(
         value = iz(layer(corners[0]), layer(corners[1]));
     }
     let derivatives = if order == 2 {
-        let tx = x_axis.eno_offset + x_axis.eno_index as Value - x_axis.lower as Value;
+        let tx = x_axis.linear_offset();
         let ty = y_axis.linear_offset();
         let tz = z_axis.linear_offset();
         let [low, high] = corners.map(|layer| linear_eno_plane(layer, tx, ty));
@@ -2535,6 +2535,20 @@ mod tests {
         assert_eq!(table_order(&ctx).unwrap(), 2);
         ctx.set_param("order", 3.0);
         assert_eq!(table_order(&ctx).unwrap(), 3);
+    }
+
+    #[test]
+    fn eno_offsets_survive_at_nonzero_grid_indices() {
+        let table = Table2DData {
+            x: TableAxis::new(vec![-1.0, 0.0, 1.0]),
+            y: TableAxis::new(vec![0.0, 1.0]),
+            values: vec![0.0, 0.0, 0.0, 0.0, 0.0, 1e18],
+        };
+        let eval = evaluate_table2d_data(&table, 2, 1e-17, 0.5).unwrap();
+        assert_eq!([eval.value, eval.dy], [5.0, 10.0]);
+
+        let quadratic = eno1d_eval(&[0.0, 0.0, 1e18, 2e18], 3, 1, 1e-17).unwrap();
+        assert_eq!(quadratic.value, 10.0);
     }
 
     #[test]
