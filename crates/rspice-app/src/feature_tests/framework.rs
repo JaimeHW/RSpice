@@ -2,6 +2,7 @@
 //! chrome, the docks, the palette and the framework's dialogs, drawn for the
 //! shell's host or handed its session.
 
+mod browser_keys;
 mod command_palette;
 mod confirmation;
 mod console;

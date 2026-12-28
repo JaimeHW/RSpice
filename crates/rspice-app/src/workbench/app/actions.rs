@@ -103,6 +103,18 @@ impl RSpiceApp {
         self.dispatch_shortcut_keys(ctx);
     }
 
+    /// Have the page take the keys the live profile binds, so that the
+    /// browser does nothing with them, and every key while one is recorded.
+    #[cfg(target_arch = "wasm32")]
+    pub(in crate::workbench) fn take_bound_keys_from_the_browser(&self, ctx: &Context) {
+        rspice_app_workbench::workbench::browser::bound_keys::publish(
+            self.state.model.preferences.shortcuts(),
+            &CommandRegistry,
+            runtime_command_platform(ctx),
+            self.state.settings.shortcut_editor.recording.is_some(),
+        );
+    }
+
     /// Resolve the keys typed into the window `ctx` draws and run the
     /// command they name, in that window: a secondary window's keys are its
     /// own, read while its projection is on screen.

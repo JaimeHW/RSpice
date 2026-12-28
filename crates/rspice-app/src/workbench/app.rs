@@ -503,6 +503,7 @@ impl RSpiceApp {
                 .shortcut_library_parts()
                 .poll_shortcut_library_persistence();
             self.state.take_shortcut_resolver_reset();
+            self.take_bound_keys_from_the_browser(ctx);
         }
         self.handle_shortcuts(ctx);
         #[cfg(target_arch = "wasm32")]

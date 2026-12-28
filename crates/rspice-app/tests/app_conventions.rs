@@ -1802,6 +1802,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("lib.rs", "accessible_mirror"),
             ("lib.rs", "app"),
             ("lib.rs", "app_state"),
+            ("lib.rs", "bound_keys"),
             ("lib.rs", "browser"),
             ("lib.rs", "choose_model"),
             ("lib.rs", "chrome"),
