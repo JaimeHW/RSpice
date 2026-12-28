@@ -505,7 +505,7 @@ fn keys(
     });
     // Alt with an arrow is read first: the plain arrow's pattern matches it
     // too.
-    let (move_up, move_down, up, down, rename, duplicate, delete) = ui.input_mut(|input| {
+    let (move_up, move_down, up, down, rename, duplicate) = ui.input_mut(|input| {
         (
             input.consume_key(Modifiers::ALT, Key::ArrowUp),
             input.consume_key(Modifiers::ALT, Key::ArrowDown),
@@ -513,9 +513,9 @@ fn keys(
             input.consume_key(Modifiers::NONE, Key::ArrowDown),
             input.consume_key(Modifiers::NONE, Key::F2),
             input.consume_key(Modifiers::COMMAND, Key::D),
-            input.consume_key(Modifiers::NONE, Key::Delete),
         )
     });
+    let delete = crate::ui::input::take_delete_key(ui.ctx());
     let step = if up {
         index.checked_sub(1)
     } else if down {

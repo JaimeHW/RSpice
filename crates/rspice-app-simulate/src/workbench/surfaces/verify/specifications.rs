@@ -265,9 +265,7 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
         .specification_cell_draft
         .take()
         .filter(|draft| view.editable && view.row(&draft.measurement).is_some());
-    let delete = draft.is_none()
-        && focused
-        && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete));
+    let delete = draft.is_none() && focused && crate::ui::input::take_delete_key(ui.ctx());
     let enter = draft.is_none()
         && focused
         && !menu_open

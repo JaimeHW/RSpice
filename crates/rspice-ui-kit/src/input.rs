@@ -385,6 +385,16 @@ fn command_keys_id() -> Id {
     Id::new("rspice_ui_kit.command-keys")
 }
 
+/// Take the press that deletes a row of a table or a list: Delete, and on a
+/// Mac also Backspace, which its keyboard calls Delete.
+pub fn take_delete_key(ctx: &Context) -> bool {
+    let mac = ctx.os().is_mac();
+    ctx.input_mut(|input| {
+        let delete = input.consume_key(Modifiers::NONE, Key::Delete);
+        (mac && input.consume_key(Modifiers::NONE, Key::Backspace)) || delete
+    })
+}
+
 /// Whether the Menu key went down this pass, while the window has the
 /// keyboard. egui has no name for the Menu key, so the keyboard's own state
 /// is read, once a pass however many controls ask; a press wakes the frame
@@ -457,6 +467,38 @@ mod tests {
         match order {
             TextEventOrder::BeforeKey => vec![text, key],
             TextEventOrder::AfterKey => vec![key, text],
+        }
+    }
+
+    /// Backspace is the key a Mac's keyboard calls Delete, and nowhere else
+    /// a row's.
+    #[test]
+    fn the_delete_key_of_a_row_is_backspace_too_on_a_mac() {
+        use crate::raster::HeadlessContext as _;
+        use egui::os::OperatingSystem;
+        for (os, key, deletes) in [
+            (OperatingSystem::Windows, Key::Delete, true),
+            (OperatingSystem::Windows, Key::Backspace, false),
+            (OperatingSystem::Mac, Key::Delete, true),
+            (OperatingSystem::Mac, Key::Backspace, true),
+        ] {
+            let ctx = Context::default();
+            ctx.set_os(os);
+            let mut taken = Vec::new();
+            let _ = ctx.run_headless(
+                egui::RawInput {
+                    events: vec![Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }],
+                    ..egui::RawInput::default()
+                },
+                |ui| taken.push(take_delete_key(ui.ctx())),
+            );
+            assert_eq!(taken.first(), Some(&deletes), "{key:?} on {os:?}");
         }
     }
 

@@ -1131,12 +1131,15 @@ fn document_tabs(
                     Some(TabKey::First)
                 } else if input.consume_key(egui::Modifiers::NONE, egui::Key::End) {
                     Some(TabKey::Last)
-                } else if input.consume_key(egui::Modifiers::NONE, egui::Key::Delete) {
-                    Some(TabKey::Close)
                 } else {
                     None
                 }
             });
+            let key = if key.is_none() && crate::ui::input::take_delete_key(ui.ctx()) {
+                Some(TabKey::Close)
+            } else {
+                key
+            };
             match key {
                 Some(TabKey::Previous) => {
                     focus_index = Some((index + documents.len() - 1) % documents.len())

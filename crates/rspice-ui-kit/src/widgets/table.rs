@@ -1579,6 +1579,7 @@ impl Keys {
     fn read(ui: &Ui, multi: bool) -> Self {
         // Read before the input is held: it asks the context's memory.
         let menu_key = crate::input::menu_key_pressed(ui.ctx());
+        let delete = crate::input::take_delete_key(ui.ctx());
         ui.input_mut(|input| {
             let mut step = None;
             let mut extend = false;
@@ -1610,7 +1611,6 @@ impl Keys {
             };
             let enter = take(Key::Enter);
             let f2 = take(Key::F2);
-            let delete = take(Key::Delete);
             let space = input.modifiers.is_none() && input.key_pressed(Key::Space);
             let all = input.consume_key(Modifiers::COMMAND, Key::A) && multi;
             let menu = input.consume_key(Modifiers::SHIFT, Key::F10) || menu_key;

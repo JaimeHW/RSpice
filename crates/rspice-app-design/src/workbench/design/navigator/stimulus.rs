@@ -1016,13 +1016,13 @@ fn keys(
             },
         );
     });
-    let (up, down, rename, duplicate, delete) = ui.input_mut(|input| {
+    let delete = crate::ui::input::take_delete_key(ui.ctx());
+    let (up, down, rename, duplicate) = ui.input_mut(|input| {
         (
             input.consume_key(Modifiers::NONE, Key::ArrowUp),
             input.consume_key(Modifiers::NONE, Key::ArrowDown),
             input.consume_key(Modifiers::NONE, Key::F2),
             input.consume_key(Modifiers::COMMAND, Key::D),
-            input.consume_key(Modifiers::NONE, Key::Delete),
         )
     });
     let step = if up {
