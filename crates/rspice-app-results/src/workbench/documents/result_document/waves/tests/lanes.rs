@@ -213,6 +213,65 @@ pub(super) fn cursor_lines(lines: &[Vertical], color: egui::Color32) -> Vec<Vert
     found
 }
 
+/// With no analog pane below the lanes, their cursor lines must reach the
+/// time boxes directly. Check the painted rows across the shared edge.
+#[test]
+fn digital_cursors_reach_their_ruler_boxes() {
+    use rspice_ui_kit::raster;
+
+    let mut state = host(sar_run(), &[]);
+    let key = strip(&mut state)[0].analysis_key;
+    for name in ["D(SAMP)", "D(EOC)"] {
+        set_event_net_plotted(&mut state.results_parts(), key, name, true);
+    }
+    assert!(strip(&mut state)[0].unit_panes().is_empty());
+    place_cursors(&mut state, Some(0.6e-6), Some(1.8e-6));
+    let size = egui::vec2(600.0, 180.0);
+    for compact in [false, true] {
+        let ctx = theme_context();
+        let mut paint = || {
+            ctx.run_headless(raster::display_input(size, 2.0), |ui| {
+                well(ui);
+                if compact {
+                    show_compact(ui, &mut state.results_parts(), None);
+                } else {
+                    show(ui, &mut state.results_parts());
+                }
+            })
+        };
+        let _ = paint();
+        let output = paint();
+        let canvas = raster::rasterize(&ctx, size, &output);
+        let lines = verticals(&output.shapes);
+        let colors = &Tokens::get(&ctx).color;
+        for color in [colors.canvas_cursor_a, colors.canvas_cursor_b] {
+            let lane = cursor_lines(&lines, color)[0];
+            let flag = output
+                .shapes
+                .iter()
+                .find_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == color && r.rect.x_range().contains(lane.x) =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("cursor time box");
+            let x = (lane.x * 2.0).round() as usize;
+            let start = (lane.bottom * 2.0) as usize - 2;
+            let end = (flag.top() * 2.0) as usize;
+            assert!(end > start);
+            for y in start..=end {
+                assert!(
+                    (x - 1..=x).any(|column| canvas.pixel(column, y) == Some(color)),
+                    "gap at row {y} between {lane:?} and {flag:?} (compact={compact})"
+                );
+            }
+        }
+    }
+}
+
 /// The row of a logic lane in the reviewed order.
 fn row_of(signal: &str) -> usize {
     ["D(SAMP)", "D(EOC)"]
