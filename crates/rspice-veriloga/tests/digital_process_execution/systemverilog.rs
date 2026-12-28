@@ -1363,3 +1363,19 @@ fn expression_updates_commit_now_and_capture_the_old_value_for_nbas() {
     h.flush_nonblocking();
     assert_eq!(h.get("b"), "1111");
 }
+
+#[test]
+fn explicit_static_block_locals_initialize_once_across_loop_iterations() {
+    let mut h = fixture(
+        "logic [7:0] q;
+         initial repeat (3) begin
+            static integer count = 2;
+            static bit flip = 0;
+            count += 2;
+            flip = ~flip;
+            q = {flip,count[6:0]};
+         end",
+    );
+    expect_finished(h.run());
+    assert_eq!(h.get("q"), "10001000");
+}

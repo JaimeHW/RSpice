@@ -101,6 +101,8 @@ pub struct Parser<'a> {
     /// scope called `name`. Read from the argument list, so a name that was
     /// not declared an array keeps the hierarchical reading.
     dynamic_arrays: Vec<SmolStr>,
+    /// Nested procedural blocks inherit their enclosing routine's lifetime.
+    automatic_routine: bool,
     parameter_scopes: digital_routines::ParameterScopes,
     named_arguments: NamedArguments,
     last_routine_default: Option<u32>,
@@ -155,6 +157,7 @@ impl<'a> Parser<'a> {
             language: SourceLanguage::VerilogAms,
             elaborates: true,
             dynamic_arrays: Vec::new(),
+            automatic_routine: false,
             parameter_scopes: Default::default(),
             named_arguments: Default::default(),
             last_routine_default: None,

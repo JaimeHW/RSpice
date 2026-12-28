@@ -1787,6 +1787,9 @@ impl Parser<'_> {
         while !self.check(TokenKind::End) && !self.at_end() {
             let decl_start = (variables.len(), digital_variables.len());
             self.parse_attributes()?;
+            if statements.is_empty() {
+                self.parse_inherited_lifetime(self.automatic_routine)?;
+            }
             let declaration = matches!(
                 self.current().kind,
                 TokenKind::Real

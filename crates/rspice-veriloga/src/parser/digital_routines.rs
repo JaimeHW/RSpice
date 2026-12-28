@@ -224,6 +224,29 @@ impl Parser<'_> {
         Ok(())
     }
 
+    // The frame already supplies this storage duration. A lifetime override
+    // needs a different kind of storage and must not be silently discarded.
+    pub(super) fn parse_inherited_lifetime(&mut self, automatic: bool) -> Result<(), ParseError> {
+        if self.language == SourceLanguage::SystemVerilog
+            && ((automatic
+                && self.check(TokenKind::Identifier)
+                && self.current().text.as_deref() == Some("automatic")
+                && !self.peek_is(TokenKind::Assign_))
+                || (!automatic
+                    && self.check(TokenKind::SvReserved)
+                    && self.current().text.as_deref() == Some("static")))
+        {
+            self.advance();
+            if !self.packed_variable_declaration()
+                && !self.keyword_declaration_follows()
+                && !matches!(self.current().kind, TokenKind::Real | TokenKind::Integer)
+            {
+                return Err(self.unsupported_current("a variable after a lifetime qualifier"));
+            }
+        }
+        Ok(())
+    }
+
     /// `task [automatic] name [(ports)]; items statement endtask` or
     /// `function [automatic] [type] name [(ports)]; items statement
     /// endfunction` (IEEE 1364-2005 sections 10.2.1 and 10.4.1).
@@ -270,23 +293,7 @@ impl Parser<'_> {
         loop {
             let start = (variables.len(), digital_variables.len(), arguments.len());
             self.parse_attributes()?;
-            if self.language == SourceLanguage::SystemVerilog
-                && ((automatic
-                    && self.check(TokenKind::Identifier)
-                    && self.current().text.as_deref() == Some("automatic")
-                    && !self.peek_is(TokenKind::Assign_))
-                    || (!automatic
-                        && self.check(TokenKind::SvReserved)
-                        && self.current().text.as_deref() == Some("static")))
-            {
-                self.advance();
-                if !self.packed_variable_declaration()
-                    && !self.keyword_declaration_follows()
-                    && !matches!(self.current().kind, TokenKind::Real | TokenKind::Integer)
-                {
-                    return Err(self.unsupported_current("a variable after a lifetime qualifier"));
-                }
-            }
+            self.parse_inherited_lifetime(automatic)?;
             match self.current().kind {
                 TokenKind::Input | TokenKind::Output | TokenKind::Inout => {
                     self.parse_routine_argument_declaration(&mut arguments)?;
@@ -374,7 +381,9 @@ impl Parser<'_> {
                 .map(|argument| argument.name.clone())
                 .collect(),
         );
+        let outer_lifetime = std::mem::replace(&mut self.automatic_routine, automatic);
         let body = self.parse_routine_body(end);
+        self.automatic_routine = outer_lifetime;
         self.dynamic_arrays = outer_arrays;
         let body = body?;
         self.expect(end)?;
