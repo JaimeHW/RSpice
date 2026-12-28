@@ -854,7 +854,8 @@ fn time_text(tick: u64, precision: i8) -> String {
     ] {
         let scale = 10_u64.saturating_pow(u32::from(exponent.abs_diff(precision)));
         if exponent < precision {
-            return format!("{} {unit}", tick.saturating_mul(scale));
+            // A 10- or 100-unit tick can outgrow u64 in the finer SI unit.
+            return format!("{} {unit}", u128::from(tick) * u128::from(scale));
         }
         if tick.is_multiple_of(scale) {
             return format!("{} {unit}", tick / scale);

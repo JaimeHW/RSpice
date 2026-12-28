@@ -788,6 +788,28 @@ endmodule
     assert_eq!(warnings(&report), expected);
 }
 
+#[test]
+fn violation_times_preserve_all_digits_in_a_finer_si_unit() {
+    let report = bench(
+        r#"`timescale 100ps/100ps
+module t;
+  reg k;
+  specify $period(posedge k, 4); endspecify
+  initial begin
+    k=0;
+    #(64'd200000000000000000) k=1;
+    #1 k=0;
+    #2 k=1;
+  end
+endmodule"#,
+        &[],
+    );
+    assert_eq!(
+        warnings(&report),
+        ["$period(posedge k, 4) violated at 20000000000000000300 ps"]
+    );
+}
+
 /// A gap of 2^63 ticks exceeds the largest skew limit but is exactly the
 /// open edge of a no-change window starting 2^63 ticks after the reference.
 #[test]
