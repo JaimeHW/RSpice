@@ -217,7 +217,8 @@ fn xfer_int_param(ctx: &CmContext, name: &str, min: Value) -> CmResult<usize> {
         ));
     }
     let rounded = value.round().max(min);
-    if rounded > usize::MAX as Value {
+    // On 64-bit hosts usize::MAX rounds up to 2^64 in binary64.
+    if rounded >= (usize::MAX as u128 + 1) as Value {
         return Err(xfer_param_error(
             name,
             format!("value is too large to index a table row, got {value}"),
@@ -241,7 +242,7 @@ fn xfer_table_from_model(ctx: &CmContext) -> CmResult<Vec<XferPoint>> {
     }
 
     let (span, offset) = xfer_effective_span_offset(ctx)?;
-    if offset < 1 || span < offset + 2 {
+    if offset > span - 2 {
         return Ok(Vec::new());
     }
     if !table.len().is_multiple_of(span) {
@@ -367,14 +368,14 @@ fn parse_touchstone_rows(
             match want {
                 0 => {
                     want = 2;
-                    index += offset;
+                    index = index.saturating_add(offset);
                     if index >= numbers.len() {
                         skip = index - numbers.len();
                     }
                 }
                 1 => {
                     want = 0;
-                    index += span - offset - 1;
+                    index = index.saturating_add(span - offset - 1);
                     if index >= numbers.len() {
                         skip = index - numbers.len();
                     }
@@ -400,7 +401,7 @@ fn xfer_table_from_touchstone(
         Ok(values) => values,
         Err(err) => return (None, Err(err)),
     };
-    if offset < 1 || span < offset + 2 {
+    if offset > span - 2 {
         return (None, Ok(Vec::new()));
     }
 
@@ -929,7 +930,7 @@ impl CodeModel for Xfer {
         output_port: &str,
         frequency: Value,
     ) -> Vec<(String, Complex64)> {
-        if !output_port.eq_ignore_ascii_case("out") {
+        if !output_port.eq_ignore_ascii_case("out") || frequency.is_nan() {
             return Vec::new();
         }
         match xfer_table(ctx) {
@@ -1270,6 +1271,38 @@ mod tests {
 
         ctx.set_param("db", 0.0);
         assert_eq!(xfer_first_real_gain(&ctx), 20.0);
+    }
+
+    #[test]
+    fn xfer_rejects_indices_outside_usize_before_reading_either_table() {
+        let end = (usize::MAX as u128 + 1) as Value;
+        for name in ["span", "offset"] {
+            let mut ctx = xfer_table_context();
+            ctx.set_param(name, end.next_down().floor());
+            Xfer.init(&mut ctx).unwrap();
+            ctx.set_param(name, end);
+            for file in ["", "not-read.s1p"] {
+                ctx.set_string_param("file", file);
+                let err = Xfer.init(&mut ctx).unwrap_err();
+                assert!(
+                    matches!(err, CmError::InvalidParameter {name: ref field, ..} if field == name)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn xfer_nan_frequency_has_no_partial_and_does_not_disturb_the_cursor() {
+        let mut ctx = xfer_table_context();
+        ctx.set_param("r_i", 1.0);
+        ctx.set_real_vector_param("table", vec![1.0, 1.0, 0.0, 3.0, 3.0, 0.0]);
+        Xfer.init(&mut ctx).unwrap();
+        let query = |frequency| Xfer.output_input_ac_partials(&ctx, "out", frequency);
+        assert!(query(Value::NAN).is_empty());
+        assert_eq!(query(2.0)[0].1.re, 2.0);
+        assert!(query(Value::NAN).is_empty());
+        assert_eq!(query(Value::NEG_INFINITY)[0].1.re, 1.0);
+        assert_eq!(query(Value::INFINITY)[0].1.re, 3.0);
     }
 
     #[test]
