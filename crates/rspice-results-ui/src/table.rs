@@ -105,6 +105,22 @@ impl<'a> PointSamples<'a> {
         columns
     }
 
+    /// What the status line says of the curves the strip draws and the table
+    /// leaves out: those of points solved at another X. `None` where every
+    /// curve is a column of the table.
+    fn left_out(&self) -> Option<&'static str> {
+        let lead = self.lead?;
+        let by_x = self.model.traces_by_x();
+        self.model
+            .visible_signal_indices()
+            .any(|index| by_x[index] != by_x[lead])
+            .then(|| match self.model.x_unit.as_str() {
+                "s" => "points solved at other times are left out",
+                "Hz" => "points solved at other frequencies are left out",
+                _ => "points solved at other values are left out",
+            })
+    }
+
     fn keys(&self, columns: &[usize]) -> Vec<TracePresentationKey> {
         columns
             .iter()
@@ -983,7 +999,7 @@ pub fn printed_samples(
         })
         .collect();
     Some((
-        status_line(rows.len(), rows.retained, view, source.cursor_a),
+        status_line(&rows, view, source.cursor_a, samples.left_out()),
         (heads, body),
     ))
 }
@@ -1153,7 +1169,7 @@ pub fn show_samples(
 
     Some(TableResponse {
         clicked_sample: clicked_sample.and_then(|index| grid.get(index).copied()),
-        status: status_line(rows.len(), rows.retained, view, cursor),
+        status: status_line(&rows, view, cursor, samples.left_out()),
     })
 }
 
@@ -1312,8 +1328,13 @@ pub fn operating_point_status(ui: &mut Ui) {
     .on_hover_text("Virtualized exact operating-point values; right-click a row to copy");
 }
 
-fn status_line(shown: usize, retained: usize, view: &TableView, cursor: Option<f64>) -> String {
-    let mut parts = vec![format!("{shown} of {retained} rows")];
+fn status_line(
+    rows: &RowSelection,
+    view: &TableView,
+    cursor: Option<f64>,
+    left_out: Option<&str>,
+) -> String {
+    let mut parts = vec![format!("{} of {} rows", rows.len(), rows.retained)];
     if view.stride > 1 {
         parts.push(format!("stride {}", view.stride));
     }
@@ -1324,6 +1345,7 @@ fn status_line(shown: usize, retained: usize, view: &TableView, cursor: Option<f
             "around A — no cursor placed".to_owned()
         });
     }
+    parts.extend(left_out.map(str::to_owned));
     parts.join(" · ")
 }
 
@@ -1790,13 +1812,23 @@ mod tests {
         );
     }
 
+    /// The first `shown` of `retained` rows.
+    fn rows(shown: usize, retained: usize) -> RowSelection {
+        RowSelection {
+            start: 0,
+            end: shown,
+            stride: 1,
+            retained,
+        }
+    }
+
     #[test]
     fn the_footer_states_the_shown_count_against_the_retained_total() {
         let view = TableView {
             stride: 10,
             ..TableView::default()
         };
-        let line = status_line(200, 24_019, &view, None);
+        let line = status_line(&rows(200, 24_019), &view, None, None);
         assert!(line.contains("200 of 24019 rows"), "{line}");
         assert!(line.contains("stride 10"), "{line}");
     }
@@ -1807,7 +1839,7 @@ mod tests {
             around_cursor: true,
             ..TableView::default()
         };
-        let line = status_line(100, 100, &view, None);
+        let line = status_line(&rows(100, 100), &view, None, None);
         assert!(line.contains("no cursor placed"), "{line}");
     }
 
@@ -1817,7 +1849,7 @@ mod tests {
             around_cursor: true,
             ..TableView::default()
         };
-        let line = status_line(41, 100, &view, Some(0.0));
+        let line = status_line(&rows(41, 100), &view, Some(0.0), None);
         assert!(line.contains("41 of 100 rows"), "{line}");
         assert!(line.contains("window around A"), "{line}");
         assert!(!line.contains("±40"), "{line}");

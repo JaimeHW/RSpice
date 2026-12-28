@@ -513,8 +513,11 @@ mod tests {
     }
 
     /// The table with the run's analysis `index` picked in the data browser:
-    /// its heads and rows, as a page prints them.
-    fn listed(state: &mut ResultsTestHost, index: usize) -> (Vec<String>, Vec<Vec<String>>) {
+    /// its heads and rows, as a page prints them, under what its status says.
+    fn listed(
+        state: &mut ResultsTestHost,
+        index: usize,
+    ) -> (String, Vec<String>, Vec<Vec<String>>) {
         assert!(state.model.simulation.select_analysis(index));
         let ctx = egui::Context::default();
         crate::ui::Theme::default().apply(&ctx);
@@ -529,7 +532,9 @@ mod tests {
         ));
         let mut print = printed(state.results_reads());
         assert_eq!(print.tables.len(), 1, "analysis {index}");
-        print.tables.remove(0).1
+        let (heads, rows) = print.tables.remove(0).1;
+        let status = state.results.results.session.table_status.clone();
+        (status.expect("the table's status"), heads, rows)
     }
 
     /// The analyses of kind `kind` the run shown holds.
@@ -565,7 +570,11 @@ mod tests {
             };
             state.results.results.session.cursors.a = Some(2.0e-3);
             state.results.results.session.cursor_strip = Some(0);
-            let (heads, rows) = listed(&mut state, point);
+            let (status, heads, rows) = listed(&mut state, point);
+            assert!(
+                status.ends_with("points solved at other times are left out"),
+                "{status}"
+            );
             assert_eq!(heads.len(), 3, "the point's own voltage alone: {heads:?}");
             assert!(heads[2].contains(&format!("r={}k", r / 1e3)), "{heads:?}");
             assert_eq!(rows.len(), samples, "every sample of the point");
@@ -601,7 +610,8 @@ mod tests {
         let points = of_kind(&state, AnalysisType::Ac);
         assert_eq!(points.len(), 3);
         for (point, first) in points.into_iter().zip(["r=1k", "r=2k", "r=4k"]) {
-            let (heads, rows) = listed(&mut state, point);
+            let (status, heads, rows) = listed(&mut state, point);
+            assert!(!status.contains("left out"), "{status}");
             assert!(
                 heads[2].contains(first),
                 "the picked point leads: {heads:?}"
