@@ -147,6 +147,73 @@ fn the_waveform_holds_bit_zero_then_ramps_at_each_change() {
 }
 
 #[test]
+fn prbs_ramps_reach_their_levels_on_the_scheduled_clocks() {
+    let fall = 0.74 * Value::EPSILON;
+    let prbs = Prbs::new(
+        [0.1, 1.2],
+        timing(0.0, 0.25, 0.1, fall),
+        &[2, 5],
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    for (index, duration, from, to) in [(2, fall, 1.2, 0.1), (5, 0.1, 0.1, 1.2)] {
+        let edge = prbs.edge_time(index);
+        let end = edge + duration;
+        let slope = (to - from) / duration;
+        assert!(end > edge);
+        assert_eq!(prbs.value_and_slope(edge, true), (from, 0.0));
+        assert_eq!(prbs.value_and_slope(edge, false), (from, slope));
+        assert_eq!(prbs.value_and_slope(end, true), (to, slope));
+        assert_eq!(prbs.value_and_slope(end, false), (to, 0.0));
+    }
+    let advanced = Prbs::new(
+        [0.0, 1.0],
+        timing(-5.0, 1.0, 1.0, 1.0),
+        &[2, 5],
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    assert_eq!(advanced.value_and_slope(1e-20, false), (1e-20, 1.0));
+}
+
+#[test]
+fn clipped_prbs_ramps_hold_the_rail_until_the_last_overlap_ends() {
+    for [low, high] in [[0.0, 1.0], [1.0, 0.0]] {
+        // The fall from t=2 to 8 overlaps the rise from 5 to 6.5.
+        // Their sum reaches the upper bit's level at 6, then exceeds it.
+        let prbs = Prbs::new(
+            [low, high],
+            timing(0.0, 1.0, 1.5, 6.0),
+            &[2, 5],
+            3,
+            Jitter::default(),
+        )
+        .unwrap();
+        assert_eq!(prbs.value_and_slope(6.0, true), (high, 0.5 * (high - low)));
+        assert_eq!(prbs.value_and_slope(6.0, false), (high, 0.0));
+        for time in [6.5, 7.0, 8.0] {
+            for left in [false, true] {
+                assert_eq!(prbs.value_and_slope(time, left), (high, 0.0));
+            }
+        }
+        // Two falling ramps later pull the sum back inside the range.
+        assert_eq!(prbs.value_and_slope(20.5, true), (high, 0.0));
+        assert_eq!(
+            prbs.value_and_slope(20.5, false),
+            (high, (low - high) / 3.0)
+        );
+        for corner in prbs.edges_until(64.0) {
+            assert_eq!(
+                prbs.value_and_slope(corner, true).0,
+                prbs.value_and_slope(corner, false).0
+            );
+        }
+    }
+}
+
+#[test]
 fn the_breakpoints_are_every_ramp_start_and_end() {
     let prbs = source(&[7, 6], 0x7f, Jitter::default());
     let bits = prbs.first_bits(400);

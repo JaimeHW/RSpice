@@ -268,9 +268,10 @@ impl Prbs {
             }
             bits >> (index - start) & 1 == 1
         };
-        let mut value = self.level(bit(latest));
-        let mut slope = 0.0;
-        let mut ramps = 0usize;
+        let mut current = bit(latest);
+        let (mut rises, mut falls) = (0_u64, 0_u64);
+        let (mut rise_left, mut fall_left) = (0.0, 0.0);
+        let (mut active, mut rising, mut elapsed) = (0_u64, false, 0.0);
         let mut index = latest;
         while index >= 1 {
             let edge = self.edge_time(index);
@@ -281,16 +282,24 @@ impl Prbs {
                 } else {
                     self.timing.fall
                 };
-                // The end is the time the breakpoint list holds, so the
-                // limits on either side of it are those of the ramp and of
-                // the level after it.
                 let end = edge + duration;
                 if time < end || (left && time == end) {
-                    let progress = ((time - edge) / duration).min(1.0);
-                    let step = self.level(now) - self.level(before);
-                    value -= step * (1.0 - progress);
-                    slope += step / duration;
-                    ramps += 1;
+                    rises += u64::from(now);
+                    falls += u64::from(!now);
+                    // Both limits use exactly the same unfinished ramps
+                    // for the voltage. A corner adds only its side's slope.
+                    if time == edge {
+                        current = before;
+                    } else if time < end {
+                        active += 1;
+                        rising = now;
+                        elapsed = (time - edge).min(duration);
+                        if now {
+                            rise_left += duration - elapsed;
+                        } else {
+                            fall_left += duration - elapsed;
+                        }
+                    }
                 }
             }
             // Earlier edges are earlier still, so their ramps have ended.
@@ -299,14 +308,60 @@ impl Prbs {
             }
             index -= 1;
         }
-        let (bottom, top) = (self.low.min(self.high), self.low.max(self.high));
-        if value < bottom || value > top {
-            value = value.clamp(bottom, top);
-            // Overlapping ramps that run past a level hold at it.
-            if ramps > 1 {
-                slope = 0.0;
-            }
+        if rises + falls == 0 {
+            return (self.level(current), 0.0);
         }
+        let (from_low, from_high) = if active == 1 {
+            // A short opposite edge can finish before this one does,
+            // holding the sum at the newer level until this ramp ends.
+            if rising != current {
+                return (self.level(current), 0.0);
+            }
+            let duration = if rising {
+                self.timing.rise
+            } else {
+                self.timing.fall
+            };
+            let progress = elapsed / duration;
+            let remaining = (duration - elapsed) / duration;
+            if rising {
+                (progress, remaining)
+            } else {
+                (remaining, progress)
+            }
+        } else {
+            // Divide each total once to retain exact rail crossings.
+            let delta = fall_left / self.timing.fall - rise_left / self.timing.rise;
+            if current {
+                (1.0 + delta, -delta)
+            } else {
+                (delta, 1.0 - delta)
+            }
+        };
+        let span = self.high - self.low;
+        let (rate, slope) = if rises + falls == 1 {
+            if rises == 1 {
+                (1.0, span / self.timing.rise)
+            } else {
+                (-1.0, -span / self.timing.fall)
+            }
+        } else {
+            let rate = rises as Value / self.timing.rise - falls as Value / self.timing.fall;
+            (rate, span * rate)
+        };
+        // At a crossing only the side outside the rails is flat.
+        let direction = if left { -rate } else { rate };
+        if from_low < 0.0 || (from_low == 0.0 && direction <= 0.0) {
+            return (self.low, 0.0);
+        }
+        if from_high < 0.0 || (from_high == 0.0 && direction >= 0.0) {
+            return (self.high, 0.0);
+        }
+        let value = if from_low <= from_high {
+            self.low + span * from_low
+        } else {
+            self.high - span * from_high
+        };
         (value, slope)
     }
 
