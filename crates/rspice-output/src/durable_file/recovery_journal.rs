@@ -491,7 +491,8 @@ pub(super) fn resolve_windows_recovery_slot(
     append_windows_recovery_resolution(&active, resolution)
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, test))]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(super) fn remove_verified_recovery_sidecar(
     path: &Path,
     expected_role: ObservedFileRole,
@@ -1074,6 +1075,10 @@ fn verify_windows_file_access_equivalence(source: &Path, destination: &Path) -> 
 
 #[cfg(windows)]
 pub(super) fn move_no_replace_raw(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if unix_recovery::DISK.get() != unix_recovery::TestDisk::Complete {
+        return unix_recovery::move_no_replace_raw(from, to);
+    }
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     let from = wide(from);
     let to = wide(to);

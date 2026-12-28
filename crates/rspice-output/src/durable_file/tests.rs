@@ -6,6 +6,7 @@
 //! partially-completed publication would break.
 
 use super::*;
+use unix_recovery::{DISK, TestDisk};
 
 #[test]
 fn rename_changes_case_and_preserves_distinct_directory_entries() {
@@ -1147,23 +1148,26 @@ fn destination_lease_serializes_writers_and_leaves_nothing_once_released() {
 }
 
 /// A lock file a crashed writer left is held by nobody: the next writer
-/// takes it over, and it goes when that writer is done.
+/// takes it over, and it goes when that writer is done. That holds for one
+/// left before its header was written, or before the header was on the disk.
 #[test]
 fn a_lease_a_crashed_writer_left_is_taken_over_and_removed() {
     let root = unique_temp_dir("stale-lease");
     let target = internal_target(&root);
-    install_lease_if_missing(&lease_path(&target), lease_target_binding(&target))
-        .expect("leave a lock file as a crashed writer would");
-    assert!(lease_path(&target).is_file());
+    let header = encode_lease_header(lease_target_binding(&target), Uuid::new_v4());
+    for left in [&header[..], &[], &[0; LEASE_HEADER_LEN]] {
+        std::fs::write(lease_path(&target), left)
+            .expect("leave a lock file as a crashed writer would");
 
-    let taken = DestinationLease::acquire(&target).expect("take the stale lease over");
-    drop(taken);
+        let taken = DestinationLease::acquire(&target).expect("take the stale lease over");
+        drop(taken);
 
-    assert_eq!(
-        std::fs::read_dir(&root).expect("read fixture").count(),
-        0,
-        "the stale lock file is gone with the release"
-    );
+        assert_eq!(
+            std::fs::read_dir(&root).expect("read fixture").count(),
+            0,
+            "the stale lock file is gone with the release"
+        );
+    }
     std::fs::remove_dir_all(root).expect("remove fixture");
 }
 
@@ -1607,6 +1611,267 @@ fn unix_failed_exchange_preserves_an_external_deletion_and_restores_staging() {
     assert!(!backup.exists());
     assert!(!active.path.exists());
     std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// The disks that refuse a flagged rename.
+const PLAIN_DISKS: [TestDisk; 2] = [TestDisk::WithoutFlags, TestDisk::WithoutFlagsOrLinks];
+
+/// Write to `disk` until the answer is dropped.
+fn on_disk(disk: TestDisk) -> impl Drop {
+    struct Restored;
+    impl Drop for Restored {
+        fn drop(&mut self) {
+            DISK.set(TestDisk::Complete);
+        }
+    }
+    DISK.set(disk);
+    Restored
+}
+
+/// Publish `after` over `before` through the Unix steps, which run on every
+/// system here, and leave the save as `resolution` ends it.
+fn save_by_unix_steps(
+    target: &Path,
+    before: Option<&[u8]>,
+    after: &[u8],
+    resolution: PublicationResolution,
+) {
+    let staged = target.with_file_name("staged.json");
+    std::fs::write(&staged, after).expect("write successor");
+    let after_digest = Sha256::digest(after).into();
+    let displaced = unix_recovery::publish_retaining_predecessor(
+        &staged,
+        target,
+        before.map(|before| Sha256::digest(before).into()),
+        after_digest,
+    )
+    .expect("publish");
+    assert_eq!(std::fs::read(target).expect("read"), after);
+    let displaced = displaced.map(|displaced| displaced.path);
+    assert_eq!(
+        displaced
+            .as_deref()
+            .map(|path| std::fs::read(path).expect("read the file replaced"))
+            .as_deref(),
+        before
+    );
+    if let (PublicationResolution::Aborted, Some(displaced)) = (resolution, &displaced) {
+        unix_recovery::rollback_retaining_successor(target, displaced).expect("roll back");
+    }
+    unix_recovery::resolve_unix_recovery_slot(
+        target,
+        displaced.as_deref(),
+        after_digest,
+        resolution,
+    )
+    .expect("resolve");
+    if let Some(displaced) = displaced {
+        std::fs::remove_file(displaced).expect("remove the evidence");
+    }
+    unix_recovery::retire_settled_unix_recovery(target).expect("retire");
+}
+
+/// A disk that refuses a flagged rename is saved to all the same: a new file,
+/// one that replaces another, and one that is taken back, with nothing left
+/// beside them.
+#[test]
+fn a_disk_that_refuses_flagged_renames_is_saved_to_by_plain_ones() {
+    for disk in PLAIN_DISKS {
+        let _disk = on_disk(disk);
+        let root = unique_temp_dir("plain-renames");
+        let target = internal_target(&root);
+
+        save_by_unix_steps(&target, None, b"first", PublicationResolution::Committed);
+        assert_only_target(&root, &target);
+        save_by_unix_steps(
+            &target,
+            Some(b"first"),
+            b"second",
+            PublicationResolution::Committed,
+        );
+        assert_only_target(&root, &target);
+        save_by_unix_steps(
+            &target,
+            Some(b"second"),
+            b"third",
+            PublicationResolution::Aborted,
+        );
+        assert_only_target(&root, &target);
+        assert_eq!(std::fs::read(&target).expect("read"), b"second");
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// A move without the flag never replaces a file.
+#[test]
+fn a_plain_move_never_replaces_a_file() {
+    for disk in PLAIN_DISKS {
+        let _disk = on_disk(disk);
+        let root = unique_temp_dir("plain-move");
+        let (from, to) = (root.join("from"), root.join("to"));
+        std::fs::write(&from, b"mine").expect("write");
+        std::fs::write(&to, b"theirs").expect("write");
+
+        let refused = unix_recovery::move_no_replace_raw(&from, &to).expect_err("the name is held");
+
+        assert_eq!(refused.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&from).expect("read"), b"mine");
+        assert_eq!(std::fs::read(&to).expect("read"), b"theirs");
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// While files are exchanged without the flag, whoever opens the project
+/// finds one whole version of it.
+#[test]
+fn a_file_exchanged_by_plain_renames_is_there_to_read_throughout() {
+    for disk in PLAIN_DISKS {
+        let root = unique_temp_dir("plain-exchange");
+        let (target, beside) = (internal_target(&root), root.join("beside"));
+        let versions = [vec![b'a'; 200_000], vec![b'b'; 200_000]];
+        std::fs::write(&target, &versions[0]).expect("write");
+        std::fs::write(&beside, &versions[1]).expect("write");
+        let digests = versions
+            .each_ref()
+            .map(|version| <[u8; 32]>::from(Sha256::digest(version)));
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let reader = scope.spawn(|| {
+                let mut reads = 0;
+                while !done.load(std::sync::atomic::Ordering::Relaxed) || reads == 0 {
+                    let read = std::fs::read(&target).expect("a file is at the name");
+                    assert!(versions.contains(&read), "{} bytes", read.len());
+                    reads += 1;
+                }
+            });
+            let exchanged = std::panic::catch_unwind(|| {
+                let _disk = on_disk(disk);
+                for exchange in 0..40 {
+                    unix_recovery::exchange_paths_checked(
+                        &target,
+                        &beside,
+                        digests[exchange % 2],
+                        digests[(exchange + 1) % 2],
+                    )
+                    .expect("exchange");
+                }
+            });
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            reader.join().expect("every read finds a whole version");
+            exchanged.expect("every exchange succeeds");
+        });
+        assert_eq!(std::fs::read_dir(&root).expect("read fixture").count(), 2);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// A save by plain renames that stopped after any of its steps is taken back
+/// when the project is next opened, and nothing of it stays.
+#[test]
+fn a_save_by_plain_renames_cut_short_at_any_step_is_taken_back() {
+    let (before, after) = (&b"accepted predecessor"[..], &b"successor"[..]);
+    // What each name holds when the save stops: the project, the name the
+    // versions are exchanged through, and the second name.
+    for (target_holds, backup_holds, second_holds) in [
+        (before, Some(after), Some(before)),
+        (before, Some(after), Some(&before[..5])),
+        (after, None, Some(before)),
+        (after, Some(before), None),
+        // The same while a save is taken back.
+        (after, Some(before), Some(after)),
+        (before, None, Some(after)),
+    ] {
+        let root = unique_temp_dir("plain-interrupted");
+        let target = internal_target(&root);
+        let staged = root.join("staged.json");
+        let _disk = on_disk(TestDisk::WithoutFlags);
+        std::fs::write(&target, before).expect("write predecessor");
+        std::fs::write(&staged, after).expect("write successor");
+        let (_, backup) = unix_recovery::prepare_unix_recovery(
+            &staged,
+            &target,
+            Some(Sha256::digest(before).into()),
+            Sha256::digest(after).into(),
+        )
+        .expect("prepare");
+        std::fs::write(&target, target_holds).expect("write");
+        match backup_holds {
+            Some(bytes) => std::fs::write(&backup, bytes).expect("write"),
+            None => std::fs::remove_file(&backup).expect("remove"),
+        }
+        if let Some(bytes) = second_holds {
+            std::fs::write(
+                path_with_suffix(&backup, RECOVERY_SECOND_NAME_SUFFIX),
+                bytes,
+            )
+            .expect("write");
+        }
+
+        unix_recovery::reconcile_unix_recovery_slots(&target).expect("take the save back");
+
+        assert_eq!(std::fs::read(&target).expect("read"), before);
+        assert_only_target(&root, &target);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+}
+
+/// The first save of a file, cut short while the file has both its names,
+/// is taken back too.
+#[test]
+fn a_first_save_by_plain_renames_cut_short_is_taken_back() {
+    let root = unique_temp_dir("plain-interrupted-new");
+    let target = internal_target(&root);
+    let staged = root.join("staged.json");
+    let _disk = on_disk(TestDisk::WithoutFlags);
+    std::fs::write(&staged, b"successor").expect("write successor");
+    let (_, backup) = unix_recovery::prepare_unix_recovery(
+        &staged,
+        &target,
+        None,
+        Sha256::digest(b"successor").into(),
+    )
+    .expect("prepare");
+    std::fs::hard_link(&backup, &target).expect("stop between the names");
+
+    unix_recovery::reconcile_unix_recovery_slots(&target).expect("take the save back");
+
+    assert_eq!(std::fs::read_dir(&root).expect("read fixture").count(), 0);
+    std::fs::remove_dir_all(root).expect("remove fixture");
+}
+
+/// Every way a project is written works on a disk that refuses a flagged
+/// rename, and a file changed since it was read is still not written over.
+#[cfg(unix)]
+#[test]
+fn a_project_is_saved_and_guarded_where_flagged_renames_are_refused() {
+    for disk in PLAIN_DISKS {
+        let _disk = on_disk(disk);
+        let root = unique_temp_dir("plain-project");
+        let target = root.join("state.json");
+        let holds = |bytes: &[u8]| ExpectedContent::Digest(Sha256::digest(bytes).into());
+
+        compare_exchange_bytes(&target, ExpectedContent::Missing, b"first").expect("create");
+        compare_exchange_bytes(&target, holds(b"first"), b"second").expect("save");
+        assert!(matches!(
+            compare_exchange_bytes(&target, holds(b"first"), b"third"),
+            Err(CompareExchangeError::Conflict { .. })
+        ));
+        assert!(matches!(
+            compare_exchange_bytes(&target, ExpectedContent::Missing, b"third"),
+            Err(CompareExchangeError::Conflict { .. })
+        ));
+        assert_eq!(std::fs::read(&target).expect("read"), b"second");
+        atomic_write_bytes(&target, b"fourth").expect("write");
+        assert_eq!(
+            observe_expected_content(&target).expect("open"),
+            holds(b"fourth")
+        );
+        let renamed = root.join("renamed.json");
+        rename_no_replace(&target, &renamed).expect("rename");
+        assert_eq!(std::fs::read(&renamed).expect("read"), b"fourth");
+        assert_only_target(&root, &renamed);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
 }
 
 #[cfg(unix)]

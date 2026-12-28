@@ -5,10 +5,12 @@
 //! interrupted write always leaves either the old file or a record naming what
 //! was in flight — never a half-published target with nothing to explain it. A
 //! record whose endpoints are already settled is retired rather than replayed.
+//!
+//! A publication moves and exchanges files by a flagged rename, in one step.
+//! A file system that refuses the flag gets the same by a few plain ones.
 
 use super::*;
 
-#[cfg(unix)]
 pub(super) fn unix_recovery_blocked(
     target: &Path,
     active: &ActiveRecoveryRecord,
@@ -21,7 +23,6 @@ pub(super) fn unix_recovery_blocked(
     }
 }
 
-#[cfg(unix)]
 pub(super) fn retire_unix_recovery_record_exact(
     active: &ActiveRecoveryRecord,
 ) -> Result<(), PublicationFailure> {
@@ -49,7 +50,6 @@ pub(super) fn retire_unix_recovery_record_exact(
     }
 }
 
-#[cfg(unix)]
 pub(super) fn unix_endpoint_is_settled(role: ObservedFileRole) -> bool {
     // A marker is appended only after the transaction verified how it ended.
     // Any later readable/missing canonical state belongs to the outside world
@@ -57,7 +57,6 @@ pub(super) fn unix_endpoint_is_settled(role: ObservedFileRole) -> bool {
     !matches!(role, ObservedFileRole::Unreadable)
 }
 
-#[cfg(unix)]
 pub(super) fn retire_settled_unix_recovery(target: &Path) -> Result<(), PublicationFailure> {
     let Some(active) = select_active_windows_recovery(target)? else {
         return Ok(());
@@ -103,7 +102,6 @@ pub(super) fn retire_settled_unix_recovery(target: &Path) -> Result<(), Publicat
     retire_unix_recovery_record_exact(&active)
 }
 
-#[cfg(unix)]
 pub(super) fn resolve_unix_recovery_slot(
     target: &Path,
     displaced: Option<&Path>,
@@ -184,7 +182,6 @@ pub(super) fn resolve_unix_recovery_slot(
     append_windows_recovery_resolution(&active, resolution)
 }
 
-#[cfg(unix)]
 pub(super) fn settle_prepared_unix_abort(
     target: &Path,
     active: &ActiveRecoveryRecord,
@@ -201,13 +198,13 @@ pub(super) fn settle_prepared_unix_abort(
     retire_settled_unix_recovery(target)
 }
 
-#[cfg(unix)]
 pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), PublicationFailure> {
     let Some(active) = select_active_windows_recovery(target)? else {
         return Ok(());
     };
+    let backup = recovery_backup_path(target, active.record.backup_id);
+    finish_interrupted_exchange(target, &backup).map_err(PublicationFailure::Safe)?;
     if !matches!(active.record.state, RecoveryRecordState::Prepared) {
-        let backup = recovery_backup_path(target, active.record.backup_id);
         let target_role = observe_file_role(
             target,
             active.record.predecessor_digest,
@@ -250,7 +247,6 @@ pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), Publica
         return retire_settled_unix_recovery(target);
     }
 
-    let backup = recovery_backup_path(target, active.record.backup_id);
     let target_role = observe_file_role(
         target,
         active.record.predecessor_digest,
@@ -298,8 +294,12 @@ pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), Publica
         {
             return settle_prepared_unix_abort(target, &active);
         }
+        // Both names hold it where the move between them stopped halfway.
         if matches!(target_role, ObservedFileRole::Replacement)
-            && matches!(backup_role, ObservedFileRole::Missing)
+            && matches!(
+                backup_role,
+                ObservedFileRole::Missing | ObservedFileRole::Replacement
+            )
         {
             move_no_replace_checked(target, &backup, active.record.successor_digest)?;
             sync_parent_of(target).map_err(|error| {
@@ -329,7 +329,6 @@ pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), Publica
     ))
 }
 
-#[cfg(unix)]
 pub(super) fn prepare_unix_recovery(
     staged: &Path,
     target: &Path,
@@ -373,7 +372,6 @@ pub(super) fn prepare_unix_recovery(
     }
 }
 
-#[cfg(unix)]
 pub(super) fn abort_unpublished_unix_recovery(
     staged: &Path,
     target: &Path,
@@ -400,7 +398,6 @@ pub(super) fn abort_unpublished_unix_recovery(
     Err(PublicationFailure::Safe(publication_error))
 }
 
-#[cfg(unix)]
 pub(super) fn publish_retaining_predecessor(
     staged: &Path,
     target: &Path,
@@ -430,7 +427,6 @@ pub(super) fn publish_retaining_predecessor(
     }
 }
 
-#[cfg(unix)]
 pub(super) fn rollback_retaining_successor(
     target: &Path,
     predecessor: &Path,
@@ -458,17 +454,13 @@ pub(super) fn rollback_retaining_successor(
     Ok(predecessor.to_path_buf())
 }
 
-#[cfg(unix)]
 pub(super) fn exchange_paths_capturing_predecessor(
     staged: &Path,
     target: &Path,
     staged_digest: [u8; 32],
     observed_predecessor_digest: [u8; 32],
 ) -> Result<[u8; 32], PublicationFailure> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-    let raw_result =
-        renameat_with(CWD, staged, CWD, target, RenameFlags::EXCHANGE).map_err(io::Error::from);
+    let raw_result = exchange_raw(target, staged);
     let observed_staged = current_digest(staged);
     let observed_target = current_digest(target);
 
@@ -505,21 +497,19 @@ pub(super) fn exchange_paths_capturing_predecessor(
             "atomic predecessor capture for '{}' has an unverified postcondition ({raw_message}); swap digest: {observed_staged:?}; target digest: {observed_target:?}",
             target.display()
         ),
-        recovery_paths: recovery_paths(&[staged, target]),
+        recovery_paths: recovery_paths(&[staged, target, &second_name(staged)]),
     })
 }
 
-#[cfg(unix)]
+/// Exchange two files whose bytes are known. `left` is never without a whole
+/// file.
 pub(super) fn exchange_paths_checked(
     left: &Path,
     right: &Path,
     left_digest: [u8; 32],
     right_digest: [u8; 32],
 ) -> Result<(), PublicationFailure> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-    let raw_result =
-        renameat_with(CWD, left, CWD, right, RenameFlags::EXCHANGE).map_err(io::Error::from);
+    let raw_result = exchange_raw(left, right);
     let observed_left = current_digest(left);
     let observed_right = current_digest(right);
     if matches!(observed_left, Ok(Some(digest)) if digest == right_digest)
@@ -551,15 +541,193 @@ pub(super) fn exchange_paths_checked(
             left.display(),
             right.display()
         ),
-        recovery_paths: recovery_paths(&[left, right]),
+        recovery_paths: recovery_paths(&[left, right, &second_name(right)]),
     })
 }
 
-#[cfg(unix)]
+/// Move `from` to `to`, which no file may have.
 pub(super) fn move_no_replace_raw(from: &Path, to: &Path) -> io::Result<()> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    #[cfg(unix)]
+    if let Some(moved) = renamed_by_flag(from, to, rustix::fs::RenameFlags::NOREPLACE) {
+        return moved;
+    }
+    move_in_steps(from, to)
+}
 
-    renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE).map_err(io::Error::from)
+/// Exchange the files at `target` and `beside`. `target` is never without a
+/// whole file.
+fn exchange_raw(target: &Path, beside: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(exchanged) = renamed_by_flag(target, beside, rustix::fs::RenameFlags::EXCHANGE) {
+        return exchanged;
+    }
+    exchange_in_steps(target, beside)
+}
+
+/// Rename in the one step the system has a flag for. `None` where the file
+/// system refuses the flag, as NFS, sshfs, the Windows drives of WSL, and
+/// macOS's SMB and exFAT disks do.
+#[cfg(unix)]
+fn renamed_by_flag(
+    from: &Path,
+    to: &Path,
+    flag: rustix::fs::RenameFlags,
+) -> Option<io::Result<()>> {
+    use rustix::fs::{CWD, renameat_with};
+    use rustix::io::Errno;
+
+    #[cfg(test)]
+    let refused = DISK.get() != TestDisk::Complete;
+    #[cfg(not(test))]
+    let refused = false;
+    let renamed = if refused {
+        Err(Errno::INVAL)
+    } else {
+        renameat_with(CWD, from, CWD, to, flag)
+    };
+    match renamed {
+        Err(refusal)
+            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&refusal) =>
+        {
+            None
+        }
+        renamed => Some(renamed.map_err(io::Error::from)),
+    }
+}
+
+/// What the disk a test writes to can do.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TestDisk {
+    /// What the test machine's own disk can.
+    Complete,
+    /// It answers a flagged rename with `EINVAL`.
+    WithoutFlags,
+    /// It makes no hard links either.
+    WithoutFlagsOrLinks,
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static DISK: std::cell::Cell<TestDisk> =
+        const { std::cell::Cell::new(TestDisk::Complete) };
+}
+
+fn hard_link(file: &Path, name: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if DISK.get() == TestDisk::WithoutFlagsOrLinks {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    std::fs::hard_link(file, name)
+}
+
+/// [`move_no_replace_raw`] without the flag. A hard link takes the name only
+/// while it is free, so a file another program puts there at the last instant
+/// stays. A disk without hard links leaves only a look before the rename.
+fn move_in_steps(from: &Path, to: &Path) -> io::Result<()> {
+    match hard_link(from, to) {
+        Ok(()) => {
+            return std::fs::remove_file(from).inspect_err(|_| {
+                let _ = std::fs::remove_file(to);
+            });
+        }
+        // One file under both names is a move that stopped here.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            match (current_digest(from), current_digest(to)) {
+                (Ok(Some(moving)), Ok(Some(moved))) if moving == moved => {}
+                _ => return Err(error),
+            }
+        }
+        Err(_) => {
+            return match to.symlink_metadata() {
+                Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::rename(from, to),
+                Err(error) => Err(error),
+            };
+        }
+    }
+    std::fs::remove_file(from)
+}
+
+/// [`exchange_raw`] without the flag. The file at `target` gets a second name
+/// or is copied to it, `beside` is renamed over `target`, and the second name
+/// becomes `beside`. Each step is on the disk before the next, and
+/// [`finish_interrupted_exchange`] knows by the second name where one stopped.
+fn exchange_in_steps(target: &Path, beside: &Path) -> io::Result<()> {
+    let second = second_name(beside);
+    loop {
+        keep_under_second_name(target, &second)?;
+        // Another program may have put a new file at `target` meanwhile, and
+        // that is the one to keep.
+        let kept = sync_parent_of(target)
+            .and_then(|()| Ok(current_digest(target)? == current_digest(&second)?))
+            .and_then(|current| {
+                if current {
+                    std::fs::rename(beside, target)?;
+                }
+                Ok(current)
+            });
+        match kept {
+            Ok(true) => break,
+            Ok(false) => std::fs::remove_file(&second)?,
+            Err(error) => {
+                // A network folder can answer with an error and have made the
+                // rename; the second name is then the old file's only one.
+                if matches!(beside.try_exists(), Ok(true)) {
+                    let _ = std::fs::remove_file(&second);
+                }
+                return Err(error);
+            }
+        }
+    }
+    let synced = sync_parent_of(target);
+    std::fs::rename(&second, beside)?;
+    synced
+}
+
+fn second_name(beside: &Path) -> PathBuf {
+    path_with_suffix(beside, RECOVERY_SECOND_NAME_SUFFIX)
+}
+
+/// Give `file` the free name `name` too, or put a whole copy there on a disk
+/// without hard links.
+fn keep_under_second_name(file: &Path, name: &Path) -> io::Result<()> {
+    match hard_link(file, name) {
+        Err(error)
+            if !matches!(
+                error.kind(),
+                io::ErrorKind::AlreadyExists | io::ErrorKind::NotFound
+            ) => {}
+        linked => return linked,
+    }
+    let mut source = File::open(file)?;
+    let mut copy = OpenOptions::new().write(true).create_new(true).open(name)?;
+    let copied = source
+        .metadata()
+        .and_then(|metadata| copy.set_permissions(metadata.permissions()))
+        .and_then(|()| io::copy(&mut source, &mut copy))
+        .and_then(|_| copy.sync_all());
+    drop(copy);
+    if copied.is_err() {
+        let _ = std::fs::remove_file(name);
+    }
+    copied
+}
+
+/// Go on with an exchange of `target` and `backup` that stopped between its
+/// steps, so that a file is at both names again. While `backup` is there,
+/// `target` was not touched yet and the second name is only its double.
+fn finish_interrupted_exchange(target: &Path, backup: &Path) -> io::Result<()> {
+    let second = second_name(backup);
+    if matches!(second.try_exists(), Ok(false)) {
+        return Ok(());
+    }
+    if backup.try_exists()? {
+        std::fs::remove_file(&second)?;
+    } else {
+        std::fs::rename(&second, backup)?;
+    }
+    sync_parent_of(target)
 }
 
 #[cfg(unix)]

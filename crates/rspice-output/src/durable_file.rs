@@ -21,6 +21,7 @@ const LEASE_HEADER_LEN: usize = 96;
 const RECOVERY_SLOT_A_SUFFIX: &str = ".rspice.recovery-v1.a";
 const RECOVERY_SLOT_B_SUFFIX: &str = ".rspice.recovery-v1.b";
 const RECOVERY_BACKUP_SUFFIX: &str = ".rspice.replace-backup-v1.";
+const RECOVERY_SECOND_NAME_SUFFIX: &str = ".rollback";
 const RECOVERY_INTERRUPTED_SUFFIX: &str = ".rspice.interrupted-save-v1.";
 const RECOVERY_HEADER_MAGIC: [u8; 16] = *b"RSPICE-RECOV-V1!";
 const RECOVERY_RESOLUTION_MAGIC: [u8; 16] = *b"RSPICE-RESOL-V1!";
@@ -257,7 +258,7 @@ impl DestinationLease {
         let path = lease_path(target);
         let target_binding = lease_target_binding(target);
         loop {
-            install_lease_if_missing(&path, target_binding)?;
+            install_lease_if_missing(&path)?;
             let mut file = match open_lease_nofollow(&path) {
                 Ok(file) => file,
                 // Released and removed between its making and its opening.
@@ -1331,54 +1332,41 @@ fn encode_lease_header(target_binding: [u8; 32], lease_id: Uuid) -> [u8; LEASE_H
     header
 }
 
-fn install_lease_if_missing(path: &Path, target_binding: [u8; 32]) -> io::Result<()> {
+/// Make the lock file unless it is there. It is made empty, in one step every
+/// file system has, and the writer that gets its lock writes the header.
+fn install_lease_if_missing(path: &Path) -> io::Result<()> {
     match path.symlink_metadata() {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-
-    let header = encode_lease_header(target_binding, Uuid::new_v4());
-    let (temporary, mut file) = create_unique_sibling(path)?;
-    let staged = (|| -> io::Result<()> {
-        file.write_all(&header)?;
-        file.flush()?;
-        file.sync_all()
-    })();
-    drop(file);
-    if let Err(error) = staged {
-        remove_unpublished_temp(&temporary);
-        return Err(error);
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(_) => sync_parent_of(path),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
     }
+}
 
-    match move_no_replace_raw(&temporary, path) {
-        Ok(()) => sync_parent_of(path),
-        Err(error) => {
-            let destination_exists = match path.symlink_metadata() {
-                Ok(_) => true,
-                Err(observation) if observation.kind() == io::ErrorKind::NotFound => false,
-                Err(observation) => {
-                    remove_unpublished_temp(&temporary);
-                    return Err(io::Error::new(
-                        observation.kind(),
-                        format!(
-                            "lease installation failed ({error}) and destination existence could not be observed: {observation}"
-                        ),
-                    ));
-                }
-            };
-            remove_unpublished_temp(&temporary);
-            if destination_exists {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        }
+/// Write the header of a locked lease that has none: one just made, or one
+/// whose maker stopped before the header was on the disk.
+fn complete_open_lease(file: &mut File, target_binding: [u8; 32]) -> io::Result<()> {
+    if file.metadata()?.len() > LEASE_HEADER_LEN as u64 {
+        return Ok(());
     }
+    let mut written = Vec::new();
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.read_to_end(&mut written)?;
+    if written.iter().any(|byte| *byte != 0) {
+        return Ok(());
+    }
+    file.seek(std::io::SeekFrom::Start(0))?;
+    file.write_all(&encode_lease_header(target_binding, Uuid::new_v4()))?;
+    file.sync_all()
 }
 
 fn validate_open_lease(path: &Path, file: &mut File, target_binding: [u8; 32]) -> io::Result<()> {
     validate_lease_file_identity(path, file)?;
+    complete_open_lease(file, target_binding)?;
     if file.metadata()?.len() != LEASE_HEADER_LEN as u64 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -1537,7 +1525,7 @@ fn recovery_backup_path(path: &Path, backup_id: Uuid) -> PathBuf {
 fn recovery_rollback_path(path: &Path, backup_id: Uuid) -> PathBuf {
     path_with_suffix(
         path,
-        &format!("{RECOVERY_BACKUP_SUFFIX}{backup_id}.rollback"),
+        &format!("{RECOVERY_BACKUP_SUFFIX}{backup_id}{RECOVERY_SECOND_NAME_SUFFIX}"),
     )
 }
 
@@ -1894,7 +1882,9 @@ fn sync_parent_directory(_parent: &Path) -> io::Result<()> {
 pub mod open_lease;
 mod recovery_journal;
 
-#[cfg(unix)]
+// The tests go through it on every system.
+#[cfg(any(unix, test))]
+#[cfg_attr(not(unix), allow(dead_code))]
 mod unix_recovery;
 
 use recovery_journal::*;
