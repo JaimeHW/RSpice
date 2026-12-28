@@ -21,15 +21,6 @@ fn interpolate(left: Value, right: Value, weight: Value) -> Value {
     .unwrap_or(Value::NAN)
 }
 
-fn interpolate_at(time: Value, left: (Value, Value), right: (Value, Value)) -> Value {
-    let weight = rspice_veriloga_runtime::arithmetic::sum_products_ratio(
-        [(time, 1.0), (left.0, -1.0)].into_iter(),
-        [(right.0, 1.0), (left.0, -1.0)].into_iter(),
-    )
-    .unwrap_or(Value::NAN);
-    interpolate(left.1, right.1, weight)
-}
-
 fn slope(left: Value, right: Value, width: Value) -> Value {
     rspice_veriloga_runtime::arithmetic::sum_products_ratio(
         [(right, 1.0), (left, -1.0)].into_iter(),
@@ -38,7 +29,7 @@ fn slope(left: Value, right: Value, width: Value) -> Value {
     .unwrap_or(Value::NAN)
 }
 
-fn segment_component<const DERIVATIVE: bool>(
+pub(super) fn segment_component<const DERIVATIVE: bool>(
     time: Value,
     left: (Value, Value),
     right: (Value, Value),
@@ -50,7 +41,7 @@ fn segment_component<const DERIVATIVE: bool>(
         )
         .unwrap_or(Value::NAN)
     } else {
-        interpolate_at(time, left, right)
+        crate::numerics::interpolate_segment(left, right, time)
     }
 }
 
@@ -303,10 +294,10 @@ impl VoltageSources {
         }
         let (t0, v0) = tail[upper - 1];
         let (t1, v1) = tail[upper];
-        if DERIVATIVE {
+        if DERIVATIVE || (delay == 0.0 && cycle == 0.0) {
             // Absolute event clocks choose the side, but rounding a large
             // delay into those clocks must not change the authored slope.
-            segment_component::<true>(time, (t0, v0), (t1, v1))
+            segment_component::<DERIVATIVE>(time, (t0, v0), (t1, v1))
         } else {
             shifted_segment_value(
                 time,
@@ -336,7 +327,7 @@ impl VoltageSources {
         if upper == points.len() {
             return points[upper - 1].1;
         }
-        interpolate_at(time, points[upper - 1], points[upper])
+        crate::numerics::interpolate_segment(points[upper - 1], points[upper], time)
     }
 
     pub(super) fn pwl_file_limit<const DERIVATIVE: bool>(

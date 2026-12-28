@@ -3011,17 +3011,19 @@ impl VoltageSources {
                 }
             }
             let dt = t2 - t1;
-            if !dt.is_finite() || dt == 0.0 {
+            if dt == 0.0 {
                 return if DERIVATIVE { 0.0 } else { v1 };
             }
             return if DERIVATIVE {
                 if shifted_time == points[0].0 && v1 != points[0].1 {
                     Value::NAN
+                } else if !dt.is_finite() || !(v2 - v1).is_finite() {
+                    sides::segment_component::<true>(time, (t1, v1), (t2, v2))
                 } else {
                     (v2 - v1) / dt
                 }
             } else {
-                v1 + (v2 - v1) * ((time - t1) / dt)
+                crate::numerics::interpolate_segment((t1, v1), (t2, v2), time)
             };
         }
         if DERIVATIVE {
@@ -5091,6 +5093,33 @@ mod tests {
         sources.stamp_transient_rhs(&mut rhs, 0.5e-6);
         assert_close(rhs[0], -0.5e-3);
         assert_close(sources.max_dc_to_transient_delta(0.5e-6), 0.5e-3);
+    }
+
+    #[test]
+    fn pwl_ramps_keep_finite_values_and_slopes_across_large_changes() {
+        let points = [(-1e308, -1e308), (1e308, 1e308)];
+        for sorted in [false, true] {
+            for time in [0.0, 1.0, 1e-300] {
+                assert_eq!(
+                    VoltageSources::pwl_time_component::<false>(
+                        &points, time, 0.0, None, sorted, false
+                    ),
+                    time
+                );
+                assert_eq!(
+                    VoltageSources::pwl_time_component::<true>(
+                        &points, time, 0.0, None, sorted, false
+                    ),
+                    1.0
+                );
+                for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
+                    assert_eq!(
+                        VoltageSources::pwl_limit::<false>(&points, time, 0.0, None, side, false),
+                        time
+                    );
+                }
+            }
+        }
     }
 
     #[test]
