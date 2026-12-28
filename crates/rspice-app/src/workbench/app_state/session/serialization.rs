@@ -7,6 +7,7 @@
 
 use crate::workbench::app_state::AppState;
 use rspice_app_services::io::{ProjectExecutionContext, ProjectSimulationResults};
+use rspice_app_services::workbench::lifecycle::project_lifecycle;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 
 use super::wire::{UiSessionWire, WorkbenchWire, WorkbenchWireRef};
@@ -261,11 +262,12 @@ impl AppState {
         // read off, while it is current for them, so a restart colours the
         // plotted signals' wires without running again.
         let cross_probe = self.model.kept_cross_probe();
+        let untouched = project_lifecycle::is_untouched(self);
         let field_count = match (shell, simulation_results.is_empty()) {
-            (true, true) => 10,
-            (true, false) => 11,
-            (false, true) => 3,
-            (false, false) => 4,
+            (true, true) => 11,
+            (true, false) => 12,
+            (false, true) => 4,
+            (false, false) => 5,
         } + usize::from(cross_probe.is_some())
             + usize::from(!deleted_runs.is_empty());
         let mut state = serializer.serialize_struct("AppState", field_count)?;
@@ -302,6 +304,7 @@ impl AppState {
         if !deleted_runs.is_empty() {
             state.serialize_field("deleted_runs", &deleted_runs)?;
         }
+        state.serialize_field("untouched_project", &untouched)?;
         if shell {
             self.serialize_shell(&mut state)?;
         }
@@ -383,6 +386,8 @@ impl<'de> serde::Deserialize<'de> for AppState {
             deleted_runs: Vec<rspice_vocabulary::product::RunId>,
             #[serde(default)]
             cross_probe: Option<Box<rspice_app_state::state::KeptCrossProbe>>,
+            #[serde(default)]
+            untouched_project: bool,
             // A context that decodes but does not restore is reported below,
             // and the rest of the session is kept.
             execution_context: Box<ProjectExecutionContext>,
@@ -516,6 +521,9 @@ impl<'de> serde::Deserialize<'de> for AppState {
             .save_active_schematic(&state.model.schematic);
         if let Some(kept) = de.cross_probe {
             state.model.restore_cross_probe(*kept);
+        }
+        if de.untouched_project {
+            project_lifecycle::mark_pristine(&mut state);
         }
         // The primary window's own place in Results goes back on screen.
         let primary = state.workbench.window_session.primary();

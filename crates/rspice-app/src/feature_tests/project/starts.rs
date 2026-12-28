@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use super::project_autosave::{MemoryStorage, autosave_now, edit, parts};
-use super::recovery_frames::{offscreen, paint_until};
+use super::recovery_frames::{app_frame, offscreen, paint_until};
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
@@ -15,6 +15,7 @@ use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 fn start(settings: &Path) -> RSpiceApp {
     let mut app = RSpiceApp::test_instance();
     app.state = AppState::restore_from_folder(settings);
+    app.state.restore_active_schematic_from_workspace();
     app.state.open_session_project();
     app
 }
@@ -96,6 +97,33 @@ fn a_start_after_a_crash_opens_the_project_that_was_open() {
     let app = start(&settings);
     assert!(!says(&app, "properly"), "that is over");
     close(app);
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The untitled project a start opens on is not work: until it is edited,
+/// nothing of it is unsaved, at that start and the next one. Work closed
+/// without a save still is.
+#[test]
+fn an_untouched_project_stays_untouched_at_the_next_start() {
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::has_unsaved_changes_fresh;
+
+    let folder = unique_temp_dir("untouched-start");
+    let ctx = offscreen();
+    for start_number in 1..=3 {
+        let mut app = start(&folder);
+        for _ in 0..4 {
+            drop(app_frame(&ctx, &mut app, Vec::new()));
+        }
+        assert!(
+            !has_unsaved_changes_fresh(&app.state),
+            "start {start_number}"
+        );
+        close(app);
+    }
+    let mut app = start(&folder);
+    edit(&mut app, 1);
+    close(app);
+    assert!(has_unsaved_changes_fresh(&start(&folder).state));
     let _ = std::fs::remove_dir_all(folder);
 }
 

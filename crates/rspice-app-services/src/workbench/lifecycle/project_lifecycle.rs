@@ -898,6 +898,14 @@ pub fn mark_pristine(state: &mut dyn LifecycleSourceMut) {
     }
 }
 
+/// Whether the open project was never saved and still holds what it started
+/// from (see [`mark_pristine`]). A session says so of the project it keeps,
+/// so that the next start has nothing of it to save either.
+pub fn is_untouched(state: &dyn LifecycleSource) -> bool {
+    let lifecycle = &state.lifecycle_view().platform.project_lifecycle;
+    lifecycle.is_open() && lifecycle.accepted().is_none() && !has_unsaved_changes_fresh(state)
+}
+
 /// Close the open project's lifecycle. The features' own state for the
 /// project going away is reset first, by whoever holds them.
 pub fn mark_project_closed(state: &mut dyn LifecycleSourceMut) {
