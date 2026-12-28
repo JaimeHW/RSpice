@@ -881,7 +881,10 @@ fn a_run_made_after_an_edit_is_current_once_its_project_is_opened_again() {
         .terminal_positions()[0]
         .1;
     schematic.add_wire(vec![end, Point::new(end.x, end.y - 80)]);
-    schematic.rebuild_connections_from_terminals(&[(resistor, "+".into(), end)]);
+    schematic.rebuild_connections_from_terminals(
+        &[(resistor, "+".into(), end)],
+        &crate::state::SheetMembership::default(),
+    );
     assert_eq!(schematic.document().connections.len(), 1);
     state.sync_active_schematic_to_workspace();
     let model = &mut state.model;
@@ -932,7 +935,7 @@ fn a_run_made_after_an_edit_is_current_once_its_project_is_opened_again() {
         .clone_schematic_editor(&front.key())
         .expect("the drawing that ran");
     // Opening a drawing finds anew which wire ends follow which terminals.
-    drawing.rebuild_connections_from_terminals(&[]);
+    drawing.rebuild_connections_from_terminals(&[], &crate::state::SheetMembership::default());
     assert!(drawing.document().connections.is_empty());
     reopened.schematic = drawing;
     reopened.simulation.retained.runs = vec![ran].into();
