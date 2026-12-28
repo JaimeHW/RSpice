@@ -4,6 +4,7 @@
 
 mod analysis;
 mod cache;
+mod chirp;
 mod error;
 mod fft_data;
 mod normalization;

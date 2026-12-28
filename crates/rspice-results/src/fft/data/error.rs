@@ -138,6 +138,17 @@ pub enum FftBuildError {
         /// Required record length.
         minimum: usize,
     },
+    /// The record and the zeros it is padded with are longer than any
+    /// transform taken.
+    #[error(
+        "The spectrum would take a transform of {length} points, and {maximum} are the most. Fewer samples or less padding make it shorter."
+    )]
+    TransformLength {
+        /// The transform's length, the padding counted.
+        length: usize,
+        /// The longest transform taken.
+        maximum: usize,
+    },
     /// RustFFT planning would exceed the shared qualified resource policy.
     #[error("FFT record is outside the qualified planning policy: {0}")]
     PlanningQualification(#[from] RustfftQualificationError),

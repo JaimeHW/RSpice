@@ -1,14 +1,11 @@
 //! The transformed record.
 
-use rspice_core::numerics::rustfft_qualification::{
-    MAX_QUALIFIED_RUSTFFT_LENGTH, RustfftQualificationError, qualify_rustfft_forward_length,
-};
+use rspice_core::numerics::rustfft_qualification::MAX_QUALIFIED_RUSTFFT_LENGTH;
 use rustfft::num_complex::Complex;
 
 use super::{
-    FftAllocationStage, FftBuildError, FftPoint, SpectrumNormalization,
-    cache::{cached_fft_plan, cached_window},
-    error::MIN_FFT_DATA_SAMPLES,
+    FftAllocationStage, FftBuildError, FftPoint, SpectrumNormalization, cache::cached_window,
+    chirp::transformed, error::MIN_FFT_DATA_SAMPLES,
 };
 use crate::fft::binary_parts::{
     materialize_binary_parts, normalize_binary_parts, positive_binary_parts,
@@ -183,14 +180,7 @@ impl FftData {
     ) -> Result<Self, FftBuildError> {
         let record = data.len();
         preflight_fft_build(record)?;
-        let n = record
-            .checked_mul(padding)
-            .ok_or(FftBuildError::PlanningQualification(
-                RustfftQualificationError::LengthLimit {
-                    length: usize::MAX,
-                    limit: MAX_QUALIFIED_RUSTFFT_LENGTH,
-                },
-            ))?;
+        let n = record.saturating_mul(padding);
         preflight_fft_build(n)?;
         if !sample_rate.is_finite() || sample_rate <= 0.0 {
             return Err(FftBuildError::InvalidSampleRate { sample_rate });
@@ -206,14 +196,6 @@ impl FftData {
                 });
             }
             maximum_input_magnitude = maximum_input_magnitude.max(sample.abs());
-        }
-
-        // The analytic zero path below does not need a backend plan. Every
-        // nonzero record does, so reject an unsafe decomposition route before
-        // allocating its name, window, output points, or transform buffers.
-        // The plan cache repeats this qualification at its own planning seam.
-        if maximum_input_magnitude != 0.0 {
-            qualify_rustfft_forward_length(n)?;
         }
 
         let owned_name = try_owned_name(name)?;
@@ -302,27 +284,8 @@ impl FftData {
         }
         buffer.resize(n, Complex::new(0.0, 0.0));
 
-        // An exact zero record is resolved analytically above and never asks
-        // RustFFT to allocate a plan. The nonzero route was qualified before
-        // its first owned allocation; the cache checks again defensively.
-        let fft = cached_fft_plan(n)?;
-        if fft.len() != n || buffer.len() != n {
-            return Err(FftBuildError::PlanInvariant {
-                requested: n,
-                plan_length: fft.len(),
-                buffer_length: buffer.len(),
-            });
-        }
-        let scratch_length = fft.get_inplace_scratch_len();
-        let mut scratch = Vec::new();
-        try_reserve_exact(
-            &mut scratch,
-            scratch_length,
-            FftAllocationStage::TransformScratch,
-        )?;
-        scratch.resize(scratch_length, Complex::new(0.0, 0.0));
-        fft.process_with_scratch(&mut buffer, &mut scratch);
-        for (index, bin) in buffer.iter().enumerate() {
+        let buffer = transformed(buffer, n_freqs)?;
+        for (index, bin) in buffer.iter().take(n_freqs).enumerate() {
             if !bin.re.is_finite() || !bin.im.is_finite() {
                 return Err(FftBuildError::NonFiniteTransformBin {
                     bin: index,
@@ -489,12 +452,10 @@ fn preflight_fft_build(length: usize) -> Result<(), FftBuildError> {
         });
     }
     if length > MAX_QUALIFIED_RUSTFFT_LENGTH {
-        return Err(FftBuildError::PlanningQualification(
-            RustfftQualificationError::LengthLimit {
-                length,
-                limit: MAX_QUALIFIED_RUSTFFT_LENGTH,
-            },
-        ));
+        return Err(FftBuildError::TransformLength {
+            length,
+            maximum: MAX_QUALIFIED_RUSTFFT_LENGTH,
+        });
     }
     Ok(())
 }
@@ -600,7 +561,7 @@ fn try_owned_name(name: &str) -> Result<String, FftBuildError> {
     Ok(owned)
 }
 
-fn try_reserve_exact<T>(
+pub(super) fn try_reserve_exact<T>(
     values: &mut Vec<T>,
     additional: usize,
     stage: FftAllocationStage,
@@ -617,28 +578,17 @@ fn try_reserve_exact<T>(
 mod build_tests {
     use super::*;
     #[test]
-    fn preflight_enforces_record_bounds_and_defers_backend_routes_until_planning() {
+    fn a_record_is_bounded_by_the_longest_transform() {
         assert!(matches!(
             preflight_fft_build(1),
             Err(FftBuildError::InsufficientSamples { .. })
         ));
         assert!(matches!(
             preflight_fft_build(MAX_QUALIFIED_RUSTFFT_LENGTH + 1),
-            Err(FftBuildError::PlanningQualification(
-                RustfftQualificationError::LengthLimit { .. }
-            ))
+            Err(FftBuildError::TransformLength { .. })
         ));
-        preflight_fft_build(1_048_573)
-            .expect("an in-bounds analytic zero record does not require a RustFFT route");
-        assert!(matches!(
-            qualify_rustfft_forward_length(1_048_573),
-            Err(RustfftQualificationError::BluesteinInnerLimit { .. })
-        ));
-        preflight_fft_build(MAX_QUALIFIED_RUSTFFT_LENGTH).expect("maximum in-bounds record length");
-        qualify_rustfft_forward_length(MAX_QUALIFIED_RUSTFFT_LENGTH)
-            .expect("maximum qualified power-of-two plan");
-        preflight_fft_build(786_432).expect("in-bounds smooth record");
-        qualify_rustfft_forward_length(786_432).expect("qualified smooth plan");
+        preflight_fft_build(1_048_573).expect("a prime length inside the bound");
+        preflight_fft_build(MAX_QUALIFIED_RUSTFFT_LENGTH).expect("the longest record");
     }
 
     #[test]
