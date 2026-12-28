@@ -421,3 +421,42 @@ fn fields_that_are_only_visited_change_nothing() {
     );
     assert!(state.model.project_undo_sequence().is_none());
 }
+
+/// A source that follows a stimulus is renamed in the inspector as any other
+/// part is, and goes on following.
+#[test]
+fn a_source_that_follows_a_stimulus_is_renamed_in_the_inspector() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.model.workspace.content.stimulus_library = fixtures::library();
+    let id = follower(&mut app.state.model, "bridge_cal_step", "V1");
+    app.state.workbench.activate(Workspace::Design);
+    app.state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_only_component(id);
+    let mut replay = Replay::of(app);
+    replay.frames(Vec::new());
+    replay.click("Name", Role::TextInput);
+    replay.key(Key::End, Modifiers::NONE);
+    replay.type_text("in");
+    let controls = replay.frames(Vec::new());
+    assert!(
+        !controls
+            .iter()
+            .any(|control| control.label == "Discard inspector draft"),
+        "nothing changed under the edit"
+    );
+    replay.key(Key::Enter, Modifiers::NONE);
+    replay.frames(Vec::new());
+    let document = replay.app.state.model.schematic.document();
+    let source = document
+        .components
+        .iter()
+        .find(|component| component.id == id)
+        .expect("the source");
+    assert_eq!(source.name, "V1in");
+    assert_eq!(source.follows, stimulus(&replay, "bridge_cal_step"));
+}

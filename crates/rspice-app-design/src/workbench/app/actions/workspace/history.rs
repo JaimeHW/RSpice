@@ -20,8 +20,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::{HistoryEffects, StagedProjectStep};
 use crate::workbench::framework::requests::{ClearSelectedModel, VoidVerilogAEvidence};
 use crate::workbench::state::{
-    InlineEditAuthority, InlineEditField, SharedEdit, StimulusEditorState, WorkbenchSession,
-    Workspace,
+    InlineEditAuthority, InlineEditField, InlineEditSession, SharedEdit, StimulusEditorState,
+    WorkbenchSession, Workspace,
 };
 use rspice_app_runs::simulation::SimulationController;
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -46,6 +46,19 @@ pub fn inline_edit_authority(model: &Model) -> InlineEditAuthority {
         design_epoch: model.design_execution_epoch,
         document_epoch: model.active_schematic_epoch,
     }
+}
+
+/// Whether the design changed under the inspector's edit `session`: the edit
+/// authority moved, the schematic became read-only, or the part is no longer
+/// as it was when the edit began. A source that follows a stimulus is edited
+/// as the stimulus drives it, so it is compared as driven.
+pub fn inline_edit_is_stale(model: &Model, session: &InlineEditSession) -> bool {
+    let library = &model.workspace.content.stimulus_library;
+    session.authority != inline_edit_authority(model)
+        || model.schematic_edit_read_only()
+        || !model.schematic.document().components.iter().any(|placed| {
+            placed.id == session.expected.id && *library.driven(placed) == session.expected
+        })
 }
 
 /// Used by document navigation and commands before they read or replace the
@@ -168,8 +181,11 @@ pub fn commit_inline_session(model: &mut Model, wb: &mut WorkbenchSession) -> Re
         wb.inline_edit.end();
         return Ok(false);
     }
-    let result = if session.authority != inline_edit_authority(model) {
-        Err("The document or hierarchy occurrence changed. Cancel this inspector draft and edit the current component.".to_owned())
+    let result = if inline_edit_is_stale(model, &session) {
+        Err(
+            "The design changed while this was typed, so it was not applied. Discard it and edit the part as it is now."
+                .to_owned(),
+        )
     } else if let Some(candidate) = session.candidate {
         model
             .edit_shown_component(&session.expected, candidate, &session.description)

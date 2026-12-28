@@ -33,8 +33,8 @@ use crate::ui::icons::Icon;
 use crate::ui::widgets::Button;
 use crate::workbench::app::actions::workspace::{
     commit_inline_component_edit, commit_inline_session, commit_pending_inspector_edit,
-    commit_shared_edit, inline_edit_authority, is_of_the_drawing_in_front, leave_inline_field,
-    sync_active_schematic,
+    commit_shared_edit, inline_edit_authority, inline_edit_is_stale, is_of_the_drawing_in_front,
+    leave_inline_field, sync_active_schematic,
 };
 use crate::workbench::app::dialogs::selection::shared_properties::selected_instances;
 use crate::workbench::app_state::Model;
@@ -49,7 +49,7 @@ use crate::workbench::framework::requests::{
     Drain, EditModel, Request, RevealModel, RevealUndefinedModel,
 };
 use crate::workbench::slots::DesignState;
-use crate::workbench::state::{InlineEditField, InlineEditSession, WorkbenchSession, Workspace};
+use crate::workbench::state::{InlineEditField, WorkbenchSession, Workspace};
 use rspice_design::connectivity::extract_with_hierarchy as extract;
 use rspice_design::connectivity::summary::{DesignNet, NetClass};
 use rspice_design::drc::{DrcLocation, DrcViolation};
@@ -427,19 +427,6 @@ fn settle_left_shared_values(cx: &mut Cx<'_, DesignFeature>) {
             selection.select_component(part);
         }
     }
-}
-
-/// Whether the design changed under the inline edit `session`: the edit
-/// authority moved, the schematic became read-only, or the instance it
-/// edits is no longer the one the document holds.
-fn inline_edit_is_stale(model: &Model, session: &InlineEditSession) -> bool {
-    session.authority != inline_edit_authority(model)
-        || model.schematic_edit_read_only()
-        || !model
-            .schematic
-            .document()
-            .components
-            .contains(&session.expected)
 }
 
 /// The request that commits what the sheet's section holds typed, raised
