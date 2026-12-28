@@ -525,6 +525,11 @@ impl OutputProjection {
                 .map_or(Complex64::default(), |row| solution[row])
         });
         if output[0] != output[1] && cancellation(a, b) {
+            if self.path.as_ref().is_none_or(Vec::is_empty)
+                && let Some(drop) = branch_voltage_drop(matrix, circuit, output, solution, rhs)
+            {
+                return drop;
+            }
             // Terminal voltages may coincide after rounding. Currents and
             // imposed voltages retain small drops across series elements.
             let path = self
@@ -589,6 +594,69 @@ fn terminal_branch(
     Some((branch?, loading))
 }
 
+/// Recover the difference from an equation with opposite coefficients.
+/// Only prefer this form if the remaining terms have lower magnitude
+/// than the common mode. Include controls, coupling and any direct drive.
+fn equation_drop(
+    [p, n]: [usize; 2],
+    solution: &[Complex64],
+    entries: impl Iterator<Item = (usize, Complex64)>,
+    drive: Complex64,
+) -> Option<Complex64> {
+    let mut plus = Complex64::default();
+    let mut minus = Complex64::default();
+    let mut sum = -drive;
+    let mut rest = Complex64::default();
+    let mut scale = drive.re.abs().max(drive.im.abs());
+    for (i, coefficient) in entries {
+        if i == p {
+            plus = coefficient;
+        } else if i == n {
+            minus = coefficient;
+        } else {
+            let term = coefficient * solution[i];
+            scale += term.re.abs().max(term.im.abs());
+            crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
+            crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
+        }
+    }
+    if plus.im == 0.
+        && plus == -minus
+        && scale < plus.re.abs() * solution[p].re.abs().max(solution[p].im.abs())
+    {
+        let drop = -(sum + rest) / plus.re;
+        return drop.is_finite().then_some(drop);
+    }
+    None
+}
+
+/// Try only branch equations incident on the less connected terminal.
+fn branch_voltage_drop(
+    matrix: &ComplexMatrix,
+    circuit: &CircuitData,
+    output: [usize; 2],
+    solution: &[Complex64],
+    rhs: &[Complex64],
+) -> Option<Complex64> {
+    let [Some(p), Some(n)] = output.map(|i| i.checked_sub(1)) else {
+        return None;
+    };
+    let nodes = circuit.num_nodes();
+    let a = matrix.column_entries(p).ok()?;
+    let b = matrix.column_entries(n).ok()?;
+    for (row, value) in if a.len() <= b.len() { a } else { b } {
+        if value.im == 0.
+            && value.re.abs() == 1.
+            && (nodes..nodes + circuit.num_branches()).contains(&row)
+            && let Some(drop) =
+                equation_drop([p, n], solution, matrix.row_entries(row).ok()?, rhs[row])
+        {
+            return Some(drop);
+        }
+    }
+    None
+}
+
 /// A column with opposite terminal coefficients and zero transpose RHS
 /// gives the adjoint difference directly, including any F/H control terms.
 /// Current observations exclude their sorted selector rows.
@@ -610,25 +678,13 @@ pub(super) fn adjoint_branch_drop(
         {
             continue;
         }
-        let mut plus = Complex64::default();
-        let mut minus = Complex64::default();
-        let mut sum = Complex64::default();
-        let mut rest = Complex64::default();
-        let mut scale = 0.;
-        for (i, coefficient) in matrix.column_entries(row).ok()? {
-            if i == p {
-                plus = coefficient;
-            } else if i == n {
-                minus = coefficient;
-            } else {
-                let term = coefficient * adjoint[i];
-                scale += term.re.abs().max(term.im.abs());
-                crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
-                crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
-            }
-        }
-        if plus == -minus && scale < plus.re.abs() * adjoint[p].re.abs().max(adjoint[p].im.abs()) {
-            return Some(-(sum + rest) / plus.re);
+        if let Some(drop) = equation_drop(
+            [p, n],
+            adjoint,
+            matrix.column_entries(row).ok()?,
+            Complex64::default(),
+        ) {
+            return Some(drop);
         }
     }
     None

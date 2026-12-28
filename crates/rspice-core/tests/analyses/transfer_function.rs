@@ -73,6 +73,34 @@ fn tf_keeps_differential_gain_and_port_impedances_under_common_mode() {
 }
 
 #[test]
+fn tf_reads_the_incident_controlled_source_equation_under_common_mode() {
+    for (drive, gain) in [
+        ("E1 c d x 0 1e-18", 1e-18),
+        ("H1 c d Vs 1e-18\nVs x y 0\nRy y 0 1", 1e-18),
+        ("B1 c d V={1e-18*V(x)*V(x)}", 2e-18),
+        ("E1 c d x 0 0.5", 0.5),
+        // No shared branch equation. The difference is still representable.
+        ("E1 c 0 x 0 1.000000001", 1.000000001_f64 - 1.),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Controlled drop\nV1 x 0 1 AC 1\nE2 d 0 x 0 1\n{drive}\nR4 c d 10k\nR5 x 0 1k\n.end\n"
+        ))
+        .unwrap();
+        for (p, n, expected) in [("c", "d", gain), ("d", "c", -gain)] {
+            let tf = Engine::default()
+                .run_transfer_function_with_abort(&deck, p, Some(n), false, "V1", &NoAbort)
+                .unwrap();
+            assert!(
+                (tf.gain / expected - 1.).abs() < TOL,
+                "{drive}: {}",
+                tf.gain
+            );
+            assert!(tf.output_impedance.abs() < TOL);
+        }
+    }
+}
+
+#[test]
 fn tf_suppresses_hierarchical_ac_drives() {
     let netlist = Netlist::parse(
         "hierarchical TF\n\
