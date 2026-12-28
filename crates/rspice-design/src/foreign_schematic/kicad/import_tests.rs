@@ -1490,3 +1490,25 @@ fn a_hierarchical_label_is_a_port_on_the_side_kicad_draws_it() {
         assert_eq!(port.pos - at, side, "turn {turn}");
     }
 }
+
+/// A unit's name reads as its own symbol letters it, level here, though the
+/// unit stands turned beside the one that carries the part.
+#[test]
+fn the_name_of_a_turned_unit_reads_as_kicad_letters_it() {
+    let library = format!(
+        r#"(symbol "Buf:TWO" (symbol "TWO_1_1" {}) (symbol "TWO_2_1" {}))"#,
+        library_pin("-7.62 0 0", "A", "1"),
+        library_pin("-7.62 0 0", "B", "2"),
+    );
+    let turned = placed("Buf:TWO", "U1", "TWO", "152.4 50.8 90")
+        .replace("(unit 1)", "(unit 2)")
+        .replacen("\"U1\" (at 0 0 0)", "\"U1\" (at 152.4 45.72 90)", 1);
+    let carrier = placed("Buf:TWO", "U1", "TWO", "101.6 50.8 0");
+    let imported = import(&schematic_with(&library, &[carrier, turned]));
+    let texts = symbol_texts(&imported.cells[0].symbol);
+    let name = texts
+        .iter()
+        .find(|(text, ..)| text.ends_with('B') && *text != "B");
+    let (_, at, _, upward) = name.expect("the unit is named");
+    assert_eq!((*at, *upward), (Point::new(200, -20), false));
+}

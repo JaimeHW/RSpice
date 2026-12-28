@@ -221,7 +221,7 @@ impl KicadSchematic {
             {
                 let value = attribute(&placed.attributes, "Value").unwrap_or_default();
                 let frame = (symbol.at, placed.orientation);
-                let text = field_text(frame, field, value.to_owned(), symbol.line);
+                let text = field_text(frame, symbol, field, value.to_owned());
                 definition.texts.push(text);
             }
             if resolved.power.is_some()
@@ -981,35 +981,31 @@ fn field_lettering(window: &ForeignWindow, orientation: ForeignOrientation) -> F
     }
 }
 
-/// `text` lettered as a symbol placed at `frame` letters its `field`, in the
-/// symbol's own frame.
+/// `text` lettered as `symbol` letters its `field`, in the frame of a symbol
+/// placed at `at` and turned `turn`.
 pub(super) fn field_text(
-    (at, orientation): (ForeignPoint, ForeignOrientation),
+    (at, turn): (ForeignPoint, ForeignOrientation),
+    symbol: &Symbol,
     field: &Property,
     text: String,
-    line: usize,
 ) -> ForeignText {
-    let window = field_window(at, orientation, field, OTHER_FIELD);
-    let edge = |step: i32| match step.signum() {
-        1 => TextEdge::Start,
-        -1 => TextEdge::End,
-        _ => TextEdge::Center,
+    let own = orientation(symbol.angle, symbol.mirror);
+    let window = field_window(symbol.at, own, field, OTHER_FIELD);
+    // As the field stands on the sheet, seen from the other symbol.
+    let window = ForeignWindow {
+        reach: unapply(turn, own.apply(window.reach)),
+        vertical: window.vertical != ((own.quarter_turns + turn.quarter_turns) % 2 == 1),
+        ..window
     };
     ForeignText {
-        position: window.offset,
+        position: unapply(
+            turn,
+            ForeignPoint::new(field.at.x - at.x, field.at.y - at.y),
+        ),
         kind: ForeignTextKind::Comment,
         text,
-        line,
-        lettering: ForeignLettering {
-            size_percent: window.size_percent,
-            justification: if window.vertical {
-                (edge(-window.reach.y), edge(window.reach.x))
-            } else {
-                (edge(window.reach.x), edge(window.reach.y))
-            },
-            by_first_line: false,
-            upward: window.vertical,
-        },
+        line: symbol.line,
+        lettering: field_lettering(&window, ForeignOrientation::default()),
     }
 }
 

@@ -393,7 +393,7 @@ pub(super) fn part(
             && let Some(definition) = placed.embedded.as_mut()
         {
             let text = format!("Unit {}", letters(*unit));
-            let text = field_text(frame, name, text, symbol.line);
+            let text = field_text(frame, symbol, name, text);
             definition.texts.push(text);
         }
     }
@@ -555,7 +555,7 @@ pub(super) fn artwork(
     {
         let text = format!("{reference}{}", letters(unit));
         let frame = (level.at, ForeignOrientation::default());
-        texts.push(field_text(frame, name, text, symbol.line));
+        texts.push(field_text(frame, symbol, name, text));
     }
     (shapes, texts)
 }
