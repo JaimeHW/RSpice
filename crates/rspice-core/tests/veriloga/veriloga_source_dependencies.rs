@@ -84,6 +84,16 @@ fn discovery_protects_nested_library_maps_and_the_sources_they_add() {
     let mut expected = [root, map, included, device, header].map(|p| p.canonicalize().unwrap());
     expected.sort();
     assert_eq!(actual, expected);
+
+    let deck = tree.write(
+        "mapped.cir",
+        "sources\n.options hdl_libmap=\"lib.map\"\n.hdl top.sv\n.end\n",
+    );
+    let netlist = Netlist::parse_file(&deck).unwrap();
+    let from_deck = Engine::default()
+        .veriloga_source_dependencies_with_abort(&netlist, &NoAbort)
+        .unwrap();
+    assert_eq!(from_deck, expected);
 }
 
 #[test]

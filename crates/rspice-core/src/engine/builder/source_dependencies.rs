@@ -17,7 +17,8 @@ impl Engine {
         netlist: &Netlist,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<PathBuf>, SimulationError> {
-        self.ensure_valid_configuration()?;
+        let engine = self.resolved_for_netlist(netlist);
+        engine.ensure_valid_configuration()?;
         check_build_abort(abort)?;
         #[cfg(target_arch = "wasm32")]
         {
@@ -37,7 +38,7 @@ impl Engine {
             Ok(Vec::new())
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.discover_hdl_files(netlist, abort)
+        engine.discover_hdl_files(netlist, abort)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
