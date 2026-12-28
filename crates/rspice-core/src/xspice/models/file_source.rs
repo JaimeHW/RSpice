@@ -795,13 +795,13 @@ fn transform_rows<P: RowParams + ?Sized>(
     let mut previous_time = timeoffset;
     for raw in raw_fields {
         let value = if row_column == 0 {
-            let time_delta = raw.value * timescale;
-            let time = if timerelative {
-                previous_time += time_delta;
+            let origin = if timerelative {
                 previous_time
             } else {
-                timeoffset + time_delta
+                timeoffset
             };
+            let time = crate::numerics::scaled_table_time(raw.value, timescale, origin);
+            previous_time = time;
             if !time.is_finite() {
                 return Err(filesource_line_error(
                     file,
@@ -1369,6 +1369,21 @@ mod tests {
             .expect_err("nonfinite timerelative must fail during breakpoint generation");
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn filesource_uses_the_recovered_row_time_for_breakpoints() {
+        let file = "times";
+        let fields = parse_filesource_contents(file, 1, "0 0\n1e308 1\n").unwrap();
+        let mut ctx = filesource_context(file);
+        ctx.set_param("timescale", 2.0);
+        ctx.set_param("timeoffset", -1e308);
+        for relative in [0.0, 1.0] {
+            ctx.set_param("timerelative", relative);
+            let rows = transform_rows(&ctx, &fields, 1).unwrap();
+            assert_eq!(rows[1].time, 1e308);
+            assert_eq!(rows.transient_breakpoints, [-1e308, 1e308]);
+        }
     }
 
     #[test]

@@ -149,7 +149,7 @@ impl PwlWaveform {
     ///
     /// Uses binary search for O(log n) performance on large waveforms.
     pub fn value_at(&self, time: Value) -> Value {
-        self.time_component::<false>(time)
+        self.time_component::<false>(time, 0.0)
     }
 
     /// Get value at specified time, repeating from `repeat_from` after the
@@ -190,12 +190,22 @@ impl PwlWaveform {
             self.times[self.times.len() - 1],
             repeat_from,
         )
-        .map(|(start, period)| {
-            (
-                start * self.time_scale + self.time_offset,
-                period * self.time_scale,
-            )
-        })
+        .map(|(start, period)| (self.project_time(start, 0.0), period * self.time_scale))
+    }
+
+    fn project_time(&self, raw: Value, source_delay: Value) -> Value {
+        let at = crate::numerics::scaled_table_time(raw, self.time_scale, self.time_offset);
+        if at.is_finite() || source_delay == 0.0 {
+            return at + source_delay;
+        }
+        rspice_veriloga_runtime::arithmetic::sum_products_div(
+            &[
+                [raw, self.time_scale],
+                [self.time_offset, 1.0],
+                [source_delay, 1.0],
+            ],
+            1.0,
+        )
     }
 
     // When the entire first repeat is in the past, locate the seam at
@@ -211,7 +221,7 @@ impl PwlWaveform {
         let last = self.times[self.times.len() - 1];
         let repeat = crate::numerics::pwl_repeat_geometry(self.times[0], last, repeat_from)
             .map(|(start, period)| (start, period * self.time_scale));
-        let absolute = move |raw: Value| (raw * self.time_scale + self.time_offset) + source_delay;
+        let absolute = move |raw: Value| self.project_time(raw, source_delay);
         let anchor = repeat.and_then(|(start, period)| {
             let end = absolute(last);
             if !period.is_finite() || period <= 0.0 || end > -period || time < -period {
@@ -238,7 +248,7 @@ impl PwlWaveform {
             Some(if time < prior { prior - period } else { prior })
         });
         let physical = move |raw: Value| match anchor {
-            Some(end) => (raw - last) * self.time_scale + end,
+            Some(end) => crate::numerics::scaled_table_time(raw - last, self.time_scale, end),
             None => absolute(raw),
         };
         (physical, repeat)
@@ -392,7 +402,7 @@ impl PwlWaveform {
         right: Option<bool>,
     ) -> Value {
         if repeat_from.is_none() {
-            return self.time_component::<DERIVATIVE>(time - source_delay);
+            return self.time_component::<DERIVATIVE>(time, source_delay);
         }
         let last = self.times[self.times.len() - 1];
         let (physical, repeat) = self.playback_clock(repeat_from, source_delay, time);
@@ -407,7 +417,9 @@ impl PwlWaveform {
             } else if phase < 0.0 {
                 last + phase / self.time_scale.abs()
             } else if DERIVATIVE && self.time_scale > 0.0 {
-                if self.scaled_raw_value(last) != self.scaled_raw_value(start) {
+                if self.raw_component::<false>(last, |_| false)
+                    != self.raw_component::<false>(start, |_| false)
+                {
                     return Value::NAN;
                 }
                 start
@@ -416,20 +428,33 @@ impl PwlWaveform {
             } else {
                 last
             };
-            return self.raw_component::<DERIVATIVE>(t);
+            let cycle =
+                ((time - physical(last)) / period).round() + if phase > 0.0 { 1.0 } else { 0.0 };
+            return self.raw_component::<DERIVATIVE>(t, |raw| {
+                phase != 0.0 && raw > start && raw < last && physical(raw) + period * cycle == time
+            });
         }
-        self.time_component::<DERIVATIVE>(time - source_delay)
+        self.time_component::<DERIVATIVE>(time, source_delay)
     }
 
-    fn time_component<const DERIVATIVE: bool>(&self, time: Value) -> Value {
-        if !time.is_finite() {
-            return self.raw_component::<DERIVATIVE>(time);
-        }
-        if !self.time_scale.is_finite() || self.time_scale == 0.0 {
-            return self.raw_component::<DERIVATIVE>(Value::NEG_INFINITY);
-        }
-
-        self.raw_component::<DERIVATIVE>((time - self.time_offset) / self.time_scale)
+    fn time_component<const DERIVATIVE: bool>(&self, time: Value, source_delay: Value) -> Value {
+        let delta = (time - source_delay) - self.time_offset;
+        let t = if !time.is_finite() || !source_delay.is_finite() {
+            time - source_delay
+        } else if !self.time_scale.is_finite() || self.time_scale == 0.0 {
+            Value::NEG_INFINITY
+        } else if delta.is_finite() {
+            delta / self.time_scale
+        } else {
+            rspice_veriloga_runtime::arithmetic::sum_products_div(
+                &[[time, 1.0], [-source_delay, 1.0], [-self.time_offset, 1.0]],
+                self.time_scale,
+            )
+        };
+        let transformed = self.time_offset != 0.0 || self.time_scale != 1.0 || source_delay != 0.0;
+        self.raw_component::<DERIVATIVE>(t, |raw| {
+            transformed && self.project_time(raw, source_delay) == time
+        })
     }
 
     fn scale_value(&self, value: Value) -> Value {
@@ -440,7 +465,11 @@ impl PwlWaveform {
         }
     }
 
-    fn raw_component<const DERIVATIVE: bool>(&self, t: Value) -> Value {
+    fn raw_component<const DERIVATIVE: bool>(
+        &self,
+        t: Value,
+        on_knot: impl Fn(Value) -> bool,
+    ) -> Value {
         let scaled_start = || self.scale_value(self.values[0]);
         let scaled_end = || self.scale_value(self.values[self.values.len() - 1]);
         if !t.is_finite() {
@@ -453,19 +482,23 @@ impl PwlWaveform {
             };
         }
 
-        // Handle edge cases
-        if t < self.times[0] || (t == self.times[0] && (!DERIVATIVE || self.time_scale < 0.0)) {
-            return if DERIVATIVE { 0.0 } else { scaled_start() };
+        let mut position = if t < self.times[0] {
+            Err(0)
+        } else if t > self.times[self.times.len() - 1] {
+            Err(self.times.len())
+        } else {
+            self.times.binary_search_by(|probe| probe.total_cmp(&t))
+        };
+        // Inverting the physical clock can place a scheduled knot just
+        // inside either neighbour. Recognize it by exact forward projection.
+        if let Err(i) = position {
+            if i < self.times.len() && on_knot(self.times[i]) {
+                position = Ok(i);
+            } else if i > 0 && on_knot(self.times[i - 1]) {
+                position = Ok(i - 1);
+            }
         }
-        if t > *self.times.last().unwrap()
-            || (t == *self.times.last().unwrap() && (!DERIVATIVE || self.time_scale > 0.0))
-        {
-            return if DERIVATIVE { 0.0 } else { scaled_end() };
-        }
-
-        // Binary search for the interval
         if DERIVATIVE {
-            let position = self.times.binary_search_by(|probe| probe.total_cmp(&t));
             let upper = match position {
                 Ok(index) if self.time_scale > 0.0 => index + 1,
                 Ok(index) | Err(index) => index,
@@ -475,13 +508,7 @@ impl PwlWaveform {
             }
             return self.segment_slope(upper);
         }
-        self.scaled_raw_value(t)
-    }
-
-    /// Evaluate an authored raw-clock knot without a lossy forward/inverse
-    /// time-scaling round trip at an event boundary.
-    fn scaled_raw_value(&self, t: Value) -> Value {
-        let value = match self.times.binary_search_by(|probe| probe.total_cmp(&t)) {
+        let value = match position {
             Ok(idx) => self.values[idx],
             Err(0) => self.values[0],
             Err(idx) if idx == self.times.len() => self.values[idx - 1],
@@ -552,8 +579,8 @@ impl PwlWaveform {
 
     /// Get the time range (start, end)
     pub fn time_range(&self) -> (Value, Value) {
-        let start = self.times[0] * self.time_scale + self.time_offset;
-        let end = self.times.last().unwrap() * self.time_scale + self.time_offset;
+        let start = self.project_time(self.times[0], 0.0);
+        let end = self.project_time(*self.times.last().unwrap(), 0.0);
         (start, end)
     }
 
@@ -564,7 +591,7 @@ impl PwlWaveform {
         self.times
             .iter()
             .copied()
-            .map(|t| t * self.time_scale + self.time_offset)
+            .map(|t| self.project_time(t, 0.0))
     }
 
     /// Scaled authored points before the time offset. Structural checks
@@ -586,7 +613,7 @@ impl PwlWaveform {
             self.times.iter().copied().zip(self.values.iter().copied()),
             retain_flat_knots,
         )
-        .map(|(time, _)| time * self.time_scale + self.time_offset)
+        .map(|(time, _)| self.project_time(time, 0.0))
     }
 }
 
@@ -920,6 +947,50 @@ pub fn registered_table(path: &str) -> Option<RegisteredTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pwl_clocks_preserve_projected_knots_and_outgoing_slopes() {
+        for scale in [1.0, -1.0, 0.3, -0.3] {
+            let wave = PwlWaveform::new(vec![(0.0, 0.0), (0.1, 1.0), (1.0, 0.0)])
+                .unwrap()
+                .with_scaling(scale, 1.0, 1e12, 0.0);
+            let peak = wave.scaled_knot_times().nth(1).unwrap();
+            assert_eq!(wave.value_at(peak), 1.0);
+            for delay in [0.0, 0.25] {
+                let (mut events, repeat) = wave.event_clocks(Some(0.0), delay, true);
+                let peak = events.nth(1).unwrap();
+                let (_, period) = repeat.unwrap();
+                for cycle in [0.0, 1.0, 17.0] {
+                    let time = peak + period * cycle;
+                    let sample = |t| wave.published_at_repeating::<false>(t, Some(0.0), delay);
+                    assert_eq!(sample(time), 1.0);
+                    assert!(sample(time.next_down()) < 1.0);
+                    assert!(sample(time.next_up()) < 1.0);
+                    let slope = wave.published_at_repeating::<true>(time, Some(0.0), delay);
+                    let right = wave.derivative_limit_at_repeating(time, Some(0.0), true, delay);
+                    assert!((slope - right).abs() <= 1e-14);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pwl_scaled_clock_only_fuses_out_of_range_products() {
+        let wave = PwlWaveform::new(vec![(0.0, 0.0), (1.0, 1.0), (2.0, 2.0)])
+            .unwrap()
+            .with_scaling(1e308, 1.0, -1e308, 0.0);
+        assert_eq!(wave.time_range(), (-1e308, 1e308));
+        assert_eq!(
+            wave.scaled_event_knot_times(true).collect::<Vec<_>>(),
+            [-1e308, 0.0, 1e308]
+        );
+        assert_eq!(wave.value_at(1e308), 2.0);
+        assert!((wave.value_at(9e307) - 1.9).abs() <= Value::EPSILON);
+        let rounded = PwlWaveform::new(vec![(0.1, 1.0)])
+            .unwrap()
+            .with_scaling(10.0, 1.0, -1.0, 0.0);
+        assert_eq!(rounded.time_range(), (0.0, 0.0));
+    }
 
     #[test]
     fn pwl_amplitudes_keep_offsets_that_cancel_the_scaled_value() {

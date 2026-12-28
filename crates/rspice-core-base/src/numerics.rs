@@ -478,6 +478,19 @@ pub fn is_integral_cycle_count(cycles: Value) -> bool {
         && cycles.round() >= 1.0
 }
 
+/// Project a table clock with the scheduler's separately rounded product
+/// and sum. Fuse only if the product overflowed before an opposing offset.
+#[doc(hidden)]
+#[inline]
+pub fn scaled_table_time(time: Value, scale: Value, offset: Value) -> Value {
+    let scaled = time * scale;
+    if scaled.is_finite() {
+        scaled + offset
+    } else {
+        time.mul_add(scale, offset)
+    }
+}
+
 /// Prepare one linear interpolation or extrapolation for all columns of a
 /// table. Work from the nearer knot so a small residual near the right end
 /// is not lost by rounding a weight close to one.
