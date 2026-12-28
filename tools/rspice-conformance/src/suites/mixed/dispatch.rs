@@ -1368,19 +1368,6 @@ fn record_measures(measurements: &[rspice_core::MeasureResult], observation: &mu
     }
 }
 
-/// Whether the deck, with every file it includes, states a statistical
-/// function outside comments. An include that cannot be resolved is an
-/// error, not "no statistics".
-pub fn deck_states_statistics(source: &str, origin: &Path) -> Result<bool, String> {
-    let directory = origin.parent().unwrap_or(Path::new("."));
-    let expanded = rspice_core::netlist::IncludeProcessor::new(directory)
-        .expand_content(source, origin)
-        .map_err(|error| error.to_string())?;
-    Ok(rspice_simulation::deck_family::deck_states_statistics(
-        &expanded,
-    ))
-}
-
 /// How a family's member observations gather into the case's one family
 /// observation: the trials of a Monte Carlo transient, the points of a
 /// `.STEP` transient, or an uninterrupted transient and its resumes.
@@ -1531,14 +1518,7 @@ fn family_tasks(
     }
     let engine = rspice_core::Engine::new(config);
     let members = if kind == "mc-tran" {
-        // The corpus decks state their variation as agauss/aunif expressions,
-        // in the deck or in a file it includes.
-        let statistical = deck_states_statistics(source, origin).map_err(|error| {
-            harness_error(format!(
-                "the deck's includes could not be resolved to find its statistics: {error}"
-            ))
-        })?;
-        deck_family::monte_carlo_members(&netlist, statistical)
+        deck_family::monte_carlo_members(&netlist)
     } else {
         deck_family::step_members(&netlist, &engine.config().resource_limits)
     }
@@ -1672,33 +1652,6 @@ mod tests {
             ))
         );
         assert_eq!(split_state(".ac dec 10 10 100meg"), None);
-    }
-
-    #[test]
-    fn monte_carlo_statistics_are_found_in_included_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let origin = dir.path().join("deck.cir");
-        std::fs::write(
-            dir.path().join("caps_mc.cir"),
-            "* draws\n.param c0v={20f*(1+agauss(0,5e-3,1))}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("caps_nominal.cir"),
-            "* agauss( in a comment is not a statistic\n.param c0v=20f vcc=1.8\n",
-        )
-        .unwrap();
-        let deck =
-            |include: &str| format!("t\n.include {include}\n.mc 4 seed 3\n.tran 1n 1u\n.end\n");
-        assert_eq!(
-            deck_states_statistics(&deck("caps_mc.cir"), &origin),
-            Ok(true)
-        );
-        assert_eq!(
-            deck_states_statistics(&deck("caps_nominal.cir"), &origin),
-            Ok(false)
-        );
-        assert!(deck_states_statistics(&deck("missing.cir"), &origin).is_err());
     }
 
     /// A file of connect rules and connect modules alone is a connection

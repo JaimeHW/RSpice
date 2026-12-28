@@ -1542,21 +1542,18 @@ impl RequestedModeOutcome {
 
 pub(super) fn run_requested_mode(ctx: &RunContext<'_>) -> Result<RequestedModeOutcome, CliError> {
     if let Some(num_runs) = ctx.args.monte_carlo {
-        let distribution = super::mc_batch::distribution(ctx.args)?;
-        let parameter_filter = if ctx.args.mc_params.is_empty() {
-            None
-        } else {
-            Some(ctx.args.mc_params.as_slice())
-        };
-        advanced::run_monte_carlo(
-            ctx,
+        let params = &ctx.args.mc_params;
+        let study = rspice_core::engine::MonteCarloRunConfig {
+            first_trial: ctx.args.mc_start.unwrap_or(0),
             num_runs,
-            ctx.args.mc_start.unwrap_or(0),
-            ctx.args.seed.unwrap_or(1),
-            distribution,
-            parameter_filter,
-            None,
-        )?;
+            seed: ctx.args.seed.unwrap_or(1),
+            distribution: super::mc_batch::distribution(ctx.args)?,
+            generic_spread: super::mc_batch::generic_spread(ctx.args),
+            parameter_filter: (!params.is_empty()).then_some(params.as_slice()),
+            environment: None,
+            settled: None,
+        };
+        advanced::run_monte_carlo(ctx, &study, None)?;
         return Ok(RequestedModeOutcome::RanNeedsMeasurementFinalization);
     }
 

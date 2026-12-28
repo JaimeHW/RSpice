@@ -24,9 +24,7 @@ pub(super) fn run_sweep_spec(
         // The varied subset reaches the engine on the `.MC` card's `PARAMS`
         // list, which this deck already carries, so the specification's copy
         // is read for identity rather than re-applied here.
-        AnalysisSpec::MonteCarlo {
-            variation_source, ..
-        } => run_monte_carlo(variation_source, &options, netlist, environment, context),
+        AnalysisSpec::MonteCarlo { .. } => run_monte_carlo(&options, netlist, environment, context),
         AnalysisSpec::Parametric => {
             run_parametric(netlist, options, context.source_path, context.abort)
         }
@@ -35,7 +33,6 @@ pub(super) fn run_sweep_spec(
 }
 
 fn run_monte_carlo(
-    variation_source: rspice_simulation_contract::analysis_spec::McVariationSource,
     options: &SpecExecutionOptions,
     netlist: &str,
     environment: Option<AnalysisExecutionEnvironment>,
@@ -44,7 +41,6 @@ fn run_monte_carlo(
     let abort = context.abort;
     let data = crate::runner::study::monte_carlo::voltages::run(
         netlist,
-        variation_source,
         options.mc_histogram_bins.unwrap_or(20),
         environment,
         context,

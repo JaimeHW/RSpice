@@ -1123,7 +1123,6 @@ fn manual_deck_step_family_refusals_name_the_card() {
 #[test]
 fn manual_deck_monte_carlo_of_a_transient_runs_one_transient_per_trial() {
     use crate::execution_options::FamilyMember;
-    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let deck = "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 {r}\n.op\n.mc 3 seed 9\n.tran 1n 10n\n.end\n";
     let queue = build_manual_deck_queue(deck).expect("Monte Carlo transient is planned");
     // The operating point runs as it stands; the study varies the transient.
@@ -1143,7 +1142,8 @@ fn manual_deck_monte_carlo_of_a_transient_runs_one_transient_per_trial() {
         (0..3)
             .map(|index| Some(FamilyMember::MonteCarloTrial {
                 index,
-                variation_source: McVariationSource::DeckStatistics,
+                redraws_functions: true,
+                varies_parameters: false,
             }))
             .collect::<Vec<_>>()
     );

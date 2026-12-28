@@ -41,15 +41,10 @@ mod tests {
 
     #[test]
     fn both_monte_carlo_sources_apply_confidence_without_changing_trials() {
-        use rspice_simulation_contract::analysis_spec::McVariationSource;
-        for (variation_source, parameter) in [
-            (McVariationSource::ParameterTolerance, "1000"),
-            (McVariationSource::DeckStatistics, "agauss(1000,100,1)"),
-        ] {
+        for parameter in ["1000", "agauss(1000,100,1)"] {
             let run = |deck: &str| {
                 crate::runner::study::monte_carlo::voltages::run(
                     deck,
-                    variation_source,
                     20,
                     None,
                     crate::engine_services::ServiceContext::with_defaults(

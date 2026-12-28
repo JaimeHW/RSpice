@@ -10,8 +10,8 @@
 //! same members:
 //!
 //! - a trial is one index of the card's own numbering, from its first trial,
-//!   varied as the deck states its variation (its own statistical functions,
-//!   or the card's spread over the parameters it names);
+//!   varied as the engine settles for the whole study (the spreads the deck
+//!   writes, and the card's own over the parameters it names);
 //! - a point is one coordinate of the deck plan, in the plan's order (the
 //!   first `.STEP` card varies fastest), with the value each axis takes there.
 //!   Nested `.STEP` cards, `.STEP TEMP` among them, are the cross product of
@@ -24,18 +24,15 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use rspice_core::netlist::{AnalysisCommand, MonteCarloCommand, MonteCarloDistribution};
+use rspice_core::engine::{MonteCarloStudyConfig, SettledSpreads};
+use rspice_core::netlist::{AnalysisCommand, MonteCarloCommand};
 use rspice_core::{Engine, Netlist, NoAbort, ResourceLimits};
-use rspice_simulation_contract::analysis_spec::McVariationSource;
 
 use crate::execution_options::FamilyMember;
 
 /// The seed a `.MC` card that states none runs with on the prepared route,
 /// the configured Monte Carlo study's own default.
 pub(crate) const DEFAULT_MONTE_CARLO_SEED: u64 = 0x5EED_5EED;
-
-/// Statistical functions a deck may state its Monte Carlo variation with.
-const STATISTICAL_FUNCTIONS: [&str; 5] = ["agauss(", "aunif(", "gauss(", "unif(", "limit("];
 
 /// One member of a deck's Monte Carlo study or `.STEP` sweep.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,23 +53,6 @@ pub struct DeckFamilyMember {
     pub pvt_temperature_celsius: Option<f64>,
 }
 
-/// Whether `deck` states a statistical function outside comments.
-///
-/// `deck` must already hold every file it includes: a statistic stated in an
-/// include the caller has not expanded is not seen.
-#[must_use]
-pub fn deck_states_statistics(deck: &str) -> bool {
-    deck.lines().any(|line| {
-        let code = line.split(['$', ';']).next().unwrap_or_default().trim();
-        !code.starts_with('*') && {
-            let lower = code.to_ascii_lowercase();
-            STATISTICAL_FUNCTIONS
-                .iter()
-                .any(|function| lower.contains(function))
-        }
-    })
-}
-
 /// The deck's one `.MC` card.
 fn monte_carlo_card(netlist: &Netlist) -> Result<&MonteCarloCommand, String> {
     netlist
@@ -85,84 +65,72 @@ fn monte_carlo_card(netlist: &Netlist) -> Result<&MonteCarloCommand, String> {
         .ok_or_else(|| "the deck has no .MC card".to_owned())
 }
 
-/// How the trials of `card` are varied.
-///
-/// A deck that states its variation with statistical functions, in itself or
-/// a file it includes, is redrawn from them. A deck that states none and
-/// whose card names no parameter would have every `.param` perturbed by the
-/// card's default spread, a supply included; that is refused, never run as if
-/// it were the design's variation.
-pub fn monte_carlo_variation_source(
-    card: &MonteCarloCommand,
-    states_statistics: bool,
-) -> Result<McVariationSource, String> {
-    if states_statistics {
-        Ok(McVariationSource::DeckStatistics)
-    } else if card.params.is_empty() {
-        Err("the .mc card names no parameter and neither the deck nor any file it includes states a statistical function (agauss, aunif, gauss, unif, limit); refusing to perturb every .param".to_owned())
-    } else {
-        Ok(McVariationSource::ParameterTolerance)
-    }
-}
-
-/// The study that draws trials `first_trial ..` of `card` as the engine's
-/// Monte Carlo transient draws them: trial `k` of a study of one starting at
-/// `k` draws what trial `k` of the whole study draws.
+/// The study that draws `runs` trials of `card` from `first_trial` on: trial
+/// `k` of a study of one starting at `k` draws what trial `k` of the whole
+/// study draws. `settled` is what the study they belong to varies, where that
+/// is known.
 pub(crate) fn monte_carlo_study(
     card: &MonteCarloCommand,
-    variation_source: McVariationSource,
+    settled: Option<SettledSpreads>,
     first_trial: usize,
     runs: usize,
-) -> rspice_core::engine::MonteCarloStudyConfig {
-    use rspice_core::analysis::Distribution;
-    use rspice_core::engine::{MonteCarloStudyConfig, MonteCarloVariationSource};
-    let mut study = MonteCarloStudyConfig::new(
-        runs,
-        card.seed.unwrap_or(DEFAULT_MONTE_CARLO_SEED),
-        vec!["trial".to_owned()],
-    );
-    study.first_trial = first_trial;
-    study.distribution = match card.distribution {
-        MonteCarloDistribution::Gaussian => Distribution::Gaussian {
-            sigma: card.relative_spread,
-        },
-        MonteCarloDistribution::Uniform => Distribution::Uniform {
-            tolerance: card.relative_spread,
-        },
-        MonteCarloDistribution::WorstCase => Distribution::WorstCase {
-            tolerance: card.relative_spread,
-        },
-    };
-    study.variation_source = match variation_source {
-        McVariationSource::ParameterTolerance => MonteCarloVariationSource::ParameterTolerance,
-        McVariationSource::DeckStatistics => MonteCarloVariationSource::DeckStatistics,
-    };
-    study.parameter_filter = card.params.clone();
-    study
+) -> MonteCarloStudyConfig {
+    let seed = card.seed.unwrap_or(DEFAULT_MONTE_CARLO_SEED);
+    let whole = MonteCarloStudyConfig::from_card(card, seed, vec!["trial".to_owned()]);
+    MonteCarloStudyConfig {
+        first_trial,
+        num_runs: runs,
+        settled,
+        // The trials are read one by one, so nothing is said of their mean.
+        confidence_pct: 95.0,
+        confidence_method: rspice_core::analysis::monte_carlo::MeanConfidenceMethod::StudentT,
+        ..whole
+    }
 }
 
 /// The trials of the deck's `.MC` study, in the card's own numbering.
 ///
-/// `states_statistics` is [`deck_states_statistics`] of the deck with its
-/// includes expanded.
-pub fn monte_carlo_members(
-    netlist: &Netlist,
-    states_statistics: bool,
-) -> Result<Vec<DeckFamilyMember>, String> {
+/// The engine settles once, for all of them, what they vary: the spreads the
+/// deck writes and its devices use, and the card's own over the parameters it
+/// names. A deck that writes none and whose card names no parameter would
+/// have every `.param` perturbed by the card's spread, a supply included; that
+/// is refused, never run as if it were the design's variation.
+pub fn monte_carlo_members(netlist: &Netlist) -> Result<Vec<DeckFamilyMember>, String> {
     let card = monte_carlo_card(netlist)?;
     if card.runs == 0 {
         return Err("the .mc card asks for no trials".to_owned());
     }
-    let variation_source = monte_carlo_variation_source(card, states_statistics)?;
     let end = card
         .first_trial
         .checked_add(card.runs)
         .ok_or_else(|| "the .mc card's trial numbers overflow".to_owned())?;
+    // The run holds the deck to its own limits; a design it takes is not
+    // refused here.
+    let nominal = ResourceLimits::default();
+    let configuration = rspice_core::SimulationConfig {
+        resource_limits: ResourceLimits::unlimited().with(|limits| {
+            limits.max_hierarchy_depth = nominal.max_hierarchy_depth;
+            limits.max_include_depth = nominal.max_include_depth;
+        }),
+        ..Default::default()
+    };
+    let (spreads, writes_its_own) = Engine::new(configuration)
+        .resolved_for_netlist(netlist)
+        .settle_monte_carlo_spreads(
+            netlist,
+            &monte_carlo_study(card, None, card.first_trial, card.runs),
+            &NoAbort,
+        )
+        .map_err(|error| error.to_string())?;
+    if !writes_its_own && card.params.is_empty() {
+        return Err("the .mc card names no parameter, and the circuit uses no spread of its own: no statistical function (agauss, aunif, gauss, unif, flat, limit, mc), no DEV or LOT on a model and no .TOLERANCE; refusing to perturb every .param".to_owned());
+    }
     Ok((card.first_trial..end)
         .map(|index| DeckFamilyMember {
             member: FamilyMember::MonteCarloTrial {
                 index,
-                variation_source,
+                redraws_functions: spreads.functions,
+                varies_parameters: spreads.parameters,
             },
             coordinate: Vec::new(),
             pvt_temperature_celsius: None,
@@ -306,15 +274,22 @@ pub fn member_parameters(
         .filter_map(|member| match member.member {
             FamilyMember::MonteCarloTrial {
                 index,
-                variation_source,
-            } => Some((index, variation_source)),
+                redraws_functions: functions,
+                varies_parameters: parameters,
+            } => Some((
+                index,
+                SettledSpreads {
+                    functions,
+                    parameters,
+                },
+            )),
             FamilyMember::StepPoint { .. } => None,
         })
         .collect::<Vec<_>>();
     let mut drawn = BTreeMap::new();
-    if let (Some(&(first, variation_source)), Some(&(last, _))) = (trials.first(), trials.last()) {
+    if let (Some(&(first, spreads)), Some(&(last, _))) = (trials.first(), trials.last()) {
         let card = monte_carlo_card(netlist)?;
-        let study = monte_carlo_study(card, variation_source, first, last + 1 - first);
+        let study = monte_carlo_study(card, Some(spreads), first, last + 1 - first);
         let draws: Mutex<BTreeMap<usize, BTreeMap<String, f64>>> = Mutex::new(BTreeMap::new());
         engine
             .run_monte_carlo_measurements_with_abort(

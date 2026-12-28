@@ -2541,6 +2541,8 @@ impl XyceTestRunner {
             digital_start,
             xspice_event_trace_save,
             part_tolerances,
+            tolerance_distribution,
+            tolerance_distributions,
             itl1,
             itl2,
             itl4,
@@ -2616,6 +2618,8 @@ impl XyceTestRunner {
             && output_time_points.is_empty()
             && timeint_breakpoints.is_empty()
             && part_tolerances.is_empty()
+            && tolerance_distribution.is_none()
+            && tolerance_distributions.is_empty()
             && timeint_reltol.map(Value::to_bits) == reltol_bits
             && timeint_abstol.map(Value::to_bits) == abstol_bits
             && timeint_delmax.is_none()

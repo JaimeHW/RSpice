@@ -1,6 +1,6 @@
 //! Named observations of arbitrary analyses on the engine's trial circuits.
 
-use super::{MonteCarloEnvironment, MonteCarloRunConfig, MonteCarloVariationSource};
+use super::{GenericSpread, MonteCarloEnvironment, MonteCarloRunConfig, SettledSpreads};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::monte_carlo::{
     Distribution, MeanConfidenceMethod, MonteCarloResult, VariableStatistics,
@@ -17,12 +17,17 @@ pub struct MonteCarloStudyConfig {
     pub first_trial: usize,
     pub num_runs: usize,
     pub seed: u64,
+    /// The spread of the circuit's plain parameters, where they vary.
     pub distribution: Distribution,
-    pub variation_source: MonteCarloVariationSource,
-    /// Empty selects every eligible generic parameter. Native Spectre
-    /// statistics instead use the variations declared by the circuit.
+    /// Whether they vary beside the spreads the circuit writes.
+    pub generic_spread: GenericSpread,
+    /// The parameters the generic spread varies: none selects every plain
+    /// one, and naming one asks for that spread.
     pub parameter_filter: Vec<String>,
     pub environment: Option<MonteCarloEnvironment>,
+    /// What the trials vary, where it is settled for a study these are part
+    /// of; see [`Engine::settle_monte_carlo_spreads`].
+    pub settled: Option<SettledSpreads>,
     /// Ordered identities corresponding to the evaluator's scalar outputs.
     /// These are measurement names, without voltage aliases or implicit units.
     pub measurements: Vec<String>,
@@ -38,14 +43,32 @@ impl MonteCarloStudyConfig {
             num_runs,
             seed,
             distribution: Distribution::Gaussian { sigma: 0.01 },
-            variation_source: MonteCarloVariationSource::ParameterTolerance,
+            generic_spread: GenericSpread::WhereNoneIsWritten,
             parameter_filter: Vec::new(),
             environment: None,
+            settled: None,
             measurements,
             histogram_bins: 20,
             confidence_pct: 95.0,
             confidence_method: MeanConfidenceMethod::StudentT,
         }
+    }
+
+    /// The study a `.MC` card asks for, drawn from `seed`.
+    #[must_use]
+    pub fn from_card(
+        card: &crate::netlist::MonteCarloCommand,
+        seed: u64,
+        measurements: Vec<String>,
+    ) -> Self {
+        let mut study = Self::new(card.runs, seed, measurements);
+        study.first_trial = card.first_trial;
+        study.distribution = card.into();
+        study.generic_spread = GenericSpread::of_card(card);
+        study.parameter_filter.clone_from(&card.params);
+        study.confidence_pct = card.confidence_pct;
+        study.confidence_method = card.confidence_method.into();
+        study
     }
 }
 
@@ -142,11 +165,12 @@ impl Engine {
             num_runs: study.num_runs,
             seed: study.seed,
             distribution: study.distribution,
-            variation_source: study.variation_source,
+            generic_spread: study.generic_spread,
             parameter_filter: Some(&study.parameter_filter),
             environment: study.environment.as_ref(),
+            settled: study.settled,
         };
-        let (outcomes, sampling, draws) = self.run_monte_carlo_trials_journaled_with_abort(
+        let trials = self.run_monte_carlo_trials_journaled_with_abort(
             netlist,
             &options,
             abort,
@@ -164,6 +188,7 @@ impl Engine {
                 Ok(values)
             },
         )?;
+        let outcomes = trials.outcomes;
         let successful_trial_indices: Vec<_> = outcomes
             .iter()
             .enumerate()
@@ -176,9 +201,10 @@ impl Engine {
             variables: Default::default(),
             all_converged: successes == study.num_runs,
             num_failures: study.num_runs - successes,
-            sampling: Some(sampling),
+            sampling: Some(trials.sampling),
             confidence: None,
-            draws,
+            draws: trials.draws,
+            varied: Some(trials.varied),
         };
         if successes > 0 {
             for (column, name) in study.measurements.iter().enumerate() {

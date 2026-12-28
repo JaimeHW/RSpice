@@ -8,13 +8,14 @@ fn parsed(deck: &str) -> Netlist {
 fn trials_are_the_cards_own_numbers_varied_as_the_deck_states() {
     let deck =
         "mc\n.param r={agauss(1k,100,1)}\nV1 a 0 1\nR1 a 0 {r}\n.mc 3 seed 9\n.tran 1n 10n\n.end\n";
-    let members = monte_carlo_members(&parsed(deck), deck_states_statistics(deck)).unwrap();
+    let members = monte_carlo_members(&parsed(deck)).unwrap();
     let indices: Vec<_> = members
         .iter()
         .map(|member| match member.member {
             FamilyMember::MonteCarloTrial {
                 index,
-                variation_source: McVariationSource::DeckStatistics,
+                redraws_functions: true,
+                varies_parameters: false,
             } => index,
             other => panic!("{other:?}"),
         })
@@ -31,16 +32,34 @@ fn trials_are_the_cards_own_numbers_varied_as_the_deck_states() {
 #[test]
 fn a_deck_with_no_statistics_and_no_named_parameter_is_refused() {
     let deck = "mc\n.param r=1k vcc=5\nV1 a 0 {vcc}\nR1 a 0 {r}\n.mc 3\n.tran 1n 10n\n.end\n";
-    assert!(!deck_states_statistics(deck));
-    let refusal = monte_carlo_members(&parsed(deck), false).unwrap_err();
-    assert!(
-        refusal.contains("refusing to perturb every .param"),
-        "{refusal}"
+    // Nor is a statistic in a comment, or one no device reads, its variation.
+    let unread = deck.replace(
+        ".mc 3",
+        "* r={agauss(1k,100,1)}\n.param spare={agauss(1,0.1,1)}\n.model dx d(is={agauss(1f,1a,1)})\n.mc 3",
     );
-    // A statistic in a comment is not the deck's variation.
-    assert!(!deck_states_statistics(
-        "* r={agauss(1k,100,1)}\nR1 a 0 1k $ agauss(1,2,3)\n"
-    ));
+    for deck in [deck, &unread] {
+        let refusal = monte_carlo_members(&parsed(deck)).unwrap_err();
+        assert!(
+            refusal.contains("refusing to perturb every .param"),
+            "{refusal}"
+        );
+    }
+}
+
+/// The spread a model card states is the deck's own variation, and a member
+/// solved alone draws what it draws in the study.
+#[test]
+fn a_deck_whose_model_states_a_tolerance_varies_by_it() {
+    let deck = "mc\n.param vcc=5\n.model rm r(r=1 dev=5%)\nV1 a 0 {vcc}\nR1 a 0 rm 1k\n.mc 3 seed 9\n.tran 1n 10n\n.end\n";
+    let members = monte_carlo_members(&parsed(deck)).unwrap();
+    assert!(members.iter().all(|member| matches!(
+        member.member,
+        FamilyMember::MonteCarloTrial {
+            redraws_functions: false,
+            varies_parameters: false,
+            ..
+        }
+    )));
 }
 
 #[test]

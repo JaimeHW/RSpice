@@ -46,6 +46,24 @@ pub enum Distribution {
     },
 }
 
+impl From<&crate::netlist::MonteCarloCommand> for Distribution {
+    /// The spread a `.MC` card gives the circuit's parameters.
+    fn from(card: &crate::netlist::MonteCarloCommand) -> Self {
+        use crate::netlist::MonteCarloDistribution;
+        match card.distribution {
+            MonteCarloDistribution::Gaussian => Self::Gaussian {
+                sigma: card.relative_spread,
+            },
+            MonteCarloDistribution::Uniform => Self::Uniform {
+                tolerance: card.relative_spread,
+            },
+            MonteCarloDistribution::WorstCase => Self::WorstCase {
+                tolerance: card.relative_spread,
+            },
+        }
+    }
+}
+
 impl Distribution {
     /// Create a Gaussian distribution with given sigma
     pub fn gaussian(sigma: Value) -> Self {
@@ -332,6 +350,102 @@ impl VariableStatistics {
     }
 }
 
+/// One quantity a study varied, in words for its report: `QN BF: Gaussian,
+/// 10 % (1 sigma, cut off at 3 sigma), for each device`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VariedSpread {
+    /// What varied, as the circuit names it.
+    pub quantity: String,
+    /// The law it followed and how wide.
+    pub law: String,
+    /// What shares one number of it.
+    pub shared: String,
+}
+
+impl std::fmt::Display for VariedSpread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}, {}", self.quantity, self.law, self.shared)
+    }
+}
+
+impl VariedSpread {
+    /// The words for a quantity a trial recorded.
+    pub(crate) fn of_quantity(
+        quantity: &crate::statistical_draws::VariedQuantity,
+        worst_case: bool,
+    ) -> Self {
+        use crate::statistical_draws::{DrawDistribution, DrawKind, DrawOwner};
+        let size = match quantity.percent {
+            Some(percent) => format!("{} %", readable(percent)),
+            None => readable(quantity.spread.value()),
+        };
+        let law = match quantity.distribution {
+            DrawDistribution::TwoPoint if worst_case => {
+                format!("one of the two ends, plus or minus {size}")
+            }
+            DrawDistribution::TwoPoint => format!("plus or minus {size}, nothing between"),
+            DrawDistribution::Gaussian => format!("Gaussian, {size} (1 sigma)"),
+            DrawDistribution::Lognormal => format!("lognormal, {size} (1 sigma of its logarithm)"),
+            DrawDistribution::Uniform => format!("uniform, plus or minus {size}"),
+            DrawDistribution::Listed => format!("the netlist's own distribution, {size}"),
+        };
+        let (name, shared) = match &quantity.owner {
+            DrawOwner::Global => (quantity.parameter.clone(), "once for the circuit"),
+            DrawOwner::Instance(path) => (
+                format!("{path} {}", quantity.parameter),
+                if quantity.kind == DrawKind::Tolerance {
+                    "for this part alone"
+                } else {
+                    "for this instance alone"
+                },
+            ),
+            DrawOwner::Model(name) => (
+                format!(
+                    "{} {}",
+                    crate::netlist::name_without_branches(name),
+                    quantity.parameter
+                ),
+                "once for all devices of the model",
+            ),
+        };
+        Self {
+            quantity: name,
+            law,
+            shared: shared.to_owned(),
+        }
+    }
+}
+
+/// The lines a console shows for `varied`: a process kit draws thousands of
+/// values, and the exported result lists them all.
+#[must_use]
+pub fn variation_summary(varied: &[VariedSpread]) -> Vec<String> {
+    const SHOWN: usize = 20;
+    let mut lines: Vec<String> = varied
+        .iter()
+        .take(SHOWN)
+        .map(VariedSpread::to_string)
+        .collect();
+    if let Some(rest) = varied.len().checked_sub(SHOWN).filter(|rest| *rest > 0) {
+        lines.push(format!("{rest} more, which the exported result lists"));
+    }
+    lines
+}
+
+/// What a study says when no trial differs from another.
+pub const NOTHING_VARIES: &str = "Nothing in the circuit varies, so every trial solves the same \
+     circuit. Write a spread in the circuit, or name parameters to vary.";
+
+/// A size as a report writes it: up to six digits, none of them noise.
+pub(crate) fn readable(value: Value) -> String {
+    let rounded: Value = format!("{value:.5e}").parse().unwrap_or(value);
+    if rounded == 0.0 || (1e-3..1e6).contains(&rounded.abs()) {
+        format!("{rounded}")
+    } else {
+        format!("{rounded:e}")
+    }
+}
+
 /// Seed and versioned sampling policy needed to reproduce a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MonteCarloSampling {
@@ -363,6 +477,10 @@ pub struct MonteCarloResult {
     /// What each trial drew, failed trials among them; `None` where the run
     /// varied nothing it could name.
     pub draws: Option<crate::statistical_draws::MonteCarloDraws>,
+    /// What varied from trial to trial, in words, and nothing where every
+    /// trial solved the same circuit. Absent for trials aggregated outside
+    /// a study, whose circuits this result does not know.
+    pub varied: Option<Vec<VariedSpread>>,
 }
 
 impl MonteCarloResult {
@@ -376,6 +494,18 @@ impl MonteCarloResult {
             sampling: None,
             confidence: None,
             draws: None,
+            varied: None,
+        }
+    }
+
+    /// What varied from trial to trial, one sentence or one line for each
+    /// quantity. Nothing for trials whose circuits this result does not know.
+    #[must_use]
+    pub fn variation_report(&self) -> Vec<String> {
+        match self.varied.as_deref() {
+            None => Vec::new(),
+            Some([]) => vec![NOTHING_VARIES.to_owned()],
+            Some(varied) => varied.iter().map(VariedSpread::to_string).collect(),
         }
     }
 
@@ -757,6 +887,7 @@ impl MonteCarloRunner {
             }),
             confidence: None,
             draws: None,
+            varied: None,
         };
         result.compute_mean_confidence(
             self.config.confidence_pct,

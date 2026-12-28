@@ -773,7 +773,6 @@ fn final_output(result: &SimulationResult) -> f64 {
 #[test]
 fn a_monte_carlo_trial_task_solves_the_transient_of_the_trial_the_whole_study_draws() {
     use crate::execution_options::FamilyMember;
-    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let path = origin();
     let source =
         "Trial divider\n.param r={agauss(1k,100,1)}\nV1 in 0 1\nR1 in out {r}\nR2 out 0 1k\n.end\n";
@@ -785,8 +784,7 @@ fn a_monte_carlo_trial_task_solves_the_transient_of_the_trial_the_whole_study_dr
         source.trim_end_matches(".end\n")
     );
     let netlist = rspice_core::Netlist::parse(&deck).unwrap();
-    let mut study = rspice_core::engine::MonteCarloStudyConfig::new(4, 9, vec!["r".into()]);
-    study.variation_source = rspice_core::engine::MonteCarloVariationSource::DeckStatistics;
+    let study = rspice_core::engine::MonteCarloStudyConfig::new(4, 9, vec!["r".into()]);
     let drawn = std::sync::Mutex::new(std::collections::BTreeMap::new());
     rspice_core::Engine::new(Default::default())
         .run_monte_carlo_measurements_with_abort(
@@ -813,7 +811,8 @@ fn a_monte_carlo_trial_task_solves_the_transient_of_the_trial_the_whole_study_dr
                 card,
                 FamilyMember::MonteCarloTrial {
                     index,
-                    variation_source: McVariationSource::DeckStatistics,
+                    redraws_functions: true,
+                    varies_parameters: false,
                 },
             )
         })
@@ -863,7 +862,6 @@ fn a_step_point_task_solves_the_transient_of_its_point() {
 fn a_trial_that_ends_in_finish_returns_its_transient_up_to_the_finish() {
     use crate::execution_options::FamilyMember;
     use rspice_core::{ModelFinishPoint, ModelFinishTask};
-    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let directory = std::env::temp_dir().join(format!(
         "rspice-headless-trial-finish-{}",
         std::process::id()
@@ -897,7 +895,8 @@ fn a_trial_that_ends_in_finish_returns_its_transient_up_to_the_finish() {
     );
     trial.analysis.spec_options.member = Some(FamilyMember::MonteCarloTrial {
         index: 1,
-        variation_source: McVariationSource::DeckStatistics,
+        redraws_functions: true,
+        varies_parameters: false,
     });
     let mut input = HeadlessRunInput::new(&sealed.source, &path, vec![trial]);
     input.veriloga_runtimes = sealed.runtimes;
@@ -941,7 +940,6 @@ fn a_trial_that_ends_in_finish_returns_its_transient_up_to_the_finish() {
 #[test]
 fn a_member_outside_its_study_or_sweep_is_refused_by_name() {
     use crate::execution_options::FamilyMember;
-    use rspice_simulation_contract::analysis_spec::McVariationSource;
     let path = origin();
     let source = "Member divider\n.param r=1k\nV1 in 0 1\nR1 in out {r}\nR2 out 0 1k\n.end\n";
     for (cards, member, message) in [
@@ -949,7 +947,8 @@ fn a_member_outside_its_study_or_sweep_is_refused_by_name() {
             ".mc 2 seed 1",
             FamilyMember::MonteCarloTrial {
                 index: 2,
-                variation_source: McVariationSource::ParameterTolerance,
+                redraws_functions: false,
+                varies_parameters: true,
             },
             "trial 2 is outside the deck's .MC study, whose trials are 0 to 1",
         ),

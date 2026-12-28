@@ -144,16 +144,18 @@ pub(super) fn export_step_sweep(
 
 pub(super) fn run_monte_carlo(
     ctx: &RunContext<'_>,
-    num_runs: usize,
-    first_trial: usize,
-    seed: u64,
-    distribution: rspice_core::analysis::Distribution,
-    parameter_filter: Option<&[String]>,
+    study: &rspice_core::engine::MonteCarloRunConfig<'_>,
     mean_confidence: Option<(
         f64,
         rspice_core::analysis::monte_carlo::MeanConfidenceMethod,
     )>,
 ) -> Result<(), CliError> {
+    let rspice_core::engine::MonteCarloRunConfig {
+        first_trial,
+        num_runs,
+        seed,
+        ..
+    } = *study;
     if !ctx.quiet {
         crate::console::line(format_args!(
             "Running Monte Carlo analysis: {} iterations starting at trial {} (seed={})",
@@ -182,20 +184,7 @@ pub(super) fn run_monte_carlo(
         batch.run(ctx)?
     } else {
         ctx.engine
-            .run_monte_carlo_voltages_with_abort(
-                ctx.netlist,
-                &rspice_core::engine::MonteCarloRunConfig {
-                    first_trial,
-                    num_runs,
-                    seed,
-                    distribution,
-                    variation_source:
-                        rspice_core::engine::MonteCarloVariationSource::ParameterTolerance,
-                    parameter_filter,
-                    environment: None,
-                },
-                &crate::abort::ProcessAbort,
-            )
+            .run_monte_carlo_voltages_with_abort(ctx.netlist, study, &crate::abort::ProcessAbort)
             .map_err(|error| map_advanced_simulation_error(ctx, "Monte Carlo", error))?
     };
     if let Some((level, method)) = mean_confidence {
@@ -239,6 +228,7 @@ pub(super) fn run_monte_carlo(
             "✓ Monte Carlo complete: {} runs (seed={})",
             result.num_runs, seed
         ))?;
+        report_what_varied(&result)?;
         if !variables.is_empty() {
             crate::console::line(format_args!(
                 "  {:<24} {:>13} {:>13} {:>13} {:>13}",
@@ -254,6 +244,20 @@ pub(super) fn run_monte_carlo(
     }
 
     export_monte_carlo(ctx, &result)?;
+    Ok(())
+}
+
+/// Say which quantities varied from trial to trial and how. That nothing did
+/// is a warning the engine gives.
+fn report_what_varied(result: &rspice_core::analysis::MonteCarloResult) -> Result<(), CliError> {
+    let varied = result.varied.as_deref().unwrap_or_default();
+    if varied.is_empty() {
+        return Ok(());
+    }
+    crate::console::line(format_args!("  Varied from trial to trial:"))?;
+    for line in rspice_core::analysis::monte_carlo::variation_summary(varied) {
+        crate::console::line(format_args!("    {line}"))?;
+    }
     Ok(())
 }
 
@@ -311,36 +315,9 @@ pub(super) fn run_monte_carlo_from_command(
             coordinate.stable_id(),
         )
     });
-    let distribution = match mc_cmd.distribution {
-        rspice_core::netlist::MonteCarloDistribution::Gaussian => {
-            rspice_core::analysis::Distribution::Gaussian {
-                sigma: mc_cmd.relative_spread,
-            }
-        }
-        rspice_core::netlist::MonteCarloDistribution::Uniform => {
-            rspice_core::analysis::Distribution::Uniform {
-                tolerance: mc_cmd.relative_spread,
-            }
-        }
-        rspice_core::netlist::MonteCarloDistribution::WorstCase => {
-            rspice_core::analysis::Distribution::WorstCase {
-                tolerance: mc_cmd.relative_spread,
-            }
-        }
-    };
-    let parameter_filter = if mc_cmd.params.is_empty() {
-        None
-    } else {
-        Some(mc_cmd.params.as_slice())
-    };
-
     run_monte_carlo(
         ctx,
-        mc_cmd.runs,
-        mc_cmd.first_trial,
-        seed,
-        distribution,
-        parameter_filter,
+        &rspice_core::engine::MonteCarloRunConfig::from_card(mc_cmd, seed),
         Some((mc_cmd.confidence_pct, mc_cmd.confidence_method.into())),
     )
 }

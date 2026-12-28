@@ -222,26 +222,20 @@ fn gaussian_part_tolerances_give_the_corner_frequency_its_expected_spread() {
     // relative σ is √2 · 0.05/3 = 2.357 %. N = 1000 puts the sample σ's
     // standard error at 1/√(2(N-1)) = 2.24 %; the bound is four of them.
     let expected = std::f64::consts::SQRT_2 * 0.05 / 3.0;
-    for source in [
-        MonteCarloVariationSource::ParameterTolerance,
-        MonteCarloVariationSource::DeckStatistics,
-    ] {
-        let mut study = MonteCarloStudyConfig::new(1000, 7, vec!["fc".into()]);
-        study.variation_source = source;
-        let samples = corners(&circuit, &study);
-        let n = samples.len() as f64;
-        let mean = samples.iter().sum::<f64>() / n;
-        let sigma = (samples.iter().map(|f| (f - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
-        let relative = sigma / mean;
-        assert!(
-            (relative / expected - 1.0).abs() < 4.0 / (2.0 * (n - 1.0)).sqrt(),
-            "{source:?}: corner σ {relative} against {expected}"
-        );
-        assert!(
-            (mean - 1.0e3).abs() < 4.0 * expected * 1.0e3 / n.sqrt(),
-            "{source:?}: mean corner {mean}"
-        );
-    }
+    let study = MonteCarloStudyConfig::new(1000, 7, vec!["fc".into()]);
+    let samples = corners(&circuit, &study);
+    let n = samples.len() as f64;
+    let mean = samples.iter().sum::<f64>() / n;
+    let sigma = (samples.iter().map(|f| (f - mean).powi(2)).sum::<f64>() / (n - 1.0)).sqrt();
+    let relative = sigma / mean;
+    assert!(
+        (relative / expected - 1.0).abs() < 4.0 / (2.0 * (n - 1.0)).sqrt(),
+        "corner σ {relative} against {expected}"
+    );
+    assert!(
+        (mean - 1.0e3).abs() < 4.0 * expected * 1.0e3 / n.sqrt(),
+        "mean corner {mean}"
+    );
 }
 
 #[test]

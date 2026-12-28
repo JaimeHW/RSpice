@@ -749,20 +749,17 @@ fn encode_spec_options(writer: &mut CanonicalWriter, options: &SpecExecutionOpti
         });
     }
     if let Some(member) = &options.member {
-        writer.domain("transient-member/v1");
+        writer.domain("transient-member/v2");
         match *member {
             FamilyMember::MonteCarloTrial {
                 index,
-                variation_source,
+                redraws_functions,
+                varies_parameters,
             } => {
                 writer.u8(0);
                 writer.usize(index);
-                writer.u8(match variation_source {
-                    rspice_simulation_contract::analysis_spec::McVariationSource::ParameterTolerance => {
-                        0
-                    }
-                    rspice_simulation_contract::analysis_spec::McVariationSource::DeckStatistics => 1,
-                });
+                writer.u8(u8::from(redraws_functions));
+                writer.u8(u8::from(varies_parameters));
             }
             FamilyMember::StepPoint { index } => {
                 writer.u8(1);

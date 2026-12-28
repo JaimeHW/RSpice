@@ -19037,6 +19037,7 @@ fn absolute_is_only_diode_model_contract_rejects_nonnumeric_parameter_routes() {
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     };
     assert!(XyceTestRunner::model_is_native_exact_is_diode(&qualified));
 
@@ -20124,6 +20125,7 @@ fn absolute_level1_npn_model_contract_rejects_other_routes_and_nonnumeric_fields
         real_vector_params: Vec::new(),
         real_vector_expr_params: Vec::new(),
         integer_vector_params: Vec::new(),
+        tolerances: Vec::new(),
     };
     assert!(XyceTestRunner::model_is_native_transient_level1_npn(
         &qualified

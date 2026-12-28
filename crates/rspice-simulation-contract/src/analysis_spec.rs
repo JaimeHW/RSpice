@@ -20,6 +20,6 @@ mod validation;
 
 pub use types::{
     AnalysisSpec, EnvelopeAdaptiveMode, EnvelopeExtractionPath, EnvelopeInitialPeriodicSolve,
-    HbToneSpec, McVariationSource, OptimizationAlgorithm, OptimizationGoal, OptimizationVariable,
-    PssMethod, SpPort, TfAccuracy, TfNormalization,
+    HbToneSpec, OptimizationAlgorithm, OptimizationGoal, OptimizationVariable, PssMethod, SpPort,
+    TfAccuracy, TfNormalization,
 };

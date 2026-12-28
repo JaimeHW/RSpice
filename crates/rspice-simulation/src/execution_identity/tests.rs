@@ -379,11 +379,7 @@ fn set_ac_mismatch(
 /// vary different parameters must not share one.
 #[test]
 fn an_unauthored_vary_only_leaves_the_plan_digest_unchanged() {
-    let monte_carlo = |params: Vec<String>| AnalysisSpec::MonteCarlo {
-        variation_source:
-            rspice_simulation_contract::analysis_spec::McVariationSource::ParameterTolerance,
-        params,
-    };
+    let monte_carlo = |params: Vec<String>| AnalysisSpec::MonteCarlo { params };
     let spec = monte_carlo(Vec::new());
     let mut encoded = CanonicalWriter::new("test");
     encode_analysis_spec(&mut encoded, &spec);

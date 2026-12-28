@@ -288,6 +288,12 @@ pub(super) struct ReplayCapture<'a> {
     pub(super) direction: Option<&'a str>,
     pub(super) reach: Option<&'a str>,
     pub(super) temperature: super::core::ReplayTemperature,
+    /// Follow the deck's random values, and these parameters with them, which
+    /// a study draws itself.
+    pub(super) random_values: Option<&'a [String]>,
+    /// Whether the deck's random values are drawn; as the netlist read them
+    /// when unset.
+    pub(super) statistical_mode: Option<crate::netlist::StatisticalParamMode>,
 }
 
 impl Engine {
@@ -632,7 +638,7 @@ impl Engine {
         resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
-        Self::replay_parameter_overrides_with_seed(
+        Self::replay_source(
             netlist,
             overrides,
             ReplayCapture {
@@ -685,9 +691,9 @@ impl Engine {
             netlist,
             overrides,
             ReplayCapture {
-                direction: None,
                 reach,
                 temperature: self.replay_temperature(netlist, None),
+                ..Default::default()
             },
             statistical_seed,
             self.config.resource_limits,
@@ -701,7 +707,7 @@ impl Engine {
         netlist: &Netlist,
         overrides: &[(String, Value)],
         capture: ReplayCapture<'_>,
-        statistical_seed: Option<u64>,
+        draws: Option<ReplayDraws>,
         resource_limits: crate::resource::ResourceLimits,
         abort: &dyn AbortSignal,
     ) -> Result<(Netlist, usize), SimulationError> {
@@ -709,6 +715,8 @@ impl Engine {
             direction,
             reach,
             temperature,
+            random_values,
+            statistical_mode,
         } = capture;
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
@@ -746,16 +754,22 @@ impl Engine {
         // A fixed host ambient selects the device temperature. Only a
         // physical TEMP coordinate replaces an authored parameter binding.
         retained_parameters.extend(param_overrides.iter().cloned());
-        let (mut parse_options, effective_overrides) =
+        let (mut parse_options, mut effective_overrides) =
             netlist.replay_bindings(&retained_parameters, direction, reach, resource_limits);
+        if let Some(followed) = random_values {
+            parse_options.follow_random_values = true;
+            for parameter in &mut effective_overrides {
+                parameter.reach |= followed.contains(&parameter.name);
+            }
+        }
         // A netlist with its source is replayed from it, and a copy with the
         // overrides set in place is then needed only to check the device
         // overrides against the netlist as it stands before the replay.
         let mut perturbed = (netlist.source_text.is_none() || !device_overrides.is_empty())
             .then(|| netlist.clone());
         if let Some(perturbed) = &mut perturbed {
-            if let Some(seed) = statistical_seed {
-                perturbed.params.set_random_seed(seed);
+            if let Some(draws) = draws {
+                perturbed.params.set_random_seed(draws.seed);
             }
             if let Some(celsius) = temperature.fixed {
                 perturbed.options.temp = Some(celsius);
@@ -801,6 +815,9 @@ impl Engine {
         };
         parse_options.default_temperature = temperature.parser_default(netlist)?;
         parse_options.statistical_seed = statistical_seed.or(parse_options.statistical_seed);
+        if let Some(mode) = statistical_mode {
+            parse_options.statistical_mode = mode;
+        }
         let mut reparsed = netlist
             .replay_root_source_with_parameter_overrides_and_abort(
                 source,
@@ -831,6 +848,7 @@ impl Engine {
         }
         // Parameter replay changes this trial's equations, not its random coordinate.
         reparsed.spectre_statistical_coordinate = netlist.spectre_statistical_coordinate.clone();
+        reparsed.tolerance_trial = netlist.tolerance_trial;
         let applied_device_overrides = Self::apply_device_parameter_overrides_with_abort(
             &mut reparsed,
             &device_overrides,

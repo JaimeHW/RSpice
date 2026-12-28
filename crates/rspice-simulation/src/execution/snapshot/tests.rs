@@ -158,8 +158,6 @@ fn monte_carlo_task() -> QueuedAnalysis {
     QueuedAnalysis {
         numeric_override: None,
         spec: AnalysisSpec::MonteCarlo {
-            variation_source:
-                rspice_simulation_contract::analysis_spec::McVariationSource::ParameterTolerance,
             params: vec!["RLOAD".to_owned()],
         },
         config: None,

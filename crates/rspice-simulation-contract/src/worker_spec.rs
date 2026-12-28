@@ -170,8 +170,6 @@ pub enum WorkerAnalysisSpec {
     Pnoise,
     Parametric,
     MonteCarlo {
-        #[serde(default)]
-        variation_source: crate::analysis_spec::McVariationSource,
         /// An older worker's request carries no subset, which the card spells
         /// as an absent `PARAMS` list: vary everything eligible.
         #[serde(default)]
@@ -492,11 +490,7 @@ impl From<&AnalysisSpec> for WorkerAnalysisSpec {
             AnalysisSpec::Pxf => Self::Pxf,
             AnalysisSpec::Pnoise => Self::Pnoise,
             AnalysisSpec::Parametric => Self::Parametric,
-            AnalysisSpec::MonteCarlo {
-                variation_source,
-                params,
-            } => Self::MonteCarlo {
-                variation_source: *variation_source,
+            AnalysisSpec::MonteCarlo { params } => Self::MonteCarlo {
                 params: params.clone(),
             },
             AnalysisSpec::Optimization {
@@ -867,13 +861,7 @@ impl From<WorkerAnalysisSpec> for AnalysisSpec {
             WorkerAnalysisSpec::Pxf => Self::Pxf,
             WorkerAnalysisSpec::Pnoise => Self::Pnoise,
             WorkerAnalysisSpec::Parametric => Self::Parametric,
-            WorkerAnalysisSpec::MonteCarlo {
-                variation_source,
-                params,
-            } => Self::MonteCarlo {
-                variation_source,
-                params,
-            },
+            WorkerAnalysisSpec::MonteCarlo { params } => Self::MonteCarlo { params },
             WorkerAnalysisSpec::Optimization {
                 search,
                 variables,

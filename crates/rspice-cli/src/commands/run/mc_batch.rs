@@ -5,7 +5,7 @@ use super::{RunContext, advanced, deck, publish};
 use crate::cli::{CliError, Config, RunArgs, map_atomic_output_error};
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::analysis::{Distribution, MonteCarloResult};
-use rspice_core::engine::{MonteCarloCheckpoint, MonteCarloStudyConfig};
+use rspice_core::engine::{GenericSpread, MonteCarloCheckpoint, MonteCarloStudyConfig};
 use rspice_core::netlist::{AnalysisCommand, SaveSignal, parse_save_probe};
 use rspice_core::{
     Engine, Netlist, ResourceKind, ResourceLimitError, ResourceLimits, SimulationConfig,
@@ -71,6 +71,15 @@ pub(super) fn distribution(args: &RunArgs) -> Result<Distribution, CliError> {
         Some("worst-case") => Distribution::WorstCase { tolerance: spread },
         _ => Distribution::Gaussian { sigma: spread },
     })
+}
+
+/// Whether the options ask for the spread of the circuit's parameters.
+pub(super) fn generic_spread(args: &RunArgs) -> GenericSpread {
+    if args.mc_distribution.is_some() || args.mc_spread.is_some() || !args.mc_params.is_empty() {
+        GenericSpread::Requested
+    } else {
+        GenericSpread::WhereNoneIsWritten
+    }
 }
 
 fn limit(args: &RunArgs, kind: ResourceKind, value: usize, max: usize) -> Result<(), CliError> {
@@ -173,6 +182,7 @@ impl Batch {
         study.first_trial = args.mc_start.unwrap_or(0);
         study.parameter_filter.clone_from(&args.mc_params);
         study.distribution = distribution(args)?;
+        study.generic_spread = generic_spread(args);
         let limits = config.resources.limits();
         limit(
             args,
@@ -224,6 +234,10 @@ impl Batch {
         };
         json!({"population_id":self.population,"first_trial":self.study.first_trial,
             "trials":self.study.num_runs,"seed":self.study.seed,"observations":self.study.measurements,
+            "generic_spread":match self.study.generic_spread {
+                GenericSpread::Requested => "requested",
+                GenericSpread::WhereNoneIsWritten => "where the circuit writes no spread",
+            },
             "distribution":distribution,"relative_spread":spread,"parameters":self.study.parameter_filter,
             "restored":self.restored,"merge_only":self.merge_only,"inputs":self.inputs})
     }

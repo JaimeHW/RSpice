@@ -374,7 +374,7 @@ fn check_cached_source_limits(payload: &str) {
 #[test]
 fn changing_a_bound_plan_moves_only_the_current_process_variables() {
     use rspice_core::analysis::monte_carlo::Distribution;
-    use rspice_core::engine::{MonteCarloRunConfig, MonteCarloVariationSource};
+    use rspice_core::engine::{GenericSpread, MonteCarloRunConfig};
     use rspice_core::netlist::{SpectreSpread, SpectreStatisticalCoordinate};
     let directory = TempDeckDir::new("changed");
     let original = swept_statistical_deck(directory.path(), "").spectre_statistics;
@@ -410,27 +410,20 @@ fn changing_a_bound_plan_moves_only_the_current_process_variables() {
             let expected = load / (top + load);
             let op = engine().run_dc_op(active).unwrap();
             assert!((op.try_voltage_named("out").unwrap() - expected).abs() < 1e-12);
-            for variation_source in [
-                MonteCarloVariationSource::ParameterTolerance,
-                MonteCarloVariationSource::DeckStatistics,
-            ] {
-                let study = MonteCarloRunConfig {
-                    first_trial: 0,
-                    num_runs: 2,
-                    seed: 17,
-                    distribution: Distribution::Uniform { tolerance: 0.1 },
-                    variation_source,
-                    parameter_filter: None,
-                    environment: None,
-                };
-                let data = engine()
-                    .run_monte_carlo_voltages_with_abort(active, &study, &NoAbort)
-                    .unwrap();
-                assert!(
-                    (data.variables["V(OUT)"].samples[0] - expected).abs() < 1e-12,
-                    "{variation_source:?}"
-                );
-            }
+            let study = MonteCarloRunConfig {
+                first_trial: 0,
+                num_runs: 2,
+                seed: 17,
+                distribution: Distribution::Uniform { tolerance: 0.1 },
+                generic_spread: GenericSpread::WhereNoneIsWritten,
+                parameter_filter: None,
+                environment: None,
+                settled: None,
+            };
+            let data = engine()
+                .run_monte_carlo_voltages_with_abort(active, &study, &NoAbort)
+                .unwrap();
+            assert!((data.variables["V(OUT)"].samples[0] - expected).abs() < 1e-12);
         };
         active.spectre_statistics.variations[0].spread =
             SpectreSpread::StandardDeviation("150".into());

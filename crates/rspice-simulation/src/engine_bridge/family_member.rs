@@ -16,8 +16,8 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use rspice_core::abort_signal::AbortSignal;
+use rspice_core::engine::SettledSpreads;
 use rspice_core::netlist::AnalysisCommand;
-use rspice_simulation_contract::analysis_spec::McVariationSource;
 use rspice_simulation_contract::config::AnalysisConfig;
 
 use super::{EngineBridge, SimulationInput, ensure_not_aborted};
@@ -58,8 +58,15 @@ impl EngineBridge {
         match member {
             FamilyMember::MonteCarloTrial {
                 index,
-                variation_source,
-            } => self.run_monte_carlo_trial(config, &netlist, index, variation_source, abort),
+                redraws_functions: functions,
+                varies_parameters: parameters,
+            } => {
+                let spreads = SettledSpreads {
+                    functions,
+                    parameters,
+                };
+                self.run_monte_carlo_trial(config, &netlist, index, spreads, abort)
+            }
             FamilyMember::StepPoint { index } => {
                 self.run_step_point(config, &netlist, index, abort)
             }
@@ -71,7 +78,7 @@ impl EngineBridge {
         config: &AnalysisConfig,
         netlist: &rspice_core::Netlist,
         index: usize,
-        variation_source: McVariationSource,
+        spreads: SettledSpreads,
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         let card = netlist
@@ -94,7 +101,10 @@ impl EngineBridge {
                 end.saturating_sub(1)
             )));
         }
-        let study = crate::deck_family::monte_carlo_study(card, variation_source, index, 1);
+        // The study's first trial settles for itself what they all vary, and
+        // its log says it.
+        let settled = (index != first).then_some(spreads);
+        let study = crate::deck_family::monte_carlo_study(card, settled, index, 1);
         let solved: Mutex<Option<Result<SimulationResult, SimulationError>>> = Mutex::new(None);
         let engine = self.engine.resolved_for_netlist(netlist);
         let outcome = engine.run_monte_carlo_measurements_with_abort(

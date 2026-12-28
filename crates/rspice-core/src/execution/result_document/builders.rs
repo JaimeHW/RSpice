@@ -2926,6 +2926,21 @@ impl AnalysisResultDocument {
                 },
             )?);
         }
+        if let Some(varied) = &result.varied {
+            scalars.push(count_scalar(
+                "varied_quantities",
+                "Quantities varied",
+                varied.len(),
+            )?);
+            for (index, line) in result.variation_report().into_iter().enumerate() {
+                scalars.push(ResultScalar::new(
+                    format!("varied_{}", index + 1),
+                    format!("Varied {}", index + 1),
+                    None,
+                    ScalarValue::Text { value: line },
+                )?);
+            }
+        }
         Ok(Self::builder(
             analysis,
             ResultPayload::MonteCarlo(MonteCarloPayload {

@@ -2,10 +2,8 @@
 
 use crate::engine_services::ServiceContext;
 use crate::error::{SimulationError, ensure_not_aborted};
-use rspice_core::analysis::monte_carlo::Distribution;
-use rspice_core::engine::{MonteCarloStudyConfig, MonteCarloVariationSource};
-use rspice_core::netlist::{AnalysisCommand, MonteCarloDistribution};
-use rspice_simulation_contract::analysis_spec::McVariationSource;
+use rspice_core::engine::MonteCarloStudyConfig;
+use rspice_core::netlist::AnalysisCommand;
 use rspice_simulation_contract::worker_protocol::AnalysisExecutionEnvironment;
 
 mod voltages;

@@ -3129,6 +3129,7 @@ impl Netlist {
             resource_limits,
             skip_unreferenced_models: self.skips_unreferenced_models(),
             read_as_include: false,
+            follow_random_values: false,
         };
         let overrides = parameters
             .iter()

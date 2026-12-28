@@ -334,7 +334,6 @@ fn analysis_spec_round_trips_supported_variants() {
         },
         AnalysisSpec::Parametric,
         AnalysisSpec::MonteCarlo {
-            variation_source: Default::default(),
             params: vec!["RLOAD".to_owned(), "CLOAD".to_owned()],
         },
         AnalysisSpec::Stb {
@@ -518,7 +517,6 @@ fn analysis_spec_round_trips_supported_variants() {
 fn worker_spec_request_preserves_monte_carlo() {
     let request = SimulationRequest::Spec {
         spec: Box::new(AnalysisSpec::MonteCarlo {
-            variation_source: Default::default(),
             params: vec!["RLOAD".to_owned()],
         }),
         options: Box::new(SpecExecutionOptions::default()),

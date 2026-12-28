@@ -2,7 +2,7 @@
 
 use super::*;
 use rspice_core::analysis::monte_carlo::Distribution;
-use rspice_core::engine::{MonteCarloStudyConfig, MonteCarloVariationSource};
+use rspice_core::engine::MonteCarloStudyConfig;
 use rspice_simulation_contract::config::FrequencySweep;
 use rspice_simulation_contract::config::{AcAnalysisConfig, TransientAnalysisConfig};
 
@@ -97,8 +97,7 @@ fn materialized_studies_retain_worker_resource_limits() {
 fn deck_statistics_measurements_replay_model_draws_across_worker_counts() {
     let deck = "Model statistics study\n.model nm nmos level=1 vto={agauss(0.7,0.1,1)} kp=200u\nM1 d g 0 0 nm w=10u l=1u\nR1 vdd d 10k\nV1 vdd 0 3\nV2 g 0 1.2\n.end\n";
     let netlist = rspice_core::Netlist::parse(deck).unwrap();
-    let mut study = MonteCarloStudyConfig::new(4, 5, vec!["drain".into()]);
-    study.variation_source = MonteCarloVariationSource::DeckStatistics;
+    let study = MonteCarloStudyConfig::new(4, 5, vec!["drain".into()]);
     let mut reference = None;
     for workers in [1, 2] {
         let mut configuration = rspice_core::SimulationConfig::default();
@@ -176,7 +175,6 @@ fn studio_deck_statistics_executes_native_process_and_expression_variations() {
     let run = || {
         crate::runner::study::monte_carlo::voltages::run(
             deck,
-            rspice_simulation_contract::analysis_spec::McVariationSource::DeckStatistics,
             20,
             Some(crate::runner::AnalysisExecutionEnvironment {
                 temperature_celsius: 75.0,

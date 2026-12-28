@@ -750,7 +750,9 @@ pub struct RunArgs {
     #[arg(help_heading = "Storage and output")]
     pub saves: Vec<String>,
 
-    /// Number of Monte Carlo iterations (enables Monte Carlo mode)
+    /// Number of Monte Carlo trials (enables Monte Carlo mode). Each trial draws
+    /// the spreads the circuit writes, or varies its .PARAM values where it
+    /// writes none
     #[arg(long, value_name = "N")]
     #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub monte_carlo: Option<usize>,
@@ -760,7 +762,7 @@ pub struct RunArgs {
     #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub seed: Option<u64>,
 
-    /// Monte Carlo parameter distribution (default: gaussian)
+    /// Vary the .PARAM values too, by this distribution (default: gaussian)
     #[arg(
         long,
         value_name = "DIST",
@@ -770,14 +772,14 @@ pub struct RunArgs {
     #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_distribution: Option<String>,
 
-    /// Monte Carlo relative spread: non-negative sigma for gaussian,
-    /// tolerance for uniform/worst-case (0 = deterministic nominal samples;
+    /// Vary the .PARAM values too, by this relative spread: non-negative sigma
+    /// for gaussian, tolerance for uniform/worst-case (0 = nominal values;
     /// default: 0.01 = 1%)
     #[arg(long, value_name = "SPREAD", requires = "monte_carlo", value_parser = spice_value)]
     #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_spread: Option<f64>,
 
-    /// Restrict Monte Carlo variation to specific parameters (repeatable)
+    /// Vary this .PARAM value too, and no other that is not named (repeatable)
     #[arg(long = "mc-param", value_name = "PARAM", requires = "monte_carlo")]
     #[arg(help_heading = "Sweeps and Monte Carlo")]
     pub mc_params: Vec<String>,

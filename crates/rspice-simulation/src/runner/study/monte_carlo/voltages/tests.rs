@@ -10,7 +10,6 @@ fn all_node_monte_carlo_roster_does_not_require_a_nominal_operating_point() {
     let source = "Unsolvable nominal\n.param offset=0.3\nB1 out 0 V=V(out)^2+{offset}\nR1 out 0 1k\n.mc 2 uniform 1 seed 7 params offset\n.end\n";
     let (_, _, study, basis) = prepare_voltages_with_context(
         source,
-        McVariationSource::ParameterTolerance,
         5,
         None,
         crate::engine_services::ServiceContext::with_defaults(None, &NoAbort),

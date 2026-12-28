@@ -2,7 +2,7 @@
 
 use rspice_core::abort_signal::NoAbort;
 use rspice_core::analysis::monte_carlo::{Distribution, MonteCarloResult};
-use rspice_core::engine::{MonteCarloStudyConfig, MonteCarloVariationSource};
+use rspice_core::engine::MonteCarloStudyConfig;
 use rspice_core::statistical_draws::{DrawDistribution, DrawKind, DrawOwner, DrawSpread};
 use rspice_core::{Engine, Netlist, SimulationConfig};
 
@@ -106,9 +106,7 @@ R3 out 0 {agauss(1meg, 50k, 1)}
 ";
 
 fn deck_study(runs: usize) -> MonteCarloStudyConfig {
-    let mut study = MonteCarloStudyConfig::new(runs, 7, vec!["out".into()]);
-    study.variation_source = MonteCarloVariationSource::DeckStatistics;
-    study
+    MonteCarloStudyConfig::new(runs, 7, vec!["out".into()])
 }
 
 #[test]

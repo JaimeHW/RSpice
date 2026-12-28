@@ -169,7 +169,6 @@ mod tests {
     use rspice_core::abort_signal::NoAbort;
     use rspice_core::engine::Engine;
     use rspice_core::engine::monte_carlo_deck_trial_seed as trial_seed;
-    use rspice_simulation_contract::analysis_spec::McVariationSource;
     use rspice_simulation_contract::worker_protocol::AnalysisExecutionEnvironment;
 
     struct AbortOnPoll {
@@ -270,25 +269,19 @@ R2 out 0 1k
     /// as the spec runner dispatches it.
     fn run_all_node(
         deck: &str,
-        variation_source: McVariationSource,
         environment: Option<AnalysisExecutionEnvironment>,
         abort: &dyn AbortSignal,
     ) -> Result<MonteCarloData, SimulationError> {
         voltages::run(
             deck,
-            variation_source,
             20,
             environment,
             ServiceContext::with_defaults(None, abort),
         )
     }
 
-    fn run_parameter(deck: &str) -> Result<MonteCarloData, SimulationError> {
-        run_all_node(deck, McVariationSource::ParameterTolerance, None, &NoAbort)
-    }
-
-    fn run_statistical(deck: &str) -> Result<MonteCarloData, SimulationError> {
-        run_all_node(deck, McVariationSource::DeckStatistics, None, &NoAbort)
+    fn run_study(deck: &str) -> Result<MonteCarloData, SimulationError> {
+        run_all_node(deck, None, &NoAbort)
     }
 
     /// A Run Set point at `temperature_celsius`, optionally binding `V1` to
@@ -304,7 +297,7 @@ R2 out 0 1k
 
     #[test]
     fn statistical_monte_carlo_varies_a_model_card_parameter() {
-        let data = run_statistical(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
+        let data = run_study(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
 
         assert_eq!(data.runs_requested, 8);
         assert!(data.all_converged, "{} trial(s) failed", data.num_failures);
@@ -324,8 +317,8 @@ R2 out 0 1k
 
     #[test]
     fn statistical_monte_carlo_is_reproducible_from_its_seed() {
-        let first = run_statistical(MODEL_CARD_STATISTICS_DECK).expect("first analysis");
-        let second = run_statistical(MODEL_CARD_STATISTICS_DECK).expect("second analysis");
+        let first = run_study(MODEL_CARD_STATISTICS_DECK).expect("first analysis");
+        let second = run_study(MODEL_CARD_STATISTICS_DECK).expect("second analysis");
 
         let samples = |data: &MonteCarloData| {
             data.variables
@@ -338,14 +331,7 @@ R2 out 0 1k
 
     #[test]
     fn parameter_tolerance_monte_carlo_applies_the_run_set_environment() {
-        let run = |environment| {
-            run_all_node(
-                RETENTION_DECK,
-                McVariationSource::ParameterTolerance,
-                Some(environment),
-                &NoAbort,
-            )
-        };
+        let run = |environment| run_all_node(RETENTION_DECK, Some(environment), &NoAbort);
         let reference = run(pvt(25.0, None)).expect("reference Monte Carlo executes");
         let doubled = run(pvt(125.0, Some(2.0))).expect("PVT Monte Carlo executes");
 
@@ -354,14 +340,8 @@ R2 out 0 1k
 
     #[test]
     fn deck_statistical_monte_carlo_applies_the_environment_to_every_trial() {
-        let run = |environment| {
-            run_all_node(
-                STATISTICAL_PARAMETER_DECK,
-                McVariationSource::DeckStatistics,
-                Some(environment),
-                &NoAbort,
-            )
-        };
+        let run =
+            |environment| run_all_node(STATISTICAL_PARAMETER_DECK, Some(environment), &NoAbort);
         let reference = run(pvt(25.0, None)).expect("reference statistical Monte Carlo executes");
         let doubled = run(pvt(125.0, Some(2.0))).expect("PVT statistical Monte Carlo executes");
 
@@ -372,7 +352,7 @@ R2 out 0 1k
     fn statistical_monte_carlo_retains_constant_observations() {
         for deck in [NO_STATISTICS_DECK.to_owned(),
             "Constant MC output\n.param rload=agauss(1000,100,1)\nV1 out 0 1\nR1 out 0 {rload}\n.mc 8 seed 7\n.end\n".to_owned()] {
-            let data = run_statistical(&deck).unwrap();
+            let data = run_study(&deck).unwrap();
             assert_eq!(data.runs_completed, data.runs_requested);
             assert!(data.variables.iter().all(|variable| variable.std_dev == 0.0));
             assert_eq!(data.trial_measurements.len(), data.runs_completed);
@@ -394,7 +374,8 @@ R2 out 0 1k
             .iter()
             .position(|name| name.eq_ignore_ascii_case("later"))
             .unwrap();
-        for data in [run_parameter(deck).unwrap(), run_statistical(deck).unwrap()] {
+        for deck in [deck, &deck.replace("agauss(1000,100,1)", "1000")] {
+            let data = run_study(deck).unwrap();
             assert_eq!(data.runs_completed, 4);
             assert!(
                 !data
@@ -450,10 +431,9 @@ R2 out 0 1k
 
     #[test]
     fn annotated_termination_preserves_each_trials_distribution() {
-        let ordinary = run_statistical(STATISTICAL_PARAMETER_DECK).unwrap();
+        let ordinary = run_study(STATISTICAL_PARAMETER_DECK).unwrap();
         let annotated =
-            run_statistical(&STATISTICAL_PARAMETER_DECK.replace(".end", ".end ; circuit end"))
-                .unwrap();
+            run_study(&STATISTICAL_PARAMETER_DECK.replace(".end", ".end ; circuit end")).unwrap();
         assert_eq!(samples(&ordinary, "V(out)"), samples(&annotated, "V(out)"));
     }
 
@@ -478,12 +458,7 @@ R2 out 0 1k
     #[test]
     fn monte_carlo_honors_early_abort_before_invalid_input() {
         let abort = AbortOnPoll::new(1);
-        let result = run_all_node(
-            "invalid",
-            McVariationSource::ParameterTolerance,
-            None,
-            &abort,
-        );
+        let result = run_all_node("invalid", None, &abort);
 
         assert!(matches!(result, Err(SimulationError::Aborted)));
     }
@@ -491,12 +466,7 @@ R2 out 0 1k
     #[test]
     fn monte_carlo_honors_abort_during_trial_execution() {
         let abort = AbortOnPoll::new(8);
-        let result = run_all_node(
-            MONTE_CARLO_DECK,
-            McVariationSource::ParameterTolerance,
-            None,
-            &abort,
-        );
+        let result = run_all_node(MONTE_CARLO_DECK, None, &abort);
 
         assert!(matches!(result, Err(SimulationError::Aborted)));
         assert!(abort.polls.load(Ordering::Relaxed) >= 8);
@@ -504,16 +474,11 @@ R2 out 0 1k
 
     #[test]
     fn both_monte_carlo_drivers_retain_failed_trial_gaps() {
-        for (statistical, parameter) in [(false, "0.2"), (true, "aunif(0.2,0.2)")] {
+        for parameter in ["0.2", "aunif(0.2,0.2)"] {
             let deck = format!(
                 "Partial MC\n.param offset={parameter}\nB1 out 0 V=V(out)^2+{{offset}}\nR1 out 0 1k\n.mc 16 uniform 1 seed 7\n.end\n"
             );
-            let data = if statistical {
-                run_statistical(&deck)
-            } else {
-                run_parameter(&deck)
-            }
-            .unwrap();
+            let data = run_study(&deck).unwrap();
             assert!(data.num_failures > 0);
             assert!(data.runs_completed > 0);
             assert_eq!(data.trial_measurements.len(), 16);
@@ -542,7 +507,7 @@ R2 out 0 1k
 
     #[test]
     fn monte_carlo_retains_effective_seed_and_exact_samples() {
-        let result = run_parameter(RETENTION_DECK).expect("analysis succeeds");
+        let result = run_study(RETENTION_DECK).expect("analysis succeeds");
 
         assert_eq!(result.seed, 19);
         assert_eq!(result.runs_requested, 6);
@@ -570,7 +535,7 @@ R2 out 0 1k
     fn every_retained_trial_records_the_seed_its_index_expands_to() {
         // The deck asks for `.mc 8 seed 5`, so 5 is the base seed the per-trial
         // seeds are expanded from.
-        let data = run_statistical(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
+        let data = run_study(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
 
         assert_eq!(
             data.trial_measurements.len(),
@@ -613,7 +578,7 @@ R2 out 0 1k
     /// reproducible and break this.
     #[test]
     fn a_retained_trial_reproduces_on_its_own_from_the_seed_it_recorded() {
-        let data = run_statistical(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
+        let data = run_study(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
         assert!(
             !data.trial_measurements.is_empty(),
             "the driver must attribute its trials"
@@ -660,7 +625,7 @@ R2 out 0 1k
     /// A trial's evidence must be the trial's own, not the distribution's.
     #[test]
     fn trials_disagree_with_each_other_when_the_deck_states_variation() {
-        let data = run_statistical(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
+        let data = run_study(MODEL_CARD_STATISTICS_DECK).expect("statistical trials run");
 
         let drain: Vec<Option<f64>> = data
             .trial_measurements
@@ -678,8 +643,8 @@ R2 out 0 1k
 
     #[test]
     fn both_monte_carlo_drivers_retain_the_mean_interval() {
-        let parameter = run_parameter(RETENTION_DECK).unwrap();
-        let deck = run_statistical(STATISTICAL_PARAMETER_DECK).unwrap();
+        let parameter = run_study(RETENTION_DECK).unwrap();
+        let deck = run_study(STATISTICAL_PARAMETER_DECK).unwrap();
         for (data, critical) in [(parameter, 2.570581835636314), (deck, 2.364624251010299)] {
             let variable = data
                 .variables
@@ -713,7 +678,7 @@ R2 out 0 1k
         // The uniform samples straddle that boundary, so this checks a real
         // mixture of successful solves and convergence failures.
         let deck = "MC partial failures\n.param offset=0.2\nB1 out 0 V=V(out)^2+{offset}\nR1 out 0 1k\n.mc 16 uniform 1 seed 7 params offset\n.end\n";
-        let data = run_parameter(deck).unwrap();
+        let data = run_study(deck).unwrap();
         assert!(data.num_failures > 0);
         assert!(data.runs_completed > 0);
         assert_eq!(data.runs_completed + data.num_failures, 16);
@@ -734,7 +699,7 @@ R2 out 0 1k
 
     #[test]
     fn the_parameter_tolerance_driver_retains_authored_trial_identity() {
-        let data = run_parameter(RETENTION_DECK).unwrap();
+        let data = run_study(RETENTION_DECK).unwrap();
         assert_eq!(data.trial_measurements.len(), data.runs_requested);
         for (index, trial) in data.trial_measurements.iter().enumerate() {
             assert!(
@@ -768,7 +733,7 @@ R4 nb 0 1k
 ";
 
     fn subset_run(subset: &str) -> MonteCarloData {
-        run_parameter(&SUBSET_DECK.replace("{subset}", subset)).expect("the subset deck runs")
+        run_study(&SUBSET_DECK.replace("{subset}", subset)).expect("the subset deck runs")
     }
 
     fn is_constant(values: &[Value]) -> bool {
@@ -798,7 +763,7 @@ R4 nb 0 1k
 
     #[test]
     fn a_monte_carlo_subset_naming_nothing_eligible_is_refused() {
-        let error = run_parameter(&SUBSET_DECK.replace("{subset}", " params rz"))
+        let error = run_study(&SUBSET_DECK.replace("{subset}", " params rz"))
             .expect_err("a parameter the deck does not define cannot be varied");
 
         assert!(

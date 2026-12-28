@@ -55,6 +55,8 @@ mod machine;
 mod model_defaults_drift;
 mod model_resolution;
 mod model_safety;
+mod model_tolerances;
+pub(crate) use model_tolerances::{element_card, used_model_tolerances};
 mod nport;
 mod parameter_reference;
 #[cfg(test)]
@@ -914,7 +916,7 @@ pub(super) fn veriloga_branch_unknown_names(
         .collect()
 }
 
-fn map_build_parse_error(context: &str, error: ParseWithAbortError) -> SimulationError {
+pub(super) fn map_build_parse_error(context: &str, error: ParseWithAbortError) -> SimulationError {
     match error {
         ParseWithAbortError::Aborted => SimulationError::Aborted,
         ParseWithAbortError::Parse(ParseError::ResourceLimit(error)) => {
@@ -1403,9 +1405,27 @@ fn record_process_draws(
     Ok(())
 }
 
+/// `expression`, the value of the element `name` that follows the temperature
+/// or the circuit, with its random values drawn, once for the element. `None`
+/// when it has none.
+fn drawn_value_expression(
+    netlist: &Netlist,
+    name: &str,
+    expression: &str,
+    abort: &dyn AbortSignal,
+) -> Result<Option<String>, SimulationError> {
+    use crate::netlist::expr::{BehavioralPreparationError, draw_random_calls};
+    draw_random_calls(expression, &base_eval_context(netlist), abort).map_err(|error| match error {
+        BehavioralPreparationError::Aborted => SimulationError::from_abort(abort),
+        BehavioralPreparationError::Semantic(error) => {
+            SimulationError::Circuit(format!("The value of {name} could not be drawn: {error}"))
+        }
+    })
+}
+
 /// The statistical expressions an element states for itself: its value,
 /// gain or behavioural expression, deferred instance parameters and source.
-fn element_statistical_expressions(kind: &ElementKind) -> Vec<&str> {
+pub(super) fn element_statistical_expressions(kind: &ElementKind) -> Vec<&str> {
     fn deferred(deferred: &[(String, String)]) -> Vec<&str> {
         deferred
             .iter()
@@ -7726,8 +7746,18 @@ impl Engine {
         }
         let requires_statistical_materialization =
             !netlist.spectre_statistics.variations.is_empty();
+        let tolerance_trial = model_tolerances::tolerance_trial(netlist).filter(|_| {
+            netlist
+                .models
+                .iter()
+                .chain(&scoped_models)
+                .any(|model| !model.tolerances.is_empty())
+        });
         let mut effective_model_netlist;
-        let netlist = if scoped_models.is_empty() && !requires_statistical_materialization {
+        let netlist = if scoped_models.is_empty()
+            && !requires_statistical_materialization
+            && tolerance_trial.is_none()
+        {
             netlist
         } else {
             effective_model_netlist = netlist.clone();
@@ -7739,6 +7769,14 @@ impl Engine {
                     &statistical_process,
                     statistical_coordinate.as_ref(),
                     statistical_temperature,
+                    abort,
+                )?;
+            }
+            if let Some(trial) = &tolerance_trial {
+                model_tolerances::draw_model_tolerances(
+                    &mut effective_model_netlist,
+                    &mut flat_elements,
+                    trial,
                     abort,
                 )?;
             }
@@ -8496,6 +8534,9 @@ impl Engine {
                     if let Some(expression) = value_expr
                         && expression_references_circuit_state(expression)
                     {
+                        let drawn =
+                            drawn_value_expression(netlist, &element.name, expression, abort)?;
+                        let expression = drawn.as_deref().unwrap_or(expression);
                         add_behavioral_resistor(
                             &mut circuit,
                             netlist,
@@ -8712,6 +8753,9 @@ impl Engine {
                     // The transient companion evaluates the expression and
                     // applies this scale at each Newton point.
                     if let Some(expression) = value_expr.as_deref() {
+                        let drawn =
+                            drawn_value_expression(netlist, &element.name, expression, abort)?;
+                        let expression = drawn.as_deref().unwrap_or(expression);
                         let scale = resolve_capacitor_instance_value(
                             netlist,
                             &element.name,

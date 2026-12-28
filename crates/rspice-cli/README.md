@@ -334,11 +334,14 @@ when a dependent card needs one.
 | `--sens-output NODE --sens-param NAME` | DC sensitivity of `V(NODE)` to one `.PARAM` | `--sens-value VALUE`, the nominal value (default: the deck's) |
 | `--sparam "P1+,P1-,P2+,P2-"` | Two-port S-parameters over the deck's first `.AC` sweep; `0` names ground | `--sparam-z0 OHMS` (default 50) |
 
-`--monte-carlo` samples parameters from `--mc-distribution` (`gaussian` by
-default, `uniform` or `worst-case`) with relative spread `--mc-spread` (the
-sigma for gaussian, the tolerance otherwise; default `0.01`, and `0` gives
-deterministic nominal samples), optionally only the parameters named by
-repeated `--mc-param`. Trials run in parallel within
+`--monte-carlo` varies what the circuit says varies: every spread it writes and
+uses is drawn again in each trial, and nothing else moves (see
+[`.MC`](#what-a-monte-carlo-run-varies)). A circuit that writes no spread has
+all its `.PARAM` values varied by a Gaussian of 1 %. `--mc-distribution`
+(`gaussian`, `uniform` or `worst-case`), `--mc-spread` (the relative sigma for
+gaussian, the tolerance otherwise; default `0.01`, and `0` leaves the parameters
+at their nominal values) and repeated `--mc-param` ask for that spread of the
+parameters in any circuit, beside the spreads it writes. Trials run in parallel within
 `resources.max_parallel_workers` rather than `-j`, and sampling is seed-stable,
 so the statistics match a serial run exactly. Non-converging trials are dropped
 from the statistics and counted; all trials failing is an error.
@@ -834,6 +837,38 @@ exactly whatever else ran and no two coordinates draw the same variation vector.
 index `n`: `.MC 100 START 1000 SEED 42` runs trials 1000 to 1099, and the same
 deck, seed, distribution and coordinate replay the same samples. Exports keep
 the original `trial_index`, with gaps where trials failed.
+
+#### What a Monte Carlo run varies
+
+The circuit decides. Every spread it writes is drawn again in each trial by
+exactly the law written, and nothing else moves:
+
+- `agauss`, `gauss`, `aunif`, `unif`, `mc`, `flat`, `rand` and two-argument
+  `limit` in a `.PARAM`, an element value, a `.MODEL` line or a subcircuit
+  parameter. A `.PARAM` is drawn once, a model once for all its devices, a model
+  inside a subcircuit once in each instance, and an element's own value once for
+  that element. `gauss(x)` and `flat(x)` with one argument are LTspice's: a
+  Gaussian with the sigma `x`, and a uniform value between `-x` and `x`.
+- `DEV` and `LOT` after a parameter of a `.MODEL` line, as in
+  `BF=100 DEV=10% LOT=5%`. `DEV` gives each device of the model a deviation of
+  its own and `LOT` gives all of them the same one, in percent of the parameter
+  or in its own unit without the `%`; both are uniform unless the line or
+  `.OPTIONS DISTRIBUTION` says otherwise, `/GAUSS` makes the value one sigma of
+  a Gaussian cut off at three, `/name` takes a `.DISTRIBUTION`, and a number
+  ties deviations together: `LOT/3` is the same draw in every model that names
+  3, and `DEV/3` the same draw for every parameter of one device that names 3.
+- `.TOLERANCE` lines and the statistics block of a Spectre netlist.
+
+A spread that no device uses, such as one in an included library, does not
+count. A circuit that writes no spread has all its `.PARAM` values varied by a
+Gaussian of 1 %. `DIST`, `GAUSS`, `UNIFORM`, `WORSTCASE`, `SPREAD` or `PARAMS` on
+the `.MC` card ask for that spread of the parameters in any circuit, beside the
+spreads it writes. A parameter with a spread of its own keeps that one alone, so
+it cannot be named after `PARAMS`. `WORSTCASE` also puts every `DEV`, `LOT` and
+`.TOLERANCE` at one of its two ends, a Gaussian one at one sigma.
+
+The report names each quantity that varied and its law, and says so when nothing
+in the circuit varies.
 
 ### Checkpoints and compression
 

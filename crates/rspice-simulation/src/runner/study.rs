@@ -7,7 +7,6 @@ use crate::engine_bridge::EngineBridge;
 use crate::engine_services as services;
 use crate::error::SimulationError;
 use rspice_core::abort_signal::{AbortReason, AbortSignal, ModelRunControl};
-use rspice_simulation_contract::analysis_spec::McVariationSource;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -40,21 +39,9 @@ mod tests {
     use rspice_core::abort_signal::NoAbort;
     use rspice_simulation_contract::analysis_spec::AnalysisSpec;
 
-    fn spec(source: McVariationSource) -> AnalysisSpec {
-        AnalysisSpec::MonteCarlo {
-            variation_source: source,
-            params: vec![],
-        }
-    }
-
     #[test]
     fn monte_carlo_trial_ranges_replay_each_sampler_through_studio_dispatch() {
-        for source in 0..2 {
-            let expression = if source == 1 {
-                "{agauss(1, 0.1, 1)}"
-            } else {
-                "1"
-            };
+        for expression in ["1", "{agauss(1, 0.1, 1)}"] {
             let run = |first, count| {
                 let wire = WorkerSpecExecutionOptions::default();
                 let wire: WorkerSpecExecutionOptions =
@@ -64,11 +51,7 @@ mod tests {
                 );
                 super::super::spec::run_spec_request(
                     &EngineBridge::new(),
-                    spec(if source == 0 {
-                        McVariationSource::ParameterTolerance
-                    } else {
-                        McVariationSource::DeckStatistics
-                    }),
+                    AnalysisSpec::MonteCarlo { params: vec![] },
                     wire.into(),
                     &deck,
                     None,
@@ -115,7 +98,7 @@ mod tests {
                 assert_eq!(
                     variable.samples.as_slice(),
                     &reference.samples[3..6],
-                    "source={source}"
+                    "X={expression}"
                 );
             }
         }

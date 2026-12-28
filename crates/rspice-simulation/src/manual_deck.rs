@@ -111,7 +111,7 @@ pub fn build_manual_deck_queue_of_parsed(
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
 ) -> Result<Vec<QueuedAnalysis>, ManualDeckError> {
     let periodic_tasks = periodic::parse_periodic_tasks(parsed, deck, runtimes)?;
-    queue_manual_deck_analyses(deck, parsed, periodic_tasks).map_err(ManualDeckError::Cards)
+    queue_manual_deck_analyses(parsed, periodic_tasks).map_err(ManualDeckError::Cards)
 }
 
 /// Why a deck with nothing to run does not run: it names no analysis, or
@@ -119,11 +119,7 @@ pub fn build_manual_deck_queue_of_parsed(
 const NO_ANALYSIS: &str = "the deck has no analysis, such as .op, .ac or .tran";
 
 /// Queue the deck's own analyses around its lowered periodic tasks.
-///
-/// `deck` is the source `parsed` was read from, with its includes expanded
-/// wherever the caller has them.
 fn queue_manual_deck_analyses(
-    deck: &str,
     parsed: &Netlist,
     periodic_tasks: Vec<QueuedAnalysis>,
 ) -> Result<Vec<QueuedAnalysis>, Vec<String>> {
@@ -177,7 +173,6 @@ fn queue_manual_deck_analyses(
     };
     let monte_carlo_plan = match build_monte_carlo_transient_plan(
         parsed,
-        deck,
         [&temperature_plan, &parameter_step_plan, &step_family_plan],
     ) {
         Ok(plan) => plan,
@@ -538,7 +533,6 @@ fn family_items(
 /// cannot both be the member one transient solves.
 fn build_monte_carlo_transient_plan(
     parsed: &Netlist,
-    deck: &str,
     claimed: [&Option<PlannedQueueItem>; 3],
 ) -> Result<Option<PlannedQueueItem>, String> {
     let analyses = &parsed.analyses;
@@ -574,11 +568,8 @@ fn build_monte_carlo_transient_plan(
                 .to_owned(),
         );
     }
-    let members = crate::deck_family::monte_carlo_members(
-        parsed,
-        crate::deck_family::deck_states_statistics(deck),
-    )
-    .map_err(|error| format!("Monte Carlo transient: {error}"))?;
+    let members = crate::deck_family::monte_carlo_members(parsed)
+        .map_err(|error| format!("Monte Carlo transient: {error}"))?;
     let mut skip_indices = vec![mc_index, *tran_index];
     skip_indices.sort_unstable();
     Ok(Some(PlannedQueueItem {
@@ -1703,7 +1694,6 @@ pub(crate) fn command_to_queue_item(
         AnalysisCommand::MonteCarlo(command) => Ok(QueuedAnalysis {
             numeric_override: None,
             spec: AnalysisSpec::MonteCarlo {
-                variation_source: Default::default(),
                 // The card's own `PARAMS` list, so a hand-written subset is the
                 // same run identity as the authored one. The engine reads the
                 // list off this deck; carrying it here is what keeps two

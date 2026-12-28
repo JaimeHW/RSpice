@@ -99,8 +99,9 @@ mod logic_levels;
 mod matrix;
 mod monte_carlo;
 pub use monte_carlo::{
-    MonteCarloCheckpoint, MonteCarloEnvironment, MonteCarloRunConfig, MonteCarloStudyConfig,
-    MonteCarloVariationSource, apply_supply_voltage_scale_with_abort, monte_carlo_deck_trial_seed,
+    GenericSpread, MonteCarloCheckpoint, MonteCarloEnvironment, MonteCarloRunConfig,
+    MonteCarloStudyConfig, SettledSpreads, apply_supply_voltage_scale_with_abort,
+    monte_carlo_deck_trial_seed,
 };
 mod node_resolver;
 pub use node_resolver::NodeResolver;

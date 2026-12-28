@@ -1,8 +1,9 @@
+use super::sensitivity::ReplayCapture;
 use super::{Engine, SimulationError};
 use crate::abort_signal::{AbortSignal, NoAbort};
 use crate::analysis::monte_carlo::{
-    Distribution, MeanConfidenceMethod, MonteCarloResult, MonteCarloSampling, VariableStatistics,
-    Xorshift128Plus,
+    Distribution, MeanConfidenceMethod, MonteCarloResult, MonteCarloSampling, NOTHING_VARIES,
+    VariableStatistics, VariedSpread, Xorshift128Plus, variation_summary,
 };
 use crate::netlist::{ElementKind, SourceSpec};
 use crate::statistical_draws::{
@@ -27,16 +28,23 @@ pub use checkpoint::MonteCarloCheckpoint;
 type RestoreTrial<'a, T> = dyn Fn(usize) -> Option<Option<T>> + Sync + 'a;
 type CommitTrial<'a, T> = dyn Fn(usize, &Option<T>) -> Result<(), SimulationError> + Sync + 'a;
 
-/// Each trial's outcome in trial order, the batch's sampling identity, and
-/// what each trial drew.
-type TrialOutcomes<T> = (Vec<Option<T>>, MonteCarloSampling, Option<MonteCarloDraws>);
+/// What a batch of trials gave.
+struct TrialOutcomes<T> {
+    /// Each trial's outcome, in trial order.
+    outcomes: Vec<Option<T>>,
+    sampling: MonteCarloSampling,
+    draws: Option<MonteCarloDraws>,
+    /// What varied from trial to trial, in words.
+    varied: Vec<VariedSpread>,
+}
 
 struct MonteCarloTrialJournal<'a, T> {
     restore: &'a RestoreTrial<'a, T>,
     commit: &'a CommitTrial<'a, T>,
 }
-mod deck_statistics;
-pub use deck_statistics::{MonteCarloVariationSource, monte_carlo_deck_trial_seed};
+mod written_spreads;
+use written_spreads::WrittenSpreads;
+pub use written_spreads::{GenericSpread, SettledSpreads, monte_carlo_deck_trial_seed};
 
 /// Sampling inputs shared by voltage and named-measurement studies.
 /// Trial indices are zero based and retain their original seed/stream identity.
@@ -45,10 +53,32 @@ pub struct MonteCarloRunConfig<'a> {
     pub first_trial: usize,
     pub num_runs: usize,
     pub seed: u64,
+    /// The spread of the circuit's plain parameters, where they vary.
     pub distribution: Distribution,
-    pub variation_source: MonteCarloVariationSource,
+    /// Whether they vary beside the spreads the circuit writes.
+    pub generic_spread: GenericSpread,
+    /// The parameters to vary; naming one asks for the generic spread.
     pub parameter_filter: Option<&'a [String]>,
     pub environment: Option<&'a MonteCarloEnvironment>,
+    /// What the trials vary, where the study they belong to settled it.
+    pub settled: Option<SettledSpreads>,
+}
+
+impl<'a> MonteCarloRunConfig<'a> {
+    /// The study a `.MC` card asks for, drawn from `seed`.
+    #[must_use]
+    pub fn from_card(card: &'a crate::netlist::MonteCarloCommand, seed: u64) -> Self {
+        Self {
+            first_trial: card.first_trial,
+            num_runs: card.runs,
+            seed,
+            distribution: card.into(),
+            generic_spread: GenericSpread::of_card(card),
+            parameter_filter: (!card.params.is_empty()).then_some(card.params.as_slice()),
+            environment: None,
+            settled: None,
+        }
+    }
 }
 
 /// Exact operating environment applied to every Monte Carlo trial after any
@@ -188,6 +218,41 @@ fn parameter_quantity(
     }
 }
 
+/// Say once for a study what varies in it, or that nothing does.
+fn say_what_varies(varied: &[VariedSpread]) {
+    if varied.is_empty() {
+        if crate::log_scope::first_saying(NOTHING_VARIES) {
+            log::warn!("{NOTHING_VARIES}");
+        }
+        return;
+    }
+    for line in variation_summary(varied) {
+        let line = format!("Varied from trial to trial: {line}");
+        if crate::log_scope::first_saying(&line) {
+            log::info!("{line}");
+        }
+    }
+}
+
+/// The name of the streams a study draws from: the source's random
+/// functions, a Spectre statistics block, the model cards' `DEV` and `LOT`
+/// spreads, and the generic spread of the circuit's parameters.
+fn sampling_policy(
+    functions: bool,
+    spectre: bool,
+    tolerances: bool,
+    parameters: bool,
+) -> &'static str {
+    match (functions, spectre, tolerances, parameters) {
+        (true, false, false, false) => "deck-expressions-splitmix64-v1",
+        (true, true, false, false) => "deck-expressions-and-spectre-coordinate-v1",
+        (false, true, false, false) => "spectre-coordinate-splitmix64-v1",
+        (false, false, true, false) => "model-tolerances-splitmix64-v1",
+        (false, false, false, _) => "parameter-xoroshiro128plus-2018-v1",
+        _ => "deck-spreads-and-parameters-combined-v1",
+    }
+}
+
 fn scalable_dc_value(spec: &SourceSpec) -> Option<Value> {
     match spec {
         SourceSpec::Dc(value) => Some(*value),
@@ -199,26 +264,33 @@ fn scalable_dc_value(spec: &SourceSpec) -> Option<Value> {
 impl Engine {
     /// Run Monte Carlo analysis
     ///
-    /// Performs multiple simulation runs with random component variations.
+    /// Every trial redraws the spreads the circuit writes and its devices
+    /// use. A circuit that writes none has its parameters varied by a
+    /// Gaussian of 1 %.
     pub fn run_monte_carlo(
         &self,
         netlist: &Netlist,
         num_runs: usize,
         seed: u64,
     ) -> Result<MonteCarloResult, SimulationError> {
-        self.run_monte_carlo_with_options(
-            netlist,
+        let options = MonteCarloRunConfig {
+            first_trial: 0,
             num_runs,
             seed,
-            Distribution::Gaussian { sigma: 0.01 },
-            None,
-        )
+            distribution: Distribution::Gaussian { sigma: 0.01 },
+            generic_spread: GenericSpread::WhereNoneIsWritten,
+            parameter_filter: None,
+            environment: None,
+            settled: None,
+        };
+        self.run_monte_carlo_voltages_with_abort(netlist, &options, &NoAbort)
     }
 
     /// Run Monte Carlo analysis with configurable distribution and parameter filter.
     ///
-    /// Generic variations select defined, finite, real, nonzero parameters.
-    /// Without a filter, every eligible parameter is varied independently.
+    /// The distribution varies the circuit's plain parameters, beside the
+    /// spreads the circuit writes itself. It selects defined, finite, real,
+    /// nonzero parameters; without a filter, each of them independently.
     /// A selected parameter may have no influence on the circuit output.
     pub fn run_monte_carlo_with_options(
         &self,
@@ -282,9 +354,10 @@ impl Engine {
             num_runs,
             seed,
             distribution,
-            variation_source: MonteCarloVariationSource::ParameterTolerance,
+            generic_spread: GenericSpread::Requested,
             parameter_filter,
             environment: environment.as_ref(),
+            settled: None,
         };
         self.run_monte_carlo_voltages_with_abort(netlist, &options, abort)
     }
@@ -298,7 +371,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<MonteCarloResult, SimulationError> {
         let num_runs = options.num_runs;
-        let (run_outcomes, sampling, draws) = self.run_monte_carlo_trials_with_abort(
+        let trials = self.run_monte_carlo_trials_with_abort(
             netlist,
             options,
             abort,
@@ -310,18 +383,20 @@ impl Engine {
                 Ok((result.node_voltages, result.node_names, excluded))
             },
         )?;
-        let successful_trial_indices = run_outcomes
+        let successful_trial_indices = trials
+            .outcomes
             .iter()
             .enumerate()
             .filter_map(|(index, outcome)| outcome.as_ref().map(|_| options.first_trial + index))
             .collect();
         let mut result = self.monte_carlo_result_from_observed_trials(
-            run_outcomes.into_iter().flatten(),
+            trials.outcomes.into_iter().flatten(),
             num_runs,
         )?;
         result.successful_trial_indices = Some(successful_trial_indices);
-        result.sampling = Some(sampling);
-        result.draws = draws;
+        result.sampling = Some(trials.sampling);
+        result.draws = trials.draws;
+        result.varied = Some(trials.varied);
         result.compute_mean_confidence(
             95.0,
             MeanConfidenceMethod::StudentT,
@@ -362,9 +437,10 @@ impl Engine {
             num_runs,
             seed,
             distribution,
-            variation_source,
+            generic_spread,
             parameter_filter,
             environment,
+            settled,
         } = *options;
         if abort.is_aborted() {
             return Err(SimulationError::from_abort(abort));
@@ -381,20 +457,9 @@ impl Engine {
             )
         })?;
         self.ensure_batch_runs(num_runs)?;
-        if variation_source == MonteCarloVariationSource::ParameterTolerance {
-            distribution.validate()?;
-        }
 
-        // Temperature participates in parameters, model expressions and source
-        // conditionals. Resolve it before sampling nominal values or replaying
-        // statistical expressions; supply scaling still occurs once per trial.
-        let temperature_netlist = match environment {
-            Some(point) => Some(Box::new(
-                self.step_temperature_netlist(netlist, point.temperature_celsius, abort)?
-                    .0,
-            )),
-            None => self.statistical_deck(netlist, abort)?,
-        };
+        // Supply scaling still occurs once per trial.
+        let temperature_netlist = self.deck_at_temperature(netlist, environment, abort)?;
         let netlist = temperature_netlist.as_deref().unwrap_or(netlist);
         let normalized_filter: Option<HashSet<String>> = parameter_filter.and_then(|params| {
             let normalized: HashSet<String> = params
@@ -408,24 +473,31 @@ impl Engine {
                 Some(normalized)
             }
         });
-        if variation_source == MonteCarloVariationSource::DeckStatistics
-            && normalized_filter.is_some()
-        {
-            return Err(SimulationError::Circuit(
-                "Deck-statistics Monte Carlo cannot apply a generic parameter filter".into(),
-            ));
-        }
+        // What the circuit writes varies in every trial. Its plain parameters
+        // vary beside it where the study asks, and alone where it writes
+        // nothing.
+        let settled = settled
+            // Which parameters are plain is not settled beforehand.
+            .filter(|settled| !settled.parameters || normalized_filter.is_some());
+        let written = match settled {
+            Some(settled) => WrittenSpreads::settled(netlist, settled),
+            None => self.written_spreads(netlist, abort)?,
+        };
         let has_spectre_statistics = !netlist.spectre_statistics.variations.is_empty();
-        if has_spectre_statistics && normalized_filter.is_some() {
-            return Err(SimulationError::Circuit(
-                "A generic Monte Carlo parameter filter cannot be combined with native Spectre statistics; declare every varied parameter in the Spectre statistics block"
-                    .to_owned(),
-            ));
+        let varies_parameters = match settled {
+            Some(settled) => settled.parameters,
+            None => {
+                generic_spread == GenericSpread::Requested
+                    || normalized_filter.is_some()
+                    || !written.any()
+            }
+        };
+        let worst_case = matches!(distribution, Distribution::WorstCase { .. });
+        if varies_parameters {
+            distribution.validate()?;
         }
 
-        let mut all_eligible_params: Vec<(String, Value)> = if has_spectre_statistics
-            || variation_source == MonteCarloVariationSource::DeckStatistics
-        {
+        let mut all_eligible_params: Vec<(String, Value)> = if !varies_parameters {
             Vec::new()
         } else {
             netlist
@@ -465,15 +537,11 @@ impl Engine {
                 all_eligible_params.push(("TEMP".into(), nominal));
             }
         }
-        // A part tolerance states its own spread, so its parameter leaves the
-        // shared one and varies under either source by its own distribution.
-        // A worst-case study pushes each part to an end of its stated band.
+        // A parameter with a spread of its own varies by that one alone, a
+        // part's by its .TOLERANCE line. A worst-case study pushes each part
+        // to an end of its stated band.
         let part_tolerances = &netlist.options.part_tolerances;
-        all_eligible_params.retain(|(name, _)| {
-            !part_tolerances
-                .iter()
-                .any(|tolerance| tolerance.parameter == *name)
-        });
+        all_eligible_params.retain(|(name, _)| !written.carries(&name.to_ascii_uppercase()));
         all_eligible_params.sort_by(|a, b| a.0.cmp(&b.0));
         let mut part_draws = Vec::with_capacity(part_tolerances.len());
         for tolerance in part_tolerances.iter().filter(|t| t.relative > 0.0) {
@@ -499,13 +567,9 @@ impl Engine {
                     .re
             };
             let part_distribution = match tolerance.distribution {
-                _ if variation_source == MonteCarloVariationSource::ParameterTolerance
-                    && matches!(distribution, Distribution::WorstCase { .. }) =>
-                {
-                    Distribution::WorstCase {
-                        tolerance: tolerance.relative,
-                    }
-                }
+                _ if worst_case => Distribution::WorstCase {
+                    tolerance: tolerance.relative,
+                },
                 crate::netlist::PartToleranceDistribution::Gaussian { sigmas } => {
                     Distribution::Gaussian {
                         sigma: tolerance.relative / sigmas,
@@ -530,6 +594,9 @@ impl Engine {
                 .cloned()
                 .collect();
             unknown.sort();
+            if let Some(refusal) = unknown.iter().find_map(|name| written.refusal(name)) {
+                return Err(SimulationError::Circuit(refusal));
+            }
             if !unknown.is_empty() {
                 return Err(SimulationError::Circuit(format!(
                     "Monte Carlo parameter(s) not defined or not eligible: {}",
@@ -637,24 +704,37 @@ impl Engine {
             |offset: usize| -> Result<std::borrow::Cow<'_, Netlist>, SimulationError> {
                 use std::borrow::Cow;
                 let run_index = first_trial + offset;
-                let mut trial = if variation_source == MonteCarloVariationSource::DeckStatistics {
-                    Cow::Owned(self.materialize_monte_carlo_deck_statistics(
-                        netlist,
-                        monte_carlo_deck_trial_seed(seed, run_index),
-                        abort,
-                    )?)
-                } else {
-                    Cow::Borrowed(netlist)
-                };
-                if !monte_params.is_empty() {
-                    let overrides = monte_params
+                let mut trial = Cow::Borrowed(netlist);
+                // One reading of the source takes both what its random
+                // functions draw and what the parameters are set to.
+                if written.redraws_source || !monte_params.is_empty() {
+                    let overrides: Vec<(String, Value)> = monte_params
                         .iter()
-                        .zip(&run_variations[offset])
+                        .zip(run_variations.get(offset).into_iter().flatten())
                         .map(|((name, _, _), value)| (name.clone(), *value))
-                        .collect::<Vec<_>>();
+                        .collect();
+                    let (statistical_mode, seed) = if written.redraws_source {
+                        (
+                            Some(crate::netlist::StatisticalParamMode::Sample),
+                            Some(monte_carlo_deck_trial_seed(seed, run_index)),
+                        )
+                    } else {
+                        (None, None)
+                    };
                     trial = Cow::Owned(
-                        self.replay_sweep_parameters(&trial, &overrides, None, None, abort)?
-                            .0,
+                        Self::replay_parameter_overrides_with_seed(
+                            netlist,
+                            &overrides,
+                            ReplayCapture {
+                                temperature: self.replay_temperature(netlist, None),
+                                statistical_mode,
+                                ..ReplayCapture::default()
+                            },
+                            seed,
+                            self.config.resource_limits,
+                            abort,
+                        )?
+                        .0,
                     );
                 }
                 // Apply the supply only after the last replay, including part tolerances.
@@ -672,6 +752,16 @@ impl Engine {
                             axes: inherited_statistical_axes.clone(),
                             sampling: Default::default(),
                         });
+                }
+                if !written.tolerances.is_empty() {
+                    trial.to_mut().tolerance_trial = Some(crate::netlist::ToleranceTrial {
+                        seed,
+                        run: run_index as u64,
+                        sampling: Default::default(),
+                        device: true,
+                        lot: true,
+                        ends: worst_case,
+                    });
                 }
                 Ok(trial)
             };
@@ -819,25 +909,54 @@ impl Engine {
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        Ok((
-            run_outcomes,
-            MonteCarloSampling {
+        let mut varied = written.in_words(netlist, &draws.quantities, worst_case);
+        varied.extend(
+            parameter_quantities
+                .iter()
+                .zip(&monte_params)
+                .enumerate()
+                .filter(|(position, ((quantity, _), (name, _, _)))| {
+                    quantity.spread.value() != 0.0
+                        && (*position < shared_count || written.uses_part(name))
+                })
+                .map(|(_, ((quantity, _), _))| VariedSpread::of_quantity(quantity, worst_case)),
+        );
+        if options.settled.is_none() {
+            say_what_varies(&varied);
+        }
+        Ok(TrialOutcomes {
+            outcomes: run_outcomes,
+            sampling: MonteCarloSampling {
                 first_trial,
                 seed,
-                policy: if variation_source == MonteCarloVariationSource::DeckStatistics {
-                    if has_spectre_statistics {
-                        "deck-expressions-and-spectre-coordinate-v1"
-                    } else {
-                        "deck-expressions-splitmix64-v1"
-                    }
-                } else if has_spectre_statistics {
-                    "spectre-coordinate-splitmix64-v1"
-                } else {
-                    "parameter-xoroshiro128plus-2018-v1"
-                },
+                policy: sampling_policy(
+                    written.redraws_source,
+                    has_spectre_statistics,
+                    !written.tolerances.is_empty(),
+                    !monte_params.is_empty(),
+                ),
             },
-            (!draws.quantities.is_empty()).then_some(draws),
-        ))
+            draws: (!draws.quantities.is_empty()).then_some(draws),
+            varied,
+        })
+    }
+
+    /// `netlist` read at the temperature its trials solve at, where that is
+    /// another reading. Temperature participates in parameters, model
+    /// expressions and source conditionals, so it is resolved before nominal
+    /// values are sampled or statistical expressions replayed.
+    fn deck_at_temperature(
+        &self,
+        netlist: &Netlist,
+        environment: Option<&MonteCarloEnvironment>,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Box<Netlist>>, SimulationError> {
+        match environment {
+            Some(point) => self
+                .step_temperature_netlist(netlist, point.temperature_celsius, abort)
+                .map(|(deck, _)| Some(Box::new(deck))),
+            None => self.statistical_deck(netlist, abort),
+        }
     }
 
     fn apply_monte_carlo_environment(
@@ -1040,6 +1159,7 @@ impl Engine {
             sampling: None,
             confidence: None,
             draws: None,
+            varied: None,
         })
     }
 }
@@ -1149,18 +1269,19 @@ mod tests {
                 num_runs: 6,
                 seed: 7,
                 distribution: Distribution::Gaussian { sigma: 0.01 },
-                variation_source: MonteCarloVariationSource::ParameterTolerance,
+                generic_spread: GenericSpread::Requested,
                 parameter_filter: None,
                 environment: None,
+                settled: None,
             };
-            let (outcomes, _, _) = Engine::new(config)
+            let trials = Engine::new(config)
                 .run_monte_carlo_trials_with_abort(&deck, &options, &NoAbort, |_, _, _, _| {
                     let scope = crate::log_scope::capture().expect("a sample runs in the run");
                     let owner = scope.owner().downcast_ref::<&str>().copied();
                     Ok((owner, scope.point().map(str::to_owned)))
                 })
                 .expect("the trials run");
-            let seen: Vec<_> = outcomes.into_iter().flatten().collect();
+            let seen: Vec<_> = trials.outcomes.into_iter().flatten().collect();
             let expected: Vec<_> = (3..=8)
                 .map(|sample| (Some("this run"), Some(format!("sample {sample}"))))
                 .collect();
@@ -1209,9 +1330,10 @@ mod tests {
                 num_runs: 6,
                 seed: 7,
                 distribution: Distribution::Gaussian { sigma: 0.01 },
-                variation_source: MonteCarloVariationSource::ParameterTolerance,
+                generic_spread: GenericSpread::Requested,
                 parameter_filter: None,
                 environment: None,
+                settled: None,
             };
             engine
                 .run_monte_carlo_trials_with_abort(&deck, &options, &NoAbort, |engine, _, _, _| {

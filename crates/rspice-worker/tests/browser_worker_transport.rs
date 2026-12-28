@@ -73,11 +73,7 @@ fn run(seed: u64, source: &str) -> serde_json::Value {
     let netlist = format!(
         "MC worker boundary\n.param rval={resistance}\nV1 in 0 1\nR1 in out {{rval}}\nR2 out 0 1k\n.mc 4 seed {seed} DIST UNIFORM SPREAD .05\n.end ; done\n"
     );
-    let value = worker_request(
-        1,
-        serde_json::json!({"MonteCarlo": {"variation_source": source}}),
-        &netlist,
-    );
+    let value = worker_request(1, serde_json::json!({"MonteCarlo": {}}), &netlist);
     let response = rspice_worker::run_rspice_ui_worker_request(value)
         .expect("worker must return valid Monte Carlo results");
     let response = structured_clone(&response);
@@ -1878,7 +1874,8 @@ fn a_monte_carlo_trials_transient_runs_in_the_worker() {
             deck,
         );
         request["request"]["request"]["request"]["Spec"]["options"]["member"] = serde_json::json!({
-            "member": "monte_carlo_trial", "index": index, "variation_source": "deck_statistics"
+            "member": "monte_carlo_trial", "index": index,
+            "redraws_functions": true, "varies_parameters": false
         });
         let response = rspice_worker::run_rspice_ui_worker_request(
             js_sys::JSON::parse(&request.to_string()).unwrap(),

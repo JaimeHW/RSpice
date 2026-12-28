@@ -18,7 +18,7 @@
 //! refused before any solver work rather than executed into a lossy artifact.
 
 use rspice_core::abort_signal::AbortSignal;
-use rspice_core::analysis::{Distribution, HbConfig, PacConfig, PssConfig, StbConfig};
+use rspice_core::analysis::{HbConfig, PacConfig, PssConfig, StbConfig};
 use rspice_core::engine::SensitivityCardResult;
 use rspice_core::execution::result_document::{AxisValues, DcSweepAxisDocument};
 use rspice_core::execution::{
@@ -27,8 +27,7 @@ use rspice_core::execution::{
     ResultAxisKind, RunCoordinateId, SignalUnit,
 };
 use rspice_core::netlist::{
-    AnalysisCommand, DcSecondSweep, DcSweepSpec, ElementKind, FftFormat, MonteCarloDistribution,
-    PspCarrier, StbCarrier,
+    AnalysisCommand, DcSecondSweep, DcSweepSpec, ElementKind, FftFormat, PspCarrier, StbCarrier,
 };
 use rspice_core::{Engine, Netlist, SimulationError};
 
@@ -617,17 +616,6 @@ pub(crate) fn run_directive(
             return Ok(DirectiveProjection { builder, children });
         }
         AnalysisCommand::MonteCarlo(card) => {
-            let distribution = match card.distribution {
-                MonteCarloDistribution::Gaussian => Distribution::Gaussian {
-                    sigma: card.relative_spread,
-                },
-                MonteCarloDistribution::Uniform => Distribution::Uniform {
-                    tolerance: card.relative_spread,
-                },
-                MonteCarloDistribution::WorstCase => Distribution::WorstCase {
-                    tolerance: card.relative_spread,
-                },
-            };
             // Preserve the existing deterministic stream at each Run Set coordinate.
             let seed = rspice_core::execution::monte_carlo_seed_at_coordinate(
                 card.seed.unwrap_or(1),
@@ -635,16 +623,7 @@ pub(crate) fn run_directive(
             );
             let mut result = engine.run_monte_carlo_voltages_with_abort(
                 netlist,
-                &rspice_core::engine::MonteCarloRunConfig {
-                    first_trial: card.first_trial,
-                    num_runs: card.runs,
-                    seed,
-                    distribution,
-                    variation_source:
-                        rspice_core::engine::MonteCarloVariationSource::ParameterTolerance,
-                    parameter_filter: (!card.params.is_empty()).then_some(card.params.as_slice()),
-                    environment: None,
-                },
+                &rspice_core::engine::MonteCarloRunConfig::from_card(card, seed),
                 abort,
             )?;
             result.compute_mean_confidence(

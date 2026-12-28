@@ -389,6 +389,7 @@ impl Netlist {
                 .clone_from(&self.spectre_statistical_coordinate);
             next.spectre_mismatch_override
                 .clone_from(&self.spectre_mismatch_override);
+            next.tolerance_trial = self.tolerance_trial;
             Ok(())
         };
         let mut options = reading.options;

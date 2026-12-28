@@ -5,7 +5,7 @@
 //! identity binds the frozen source, elaborated circuit, engine configuration,
 //! sampler, environment, and the caller's complete analysis/measurement contract.
 
-use super::{Engine, MonteCarloStudyConfig, MonteCarloTrialJournal, MonteCarloVariationSource};
+use super::{Engine, MonteCarloStudyConfig, MonteCarloTrialJournal};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::monte_carlo::{MeanConfidenceMethod, MonteCarloResult};
 use crate::engine::SimulationError;
@@ -372,12 +372,8 @@ impl Engine {
             crate::engine::transient::simulation_checkpoint_identity(netlist, &config).as_bytes(),
         );
         field(&study.seed.to_le_bytes());
-        field(format!("{:?}", study.variation_source).as_bytes());
-        if study.variation_source == MonteCarloVariationSource::ParameterTolerance
-            && netlist.spectre_statistics.variations.is_empty()
-        {
-            field(format!("{:?}", study.distribution).as_bytes());
-        }
+        field(format!("{:?}", study.generic_spread).as_bytes());
+        field(format!("{:?}", study.distribution).as_bytes());
         let mut filter = study
             .parameter_filter
             .iter()

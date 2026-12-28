@@ -30,19 +30,17 @@ fn monte_carlo_trials_solve_at_the_same_temperature_as_their_expressions() {
                 },
             )
             .unwrap();
-            for variation_source in [
-                MonteCarloVariationSource::ParameterTolerance,
-                MonteCarloVariationSource::DeckStatistics,
-            ] {
+            for generic_spread in [GenericSpread::Requested, GenericSpread::WhereNoneIsWritten] {
                 for environment in [None, Some(&environment)] {
                     let trial = MonteCarloRunConfig {
                         first_trial: 0,
                         num_runs: 3,
                         seed: 31,
                         distribution: Distribution::Uniform { tolerance: 0.1 },
-                        variation_source,
+                        generic_spread,
                         parameter_filter: None,
                         environment,
+                        settled: None,
                     };
                     let values = engine
                         .run_monte_carlo_voltages_with_abort(&deck, &trial, &NoAbort)
@@ -122,11 +120,8 @@ fn a_temperature_tolerance_cannot_displace_a_fixed_trial_environment() {
         nominal_supply_voltage: None,
         supply_source_names: vec![],
     });
-    for source in [
-        MonteCarloVariationSource::ParameterTolerance,
-        MonteCarloVariationSource::DeckStatistics,
-    ] {
-        study.variation_source = source;
+    for generic_spread in [GenericSpread::Requested, GenericSpread::WhereNoneIsWritten] {
+        study.generic_spread = generic_spread;
         let error = Engine::default()
             .run_monte_carlo_measurements_with_abort(
                 &deck,
@@ -191,15 +186,7 @@ fn automatic_temperature_bindings_do_not_draw_random_samples() {
 #[test]
 fn monte_carlo_temperature_precedes_replay_and_preserves_trial_state() {
     let engine = Engine::default();
-    for variation in [
-        MonteCarloVariationSource::ParameterTolerance,
-        MonteCarloVariationSource::DeckStatistics,
-    ] {
-        let r = if variation == MonteCarloVariationSource::DeckStatistics {
-            "{aunif(1000,200)}"
-        } else {
-            "1000"
-        };
+    for r in ["1000", "{aunif(1000,200)}"] {
         let source = format!(
             "MC thermal replay\n.param R={r} OFFSET=10\nV1 in 0 DC 1\nRS in out {{R*(1+TEMP/100)+OFFSET}}\n.if (TEMP>30)\nRHOT out 0 2k\n.else\nRCOLD out 0 1k\n.endif\nVKEEP keep 0 1\nRKEEP keep 0 1k\n.options TEMP=12 GMIN=0\n.end\n"
         );
@@ -223,8 +210,7 @@ fn monte_carlo_temperature_precedes_replay_and_preserves_trial_state() {
             let mut study = MonteCarloStudyConfig::new(3, 31, vec!["draw".into()]);
             study.first_trial = 2;
             study.distribution = Distribution::Uniform { tolerance: 0.2 };
-            study.variation_source = variation;
-            if variation == MonteCarloVariationSource::ParameterTolerance {
+            if r == "1000" {
                 study.parameter_filter = vec!["R".into()];
             }
             study.environment = Some(MonteCarloEnvironment {

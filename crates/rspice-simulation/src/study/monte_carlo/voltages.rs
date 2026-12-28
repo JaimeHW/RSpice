@@ -123,7 +123,6 @@ impl PreparedVoltages {
 
 pub(crate) fn prepare_voltages_with_context(
     source: &str,
-    variation_source: McVariationSource,
     histogram_bins: usize,
     environment: Option<AnalysisExecutionEnvironment>,
     context: ServiceContext<'_>,
@@ -169,31 +168,14 @@ pub(crate) fn prepare_voltages_with_context(
         .ok_or_else(|| {
             SimulationError::InvalidConfig("Monte Carlo requires a .MC command".into())
         })?;
-    let mut study = MonteCarloStudyConfig::new(
-        command.runs,
-        command.seed.unwrap_or(0x5EED_5EED),
+    let mut study = MonteCarloStudyConfig::from_card(
+        command,
+        command
+            .seed
+            .unwrap_or(crate::deck_family::DEFAULT_MONTE_CARLO_SEED),
         basis.columns.iter().map(|(name, _)| name.clone()).collect(),
     );
-    study.first_trial = command.first_trial;
-    study.distribution = match command.distribution {
-        MonteCarloDistribution::Gaussian => Distribution::Gaussian {
-            sigma: command.relative_spread,
-        },
-        MonteCarloDistribution::Uniform => Distribution::Uniform {
-            tolerance: command.relative_spread,
-        },
-        MonteCarloDistribution::WorstCase => Distribution::WorstCase {
-            tolerance: command.relative_spread,
-        },
-    };
-    study.variation_source = match variation_source {
-        McVariationSource::ParameterTolerance => MonteCarloVariationSource::ParameterTolerance,
-        McVariationSource::DeckStatistics => MonteCarloVariationSource::DeckStatistics,
-    };
-    study.parameter_filter = command.params.clone();
     study.histogram_bins = histogram_bins;
-    study.confidence_pct = command.confidence_pct;
-    study.confidence_method = command.confidence_method.into();
     study.environment = environment.map(|point| MonteCarloEnvironment {
         temperature_celsius: point.temperature_celsius,
         supply_voltage: point.supply_voltage,

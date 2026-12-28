@@ -68,11 +68,14 @@ impl WaveformCompression {
 #[serde(rename_all = "snake_case", tag = "member")]
 pub enum FamilyMember {
     /// Trial `index` of the deck's `.MC` study, in the card's own numbering
-    /// (its first trial included), varied as `variation_source` states. A
-    /// trial is a transient.
+    /// (its first trial included). What it varies is settled once for the
+    /// whole study, by the engine. A trial is a transient.
     MonteCarloTrial {
         index: usize,
-        variation_source: rspice_simulation_contract::analysis_spec::McVariationSource,
+        /// Whether the deck's random functions are drawn again.
+        redraws_functions: bool,
+        /// Whether the card's own spread varies the deck's parameters.
+        varies_parameters: bool,
     },
     /// Point `index` of the deck's `.STEP` sweep, in sweep order. A point is
     /// a transient, a DC sweep, an AC analysis or a noise analysis.

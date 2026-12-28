@@ -9,19 +9,15 @@ fn engine(workers: usize) -> Engine {
     config.resource_limits.max_parallel_workers = workers;
     Engine::new(config)
 }
-fn fixture(variation: MonteCarloVariationSource) -> (Netlist, MonteCarloStudyConfig) {
-    let r = if variation == MonteCarloVariationSource::DeckStatistics {
-        "{aunif(1000,200)}"
-    } else {
-        "1000"
-    };
+/// A divider whose resistance is `r`, a plain value the study varies or a
+/// spread of the circuit's own.
+fn fixture(r: &str) -> (Netlist, MonteCarloStudyConfig) {
     let netlist = Netlist::parse(&format!("MC checkpoint\n.param R={r}\nV1 in 0 1\nRS in out {{R}}\nRL out 0 1k\n.options GMIN=0\n.end\n")).unwrap();
     let mut study =
         MonteCarloStudyConfig::new(8, 31, vec!["output".into(), "draw".into(), "zero".into()]);
     study.first_trial = 7;
-    study.variation_source = variation;
     study.distribution = Distribution::Gaussian { sigma: 0.2 };
-    if variation == MonteCarloVariationSource::ParameterTolerance {
+    if r == "1000" {
         study.parameter_filter = vec!["R".into()];
     }
     (netlist, study)
@@ -50,10 +46,7 @@ fn evaluate(
 
 #[test]
 fn monte_carlo_checkpoint_resumes_and_pools_exact_trial_populations() {
-    for variation in [
-        MonteCarloVariationSource::ParameterTolerance,
-        MonteCarloVariationSource::DeckStatistics,
-    ] {
+    for variation in ["1000", "{aunif(1000,200)}"] {
         let (netlist, study) = fixture(variation);
         let serial = engine(1);
         let reference = serial
@@ -207,7 +200,7 @@ fn monte_carlo_checkpoint_resumes_and_pools_exact_trial_populations() {
 
 #[test]
 fn monte_carlo_checkpoint_encoding_and_pooling_reject_corruption_and_limits() {
-    let (netlist, study) = fixture(MonteCarloVariationSource::ParameterTolerance);
+    let (netlist, study) = fixture("1000");
     let mut checkpoint = engine(1)
         .new_monte_carlo_checkpoint(&netlist, &study, [1; 32], &NoAbort)
         .unwrap();
@@ -280,7 +273,7 @@ fn monte_carlo_checkpoint_encoding_and_pooling_reject_corruption_and_limits() {
 #[test]
 fn monte_carlo_checkpoint_keeps_committed_rows_when_publication_or_evaluation_stops() {
     let engine = engine(1);
-    let (netlist, study) = fixture(MonteCarloVariationSource::ParameterTolerance);
+    let (netlist, study) = fixture("1000");
     let mut checkpoint = engine
         .new_monte_carlo_checkpoint(&netlist, &study, [1; 32], &NoAbort)
         .unwrap();
