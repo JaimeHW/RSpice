@@ -3779,7 +3779,9 @@ impl SemanticAnalyzer {
                         && matches!(
                             signal.class,
                             DigitalSignalClass::Variable(
-                                DigitalVariableKind::Integral(_) | DigitalVariableKind::Reg
+                                DigitalVariableKind::Integral(_)
+                                    | DigitalVariableKind::Reg
+                                    | DigitalVariableKind::Integer
                             )
                         ))
                 {

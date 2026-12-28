@@ -371,6 +371,12 @@ fn continuous_array_drivers_check_shape_element_type_and_each_variable_writer() 
         ),
         ("logic a[2]; bit b[2]; assign a=b;", "equivalent two-state"),
         ("wire a[2]; assign a='{1};", "requires 2 elements"),
+        ("integer a[2]; assign a=10;", "requires an array literal"),
+        (
+            "integer a[2]; assign a[1]=2; initial a[1]=3;",
+            "conflicting writers of `a[1]`",
+        ),
+        ("integer a=1; assign a=2;", "conflicting writers of `a`"),
         (
             "logic a[2], b[2]; assign a=b; initial a[0]=1;",
             "conflicting writers of `a[0]`",
@@ -391,12 +397,16 @@ fn continuous_array_drivers_check_shape_element_type_and_each_variable_writer() 
         assert!(error.contains(message), "{body}: {error}");
     }
     for language in [Verilog2005, VerilogAms] {
-        let source = "module m; wire a[0:1], b[0:1]; assign a=b; endmodule";
-        let compiler = compiler();
-        let unit = compiler
-            .prepare_testbench_roots(&[("m.v".into(), source.into())], language, None)
-            .unwrap();
-        assert!(unit.compile(Some("m")).is_err());
+        for source in [
+            "module m; wire a[0:1], b[0:1]; assign a=b; endmodule",
+            "module m; integer a; assign a=2; endmodule",
+        ] {
+            let compiler = compiler();
+            let unit = compiler
+                .prepare_testbench_roots(&[("m.v".into(), source.into())], language, None)
+                .unwrap();
+            assert!(unit.compile(Some("m")).is_err());
+        }
     }
 }
 

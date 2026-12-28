@@ -209,6 +209,35 @@ endmodule"#,
 }
 
 #[test]
+fn sv_integer_variables_preserve_sign_and_unknowns_through_continuous_drivers() {
+    let src = r#"module child(input integer input_word, output integer out);
+    assign out = input_word;
+endmodule
+module top;
+    integer src[2], dst[1:0];
+    wire integer result;
+    assign dst = src;
+    child dut(dst[1], result);
+    initial begin
+        src[0]=-21; src[1]=4;
+        #1 $display("%0d %0d %0d",result,dst[0],dst[1]);
+        src[0]<=32'h80000000; src[1]<='x;
+        #1 $display("%0d %b %0d",result,dst[0]==='x,dst[1]);
+    end
+endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("ports.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "-21 4 -21\n-2147483648 1 -2147483648\n");
+    }
+}
+
+#[test]
 fn forwarded_packed_type_arguments_preserve_row_and_bit_order_for_nbas() {
     let src = r#"module leaf #(parameter type T=logic [3:0][3:0], type U=T)(output U q='0);
     initial #1 begin
