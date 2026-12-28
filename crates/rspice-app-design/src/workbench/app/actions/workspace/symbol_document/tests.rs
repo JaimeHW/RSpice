@@ -370,6 +370,37 @@ fn displaced_generated_pin() -> (DesignTestHost, SymbolDocument, SymbolDocument,
 }
 
 #[test]
+fn auto_layout_spacing_is_part_of_the_undo_step() {
+    let (mut state, _, default, _, _) = displaced_generated_pin();
+    let spacing = BlockSpacing {
+        pitch: 40,
+        padding: 20,
+    };
+    let reference = state.model.workspace.content.active_view.clone();
+    let ports = active_symbol_ports(&state.model);
+    let preview = state
+        .model
+        .spaced_symbol_document(&reference, &ports, spacing);
+    assert_ne!(preview.body_bounds(), default.body_bounds());
+    apply_generated_layout(
+        &mut state.design.symbol,
+        &mut state.model,
+        spacing,
+        &preview,
+    )
+    .expect("apply");
+    assert_eq!(
+        state.model.generated_symbol_document(&reference, &ports),
+        preview
+    );
+    assert!(state.undo_active_symbol_document().expect("undo"));
+    assert_eq!(
+        state.model.generated_symbol_document(&reference, &ports),
+        default
+    );
+}
+
+#[test]
 fn auto_layout_refuses_to_detach_a_bus_without_recording_an_edit() {
     use rspice_design::schematic::bus::Bus;
 
@@ -386,8 +417,13 @@ fn auto_layout_refuses_to_detach_a_bus_without_recording_an_edit() {
         .model
         .workspace
         .insert_schematic_editor(PARENT.to_owned(), parent);
-    let reason = apply_generated_layout(&mut state.design.symbol, &mut state.model, &fitted)
-        .expect_err("the bus cannot follow");
+    let reason = apply_generated_layout(
+        &mut state.design.symbol,
+        &mut state.model,
+        BlockSpacing::default(),
+        &fitted,
+    )
+    .expect_err("the bus cannot follow");
     assert!(reason.contains("bus"), "{reason}");
     assert_eq!(
         state.model.load_active_symbol_document().expect("symbol"),
@@ -417,11 +453,23 @@ fn auto_layout_moves_a_wired_pin_and_undo_restores_the_generated_symbol() {
     };
     assert!(connected(&state, offset));
     assert!(
-        apply_generated_layout(&mut state.design.symbol, &mut state.model, &old).is_err(),
+        apply_generated_layout(
+            &mut state.design.symbol,
+            &mut state.model,
+            BlockSpacing::default(),
+            &old
+        )
+        .is_err(),
         "the preview is stale"
     );
     assert!(!state.can_undo_active_symbol_document());
-    apply_generated_layout(&mut state.design.symbol, &mut state.model, &fitted).expect("refit");
+    apply_generated_layout(
+        &mut state.design.symbol,
+        &mut state.model,
+        BlockSpacing::default(),
+        &fitted,
+    )
+    .expect("refit");
     assert_eq!(
         state.model.load_active_symbol_document().expect("symbol"),
         fitted

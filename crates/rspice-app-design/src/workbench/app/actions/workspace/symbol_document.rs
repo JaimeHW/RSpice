@@ -35,6 +35,7 @@ use crate::workbench::app_state::diagnostic_store::{
 };
 use crate::workbench::{SymbolCommitIntent, SymbolDocumentSnapshot};
 use rspice_design::symbol::publication::{EncodedSymbolEditorBundle, check_symbol_pins};
+use rspice_design::symbol_generation::BlockSpacing;
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use rspice_design::schematic::document::SchematicDocument;
@@ -503,6 +504,7 @@ pub fn symbol_editor_copy_available(model: &Model) -> bool {
 pub(crate) fn apply_generated_layout(
     symbol: &mut SymbolUiState,
     model: &mut Model,
+    spacing: BlockSpacing,
     preview: &SymbolDocument,
 ) -> Result<(), String> {
     if model.active_view_read_only() {
@@ -526,15 +528,16 @@ pub(crate) fn apply_generated_layout(
     {
         return Err("Update the symbol pins before changing their layout.".to_owned());
     }
-    let mut fitted = model.generated_symbol_document(reference, &ports);
+    let mut fitted = model.spaced_symbol_document(reference, &ports, spacing);
     fitted.keep_instance_lettering(&before);
     if &fitted != preview {
         return Err("The interface changed. Preview the new layout first.".to_owned());
     }
-    if before == fitted {
+    if before == fitted && BlockSpacing::from_view(&view) == spacing {
         return Ok(());
     }
     fitted.store_in_view(&mut view)?;
+    spacing.mark_generated(&mut view);
     let change = SymbolChange {
         symbol: reference,
         stood: &before,

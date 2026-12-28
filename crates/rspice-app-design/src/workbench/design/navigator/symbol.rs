@@ -180,28 +180,29 @@ fn generated_layout(
     ports: &[PortSpec],
 ) {
     use super::super::super::design_system::labeled_icon_button;
+    use rspice_design::symbol_generation::BlockSpacing;
     use rspice_schematic_editor::symbol_editor::{
         draw_document_preview, interaction::SymbolRequestSource,
     };
     use std::sync::Arc;
 
     let reference = &cx.model.workspace.content.active_view;
-    if !cx
+    let Some(view) = cx
         .model
         .library_manager
         .get_library(&reference.library)
         .and_then(|library| library.get_cell(&reference.cell))
         .and_then(|cell| cell.get_view(&reference.view))
-        .is_some_and(rspice_design::symbol::generated::is_generated_symbol)
-    {
+        .filter(|view| rspice_design::symbol::generated::is_generated_symbol(view))
+    else {
         return;
-    }
-    type Preview = (SymbolRequestSource, Arc<SymbolDocument>);
+    };
+    type Preview = (SymbolRequestSource, BlockSpacing, Arc<SymbolDocument>);
     let id = ui.make_persistent_id("generated-symbol-layout");
     let mut preview = ui.data(|data| data.get_temp::<Preview>(id));
     if preview
         .as_ref()
-        .is_some_and(|(source, _)| *source != symbol_editor_request_source(cx.model, cx.wb))
+        .is_some_and(|(source, ..)| *source != symbol_editor_request_source(cx.model, cx.wb))
     {
         ui.data_mut(|data| data.remove::<Preview>(id));
         preview = None;
@@ -221,6 +222,11 @@ fn generated_layout(
         .inner
     };
     let response = button(ui, caret, "Auto-layout symbol", open);
+    let layout = |spacing| {
+        let mut fitted = cx.model.spaced_symbol_document(reference, ports, spacing);
+        fitted.keep_instance_lettering(document);
+        Arc::new(fitted)
+    };
     ui.ctx()
         .accesskit_node_builder(response.id, |node| node.set_expanded(open));
     if response.clicked() {
@@ -228,14 +234,38 @@ fn generated_layout(
             ui.data_mut(|data| data.remove::<Preview>(id));
         } else {
             let source = symbol_editor_request_source(cx.model, cx.wb);
-            let mut fitted = cx.model.generated_symbol_document(reference, ports);
-            fitted.keep_instance_lettering(document);
-            ui.data_mut(|data| data.insert_temp(id, (source, Arc::new(fitted))));
+            let spacing = BlockSpacing::from_view(view);
+            let fitted = layout(spacing);
+            ui.data_mut(|data| data.insert_temp(id, (source, spacing, fitted)));
         }
         ui.ctx().request_repaint();
         return;
     }
-    let Some((_, fitted)) = preview else { return };
+    let Some((source, mut spacing, mut fitted)) = preview else {
+        return;
+    };
+    if matches!(fitted.body.first(), Some(SymbolShape::Rectangle { .. })) {
+        let mut pitch = (spacing.pitch / 20 - 1) as usize;
+        let mut padding = (spacing.padding / 10) as usize;
+        let mut choice = |label: &'static str, options: &[&str], selected: &mut usize| {
+            use crate::ui::widgets::{SegmentedWidth, segmented};
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                ui.add_sized([64.0, 22.0], egui::Label::new(label));
+                segmented(ui, label, options, selected, SegmentedWidth::Equal)
+            })
+            .inner
+        };
+        let changed = choice("Pin pitch", &["20", "40", "60"], &mut pitch);
+        if choice("Padding", &["0", "10", "20"], &mut padding) || changed {
+            spacing = BlockSpacing {
+                pitch: 20 * (pitch as i32 + 1),
+                padding: 10 * padding as i32,
+            };
+            fitted = layout(spacing);
+            ui.data_mut(|data| data.insert_temp(id, (source, spacing, fitted.clone())));
+        }
+    }
     let t = crate::ui::tokens::Tokens::get(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), 150.0),
@@ -249,7 +279,7 @@ fn generated_layout(
         &reference.cell,
         t.color.symbol,
     );
-    if &*fitted == document {
+    if &*fitted == document && BlockSpacing::from_view(view) == spacing {
         empty_navigator_row(ui, "Layout is up to date.");
         return;
     }
@@ -264,7 +294,7 @@ fn generated_layout(
         )
         .clicked()
     {
-        match apply_generated_layout(&mut cx.state.symbol, cx.model, &fitted) {
+        match apply_generated_layout(&mut cx.state.symbol, cx.model, spacing, &fitted) {
             Ok(()) => ui.data_mut(|data| data.remove::<Preview>(id)),
             Err(reason) => cx.wb.prompt_warning(reason),
         }
