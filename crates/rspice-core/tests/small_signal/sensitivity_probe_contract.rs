@@ -112,6 +112,9 @@ fn resistor_sensitivity_counts_copies_of_the_whole_device() {
     let engine = Engine::default();
     // Vout = Rload / (Rload + (Rser + R1 || Rpar) / M).
     let child = "X1 a out cell M=2\n.subckt cell a b\nR1 a b 1k M=3 Rser=500 Rpar=2k\n.ends";
+    // At 1 kHz the tiny link is effectively resistive. The unrelated
+    // Lser and inherited Cpar must not force a noisy output difference.
+    let weak = "C2 a 0 1u Lser=1m\nX1 a out cell M=2\n.subckt cell a b\nR1 a b 1m M=3 Rser=0.5m Cpar=1p\n.ends";
     for (device, load, field, expected) in [
         ("R1 a out 1k Rser=500 M=3", "500", "R1_M", 1. / 12.),
         ("R1 a out 1k Rser=500 M=3", "500", "RR1#SER", -1. / 6000.),
@@ -121,6 +124,7 @@ fn resistor_sensitivity_counts_copies_of_the_whole_device() {
         (child, "500", "X1.RR1#SER", -1.728e-4),
         (child, "500", "X1.RR1#PAR", -1.92e-5),
         (child, "500", "X1.RR1#SER_M", 0.),
+        (weak, "1e12", "X1.R1_M", 1. / 2.4e16),
     ] {
         let deck = Netlist::parse(&format!(
             "Copies\nV1 a 0 1 AC 1\n{device}\nR2 out 0 {load}\n.end"

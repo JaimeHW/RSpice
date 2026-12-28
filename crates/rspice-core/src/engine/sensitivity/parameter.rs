@@ -849,19 +849,22 @@ impl Engine {
             return false;
         }
         netlist.elements.iter().enumerate().all(|(index, element)| {
-            if !linear_element(&element.kind, ac, false) {
+            let ElementProvenance::GeneratedPassiveHelper { role, .. } = element.provenance else {
+                return linear_element(&element.kind, ac, false);
+            };
+            let Some(parent) = helper_owner(&netlist.elements, index) else {
                 return false;
-            }
-            if !matches!(
-                element.provenance,
-                ElementProvenance::GeneratedPassiveHelper { .. }
-            ) {
-                return true;
-            }
-            helper_owner(&netlist.elements, index).is_some_and(|parent| {
-                resistor_multiplier(parent)
-                    .is_none_or(|m| copied_direction(element, m, None).is_some())
-            })
+            };
+            let Some(m) = resistor_multiplier(parent) else {
+                return linear_element(&element.kind, ac, false);
+            };
+            // A generated Cpar may carry an X-line M. Its complete scale
+            // comes from its resistor owner, as checked by copied_direction.
+            let scaled_capacitor = role
+                == crate::netlist::GeneratedPassiveHelperRole::ParallelCapacitance
+                && matches!(element.kind, ElementKind::Capacitor { .. });
+            linear_element(&element.kind, ac, scaled_capacitor)
+                && copied_direction(element, m, None).is_some()
         })
     }
 
@@ -1017,7 +1020,10 @@ impl Engine {
                         if let Some((helpers, multiplier)) = copies {
                             for helper in *helpers {
                                 let direction = copied_direction(helper, *multiplier, None)
-                                    .expect("validated helper and owner multiplier");
+                                    .ok_or_else(|| SimulationError::Circuit(format!(
+                                        "Sensitivity to '{name}' cannot resolve the copy count of '{}'",
+                                        helper.name
+                                    )))?;
                                 contribute(helper, direction)?;
                             }
                         }
