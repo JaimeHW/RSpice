@@ -397,12 +397,67 @@ fn reverting_a_document_keeps_an_export_in_flight() {
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
+    let mut app = export_open_on_a_project_with_a_deck();
+    let path = start_pdf_export(&mut app);
+
+    assert!(
+        rspice_app_code::workbench::documents::netlist_document::edit_deck_file(
+            &mut app.state.model,
+            &mut app.state.code.netlist,
+            EDITED_DECK.to_owned()
+        )
+    );
+
+    let ctx = egui::Context::default();
+    draw_dialog(&ctx, &mut app);
+    let job_active = PENDING_PUBLICATION.with(|slot| slot.borrow().is_some())
+        || PUBLICATION.with(|slot| slot.borrow().is_some())
+        || FINALIZATION.with(|slot| slot.borrow().is_some());
+    assert!(
+        app.state.hardcopy.hardcopy.open && app.state.hardcopy.hardcopy.busy && job_active,
+        "the frame after the deck edit cancelled the export: {:?}",
+        app.state.hardcopy.hardcopy.error
+    );
+    assert_export_lands(&ctx, &mut app, &path);
+}
+
+/// Cancelling a job forgets it while its render still runs. The next one is
+/// kept until that render has stopped, then writes its file.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn an_export_after_a_cancelled_one_waits_for_it_and_lands_its_file() {
+    use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::execution::hold_cancelled_render;
+
+    let ctx = egui::Context::default();
+    let mut app = export_open_on_a_project_with_a_deck();
+    let stopping = hold_cancelled_render();
+    let path = start_pdf_export(&mut app);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while !waits_for_a_cancelled_job() {
+        assert!(
+            app.state.hardcopy.hardcopy.busy && std::time::Instant::now() < deadline,
+            "the export was refused: {:?}",
+            app.state.hardcopy.hardcopy.error
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw_dialog(&ctx, &mut app);
+    }
+    draw_dialog(&ctx, &mut app);
+    assert!(waits_for_a_cancelled_job(), "the render has not stopped");
+    assert!(app.state.hardcopy.hardcopy.busy);
+
+    drop(stopping);
+    assert_export_lands(&ctx, &mut app, &path);
+}
+
+/// Start the open dialog's export to a new PDF file in the temporary folder.
+#[cfg(not(target_arch = "wasm32"))]
+fn start_pdf_export(app: &mut RSpiceApp) -> std::path::PathBuf {
     let path = std::env::temp_dir().join(format!(
-        "rspice-hardcopy-live-update-{}-{}.pdf",
+        "rspice-hardcopy-export-{}-{}.pdf",
         std::process::id(),
         uuid::Uuid::new_v4()
     ));
-    let mut app = export_open_on_a_project_with_a_deck();
     let destination = app
         .export_workflow_io
         .observe_destination(&path)
@@ -414,14 +469,13 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
         .resolved_document
         .clone()
         .expect("the dialog holds its source");
-    let plan = current_plan(&hardcopy_parts(&mut app), &source).expect("the sealed plan publishes");
+    let plan = current_plan(&hardcopy_parts(app), &source).expect("the sealed plan publishes");
     let (_, media_type, _) =
         format_file_contract(plan.setup().render().format()).expect("an export format");
-    let metadata =
-        current_metadata(&hardcopy_parts(&mut app)).expect("the identity block is validated");
+    let metadata = current_metadata(&hardcopy_parts(app)).expect("the identity block is validated");
     app.state.hardcopy.hardcopy.busy = true;
     begin_publication_authentication(
-        &mut hardcopy_parts(&mut app),
+        &mut hardcopy_parts(app),
         PendingNativePublication {
             plan,
             opened_source: source,
@@ -436,36 +490,27 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
         },
     )
     .expect("the export starts");
+    path
+}
 
-    assert!(
-        rspice_app_code::workbench::documents::netlist_document::edit_deck_file(
-            &mut app.state.model,
-            &mut app.state.code.netlist,
-            EDITED_DECK.to_owned()
-        )
-    );
-
-    let ctx = egui::Context::default();
-    rspice_app_workbench::ui::Theme::default().apply(&ctx);
-    let input = || egui::RawInput {
+#[cfg(not(target_arch = "wasm32"))]
+fn draw_dialog(ctx: &egui::Context, app: &mut RSpiceApp) {
+    rspice_app_workbench::ui::Theme::default().apply(ctx);
+    let input = egui::RawInput {
         screen_rect: Some(egui::Rect::from_min_size(
             egui::Pos2::ZERO,
             egui::vec2(1_440.0, 900.0),
         )),
         ..Default::default()
     };
-    let _ = ctx.run_headless(input(), |ui| {
-        render_hardcopy_dialog(&mut hardcopy_parts(&mut app), ui)
+    let _ = ctx.run_headless(input, |ui| {
+        render_hardcopy_dialog(&mut hardcopy_parts(app), ui)
     });
-    let job_active = PENDING_PUBLICATION.with(|slot| slot.borrow().is_some())
-        || PUBLICATION.with(|slot| slot.borrow().is_some())
-        || FINALIZATION.with(|slot| slot.borrow().is_some());
-    assert!(
-        app.state.hardcopy.hardcopy.open && app.state.hardcopy.hardcopy.busy && job_active,
-        "the frame after the deck edit cancelled the export: {:?}",
-        app.state.hardcopy.hardcopy.error
-    );
+}
 
+/// Draw the dialog until its export ends, and find the file and the receipt.
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_export_lands(ctx: &egui::Context, app: &mut RSpiceApp, path: &std::path::Path) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     while app.state.hardcopy.hardcopy.busy {
         assert!(
@@ -473,9 +518,7 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
             "the export never finished"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = ctx.run_headless(input(), |ui| {
-            render_hardcopy_dialog(&mut hardcopy_parts(&mut app), ui)
-        });
+        draw_dialog(ctx, app);
     }
 
     assert_eq!(app.state.hardcopy.hardcopy.error, None);
@@ -496,8 +539,8 @@ fn an_export_started_before_a_deck_edit_lands_its_file_and_receipt() {
         HardcopyOutcome::ArtifactExported { .. }
     ));
     assert!(app.state.model.workspace.content.hardcopy_receipts_dirty);
-    let written = std::fs::read(&path).expect("the export wrote its file");
-    std::fs::remove_file(&path).expect("remove the exported fixture");
+    let written = std::fs::read(path).expect("the export wrote its file");
+    std::fs::remove_file(path).expect("remove the exported fixture");
     assert!(written.starts_with(b"%PDF"), "the export wrote a PDF");
 }
 
@@ -512,6 +555,7 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
         Err("Hardcopy export was cancelled before it was written.".to_owned()),
+        true,
     );
     app.state.drain_notices(&ctx);
     assert!(app.state.workbench.toasts.queued().is_empty());
@@ -520,6 +564,7 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
         Err("The disk is full.".to_owned()),
+        false,
     );
     app.state.drain_notices(&ctx);
     assert_eq!(
@@ -532,10 +577,22 @@ fn a_hardcopy_that_fails_after_its_dialog_closed_is_reported() {
     conclude_native_finalization(
         &mut hardcopy_parts(&mut app),
         Err("The disk is full.".to_owned()),
+        false,
     );
     app.state.drain_notices(&ctx);
     let activity = app.state.workbench.toasts.queued();
     assert_eq!(activity.len(), 1);
     assert_eq!(activity[0].title(), "Hardcopy failed");
     assert_eq!(activity[0].message(), "The disk is full.");
+
+    // A dialog opened since is another job's: it keeps its own state.
+    app.state.hardcopy.hardcopy.open = true;
+    app.state.hardcopy.hardcopy.busy = true;
+    conclude_native_finalization(
+        &mut hardcopy_parts(&mut app),
+        Err("The disk is full.".to_owned()),
+        true,
+    );
+    assert!(app.state.hardcopy.hardcopy.busy);
+    assert_eq!(app.state.hardcopy.hardcopy.error, None);
 }

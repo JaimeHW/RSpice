@@ -151,11 +151,17 @@ pub struct ActiveNativeFinalization {
     plan: std::sync::Arc<HardcopyPlan>,
     source_digest: ContentDigest,
     destination: NativePublicationDestination,
+    /// Whether the dialog it was started from cancelled it or closed. How it
+    /// ends is still recorded, and says nothing about a dialog open by then.
+    abandoned: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     pub static PENDING_PUBLICATION: std::cell::RefCell<Option<PendingNativePublication>> =
+        const { std::cell::RefCell::new(None) };
+    /// A checked job that starts once a cancelled one has stopped.
+    static WAITING_PUBLICATION: std::cell::RefCell<Option<PendingNativePublication>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -1294,11 +1300,11 @@ fn finish_publication_authentication(
     }
     start_native_publication(
         parts,
-        plan,
-        std::sync::Arc::new(resolved),
-        pending.metadata,
-        pending.operation,
-        pending.destination,
+        PendingNativePublication {
+            plan,
+            opened_source: std::sync::Arc::new(resolved),
+            ..pending
+        },
     )
 }
 
@@ -1533,6 +1539,8 @@ use execution::start_native_publication;
 
 pub(super) use execution::poll_publication;
 #[cfg(not(target_arch = "wasm32"))]
+pub use execution::waits_for_a_cancelled_job;
+#[cfg(not(target_arch = "wasm32"))]
 fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
     let completed = FINALIZATION.with(|active| {
         let mut active = active.borrow_mut();
@@ -1552,7 +1560,9 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
         return false;
     };
     let current = &*parts.dialog;
+    let abandoned = publication.abandoned;
     if current.open
+        && !abandoned
         && (current.preview_generation != publication.ticket.generation
             || current
                 .preview_plan
@@ -1686,32 +1696,37 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
             )),
         },
     };
-    conclude_native_finalization(parts, completion);
+    conclude_native_finalization(parts, completion, abandoned);
     true
 }
 
 /// State how a finalization that outlived its checks ended.
 ///
-/// An open dialog shows a failure itself. Once it is closed nothing else
-/// would, so a write that failed after the reader closed it is reported, the
-/// way a failed export is; one the reader cancelled by closing is not.
+/// The dialog it was started from shows a failure itself. Once that is closed
+/// nothing else would, so a write that failed after the reader closed it is
+/// reported, the way a failed export is; one the reader cancelled by closing
+/// is not. A dialog opened since belongs to another job and is left alone.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn conclude_native_finalization(
     parts: &mut HardcopyParts<'_>,
     completion: Result<String, String>,
+    abandoned: bool,
 ) {
-    parts.dialog.busy = false;
+    let in_its_dialog = parts.dialog.open && !abandoned;
+    if !abandoned {
+        parts.dialog.busy = false;
+    }
     match completion {
         Ok(message) => {
             parts
                 .model
                 .record(LogSeverity::Info, LogSource::Studio, message);
-            if parts.dialog.open {
+            if in_its_dialog {
                 parts.dialog.close();
             }
         }
         Err(error) => {
-            if parts.dialog.open {
+            if in_its_dialog {
                 parts.dialog.error = Some(error);
             } else if !error.contains("was cancelled") {
                 parts.model.report_failure("Hardcopy failed", error);
@@ -1774,6 +1789,12 @@ pub(super) fn cancel_publication() {
                     publication.destination
             {
                 cancellation.cancel();
+            }
+        });
+        WAITING_PUBLICATION.with(|waiting| waiting.borrow_mut().take());
+        FINALIZATION.with(|active| {
+            if let Some(finalization) = active.borrow_mut().as_mut() {
+                finalization.abandoned = true;
             }
         });
         super::execution::cancel();

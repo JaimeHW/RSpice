@@ -202,11 +202,41 @@ pub(crate) fn cancel() {
     }
 }
 
+/// Whether an operation still holds the slot. A cancelled one lets go of it
+/// here once its worker has ended, for nothing polls it any more.
 #[must_use]
 pub(crate) fn is_active() -> bool {
-    active_execution()
+    active_execution().lock().is_ok_and(|mut active| {
+        reap_finished_cancellation(&mut active);
+        active.is_some()
+    })
+}
+
+/// A cancelled render that holds the slot until this is dropped.
+#[cfg(any(test, feature = "test-support"))]
+pub struct HeldRender {
+    _sender: mpsc::SyncSender<WorkerEnvelope>,
+}
+
+/// Hold the slot as a cancelled render does that has not stopped yet.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub fn hold_cancelled_render() -> HeldRender {
+    let digest = ContentDigest::from_bytes([0; 32]);
+    let (sender, receiver) = mpsc::sync_channel(1);
+    *active_execution()
         .lock()
-        .is_ok_and(|active| active.is_some())
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ActiveExecution {
+        ticket: ExecutionTicket {
+            generation: 1,
+            plan_digest: digest,
+            source_digest: digest,
+            operation: ExecutionOperation::Publication,
+        },
+        cancelled: Arc::new(AtomicBool::new(true)),
+        receiver,
+    });
+    HeldRender { _sender: sender }
 }
 
 fn validate_start(
@@ -485,6 +515,23 @@ mod tests {
 
         assert_eq!(ensure_execution_slot_available(&mut active), Ok(()));
         assert!(active.is_none());
+    }
+
+    /// The dialog forgets a job it cancels, so nobody polls it again.
+    #[test]
+    fn a_cancelled_render_frees_the_slot_once_it_has_stopped() {
+        let held = hold_cancelled_render();
+        assert!(is_active(), "the cancelled render is still running");
+        drop(held);
+        assert!(!is_active(), "the cancelled render has stopped");
+
+        let exact = ticket(37, ExecutionOperation::Publication);
+        let (_cancelled, sender) = install_active(exact);
+        cancel();
+        sender
+            .send(envelope(exact, "late renderer result"))
+            .expect("active receiver must accept the late completion");
+        assert!(!is_active(), "its late result is dropped with it");
     }
 
     #[test]

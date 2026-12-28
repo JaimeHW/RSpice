@@ -218,38 +218,65 @@ fn decode_browser_publication(
         .map_err(|error| error.to_string())
 }
 
+/// Start rendering `publication`, or keep it to start once a job the reader
+/// cancelled has stopped.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn start_native_publication(
     parts: &HardcopyParts<'_>,
-    plan: std::sync::Arc<HardcopyPlan>,
-    source: std::sync::Arc<ResolvedHardcopyDocument>,
-    metadata: HardcopySceneMetadata,
-    operation: super::super::execution::ExecutionOperation,
-    destination: NativePublicationDestination,
+    publication: PendingNativePublication,
 ) -> Result<(), String> {
-    if PUBLICATION.with(|active| active.borrow().is_some())
-        || FINALIZATION.with(|active| active.borrow().is_some())
-        || super::super::execution::is_active()
-        || super::super::finalize::is_active()
-    {
-        return Err("A native hardcopy operation is already active.".to_owned());
+    if PUBLICATION.with(|active| active.borrow().is_some()) || waits_for_a_cancelled_job() {
+        return Err("A print or export is already being prepared.".to_owned());
+    }
+    if a_job_is_stopping() {
+        WAITING_PUBLICATION.with(|waiting| *waiting.borrow_mut() = Some(publication));
+        return Ok(());
     }
     let ticket = super::super::execution::start(
-        plan.clone(),
-        source.clone(),
-        metadata,
+        publication.plan.clone(),
+        publication.opened_source,
+        publication.metadata,
         parts.dialog.preview_generation,
-        operation,
+        publication.operation,
         repaint_context(),
     )?;
     PUBLICATION.with(|active| {
         *active.borrow_mut() = Some(ActiveNativePublication {
             ticket,
-            plan,
-            destination,
+            plan: publication.plan,
+            destination: publication.destination,
         });
     });
     Ok(())
+}
+
+/// Whether a print or export the reader cancelled is still at work.
+#[cfg(not(target_arch = "wasm32"))]
+fn a_job_is_stopping() -> bool {
+    FINALIZATION.with(|active| active.borrow().is_some())
+        || super::super::execution::is_active()
+        || super::super::finalize::is_active()
+}
+
+/// Whether the dialog's print or export starts once a cancelled one stops.
+#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
+pub fn waits_for_a_cancelled_job() -> bool {
+    WAITING_PUBLICATION.with(|waiting| waiting.borrow().is_some())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_waiting_publication(parts: &mut HardcopyParts<'_>) {
+    if !waits_for_a_cancelled_job() || a_job_is_stopping() {
+        return;
+    }
+    let waiting = WAITING_PUBLICATION.with(|waiting| waiting.borrow_mut().take());
+    if let Some(publication) = waiting
+        && let Err(error) = start_native_publication(parts, publication)
+    {
+        parts.dialog.busy = false;
+        parts.dialog.error = Some(error);
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -259,6 +286,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
     if poll_native_finalization(parts) {
         return;
     }
+    start_waiting_publication(parts);
     let completed = PUBLICATION.with(|active| {
         let mut active = active.borrow_mut();
         let result = active
@@ -391,6 +419,7 @@ pub(in crate::workbench::app::dialogs::hardcopy) fn poll_publication(
                     plan,
                     source_digest: publication.ticket.source_digest,
                     destination,
+                    abandoned: false,
                 });
             });
         }
