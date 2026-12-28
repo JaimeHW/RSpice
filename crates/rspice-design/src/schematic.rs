@@ -39,6 +39,7 @@ pub mod interface_repair;
 pub mod junction_candidates;
 pub mod junction_edit;
 pub mod kept_nets;
+mod label_cover;
 pub mod label_layout;
 pub mod label_position;
 mod label_room;

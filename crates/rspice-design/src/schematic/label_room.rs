@@ -99,7 +99,7 @@ enum Drawn<'d> {
 
 impl<'d> Drawn<'d> {
     /// All `ground` draws but its net labels.
-    fn all(ground: LabelGround<'d>) -> impl Iterator<Item = Self> {
+    fn all(ground: LabelGround<'d>) -> impl Iterator<Item = (u64, Self)> {
         let parts = (ground.components.iter()).map(|part| (part.id, Self::Part(part)));
         let wires = (ground.wires.iter()).map(|wire| (wire.id, Self::Wire(&wire.points)));
         let buses = ground.buses.iter().map(|bus| (bus.id, Self::Bus(bus)));
@@ -120,11 +120,11 @@ impl<'d> Drawn<'d> {
             .chain(shapes)
             .chain(probes)
             .filter(move |(id, _)| !(ground.hidden)(*id))
-            .map(|(_, drawn)| drawn)
     }
 }
 
 struct Object<'d> {
+    id: u64,
     drawn: Drawn<'d>,
     /// A box that holds all its ink and every point a label can stand on.
     reach: LayoutRect,
@@ -213,7 +213,7 @@ where
             squares: FastMap::default(),
             wide: Vec::new(),
         };
-        for drawn in Drawn::all(ground) {
+        for (id, drawn) in Drawn::all(ground) {
             if matches!(drawn, Drawn::Part(part) if !may_reach(part, within)) {
                 continue;
             }
@@ -233,7 +233,12 @@ where
                 continue;
             };
             sheet.file(sheet.objects.len(), reach);
-            sheet.objects.push(Object { drawn, reach, ink });
+            sheet.objects.push(Object {
+                id,
+                drawn,
+                reach,
+                ink,
+            });
         }
         let first = sheet.objects.len();
         for label in ground.labels() {
@@ -252,6 +257,24 @@ where
 
     pub(super) fn names(&self) -> &[Name<'d>] {
         &self.names
+    }
+
+    /// A box that holds everything this holds.
+    pub(super) fn reach(&self) -> Option<LayoutRect> {
+        let objects = self.objects.iter().map(|object| object.reach);
+        let names = self.names.iter().map(|name| name_reach(name.label));
+        objects.chain(names).reduce(ink::joined)
+    }
+
+    /// The objects and labels that may reach into `area`, by id.
+    pub(super) fn ids_near(&self, area: LayoutRect) -> impl Iterator<Item = u64> + '_ {
+        self.near(area).into_iter().filter_map(move |index| {
+            let index = index as usize;
+            match self.objects.get(index) {
+                Some(object) => ink::overlaps(object.reach, area).then_some(object.id),
+                None => Some(self.names[index - self.objects.len()].label.id),
+            }
+        })
     }
 
     fn file(&mut self, index: usize, reach: LayoutRect) {

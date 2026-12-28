@@ -15,10 +15,11 @@
 //! the Inspector can still stand the name elsewhere.
 //!
 //! An edit that turns a pin under a label, or carries a label onto a pin or
-//! a wire end, settles the side again ([`followed_label_sides`]). A label
-//! whose ground the edit left reading the same way keeps the side it has,
-//! whoever chose it. A pasted label is judged against the copy it came
-//! from ([`pasted_label_sides`]), so a copy that lands clear reads as it did.
+//! a wire end, settles the side again ([`followed_label_sides`]), and so does
+//! one that draws something on a name that stood clear. Any other label keeps
+//! the side it has, whoever chose it. A pasted label is judged against the
+//! copy it came from ([`pasted_label_sides`]), so a copy that lands clear
+//! reads as it did.
 
 use std::collections::{HashMap, HashSet};
 
@@ -31,11 +32,13 @@ use super::{
     documentation_shape::DocumentationShape,
     history::SchematicSnapshot,
     ink,
+    label_cover::Carriage,
     label_room::{SheetInk, name_reach},
     net_label::{Junction, NetLabel, NetLabelSide},
     probe::SchematicProbe,
     wire::Wire,
 };
+use crate::fast_hash::{FastMap, FastSet};
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::symbol_generation::inward_step;
 use rspice_design_model::Point;
@@ -218,6 +221,9 @@ where
 /// down as a placed one is. One on the middle of a wire, open sheet or a
 /// rail keeps its side.
 ///
+/// A name that was clear and that the edit drew something on, or carried onto
+/// something, stands on a side that is clear, as one put down there does.
+///
 /// `symbol` gives the authored symbol a library cell instance is drawn
 /// with, for both states.
 pub fn followed_label_sides<'s>(
@@ -235,19 +241,45 @@ pub fn followed_label_sides<'s>(
         .map(|label| (label, stood.get(&label.id).copied()))
         .filter(|(label, was)| *was != Some(label.pos) || changed.reaches(label.pos))
         .collect();
-    if touched.is_empty() {
-        return Vec::new();
-    }
-    // Each state's pins are found once, not once for every label: a Move of
-    // a whole sheet carries every label on it.
-    let (pins_then, pins_now) = (PinIndex::of(before, &symbol), PinIndex::of(after, &symbol));
-    touched
-        .into_iter()
-        .filter_map(|(label, was)| {
-            let now = side_among(pins_now.at(label.pos), after, label.pos, &symbol)?;
+    let mut turned: FastMap<u64, Reading> = FastMap::default();
+    let carriage = Carriage::between(before, after);
+    let mut reach = carriage.reach(after, &symbol);
+    if !touched.is_empty() {
+        // Each state's pins are found once, not once for every label: a Move
+        // of a whole sheet carries every label on it.
+        let (pins_then, pins_now) = (PinIndex::of(before, &symbol), PinIndex::of(after, &symbol));
+        for (label, was) in touched {
+            let Some(now) = side_among(pins_now.at(label.pos), after, label.pos, &symbol) else {
+                continue;
+            };
             let then = was.and_then(|was| side_among(pins_then.at(was), before, was, &symbol));
-            (then.map(|then| then.side) != Some(now.side) && label.side != now.side)
-                .then_some((label.id, now.side))
+            if then.map(|then| then.side) != Some(now.side) {
+                turned.insert(label.id, now);
+                let own = name_reach(label);
+                reach = Some(reach.map_or(own, |reach| ink::joined(reach, own)));
+            }
+        }
+    }
+    let Some(reach) = reach else {
+        return Vec::new();
+    };
+    let sheet = SheetInk::of(after, &symbol, reach);
+    let covered: FastSet<u64> = (carriage.covered(before, &sheet, &symbol).iter())
+        .map(|name| name.label.id)
+        .collect();
+    (sheet.names().iter())
+        .filter_map(|name| {
+            let label = name.label;
+            let side = if let Some(rule) = turned.get(&label.id) {
+                sheet.clear_side(label, rule.side, Some(rule.away))
+            } else if covered.contains(&label.id) && !sheet.is_clear(label, label.side) {
+                let rule = side_among(after.parts(), after, label.pos, &symbol);
+                sheet.clear_side(label, label.side, rule.map(|rule| rule.away))
+            } else {
+                return None;
+            };
+            name.side.set(side);
+            (side != label.side).then_some((label.id, side))
         })
         .collect()
 }
@@ -950,6 +982,66 @@ mod tests {
             pasted_label_sides(&copied, ground, &[(2, 7)], |_| None),
             vec![]
         );
+    }
+
+    /// Two wires a grid step apart, each with its net's name at its end: a
+    /// name put down there covers neither wire. The other wire drawn only
+    /// afterwards, the name that was there gives way to it, whether it read
+    /// past its wire's end or over its middle.
+    #[test]
+    fn a_name_leaves_a_wire_drawn_beside_it() {
+        let own = line(1, (0, 0), (60, 0));
+        let above = line(2, (0, -10), (120, -10));
+        let clear = |document: &SchematicDocument, label: &NetLabel| {
+            let ground = LabelGround::of(document, &|_| false);
+            let sheet = SheetInk::of(ground, |_: &Component| None, name_reach(label));
+            sheet.is_clear(label, label.side)
+        };
+        for at in [Point::new(60, 0), Point::new(30, 0)] {
+            let mut before = sheet(vec![], vec![own.clone()]);
+            let mut name = NetLabel::new(9, at, "A".to_owned());
+            name.side = placed_label_side(&before, &name, |_| false, |_| None);
+            before.net_labels = vec![name.clone()];
+            assert!(clear(&before, &name));
+
+            let mut after = before.clone();
+            after.wires.push(above.clone());
+            assert!(!clear(&after, &name), "{at:?}: the wire is on the name");
+            let sides = follow(&before, &after, |_| false);
+            let [(9, side)] = sides[..] else {
+                panic!("{at:?}: {sides:?}");
+            };
+            name.side = side;
+            assert!(clear(&after, &name), "{at:?}: {side:?}");
+            // Put down last, it goes to a clear side at once.
+            name.side = placed_label_side(&after, &NetLabel::new(9, at, "A"), |_| false, |_| None);
+            assert!(clear(&after, &name), "{at:?}: {:?}", name.side);
+        }
+    }
+
+    /// A part carried onto a name turns the name, and a name that already
+    /// stood on something, where its author put it, stays.
+    #[test]
+    fn a_name_leaves_a_part_moved_onto_it_and_stays_where_it_was_stood() {
+        let part = Component::new(1, ComponentType::Resistor, Point::new(400, 0));
+        let wires = vec![line(2, (-60, 0), (0, 0)), line(3, (300, 0), (360, 0))];
+        let mut before = sheet(vec![part], wires);
+        before.net_labels = vec![label(9, Point::origin(), NetLabelSide::Right)];
+        let mut after = before.clone();
+        after.components[0].pos = Point::new(24, -8);
+        let sides = follow(&before, &after, |_| false);
+        assert!(
+            matches!(sides[..], [(9, side)] if side != NetLabelSide::Right),
+            "{sides:?}"
+        );
+
+        // On another sheet it is not in the way.
+        assert_eq!(follow(&before, &after, |id| id == 1), []);
+
+        // The part stood on the name before, and a wire is drawn there too.
+        let mut drawn = after.clone();
+        drawn.wires.push(line(4, (16, -40), (16, 40)));
+        assert_eq!(follow(&after, &drawn, |_| false), []);
     }
 
     #[test]

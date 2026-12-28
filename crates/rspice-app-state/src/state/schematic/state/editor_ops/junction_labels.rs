@@ -106,9 +106,9 @@ impl SchematicState {
 
     /// Inside an open operation: turn each net label the operation carried
     /// onto a pin or wire end, or whose pin or wire end it turned, to read
-    /// away from what it stands on now. A label whose ground reads as it did
-    /// keeps its side. `hidden` names the cell view's other sheets'
-    /// objects. Says whether any name moved.
+    /// away from what it stands on now, and each whose name it drew something
+    /// on to a clear side. Any other label keeps its side. `hidden` names the
+    /// cell view's other sheets' objects. Says whether any name moved.
     pub fn follow_net_labels_to_attachment<'s>(
         &mut self,
         hidden: impl Fn(u64) -> bool,

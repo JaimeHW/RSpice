@@ -5,6 +5,7 @@ use super::super::{
     component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTurn},
     component_type::ComponentType,
     document::SchematicDocument,
+    history::SchematicSnapshot,
     junction_edit,
     label_side::{self, LabelGround, follow_label_sides, placed_label_sides},
     moved_pins::MovedPins,
@@ -159,9 +160,9 @@ impl Schematic {
     }
     /// Turn each net label the pending operation carried onto a pin or wire
     /// end, or whose pin or wire end it turned or reached from another side,
-    /// to read away from what it stands on now ([`follow_label_sides`]),
-    /// inside that operation. A label whose ground reads the same way as
-    /// when the operation began keeps its side, one chosen in the Inspector
+    /// to read away from what it stands on now, and each whose name it drew
+    /// something on to a clear side ([`follow_label_sides`]), inside that
+    /// operation. Any other label keeps its side, one chosen in the Inspector
     /// included. `hidden` names the cell view's other sheets' objects, and
     /// `symbol` gives the authored symbol a library cell instance is drawn
     /// with. With no operation open, nothing is turned. Says whether any
@@ -176,6 +177,25 @@ impl Schematic {
         };
         let before = LabelGround::of_snapshot(baseline, &hidden);
         let turned = follow_label_sides(&mut self.document, before, symbol);
+        if turned {
+            self.invalidate_topology();
+        }
+        turned
+    }
+    /// [`Self::follow_net_labels_to_attachment`] from `before`, of whose
+    /// objects those `hidden` names have been taken out of this drawing.
+    pub fn follow_net_labels_since<'s>(
+        &mut self,
+        before: &SchematicSnapshot,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) -> bool {
+        let sides = label_side::followed_label_sides(
+            LabelGround::of_snapshot(before, &hidden),
+            LabelGround::of(&self.document, &|_| false),
+            symbol,
+        );
+        let turned = label_side::stand_labels(&mut self.document, sides);
         if turned {
             self.invalidate_topology();
         }

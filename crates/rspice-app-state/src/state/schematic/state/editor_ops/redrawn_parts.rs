@@ -144,7 +144,8 @@ impl SchematicState {
     /// Carry what is wired to each pin of `moved` from where the pin stood in
     /// `stood` to where it is, sheet by sheet, each with the `room` it has. A
     /// part that would join two nets or part one where it stands is set down
-    /// near there instead; returns those parts. Refused, with the first two
+    /// near there instead; returns those parts. A net name something came to
+    /// stand on takes a clear side. Refused, with the first two
     /// places it is about, when no place keeps the nets: the caller then
     /// takes the edit back.
     pub fn follow_redrawn_parts(
@@ -166,6 +167,11 @@ impl SchematicState {
                 .design
                 .settle_redrawn_parts(&before, moved, room, pins)?;
             schematic.tidy_moved_parts(&settled.moved, pins, scope);
+            schematic.design.follow_net_labels_since(
+                stood,
+                |id| sheets.sheet(id) != sheet,
+                |part| symbols.resolved_symbol(part),
+            );
             gave_way.extend(settled.gave_way);
             Ok(())
         })?;

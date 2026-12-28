@@ -424,6 +424,43 @@ mod tests {
         assert_eq!(names(&model), 1);
     }
 
+    /// With more bits the converter draws an output across a net's name that
+    /// stood clear below it: the name goes to another side in the same step.
+    #[test]
+    fn a_name_a_redrawn_part_comes_to_stand_on_goes_to_a_clear_side() {
+        use rspice_design::schematic::net_label::NetLabelSide;
+        let (stood, now) = (converter(4), converter(8));
+        let mut document = wired(&stood);
+        let lowest = |part: &Component| {
+            let pins = outputs(part).into_iter().map(|(_, at)| at);
+            pins.max_by_key(|at| at.y).expect("an output")
+        };
+        let (was, at) = (lowest(&stood), lowest(&now));
+        assert!(at.y > was.y + 20, "{was:?} {at:?}");
+        // The wire ends beside the new pin, a step below it, and its name
+        // reads back over the pin's lead.
+        let end = Point::new(at.x + 10, at.y + 10);
+        let far = Point::new(end.x + 60, end.y);
+        document.wires.push(Wire::segment(900, end, far));
+        let mut name = NetLabel::new(901, end, "CLOCK");
+        name.side = NetLabelSide::Left;
+        document.net_labels.push(name);
+        let mut model = model_of(document.clone());
+        let side = |model: &Model| {
+            let labels = &model.schematic.document().net_labels;
+            let label = labels.iter().find(|label| label.id == 901);
+            label.expect("the name").side
+        };
+
+        let changed = model.replace_components(vec![(stood, now.clone())], "edit");
+        assert_eq!(changed, Ok(1));
+        assert_eq!(model.schematic.document().components, [now]);
+        assert_ne!(side(&model), NetLabelSide::Left);
+        assert!(model.schematic.undo());
+        assert_eq!(side(&model), NetLabelSide::Left);
+        assert!(!model.schematic.can_undo());
+    }
+
     /// A wire of another net runs where an output would stand with more bits:
     /// the setting is taken and the converter steps aside, and one Undo takes
     /// back both.

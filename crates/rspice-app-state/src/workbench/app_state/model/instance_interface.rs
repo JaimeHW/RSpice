@@ -6,6 +6,7 @@ use super::net_change::RECONNECT;
 use crate::state::{InterfaceRefusal, PortSpec, SchematicReplacementError};
 use rspice_design::schematic::interface_repair::InterfaceRepairs;
 use rspice_design::symbol_resolver::SymbolResolver;
+use std::collections::BTreeSet;
 
 impl Model {
     /// Re-bind the selected instance to the interface its master presents
@@ -102,6 +103,14 @@ impl Model {
         if update.repaired.is_empty() {
             self.schematic.cancel_operation();
         } else {
+            let symbols = self.symbol_context_of(self.schematic.document());
+            let on = stale.iter().map(|(id, _)| sheets.sheet(*id));
+            for sheet in on.collect::<BTreeSet<_>>() {
+                self.schematic.follow_net_labels_to_attachment(
+                    |id| sheets.sheet(id) != sheet,
+                    |part| symbols.resolved_symbol(part),
+                );
+            }
             self.schematic.end_operation();
             self.schematic.session.is_dirty = true;
         }

@@ -748,6 +748,53 @@ impl From<PersistedComponent> for Component {
 }
 
 impl Component {
+    /// Whether this draws what `other` draws, wherever the two stand.
+    pub(super) fn is_drawn_as(&self, other: &Self) -> bool {
+        let Self {
+            id: _,
+            pos: _,
+            kind,
+            rotation,
+            name,
+            value,
+            params,
+            symbol_variant,
+            ground_glyph,
+            source_symbol,
+            source_symbol_is_glyph,
+            name_label_pos,
+            value_label_pos,
+            value_pieces,
+            display_mode,
+            mirror_h,
+            mirror_v,
+            library_cell,
+            multiplicity,
+            follows,
+            no_connect_pins,
+            excluded_from_simulation: _,
+        } = self;
+        *rotation == other.rotation
+            && *mirror_h == other.mirror_h
+            && *mirror_v == other.mirror_v
+            && *kind == other.kind
+            && *name == other.name
+            && *value == other.value
+            && *params == other.params
+            && *symbol_variant == other.symbol_variant
+            && *ground_glyph == other.ground_glyph
+            && *source_symbol == other.source_symbol
+            && *source_symbol_is_glyph == other.source_symbol_is_glyph
+            && *name_label_pos == other.name_label_pos
+            && *value_label_pos == other.value_label_pos
+            && *value_pieces == other.value_pieces
+            && *display_mode == other.display_mode
+            && *library_cell == other.library_cell
+            && *multiplicity == other.multiplicity
+            && *follows == other.follows
+            && *no_connect_pins == other.no_connect_pins
+    }
+
     /// Create a new component with default values
     ///
     /// A new source is made with the parameters its type is created with
