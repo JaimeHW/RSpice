@@ -22,8 +22,10 @@ use crate::workbench::project::library_dialogs::library_files::{
 };
 use crate::workbench::project::workspace_state::LibraryDeletionTarget;
 use crate::workbench::slots::ProjectState;
+use rspice_app_state::workbench::app_state::cell_usage::CellInstanceUse;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::runtime_command_platform;
-use rspice_ui_kit::widgets::{PageBar, PageBarFilter, page_bar_kind};
+use rspice_ui_kit::widgets::table::{CELL_PAD, Cell, Column, DataTable, TableState};
+use rspice_ui_kit::widgets::{DIALOG_BODY_INSET, PageBar, PageBarFilter, page_bar_kind};
 
 pub mod builtin_models;
 mod columns;
@@ -130,41 +132,51 @@ pub enum UsageSubject {
     Library(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One schematic placement a report lists.
+#[derive(Debug, Clone)]
+struct Placement {
+    usage: CellInstanceUse,
+    /// The cell it places, in a library's report.
+    cell: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 struct LibraryUsageReport {
     subject: UsageSubject,
-    /// Each schematic placement: the schematic it is on and the instance's
-    /// name, with the cell it places in a library's report.
-    placements: Vec<(String, String)>,
+    placements: Vec<Placement>,
+    /// Which placement is picked, the one that opens.
+    table: TableState,
 }
 
 impl LibraryUsageReport {
     fn of(model: &Model, subject: UsageSubject) -> Self {
-        let named =
-            |uses: Vec<rspice_app_state::workbench::app_state::cell_usage::CellInstanceUse>| {
-                uses.into_iter()
-                    .map(|usage| (usage.schematic.display_path(), usage.instance))
-                    .collect::<Vec<_>>()
-            };
+        let plain = |uses: Vec<CellInstanceUse>| {
+            uses.into_iter()
+                .map(|usage| Placement { usage, cell: None })
+                .collect::<Vec<_>>()
+        };
         let placements = match &subject {
-            UsageSubject::View(reference) => named(model.view_placements(reference)),
+            UsageSubject::View(reference) => plain(model.view_placements(reference)),
             UsageSubject::Cell { library, cell } => {
-                named(model.cell_instances(library, cell, None))
+                plain(model.cell_instances(library, cell, None))
             }
             UsageSubject::Library(library) => model
                 .library_external_placements(library)
                 .into_iter()
-                .map(|(cell, usage)| {
-                    (
-                        usage.schematic.display_path(),
-                        format!("{} ({cell})", usage.instance),
-                    )
+                .map(|(cell, usage)| Placement {
+                    usage,
+                    cell: Some(cell),
                 })
                 .collect(),
         };
+        let mut table = TableState::default();
+        if !placements.is_empty() {
+            table.select(0, None);
+        }
         Self {
             subject,
             placements,
+            table,
         }
     }
 
@@ -184,7 +196,7 @@ impl LibraryUsageReport {
         let mut schematics = self
             .placements
             .iter()
-            .map(|(schematic, _)| schematic.as_str())
+            .map(|placement| &placement.usage.schematic)
             .collect::<Vec<_>>();
         schematics.dedup();
         let places = format!(
@@ -254,7 +266,7 @@ pub fn page(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>) {
     {
         apply_library_intent(&ctx, cx, intent);
     }
-    show_library_usage_report(&ctx);
+    show_library_usage_report(&ctx, cx);
 }
 
 /// A bar's frame: the bar's padding above and below its one row of controls.
@@ -1477,9 +1489,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
         }
         LibraryIntent::ReportUsage(subject) => {
             let report = LibraryUsageReport::of(cx.model, subject);
-            let summary = report.summary();
             ctx.data_mut(|data| data.insert_temp(egui::Id::new(USAGE_REPORT_ID), report));
-            cx.wb.prompt(summary);
         }
         LibraryIntent::NewLibrary => cx.state.open_new_library_dialog(cx.model),
         LibraryIntent::RenameLibrary(library)
@@ -1882,35 +1892,91 @@ pub fn library_page_in_front(workspace: Workspace, state: &ProjectState) -> bool
     workspace == Workspace::Project && state.project_page == ProjectPage::Library
 }
 
-fn show_library_usage_report(ctx: &Context) {
-    let Some(report) =
-        ctx.data(|data| data.get_temp::<LibraryUsageReport>(egui::Id::new(USAGE_REPORT_ID)))
-    else {
+/// Where used: how often the subject is placed, over each placement. The one
+/// picked opens in Design with the instance selected.
+fn show_library_usage_report(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
+    let id = egui::Id::new(USAGE_REPORT_ID);
+    let Some(mut report) = ctx.data(|data| data.get_temp::<LibraryUsageReport>(id)) else {
         return;
     };
-    let description = report.summary();
-    let choice = Dialog::new("Where used", "Close")
-        .description(&description)
-        .size(DialogSize::Transaction)
-        .show(ctx, |ui| {
-            // With nothing to list, the answer is the summary itself, in
-            // the body: the description is not shown on every screen.
-            if report.placements.is_empty() {
-                ui.add(egui::Label::new(&description).wrap());
-            }
-            if !report.placements.is_empty() {
-                property_card(ui, "Schematic placements", |ui| {
-                    for (schematic, instance) in &report.placements {
-                        property_row(ui, schematic, instance);
-                    }
-                });
-            }
-        });
-    if matches!(choice, DialogChoice::Primary | DialogChoice::Cancelled) {
-        ctx.data_mut(|data| {
-            data.remove::<LibraryUsageReport>(egui::Id::new(USAGE_REPORT_ID));
-        });
+    let summary = report.summary();
+    let listed = !report.placements.is_empty();
+    let mut dialog = Dialog::new(
+        "Where used",
+        if listed { "Open schematic" } else { "Close" },
+    )
+    .description(&summary)
+    .size(DialogSize::Confirmation)
+    .flush_body();
+    if listed {
+        dialog = dialog.ghost("Close");
     }
+    let mut opened = false;
+    let choice = dialog.show(ctx, |ui| {
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        egui::Frame::NONE
+            .inner_margin(egui::Margin::symmetric(
+                DIALOG_BODY_INSET as i8,
+                tokens::SP_4 as i8,
+            ))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(&summary)
+                        .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                        .color(Tokens::get(ui.ctx()).color.text),
+                );
+            });
+        if listed {
+            opened = placements_table(ui, &mut report);
+        }
+    });
+    let picked = report
+        .table
+        .selected_row()
+        .and_then(|row| report.placements.get(row))
+        .map(|placement| placement.usage.clone());
+    if let Some(usage) = picked
+        && listed
+        && (opened || choice == DialogChoice::Primary)
+    {
+        cx.wb.outbox.push(ProjectRequest::OpenPlacement(usage));
+    }
+    ctx.data_mut(|data| {
+        if opened || choice != DialogChoice::None {
+            data.remove::<LibraryUsageReport>(id);
+        } else {
+            data.insert_temp(id, report);
+        }
+    });
+}
+
+/// Each placement, edge to edge: the instance, the cell it places in a
+/// library's report, and the schematic it is on. Returns whether one was
+/// double-clicked or Enter was pressed on it.
+fn placements_table(ui: &mut Ui, report: &mut LibraryUsageReport) -> bool {
+    let of_library = matches!(report.subject, UsageSubject::Library(_));
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
+    let mut columns = vec![Column::name("Instance", 110.0 + edge)];
+    if of_library {
+        columns.push(Column::name("Cell", 110.0));
+    }
+    columns.push(Column::reading("Schematic", 180.0 + edge));
+    let placements = &report.placements;
+    DataTable::new("project.library.where_used", &columns, placements.len())
+        .state(&mut report.table)
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
+        .show(ui, |row| {
+            let Some(placement) = placements.get(row) else {
+                return Vec::new();
+            };
+            let mut cells = vec![Cell::text(&placement.usage.instance)];
+            cells.extend(placement.cell.as_deref().map(Cell::text));
+            cells.push(Cell::text(placement.usage.schematic.display_path()).secondary());
+            cells
+        })
+        .activate
+        .is_some()
 }
 
 fn open_view_label(view_type: ViewType) -> &'static str {
@@ -1978,7 +2044,7 @@ mod tests {
             report
                 .placements
                 .iter()
-                .any(|(schematic, _)| schematic.contains("work/consumer/schematic"))
+                .any(|placement| placement.usage.schematic.key() == "work/consumer/schematic")
         );
         assert_eq!(
             report.summary(),
@@ -2035,7 +2101,15 @@ mod tests {
                 library: "user".to_owned(),
                 cell: "amp".to_owned(),
             },
-            placements: vec![("soc/top/schematic".to_owned(), "I1".to_owned())],
+            placements: vec![Placement {
+                usage: CellInstanceUse {
+                    schematic: CellViewRef::new("soc", "top", "schematic"),
+                    instance: "I1".to_owned(),
+                    component_id: 1,
+                },
+                cell: None,
+            }],
+            table: TableState::default(),
         };
         assert_eq!(cell.summary(), "user/amp is placed once in 1 schematic.");
         let library = LibraryUsageReport {

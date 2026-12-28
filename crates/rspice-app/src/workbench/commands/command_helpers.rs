@@ -361,40 +361,7 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
                 form.error = Some(error);
             }
         }
-        CodeHandOff::OpenCellInstance(usage) => {
-            // The schematic that holds the instance comes to the front in
-            // Design, and only then is the instance selected and centred: its
-            // id names an instance in that schematic and nowhere else. A
-            // schematic that cannot be opened has said why on the status bar.
-            app.state.open_workspace_view(usage.schematic.clone());
-            if app.state.model.workspace.content.active_view == usage.schematic {
-                // A line generated before the instance was deleted still
-                // names it: the schematic opens and says so, rather than
-                // selecting an id nothing on it carries.
-                let placed = app
-                    .state
-                    .model
-                    .schematic
-                    .document()
-                    .components
-                    .iter()
-                    .any(|component| component.id == usage.component_id);
-                if placed {
-                    rspice_app_workbench::workbench::app::reveal::placed_instance_in(
-                        &mut app.state.model,
-                        &mut app.state.workbench,
-                        None,
-                        usage.component_id,
-                    );
-                } else {
-                    activate_workspace(app, Workspace::Design);
-                    app.state.prompt(format!(
-                        "{} is not on {} any more.",
-                        usage.instance, usage.schematic.cell
-                    ));
-                }
-            }
-        }
+        CodeHandOff::OpenCellInstance(usage) => open_cell_instance(app, &usage),
         CodeHandOff::ShowNetInSchematic { schematic, net } => {
             // As an instance: the schematic first, then the net on it. A
             // net the drawing no longer has is said, not silently missed.
@@ -444,6 +411,46 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
     }
 }
 
+/// Open the schematic `usage` stands on in Design, with the instance selected
+/// and centred.
+fn open_cell_instance(
+    app: &mut RSpiceApp,
+    usage: &rspice_app_state::workbench::app_state::cell_usage::CellInstanceUse,
+) {
+    // The schematic that holds the instance comes to the front in
+    // Design, and only then is the instance selected and centred: its
+    // id names an instance in that schematic and nowhere else. A
+    // schematic that cannot be opened has said why on the status bar.
+    app.state.open_workspace_view(usage.schematic.clone());
+    if app.state.model.workspace.content.active_view == usage.schematic {
+        // A line generated before the instance was deleted still
+        // names it: the schematic opens and says so, rather than
+        // selecting an id nothing on it carries.
+        let placed = app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .iter()
+            .any(|component| component.id == usage.component_id);
+        if placed {
+            rspice_app_workbench::workbench::app::reveal::placed_instance_in(
+                &mut app.state.model,
+                &mut app.state.workbench,
+                None,
+                usage.component_id,
+            );
+        } else {
+            activate_workspace(app, Workspace::Design);
+            app.state.prompt(format!(
+                "{} is not on {} any more.",
+                usage.instance, usage.schematic.cell
+            ));
+        }
+    }
+}
+
 /// Carry out what the project feature handed over, as the feature did in
 /// place: the Configurations command, opening the selected view where it is
 /// edited, and what a library catalog change or a created or deleted
@@ -473,6 +480,7 @@ pub(in crate::workbench) fn answer_project_request(app: &mut RSpiceApp, request:
             };
             app.execute_command_key(ShellCommand::OpenWorkspace(workspace).key());
         }
+        ProjectRequest::OpenPlacement(usage) => open_cell_instance(app, &usage),
         ProjectRequest::OpenViewReadOnly(reference) => {
             app.state.open_workspace_view(reference.clone());
             let content = &mut app.state.model.workspace.content;

@@ -25,7 +25,7 @@ use crate::workbench::project::ProjectFeature;
 use crate::workbench::project::commands::ProjectRequest;
 use rspice_ui_kit::widgets::{DockStrip, StripTab};
 
-use super::super::design_system::{WorkbenchIcon, elide_text, property_card, property_row};
+use super::super::design_system::{WorkbenchIcon, elide_text};
 use super::super::framework::command_registry::ids;
 use super::super::state::Workspace;
 use crate::workbench::project::workspace_state::ProjectPage;

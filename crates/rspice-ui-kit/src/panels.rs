@@ -3722,17 +3722,7 @@ pub fn elide_path_front(ui: &Ui, text: &str, font: &egui::FontId, max_width: f32
 }
 
 pub fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    card_with_body_margin(ui, title, 11, body);
-}
-
-/// Card whose body is already a property list. [`property_row`] owns the
-/// mockup's ten-pixel cell inset, so this variant deliberately adds no second
-/// card-body inset.
-pub fn property_card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
-    card_with_body_margin(ui, title, 0, body);
-}
-
-fn card_with_body_margin(ui: &mut Ui, title: &str, body_margin: i8, body: impl FnOnce(&mut Ui)) {
+    const BODY_MARGIN: i8 = 11;
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width().max(1.0);
     let (head_rect, _) = ui.allocate_exact_size(Vec2::new(width, 37.0), Sense::hover());
@@ -3760,9 +3750,9 @@ fn card_with_body_margin(ui: &mut Ui, title: &str, body_margin: i8, body: impl F
         t.color.text,
     );
     egui::Frame::new()
-        .inner_margin(egui::Margin::same(body_margin))
+        .inner_margin(egui::Margin::same(BODY_MARGIN))
         .show(ui, |ui| {
-            ui.set_width((width - f32::from(body_margin) * 2.0).max(1.0));
+            ui.set_width((width - f32::from(BODY_MARGIN) * 2.0).max(1.0));
             ui.with_layout(egui::Layout::top_down(egui::Align::Min), body);
         });
 }

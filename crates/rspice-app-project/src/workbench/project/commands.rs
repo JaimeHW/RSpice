@@ -379,6 +379,9 @@ pub enum ProjectRequest {
     /// Open a schematic, testbench or symbol in Design as a reference that
     /// refuses edits.
     OpenViewReadOnly(CellViewRef),
+    /// Open the schematic a placement stands on in Design, with the instance
+    /// selected.
+    OpenPlacement(rspice_app_state::workbench::app_state::cell_usage::CellInstanceUse),
     /// Open the project's root schematic in Design, then check it when the
     /// check can run there.
     OpenRootAndCheck(CellViewRef),
