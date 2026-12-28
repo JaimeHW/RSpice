@@ -1,7 +1,10 @@
-//! `idt()` in the periodic analyses, beside `sdt()` and held to closed forms.
+//! `idt()` in the periodic analyses, beside `sdt()` and held to closed forms,
+//! and every other element that integrates without an answer from the circuit.
 //!
 //! A transient integrates an `idt()` on a private node. A periodic analysis
-//! has to take it as the integral it is, or its constant is lost.
+//! has to take it as the integral it is, or its constant is lost. The integral
+//! of any other element has no equation for its constant either: it keeps what
+//! a transient starts it from.
 
 use rspice_core::Complex64;
 use rspice_core::abort_signal::NoAbort;
@@ -603,4 +606,381 @@ fn event_shooting_keeps_the_constant_of_an_idt_and_its_node_to_itself() {
             );
         }
     }
+}
+
+const STEP: f64 = 1.0 / (POINTS as f64 * F0);
+
+/// The drive of [`shapes`] and a load on `out`.
+const DRIVE: &str = "V1 a 0 SIN(0.5 0.1 1k)\nR1 a 0 1k\nRout out 0 1k\n";
+
+/// `start + 1000·∫0.1 sin ωt`, from zero on.
+fn free_integral(start: f64) -> Steady {
+    let swing = 100.0 / (TAU * F0);
+    Steady {
+        name: "out",
+        mean: start + swing,
+        tone: Complex64::new(-swing, 0.0),
+        stages: 1,
+    }
+}
+
+/// The error of an element's first step of a period, which is backward Euler,
+/// beside the trapezoidal rule's. The circuit takes it back at `rate`, over as
+/// many periods as that needs, or never where the rate is zero.
+fn element_error(shape: &Steady, rate: f64) -> f64 {
+    let first_step = (TAU * F0 * STEP).powi(2) / 2.0 * shape.tone.norm();
+    let periods = if rate > 0.0 {
+        (1.0 - (-rate / F0).exp()).recip()
+    } else {
+        1.0
+    };
+    periods * (first_step + shape.trapezoidal_error(STEP)) + 1e-8
+}
+
+/// Hold both periodic analyses of `body` to `shape`, the shooting waveform
+/// within `bound`.
+fn assert_steady(body: &str, shape: &Steady, bound: f64) {
+    let engine = Engine::default();
+    let netlist = parse(body);
+    let balance = engine
+        .run_hb(&netlist, hb())
+        .unwrap_or_else(|error| panic!("{error}\n{body}"));
+    let row = (balance.result.spectral_voltages.iter())
+        .find(|row| row.node_name.eq_ignore_ascii_case(shape.name))
+        .unwrap();
+    let expected = [Complex64::new(shape.mean, 0.0), shape.tone, Complex64::ZERO];
+    for (harmonic, expected) in expected.into_iter().enumerate() {
+        let value = row.coefficients[harmonic];
+        assert!(
+            (value - expected).norm() < 1e-8,
+            "harmonic {harmonic}: {value} vs {expected}\n{body}"
+        );
+    }
+    let result = engine
+        .run_pss(&netlist, pss())
+        .unwrap_or_else(|error| panic!("{error}\n{body}"))
+        .result;
+    let wave = &result.waveforms[index(&result.node_names, shape.name)].values;
+    for (&time, &value) in result.time.iter().zip(wave) {
+        let expected = shape.at(time);
+        assert!(
+            (value - expected).abs() < bound,
+            "at {time}: {value} vs {expected}\n{body}"
+        );
+    }
+}
+
+const INTEGRATOR: &str =
+    "gain=1000 out_lower_limit=-1e6 out_upper_limit=1e6 limit_range=1e-9 out_ic=2";
+
+#[test]
+fn a_code_model_integrator_keeps_its_start() {
+    let shape = free_integral(2.0);
+    assert_steady(
+        &format!("{DRIVE}A1 a out im\n.model im int(in_offset=-0.5 {INTEGRATOR})\n"),
+        &shape,
+        element_error(&shape, 0.0),
+    );
+}
+
+#[test]
+fn a_laplace_source_with_a_pole_at_zero_keeps_its_start() {
+    let shape = free_integral(0.0);
+    for source in [
+        "E1 out 0 LAPLACE {V(a)-0.5} {1000/s}",
+        "G1 0 out LAPLACE {V(a)-0.5} {1/s}",
+    ] {
+        assert_steady(
+            &format!("{DRIVE}{source}\n"),
+            &shape,
+            element_error(&shape, 0.0),
+        );
+    }
+}
+
+#[test]
+fn an_s_xfer_with_a_pole_at_zero_keeps_its_start() {
+    let shape = free_integral(2.0);
+    assert_steady(
+        &format!(
+            "{DRIVE}A1 a out sx\n.model sx s_xfer(in_offset=-0.5 gain=1 num_coeff=[1000] \
+             den_coeff=[1 0] int_ic=[2m])\n"
+        ),
+        &shape,
+        element_error(&shape, 0.0),
+    );
+}
+
+/// `1000·∫(0.1 sin ωt)³` is `(2/3 - 3/4 cos ωt + 1/12 cos 3ωt)/ω`. What feeds
+/// the integral moves with the input, but only sources set the input.
+#[test]
+fn an_integral_of_a_nonlinear_function_of_sources_keeps_its_start() {
+    let engine = Engine::default();
+    let omega = TAU * F0;
+    let cube = "(V(a)-0.5)^3";
+    for element in [
+        format!("E1 out 0 LAPLACE {{{cube}}} {{1000/s}}\n"),
+        format!("B1 0 kept I=1m*{cube}\nC1 kept 0 1u\nE1 out 0 kept 0 1\n"),
+        format!("B1 out 0 V=1000*sdt({cube})\n"),
+    ] {
+        let netlist = parse(&format!("{DRIVE}{element}"));
+        let balance = engine
+            .run_hb(&netlist, hb())
+            .unwrap_or_else(|error| panic!("{error}\n{element}"));
+        let row = (balance.result.spectral_voltages.iter())
+            .find(|row| row.node_name.eq_ignore_ascii_case("out"))
+            .unwrap();
+        for (value, expected) in (row.coefficients.iter()).zip([2.0 / 3.0, -0.75, 0.0, 1.0 / 12.0])
+        {
+            assert!(
+                (value - expected / omega).norm() < 1e-8,
+                "{value} vs {expected}/ω\n{element}"
+            );
+        }
+        let result = engine
+            .run_pss(&netlist, pss())
+            .unwrap_or_else(|error| panic!("{error}\n{element}"))
+            .result;
+        let wave = &result.waveforms[index(&result.node_names, "out")].values;
+        // Each line's share of the errors in `element_error`.
+        let bound = (omega * STEP).powi(2) * (0.5 + 1.0 / 6.0) * (0.75 + 9.0 / 12.0) / omega;
+        for (&time, &value) in result.time.iter().zip(wave) {
+            let angle = omega * time;
+            let expected = (2.0 / 3.0 - 0.75 * angle.cos() + (3.0 * angle).cos() / 12.0) / omega;
+            assert!(
+                (value - expected).abs() < bound + 1e-8,
+                "at {time}: {value} vs {expected}\n{element}"
+            );
+        }
+    }
+}
+
+/// The voltage of a `ddt()` is no state where nothing but sources sets its
+/// operand.
+#[test]
+fn a_ddt_that_only_sources_set_repeats() {
+    let shape = Steady {
+        name: "out",
+        mean: 2.0,
+        tone: Complex64::new(0.1e-3 * TAU * F0, 0.0),
+        stages: 1,
+    };
+    // The rate over the first step is that half a step before its end, and the
+    // voltage lags its operand by two thousandths of a step.
+    let lag = 2e-3 * TAU * F0 * STEP * shape.tone.norm();
+    assert_steady(
+        &format!("{DRIVE}B1 out 0 V=2+1m*ddt(V(a))\n"),
+        &shape,
+        element_error(&shape, 0.0) + lag,
+    );
+}
+
+/// `u = 0.7 + 0.2 sin ωt` solves `u' = 1000(V(a) - u(u + 1))`. Each factor is
+/// an integral of its own, and only their starts say that they differ by one.
+#[test]
+fn two_integrals_of_one_input_keep_the_difference_of_their_starts() {
+    let (mean, swing) = (0.7, 0.2);
+    let engine = Engine::default();
+    for call in CALLS {
+        let netlist = parse(&format!(
+            "Ba a 0 V=({mean}+{swing}*sin(2*pi*1k*time))*({mean}+1+{swing}*sin(2*pi*1k*time))\
+             +{swing}*2*pi*cos(2*pi*1k*time)\nRa a 0 1k\n\
+             B1 out 0 V=(1+1000*{})*(2+500*{})\nR1 out 0 1k\n",
+            call.of("V(a)-V(out)", 0.0),
+            call.of("2*(V(a)-V(out))", 0.0),
+        ));
+        let balance = engine.run_hb(&netlist, hb()).unwrap();
+        let row = (balance.result.spectral_voltages.iter())
+            .find(|row| row.node_name.eq_ignore_ascii_case("out"))
+            .unwrap();
+        for (harmonic, expected) in [
+            Complex64::new(mean * (mean + 1.0) + swing * swing / 2.0, 0.0),
+            Complex64::new(0.0, -(2.0 * mean + 1.0) * swing),
+            Complex64::new(-swing * swing / 2.0, 0.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = row.coefficients[harmonic];
+            assert!(
+                (value - expected).norm() < 1e-9,
+                "{call:?} harmonic {harmonic}: {value} vs {expected}"
+            );
+        }
+        let result = engine.run_pss(&netlist, pss()).unwrap().result;
+        let wave = &result.waveforms[index(&result.node_names, "out")].values;
+        // The rule's error in the integral times the slope of the product.
+        let relative = (TAU / POINTS as f64).powi(2) / 12.0;
+        let bound = (2.0 * (mean + swing) + 1.0) * 2.0 * swing * relative;
+        for (&time, &value) in result.time.iter().zip(wave) {
+            let own = mean + swing * (TAU * F0 * time).sin();
+            assert!(
+                (value - own * (own + 1.0)).abs() < bound,
+                "{call:?} at {time}: {value}"
+            );
+        }
+    }
+}
+
+/// The circuit sets the mean of these, and their starts do not matter.
+#[test]
+fn an_element_that_integrates_in_a_loop_takes_the_mean_of_the_loop() {
+    let lag = 1e3 / Complex64::new(1e3, TAU * F0);
+    let shape = Steady {
+        name: "out",
+        mean: 0.5,
+        tone: lag * Complex64::new(0.0, -0.1),
+        stages: 1,
+    };
+    for element in [
+        "E1 out 0 LAPLACE {V(e)} {1000/s}\n".to_owned(),
+        "A1 e out sx\n.model sx s_xfer(gain=1 num_coeff=[1000] den_coeff=[1 0] int_ic=[2])\n"
+            .to_owned(),
+        format!("A1 e out im\n.model im int({INTEGRATOR})\n"),
+    ] {
+        assert_steady(
+            &format!("{DRIVE}Be e 0 V=V(a)-V(out)\nRe e 0 1k\n{element}"),
+            &shape,
+            element_error(&shape, 1e3),
+        );
+    }
+}
+
+#[test]
+fn a_capacitor_that_nothing_discharges_keeps_its_charge() {
+    let shape = free_integral(0.0);
+    assert_steady(
+        "I1 0 out SIN(0 0.1m 1k)\nC1 out 0 1u\n",
+        &shape,
+        element_error(&shape, 0.0),
+    );
+}
+
+/// Nothing answers the phase of an `idtmod()` either, and each keeps to its
+/// own start. The last integral reads the phase.
+#[test]
+fn a_charge_keeps_its_start_beside_a_phase() {
+    for (start, element) in [
+        (
+            2.0,
+            format!("A1 a out im\n.model im int(in_offset=-0.5 {INTEGRATOR})"),
+        ),
+        (0.0, "E1 out 0 LAPLACE {V(a)-0.5} {1000/s}".to_owned()),
+        (
+            0.0,
+            "I1 0 cap SIN(0 0.1m 1k)\nC1 cap 0 1u\nE1 out 0 cap 0 1".to_owned(),
+        ),
+        (0.0, "E1 out 0 LAPLACE {0.1*V(turn)} {1000/s}".to_owned()),
+    ] {
+        let shape = free_integral(start);
+        let body =
+            format!("{DRIVE}B1 turn 0 V=sin(2*pi*idtmod(1k,0,1))\nR2 turn 0 1k\n{element}\n");
+        assert_steady(&body, &shape, element_error(&shape, 0.0));
+    }
+}
+
+/// `V(out) = 1000·∫V(a,c)` over a winding is the flux of the winding, and so
+/// has no mean, whichever node of the winding is held and by what.
+#[test]
+fn an_integral_across_a_winding_follows_its_flux() {
+    let of = |omega: f64| {
+        let s = Complex64::new(0.0, omega);
+        let (own, mutual, load) = (s * 10e-3, s * 9e-3, 100.0);
+        let answer = 1.0 + own / load;
+        let primary = Complex64::new(0.0, -1.0) / (1.0 + own - mutual * mutual / (load * answer));
+        1e3 * mutual * primary / answer / s
+    };
+    let shape = Steady {
+        name: "out",
+        mean: 0.0,
+        tone: of(TAU * F0),
+        stages: 1,
+    };
+    for hold in ["", "Rg a 0 1k\n", "Rg c 0 1\n", "Vg a 0 0\n", "Vg c 0 0\n"] {
+        assert_steady(
+            &format!(
+                "V1 in 0 SIN(0 1 1k)\nRs in p 1\nL1 p 0 10m\nL2 a c 10m\nK1 L1 L2 0.9\n\
+                 R1 a c 100\nB1 q c V=1000*sdt(V(a,c))\nR2 q c 1k\nR3 q x 1k\nC3 x c 100n\n\
+                 E1 out 0 q c 1\nRout out 0 1k\n{hold}"
+            ),
+            &shape,
+            // The slow mode of the two windings, 10 mH with 1 ohm.
+            element_error(&shape, 99.0),
+        );
+    }
+}
+
+/// `∫V(f)` of a filter that starts at rest is `∫V(in) - RC·V(f)`.
+#[test]
+fn an_integral_of_a_filtered_input_counts_from_the_rest_of_the_filter() {
+    let omega = TAU * F0;
+    let filtered = Complex64::new(0.0, -1.0) / Complex64::new(1.0, omega * 1e-3);
+    let shape = Steady {
+        name: "out",
+        mean: 1e3 / omega,
+        tone: 1e3 * filtered / Complex64::new(0.0, omega),
+        stages: 2,
+    };
+    let filter = Steady {
+        name: "f",
+        mean: 0.0,
+        tone: filtered,
+        stages: 1,
+    };
+    for element in [
+        "B1 out 0 V=1000*sdt(V(f))\n".to_owned(),
+        "B1 out 0 V=1000*idt(V(f))\n".to_owned(),
+        format!(
+            "A1 f out im\n.model im int({})\n",
+            INTEGRATOR.replace("out_ic=2", "out_ic=0")
+        ),
+    ] {
+        assert_steady(
+            &format!("V1 a 0 SIN(0 1 1k)\nRf a f 1k\nCf f 0 1u\nRout out 0 1k\n{element}"),
+            &shape,
+            // 1000/s of an error that decays at 1000/s is that error.
+            element_error(&filter, 1e3) + element_error(&shape, 0.0),
+        );
+    }
+}
+
+/// A mean in what feeds a charge that nothing drains leaves no steady state.
+/// Both analyses name the element as its author knows it.
+#[test]
+fn an_element_that_integrates_a_mean_is_refused_by_name() {
+    let engine = Engine::default();
+    for (element, name) in [
+        (
+            format!("A1 a out im\n.model im int(in_offset=-0.4 {INTEGRATOR})\n"),
+            "A1",
+        ),
+        (
+            // Zero where the period starts, so that there is an operating point.
+            "E1 out 0 LAPLACE {-(V(a)-0.5)^2} {1000/s}\n".to_owned(),
+            "E1",
+        ),
+        (
+            "I1 0 cap SIN(1u 1m 1k)\nC1 cap 0 1u\nE1 out 0 cap 0 1\n".to_owned(),
+            "cap",
+        ),
+    ] {
+        let netlist = parse(&format!("{DRIVE}{element}"));
+        let balance = engine.run_hb(&netlist, hb()).unwrap_err().to_string();
+        let shooting = engine.run_pss(&netlist, pss()).unwrap_err().to_string();
+        for refusal in [balance, shooting] {
+            assert!(
+                refusal.to_lowercase().contains(&name.to_lowercase()) && !refusal.contains("__"),
+                "{refusal}\n{element}"
+            );
+        }
+    }
+    // The charge is the integral's, not the sources', however large its gain.
+    let netlist = parse(&format!(
+        "{DRIVE}V2 b a SIN(0.2 0.05 2k)\nE1 out 0 LAPLACE {{V(b)-0.6}} {{-6e6/s}}\n"
+    ));
+    let refusal = engine.run_hb(&netlist, hb()).unwrap_err().to_string();
+    assert!(
+        refusal.contains("the integral in 'E1' does not repeat: "),
+        "{refusal}"
+    );
 }
