@@ -57,7 +57,7 @@ impl EyeSettings {
         if let Some(clock) = &self.fold.clock
             && !clock.threshold.is_finite()
         {
-            return Err("The clock threshold must be a voltage".into());
+            return Err("The clock threshold must be a number".into());
         }
         self.mask.validate()
     }

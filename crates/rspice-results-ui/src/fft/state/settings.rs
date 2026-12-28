@@ -174,6 +174,7 @@ mod tests {
         state
             .load_prepared_input(PreparedFftInput {
                 name: "V(out)".to_owned(),
+                unit: "V".to_owned(),
                 samples,
                 sample_rate: 4096.0,
                 original_count: 4096,

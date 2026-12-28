@@ -57,6 +57,8 @@ pub struct FftViewResponse {
 pub struct FftModel {
     pub revision: u64,
     pub source: String,
+    /// The unit the source is in; empty where nothing states one.
+    pub source_unit: String,
     /// The transform length: how many samples of the record it read.
     pub fft_size: usize,
     pub resolution_bandwidth: Option<f64>,
@@ -100,8 +102,8 @@ fn scaled_level(
 impl FftModel {
     /// The unit the levels are drawn in.
     #[must_use]
-    pub fn level_unit(&self) -> &'static str {
-        ordinate_unit(&self.source, self.normalization, self.scale)
+    pub fn level_unit(&self) -> &str {
+        ordinate_unit(&self.source_unit, self.normalization, self.scale)
     }
 
     /// The frequencies the sheet opens on: to about eleven harmonics when a
@@ -214,6 +216,10 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
             .source_cache
             .as_ref()
             .map_or_else(|| data.name.clone(), |source| source.name.clone()),
+        source_unit: fft
+            .source_cache
+            .as_ref()
+            .map_or_else(String::new, |source| source.unit.clone()),
         resolution_bandwidth: bandwidth,
         normalization: data.normalization,
         scale,
@@ -225,57 +231,15 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
     })
 }
 
-/// The quantity a canonical SPICE source name measures: `V` for a voltage,
-/// `A` for a current, nothing for anything else.
-fn source_quantity(source: &str) -> &'static str {
-    let source = source.trim();
-    if source
-        .get(..2)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("V("))
-    {
-        "V"
-    } else if source
-        .get(..2)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("I("))
-    {
-        "A"
-    } else {
-        ""
-    }
-}
-
-/// Reference-aware logarithmic amplitude unit for the retained source.
-///
-/// `FftSourceCache` currently retains the source identity rather than a typed
-/// unit, so recognize only canonical SPICE quantity expressions. Unknown and
-/// derived names deliberately fall back to a generic dB label instead of
-/// making a false voltage assertion.
-fn spectrum_level_unit(
-    source: &str,
-    normalization: crate::fft::data::SpectrumNormalization,
-) -> &'static str {
-    match (source_quantity(source), normalization) {
-        ("V", crate::fft::data::SpectrumNormalization::Peak) => "dBV pk",
-        ("V", crate::fft::data::SpectrumNormalization::Rms) => "dBV rms",
-        // Not "dBA": in every other instrument that prints it, dBA is an
-        // A-weighted sound level. A current spectrum referenced to one ampere
-        // has to say so.
-        ("A", crate::fft::data::SpectrumNormalization::Peak) => "dB re 1 A pk",
-        ("A", crate::fft::data::SpectrumNormalization::Rms) => "dB re 1 A rms",
-        (_, crate::fft::data::SpectrumNormalization::Peak) => "dB pk",
-        (_, crate::fft::data::SpectrumNormalization::Rms) => "dB rms",
-    }
-}
-
-/// The unit the ordinate is drawn in, for `scale`.
+/// The unit the ordinate is drawn in, for `scale`, of a source in `unit`.
 fn ordinate_unit(
-    source: &str,
+    unit: &str,
     normalization: crate::fft::data::SpectrumNormalization,
     scale: SpectrumScale,
-) -> &'static str {
-    match (scale, source_quantity(source)) {
-        (SpectrumScale::Db, _) => spectrum_level_unit(source, normalization),
-        (SpectrumScale::Magnitude, quantity) => quantity,
+) -> &str {
+    match (scale, unit) {
+        (SpectrumScale::Db, _) => normalization.level_unit(unit),
+        (SpectrumScale::Magnitude, unit) => unit,
         (SpectrumScale::Psd, "V") => "dBV/√Hz",
         (SpectrumScale::Psd, "A") => "dB re 1 A/√Hz",
         (SpectrumScale::Psd, _) => "dB/√Hz",
@@ -616,8 +580,8 @@ pub fn right_panel(
         return;
     };
     section_header(ui, "Spectrum", None);
-    let level_unit = spectrum_level_unit(&model.source, model.normalization);
-    let quantity = source_quantity(&model.source);
+    let quantity = model.source_unit.as_str();
+    let level_unit = model.normalization.level_unit(quantity);
 
     let digits = significant_digits;
     let f = |v: Option<f64>| {
@@ -1014,18 +978,9 @@ mod tests {
 
     #[test]
     fn spectrum_level_units_never_call_current_or_unknown_sources_voltage() {
-        assert_eq!(
-            spectrum_level_unit("V(out)", SpectrumNormalization::Peak),
-            "dBV pk"
-        );
-        assert_eq!(
-            spectrum_level_unit("i(VSENSE)", SpectrumNormalization::Rms),
-            "dB re 1 A rms"
-        );
-        assert_eq!(
-            spectrum_level_unit("derived_expression", SpectrumNormalization::Peak),
-            "dB pk"
-        );
+        assert_eq!(SpectrumNormalization::Peak.level_unit("V"), "dBV pk");
+        assert_eq!(SpectrumNormalization::Rms.level_unit("A"), "dB re 1 A rms");
+        assert_eq!(SpectrumNormalization::Peak.level_unit(""), "dB pk");
     }
 
     /// The record's length is the transform length, not the count of points
@@ -1227,6 +1182,7 @@ mod tests {
         let mut fft = FftState::default();
         fft.load_prepared_input(crate::fft::pipeline::PreparedFftInput {
             name: "V(out)".to_owned(),
+            unit: "V".to_owned(),
             samples,
             sample_rate: 8192.0,
             original_count: 8192,
@@ -1347,7 +1303,7 @@ mod tests {
         assert!((peak + 23.010_299_956_639_81).abs() < 1.0e-12, "{peak}");
         assert!((rms - peak).abs() < 1.0e-12);
         assert_eq!(
-            ordinate_unit("V(out)", SpectrumNormalization::Peak, SpectrumScale::Psd),
+            ordinate_unit("V", SpectrumNormalization::Peak, SpectrumScale::Psd),
             "dBV/√Hz"
         );
     }

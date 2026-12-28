@@ -186,7 +186,8 @@ impl OffscreenResults {
                         super::eye::unavailable_hint(parts.results_reads()).unwrap_or_else(empty)
                     );
                 }
-                SheetContent::Eye(Box::new(parts.analysis.eye_diagram_state.clone()))
+                let unit = super::eye::folded_signal(parts.results_reads()).unit;
+                SheetContent::Eye(Box::new(parts.analysis.eye_diagram_state.clone()), unit)
             }
             ResultViewer::HarmonicBalance => {
                 let reads = parts.results_reads();

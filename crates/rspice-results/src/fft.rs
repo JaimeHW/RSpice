@@ -7,6 +7,7 @@ pub mod pipeline;
 #[cfg(feature = "engine-evidence")]
 pub mod recorded;
 pub mod settings;
+pub mod source;
 #[cfg(feature = "engine-evidence")]
 pub mod spectrum;
 pub mod window;

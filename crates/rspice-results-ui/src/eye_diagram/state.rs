@@ -13,3 +13,11 @@ pub use settings::{EyeSettings, OPENING_RATES};
 pub use timebase::{
     EyeClockSignal, EyeFold, EyeTimebase, EyeTimebaseKey, EyeTimebaseProvenance, parse_eye_timebase,
 };
+
+/// A signal an eye is folded from or triggered by, as the run saved it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EyeSignal {
+    pub name: String,
+    /// The unit its values are in; empty where nothing states one.
+    pub unit: String,
+}

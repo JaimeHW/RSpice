@@ -959,7 +959,9 @@ fn eye_measurements_csv(state: ResultsReads<'_>) -> Option<PreparedTypedResultCs
         )
         | None => "unknown".to_owned(),
     };
+    let signal = crate::workbench::documents::result_document::folded_eye_signal(state);
     let contents = rspice_formats::result_csv::encode_eye_measurements_csv(
+        (&signal.name, &signal.unit),
         eye.data.traces.len(),
         eye.data.ui_count,
         &unit_interval_source,

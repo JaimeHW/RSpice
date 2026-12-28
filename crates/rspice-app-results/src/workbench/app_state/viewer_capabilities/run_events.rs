@@ -19,6 +19,7 @@ use crate::workbench::app_state::viewer_capabilities::AnalysisWorkspaceState;
 use crate::workbench::documents::result_document::{
     AnalysisPresentationKey, ResultsParts, ResultsReads,
 };
+use rspice_results::fft::source::default_signal;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 
 impl AnalysisWorkspaceState {
@@ -29,8 +30,8 @@ impl AnalysisWorkspaceState {
             eye_timebase: self.eye_diagram_state.timebase_provenance().cloned(),
             fft_has_data: self.fft_state.has_data(),
             fft_failed: self.fft_state.last_error.is_some(),
-            // The reader's choice, else the voltage plotted, else the signal
-            // the last spectrum was of.
+            // The reader's choice, else the signal plotted, else the one the
+            // last spectrum was of.
             fft_source: self
                 .fft_state
                 .source()
@@ -48,35 +49,31 @@ impl AnalysisWorkspaceState {
 
 impl ResultsReads<'_> {
     /// What the transient viewers hold now. The spectrum's source is the one
-    /// the reader chose, else the first voltage plotted now.
+    /// the reader chose, else the one the plot gives it now.
     pub fn viewer_reading(self) -> ViewerReading {
         let mut reading = self.analysis.viewer_reading();
         if self.analysis.fft_state.source_choice.is_none()
-            && let Some(plotted) = self.first_plotted_voltage()
+            && let Some(plotted) = self.default_spectrum_signal()
         {
             reading.fft_source = Some(plotted);
         }
         reading
     }
 
-    /// The first voltage the reader plots from the active analysis, in the
-    /// order the run saved them: what the spectrum transforms when the reader
-    /// chose no source.
-    pub(crate) fn first_plotted_voltage(self) -> Option<String> {
+    /// What the spectrum transforms when the reader chose no source: the
+    /// first voltage the reader plots from the active analysis, or what
+    /// [`default_signal`] says stands in for one.
+    pub(crate) fn default_spectrum_signal(self) -> Option<String> {
         let run = self.model.simulation.active_run()?;
         let analysis = self.model.simulation.active_analysis()?;
         let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-        analysis
-            .waveforms
-            .iter()
-            .find(|waveform| {
-                is_voltage(&waveform.name)
-                    && self.results.session.waveform_visibility(
-                        &SourceWaveformPresentationKey::new(key, &waveform.name),
-                        waveform.visible,
-                    )
-            })
-            .map(|waveform| waveform.name.clone())
+        default_signal(&analysis.waveforms, |waveform| {
+            self.results.session.waveform_visibility(
+                &SourceWaveformPresentationKey::new(key, &waveform.name),
+                waveform.visible,
+            )
+        })
+        .map(|waveform| waveform.name.clone())
     }
 
     /// How the FFT prepares the input it is given, as the reader
@@ -97,12 +94,6 @@ impl ResultsReads<'_> {
     ) -> rspice_results_ui::eye_diagram::EyeFold {
         self.results.eye_fold_for(owner)
     }
-}
-
-/// Whether a saved signal is a node voltage, `V(…)`.
-fn is_voltage(name: &str) -> bool {
-    let name = name.trim().trim_matches('|');
-    name.len() > 3 && name[..2].eq_ignore_ascii_case("v(") && name.ends_with(')')
 }
 
 impl ViewerHost for ResultsParts<'_> {

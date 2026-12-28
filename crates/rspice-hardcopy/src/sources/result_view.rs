@@ -20,7 +20,6 @@ use rspice_results::{
     waveform::{HeldColumn, RetainedWaveform, WaveformValues},
 };
 use rspice_vocabulary::product::{DatasetId, ObjectRevision, ProjectId, RunId};
-use rspice_vocabulary::signal_name::find_signal;
 use uuid::Uuid;
 
 mod plane;
@@ -841,11 +840,13 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
         presentation.fft_selected_source.as_deref(),
         "FFT source waveform",
     )?;
+    let unit = rspice_results::calculator::retained::operand_unit(&waveform.name, Some(waveform))
+        .unwrap_or_default();
     // Read as the spectrum sheet reads it: the record validated a block at
     // a time and only the rows of the time window held, so a long stored
     // transient prints rather than being read whole.
     let input = rspice_results::fft::pipeline::prepare_fft_input_from_columns(
-        &waveform.name,
+        (&waveform.name, &unit),
         &waveform.x,
         &waveform.y,
         presentation.fft_input_options(),
@@ -882,7 +883,10 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
                 active.dataset_id, active.run_id, active.analysis.id, waveform.name, data.fft_size
             ),
             label: data.name.clone(),
-            unit: spectrum_level_unit(&waveform.name, presentation.fft_normalization()).to_owned(),
+            unit: presentation
+                .fft_normalization()
+                .level_unit(&unit)
+                .to_owned(),
             points: data
                 .points
                 .iter()
@@ -932,30 +936,6 @@ fn spectrum_settings(
         ));
     }
     text
-}
-
-/// The level unit a spectrum's decibels are referenced to, as the spectrum
-/// sheet names it: a voltage is in dBV, a current in dB re 1 A, and anything
-/// else in plain dB, at the peak or RMS the spectrum is normalised to.
-fn spectrum_level_unit(
-    source: &str,
-    normalization: rspice_results::fft::data::SpectrumNormalization,
-) -> &'static str {
-    use rspice_results::fft::data::SpectrumNormalization::{Peak, Rms};
-    let source = source.trim_start();
-    let reads = |accessor: &str| {
-        source
-            .get(..accessor.len())
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(accessor))
-    };
-    match (reads("v("), reads("i("), normalization) {
-        (true, _, Peak) => "dBV pk",
-        (true, _, Rms) => "dBV rms",
-        (_, true, Peak) => "dB re 1 A pk",
-        (_, true, Rms) => "dB re 1 A rms",
-        (_, _, Peak) => "dB pk",
-        (_, _, Rms) => "dB rms",
-    }
 }
 
 fn quick_eye_plot<W: AsRef<RetainedWaveform>>(
@@ -1188,38 +1168,15 @@ fn whole_pair(waveform: &RetainedWaveform) -> Result<ColumnPair, HardcopySourceE
     ))
 }
 
+/// The signal a printed spectrum or eye is made of, as its sheet picks it.
 fn selected_retained_waveform<'a, W: AsRef<RetainedWaveform>>(
     active: &RetainedQuickViewSource<'a, W>,
-    preferred_name: Option<&str>,
+    named: Option<&str>,
     evidence: &'static str,
 ) -> Result<&'a RetainedWaveform, HardcopySourceError> {
-    let mut candidates = active
-        .analysis
-        .waveforms
-        .iter()
-        .map(AsRef::as_ref)
-        .filter(|waveform| {
-            waveform.x.len().min(waveform.y.len()) >= rspice_results::fft::pipeline::MIN_FFT_SAMPLES
-        })
-        .collect::<Vec<_>>();
-    candidates.sort_by(|left, right| left.name.cmp(&right.name));
-    let selected = preferred_name
-        .and_then(|name| {
-            find_signal(
-                candidates.iter().copied(),
-                |waveform| waveform.name.as_str(),
-                name,
-            )
-            .or_else(|| {
-                let preferred_core = derived_waveform_source_core(name);
-                candidates
-                    .iter()
-                    .copied()
-                    .find(|waveform| derived_waveform_source_core(&waveform.name) == preferred_core)
-            })
-        })
-        .or_else(|| candidates.first().copied())
-        .ok_or(HardcopySourceError::MissingViewerEvidence(evidence))?;
+    let selected = rspice_results::fft::source::named_signal(&active.analysis.waveforms, named)
+        .ok_or(HardcopySourceError::MissingViewerEvidence(evidence))?
+        .as_ref();
     let sample_count = selected.x.len().min(selected.y.len());
     if selected
         .x
@@ -1232,21 +1189,6 @@ fn selected_retained_waveform<'a, W: AsRef<RetainedWaveform>>(
         ));
     }
     Ok(selected)
-}
-
-fn derived_waveform_source_core(name: &str) -> String {
-    let trimmed = name.trim().trim_matches('|');
-    trimmed
-        .strip_prefix("V(")
-        .and_then(|value| value.strip_suffix(')'))
-        .or_else(|| {
-            trimmed
-                .strip_prefix("I(")
-                .and_then(|value| value.strip_suffix(')'))
-        })
-        .unwrap_or(trimmed)
-        .trim()
-        .to_ascii_lowercase()
 }
 
 fn retained_eye_bit_period(time: &[f64], values: &[f64]) -> Result<f64, HardcopySourceError> {

@@ -30,6 +30,7 @@ impl FftState {
         }
         self.source_cache = Some(FftSourceCache {
             name: input.name,
+            unit: input.unit,
             // Moving the existing Vec avoids Arc<[T]>'s second large copy.
             samples: Arc::new(input.samples),
             sample_rate: input.sample_rate,
@@ -288,6 +289,7 @@ mod tests {
             .collect::<Vec<_>>();
         let input = PreparedFftInput {
             name: "V(out)".to_owned(),
+            unit: "V".to_owned(),
             samples,
             sample_rate: 64.0,
             original_count: 64,
@@ -327,6 +329,7 @@ mod tests {
     fn failed_rebuild_clears_stale_spectrum_and_retains_typed_diagnostic() {
         let valid = PreparedFftInput {
             name: "V(valid)".to_owned(),
+            unit: "V".to_owned(),
             samples: vec![0.0; 16],
             sample_rate: 16.0,
             original_count: 16,
@@ -390,6 +393,7 @@ mod tests {
         state
             .load_prepared_input(PreparedFftInput {
                 name: "V(recovered)".to_owned(),
+                unit: "V".to_owned(),
                 samples: vec![0.0; 16],
                 sample_rate: 16.0,
                 original_count: 16,
@@ -411,6 +415,7 @@ mod tests {
         state
             .load_prepared_input(PreparedFftInput {
                 name: "V(out)".to_owned(),
+                unit: "V".to_owned(),
                 samples,
                 sample_rate: 64.0,
                 original_count: 64,

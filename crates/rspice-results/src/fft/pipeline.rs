@@ -313,6 +313,8 @@ impl FftInputOptions {
 pub struct PreparedFftInput {
     /// Source label (typically waveform name).
     pub name: String,
+    /// The unit the source is in; empty where nothing states one.
+    pub unit: String,
     /// Uniformly sampled signal values.
     pub samples: Vec<f64>,
     /// Effective sample rate (Hz) for `samples`.
@@ -337,7 +339,7 @@ struct UniformSeries {
 /// The authored record is validated as a whole. Invalid samples, invalid
 /// configuration, unqualified rate reduction, allocation failure, and
 /// unrepresentable derived values are errors rather than silently discarded
-/// evidence.
+/// evidence. Slices state no unit.
 pub fn prepare_fft_input_with_options(
     name: &str,
     time: &[f64],
@@ -364,9 +366,9 @@ pub fn prepare_fft_input_with_options(
 /// samples, reading its columns rather than slices: the complete record is validated a block at a
 /// time as it is read, and only the rows of the time window are held. A record kept in a results
 /// store is prepared whatever its length; a block that cannot be read is
-/// [`FftInputError::Unreadable`].
+/// [`FftInputError::Unreadable`]. The record is known by its name and the unit it is in.
 pub fn prepare_fft_input_from_columns(
-    name: &str,
+    (name, unit): (&str, &str),
     time: &crate::waveform::WaveformValues,
     values: &crate::waveform::WaveformValues,
     options: FftInputOptions,
@@ -378,13 +380,17 @@ pub fn prepare_fft_input_from_columns(
         || target_at_rate(options, &windowed, point_cap),
         |count| Ok(Some(count)),
     )?;
-    prepare_windowed(
+    let prepared = prepare_windowed(
         name,
         windowed,
         point_cap,
         target_samples,
         options.resampling,
-    )
+    )?;
+    Ok(PreparedFftInput {
+        unit: try_owned_name(unit)?,
+        ..prepared
+    })
 }
 
 /// The point cap and target count `options` ask for, once they agree.
@@ -506,6 +512,7 @@ fn prepare_windowed(
 
     Ok(PreparedFftInput {
         name: try_owned_name(name)?,
+        unit: String::new(),
         samples: uniform.samples,
         sample_rate: uniform.sample_rate,
         original_count,
@@ -2221,7 +2228,7 @@ mod tests {
         ];
         for (time, values) in &columns {
             assert_eq!(
-                prepare_fft_input_from_columns("v", time, values, options),
+                prepare_fft_input_from_columns(("v", ""), time, values, options),
                 prepared
             );
         }
@@ -2234,13 +2241,18 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(
-            prepare_fft_input_from_columns("v", &stored(&repeated), &stored(&values), options),
+            prepare_fft_input_from_columns(
+                ("v", ""),
+                &stored(&repeated),
+                &stored(&values),
+                options
+            ),
             refused
         );
         let mut gap = values.clone();
         gap[BLOCK_SAMPLES + 3] = f64::NAN;
         assert!(matches!(
-            prepare_fft_input_from_columns("v", &stored(&time), &stored(&gap), options),
+            prepare_fft_input_from_columns(("v", ""), &stored(&time), &stored(&gap), options),
             Err(FftInputError::NonFiniteValue { index, .. }) if index == BLOCK_SAMPLES + 3
         ));
         let narrow = options.with_time_window(Some(FftTimeWindow {
@@ -2248,7 +2260,7 @@ mod tests {
             end: 1.0e-6 + 2.0e-9,
         }));
         assert_eq!(
-            prepare_fft_input_from_columns("v", &stored(&time), &stored(&values), narrow),
+            prepare_fft_input_from_columns(("v", ""), &stored(&time), &stored(&values), narrow),
             prepare_fft_input_with_options("v", &time, &values, narrow)
         );
     }

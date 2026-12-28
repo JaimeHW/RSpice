@@ -39,6 +39,7 @@ fn seed_fft(state: &mut AppState, analysis: SpecializedViewerCacheProvenance) {
         .fft_state
         .load_prepared_input(PreparedFftInput {
             name: "V(out)".to_owned(),
+            unit: "V".to_owned(),
             samples: vec![0.0; 16],
             sample_rate: 16.0,
             original_count: 16,
@@ -187,6 +188,7 @@ fn design_replacement_rejects_a_late_successful_fft_completion() {
             analysis: stale,
             payload: DerivedViewResultPayload::Fft(Ok(PreparedFftInput {
                 name: "previous design".to_owned(),
+                unit: "V".to_owned(),
                 samples: vec![1.0; 32],
                 sample_rate: 32.0,
                 original_count: 32,
@@ -292,6 +294,7 @@ fn failed_fft_recompute_cannot_leave_the_coordinator_ready() {
         .fft_state
         .load_prepared_input(PreparedFftInput {
             name: "V(out)".to_owned(),
+            unit: "V".to_owned(),
             samples,
             sample_rate: 16.0,
             original_count: 16,
@@ -352,6 +355,7 @@ fn failed_fft_analysis_cannot_leave_the_coordinator_ready() {
         .fft_state
         .load_prepared_input(PreparedFftInput {
             name: "V(out)".to_owned(),
+            unit: "V".to_owned(),
             samples: (0..64)
                 .map(|index| (index as f64 * std::f64::consts::TAU / 8.0).sin())
                 .collect(),

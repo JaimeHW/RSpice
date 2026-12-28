@@ -8,8 +8,10 @@ use super::{
 use crate::io::file_exchange::{self, FileKind};
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use egui::Ui;
+use rspice_results::calculator::retained::operand_unit;
+use rspice_results::fft::source::named_signal;
 use rspice_results_ui::eye_diagram::bar::{self, MaskFile};
-use rspice_results_ui::eye_diagram::state::{EyeMask, MaskShape};
+use rspice_results_ui::eye_diagram::state::{EyeMask, EyeSignal, MaskShape};
 use rspice_results_ui::eye_diagram::{EyeSettings, view};
 
 /// A mask file, as the picker offers it: the vertices `EyeMask::to_text`
@@ -50,19 +52,14 @@ pub(super) fn adopt_settings(state: &mut ResultsParts<'_>) {
 /// the error rate and the mask. What the reader sets is kept for the result.
 pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     adopt_settings(state);
-    let sources: Vec<String> = state
+    let sources: Vec<EyeSignal> = state
         .model
         .simulation
         .active_analysis()
-        .map(|analysis| {
-            analysis
-                .waveforms
-                .iter()
-                .map(|waveform| waveform.name.clone())
-                .collect()
-        })
+        .map(|analysis| analysis.waveforms.iter().map(eye_signal).collect())
         .unwrap_or_default();
-    let change = bar::domain_bar(ui, &state.analysis.eye_diagram_state, &sources);
+    let signal = folded_signal(state.results_reads());
+    let change = bar::domain_bar(ui, &state.analysis.eye_diagram_state, &signal, &sources);
     if let Some(settings) = change.settings {
         keep_settings(state, settings);
     }
@@ -151,31 +148,52 @@ fn significant_digits(state: ResultsReads<'_>) -> usize {
     )
 }
 
-/// The signal the eye folds, as the sheet names it.
-fn selected_source(state: ResultsReads<'_>) -> String {
+/// `waveform` as the sheet names it, in the unit its values are in.
+fn eye_signal(waveform: &crate::state::RetainedTrace) -> EyeSignal {
+    EyeSignal {
+        name: waveform.name.clone(),
+        unit: operand_unit(&waveform.name, Some(waveform.as_ref())).unwrap_or_default(),
+    }
+}
+
+/// The signal the eye folds: the one its sheet names, else the spectrum's.
+pub(crate) fn folded_signal(state: ResultsReads<'_>) -> EyeSignal {
     let named = state
         .model
         .active_specialized_viewer_cache_provenance()
         .and_then(|owner| state.results.eye_fold_for(owner).source);
-    named
-        .or_else(|| state.analysis.fft_state.selected_source.clone())
-        .unwrap_or_else(|| "the active trace".to_owned())
+    let named = named.or_else(|| state.viewer_reading().fft_source);
+    state
+        .model
+        .simulation
+        .active_analysis()
+        .and_then(|analysis| named_signal(&analysis.waveforms, named.as_deref()))
+        .map_or_else(
+            || EyeSignal {
+                name: "the active trace".to_owned(),
+                unit: String::new(),
+            },
+            eye_signal,
+        )
 }
 
 pub fn unavailable_hint(state: ResultsReads<'_>) -> Option<String> {
-    view::unavailable_hint(&state.analysis.eye_diagram_state, &selected_source(state))
+    view::unavailable_hint(
+        &state.analysis.eye_diagram_state,
+        &folded_signal(state).name,
+    )
 }
 
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     adopt_settings(state);
-    let source = selected_source(state.results_reads());
+    let signal = folded_signal(state.results_reads());
     let plot_view = state.results.session.plot_view(ResultViewer::Eye, 0);
     let significant_digits = significant_digits(state.results_reads());
     let kind_tag = super::active_kind_tag(state.results_reads());
     let out = view::show(
         ui,
         &state.analysis.eye_diagram_state,
-        &source,
+        &signal,
         plot_view,
         &mut state.results.session.eye_texture,
         &mut state.results.session.cache,
@@ -202,7 +220,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     view::right_panel(
         ui,
         &state.analysis.eye_diagram_state,
-        &selected_source(state.results_reads()),
+        &folded_signal(state.results_reads()),
         significant_digits(state.results_reads()),
     );
 }

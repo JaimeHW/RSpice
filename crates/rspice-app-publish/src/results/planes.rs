@@ -30,6 +30,7 @@ fn opacity(passes: usize) -> f32 {
 pub(super) async fn eye(
     view: &SheetView,
     eye: &EyeDiagramState,
+    unit: &str,
     spelling: &Spelling,
     out: &mut Writer<'_>,
 ) -> Result<Vec<Drawn>, BuildError> {
@@ -56,10 +57,15 @@ pub(super) async fn eye(
     let data_of_passes = out.columns(&time, &[time.clone(), level.into()]).await?;
     let mut lists = vec![list(
         "",
-        metric_rows(&eye.measurements, settings.opening_ber, spelling.digits)
-            .into_iter()
-            .map(|(name, value)| row(name, value))
-            .collect(),
+        metric_rows(
+            &eye.measurements,
+            unit,
+            settings.opening_ber,
+            spelling.digits,
+        )
+        .into_iter()
+        .map(|(name, value)| row(name, value))
+        .collect(),
     )];
     let mut masks = Vec::new();
     if settings.show_mask {
@@ -81,7 +87,7 @@ pub(super) async fn eye(
         ),
         y: axis(
             "",
-            "V",
+            unit,
             XScale::Linear,
             shown.y.or(Some(opening_levels(data))),
         ),

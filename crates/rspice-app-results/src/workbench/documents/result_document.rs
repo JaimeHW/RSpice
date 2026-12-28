@@ -70,6 +70,7 @@ pub(crate) struct ResultSheetCsv {
 // The application retains the Events source-order cache; viewer selections
 // belong to the lower-owned session.
 pub(crate) use events::EventOrderCache;
+pub(crate) use eye::folded_signal as folded_eye_signal;
 pub(crate) use network_matrix::exact_values as network_matrix_exact_values;
 pub(crate) use noise_contrib::export_csv as export_noise_contribution_csv;
 pub(crate) use op_inspector::export_csv as export_operating_point_csv;

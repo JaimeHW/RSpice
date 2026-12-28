@@ -20,8 +20,8 @@ use rspice_app_results::workbench::documents::result_document::frame_work::{
     DatasetWalk, WorkCounts,
 };
 use rspice_app_results::workbench::documents::result_document::{
-    AnalysisPresentationKey, MarkerKind, MarkerPlacement, commit_marker_edit, place_marker,
-    set_trace_color, waves::source_waveform_anchor, working_view,
+    AnalysisPresentationKey, MarkerKind, MarkerPlacement, ResultViewer, commit_marker_edit,
+    place_marker, set_trace_color, waves::source_waveform_anchor, working_view,
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
@@ -465,4 +465,69 @@ fn an_edited_deck_run_again_is_drawn_with_everything_made_of_its_last_run() {
     assert!(other_view.is_some_and(|other| other != view));
     assert!(ticks.iter().all(|(_, ticked)| !ticked), "{ticks:?}");
     assert!(nothing_plotted);
+}
+
+/// A 1 V clock drives 4 pF through 50 \u{3a9}, which settles within each 2 ns
+/// half of it: the output swings 1 V, and the capacitor's current is some
+/// milliamperes. The deck saves both under names that do not say what they
+/// are, the current first. With the output plotted, the spectrum and the eye
+/// are of the output; with the current alone plotted, of the current.
+#[test]
+fn a_decks_spectrum_and_eye_are_of_the_voltage_it_plots() {
+    let root = unique_temp_dir("deck-eye");
+    let deck = root.join("eye.cir");
+    std::fs::write(
+        &deck,
+        "* eye\nV1 IN 0 PULSE(0 1 0 0.1n 0.1n 1.9n 4n)\nR1 IN OUT 50\nC1 OUT 0 4p\n\
+         .tran 0.05n 80n\n.end\n",
+    )
+    .expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.results();
+    let (run, tran) = window.shown(AnalysisType::Transient);
+    let key = AnalysisPresentationKey::new(run.dataset_id, tran);
+    // Plot `name` alone, then wait until the spectrum is of it in `unit` and
+    // the eye swings by `swing`.
+    let mut sheets_of = |name: &str, unit: &str, swing: std::ops::Range<f64>| {
+        for signal in ["OUT", "I(C1)"] {
+            window
+                .app
+                .state
+                .results
+                .results
+                .session
+                .waveform_visibility
+                .insert(
+                    SourceWaveformPresentationKey::new(key, signal),
+                    signal == name,
+                );
+        }
+        for viewer in [ResultViewer::Fft, ResultViewer::Eye] {
+            let deadline = Instant::now() + Duration::from_secs(60);
+            loop {
+                window.app.state.results.results.session.viewer = viewer;
+                window.results();
+                let analysis = &window.app.state.results.analysis;
+                let spectrum = analysis.fft_state.source_cache.as_ref();
+                let of = spectrum.map(|source| (source.name.as_str(), source.unit.as_str()));
+                let eye = &analysis.eye_diagram_state.data;
+                let swings = eye.v_high - eye.v_low;
+                let made = match viewer {
+                    ResultViewer::Fft => of == Some((name, unit)),
+                    _ => !eye.traces.is_empty() && swing.contains(&swings),
+                };
+                if made {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "{viewer:?} with {name} plotted: the spectrum is of {of:?}, the eye swings                      {swings}"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    };
+    sheets_of("OUT", "V", 0.95..1.05);
+    sheets_of("I(C1)", "A", 0.001..0.05);
 }

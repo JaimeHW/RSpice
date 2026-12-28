@@ -99,10 +99,11 @@ pub(crate) fn keep_settings(state: &mut ResultsParts<'_>, settings: SpectrumSett
 }
 
 /// Keep the sheet's source on what the reader plots: until the reader chooses
-/// a source, the spectrum is of the first voltage plotted, and plotting
-/// another first drops the spectrum so the sheet prepares that one.
+/// a source, the spectrum is of the first voltage plotted, or of the first
+/// signal where none is, and plotting another first drops the spectrum so the
+/// sheet prepares that one.
 pub(crate) fn follow_plotted(state: &mut ResultsParts<'_>) {
-    let source = state.results_reads().first_plotted_voltage();
+    let source = state.results_reads().default_spectrum_signal();
     state.analysis.fft_state.set_default_source(source);
 }
 

@@ -19,6 +19,24 @@ impl SpectrumNormalization {
         &[Self::Peak, Self::Rms]
     }
 
+    /// The unit the decibels of a spectrum are in, of a signal in `unit`:
+    /// dBV for a voltage, decibels over one ampere for a current, and plain
+    /// decibels for anything else.
+    #[must_use]
+    pub fn level_unit(self, unit: &str) -> &'static str {
+        match (unit, self) {
+            ("V", Self::Peak) => "dBV pk",
+            ("V", Self::Rms) => "dBV rms",
+            // Not "dBA": in every other instrument that prints it, dBA is an
+            // A-weighted sound level. A current spectrum referenced to one
+            // ampere has to say so.
+            ("A", Self::Peak) => "dB re 1 A pk",
+            ("A", Self::Rms) => "dB re 1 A rms",
+            (_, Self::Peak) => "dB pk",
+            (_, Self::Rms) => "dB rms",
+        }
+    }
+
     /// User-facing name for the amplitude convention.
     pub const fn display_name(self) -> &'static str {
         match self {

@@ -37,6 +37,7 @@ fn explicit() -> EyeTimebaseProvenance {
 fn sine(name: &str) -> PreparedFftInput {
     PreparedFftInput {
         name: name.to_owned(),
+        unit: "V".to_owned(),
         samples: (0..16)
             .map(|n| (std::f64::consts::TAU * n as f64 / 8.0).sin())
             .collect(),
@@ -55,6 +56,7 @@ fn erased(name: &str) -> PreparedFftInput {
     samples[1] = f64::from_bits(1);
     PreparedFftInput {
         name: name.to_owned(),
+        unit: "V".to_owned(),
         samples,
         sample_rate: 16.0,
         original_count: 16,

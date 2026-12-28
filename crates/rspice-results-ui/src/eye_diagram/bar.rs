@@ -12,7 +12,7 @@ use rspice_ui_kit::widgets::{
     Button, EntryField, SegmentedWidth, segmented, select_value_width, select_with_response,
 };
 
-use super::state::{EyeMask, MaskShape};
+use super::state::{EyeMask, EyeSignal, MaskShape};
 use super::{
     EyeClockSignal, EyeDiagramState, EyeSettings, EyeTimebase, MAX_EYE_LEVELS, MIN_EYE_LEVELS,
     OPENING_RATES, parse_eye_timebase,
@@ -55,9 +55,15 @@ pub struct BarChange {
     pub mask_file: Option<MaskFile>,
 }
 
-/// The sheet's controls, left in its bar. `sources` are the signals the
-/// analysis saved, in the order it saved them.
-pub fn domain_bar(ui: &mut Ui, eye: &EyeDiagramState, sources: &[String]) -> BarChange {
+/// The sheet's controls, left in its bar. `signal` is the one the eye folds,
+/// and `sources` are the signals the analysis saved, in the order it saved
+/// them.
+pub fn domain_bar(
+    ui: &mut Ui,
+    eye: &EyeDiagramState,
+    signal: &EyeSignal,
+    sources: &[EyeSignal],
+) -> BarChange {
     let before = eye.settings().clone();
     let mut settings = before.clone();
     let fold = Fold::measure(ui, &settings);
@@ -65,7 +71,7 @@ pub fn domain_bar(ui: &mut Ui, eye: &EyeDiagramState, sources: &[String]) -> Bar
     bar_label(ui, "Signal");
     let mut names = Vec::with_capacity(sources.len() + 1);
     names.push(AS_SPECTRUM.to_owned());
-    names.extend(sources.iter().cloned());
+    names.extend(sources.iter().map(|source| source.name.clone()));
     let shown = settings.fold.source.as_deref().unwrap_or(AS_SPECTRUM);
     let source = select_with_response(
         ui,
@@ -103,7 +109,14 @@ pub fn domain_bar(ui: &mut Ui, eye: &EyeDiagramState, sources: &[String]) -> Bar
 
     ui.add_space(GROUP_GAP);
     let mut mask_file = None;
-    display_menu(ui, eye, &mut settings, sources, fold, &mut mask_file);
+    display_menu(
+        ui,
+        eye,
+        &mut settings,
+        (signal, sources),
+        fold,
+        &mut mask_file,
+    );
     settings.mask.clear_test();
     let mut held = before;
     held.mask.clear_test();
@@ -155,7 +168,7 @@ fn significant(value: f64, digits: usize) -> String {
 /// The clock that folds the eye and what it needs: an ideal clock's rate and
 /// offset, or a clock signal and its threshold. Hands back why one of its
 /// fields refused what was typed.
-fn clock_controls(ui: &mut Ui, settings: &mut EyeSettings, sources: &[String]) -> RowRefusal {
+fn clock_controls(ui: &mut Ui, settings: &mut EyeSettings, sources: &[EyeSignal]) -> RowRefusal {
     let mut refused = RowRefusal::default();
     let kind = if settings.fold.clock.is_some() {
         2
@@ -197,7 +210,7 @@ fn clock_controls(ui: &mut Ui, settings: &mut EyeSettings, sources: &[String]) -
             _ => {
                 settings.fold.timebase = EyeTimebase::Auto;
                 settings.fold.clock = sources.first().map(|signal| EyeClockSignal {
-                    signal: signal.clone(),
+                    signal: signal.name.clone(),
                     threshold: 0.0,
                 });
             }
@@ -226,24 +239,29 @@ fn clock_controls(ui: &mut Ui, settings: &mut EyeSettings, sources: &[String]) -
     }
 
     if let Some(clock) = settings.fold.clock.as_mut() {
+        let names: Vec<String> = sources.iter().map(|source| source.name.clone()).collect();
         let picked = select_with_response(
             ui,
             "rspice.eye.clock-signal",
             "Clock signal",
             &clock.signal,
-            sources,
+            &names,
             SELECT_WIDTH,
         );
         if let Some(index) = picked.picked {
-            clock.signal = sources[index].clone();
+            clock.signal = names[index].clone();
         }
         bar_label(ui, "at");
-        let volts = FieldUnit::new("V");
+        let unit = sources
+            .iter()
+            .find(|source| source.name == clock.signal)
+            .map_or("", |source| &source.unit);
+        let unit = FieldUnit::new(unit);
         let typed = quantity(
             "clock-threshold",
             "Clock threshold",
             Some(clock.threshold),
-            &volts,
+            &unit,
         )
         .show(ui, |_| Ok(()));
         if let Some(Some(threshold)) = refused.note(typed) {
@@ -358,7 +376,7 @@ fn display_menu(
     ui: &mut Ui,
     eye: &EyeDiagramState,
     settings: &mut EyeSettings,
-    sources: &[String],
+    (signal, sources): (&EyeSignal, &[EyeSignal]),
     fold: Fold,
     mask_file: &mut Option<MaskFile>,
 ) {
@@ -393,7 +411,7 @@ fn display_menu(
                         rate_select(ui, settings);
                         ui.end_row();
                     }
-                    mask_rows(ui, eye, settings, mask_file);
+                    mask_rows(ui, eye, settings, signal, mask_file);
                 });
         });
 }
@@ -404,13 +422,14 @@ fn mask_rows(
     ui: &mut Ui,
     eye: &EyeDiagramState,
     settings: &mut EyeSettings,
+    signal: &EyeSignal,
     mask_file: &mut Option<MaskFile>,
 ) {
     bar_label(ui, "Mask");
     ui.checkbox(&mut settings.show_mask, "Draw and test");
     ui.end_row();
 
-    let (intervals, volts) = (FieldUnit::new("UI"), FieldUnit::new("V"));
+    let (intervals, level) = (FieldUnit::new("UI"), FieldUnit::new(&signal.unit));
     let mask = &mut settings.mask;
     bar_label(ui, "Shape");
     let names: Vec<String> = MaskShape::ALL
@@ -453,7 +472,7 @@ fn mask_rows(
             if let Some(Some(width)) = refused.note(typed) {
                 mask.width_ui = width;
             }
-            let typed = quantity("mask-height", "Mask height", mask.height, &volts)
+            let typed = quantity("mask-height", "Mask height", mask.height, &level)
                 .may_be_empty("auto")
                 .show(ui, |height| {
                     EyeMask {
@@ -502,13 +521,15 @@ fn mask_rows(
         if let Some(offset) = refused.note(typed) {
             mask.offset_ui = offset.unwrap_or(0.0);
         }
+        let nothing = format!("0 {}", signal.unit);
+        let nothing = nothing.trim_end();
         let typed = quantity(
             "mask-offset-v",
             "Mask offset in level",
             Some(mask.offset_v),
-            &volts,
+            &level,
         )
-        .may_be_empty("0 V")
+        .may_be_empty(nothing)
         .show(ui, |_| Ok(()));
         if let Some(offset) = refused.note(typed) {
             mask.offset_v = offset.unwrap_or(0.0);

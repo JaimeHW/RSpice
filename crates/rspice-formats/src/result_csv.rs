@@ -113,7 +113,7 @@ fn csv_measurement(value: Option<f64>) -> String {
 }
 
 /// Encode measurements and the acquisition/timebase context selected by the
-/// caller. `opening_ber` is the error rate the total jitter and the
+/// caller, of the eye of `signal`, whose levels are in `unit`. `opening_ber` is the error rate the total jitter and the
 /// horizontal opening are read at.
 ///
 /// A fraction is named a fraction and every dimensioned figure carries its
@@ -122,6 +122,7 @@ fn csv_measurement(value: Option<f64>) -> String {
 /// is empty where the eye has no random noise to estimate one from, and
 /// `estimated_ber_basis` says which.
 pub fn encode_eye_measurements_csv(
+    (signal, unit): (&str, &str),
     acquisitions: usize,
     unit_intervals: u32,
     unit_interval_source: &str,
@@ -130,7 +131,9 @@ pub fn encode_eye_measurements_csv(
 ) -> String {
     let fit = m.bathtub.fit.as_ref();
     let exact = |value: f64| format!("{value:.17e}");
+    let area = format!("{unit}*UI");
     let mut rows: Vec<(String, String, &str)> = vec![
+        ("signal".into(), csv_text(signal), ""),
         ("acquisitions".into(), acquisitions.to_string(), ""),
         ("unit_intervals".into(), unit_intervals.to_string(), ""),
         ("data_rate".into(), exact(m.data_rate), "b/s"),
@@ -140,12 +143,16 @@ pub fn encode_eye_measurements_csv(
             csv_text(unit_interval_source),
             "",
         ),
-        ("eye_height".into(), exact(m.eye_height), "V"),
+        ("eye_height".into(), exact(m.eye_height), unit),
         ("eye_width".into(), exact(m.eye_width), "UI"),
-        ("eye_area".into(), exact(m.eye_area), "V*UI"),
-        ("vertical_margin".into(), exact(m.vertical_margin), "V"),
+        (
+            "eye_area".into(),
+            exact(m.eye_area),
+            area.trim_start_matches('*'),
+        ),
+        ("vertical_margin".into(), exact(m.vertical_margin), unit),
         ("horizontal_margin".into(), exact(m.horizontal_margin), "UI"),
-        ("amplitude".into(), csv_measurement(m.amplitude), "V"),
+        ("amplitude".into(), csv_measurement(m.amplitude), unit),
         ("rise_time".into(), csv_measurement(m.rise_time), "s"),
         ("fall_time".into(), csv_measurement(m.fall_time), "s"),
         ("jitter_pp".into(), exact(m.jitter_pp), "s"),
@@ -175,7 +182,7 @@ pub fn encode_eye_measurements_csv(
         (
             "crossing_level".into(),
             csv_measurement(m.crossing_level),
-            "V",
+            unit,
         ),
         (
             "crossing_fraction".into(),
@@ -197,19 +204,19 @@ pub fn encode_eye_measurements_csv(
         ),
     ];
     for (index, level) in m.levels.iter().enumerate() {
-        rows.push((format!("level_{index}_mean"), exact(level.mean), "V"));
-        rows.push((format!("level_{index}_sigma"), exact(level.sigma), "V"));
+        rows.push((format!("level_{index}_mean"), exact(level.mean), unit));
+        rows.push((format!("level_{index}_sigma"), exact(level.sigma), unit));
     }
     for (index, opening) in m.openings.iter().enumerate() {
         rows.push((
             format!("opening_{index}_threshold"),
             exact(opening.threshold),
-            "V",
+            unit,
         ));
         rows.push((
             format!("opening_{index}_height"),
             exact(opening.height),
-            "V",
+            unit,
         ));
         rows.push((format!("opening_{index}_width"), exact(opening.width), "UI"));
         rows.push((
@@ -288,13 +295,14 @@ mod tests {
             ..Default::default()
         };
         let text = encode_eye_measurements_csv(
+            ("OUT", "V"),
             3,
             2,
             "auto from 6 edges (low confidence)",
             &measurements,
             1e-12,
         );
-        assert!(text.contains("acquisitions,3,\nunit_intervals,2,\n"));
+        assert!(text.contains("\nsignal,OUT,\nacquisitions,3,\nunit_intervals,2,\n"));
         assert!(text.contains("unit_interval_source,auto from 6 edges (low confidence),\n"));
         assert!(text.contains("rise_time,,s\nfall_time,-0.00000000000000000e0,s\n"));
         // A fraction is named a fraction; the area has its unit.

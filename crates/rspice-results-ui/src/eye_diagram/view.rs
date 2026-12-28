@@ -10,6 +10,7 @@
 use egui::Ui;
 
 use super::EyeDiagramState;
+use super::state::EyeSignal;
 use crate::eye_diagram::{BerEstimate, EyeData, EyeMeasurements, EyeTimebaseProvenance};
 use crate::fft::view::columns::{Fitting, fitted};
 use crate::presentation::{DECIBEL_PLACES, PlotView, fixed_places};
@@ -147,7 +148,7 @@ const BATHTUB_FLOOR: f64 = 1e-18;
 pub fn show(
     ui: &mut Ui,
     eye: &EyeDiagramState,
-    source: &str,
+    signal: &EyeSignal,
     view: PlotView,
     texture: &mut Option<EyeTexture>,
     cache: &mut plot::DecimationCache,
@@ -159,7 +160,7 @@ pub fn show(
     let c = t.color;
 
     if eye.data.traces.is_empty() {
-        let hint = unavailable_hint(eye, source).unwrap_or_else(|| {
+        let hint = unavailable_hint(eye, &signal.name).unwrap_or_else(|| {
             "No eye yet — the eye folds the active transient at the bit period".to_owned()
         });
         well_hint(ui, &hint);
@@ -209,7 +210,7 @@ pub fn show(
             data.traces.len()
         )
     };
-    let mut spec = PlotSpec::new(x_axis, XScale::Linear, Axis::linear(y0, y1, "V"))
+    let mut spec = PlotSpec::new(x_axis, XScale::Linear, Axis::linear(y0, y1, &signal.unit))
         .accessible_name("Eye diagram")
         .accessible_detail(&accessible_detail)
         .with_significant_digits(significant_digits);
@@ -325,7 +326,7 @@ pub fn show(
     out
 }
 
-/// The volts the eye opens on: the signal's swing with room around it.
+/// The levels the eye opens on: the signal's swing with room around it.
 #[must_use]
 pub fn opening_levels(data: &EyeData) -> (f64, f64) {
     let swing = (data.v_high - data.v_low).abs().max(1e-9);
@@ -657,12 +658,17 @@ fn accumulate_line(
 // ---------------------------------------------------------------------------
 
 /// Eye metrics + mask verdict.
-pub fn right_panel(ui: &mut Ui, eye: &EyeDiagramState, source: &str, significant_digits: usize) {
+pub fn right_panel(
+    ui: &mut Ui,
+    eye: &EyeDiagramState,
+    signal: &EyeSignal,
+    significant_digits: usize,
+) {
     section_header(ui, "Eye", None);
     if eye.data.traces.is_empty() {
         crate::presentation::panel_note(
             ui,
-            &unavailable_hint(eye, source).unwrap_or_else(|| {
+            &unavailable_hint(eye, &signal.name).unwrap_or_else(|| {
                 "Metrics appear once the eye is built from the transient.".to_owned()
             }),
         );
@@ -670,6 +676,7 @@ pub fn right_panel(ui: &mut Ui, eye: &EyeDiagramState, source: &str, significant
     }
     let rows = metric_rows(
         &eye.measurements,
+        &signal.unit,
         eye.settings().opening_ber,
         significant_digits,
     );
@@ -724,10 +731,12 @@ fn metrics_table(ui: &mut Ui, id: &str, rows: &[(String, String)]) {
 
 /// The eye's figures at the reader's significant digits, each in its unit:
 /// the levels and their spread, the opening, the edges, S/N, Q and the error
-/// rate it implies, and the jitter, measured and separated by the fit.
+/// rate it implies, and the jitter, measured and separated by the fit. Levels
+/// are in `level_unit`, the signal's own.
 #[must_use]
 pub fn metric_rows(
     m: &EyeMeasurements,
+    level_unit: &str,
     rate: f64,
     significant_digits: usize,
 ) -> Vec<(String, String)> {
@@ -747,23 +756,23 @@ pub fn metric_rows(
         } else {
             format!("Level {index}")
         };
-        rows.push((name.clone(), value(level.mean, "V")));
-        rows.push((format!("{name} σ"), value(level.sigma, "V")));
+        rows.push((name.clone(), value(level.mean, level_unit)));
+        rows.push((format!("{name} σ"), value(level.sigma, level_unit)));
     }
     rows.push((
         "Amplitude".to_owned(),
-        or_unmeasured(m.amplitude, |amplitude| value(amplitude, "V")),
+        or_unmeasured(m.amplitude, |amplitude| value(amplitude, level_unit)),
     ));
     if m.openings.len() > 1 {
         for (index, opening) in m.openings.iter().enumerate() {
             rows.push((
                 format!("Opening {index} height"),
-                value(opening.height, "V"),
+                value(opening.height, level_unit),
             ));
             rows.push((format!("Opening {index} width"), value(opening.width, "UI")));
         }
     } else {
-        rows.push(("Eye height".to_owned(), value(m.eye_height, "V")));
+        rows.push(("Eye height".to_owned(), value(m.eye_height, level_unit)));
         rows.push(("Eye width".to_owned(), value(m.eye_width, "UI")));
         rows.push((
             "Crossing".to_owned(),
@@ -871,7 +880,7 @@ mod tests {
             rise_time: Some(9.6e-12),
             ..Default::default()
         };
-        let rows = metric_rows(&measurements, 1e-12, 4);
+        let rows = metric_rows(&measurements, "V", 1e-12, 4);
         let row = |rows: &[(String, String)], name: &str| {
             rows.iter()
                 .find(|row| row.0 == name)
@@ -879,9 +888,11 @@ mod tests {
                 .expect("the row is listed")
         };
         assert_eq!(row(&rows, "Eye height"), "1.490 V");
+        let current = metric_rows(&measurements, "A", 1e-12, 4);
+        assert_eq!(row(&current, "Eye height"), "1.490 A");
         assert_eq!(row(&rows, "Rise 20–80"), "9.600 ps");
         assert_eq!(
-            row(&metric_rows(&measurements, 1e-12, 3), "Eye height"),
+            row(&metric_rows(&measurements, "V", 1e-12, 3), "Eye height"),
             "1.49 V",
             "three digits keep all three"
         );

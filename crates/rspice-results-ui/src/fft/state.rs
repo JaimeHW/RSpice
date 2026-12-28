@@ -40,6 +40,8 @@ pub enum FftFailure {
 #[derive(Debug, Clone)]
 pub struct FftSourceCache {
     pub name: String,
+    /// The unit the source is in; empty where nothing states one.
+    pub unit: String,
     pub samples: Arc<Vec<f64>>,
     pub sample_rate: f64,
     /// The record the samples were taken over, `[start, stop)` in seconds.

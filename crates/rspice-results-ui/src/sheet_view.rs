@@ -74,7 +74,8 @@ pub enum SheetContent {
     Spectrum(Box<FftState>),
     Coefficients(Box<HarmonicBalanceModel>, CoefficientSettings),
     PhaseNoise(Vec<PhaseNoiseCurve>, PhaseNoiseSettings),
-    Eye(Box<EyeDiagramState>),
+    /// The eye, and the unit of the signal it folds.
+    Eye(Box<EyeDiagramState>, String),
     Histogram(Box<HistogramSheet>),
     Population(Arc<PopulationData>),
     Nyquist(Arc<NyquistData>, NyquistStability),

@@ -10,6 +10,8 @@ use crate::state::{
     ActiveViewer, AnalysisType, RunEvent, SharedWaveformValues, SpecializedViewerCacheProvenance,
 };
 use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
+use rspice_results::calculator::retained::operand_unit;
+use rspice_results::fft::source::named_signal;
 use rspice_results::waveform::HeldColumn;
 use rspice_results_ui::eye_diagram::{
     EyeData, EyeDataBuilder, EyeFold, EyeTimebase, EyeTimebaseProvenance, centring_delay,
@@ -54,6 +56,7 @@ pub struct PendingDerivedViewTask {
 struct DerivedWaveformSource {
     analysis: SpecializedViewerCacheProvenance,
     source_name: String,
+    source_unit: String,
     time: SharedWaveformValues,
     values: SharedWaveformValues,
     fft_options: FftInputOptions,
@@ -186,7 +189,7 @@ impl SimulationController {
         // already-have-data shortcut below.
         // The same holds for the signal and the clock it is folded by.
         if let Some(analysis) = Self::active_transient_analysis_key(state.model()) {
-            let requested = state.eye_fold_for(analysis);
+            let requested = Self::eye_fold_asked_for(state, analysis);
             if !eye_answers_fold(
                 state.viewer_reading().eye_timebase.as_ref(),
                 self.transient_post.eye_fold.as_ref(),
@@ -225,7 +228,9 @@ impl SimulationController {
             return DerivedViewerLoadState::Loading;
         }
 
-        let Some(source) = Self::current_transient_waveform_source(state) else {
+        let Some(source) =
+            Self::current_transient_waveform_source(state, DerivedViewKind::EyeDiagram)
+        else {
             self.transient_post.eye_loaded = Some(LoadedDerivedView {
                 analysis: active_analysis,
                 availability: DerivedViewAvailability::Unavailable,
@@ -278,7 +283,8 @@ impl SimulationController {
             return DerivedViewerLoadState::Loading;
         }
 
-        let Some(source) = Self::current_transient_waveform_source(state) else {
+        let Some(source) = Self::current_transient_waveform_source(state, DerivedViewKind::Fft)
+        else {
             self.transient_post.fft_loaded = Some(LoadedDerivedView {
                 analysis: active_analysis,
                 availability: DerivedViewAvailability::Unavailable,
@@ -296,7 +302,7 @@ impl SimulationController {
     /// `state` before it returns, for a reader that has no next frame to take
     /// it in.
     pub fn prepare_transient_view_here(state: &mut impl ViewerHost, view: DerivedViewKind) {
-        let Some(source) = Self::current_transient_waveform_source(state) else {
+        let Some(source) = Self::current_transient_waveform_source(state, view) else {
             return;
         };
         if view == DerivedViewKind::Fft {
@@ -461,22 +467,42 @@ impl SimulationController {
             .flatten()
     }
 
-    fn current_transient_waveform_source(state: &impl ViewerHost) -> Option<DerivedWaveformSource> {
+    /// What folds the eye of the active result, with the signal it folds by
+    /// the name the run saved it under: the one its sheet names, or the
+    /// spectrum's. Another signal plotted first is another eye.
+    fn eye_fold_asked_for(
+        state: &impl ViewerHost,
+        owner: SpecializedViewerCacheProvenance,
+    ) -> EyeFold {
+        let mut fold = state.eye_fold_for(owner);
+        if let Some(analysis) = state.model().simulation.active_analysis() {
+            let named = fold.source.or_else(|| state.viewer_reading().fft_source);
+            fold.source = named_signal(&analysis.waveforms, named.as_deref())
+                .map(|waveform| waveform.name.clone());
+        }
+        fold
+    }
+
+    /// The record `view` is made of: the spectrum's own signal, or the one
+    /// the eye folds.
+    fn current_transient_waveform_source(
+        state: &impl ViewerHost,
+        view: DerivedViewKind,
+    ) -> Option<DerivedWaveformSource> {
         let analysis = state.model().simulation.active_analysis()?;
         let analysis_key = Self::active_transient_analysis_key(state.model())?;
-        let eye_fold = state.eye_fold_for(analysis_key);
-        // The eye folds the signal its sheet names, or the spectrum's.
-        let preferred_source = eye_fold
-            .source
-            .clone()
-            .or_else(|| state.viewer_reading().fft_source);
-        let (source_name, waveform) =
-            Self::fft_source_waveform_from_state(&analysis.waveforms, preferred_source.as_deref())?;
+        let eye_fold = Self::eye_fold_asked_for(state, analysis_key);
+        let named = match view {
+            DerivedViewKind::EyeDiagram => eye_fold.source.clone(),
+            DerivedViewKind::Fft => state.viewer_reading().fft_source,
+        };
+        let waveform = named_signal(&analysis.waveforms, named.as_deref())?;
         let eye_clock = eye_clock_of(analysis, &eye_fold);
 
         Some(DerivedWaveformSource {
             analysis: analysis_key,
-            source_name,
+            source_name: waveform.name.clone(),
+            source_unit: operand_unit(&waveform.name, Some(waveform.as_ref())).unwrap_or_default(),
             time: waveform.x.clone(),
             values: waveform.y.clone(),
             fft_options: state.fft_input_options(),
@@ -491,8 +517,8 @@ impl SimulationController {
 
     /// Whether the eye folds `analysis` into at least one acquisition, by
     /// the fold the eye sheet makes of the result it shows before it draws:
-    /// the signal `fold` names, else `spectrum_source`, else the first
-    /// voltage the run saved, at `fold`'s bit period and clock. It reads
+    /// the signal `fold` names, else `spectrum_source`, at `fold`'s bit
+    /// period and clock. It reads
     /// the source whole and waits, as the sheet's job does.
     pub fn eye_folds(
         analysis: &crate::state::AnalysisResult,
@@ -502,10 +528,8 @@ impl SimulationController {
         if !Self::analysis_supports_transient_derivation(analysis.analysis_type) {
             return false;
         }
-        let preferred = fold.source.as_deref().or(spectrum_source);
-        let Some((_, waveform)) =
-            Self::fft_source_waveform_from_state(&analysis.waveforms, preferred)
-        else {
+        let named = fold.source.as_deref().or(spectrum_source);
+        let Some(waveform) = named_signal(&analysis.waveforms, named) else {
             return false;
         };
         let clock = eye_clock_of(analysis, fold);
@@ -809,7 +833,7 @@ fn build_fft_prepared_input(
     source: &DerivedWaveformSource,
 ) -> Result<PreparedFftInput, FftInputError> {
     rspice_results_ui::fft::pipeline::prepare_fft_input_from_columns(
-        &source.source_name,
+        (&source.source_name, &source.source_unit),
         &source.time,
         &source.values,
         source.fft_options,
