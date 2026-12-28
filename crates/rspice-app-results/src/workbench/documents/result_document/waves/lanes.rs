@@ -67,7 +67,7 @@ pub(super) fn show_lanes(
     } else {
         CursorPair::default()
     };
-    let response = logic::show_lanes(
+    let response = logic::show_spaced_lanes(
         ui,
         &LaneStackInput {
             rows: &rows,
@@ -91,7 +91,12 @@ pub(super) fn show_lanes(
             expression_rows: &lanes::expression_rows(&specs),
             display_name: &|name| notations.display(name),
         },
+        session.lane_spacing,
+        frame.row_scale,
     );
+    if let Some(spacing) = response.spacing {
+        session.lane_spacing = spacing;
+    }
     if let Some(width) = response.resize_name {
         session.lane_name_width = Some(rspice_results_ui::waves::stack::clamp_name_width(width));
     }

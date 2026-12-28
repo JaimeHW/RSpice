@@ -13,6 +13,19 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 pub(super) const NS: f64 = 1.0e-9;
 
 #[test]
+fn digital_row_fit_uses_spare_height_without_hiding_traces_or_squeezing_analog_panes() {
+    let wanted = 7.0 * LOGIC_ROW_HEIGHT + BUS_ROW_HEIGHT;
+    let fit = LaneSpacing::Fit;
+    assert_eq!(fit.scale(wanted, wanted * 2.0, true), 2.0);
+    assert_eq!(fit.scale(wanted, wanted * 5.0, true), 3.0);
+    assert_eq!(fit.scale(wanted, wanted / 2.0, true), 1.0);
+    assert_eq!(fit.scale(wanted, wanted * 2.0, false), 1.0);
+    assert_eq!(LaneSpacing::Tall.scale(wanted, wanted * 1.5, true), 1.5);
+    assert_eq!(LaneSpacing::Compact.scale(wanted, wanted * 3.0, true), 1.0);
+    assert_eq!(fit.scale(0.0, 100.0, true), 1.0);
+}
+
+#[test]
 fn declared_enums_show_exact_names_and_values_and_honor_reader_overrides() {
     use rspice_results::events::WordCoding;
     use rspice_results::events::packed_word::{PackedKind, PackedLabel, PackedWordLayout};

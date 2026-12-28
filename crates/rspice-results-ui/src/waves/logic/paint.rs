@@ -72,7 +72,9 @@ pub struct LaneLevels {
 
 impl LaneLevels {
     pub fn of(rect: Rect) -> Self {
-        let inset = LEVEL_INSET.min(rect.height() * 0.25);
+        let inset = LEVEL_INSET
+            .max(rect.height() * 0.16)
+            .min(rect.height() * 0.25);
         Self {
             high: rect.top() + inset,
             low: rect.bottom() - inset,

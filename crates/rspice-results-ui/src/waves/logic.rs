@@ -36,6 +36,32 @@ use egui::{Color32, Rect, Sense, Ui, pos2, vec2};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 
+/// Vertical spacing shared by the viewer's digital strips. Fit never makes a
+/// row smaller than the compact hit target or a sparse trace taller than 54 pt.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum LaneSpacing {
+    #[default]
+    Fit,
+    Compact,
+    Comfortable,
+    Tall,
+}
+
+impl LaneSpacing {
+    pub(super) fn scale(self, wanted: f32, cap: f32, digital_only: bool) -> f32 {
+        if wanted <= 0.0 || cap <= wanted {
+            return 1.0;
+        }
+        let limit = match self {
+            Self::Fit if digital_only => 3.0,
+            Self::Fit | Self::Compact => 1.0,
+            Self::Comfortable => 1.75,
+            Self::Tall => 2.5,
+        };
+        (cap / wanted).min(limit)
+    }
+}
+
 /// Height of a logic lane's row, in points.
 pub const LOGIC_ROW_HEIGHT: f32 = 18.0;
 /// Height of a bus lane's row: a word label needs a little more than a level.
@@ -178,6 +204,8 @@ pub struct LaneStackResponse {
     pub remove_expression: Option<usize>,
     /// The name column's new width, while the reader drags its edge.
     pub resize_name: Option<f32>,
+    /// Change the vertical spacing across the viewer.
+    pub spacing: Option<LaneSpacing>,
 }
 
 /// The time mapping of a lane stack occupying `rect`.
@@ -294,7 +322,14 @@ fn paint_gutter(
     readout: Option<&str>,
     tokens: &Tokens,
 ) -> Option<Rect> {
-    let font = theme::mono(tokens::FS_MICRO, FontWeight::Regular);
+    let font = theme::mono(
+        if row.height() >= 26.0 {
+            tokens::FS_1
+        } else {
+            tokens::FS_MICRO
+        },
+        FontWeight::Regular,
+    );
     let painter = ui.painter();
     if let Some(readout) = readout {
         let width = (columns.value_right - columns.value_left - 2.0 * GUTTER_PAD).max(0.0);
@@ -375,8 +410,18 @@ pub fn name_column_grip(ui: &Ui, rect: Rect, name_width: f32, id: egui::Id) -> O
 
 /// Draw the lane stack into the next `stack_height(rows)` points of `ui`.
 pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse {
+    show_spaced_lanes(ui, input, LaneSpacing::Compact, 1.0)
+}
+
+/// Draw rows scaled to the height reserved by the strip, including all bus bits.
+pub fn show_spaced_lanes(
+    ui: &mut Ui,
+    input: &LaneStackInput<'_>,
+    spacing: LaneSpacing,
+    scale: f32,
+) -> LaneStackResponse {
     let tokens = Tokens::get(ui.ctx());
-    let height = stack_height(input.rows);
+    let height = stack_height(input.rows) * scale;
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     let map = lane_mapping(rect, input);
@@ -397,8 +442,10 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
 
     let mut top = rect.top();
     for (index, row) in input.rows.iter().enumerate() {
-        let row_rect =
-            Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), row.height()));
+        let row_rect = Rect::from_min_size(
+            pos2(rect.left(), top),
+            vec2(rect.width(), row.height() * scale),
+        );
         if input.selected.contains(&index) {
             ui.painter()
                 .rect_filled(row_rect, 0.0, tokens.color.accent_dim);
@@ -446,8 +493,10 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
                 members,
                 color,
             } => {
-                let main =
-                    Rect::from_min_size(row_rect.min, vec2(row_rect.width(), BUS_ROW_HEIGHT));
+                let main = Rect::from_min_size(
+                    row_rect.min,
+                    vec2(row_rect.width(), BUS_ROW_HEIGHT * scale),
+                );
                 if !members.is_empty() {
                     paint_chevron(
                         ui,
@@ -476,7 +525,10 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
                     )
                     .map(|cell| (cell, shown.clone())),
                 );
-                let style = LaneStyle::new(&tokens, *color);
+                let mut style = LaneStyle::new(&tokens, *color);
+                if main.height() >= 26.0 {
+                    style.font.size = tokens::FS_1;
+                }
                 let lane_rect = Rect::from_x_y_ranges(map.left..=map.right, main.y_range());
                 paint_bus_lane(
                     &lane_painter,
@@ -491,7 +543,7 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
                     for member in members {
                         let member_rect = Rect::from_x_y_ranges(
                             rect.x_range(),
-                            member_top..=member_top + LOGIC_ROW_HEIGHT,
+                            member_top..=member_top + LOGIC_ROW_HEIGHT * scale,
                         );
                         let shown = (input.display_name)(member.name());
                         elided.extend(
@@ -509,12 +561,12 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
                         let member_lane =
                             Rect::from_x_y_ranges(map.left..=map.right, member_rect.y_range());
                         paint_logic_lane(&lane_painter, member_lane, member, &map, &style);
-                        member_top += LOGIC_ROW_HEIGHT;
+                        member_top += LOGIC_ROW_HEIGHT * scale;
                     }
                 }
             }
         }
-        top += row.height();
+        top = row_rect.bottom();
     }
     // The cursors run through the lanes in the colours the panes draw them.
     for (cursor, color) in [
@@ -559,7 +611,9 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
     let pointer_row = response
         .interact_pointer_pos()
         .or_else(|| response.hover_pos())
-        .and_then(|pointer| row_at(input.rows, rect.top(), pointer.y).map(|row| (pointer, row)));
+        .and_then(|pointer| {
+            row_at(input.rows, 0.0, (pointer.y - rect.top()) / scale).map(|row| (pointer, row))
+        });
     if response.clicked()
         && let Some((pointer, (index, member))) = pointer_row
     {
@@ -650,6 +704,20 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
             return;
         };
         lane_menu(ui, input, index, member, &mut output);
+        ui.separator();
+        rspice_ui_kit::widgets::menu_button(ui, "Row height", |ui| {
+            for (choice, label) in [
+                (LaneSpacing::Fit, "Fit digital traces"),
+                (LaneSpacing::Compact, "Compact"),
+                (LaneSpacing::Comfortable, "Comfortable"),
+                (LaneSpacing::Tall, "Tall"),
+            ] {
+                if ui.selectable_label(spacing == choice, label).clicked() {
+                    output.spacing = Some(choice);
+                    ui.close();
+                }
+            }
+        });
     });
     output
 }

@@ -176,6 +176,8 @@ pub trait StackHost {
 /// strip's panes to the pixel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EventLaneFrame {
+    /// Scale for every logic row and expanded bus member.
+    pub row_scale: f32,
     pub x_range: (f64, f64),
     pub left_margin: f32,
     /// The gutter's name column; its value column is the rest of the margin.
@@ -2315,6 +2317,7 @@ fn event_frame(
     (x_domain, gutter): ((f64, f64), Gutter),
 ) -> EventLaneFrame {
     EventLaneFrame {
+        row_scale: 1.0,
         x_range: shared_x_view(host.session(), model.analysis_key).unwrap_or(x_domain),
         left_margin: gutter.width(),
         name_width: gutter.name,
@@ -2393,7 +2396,15 @@ fn event_lane_band(
     if height <= 0.0 {
         return (0.0, unseen);
     }
+    // Spend spare space only after the compact rows fit. The time ruler,
+    // fitted overflow count and scroll range share the same height.
+    let row_scale = host
+        .session()
+        .lane_spacing
+        .scale(wanted, cap, pane_count == 0);
+    let height = (height * row_scale).min(cap);
     let frame = EventLaneFrame {
+        row_scale,
         rows,
         ..event_frame(host, model, domain)
     };

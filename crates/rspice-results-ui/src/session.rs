@@ -1111,6 +1111,8 @@ pub struct ResultViewerState {
     /// it; `None` until they do. One width for every strip, so stacked strips
     /// keep their lanes and panes on one edge.
     pub lane_name_width: Option<f32>,
+    /// The preferred spacing of digital rows, shared across strips.
+    pub lane_spacing: crate::waves::logic::LaneSpacing,
     /// Most-recent-first stable waveform identities the user selected or
     /// revealed, deduplicated and bounded: the browser's Recent scope is this
     /// order.
