@@ -156,9 +156,10 @@ fn a_calculated_voltage_is_a_pwl_source() {
     let mut state = divider();
     plot(&mut state, 0, &[("V(out)*2", true), ("V(out)/V(in)", true)]);
     let run = state.model.simulation.active_run().unwrap();
-    let offered = super::super::pwl::pwl_expressions(state.results_reads(), run.dataset_id, &run.analyses[0])
-        .map(|(expression, _)| expression.text.clone())
-        .collect::<Vec<_>>();
+    let offered =
+        super::super::pwl::pwl_expressions(state.results_reads(), run.dataset_id, &run.analyses[0])
+            .map(|(expression, _)| expression.text.clone())
+            .collect::<Vec<_>>();
     assert_eq!(offered, ["V(out)*2"], "a ratio is no source");
     state
         .model
