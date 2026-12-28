@@ -558,7 +558,9 @@ pub(crate) fn expression_as_lvalue(expression: &Expression) -> Option<DigitalLVa
                 .elements
                 .iter()
                 .map(|element| match element {
-                    ArrayLiteralElement::Value(value) => expression_as_lvalue(value),
+                    ArrayLiteralElement::Value(value) if !value.is_real_member() => {
+                        expression_as_lvalue(value)
+                    }
                     _ => None,
                 })
                 .collect::<Option<Vec<_>>>()?,

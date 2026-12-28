@@ -57,7 +57,7 @@ impl ProcessLowerer<'_> {
         };
         self.scopes.push(Vec::new());
         self.capture_selectors(block, &mut target);
-        let read = target.read_expression();
+        let read = target.read_with_view(operand);
         let (before, after) = if shape.real {
             let left = self.real_expression(block, &read);
             let right = self.real_constant(1.0);
@@ -74,14 +74,7 @@ impl ProcessLowerer<'_> {
             (left, next)
         } else {
             let width = shape.width;
-            let mut left = self.expression(block, &read);
-            // The lvalue strips the internal element cast. Restore it
-            // on the captured read, so an invalid bit index reads zero.
-            if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = operand
-                && matches!(cast.target, crate::ast::IntegralCastTarget::TwoStateElement)
-            {
-                left = self.convert_two_state(block, left);
-            }
+            let left = self.expression(block, &read);
             let right = self.builder.push_leaf(
                 CfgValueType::FourState { width },
                 CfgValueKind::FourStateConstant(FourStateValue::from_u64(width, 1)),
@@ -103,9 +96,31 @@ impl ProcessLowerer<'_> {
             );
             (left, next)
         };
-        self.write(block, &target, after, false);
+        self.write_storage_view(block, &target, after, operand.is_real_member());
         self.scopes.pop();
         if step.prefix { after } else { before }
+    }
+
+    /// A real record member is numeric until the final store into the record.
+    pub(super) fn write_storage_view(
+        &mut self,
+        block: BlockId,
+        target: &DigitalLValue,
+        value: ValueId,
+        real_member: bool,
+    ) {
+        let stored = if real_member {
+            self.builder.push(
+                block,
+                CfgValueType::FourState {
+                    width: REAL_BIT_PATTERN_WIDTH,
+                },
+                CfgValueKind::DigitalRealToBits { input: value },
+            )
+        } else {
+            value
+        };
+        self.write(block, target, stored, false);
     }
 
     pub(super) fn capture_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {

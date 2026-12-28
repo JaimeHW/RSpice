@@ -473,6 +473,75 @@ fn output_copies_and_steps_keep_member_state_conversions() {
 }
 
 #[test]
+fn real_member_steps_and_copy_back_convert_only_at_the_record_boundary() {
+    let source = r#"module m;
+        typedef struct {logic tag; real v; logic signed [3:0] d;} pair_t;
+        pair_t q;
+        logic [63:0] old, updated, copied, converted;
+        logic [7:0] arg, signed_field;
+        logic tag;
+        task automatic bump(inout real n); n=n+4.0; endtask
+        task automatic to_field(output real n); n=-2.5; endtask
+        function automatic logic [7:0] shift(inout logic signed [7:0] n);
+            shift=n; n=n-4;
+        endfunction
+        initial begin
+            q='{1'b1,-3.5,4'd2};
+            old=$realtobits(q.v++);
+            updated=$realtobits(++q.v);
+            bump(q.v);
+            copied=$realtobits(q.v);
+            arg=shift(q.v);
+            converted=$realtobits(q.v);
+            to_field(q.d); signed_field=q.d;
+            tag=q.tag;
+        end
+    endmodule"#;
+    let [old, updated, copied, converted, arg, signed_field, tag] = execute(
+        source,
+        [
+            "old",
+            "updated",
+            "copied",
+            "converted",
+            "arg",
+            "signed_field",
+            "tag",
+        ],
+    );
+    let bits = |n: f64| format!("{:064b}", n.to_bits());
+    assert_eq!(
+        [old, updated, copied, converted],
+        [-3.5, -1.5, 2.5, -1.0].map(bits)
+    );
+    assert_eq!([arg, signed_field, tag], ["00000011", "11111101", "1"]);
+}
+
+#[test]
+fn real_member_storage_is_hidden_from_concatenations_and_explicit_conversions() {
+    for statement in [
+        "put({q.v,q.tag});",
+        "put({q.tag,{q.v}});",
+        "{q.v,q.tag}='0;",
+        "bits={q.v,q.tag};",
+        "put($bitstoreal(bits[63:0]));",
+    ] {
+        let src = format!(
+            "module m; typedef struct {{logic tag; real v;}} t;
+            t q; logic [64:0] bits; task automatic put(output logic [64:0] arg); arg=2; endtask
+            initial begin {statement} end endmodule"
+        );
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), src)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
 fn explicit_casts_of_members_still_cannot_be_written() {
     for statement in ["v=++signed'(q.d);", "put(bit'(q.d));", "put(4'(q.d));"] {
         let src = format!(

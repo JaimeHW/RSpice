@@ -369,6 +369,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     IntegralCastTarget::Time => (64, false),
                     IntegralCastTarget::TwoStateElement => (operand.width, false),
                     IntegralCastTarget::SignedMember => (operand.width, true),
+                    IntegralCastTarget::RealMember => (0, true),
                     IntegralCastTarget::Signing(signed) => (operand.width.max(1), *signed),
                     IntegralCastTarget::Width(width) => bits::named_cast(lowerer, width)
                         .map_or_else(
@@ -379,7 +380,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                 Shape {
                     width,
                     signed: cast.signing.map_or(signed, |s| s.is_signed()),
-                    real: false,
+                    real: expression.is_real_member(),
                 }
             }
             Expression::ArrayLiteral(value) => Shape {
@@ -1751,6 +1752,19 @@ pub(super) fn lower_prepared(
                 pending.push(Work::Expression(block, &value.left, Mode::Operand(context)));
             }
             Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+                if matches!(cast.target, IntegralCastTarget::RealMember) {
+                    push_unary(
+                        &mut pending,
+                        block,
+                        Operation::BitsToReal,
+                        &cast.operand,
+                        Mode::Operand(Context {
+                            width: REAL_BIT_PATTERN_WIDTH,
+                            signed: false,
+                        }),
+                    );
+                    continue;
+                }
                 let operand = shapes.get(&cast.operand);
                 let named = match &cast.target {
                     IntegralCastTarget::Width(width) => bits::named_cast(lowerer, width),

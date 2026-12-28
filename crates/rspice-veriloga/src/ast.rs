@@ -1889,6 +1889,11 @@ pub enum Expression {
 }
 
 impl Expression {
+    pub(crate) fn is_real_member(&self) -> bool {
+        matches!(self, Self::Digital(DigitalExpr::IntegralCast(cast))
+            if matches!(cast.target, IntegralCastTarget::RealMember))
+    }
+
     pub fn span(&self) -> Span {
         match self {
             Expression::Number(n) => n.span,
@@ -3446,13 +3451,18 @@ pub enum IntegralCastTarget {
     /// A member read retains the signedness of its declaration after
     /// flattening to an unsigned slice. The selected storage is writable.
     SignedMember,
+    /// A real field viewed through its writable IEEE 754 storage.
+    RealMember,
     /// A constant positive size. Keep the operand's signedness.
     Width(Box<Expression>),
 }
 
 impl IntegralCastTarget {
     pub(crate) fn is_storage_view(&self) -> bool {
-        matches!(self, Self::TwoStateElement | Self::SignedMember)
+        matches!(
+            self,
+            Self::TwoStateElement | Self::SignedMember | Self::RealMember
+        )
     }
 
     pub(crate) fn apply(self, value: Expression) -> Expression {
@@ -4104,6 +4114,18 @@ pub enum DigitalLValue {
 }
 
 impl DigitalLValue {
+    /// Retain the declared type of a member after capturing its selectors.
+    pub(crate) fn read_with_view(&self, source: &Expression) -> Expression {
+        let read = self.read_expression();
+        if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = source
+            && cast.target.is_storage_view()
+        {
+            cast.target.clone().apply(read)
+        } else {
+            read
+        }
+    }
+
     /// The expression that reads exactly what an assignment target writes.
     pub(crate) fn read_expression(&self) -> Expression {
         match self {

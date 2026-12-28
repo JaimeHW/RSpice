@@ -11,9 +11,7 @@ use super::super::digital::{
     DigitalRoutineStorage, DigitalScopeKind,
 };
 use super::*;
-use crate::ast::{
-    DigitalExpr, DigitalRoutineType, DigitalRoutineValueKind, DigitalTaskEnable, PortDirection,
-};
+use crate::ast::{DigitalRoutineType, DigitalRoutineValueKind, DigitalTaskEnable, PortDirection};
 use crate::semantic::AnalyzedDigitalRoutine;
 use std::collections::BTreeMap;
 
@@ -1063,14 +1061,7 @@ impl ProcessLowerer<'_> {
         if !capture {
             return Some(self.routine_argument(block, shape, argument));
         }
-        // A captured coordinate replaces only the selector. Restore the
-        // element's declared type before conversion to the formal.
-        let mut read = target.read_expression();
-        if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = argument
-            && cast.target.is_storage_view()
-        {
-            read = cast.target.clone().apply(read);
-        }
+        let read = target.read_with_view(argument);
         Some(self.routine_argument(block, shape, &read))
     }
 
@@ -1125,7 +1116,7 @@ impl ProcessLowerer<'_> {
                 self.scopes.push(Vec::new());
             }
             args.extend(self.output_argument(block, *direction, *shape, argument, &mut target));
-            outputs.push((*shape, target));
+            outputs.push((*shape, target, argument.is_real_member()));
         }
         let returned = self.builder.push(
             block,
@@ -1194,7 +1185,7 @@ impl ProcessLowerer<'_> {
                 self.scopes.push(Vec::new());
             }
             args.extend(self.output_argument(block, *direction, *shape, argument, &mut target));
-            outputs.push((*shape, target));
+            outputs.push((*shape, target, argument.is_real_member()));
         }
         let ret = self.suspend(
             block,
@@ -1243,11 +1234,11 @@ impl ProcessLowerer<'_> {
     /// The return buffer belongs to the most recent completed routine.
     /// Snapshot it into SSA before writing any target. Evaluating a task
     /// target can itself call another function with output arguments.
-    fn copy_back(&mut self, copy: BlockId, outputs: &[(RoutineShape, DigitalLValue)]) {
+    fn copy_back(&mut self, copy: BlockId, outputs: &[(RoutineShape, DigitalLValue, bool)]) {
         let values: Vec<_> = outputs
             .iter()
             .enumerate()
-            .map(|(index, (shape, _))| {
+            .map(|(index, (shape, ..))| {
                 self.builder.push(
                     copy,
                     shape.value_type(),
@@ -1257,8 +1248,9 @@ impl ProcessLowerer<'_> {
                 )
             })
             .collect();
-        for ((shape, target), value) in outputs.iter().zip(values) {
-            let value = if shape.real == self.lvalue_is_real(target) {
+        for ((shape, target, real_member), value) in outputs.iter().zip(values) {
+            let target_real = *real_member || self.lvalue_is_real(target);
+            let value = if shape.real == target_real {
                 value
             } else if shape.real {
                 let width = self.lvalue_width(target);
@@ -1280,13 +1272,13 @@ impl ProcessLowerer<'_> {
                     },
                 )
             };
-            let value = if shape.real || self.lvalue_is_real(target) {
+            let value = if shape.real || target_real {
                 value
             } else {
                 let width = self.lvalue_width(target);
                 self.resize(copy, value, width, shape.signed)
             };
-            self.write(copy, target, value, false);
+            self.write_storage_view(copy, target, value, *real_member);
         }
     }
 }

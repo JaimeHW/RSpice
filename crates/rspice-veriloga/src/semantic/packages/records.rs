@@ -73,7 +73,9 @@ impl Member {
         } else {
             self.target(span).read_expression()
         };
-        if self.field.kind == PackedKind::Real {
+        if self.field.kind == PackedKind::Real && self.index.is_none() {
+            IntegralCastTarget::RealMember.apply(raw)
+        } else if self.field.kind == PackedKind::Real {
             real_conversion("$bitstoreal", raw)
         } else if self.field.signed {
             IntegralCastTarget::SignedMember.apply(raw)
