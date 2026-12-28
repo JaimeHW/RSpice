@@ -131,7 +131,7 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 239](src/canonical_ir/metadata.rs) and
+[canonical IR 240](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 28, emitter 94](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
@@ -148,7 +148,7 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Analog branches | A [switch](#switch-branches-and-loops) can open or impose a zero voltage. A runtime loop may sum several fixed branches. | [Device stamps](tests/branch_matrix.rs), [circuit solutions](../rspice-core/tests/veriloga/branch_sources.rs) |
 | Mixed events | An analog block can sample [selected and computed digital expressions](#mixed-event-controls). | [Bit edges and retries](../rspice-core/tests/veriloga/analog_event_subscriptions.rs), [hierarchy and indexing](../rspice-core/tests/veriloga/analog_change_events.rs) |
 | Digital timing | The IEEE 1364-2005 subset includes conditional and edge-sensitive `specify` paths and pulse limits. [SDF annotation](#sdf-annotation) can change delays and timing checks. | [Paths](../rspice-core/src/xspice/verilog/tests/specify.rs), [SDF](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
-| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports, real and integral nettypes and four-state `logic` declarations. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
+| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports, real, integral and fixed record nettypes and four-state `logic` declarations. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
 | Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can carry X and Z. | [Numeric](tests/digital_process_execution.rs), [four-state](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 | Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs), [supplies](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
 | Bias and transient | `.op` settles the coupled circuit at time zero. `.dc` carries discrete state between points unless `RESTART=YES`. `.tran` advances events. | [DC latch](../rspice-core/tests/veriloga/mixed_dc_sweep_state.rs), [bus run](../rspice-cli/tests/veriloga_diagnostics.rs) |
@@ -785,6 +785,29 @@ mode used for each group.
   of side effects and independent of the design's state. Resolution has
   a per-call limit of 262,144 basic blocks plus 128 per driver, capped at
   16,777,216. Exceeding it ends the run with an error.
+* A fixed unpacked record may contain `real` and fixed integral fields.
+  For example, declare `typedef struct { real v; bit valid; } sample_t;`,
+  then `nettype sample_t link_t;`. Drive `link_t n;` with a whole value,
+  such as `assign n = '{1.2, 1'b1};`, and read `n.v` or `n.valid`.
+  Positional and named assignment patterns, copies of the same declared
+  type, and resolution functions on `sample_t d[]` are supported. Define
+  the record once and reuse it. Another declaration with the same fields
+  is a different type. Nested records, array fields, packed real fields
+  and partial net drivers are unsupported.
+  In a mixed transient, use `.esave x1.n.v` for one field or `.esave x1.n`
+  for all fields. Each real member gives one numeric trace. Integral fields
+  retain their declared bounds and signedness. All members refer back to
+  the same declaration and drivers.
+* The [Thevenin example](../rspice-core/tests/veriloga/fixtures/thevenin.sv)
+  combines active branches using conductance in siemens. Positive injected
+  current in amperes flows into the node. Each active branch needs finite
+  values and positive resistance in ohms. An inactive branch is open.
+  Unknown enables, flagged inputs and invalid active branches set
+  `invalid` and clear `active`. A floating result has both flags clear.
+  The voltage in volts is meaningful only when active. Use an explicit
+  [sampled bridge](../rspice-core/tests/veriloga/authored_connect_modules.rs)
+  to drive a loaded electrical node. The resolver alone cannot account
+  for a continuous load, feedback or stored charge.
 * An omitted ANSI input with a constant default gets its value after
   parameter specialization. An explicit `.name()` leaves it disconnected.
   A matching declaration in `.*` takes precedence over the default.
