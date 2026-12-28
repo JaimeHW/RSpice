@@ -1041,26 +1041,40 @@ impl ZiFilter {
         if time <= self.ramp_start_time {
             return Ok(self.ramp_start_value);
         }
-        let fraction = (time - self.ramp_start_time) / (self.ramp_end_time - self.ramp_start_time);
-        // Form the convex combination exactly before the single final
-        // IEEE-754 rounding.  `start + f * (end - start)` overflows its
-        // subtraction for opposite-sign finite endpoints such as ±MAX even
-        // when the mathematical interpolant is finite.
-        let output = checked_sum_products_binary(
+        let start = self.ramp_start_value;
+        let end = self.held;
+        if start == end {
+            return Ok(end);
+        }
+        let elapsed = time - self.ramp_start_time;
+        let remaining = self.ramp_end_time - time;
+        let duration = self.ramp_end_time - self.ramp_start_time;
+        // Reconstruct the smaller operand of each time difference to
+        // verify it was exact before using the short weighted sum.
+        if time - elapsed == self.ramp_start_time
+            && self.ramp_end_time - remaining == time
+            && self.ramp_end_time - duration == self.ramp_start_time
+            && let Some(value) = crate::arithmetic::certified_sum_products(
+                [(start, remaining), (end, elapsed)].into_iter(),
+                duration,
+            )
+        {
+            return Ok(value);
+        }
+        // Recover cancellation, extreme products and rounded time
+        // differences directly from the original arguments.
+        checked_sum_products_ratio(
             [
-                (self.ramp_start_value, 1.0 - fraction),
-                (self.held, fraction),
+                (start, self.ramp_end_time),
+                (-start, time),
+                (end, time),
+                (-end, self.ramp_start_time),
             ]
             .into_iter(),
+            [(self.ramp_end_time, 1.0), (self.ramp_start_time, -1.0)].into_iter(),
             "Zi transition output",
-        )?;
-        if output.is_finite() {
-            Ok(output)
-        } else {
-            Err(ZiFilterError::InvalidEvaluation(
-                "non-finite output during Zi transition".into(),
-            ))
-        }
+            false,
+        )
     }
 
     fn next_ramp_corner_after(&self, time: f64) -> Option<f64> {
@@ -1323,13 +1337,6 @@ where
 {
     crate::arithmetic::sum_products_ratio(numerator_terms, denominator_terms)
         .map_err(|error| arithmetic_error(error, context, singular_dc))
-}
-
-fn checked_sum_products_binary<I>(terms: I, context: &str) -> Result<f64, ZiFilterError>
-where
-    I: Iterator<Item = (f64, f64)> + Clone,
-{
-    crate::arithmetic::sum_products(terms).map_err(|error| arithmetic_error(error, context, false))
 }
 
 fn arithmetic_error(
@@ -2002,6 +2009,26 @@ mod tests {
             "got: {error}"
         );
         assert!(!underresolved.sampling_now());
+    }
+
+    #[test]
+    fn ramp_preserves_cancellation_and_tiny_recoverable_weights() {
+        let mut filter = ZiFilter::new(vec![1.], vec![1.], 4.).unwrap();
+        filter.eval(-1e300, 0., true).unwrap();
+        filter.commit(0.).unwrap();
+        filter.eval_with_transition(2e300, 4., true, 3.).unwrap();
+        filter.commit(4.).unwrap();
+        assert_eq!(filter.eval(0., 5., true).unwrap(), 0.);
+
+        let mut filter = ZiFilter::new(vec![1.], vec![1.], 2f64.powi(1000)).unwrap();
+        filter
+            .eval_with_transition(2f64.powi(900), 0., true, 2f64.powi(999))
+            .unwrap();
+        filter.commit(0.).unwrap();
+        assert_eq!(
+            filter.eval(0., 2f64.powi(-100), true).unwrap(),
+            2f64.powi(-199)
+        );
     }
 
     #[test]

@@ -547,16 +547,20 @@ pub fn sum_products<I>(terms: I) -> Result<f64, ArithmeticError>
 where
     I: Iterator<Item = (f64, f64)> + Clone,
 {
-    match certified_sum_products(terms.clone()) {
+    match certified_sum_products(terms.clone(), 1.0) {
         Some(sum) => Ok(sum),
         None => exact_sum_products(terms),
     }
 }
 
-/// [`sum_products`] in binary64 pairs, when their error bound proves the
-/// rounding: the sum of a product or two, or of terms that don't cancel to
-/// their last digits. `None` leaves the sum to the exact engine.
-fn certified_sum_products(terms: impl Iterator<Item = (f64, f64)>) -> Option<f64> {
+/// Divide a sum of products by a finite positive divisor in binary64 pairs.
+/// Return a result only if the error bound proves the rounding. Otherwise
+/// leave the quotient to the exact engine.
+pub(crate) fn certified_sum_products(
+    terms: impl Iterator<Item = (f64, f64)>,
+    divisor: f64,
+) -> Option<f64> {
+    debug_assert!(divisor.is_finite() && divisor > 0.0);
     // Inside these magnitudes a product's rounding error is itself a
     // binary64 value, and splitting a factor cannot overflow.
     const PRODUCTS: std::ops::Range<f64> = 1e-250..1e250;
@@ -598,13 +602,37 @@ fn certified_sum_products(terms: impl Iterator<Item = (f64, f64)>) -> Option<f64
     }
     if magnitude == 0.0 {
         // Exact cancellation is positive zero.
-        return Some(high + 0.0);
+        let quotient = (high + 0.0) / divisor;
+        return quotient.is_finite().then_some(quotient);
+    }
+    if divisor != 1.0 {
+        // Recover the remainder of high / divisor in the same units as
+        // low. The rounded product is close enough to high for their
+        // subtraction to be exact. Include both errors in the bound.
+        let quotient = high / divisor;
+        let product = quotient * divisor;
+        if !PRODUCTS.contains(&product.abs())
+            || !PRODUCTS.contains(&quotient.abs())
+            || divisor > FACTOR
+        {
+            return None;
+        }
+        let rounded = error_of_product(quotient, divisor, product);
+        let lost = high - product;
+        high = quotient;
+        low += lost;
+        low -= rounded;
+        magnitude += rounded.abs() + lost.abs();
+        errors += 2;
     }
     // Each of the `errors` additions into `low` rounds by at most half an
-    // epsilon of `magnitude`; the rest of the factor covers the rounding of
-    // `magnitude`, of the bound and of its two ends.
+    // epsilon of `magnitude`. The remaining factor covers rounding in
+    // the final division, the magnitude, the bound and both endpoints.
     let bound = 4.0 * f64::from(errors) * f64::EPSILON * magnitude;
-    let (below, above) = (high + (low - bound), high + (low + bound));
+    let (below, above) = (
+        high + (low - bound) / divisor,
+        high + (low + bound) / divisor,
+    );
     (below == above && PRODUCTS.contains(&below.abs())).then_some(below)
 }
 
@@ -1153,6 +1181,7 @@ mod tests {
             state
         };
         let mut certified = 0;
+        let mut quotients = 0;
         for case in 0..60_000 {
             let spread = [2, 20, 60, 400][case % 4];
             let mut terms: Vec<(f64, f64)> = (0..1 + next() % 6)
@@ -1183,19 +1212,35 @@ mod tests {
                 terms.push((sum, -1.0));
             }
             let exact = exact_sum_products(terms.iter().copied()).unwrap();
-            if let Some(sum) = certified_sum_products(terms.iter().copied()) {
+            if let Some(sum) = certified_sum_products(terms.iter().copied(), 1.0) {
                 certified += 1;
                 assert_eq!(sum.to_bits(), exact.to_bits(), "{terms:?}");
             }
+            let divisor = (case as f64 + 0.25) * [1e-12, 0.1, 3., 1e40, 7.][case % 5];
+            if let Some(value) = certified_sum_products(terms.iter().copied(), divisor) {
+                quotients += 1;
+                let reference =
+                    sum_products_ratio(terms.iter().copied(), [(divisor, 1.)].into_iter()).unwrap();
+                assert_eq!(
+                    value.to_bits(),
+                    reference.to_bits(),
+                    "{terms:?} / {divisor}"
+                );
+            }
         }
         assert!(certified > 30_000, "{certified} sums certified");
+        assert!(quotients > 25_000, "{quotients} quotients certified");
+        assert_eq!(
+            certified_sum_products([(1., 1.)].into_iter(), f64::from_bits(1)),
+            None
+        );
         for terms in [
             vec![(f64::NAN, 1.0)],
             vec![(0.0, f64::INFINITY)],
             vec![(f64::MAX, 2.0), (f64::MAX, -2.0)],
             vec![(1e-200, 1e-200)],
         ] {
-            assert_eq!(certified_sum_products(terms.into_iter()), None);
+            assert_eq!(certified_sum_products(terms.into_iter(), 1.0), None);
         }
     }
 
