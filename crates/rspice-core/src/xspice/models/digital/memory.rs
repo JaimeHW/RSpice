@@ -1004,7 +1004,9 @@ impl CodeModel for DigitalRam {
         d_ram_integer_param(ctx, "ic", 2.0, D_RAM_IC_MIN, D_RAM_IC_MAX)?;
         let shape = d_ram_cached_shape(ctx)?;
         let program = d_ram_program(ctx, shape)?;
-        if !program.is_empty() {
+        if program.is_empty() {
+            ctx.remove_resource(D_RAM_PROGRAM_RESOURCE);
+        } else {
             ctx.set_resource(D_RAM_PROGRAM_RESOURCE, Arc::new(program));
         }
         ctx.allocate_int_states(d_ram_state_len(shape));
@@ -1537,6 +1539,24 @@ mod tests {
         );
         evaluate_ram(&mut ctx, 1.0e-9);
         assert_eq!(take_data_out(&mut ctx), (DigitalValue::one(), 2.0e-9));
+    }
+
+    #[test]
+    fn d_ram_reinitializing_without_a_program_restores_ic() {
+        for pspice in [0.0, 1.0] {
+            let mut original = ram_context();
+            original.set_param("pspice", pspice);
+            original.set_string_param("init_data", "0");
+            DigitalRam.init(&mut original).unwrap();
+            let mut cleared = original.clone();
+            cleared.set_string_param("init_data", "  ");
+            DigitalRam.init(&mut cleared).unwrap();
+
+            evaluate_ram(&mut cleared, 0.0);
+            evaluate_ram(&mut original, 0.0);
+            assert_eq!(take_data_out(&mut cleared).0, DigitalValue::one());
+            assert_eq!(take_data_out(&mut original).0, DigitalValue::zero());
+        }
     }
 
     #[test]

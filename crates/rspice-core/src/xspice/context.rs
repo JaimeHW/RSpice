@@ -3099,6 +3099,10 @@ impl CmContext {
         self.resources.values.insert(key.into(), resource);
     }
 
+    pub(super) fn remove_resource(&mut self, key: &str) {
+        self.resources.values.remove(key);
+    }
+
     /// Fetch a typed host resource.
     pub fn resource<T>(&self, key: &str) -> Option<Arc<T>>
     where
