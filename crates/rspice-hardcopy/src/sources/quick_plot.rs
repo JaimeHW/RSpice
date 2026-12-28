@@ -368,7 +368,7 @@ pub(crate) fn quick_plot_on(
         .into_iter()
         .map(|points| {
             let page = points.iter().map(|(_, point)| *point).collect::<Vec<_>>();
-            columns::column_extremes(&page, x_minimum, x_maximum, columns)
+            rspice_results::waveform::column_extremes(&page, x_minimum, x_maximum, columns)
                 .into_iter()
                 .map(|kept| points[kept])
                 .collect::<Vec<_>>()

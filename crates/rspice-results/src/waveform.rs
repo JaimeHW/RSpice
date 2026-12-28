@@ -1,5 +1,7 @@
 //! Sampled waveform data.
 
+mod columns;
+pub use columns::column_extremes;
 mod output;
 pub use output::OutputWaveform;
 

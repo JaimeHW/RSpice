@@ -346,7 +346,8 @@ pub const FIGURE_COLUMNS: usize = 4_096;
 pub trait SourceSamples {
     /// One series of the run `binding` names as a figure `columns` pixels wide over x in `range`
     /// (all of it when `None`) draws it, as X samples and values: every row where a column holds
-    /// at most two, else each column's least and greatest value at its centre. `Ok(None)` when
+    /// at most two, else each column's least and greatest value at its centre, or, on an axis
+    /// that falls or turns round, the rows that draw each pass through it. `Ok(None)` when
     /// the run has no such series, and [`RunNotHeld`] when the reader does not hold that exact
     /// run. A `NaN` value is an unavailable sample.
     fn series_figure(
@@ -406,7 +407,8 @@ pub fn tile_points(tile: crate::waveform::ColumnTile, x0: f64, x1: f64) -> (Vec<
 }
 
 /// `y` over `x` as a figure `columns` wide over x in `range` draws it: from the store's tiles
-/// for a stored window, and from the samples for one in memory.
+/// for a stored window, and from the samples for one in memory. An axis that falls or turns
+/// round is drawn row by row in the order it was swept.
 #[cfg(feature = "engine-evidence")]
 pub fn figure_points(
     x: &crate::waveform::WaveformValues,
@@ -416,6 +418,10 @@ pub fn figure_points(
 ) -> Option<(Vec<f64>, Vec<f64>)> {
     if x.len() != y.len() || columns == 0 {
         return None;
+    }
+    let range = range.map(|(from, to)| (from.min(to), from.max(to)));
+    if !x.ascends() {
+        return Some(swept_points(x, y, range, columns));
     }
     let (x0, x1) = match range {
         Some(range) => range,
@@ -429,7 +435,7 @@ pub fn figure_points(
     let row = |row: usize| x.sample(row).zip(y.sample(row));
     let before = first.checked_sub(1).and_then(row);
     let after = (end < x.len()).then(|| row(end)).flatten();
-    let tile = if end - first <= 2 * columns {
+    let tile = if end.saturating_sub(first) <= 2 * columns {
         crate::waveform::ColumnTile::Samples {
             x: x.samples(first..end).collect(),
             y: y.samples(first..end).collect(),
@@ -460,6 +466,58 @@ pub fn figure_points(
         crate::waveform::ColumnTile::Envelope { min, max, touched }
     };
     Some(tile_points(tile, x0, x1))
+}
+
+/// The points a figure draws of a sweep whose axis does not rise throughout: every row inside
+/// `range` in the order it was swept, with the row before and after each stretch, so the line
+/// reaches the figure's edge; then, where there are more of them than two to a column, the rows
+/// each column shows of every pass through it.
+#[cfg(feature = "engine-evidence")]
+fn swept_points(
+    x: &crate::waveform::WaveformValues,
+    y: &crate::waveform::WaveformValues,
+    range: Option<(f64, f64)>,
+    columns: usize,
+) -> FigurePoints {
+    let side = |at: f64| match range {
+        Some((x0, _)) if at < x0 => -1_i8,
+        Some((_, x1)) if at > x1 => 1,
+        _ => 0,
+    };
+    let mut rows = Vec::new();
+    let mut before: Option<i8> = None;
+    let mut passed_over = None;
+    let placed = x
+        .samples(..)
+        .zip(y.samples(..))
+        .filter(|(at, _)| !at.is_nan());
+    for row in placed {
+        let here = side(row.0);
+        let crossed = before.is_some_and(|before| before != here);
+        if crossed {
+            rows.extend(passed_over.take());
+        }
+        if here == 0 || crossed {
+            rows.push(row);
+            passed_over = None;
+        } else {
+            passed_over = Some(row);
+        }
+        before = Some(here);
+    }
+    if rows.len() <= 2 * columns {
+        return rows.into_iter().unzip();
+    }
+    let (x0, x1) = range.unwrap_or_else(|| {
+        rows.iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), row| {
+                (low.min(row.0), high.max(row.0))
+            })
+    });
+    crate::waveform::column_extremes(&rows, x0, x1, columns)
+        .into_iter()
+        .map(|kept| rows[kept])
+        .unzip()
 }
 
 /// A retained run a document reads, named without its samples or its list

@@ -329,3 +329,84 @@ fn a_print_copy_carries_exactly_the_samples_its_traces_draw() {
             .contains("were not kept")
     );
 }
+
+/// A sweep listed downwards, and one that goes up and comes back, draw every
+/// step they took in the order they took them, whole and through a window.
+#[cfg(feature = "engine-evidence")]
+#[test]
+fn a_figure_of_a_sweep_that_falls_or_turns_round_draws_all_of_it() {
+    use crate::waveform::WaveformValues;
+    let figure = |x: &[f64], y: &[f64], range| {
+        let (x, y): (WaveformValues, WaveformValues) = (x.to_vec().into(), y.to_vec().into());
+        figure_points(&x, &y, range, 100).expect("the figure's points")
+    };
+    let falling = [5.0, 4.0, 3.0, 2.0, 1.0, 0.0];
+    let level = [10.0, 8.0, 6.0, 4.0, 2.0, 0.0];
+    assert_eq!(
+        figure(&falling, &level, None),
+        (falling.to_vec(), level.to_vec())
+    );
+    // The row either side of the window carries the line to its edges,
+    // whichever way round the window is given.
+    for window in [(1.5, 3.5), (3.5, 1.5)] {
+        assert_eq!(
+            figure(&falling, &level, Some(window)),
+            (vec![4.0, 3.0, 2.0, 1.0], vec![8.0, 6.0, 4.0, 2.0])
+        );
+    }
+    let turning = [0.0, 1.0, 2.0, 1.0, 0.0];
+    let loops = [0.0, 1.0, 2.0, 3.0, 4.0];
+    assert_eq!(
+        figure(&turning, &loops, None),
+        (turning.to_vec(), loops.to_vec())
+    );
+    assert_eq!(
+        figure(&turning, &loops, Some((0.5, 1.5))),
+        (turning.to_vec(), loops.to_vec())
+    );
+    assert_eq!(
+        figure(&turning, &loops, Some((1.5, 2.0))),
+        (vec![1.0, 2.0, 1.0], vec![1.0, 2.0, 3.0])
+    );
+}
+
+/// A long sweep up and back is reduced to what each column shows of either
+/// pass, with neither pass lost.
+#[cfg(feature = "engine-evidence")]
+#[test]
+fn a_figure_of_a_long_loop_keeps_both_passes() {
+    use crate::waveform::WaveformValues;
+    const ROWS: usize = 100_000;
+    const COLUMNS: usize = 100;
+    let up = (0..ROWS).map(|row| row as f64 / ROWS as f64);
+    let x: Vec<f64> = up.clone().chain(up.map(|at| 1.0 - at)).collect();
+    let y: Vec<f64> = (0..2 * ROWS)
+        .map(|row| if row < ROWS { -1.0 } else { 1.0 })
+        .collect();
+    let (xs, ys) = figure_points(
+        &WaveformValues::from(x),
+        &WaveformValues::from(y),
+        None,
+        COLUMNS,
+    )
+    .expect("the figure's points");
+    assert!(xs.len() <= 2 * 4 * COLUMNS, "{} points", xs.len());
+    // The passes meet in the last column, which draws the turn between them.
+    let column = 1.0 / COLUMNS as f64;
+    for level in [-1.0, 1.0] {
+        let pass: Vec<f64> = xs
+            .iter()
+            .zip(&ys)
+            .filter(|(_, y)| **y == level)
+            .map(|(x, _)| *x)
+            .collect();
+        let (low, high) = pass.iter().fold((1.0_f64, 0.0_f64), |(low, high), x| {
+            (low.min(*x), high.max(*x))
+        });
+        assert!(
+            low <= column && high >= 1.0 - column,
+            "the pass at {level}: {low}..{high}"
+        );
+        assert!(pass.len() >= COLUMNS, "{} points at {level}", pass.len());
+    }
+}
