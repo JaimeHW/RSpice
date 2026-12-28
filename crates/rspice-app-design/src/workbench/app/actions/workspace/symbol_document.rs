@@ -497,6 +497,114 @@ pub fn symbol_editor_copy_available(model: &Model) -> bool {
         && !model.workspace.content.active_read_only_reference()
 }
 
+/// Refit a generated block without converting it to hand-drawn artwork.
+/// Try the same movement the editor uses on copies of the affected drawings
+/// before creating any undo records. An automatic repair must be all or none.
+pub(crate) fn apply_generated_layout(
+    symbol: &mut SymbolUiState,
+    model: &mut Model,
+    preview: &SymbolDocument,
+) -> Result<(), String> {
+    if model.active_view_read_only() {
+        return Err(read_only_master_message(model));
+    }
+    let reference = &model.workspace.content.active_view;
+    let mut view = model
+        .library_manager
+        .get_library(&reference.library)
+        .and_then(|library| library.get_cell(&reference.cell))
+        .and_then(|cell| cell.get_view(&reference.view))
+        .filter(|view| rspice_design::symbol::generated::is_generated_symbol(view))
+        .cloned()
+        .ok_or("Only generated symbols can be laid out automatically.")?;
+    let before = model.load_active_symbol_document()?;
+    let ports = active_symbol_ports(model);
+    if ports.is_empty()
+        || !before
+            .pin_summary(&model.symbol_interface(reference))
+            .matches()
+    {
+        return Err("Update the symbol pins before changing their layout.".to_owned());
+    }
+    let mut fitted = model.generated_symbol_document(reference, &ports);
+    fitted.keep_instance_lettering(&before);
+    if &fitted != preview {
+        return Err("The interface changed. Preview the new layout first.".to_owned());
+    }
+    if before == fitted {
+        return Ok(());
+    }
+    fitted.store_in_view(&mut view)?;
+    let change = SymbolChange {
+        symbol: reference,
+        stood: &before,
+        drawn: Some(&fitted),
+        renames: &BTreeMap::new(),
+    };
+    for drawing in model.drawings() {
+        if !places_symbol(drawing.document, reference) {
+            continue;
+        }
+        if model.drawing_read_only(&drawing.cell_view)
+            || model.view_read_only_cause(&drawing.cell_view).is_some()
+        {
+            return Err(format!(
+                "{} is read-only. Unlock it before moving its pins.",
+                drawing.cell_view.display_path()
+            ));
+        }
+        let mut trial = SchematicState::from_document(drawing.document.clone());
+        let snapshot = SchematicSnapshot::capture(drawing.document);
+        let catalog = model
+            .workspace
+            .content
+            .design_management
+            .sheet_catalog(&drawing.cell_view.key());
+        let sheets = SheetMembership::of(catalog);
+        let symbols = model.symbol_context_of(drawing.document);
+        if trial
+            .follow_symbol_change(&snapshot, change, &sheets, &symbols)
+            .is_some_and(|wiring| !wiring.left.is_empty() || !wiring.touching.is_empty())
+        {
+            return Err(format!(
+                "Moving these pins would change connections in {}. Make room for the wiring first.",
+                drawing.cell_view.display_path()
+            ));
+        }
+        // A vector is connected by the bus geometry, outside the scalar net check.
+        if !drawing.document.buses.is_empty() {
+            let moved = rspice_design::symbol::edit::moved_instance_pins(
+                &snapshot.components,
+                &trial.document().components,
+                reference,
+                &before,
+                Some(&fitted),
+                change.renames,
+            );
+            for (part, pin) in moved.iter().filter(|(_, pin)| pin.before != pin.after) {
+                for bus in &drawing.document.buses {
+                    if !same_sheet(catalog, part, bus.id) {
+                        continue;
+                    }
+                    let was_on = pin.before.is_some_and(|at| bus.contains_point(at));
+                    let now_on = pin.after.is_some_and(|at| bus.contains_point(at));
+                    if was_on != now_on {
+                        return Err(format!(
+                            "A bus in {} needs rerouting before this pin can move.",
+                            drawing.cell_view.display_path()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    let snapshot = symbol_metadata_snapshot_from_view(&view, &fitted);
+    record_symbol_metadata_edit(symbol, model, &before);
+    restore_active_symbol_snapshot(symbol, model, &snapshot)?;
+    symbol.editor.clear_selection();
+    Ok(())
+}
+
 /// Draw the active symbol from its ports, as one undoable edit of the
 /// symbol when the drawing changes.
 pub fn generate_active_symbol_document(
@@ -1330,6 +1438,17 @@ fn parent_wiring(
     if !places_symbol(document, reference) {
         return None;
     }
+    let wiring = resolve_symbol_instance_wiring(document, reference, symbol, |component, wire| {
+        same_sheet(catalog, component, wire)
+    });
+    Some(SymbolParentWiring {
+        buffer,
+        before: SchematicSnapshot::capture(document),
+        wiring,
+    })
+}
+
+fn same_sheet(catalog: Option<&crate::state::SheetCatalog>, a: u64, b: u64) -> bool {
     let sheet_of = |id: u64| {
         catalog.and_then(|catalog| {
             catalog
@@ -1337,12 +1456,5 @@ fn parent_wiring(
                 .or_else(|| catalog.active_sheet_id())
         })
     };
-    let wiring = resolve_symbol_instance_wiring(document, reference, symbol, |component, wire| {
-        sheet_of(component) == sheet_of(wire)
-    });
-    Some(SymbolParentWiring {
-        buffer,
-        before: SchematicSnapshot::capture(document),
-        wiring,
-    })
+    sheet_of(a) == sheet_of(b)
 }

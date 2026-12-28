@@ -343,6 +343,109 @@ fn a_moved_pin_is_not_a_rename() {
     );
 }
 
+fn displaced_generated_pin() -> (DesignTestHost, SymbolDocument, SymbolDocument, Point, Point) {
+    use rspice_design::symbol::generated::store_generated_symbol;
+
+    let mut state = state_with_open_symbol(0);
+    state.model.schematic = SchematicState::default();
+    let ports = active_symbol_ports(&state.model);
+    let fitted = contract_matching_document(&state);
+    let mut old = fitted.clone();
+    let out = pin_index(&old, "OUT");
+    let tip = fitted.pins[out].position.expect("placed pin");
+    let offset = Point::new(tip.x, tip.y + 10);
+    old.pins[out].position = Some(offset);
+    let view = state
+        .model
+        .library_manager
+        .get_library_mut("work")
+        .expect("work library")
+        .get_cell_mut("amp")
+        .expect("amp cell")
+        .get_view_mut("symbol")
+        .expect("symbol view");
+    store_generated_symbol(view, &ports, |_| None).expect("generated symbol");
+    old.store_in_view(view).expect("displaced pin");
+    (state, old, fitted, tip, offset)
+}
+
+#[test]
+fn auto_layout_refuses_to_detach_a_bus_without_recording_an_edit() {
+    use rspice_design::schematic::bus::Bus;
+
+    let (mut state, old, fitted, _, offset) = displaced_generated_pin();
+    let mut parent = SchematicState::default();
+    place_instance(&mut parent, 900, 0);
+    let drawing = parent.document_mut_for_test();
+    drawing.wires.clear();
+    drawing.connections.clear();
+    drawing
+        .buses
+        .push(Bus::segment(960, offset, Point::new(offset.x + 80, offset.y), None).expect("bus"));
+    state
+        .model
+        .workspace
+        .insert_schematic_editor(PARENT.to_owned(), parent);
+    let reason = apply_generated_layout(&mut state.design.symbol, &mut state.model, &fitted)
+        .expect_err("the bus cannot follow");
+    assert!(reason.contains("bus"), "{reason}");
+    assert_eq!(
+        state.model.load_active_symbol_document().expect("symbol"),
+        old
+    );
+    assert!(!state.can_undo_active_symbol_document());
+}
+
+#[test]
+fn auto_layout_moves_a_wired_pin_and_undo_restores_the_generated_symbol() {
+    use rspice_design::symbol::generated::is_generated_symbol;
+
+    let (mut state, old, fitted, tip, offset) = displaced_generated_pin();
+    let mut parent = SchematicState::default();
+    place_instance(&mut parent, 900, 0);
+    parent.document_mut_for_test().wires[0].points = vec![offset, Point::new(tip.x + 80, offset.y)];
+    state
+        .model
+        .workspace
+        .insert_schematic_editor(PARENT.to_owned(), parent);
+    let connected = |state: &DesignTestHost, at| {
+        state.model.workspace.content.schematic_buffers[PARENT]
+            .document()
+            .wires
+            .iter()
+            .any(|wire| wire.points.first() == Some(&at) || wire.points.last() == Some(&at))
+    };
+    assert!(connected(&state, offset));
+    assert!(
+        apply_generated_layout(&mut state.design.symbol, &mut state.model, &old).is_err(),
+        "the preview is stale"
+    );
+    assert!(!state.can_undo_active_symbol_document());
+    apply_generated_layout(&mut state.design.symbol, &mut state.model, &fitted).expect("refit");
+    assert_eq!(
+        state.model.load_active_symbol_document().expect("symbol"),
+        fitted
+    );
+    assert!(connected(&state, tip));
+    assert!(is_generated_symbol(
+        state
+            .model
+            .library_manager
+            .get_library("work")
+            .expect("work library")
+            .get_cell("amp")
+            .expect("amp cell")
+            .get_view("symbol")
+            .expect("symbol view")
+    ));
+    assert!(state.undo_active_symbol_document().expect("undo"));
+    assert_eq!(
+        state.model.load_active_symbol_document().expect("symbol"),
+        old
+    );
+    assert!(connected(&state, offset));
+}
+
 /// A symbol seeded from an interface reads back from its view unchanged.
 #[test]
 fn a_generated_symbol_round_trips_through_its_view() {

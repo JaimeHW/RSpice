@@ -12,7 +12,8 @@ use crate::state::{
 };
 use crate::ui::widgets::TreeRow;
 use crate::workbench::app::actions::workspace::symbol_document::{
-    active_symbol_ports, load_active_symbol_editor_metadata,
+    active_symbol_ports, apply_generated_layout, load_active_symbol_editor_metadata,
+    symbol_editor_request_source,
 };
 use crate::workbench::design::{DesignFeature, own_command_available};
 use crate::workbench::docks::navigator::empty_navigator_row;
@@ -80,6 +81,9 @@ fn pins_section(
             count.to_string()
         }),
     );
+    if !mismatched && !ports.is_empty() && !document.pins.is_empty() {
+        generated_layout(ui, cx, document, ports);
+    }
     // The contract is the authority on which pins exist; reconciling against
     // it belongs beside the list it rewrites, not in a menu two surfaces
     // away. It is offered only when there is an interface to reconcile with.
@@ -164,6 +168,106 @@ fn pins_section(
     }
     if let Some(name) = select {
         cx.state.symbol.editor.select_pin(name);
+    }
+}
+
+/// A generated symbol may have been fitted to an earlier interface. Show
+/// its replacement as an instance and keep the full layout off the idle path.
+fn generated_layout(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, DesignFeature>,
+    document: &SymbolDocument,
+    ports: &[PortSpec],
+) {
+    use super::super::super::design_system::labeled_icon_button;
+    use rspice_schematic_editor::symbol_editor::{
+        draw_document_preview, interaction::SymbolRequestSource,
+    };
+    use std::sync::Arc;
+
+    let reference = &cx.model.workspace.content.active_view;
+    if !cx
+        .model
+        .library_manager
+        .get_library(&reference.library)
+        .and_then(|library| library.get_cell(&reference.cell))
+        .and_then(|cell| cell.get_view(&reference.view))
+        .is_some_and(rspice_design::symbol::generated::is_generated_symbol)
+    {
+        return;
+    }
+    type Preview = (SymbolRequestSource, Arc<SymbolDocument>);
+    let id = ui.make_persistent_id("generated-symbol-layout");
+    let mut preview = ui.data(|data| data.get_temp::<Preview>(id));
+    if preview
+        .as_ref()
+        .is_some_and(|(source, _)| *source != symbol_editor_request_source(cx.model, cx.wb))
+    {
+        ui.data_mut(|data| data.remove::<Preview>(id));
+        preview = None;
+    }
+    let open = preview.is_some();
+    let caret = if open {
+        WorkbenchIcon::ChevronDown
+    } else {
+        WorkbenchIcon::ChevronRight
+    };
+    let button = |ui: &mut Ui, icon, text, selected| {
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            let width = (ui.available_width() - 8.0).max(1.0);
+            labeled_icon_button(ui, icon, text, selected, width)
+        })
+        .inner
+    };
+    let response = button(ui, caret, "Auto-layout symbol", open);
+    ui.ctx()
+        .accesskit_node_builder(response.id, |node| node.set_expanded(open));
+    if response.clicked() {
+        if open {
+            ui.data_mut(|data| data.remove::<Preview>(id));
+        } else {
+            let source = symbol_editor_request_source(cx.model, cx.wb);
+            let mut fitted = cx.model.generated_symbol_document(reference, ports);
+            fitted.keep_instance_lettering(document);
+            ui.data_mut(|data| data.insert_temp(id, (source, Arc::new(fitted))));
+        }
+        ui.ctx().request_repaint();
+        return;
+    }
+    let Some((_, fitted)) = preview else { return };
+    let t = crate::ui::tokens::Tokens::get(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 150.0),
+        egui::Sense::hover(),
+    );
+    draw_document_preview(
+        ui.painter(),
+        rect,
+        &fitted,
+        ports,
+        &reference.cell,
+        t.color.symbol,
+    );
+    if &*fitted == document {
+        empty_navigator_row(ui, "Layout is up to date.");
+        return;
+    }
+    let enabled = !cx.model.schematic_edit_read_only() && !cx.application_modal_open();
+    if ui
+        .add_enabled_ui(enabled, |ui| {
+            button(ui, WorkbenchIcon::Check, "Apply layout", false)
+        })
+        .inner
+        .on_hover_text(
+            "Fit the body and centre the pins. Connected wires follow in the same undo step.",
+        )
+        .clicked()
+    {
+        match apply_generated_layout(&mut cx.state.symbol, cx.model, &fitted) {
+            Ok(()) => ui.data_mut(|data| data.remove::<Preview>(id)),
+            Err(reason) => cx.wb.prompt_warning(reason),
+        }
     }
 }
 
