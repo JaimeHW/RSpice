@@ -250,8 +250,8 @@ impl DigitalSignalStore {
                     }
                     // A gated driver's enable rides above its data.
                     DigitalScalar::FourState(value)
-                        if !signal.kind.is_real()
-                            && !(signal.kind.is_two_state() && value.has_unknown())
+                        if !(signal.kind.is_real()
+                            || signal.kind.is_two_state() && value.has_unknown())
                             && value.width()
                                 == driver_width(signal, &driver.target.select)?
                                     + u32::from(restored.slot_gate(slot).is_some()) =>

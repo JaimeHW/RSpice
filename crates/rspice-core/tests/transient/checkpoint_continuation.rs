@@ -553,9 +553,9 @@ fn resume_requires_the_same_shunt_charge_and_solver_controls() {
     for change in changes {
         let mut config = base.clone();
         change(&mut config);
-        let error = resume(config)
-            .err()
-            .expect("mismatched state must be refused");
+        let Err(error) = resume(config) else {
+            panic!("mismatched state must be refused");
+        };
         assert!(
             error
                 .to_string()
