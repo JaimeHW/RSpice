@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use rspice_core::library::definition_lines;
 use rspice_design::schematic::component_palette::device_class_keywords;
+use rspice_model_library::lookup::{ModelLookup, ModelSource, NamedAs};
 use rspice_model_library::shipped::{DeviceRecord, RSPICE_LIBRARY, device_record};
 use rspice_model_library::{DatasheetCurve, ModelSourceContent};
 
@@ -172,7 +173,8 @@ pub struct PartRow {
     pub text: Option<String>,
     /// Every other source that defines the same name, in lookup order.
     pub also_in: Vec<String>,
-    /// A run reads this copy: no source before it defines the name.
+    /// A run of the open test reads this copy, or no other source defines
+    /// the name.
     pub runs: bool,
     /// A run of the open test reads the section that holds it; a part
     /// outside every section is always read.
@@ -697,6 +699,8 @@ struct Listing {
     parts: Vec<PartRow>,
     /// The key of the first part of each name, by the name in upper case.
     first_source: Arc<BTreeMap<String, String>>,
+    /// The names more than one source defines, in upper case.
+    contested: BTreeSet<String>,
     /// The sources that define each name, by the name in upper case, in
     /// lookup order: the model files, then the RSpice library.
     definitions: BTreeMap<String, Vec<String>>,
@@ -753,7 +757,10 @@ impl Model {
     /// file at a time, stand beside what is built from the project and are
     /// taken in without building that again.
     pub fn parts_index(&self) -> Arc<Catalog> {
-        let listed = listing_revision(self);
+        // The model files and what each says, a card edited in place as much
+        // as a file added, and which of them, and which sections, the open
+        // test reads.
+        let listed = self.model_lookup_key();
         let made = revision(self, listed);
         let folders = self.library_folder_reading.published();
         let snapshot = LibraryFolderReading::key(&folders);
@@ -811,22 +818,6 @@ impl Model {
                 .read(self.library_folders(), again, wake);
         }
     }
-}
-
-/// A key that moves whenever anything the listing reads changes.
-fn listing_revision(model: &Model) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    // The model files and what each says: a card edited in place moves it
-    // as a file added does.
-    model
-        .model_library_manager
-        .content_stamp()
-        .hash(&mut hasher);
-    for library in model.model_library_manager.lookup_order() {
-        model.sections_read(library).hash(&mut hasher);
-    }
-    hasher.finish()
 }
 
 /// A key that moves whenever anything the catalog reads changes, over
@@ -942,13 +933,13 @@ pub fn build(model: &Model) -> Catalog {
 /// the rows are the same.
 fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catalog {
     let drawings = model.drawings();
-    let mut used: BTreeMap<String, Vec<PartUser>> = BTreeMap::new();
+    let mut used: BTreeMap<String, Vec<NamingPart>> = BTreeMap::new();
     // The first spelling the design gives each name a run can only look up
     // among these files. A cell of the project brings its own file or text,
     // so no name it gives is listed as undefined.
     let mut looked_up: BTreeMap<String, String> = BTreeMap::new();
-    // The file the first part naming one for each name names, as a run
-    // takes it.
+    // The file the first part naming one for each name names, which a run
+    // reads for the parts that name none.
     let mut named: BTreeMap<String, String> = BTreeMap::new();
     // The file each cell placed came from, read once for each cell.
     let mut symbols: BTreeMap<[&str; 3], Option<String>> = BTreeMap::new();
@@ -975,16 +966,20 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 .or_insert_with(|| model.model_file_of_cell(binding))
                 .clone()
         });
-        if let Some(library) = library {
-            named.entry(upper.clone()).or_insert(library);
+        if let Some(library) = &library {
+            named
+                .entry(upper.clone())
+                .or_insert_with(|| library.clone());
         } else if on_sheets[drawn_in.place].contains(&upper)
             || on_top.is_some_and(|defined| defined.contains(&upper))
         {
             continue;
         }
-        used.entry(upper.clone())
-            .or_default()
-            .push(PartUser::of(&drawn_in, component));
+        used.entry(upper.clone()).or_default().push(NamingPart {
+            user: PartUser::of(&drawn_in, component),
+            named_as: definition.named_as,
+            file: library,
+        });
         if component.library_cell.as_ref().is_none_or(|binding| {
             binding.model_card.is_some() || model.placed_from_a_model_file(binding)
         }) {
@@ -1005,20 +1000,32 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         read_first: Arc::clone(&listing.first_source),
         ..Catalog::default()
     };
-    let left = give_users(&mut catalog, &listing.copies, &used, &named, model);
+    let lookup = model.model_lookup();
+    let left = give_users(&mut catalog, &listing.copies, &used, &named, &lookup);
+    mark_copies_read(&mut catalog, listing, &named, &lookup);
     // The RSpice library: the named devices, the functional parts, each bare
-    // device, run at SPICE's defaults, then the Verilog-A models.
-    let first_source = &listing.first_source;
+    // device, run at SPICE's defaults, then the Verilog-A models. A run reads
+    // one of them by a name no file of the project defines for the test.
+    let runs = |named_as: NamedAs, name: &str| {
+        let upper = name.to_ascii_uppercase();
+        !listing.contested.contains(&upper)
+            || left.contains_key(&upper)
+            || lookup
+                .find_as(named_as, name, named.get(&upper).map(String::as_str))
+                .1
+                .found
+                == Some(ModelSource::RSpiceLibrary)
+    };
     let placed = users::BuiltInPlacements::of(&drawings);
-    let mut library = named_devices(model, &used, &left, first_source);
-    library.extend(functional_parts(model, &placed.functional, first_source));
+    let mut library = named_devices(model, &left, &runs);
+    library.extend(functional_parts(model, &placed.functional, &runs));
     let generic = rspice_core::library::GenericDeviceFamily::ALL
         .iter()
         .map(|family| {
             let name = family.model_name().to_owned();
             let upper = name.to_ascii_uppercase();
-            let runs = !first_source.contains_key(&upper);
             PartRow {
+                runs: runs(NamedAs::Model, &name),
                 key: format!("rspice\u{1f}{name}"),
                 card: name.clone(),
                 bins: 1,
@@ -1036,9 +1043,8 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
                 line: None,
                 text: Some(family.card_source().trim().to_owned()),
                 also_in: Vec::new(),
-                runs,
                 read: true,
-                used_by: used.get(&upper).cloned().unwrap_or_default(),
+                used_by: left.get(&upper).cloned().unwrap_or_default(),
                 ratings: Vec::new(),
                 datasheet: Default::default(),
                 keywords: device_class_keywords(&type_device(
@@ -1053,7 +1059,7 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         })
         .collect::<Vec<_>>();
     library.extend(generic);
-    library.extend(veriloga::parts(&placed, first_source));
+    library.extend(veriloga::parts(&placed, &runs));
     catalog.sources.push(SourceRow {
         key: SourceKey::RSpiceLibrary,
         name: RSPICE_LIBRARY.to_owned(),
@@ -1086,7 +1092,10 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
             !definitions.contains_key(name)
                 && !bin_base(name).is_some_and(|family| definitions.contains_key(family))
         })
-        .filter_map(|(name, used_by)| Some(PartRow::undefined(looked_up.remove(&name)?, used_by)))
+        .filter_map(|(name, naming)| {
+            let used_by = naming.into_iter().map(|part| part.user).collect();
+            Some(PartRow::undefined(looked_up.remove(&name)?, used_by))
+        })
         .collect();
     users::in_order(&mut catalog);
     catalog.place_parts(held);
@@ -1121,14 +1130,13 @@ fn listing(model: &Model) -> Listing {
         let name = file_name(library);
         // The sections the open test reads of the file, as a run reads them.
         let read = model.sections_read(library);
-        let mut parts = library_parts(library, &key, &name, &read);
-        for part in &mut parts {
+        let parts = library_parts(library, &key, &name, &read);
+        for part in &parts {
             let upper = part.name.to_ascii_uppercase();
             definitions
                 .entry(upper.clone())
                 .or_default()
                 .push(name.clone());
-            part.runs = !first_source.contains_key(&upper);
             first_source
                 .entry(upper)
                 .or_insert_with(|| part.key.clone());
@@ -1201,39 +1209,48 @@ fn listing(model: &Model) -> Listing {
             .or_default()
             .push(index);
     }
+    let contested = definitions
+        .iter()
+        .filter(|(_, sources)| sources.len() > 1)
+        .map(|(name, _)| name.clone())
+        .collect();
     Listing {
         sources,
         parts: listed,
         first_source: Arc::new(first_source),
+        contested,
         definitions,
         copies,
     }
 }
 
-/// Each name's users given to the copy of it a run reads, as
-/// `resolve_materialized_definition_namespace` picks it: the copy in the
-/// file a part names, when the test reads it, else the first copy the test
-/// reads, in lookup order. Where the test reads no copy, the named copy,
-/// else the first, so the parts still show where they point. Each file's
-/// count follows. Returns the names left to the RSpice library, whose device
-/// a run reads where a part names that library, or the test reads no copy.
+/// A part of the design by the definition it names, and the file it names it
+/// from, where it names one.
+struct NamingPart {
+    user: PartUser,
+    named_as: NamedAs,
+    file: Option<String>,
+}
+
+/// Each part given to the copy of its definition a run reads: the one the
+/// open test's lookup finds from the file the part names, or, for a part
+/// that names none, from the file the first part naming one names. Where the
+/// test reads no copy, the named copy, else the first, so the parts still
+/// show where they point. Each file's count follows. Returns the parts, by
+/// name, that run what the RSpice library defines.
 fn give_users(
     catalog: &mut Catalog,
     defined: &HashMap<String, Vec<usize>>,
-    used: &BTreeMap<String, Vec<PartUser>>,
+    used: &BTreeMap<String, Vec<NamingPart>>,
     named: &BTreeMap<String, String>,
-    model: &Model,
-) -> BTreeSet<String> {
-    let devices = (model.model_library_manager.devices().library().models)
-        .values()
-        .map(|device| device.name.to_ascii_uppercase())
-        .collect::<BTreeSet<_>>();
-    let mut left = BTreeSet::new();
+    lookup: &ModelLookup,
+) -> BTreeMap<String, Vec<PartUser>> {
+    let mut left = BTreeMap::<String, Vec<PartUser>>::new();
     let copies_of = |name: &str| {
         let copies = defined.get(&name.to_ascii_uppercase());
         copies.into_iter().flatten().copied()
     };
-    for (name, parts) in used {
+    for (name, naming) in used {
         // A family of size bins is used by its name and by its bins'.
         let bins = bin_base(name).into_iter().flat_map(copies_of);
         let mut copies = copies_of(name)
@@ -1241,42 +1258,41 @@ fn give_users(
             .collect::<Vec<_>>();
         copies.sort_unstable();
         copies.dedup();
-        let parts_of = |index: usize| &catalog.parts[index];
-        let read = |index: &usize| {
-            let part = parts_of(*index);
-            part.read
-                && part.library.as_deref().is_some_and(|library| {
-                    rspice_model_library::reads_model_file(
-                        &model.sim_setup.model_file_choices,
-                        library,
-                    )
-                })
-        };
-        let in_named = |index: &usize| {
-            named.get(name).is_some_and(|named| {
-                parts_of(*index)
-                    .library
-                    .as_deref()
-                    .is_some_and(|library| library.eq_ignore_ascii_case(named))
-            })
-        };
-        let library_named =
-            (named.get(name)).is_some_and(|named| named.eq_ignore_ascii_case(RSPICE_LIBRARY));
-        if devices.contains(name) && (library_named || !copies.iter().any(&read)) {
-            left.insert(name.clone());
-            continue;
-        }
-        let copy = copies
-            .iter()
-            .find(|index| read(index) && in_named(index))
-            .or_else(|| copies.iter().find(|index| read(index)))
-            .or_else(|| copies.iter().find(|index| in_named(index)))
-            .or_else(|| copies.first())
-            .copied();
-        if let Some(index) = copy {
-            Arc::make_mut(&mut catalog.parts)[index]
-                .used_by
-                .extend(parts.iter().cloned());
+        let mut found = BTreeMap::new();
+        for part in naming {
+            let file = part.file.as_ref().or_else(|| named.get(name));
+            let source = found.entry((part.named_as, file)).or_insert_with(|| {
+                lookup
+                    .find_as(part.named_as, name, file.map(String::as_str))
+                    .1
+                    .found
+            });
+            if *source == Some(ModelSource::RSpiceLibrary) {
+                left.entry(name.clone())
+                    .or_default()
+                    .push(part.user.clone());
+                continue;
+            }
+            // Of a file's sections, the one the test reads.
+            let held_by = |file: &str| {
+                let held = |index: &usize| {
+                    (catalog.parts[*index].library.as_deref())
+                        .is_some_and(|library| library.eq_ignore_ascii_case(file))
+                };
+                let mut held = copies.iter().copied().filter(held).peekable();
+                let first = held.peek().copied();
+                held.find(|index| catalog.parts[*index].read).or(first)
+            };
+            let copy = source
+                .as_ref()
+                .and_then(|source| held_by(source.name()))
+                .or_else(|| held_by(file?))
+                .or_else(|| copies.first().copied());
+            if let Some(index) = copy {
+                Arc::make_mut(&mut catalog.parts)[index]
+                    .used_by
+                    .push(part.user.clone());
+            }
         }
     }
     let mut counts: HashMap<&SourceKey, usize> = HashMap::new();
@@ -1289,14 +1305,65 @@ fn give_users(
     left
 }
 
+/// Of each name several sources define, the copies a run of the open test
+/// reads: those its parts use, and the one a part that names no file would
+/// get. Where the test reads none of them, the first.
+fn mark_copies_read(
+    catalog: &mut Catalog,
+    listing: &Listing,
+    named: &BTreeMap<String, String>,
+    lookup: &ModelLookup,
+) {
+    for name in &listing.contested {
+        let Some(copies) = listing.copies.get(name) else {
+            continue;
+        };
+        let file = named.get(name).map(String::as_str);
+        let mut first = None;
+        for (place, &index) in copies.iter().enumerate() {
+            let part = &catalog.parts[index];
+            let named_as = match part.form {
+                PartForm::Subcircuit => NamedAs::Subcircuit,
+                _ => NamedAs::Model,
+            };
+            let another_section_read = || {
+                copies.iter().any(|other| {
+                    let other = &catalog.parts[*other];
+                    other.read && other.library == part.library
+                })
+            };
+            let runs = !part.used_by.is_empty()
+                || match lookup.find_as(named_as, &part.name, file).1.found {
+                    Some(source) => {
+                        part.library.as_deref() == Some(source.name())
+                            && (part.read || !another_section_read())
+                    }
+                    None => place == 0,
+                };
+            if runs && first.is_none() {
+                first = Some(part.key.clone());
+            }
+            if part.runs != runs {
+                Arc::make_mut(&mut catalog.parts)[index].runs = runs;
+            }
+        }
+        if catalog.read_first.get(name) != first.as_ref() {
+            let read_first = Arc::make_mut(&mut catalog.read_first);
+            match first {
+                Some(key) => read_first.insert(name.clone(), key),
+                None => read_first.remove(name),
+            };
+        }
+    }
+}
+
 /// The named devices of the RSpice library as the project has them, in name
-/// order. A device whose name is in `left` has the parts that name it as its
-/// users, and says when they run older text than this build ships.
+/// order. A device whose name is in `left` has those parts as its users, and
+/// says when they run older text than this build ships.
 fn named_devices(
     model: &Model,
-    used: &BTreeMap<String, Vec<PartUser>>,
-    left: &BTreeSet<String>,
-    first_source: &BTreeMap<String, String>,
+    left: &BTreeMap<String, Vec<PartUser>>,
+    runs: &dyn Fn(NamedAs, &str) -> bool,
 ) -> Vec<PartRow> {
     let devices = model.model_library_manager.devices();
     let mut parts = library_parts(
@@ -1306,8 +1373,7 @@ fn named_devices(
         &[],
     );
     for part in &mut parts {
-        let upper = part.name.to_ascii_uppercase();
-        part.runs = !first_source.contains_key(&upper);
+        part.runs = runs(NamedAs::Model, &part.name);
         // The text is compiled in: no file of the computer holds it.
         (part.path, part.site, part.line) = (None, None, None);
         part.record = device_record(&part.name);
@@ -1317,8 +1383,8 @@ fn named_devices(
         if !is.is_empty() {
             part.kind = is.trim_end_matches('.').to_owned();
         }
-        if left.contains(&upper) {
-            part.used_by = used.get(&upper).cloned().unwrap_or_default();
+        if let Some(users) = left.get(&part.name.to_ascii_uppercase()) {
+            part.used_by.clone_from(users);
         }
         if let Some(kept) = devices
             .kept_text(&part.name)
@@ -1348,7 +1414,7 @@ fn named_devices(
 fn functional_parts(
     model: &Model,
     placed: &BTreeMap<String, Vec<PartUser>>,
-    first_source: &BTreeMap<String, String>,
+    runs: &dyn Fn(NamedAs, &str) -> bool,
 ) -> Vec<PartRow> {
     let older = Arc::clone(&drawings_read(model).older);
     functional_library_parts()
@@ -1379,7 +1445,7 @@ fn functional_parts(
                 text: rspice_design::schematic::functional_catalog::library_text(descriptor)
                     .map(|library| library.text),
                 also_in: Vec::new(),
-                runs: !first_source.contains_key(&upper),
+                runs: runs(NamedAs::Subcircuit, &part.name),
                 read: true,
                 used_by,
                 ratings: Vec::new(),
@@ -2896,6 +2962,64 @@ e1 out vss in vss 1
             vec![diode("model_library=\"RSpice library\"")];
         let index = build(&model);
         assert!(used_by(&index, "own", "1N4148").is_empty());
-        assert_eq!(library(&index).2, 1);
+        assert_eq!(library(&index), (true, vec!["own.lib".to_owned()], 1));
+
+        // A test that does not read the file runs the library's device.
+        model.schematic.document_mut_for_test().components = vec![diode("")];
+        model.sim_setup.model_file_choices = vec![rspice_model_library::ModelFileChoice {
+            enabled: false,
+            ..rspice_model_library::ModelFileChoice::unchosen("own")
+        }];
+        let index = build(&model);
+        assert!(used_by(&index, "own", "1N4148").is_empty());
+        assert_eq!(library(&index), (true, vec!["own.lib".to_owned()], 1));
+    }
+
+    /// Where two files define a name, the copy the open test reads is the
+    /// one the index says a run uses, with the parts that name no file, and
+    /// a part that names a file is that copy's. Switching a file off moves
+    /// both at once.
+    #[test]
+    fn the_copy_of_a_name_the_test_reads_is_the_one_that_runs() {
+        let mut model = Model::session_start();
+        model.model_library_manager.clear();
+        for (file, card) in [
+            ("first.lib", ".model fast D(Is=1n)\n"),
+            ("second.lib", ".model fast D(Is=2n)\n"),
+        ] {
+            model
+                .model_library_manager
+                .load_library_bytes(file, card.as_bytes().to_vec(), None)
+                .expect("the model file parses");
+        }
+        let mut named = diode(2, "D2");
+        named.params = "model_library=second".to_owned();
+        let runs = |model: &Model| {
+            let index = model.parts_index();
+            ["first", "second"].map(|file| {
+                let part = index.part_named(file, "fast").expect("the part");
+                (part.runs, used_by(&index, file, "fast").len())
+            })
+        };
+        model.schematic.document_mut_for_test().components = vec![diode(1, "D1")];
+        assert_eq!(runs(&model), [(true, 1), (false, 0)]);
+        assert_eq!(
+            model.parts_index().part_read("FAST").expect("read").library,
+            Some("first".to_owned())
+        );
+
+        model.sim_setup.model_file_choices = vec![rspice_model_library::ModelFileChoice {
+            enabled: false,
+            ..rspice_model_library::ModelFileChoice::unchosen("first")
+        }];
+        assert_eq!(runs(&model), [(false, 0), (true, 1)]);
+        assert_eq!(
+            model.parts_index().part_read("FAST").expect("read").library,
+            Some("second".to_owned())
+        );
+
+        model.sim_setup.model_file_choices = Default::default();
+        model.schematic.document_mut_for_test().components = vec![diode(1, "D1"), named];
+        assert_eq!(runs(&model), [(false, 0), (true, 2)]);
     }
 }

@@ -3,7 +3,7 @@
 //! from its source, so no card names it and a run looks it up in no file. A
 //! behavioral module is placed as the functional part it is.
 
-use std::collections::BTreeMap;
+use rspice_model_library::lookup::NamedAs;
 
 use crate::state::part_placement::PartPlacement;
 use crate::state::{generated_veriloga_devices, generated_veriloga_library_binding};
@@ -15,11 +15,11 @@ use super::users::BuiltInPlacements;
 use super::{DeviceClass, PartForm, PartRow, RSPICE_LIBRARY, SourceKey};
 
 /// Every Verilog-A model RSpice is built with, each with its placements in
-/// `placed`, in the order the models library shows them. A model file whose
-/// definition of a module's name is in `first_source` is run in its place.
+/// `placed`, in the order the models library shows them. A module's name that
+/// a model file defines too is that file's in a run where `runs` says so.
 pub(super) fn parts(
     placed: &BuiltInPlacements,
-    first_source: &BTreeMap<String, String>,
+    runs: &dyn Fn(NamedAs, &str) -> bool,
 ) -> impl Iterator<Item = PartRow> {
     BUILTIN_VERILOGA_MODELS.iter().map(|model| {
         let functional = model.functional_part();
@@ -48,7 +48,7 @@ pub(super) fn parts(
             line: None,
             text: None,
             also_in: Vec::new(),
-            runs: functional.is_none() || !first_source.contains_key(model.registry_name),
+            runs: functional.is_none() || runs(NamedAs::Subcircuit, model.registry_name),
             read: true,
             used_by: users.get(model.registry_name).cloned().unwrap_or_default(),
             datasheet: Default::default(),
