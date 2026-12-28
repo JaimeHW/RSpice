@@ -651,7 +651,8 @@ fn strict_expr_references_runtime_quantity(expression: &crate::expr::Expr) -> bo
                 || strict_expr_references_runtime_quantity(right)
         }
         crate::expr::Expr::Function { func, args } => {
-            strict_file_table_function(*func, args)
+            *func == crate::expr::Function::SmallSig
+                || strict_file_table_function(*func, args)
                 || args.iter().any(strict_expr_references_runtime_quantity)
         }
         crate::expr::Expr::LookupTable { input, .. } => {
@@ -987,6 +988,7 @@ fn net_expr_references_runtime_quantity(expression: &NetExpr) -> bool {
         }
         NetExpr::FnCall { name, args } => {
             is_circuit_probe(name)
+                || name.eq_ignore_ascii_case("SMALLSIG")
                 || is_file_table_call(name, args)
                 || args.iter().any(net_expr_references_runtime_quantity)
         }

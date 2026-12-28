@@ -2303,6 +2303,32 @@ C1 lp 0 1u
     assert_close("TF gain", tf.gain, 2.0, 1e-9);
 }
 
+// LTspice 26.1.1 switches this R= law from 1 kΩ to 2 kΩ in AC. RSpice's
+// C= expression reads the same flag. Neither law mentions a circuit probe
+// that would otherwise keep it live through subcircuit flattening.
+#[test]
+fn smallsig_keeps_passive_values_live_without_a_probe() {
+    let parts = "R1 a 0 R={1k*(1+smallsig())}\nC1 a 0 C={1u*(1+smallsig())}";
+    let engine = Engine::default();
+    for body in [
+        parts.to_owned(),
+        format!(".subckt load a\n{parts}\n.ends\nX1 a load"),
+    ] {
+        let netlist = parse(&format!("dynamic load\nV1 a 0 1 AC 1\n{body}\n.end\n"));
+        let dc = engine.run_dc_op(&netlist).unwrap();
+        assert_close(
+            "DC I(V1)",
+            dc.branch_current_named("V1").unwrap(),
+            -1e-3,
+            1e-11,
+        );
+        let ac = engine.run_ac(&netlist, &[1e3]).unwrap();
+        let current = ac[0].currents[0];
+        assert_close("Re I(V1)", current.re, -0.5e-3, 1e-11);
+        assert_close("Im I(V1)", current.im, -std::f64::consts::TAU * 2e-3, 1e-11);
+    }
+}
+
 // LTspice 26.1.1 and QSPICE: `mc(x,y)` is a uniform draw between x*(1-y) and
 // x*(1+y) (twelve steps of this deck gave R1 between 635 and 1496 ohm).
 #[test]
