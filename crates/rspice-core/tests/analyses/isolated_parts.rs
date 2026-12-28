@@ -435,6 +435,35 @@ fn each_isolated_part_is_named_once_with_its_reference() {
     assert_eq!(bias.branch_names.len(), 3, "{:?}", bias.branch_names);
 }
 
+/// An analysis that builds several circuits of the deck says it once too,
+/// and names no node the deck does not have.
+#[test]
+fn an_analysis_of_several_circuits_names_a_part_once() {
+    let netlist = parse(
+        "* pair\nv0 z 0 1\nr0 z 0 1k\np1 a b port=1 z0=50\nr1 a b 1k\nr2 q 0 1k\nc1 q w 1n\n.end\n",
+    );
+    let (_, warnings) = warnings_of(|| {
+        let engine = engine();
+        engine.run_dc_op(&netlist).unwrap();
+        engine.run_ac(&netlist, &[1e3]).unwrap();
+    });
+    let notices: Vec<_> = warnings
+        .iter()
+        .filter(|line| line.contains("ground"))
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            "Nodes B, A have no connection to ground; V(B) is taken as 0 V.",
+            "Voltage Node (W) does not have a DC path to ground",
+        ]
+    );
+    let mut unique = warnings.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), warnings.len(), "{warnings:?}");
+}
+
 /// A deck that names no ground and has no source to take a reference from is
 /// one isolated part.
 #[test]

@@ -2601,6 +2601,7 @@ pub(super) fn native_bsim4_model_params_upper_map(
 /// [`analyze_dc_ground_paths`]: crate::netlist::analyze_dc_ground_paths
 #[allow(clippy::too_many_arguments)]
 pub(super) fn collect_floating_nodes(
+    engine: &Engine,
     flat_elements: &[crate::netlist::Element],
     has_global_rshunt: bool,
     capacitor_ic_mode: crate::netlist::CapacitorIcDcMode,
@@ -2614,7 +2615,10 @@ pub(super) fn collect_floating_nodes(
     let report = !topology_already_reported();
     let warn_one_device_nodes = |nodes: Vec<String>| {
         for node in nodes {
-            log::warn!("Voltage Node ({node}) connected to only 1 device Terminal");
+            let warning = format!("Voltage Node ({node}) connected to only 1 device Terminal");
+            if engine.first_wiring_warning(&warning) {
+                log::warn!("{warning}");
+            }
         }
     };
 

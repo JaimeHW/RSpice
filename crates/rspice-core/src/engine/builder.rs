@@ -8109,6 +8109,7 @@ impl Engine {
         #[cfg(not(feature = "veriloga"))]
         let module_conduction = |_: &crate::netlist::Element| None;
         let (floating_nodes, unreported_nodes) = collect_floating_nodes(
+            self,
             &flat_elements,
             self.nodal_shunt_conductance() > 0.0,
             capacitor_ic_dc_mode(self.config.spice_dialect),
@@ -12899,7 +12900,7 @@ impl Engine {
                 &instance_modules,
             );
         }
-        dc_components.report();
+        dc_components.report(self);
         let dc_floating_component_is_passive =
             passive_floating_components(&circuit, &flat_elements, &dc_components.components);
         circuit.set_dc_floating_components(

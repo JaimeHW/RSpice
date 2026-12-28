@@ -120,6 +120,9 @@ pub struct Engine {
     /// The instances the run's log has warned of for a third derivative.
     #[cfg(feature = "veriloga")]
     third_derivative_told: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
+    /// The warnings of the deck's wiring that the run's log already has.
+    /// Shared likewise: an analysis can build the circuit several times.
+    wiring_told: std::sync::Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
     /// The units each Verilog-A instance's module states for its variables,
     /// in the circuit this engine built last, so an output can give a column
     /// that reads one its quantity. Behind a lock, and shared with an engine
@@ -343,6 +346,7 @@ impl Engine {
             #[cfg(feature = "veriloga")]
             third_derivative_told: Default::default(),
             convergence: std::sync::Arc::new(std::sync::Mutex::new(ConvergenceQuality::new())),
+            wiring_told: std::sync::Arc::default(),
             module_units: std::sync::Arc::default(),
             #[cfg(feature = "veriloga")]
             compiler_diagnostics: std::sync::Arc::default(),
@@ -460,6 +464,14 @@ impl Engine {
         if let Ok(mut quality) = self.convergence.lock() {
             *quality = ConvergenceQuality::new();
         }
+    }
+
+    /// Whether the run's log has yet to say `warning`, one of the deck's
+    /// wiring; from now on it has.
+    pub(super) fn first_wiring_warning(&self, warning: &str) -> bool {
+        self.wiring_told
+            .lock()
+            .is_ok_and(|mut told| told.insert(warning.to_owned()))
     }
 
     /// Run `record` against the metrics, ignoring a poisoned lock.
@@ -836,6 +848,7 @@ impl Engine {
             resolved_engine.nested_ddt_told = self.nested_ddt_told.clone();
             resolved_engine.third_derivative_told = self.third_derivative_told.clone();
         }
+        resolved_engine.wiring_told = std::sync::Arc::clone(&self.wiring_told);
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         resolved_engine.converter_observer = self.converter_observer.clone();
         #[cfg(feature = "veriloga")]
@@ -937,6 +950,7 @@ impl Engine {
             resolved_engine.nested_ddt_told = self.nested_ddt_told.clone();
             resolved_engine.third_derivative_told = self.third_derivative_told.clone();
         }
+        resolved_engine.wiring_told = std::sync::Arc::clone(&self.wiring_told);
         resolved_engine.module_units = std::sync::Arc::clone(&self.module_units);
         resolved_engine.converter_observer = self.converter_observer.clone();
         #[cfg(feature = "veriloga")]

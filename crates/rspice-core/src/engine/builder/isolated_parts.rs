@@ -41,9 +41,12 @@ impl DcComponents {
         }
     }
 
-    pub(super) fn report(&self) {
+    pub(super) fn report(&self, engine: &Engine) {
         for node in &self.unreported {
-            log::warn!("Voltage Node ({node}) does not have a DC path to ground");
+            let warning = format!("Voltage Node ({node}) does not have a DC path to ground");
+            if engine.first_wiring_warning(&warning) {
+                log::warn!("{warning}");
+            }
         }
     }
 }
@@ -105,7 +108,10 @@ impl Engine {
                     .is_some_and(|node| !circuit.terminal_probe_nodes.contains_key(&node))
             });
             if !model_policy::topology_already_reported() {
-                log::warn!("{}", part.notice(level));
+                let notice = part.notice(level);
+                if self.first_wiring_warning(&notice) {
+                    log::warn!("{notice}");
+                }
             }
             circuit.tie_part(node, &part.reference, level);
         }
