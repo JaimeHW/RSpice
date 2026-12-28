@@ -9,7 +9,7 @@
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
-use crate::workbench::app_state::services_access;
+use crate::workbench::app_state::services_access::{self, apply_workspace_pruned};
 use rspice_app_cloud::workbench::live_session::{
     CloudHandles, DiscardMirror, LiveHost, MirrorApply,
 };
@@ -43,7 +43,6 @@ use rspice_app_state::state::{SchematicState, ViewType};
 use rspice_app_state::workbench::app_state::model::LibraryRemoval;
 #[cfg(doc)]
 use rspice_app_state::workbench::app_state::model::Model;
-use rspice_app_state::workbench::app_state::model::WorkspacePruned;
 use rspice_app_state::workbench::examples::{EXAMPLES, Example, load_example};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::feature::ModelsPort;
@@ -1989,36 +1988,6 @@ impl AppState {
             .model
             .prune_workspace_after_view_deleted(library, cell, view);
         apply_workspace_pruned(self, pruned);
-    }
-}
-
-/// Carry out what a catalog change left outside the model, in the order
-/// of [`WorkspacePruned`]'s fields: the drawing sync's prompt, the
-/// editor's reload of the schematic now in front, and the Verilog-A compile
-/// evidence that names a source whose owner moved.
-pub(crate) fn apply_workspace_pruned(state: &mut AppState, pruned: WorkspacePruned) {
-    let WorkspacePruned {
-        prompt,
-        restore_active_schematic,
-        void_veriloga_evidence: voided,
-    } = pruned;
-    if let Some(prompt) = prompt {
-        state.prompt(prompt);
-    }
-    if restore_active_schematic {
-        state.restore_active_schematic_from_workspace();
-    }
-    void_veriloga_evidence(state, &voided);
-}
-
-/// Forget the Verilog-A compiles of `sources`, running, waiting or kept:
-/// their sources were deleted or moved to another owner.
-pub(crate) fn void_veriloga_evidence(
-    state: &mut AppState,
-    sources: &[rspice_app_state::state::ProjectSourceId],
-) {
-    if !sources.is_empty() {
-        state.code.source_editing.veriloga.compiles.forget(sources);
     }
 }
 

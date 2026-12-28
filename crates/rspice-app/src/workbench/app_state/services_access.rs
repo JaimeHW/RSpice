@@ -11,9 +11,6 @@ use crate::workbench::app_state::AppState;
 use crate::workbench::app_state::session::serialization::{
     PartOfSession, SessionPart, WithoutRuns,
 };
-use crate::workbench::session::project_transactions::{
-    apply_workspace_pruned, void_veriloga_evidence,
-};
 use rspice_app_design::workbench::app::actions::workspace::symbol_document::revert_active_symbol_with;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_project::workbench::workflows::file_workflow;
@@ -31,6 +28,7 @@ use rspice_app_services::workbench::lifecycle::project_lifecycle::{
 use rspice_app_services::workbench::lifecycle::recovery::{self, RecoveryCandidate};
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::{CellViewRef, ViewType};
+use rspice_app_state::workbench::app_state::model::WorkspacePruned;
 
 impl LifecycleSource for AppState {
     fn lifecycle_view(&self) -> LifecycleView<'_> {
@@ -57,6 +55,36 @@ impl LifecycleSourceMut for AppState {
 impl LifecycleHost for AppState {
     fn run_active_design_checks(&mut self) -> Result<DrcResult, String> {
         Self::run_active_design_checks(self)
+    }
+}
+
+/// Carry out what a catalog change left outside the model, in the order
+/// of [`WorkspacePruned`]'s fields: the drawing sync's prompt, the
+/// editor's reload of the schematic now in front, and the Verilog-A compile
+/// evidence that names a source whose owner moved.
+pub(crate) fn apply_workspace_pruned(state: &mut AppState, pruned: WorkspacePruned) {
+    let WorkspacePruned {
+        prompt,
+        restore_active_schematic,
+        void_veriloga_evidence: voided,
+    } = pruned;
+    if let Some(prompt) = prompt {
+        state.prompt(prompt);
+    }
+    if restore_active_schematic {
+        state.restore_active_schematic_from_workspace();
+    }
+    void_veriloga_evidence(state, &voided);
+}
+
+/// Forget the Verilog-A compiles of `sources`, running, waiting or kept:
+/// their sources were deleted or moved to another owner.
+pub(crate) fn void_veriloga_evidence(
+    state: &mut AppState,
+    sources: &[rspice_app_state::state::ProjectSourceId],
+) {
+    if !sources.is_empty() {
+        state.code.source_editing.veriloga.compiles.forget(sources);
     }
 }
 

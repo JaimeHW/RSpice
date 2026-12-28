@@ -67,7 +67,7 @@ impl RSpiceApp {
             ConfirmationResponse::Yes => {
                 // Save first, then proceed
                 let (state, io) = (&mut self.state, self.file_workflow_io.as_ref());
-                let outcome = crate::workbench::menu_bar::save_everything(state, io);
+                let outcome = crate::workbench::workflows::file_actions::save_everything(state, io);
                 if outcome.authorizes_immediate_destructive_action() {
                     if let Some(action) = pending
                         && let Some(left_out) = self.left_out_of_leaving(action)
@@ -226,7 +226,7 @@ impl RSpiceApp {
         destination: rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination,
     ) {
         let (state, io) = (&mut self.state, self.file_workflow_io.as_ref());
-        match crate::workbench::menu_bar::save_everything(state, io) {
+        match crate::workbench::workflows::file_actions::save_everything(state, io) {
             rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalComplete => {
                 self.state.workbench.project_review_dialog.close();
                 self.state.close_project_discard(destination);
@@ -753,7 +753,7 @@ mod tests {
 
             let (state, io) = (&mut app.state, app.file_workflow_io.as_ref());
             assert_eq!(
-                crate::workbench::menu_bar::save_everything(state, io),
+                crate::workbench::workflows::file_actions::save_everything(state, io),
                 rspice_app_project::workbench::workflows::project_workflow::SaveRequestOutcome::CanonicalComplete,
                 "lifecycle save failed in {workspace:?}"
             );

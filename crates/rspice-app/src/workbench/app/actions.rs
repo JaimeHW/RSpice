@@ -18,9 +18,6 @@ use crate::workbench::commands::vocabulary::{CommandRegistry, ShellCommand};
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
-use crate::workbench::features;
-use rspice_app_design::workbench::design::cancel_lets_go;
-use rspice_app_results::workbench::results::ResultsFeature;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::{
     KeyFocus, ShortcutEnvironment, ShortcutInputSnapshot, ShortcutResolverState,
@@ -209,18 +206,6 @@ impl RSpiceApp {
                 self.state.shortcut_resolver.reset();
             }
         }
-    }
-
-    /// Whether this frame's Escape is left for full screen to end on. Cancel
-    /// has the key first, as long as it has anything to let go of: the
-    /// drawing's, or the cursors on a result.
-    fn escape_ends_full_screen(&self, ctx: &Context) -> bool {
-        let state = &self.state;
-        state.workbench.full_screen_presentation
-            && !state.workbench.drawing_plot_window
-            && ctx.input(|input| input.key_pressed(egui::Key::Escape))
-            && !cancel_lets_go(&state.design, &state.model, &state.workbench)
-            && !features::takes::<ResultsFeature>(self, ids::CANCEL)
     }
 
     /// Help's key while a dialog holds the keyboard: it still opens the

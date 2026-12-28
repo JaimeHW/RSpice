@@ -52,8 +52,8 @@ use rspice_app_design::schematic::view::{
 };
 use rspice_app_design::workbench::app::actions::workspace::HistoryDirection;
 use rspice_app_design::workbench::app::dialogs::design_request::DesignRequest;
-use rspice_app_design::workbench::design::DesignFeature;
 use rspice_app_design::workbench::design::inspector::CommitSheetSection;
+use rspice_app_design::workbench::design::{DesignFeature, cancel_lets_go};
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyWorkflow;
 use rspice_app_hardcopy::workbench::hardcopy;
 use rspice_app_models::workbench::models::ModelsFeature;
@@ -134,6 +134,18 @@ enum Owner {
 /// The dispatcher by key: where a key becomes the command it names, a
 /// feature's first, then a routed command's, and the shell's own otherwise.
 impl RSpiceApp {
+    /// Whether this frame's Escape is left for full screen to end on. Cancel
+    /// has the key first, as long as it has anything to let go of: the
+    /// drawing's, or the cursors on a result.
+    pub(super) fn escape_ends_full_screen(&self, ctx: &egui::Context) -> bool {
+        let state = &self.state;
+        state.workbench.full_screen_presentation
+            && !state.workbench.drawing_plot_window
+            && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+            && !cancel_lets_go(&state.design, &state.model, &state.workbench)
+            && !features::takes::<ResultsFeature>(self, ids::CANCEL)
+    }
+
     /// Carry out the command `key` names behind the prologue every command
     /// shares. A key no command answers to does nothing.
     pub(crate) fn execute_command_key(&mut self, key: CommandKey) {
