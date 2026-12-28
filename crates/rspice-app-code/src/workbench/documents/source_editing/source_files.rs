@@ -56,7 +56,7 @@ fn block_reason(
 
 /// Why no file of `bundle` can change whatever runs: no project is open, or
 /// the source is read-only.
-fn standing_block_reason(
+pub fn standing_block_reason(
     model: &Model,
     platform: &PlatformState,
     bundle: Option<&ProjectSourceBundle>,

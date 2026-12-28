@@ -802,7 +802,16 @@ fn source_editor(
     if let Some(choice) = choice {
         cx.execute(choice.command());
     }
-    if let Some(announcement) = interaction.announcement.clone() {
+    if interaction.refused_edit {
+        let why = crate::workbench::documents::source_editing::standing_block_reason(
+            cx.model,
+            cx.platform,
+            Some(selected.bundle()),
+        )
+        .filter(|_| editable)
+        .unwrap_or(MessageId::SourceHeaderReadOnly);
+        cx.wb.prompt(messages.text(why));
+    } else if let Some(announcement) = interaction.announcement.clone() {
         cx.wb.prompt(announcement);
     }
     if let (Some(step), Some(findings)) = (interaction.cross_problem, diagnostics)

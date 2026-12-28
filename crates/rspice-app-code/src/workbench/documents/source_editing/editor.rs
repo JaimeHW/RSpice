@@ -49,6 +49,8 @@ pub struct SourceDocumentInteraction {
     pub selected_char_range: Option<(usize, usize)>,
     /// The source well, for its right-click menu.
     pub response: egui::Response,
+    /// Something was typed in a source that takes no edit: the page says why.
+    pub refused_edit: bool,
     /// What a step to the next or previous finding found, for the page to
     /// say on the status bar.
     pub announcement: Option<String>,
@@ -729,10 +731,6 @@ fn show_code_document_impl(
     });
     let announcement = announcement
         .or(mark_announcement)
-        .or_else(|| {
-            (output.refused_edit && language == SourceEditorLanguage::VerilogA)
-                .then(|| messages.text(MessageId::SourceHeaderReadOnly))
-        })
         .or_else(|| assist_answer.and_then(|answer| answer.announcement))
         .or_else(|| {
             output.paste_refused.then(|| {
@@ -754,6 +752,7 @@ fn show_code_document_impl(
         cursor_char_index: output.cursor_char_index,
         selected_char_range: output.selected_char_range,
         response: output.response,
+        refused_edit: output.refused_edit,
         announcement,
         unanswered_history: output.unanswered_history,
         find_in_files: output.find_in_files,
