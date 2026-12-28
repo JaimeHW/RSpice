@@ -67,13 +67,19 @@ impl ResultExportJob {
 }
 
 /// Start writing the export `label` at `destination` as `write` makes it. `write` writes the
-/// file and returns what it holds, in the words the completion line quotes; `work` is how much
-/// it does ([`super::members::read_samples`]), for the progress the status bar shows.
+/// file and returns what it holds, in the words the completion line quotes, and may end early once
+/// the flag it is given is raised; `work` is how much it does, for the progress the status bar
+/// shows.
 pub(super) fn start_export_job(
     label: &'static str,
     destination: ObservedExportDestination,
     work: ExportWork,
-    write: impl FnOnce(&mut dyn std::io::Write) -> Result<String, String> + Send + 'static,
+    write: impl FnOnce(
+        &mut dyn std::io::Write,
+        &std::sync::atomic::AtomicBool,
+    ) -> Result<String, String>
+    + Send
+    + 'static,
 ) -> ResultExportJob {
     let path = destination.path().to_path_buf();
     let job = ResultsJob::start("result-export", move |job| {
@@ -91,7 +97,7 @@ pub(super) fn start_export_job(
                 rows: 0,
                 work,
             };
-            match write(&mut out) {
+            match write(&mut out, job.cancel_flag()) {
                 Ok(written) => {
                     detail = Some(written);
                     Ok(())

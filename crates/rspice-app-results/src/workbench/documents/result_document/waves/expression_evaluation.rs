@@ -44,7 +44,7 @@ impl Places {
     /// `analysis` at `index` in the run: the cursors only when they stand on
     /// it, a marker at its found X with its trace's reading there.
     pub(super) fn of(
-        state: &ResultsParts<'_>,
+        state: ResultsReads<'_>,
         (analysis, index): (AnalysisPresentationKey, usize),
         model: Option<&StripModel>,
     ) -> Self {
@@ -237,6 +237,7 @@ fn evaluate_reading(
 /// What an expression over stored samples is evaluated from off the frame:
 /// its analysis and the other runs it can name, held by the job, with what
 /// it reads of the strip.
+#[derive(Debug)]
 pub(super) struct ExpressionWork {
     analysis: AnalysisResult,
     runs: Vec<OwnedRun>,
@@ -250,6 +251,7 @@ pub(super) struct ExpressionWork {
 
 /// Another run an expression can name, held by an [`ExpressionWork`]: its
 /// names, its matching analysis' waveforms and their X unit.
+#[derive(Debug)]
 struct OwnedRun {
     names: Vec<String>,
     waveforms: Vec<crate::state::RetainedTrace>,
@@ -257,6 +259,11 @@ struct OwnedRun {
 }
 
 impl ExpressionWork {
+    /// The expression, as its strip lists it.
+    pub(super) fn text(&self) -> &str {
+        &self.text
+    }
+
     /// What [`evaluate_expression_reading`] reads, held for a job: a stored
     /// series is a window of its store, so holding it reads nothing.
     pub(super) fn gather(

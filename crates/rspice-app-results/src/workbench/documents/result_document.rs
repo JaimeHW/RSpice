@@ -161,6 +161,7 @@ pub fn visualization_source_dataset(
 }
 
 pub mod waves;
+pub(crate) use waves::{CalculatedCurve, expression_outline, plotted_expressions};
 pub(crate) use waves::{
     copy_cursor_text, cursor_jump_availability, fit_y_to_visible_x, jump_cursor,
 };

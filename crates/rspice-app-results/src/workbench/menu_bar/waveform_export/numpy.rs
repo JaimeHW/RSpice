@@ -37,8 +37,7 @@
 
 use super::job::ResultExportJob;
 use super::members::{
-    ExportFile, Member, OwnedMembers, export_members, exported_members, publish_export,
-    read_samples,
+    ExportFile, Members, OwnedMembers, export_members, exported_members, publish_members,
 };
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
@@ -130,15 +129,19 @@ pub(super) fn numpy_members<'a>(
     displayed: &'a ResolvedResultView,
     kind: NumpyKind,
     signals: super::ExportedSignals,
-) -> Result<Vec<Member<'a>>, String> {
+) -> Result<Members<'a>, String> {
     let members = exported_members(reads, displayed, signals)?;
     if kind == NumpyKind::Array && members.len() > 1 {
         return Err(ONE_ARRAY_REFUSAL.to_owned());
     }
     match kind {
         NumpyKind::Array => {
-            let (analysis, waveforms) = &members[0];
-            check_npy(*analysis, waveforms, exported_waveform_limits())
+            let member = &members[0];
+            check_npy(
+                member.analysis,
+                &member.waveforms(),
+                exported_waveform_limits(),
+            )
         }
         NumpyKind::Archive => check_npz(&export_members(&members), exported_waveform_limits()),
     }
@@ -164,11 +167,15 @@ pub(super) fn export_numpy(
     // NumPy files carry arrays and nothing else, so which member of a family an `.npy` is goes
     // to the reader instead.
     let member = (members.len() == 1)
-        .then(|| members[0].0.family_member().map(|member| member.label()))
+        .then(|| {
+            members[0]
+                .analysis
+                .family_member()
+                .map(|member| member.label())
+        })
         .flatten();
-    let samples = read_samples(&members);
     let owned = OwnedMembers::of(&members);
-    publish_export(
+    publish_members(
         state,
         io,
         ExportFile {
@@ -180,9 +187,8 @@ pub(super) fn export_numpy(
             mime_type: kind.mime_type(),
             text: false,
         },
-        samples,
-        move |out| {
-            let members = owned.members();
+        owned,
+        move |members, out| {
             match kind {
                 NumpyKind::Array => write_npy(
                     members[0].analysis,
@@ -190,7 +196,7 @@ pub(super) fn export_numpy(
                     exported_waveform_limits(),
                     out,
                 ),
-                NumpyKind::Archive => write_npz(&members, exported_waveform_limits(), out),
+                NumpyKind::Archive => write_npz(members, exported_waveform_limits(), out),
             }
             .map(|facts| completion_detail(&facts, kind, member.as_deref()))
             .map_err(|error| error.to_string())

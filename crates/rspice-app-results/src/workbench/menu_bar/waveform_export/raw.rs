@@ -25,9 +25,7 @@
 //! download takes the same bytes.
 
 use super::job::ResultExportJob;
-use super::members::{
-    ExportFile, Member, OwnedMembers, exported_members, publish_export, read_samples,
-};
+use super::members::{ExportFile, Members, OwnedMembers, exported_members, publish_members};
 use super::{ExportedSignals, event_nodes};
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
@@ -88,10 +86,15 @@ pub(super) fn raw_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
     signals: ExportedSignals,
-) -> Result<Vec<Member<'a>>, String> {
+) -> Result<Members<'a>, String> {
     let members = exported_members(reads, displayed, signals)?;
-    if let Some(refusal) = members.iter().find_map(|(analysis, waveforms)| {
-        check_result_raw(*analysis, waveforms, exported_waveform_limits()).err()
+    if let Some(refusal) = members.iter().find_map(|member| {
+        check_result_raw(
+            member.analysis,
+            &member.waveforms(),
+            exported_waveform_limits(),
+        )
+        .err()
     }) {
         return Err(refusal.to_string());
     }
@@ -118,20 +121,19 @@ pub(super) fn export_raw(
     // the event lanes that ride along.
     let lanes = members
         .iter()
-        .map(|(analysis, _)| {
-            event_nodes(analysis)
+        .map(|member| {
+            event_nodes(member.analysis)
                 .into_iter()
                 .filter(|node| {
                     signals == ExportedSignals::All
-                        || plotted_event_lane(reads, displayed.dataset_id, analysis, node)
+                        || plotted_event_lane(reads, displayed.dataset_id, member.analysis, node)
                 })
                 .map(str::to_owned)
                 .collect::<std::collections::BTreeSet<_>>()
         })
         .collect::<Vec<_>>();
-    let samples = read_samples(&members);
     let owned = OwnedMembers::of(&members);
-    publish_export(
+    publish_members(
         state,
         io,
         ExportFile {
@@ -143,10 +145,10 @@ pub(super) fn export_raw(
             mime_type: mime_type(format),
             text: false,
         },
-        samples,
-        move |out| {
+        owned,
+        move |members, out| {
             let mut plots = Vec::new();
-            for (member, lanes) in owned.members().iter().zip(&lanes) {
+            for (member, lanes) in members.iter().zip(&lanes) {
                 plots.push(
                     write_result_raw(
                         member.analysis,

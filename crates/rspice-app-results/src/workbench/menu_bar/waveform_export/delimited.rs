@@ -6,14 +6,12 @@
 //! so a run kept in a results store exports whatever its length and no column is read whole. A
 //! browser download takes the table the dataset writer makes.
 
-use super::job::{ResultExportJob, start_export_job};
-use super::{
-    ALL_TRACES_HIDDEN_MESSAGE, ExportedSignals, NO_ACTIVE_ANALYSIS_MESSAGE, NO_SAMPLES_MESSAGE,
-    TabularExportFormat, exported_waveforms, failed_run_refusal,
-};
+use super::job::ResultExportJob;
+use super::members::{ExportFile, OwnedMembers, publish_members};
+use super::{ExportedSignals, TabularExportFormat, displayed_member};
 use crate::workbench::documents::result_document::ResultsParts;
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
-use crate::workbench::workflows::export_workflow::{ExportWorkflowIo, SaveDialogConfig};
+use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
 
 use rspice_formats::waveform_io::result::{
     DelimitedExportError, check_delimited_waveforms, write_delimited_waveforms,
@@ -29,32 +27,35 @@ pub(super) fn export_delimited_as_read(
     format: TabularExportFormat,
     signals: ExportedSignals,
 ) -> Option<ResultExportJob> {
-    let (label, extension, title, filter, delimiter) = match format {
-        TabularExportFormat::Csv => ("CSV", "csv", "Export Waveform CSV", "CSV Files", ','),
-        TabularExportFormat::Tsv => ("TSV", "tsv", "Export Waveform TSV", "TSV Files", '\t'),
+    let (label, extension, title, filter_name, mime_type, delimiter) = match format {
+        TabularExportFormat::Csv => (
+            "CSV",
+            "csv",
+            "Export Waveform CSV",
+            "CSV Files",
+            "text/csv;charset=utf-8",
+            ',',
+        ),
+        TabularExportFormat::Tsv => (
+            "TSV",
+            "tsv",
+            "Export Waveform TSV",
+            "TSV Files",
+            "text/tab-separated-values;charset=utf-8",
+            '\t',
+        ),
         TabularExportFormat::TouchstoneWhereCompatible => {
             unreachable!("Touchstone is written from its dataset")
         }
     };
-    let reads = state.results_reads();
-    if displayed.analysis_indices.is_empty() {
-        let refusal = displayed
-            .run(reads)
-            .and_then(failed_run_refusal)
-            .unwrap_or_else(|| NO_SAMPLES_MESSAGE.to_owned());
-        state.prompt_warning(refusal);
-        return None;
-    }
-    let Some(analysis) = displayed.primary_analysis(reads) else {
-        state.prompt_warning(NO_ACTIVE_ANALYSIS_MESSAGE);
-        return None;
+    let member = match displayed_member(state.results_reads(), displayed, signals) {
+        Ok(member) => member,
+        Err(refusal) => {
+            state.prompt_warning(refusal);
+            return None;
+        }
     };
-    let waveforms = exported_waveforms(reads, displayed.dataset_id, analysis, signals);
-    if waveforms.is_empty() && !analysis.waveforms.is_empty() {
-        state.prompt_warning(ALL_TRACES_HIDDEN_MESSAGE);
-        return None;
-    }
-    match check_delimited_waveforms(analysis, &waveforms) {
+    match check_delimited_waveforms(member.analysis, &member.waveforms()) {
         Ok(()) => {}
         Err(DelimitedExportError::Projection(error)) => {
             state.prompt_warning(error.to_string());
@@ -65,58 +66,24 @@ pub(super) fn export_delimited_as_read(
             return None;
         }
     }
-    // What the job writes is fixed now: the analysis and the signals by their place in it.
-    let chosen = analysis
-        .waveforms
-        .iter()
-        .enumerate()
-        .filter(|(_, waveform)| {
-            waveforms
-                .iter()
-                .any(|chosen| std::ptr::eq(*chosen, *waveform))
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let rows = waveforms.first().map_or(0, |waveform| waveform.x.len()) as u64;
-    let values = waveforms.iter().fold(1_u64, |values, waveform| {
-        values + if waveform.complex.is_some() { 2 } else { 1 }
-    });
-    let samples = rows.saturating_mul(values);
-    let analysis = analysis.clone();
-
-    let default_name = format!("waveforms.{extension}");
-    let destination = match io.show_save_dialog(SaveDialogConfig {
-        title,
-        default_name: &default_name,
-        filter_name: filter,
-        filter_extensions: &[extension],
-    }) {
-        Ok(Some(mut path)) => {
-            crate::io::file_exchange::ensure_file_extension(&mut path, extension);
-            io.observe_destination(&path)
-        }
-        Ok(None) => return None,
-        Err(error) => Err(error),
-    };
-    let destination = match destination {
-        Ok(destination) => destination,
-        Err(error) => {
-            state.report_failure(format!("{label} export failed"), error);
-            return None;
-        }
-    };
-    Some(start_export_job(
-        label,
-        destination,
-        samples.into(),
-        move |out| {
-            let waveforms = chosen
-                .iter()
-                .map(|&index| &analysis.waveforms[index])
-                .collect::<Vec<_>>();
-            write_delimited_waveforms(&analysis, &waveforms, delimiter, out)
+    let owned = OwnedMembers::of(&member.into());
+    publish_members(
+        state,
+        io,
+        ExportFile {
+            label,
+            title,
+            default_name: format!("waveforms.{extension}"),
+            filter_name,
+            extension,
+            mime_type,
+            text: true,
+        },
+        owned,
+        move |members, out| {
+            write_delimited_waveforms(members[0].analysis, &members[0].waveforms, delimiter, out)
                 .map(|table| format!("{} signals, {} points", table.signals, table.points))
                 .map_err(|error| error.to_string())
         },
-    ))
+    )
 }

@@ -3,49 +3,142 @@
 //! An export of the displayed result writes the one analysis the form chose, or every displayed
 //! one: each member of a `.step` sweep or Monte Carlo study, in strip order. What it writes is
 //! decided on the frame the reader chooses Export, checked there without reading a sample, and
-//! handed to the job as each analysis and its traces by their place in it.
+//! handed to the job as each analysis, its traces by their place in it and what its calculated
+//! curves are evaluated from.
 
 use std::io::Write;
+use std::sync::atomic::AtomicBool;
 
 use super::job::{ExportWork, ResultExportJob, start_export_job};
 use super::{
     ALL_TRACES_HIDDEN_MESSAGE, ExportedSignals, NO_ACTIVE_ANALYSIS_MESSAGE, NO_SAMPLES_MESSAGE,
     exported_waveforms, note_result_export_success,
 };
+use crate::product::DatasetId;
 use crate::state::{AnalysisResult, RetainedTrace};
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
-use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
+use crate::workbench::documents::result_document::{
+    AnalysisPresentationKey, CalculatedCurve, ResultsParts, ResultsReads, expression_outline,
+    plotted_expressions,
+};
 use crate::workbench::workflows::export_workflow::{
     ExportWorkflowIo, ObservedExportDestination, SaveDialogConfig, export_completion_message,
 };
 use rspice_formats::waveform_io::result::ExportMember;
 
-/// One analysis an export writes and the traces of it the export writes.
-pub(super) type Member<'a> = (&'a AnalysisResult, Vec<&'a RetainedTrace>);
+/// One analysis an export writes: the signals of it, and the calculated curves on its plot
+/// after them.
+pub(super) struct Member<'a> {
+    pub analysis: &'a AnalysisResult,
+    pub signals: Vec<&'a RetainedTrace>,
+    /// Each calculated curve by name, unit and axis, its samples not yet evaluated, with the
+    /// curve itself.
+    calculated: Vec<(RetainedTrace, CalculatedCurve)>,
+}
 
-/// The displayed analyses the export writes, each with its exported traces: an analysis with
-/// none to write refuses the export, saying why.
+impl<'a> Member<'a> {
+    /// What the export writes of `analysis`: the signals `signals` says, and the calculated
+    /// curves plotted whichever it says, since a curve on the plot is not among those retained.
+    pub(super) fn of(
+        reads: ResultsReads<'_>,
+        dataset: DatasetId,
+        analysis: &'a AnalysisResult,
+        signals: ExportedSignals,
+    ) -> Result<Self, String> {
+        let key = AnalysisPresentationKey::new(dataset, analysis);
+        Ok(Self {
+            analysis,
+            signals: exported_waveforms(reads, dataset, analysis, signals),
+            calculated: plotted_expressions(reads, key)
+                .map(|expression| {
+                    Ok((
+                        expression_outline(reads, dataset, analysis, expression),
+                        CalculatedCurve::of(reads, analysis, expression)?,
+                    ))
+                })
+                .collect::<Result<_, String>>()?,
+        })
+    }
+
+    /// Every curve the export writes of the analysis.
+    pub(super) fn waveforms(&self) -> Vec<&RetainedTrace> {
+        self.signals
+            .iter()
+            .copied()
+            .chain(self.calculated.iter().map(|(outline, _)| outline))
+            .collect()
+    }
+
+    /// The same analysis without its calculated curves, for a file with no place for them, and
+    /// whether it has any.
+    pub(super) fn signals_alone(self) -> (Self, bool) {
+        let left_out = !self.calculated.is_empty();
+        let signals = Self {
+            calculated: Vec::new(),
+            ..self
+        };
+        (signals, left_out)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.signals.is_empty() && self.calculated.is_empty()
+    }
+}
+
+/// The analyses an export writes, and the labels of the displayed ones it leaves out because
+/// nothing of them is to be written.
+pub(super) struct Members<'a> {
+    list: Vec<Member<'a>>,
+    left_out: Vec<String>,
+}
+
+impl<'a> From<Member<'a>> for Members<'a> {
+    fn from(member: Member<'a>) -> Self {
+        Self {
+            list: vec![member],
+            left_out: Vec::new(),
+        }
+    }
+}
+
+impl<'a> std::ops::Deref for Members<'a> {
+    type Target = [Member<'a>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+/// The displayed analyses the export writes. One with nothing to write is left out and named
+/// when the file is written; a view of nothing but those is refused, saying why.
 pub(super) fn exported_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
     signals: ExportedSignals,
-) -> Result<Vec<Member<'a>>, String> {
-    let mut members = Vec::with_capacity(displayed.analysis_indices.len());
+) -> Result<Members<'a>, String> {
+    let mut list = Vec::with_capacity(displayed.analysis_indices.len());
+    let mut left_out = Vec::new();
+    let mut hidden = false;
     for analysis in displayed.analyses(reads) {
-        let waveforms = exported_waveforms(reads, displayed.dataset_id, analysis, signals);
-        if waveforms.is_empty() {
-            return Err(if analysis.waveforms.is_empty() {
-                NO_SAMPLES_MESSAGE.to_owned()
-            } else {
-                ALL_TRACES_HIDDEN_MESSAGE.to_owned()
-            });
+        let member = Member::of(reads, displayed.dataset_id, analysis, signals)?;
+        if member.is_empty() {
+            hidden |= !analysis.waveforms.is_empty();
+            left_out.push(analysis.label.clone());
+        } else {
+            list.push(member);
         }
-        members.push((analysis, waveforms));
     }
-    if members.is_empty() {
-        return Err(NO_ACTIVE_ANALYSIS_MESSAGE.to_owned());
+    if list.is_empty() {
+        return Err(if hidden {
+            ALL_TRACES_HIDDEN_MESSAGE
+        } else if left_out.is_empty() {
+            NO_ACTIVE_ANALYSIS_MESSAGE
+        } else {
+            NO_SAMPLES_MESSAGE
+        }
+        .to_owned());
     }
-    Ok(members)
+    Ok(Members { list, left_out })
 }
 
 /// The members as the writers take them.
@@ -54,60 +147,133 @@ pub(super) fn export_members<'a>(
 ) -> Vec<ExportMember<'a, RetainedTrace>> {
     members
         .iter()
-        .map(|(analysis, waveforms)| ExportMember::new(analysis, waveforms.clone()))
+        .map(|member| ExportMember::new(member.analysis, member.waveforms()))
         .collect()
 }
 
-/// What an export writes, fixed for its job: each analysis, and its traces by their place in it.
+/// What an export writes, fixed for its job: each analysis, its traces by their place in it,
+/// and what its calculated curves are evaluated from.
 #[derive(Debug, Clone)]
-pub(super) struct OwnedMembers(Vec<(AnalysisResult, Vec<usize>)>);
+pub(super) struct OwnedMembers {
+    members: Vec<OwnedMember<CalculatedCurve>>,
+    left_out: Vec<String>,
+    samples: u64,
+}
+
+#[derive(Debug, Clone)]
+struct OwnedMember<C> {
+    analysis: AnalysisResult,
+    signals: Vec<usize>,
+    calculated: Vec<C>,
+}
 
 impl OwnedMembers {
-    pub(super) fn of(members: &[Member<'_>]) -> Self {
-        Self(
-            members
+    pub(super) fn of(members: &Members<'_>) -> Self {
+        Self {
+            members: members
                 .iter()
-                .map(|(analysis, waveforms)| {
-                    let chosen = analysis
+                .map(|member| OwnedMember {
+                    analysis: member.analysis.clone(),
+                    signals: member
+                        .analysis
                         .waveforms
                         .iter()
                         .enumerate()
                         .filter(|(_, waveform)| {
-                            waveforms
+                            member
+                                .signals
                                 .iter()
                                 .any(|chosen| std::ptr::eq(*chosen, *waveform))
                         })
                         .map(|(index, _)| index)
-                        .collect();
-                    ((*analysis).clone(), chosen)
+                        .collect(),
+                    calculated: member
+                        .calculated
+                        .iter()
+                        .map(|(_, curve)| curve.clone())
+                        .collect(),
                 })
                 .collect(),
-        )
+            left_out: members.left_out.clone(),
+            samples: read_samples(members),
+        }
     }
 
+    /// The samples the export reads, which its progress is the share of.
+    pub(super) const fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    /// Evaluate the calculated curves, reading what they read, or say which has no samples.
+    pub(super) fn evaluate(self, stop: &AtomicBool) -> Result<EvaluatedMembers, String> {
+        let members = self
+            .members
+            .into_iter()
+            .map(|member| {
+                Ok(OwnedMember {
+                    calculated: member
+                        .calculated
+                        .iter()
+                        .map(|curve| curve.evaluate(stop))
+                        .collect::<Result<_, String>>()?,
+                    analysis: member.analysis,
+                    signals: member.signals,
+                })
+            })
+            .collect::<Result<_, String>>()?;
+        Ok(EvaluatedMembers {
+            members,
+            left_out: self.left_out,
+        })
+    }
+}
+
+/// What an export writes, every calculated curve of it evaluated.
+#[derive(Debug)]
+pub(super) struct EvaluatedMembers {
+    members: Vec<OwnedMember<RetainedTrace>>,
+    left_out: Vec<String>,
+}
+
+impl EvaluatedMembers {
     /// The members as the writers take them.
     pub(super) fn members(&self) -> Vec<ExportMember<'_, RetainedTrace>> {
-        self.0
+        self.members
             .iter()
-            .map(|(analysis, chosen)| {
+            .map(|member| {
                 ExportMember::new(
-                    analysis,
-                    chosen
+                    &member.analysis,
+                    member
+                        .signals
                         .iter()
-                        .map(|&index| &analysis.waveforms[index])
+                        .map(|&index| &member.analysis.waveforms[index])
+                        .chain(&member.calculated)
                         .collect(),
                 )
             })
             .collect()
     }
+
+    /// `detail`, what the written file holds, and which displayed analyses it does not.
+    pub(super) fn completion(&self, detail: String) -> String {
+        match self.left_out.as_slice() {
+            [] => detail,
+            [one] => format!("{detail}; '{one}' is not in it, since nothing of it is plotted"),
+            several => format!(
+                "{detail}; '{}' are not in it, since nothing of them is plotted",
+                several.join("', '")
+            ),
+        }
+    }
 }
 
 /// The samples an export of `members` reads, which its progress is the share of: each member's
-/// coordinate once and each trace once, a complex one as its two components.
-pub(super) fn read_samples(members: &[Member<'_>]) -> u64 {
+/// coordinate once and each curve once, a complex one as its two components.
+fn read_samples(members: &[Member<'_>]) -> u64 {
     members
         .iter()
-        .map(|(_, waveforms)| {
+        .map(|member| {
+            let waveforms = member.waveforms();
             let rows = waveforms.first().map_or(0, |waveform| waveform.x.len()) as u64;
             let values = waveforms.iter().fold(1_u64, |values, waveform| {
                 values + if waveform.complex.is_some() { 2 } else { 1 }
@@ -131,6 +297,23 @@ pub(super) struct ExportFile {
     pub text: bool,
 }
 
+/// Ask where `file` goes, then write `members` to it with `write`, their calculated curves
+/// evaluated first, as [`publish_export`] does.
+pub(super) fn publish_members(
+    state: &mut ResultsParts<'_>,
+    io: &(impl ExportWorkflowIo + ?Sized),
+    file: ExportFile,
+    members: OwnedMembers,
+    write: impl FnOnce(&[ExportMember<'_, RetainedTrace>], &mut dyn Write) -> Result<String, String>
+    + Send
+    + 'static,
+) -> Option<ResultExportJob> {
+    publish_export(state, io, file, members.samples(), move |out, stop| {
+        let members = members.evaluate(stop)?;
+        write(&members.members(), out).map(|detail| members.completion(detail))
+    })
+}
+
 /// Ask where `file` goes, then write it with `write`, which returns what it holds in the words
 /// the completion line quotes: on a Results job as its samples are read where this process
 /// writes the file, the job returned; into the bytes a browser downloads otherwise.
@@ -139,7 +322,7 @@ pub(super) fn publish_export(
     io: &(impl ExportWorkflowIo + ?Sized),
     file: ExportFile,
     work: impl Into<ExportWork>,
-    write: impl FnOnce(&mut dyn Write) -> Result<String, String> + Send + 'static,
+    write: impl FnOnce(&mut dyn Write, &AtomicBool) -> Result<String, String> + Send + 'static,
 ) -> Option<ResultExportJob> {
     let destination = choose_destination(
         state,
@@ -188,7 +371,7 @@ pub(super) fn write_export(
     file: &ExportFile,
     destination: ObservedExportDestination,
     work: impl Into<ExportWork>,
-    write: impl FnOnce(&mut dyn Write) -> Result<String, String> + Send + 'static,
+    write: impl FnOnce(&mut dyn Write, &AtomicBool) -> Result<String, String> + Send + 'static,
 ) -> Option<ResultExportJob> {
     let failed = format!("{} export failed", file.label);
     if io.writes_as_it_reads() {
@@ -200,7 +383,7 @@ pub(super) fn write_export(
         ));
     }
     let mut written = Vec::new();
-    let published = write(&mut written).and_then(|detail| {
+    let published = write(&mut written, &AtomicBool::new(false)).and_then(|detail| {
         if file.text {
             let text = String::from_utf8(written).map_err(|error| error.to_string())?;
             io.write_text_file_observed(&destination, &text)

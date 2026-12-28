@@ -390,7 +390,7 @@ pub(super) fn export_table(
             text: true,
         },
         ExportWork::Rows(rows),
-        move |out| captured.write(delimiter, out),
+        move |out, _| captured.write(delimiter, out),
     )
 }
 

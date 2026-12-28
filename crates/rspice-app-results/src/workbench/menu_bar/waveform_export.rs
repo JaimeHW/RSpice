@@ -56,6 +56,9 @@ const QPSP_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one frequency per point,
 /// A periodic network's Touchstone file is its zero-sideband block, each port at its own
 /// harmonic, as Spectre writes one; the completion line says where its other terms are kept.
 const OTHER_SIDEBANDS_CLAUSE: &str = "CSV export keeps the terms at other sidebands";
+/// What a Touchstone file leaves out of a plot with calculated curves on it.
+const CALCULATED_CURVES_CLAUSE: &str =
+    "it holds the network alone, and CSV export keeps the calculated curves";
 /// A mixed-mode run's waves are differential and common pairs, which a Touchstone file, holding
 /// one wave per port, has no place for.
 const MIXED_MODE_TOUCHSTONE_REFUSAL: &str = "Touchstone holds one wave per port, and this run \
@@ -326,7 +329,7 @@ pub(crate) fn dataset_export_refusal(
         return Err(refusal);
     }
     let signals = choice.signals;
-    let drop_members = |members: Vec<members::Member<'_>>| drop(members);
+    let drop_members = |members: members::Members<'_>| drop(members);
     match format {
         EngineeringExportFormat::RSpiceResultBundle
         | EngineeringExportFormat::RSpiceDatasetBundle => {
@@ -417,8 +420,11 @@ fn table_refusal(
     match format {
         TabularExportFormat::TouchstoneWhereCompatible => touchstone_ports(&member).map(|_| ()),
         TabularExportFormat::Csv | TabularExportFormat::Tsv => {
-            rspice_formats::waveform_io::result::check_delimited_waveforms(member.0, &member.1)
-                .map_err(|error| error.to_string())
+            rspice_formats::waveform_io::result::check_delimited_waveforms(
+                member.analysis,
+                &member.waveforms(),
+            )
+            .map_err(|error| error.to_string())
         }
     }
 }
@@ -675,10 +681,12 @@ pub(crate) fn active_sheet_values(state: ResultsReads<'_>) -> Result<String, Str
     }
     if displayed.analysis_indices.len() > 1 {
         let members = members::exported_members(state, &displayed, ExportedSignals::Plotted)?;
+        let members = members::OwnedMembers::of(&members)
+            .evaluate(&std::sync::atomic::AtomicBool::new(false))?;
         let mut bytes = Vec::new();
         rspice_formats::result_csv::write_analysis_stack(
             displayed.dataset_id,
-            &stacked(&members),
+            &stacked(&members.members()),
             rspice_formats::result_csv::StackDelimiter::Tab,
             &mut bytes,
         )
@@ -793,10 +801,9 @@ fn export_native_result_bundle(
         );
         return None;
     }
-    let samples = members::read_samples(&members);
     let owned = members::OwnedMembers::of(&members);
     let extension = kind.extension();
-    members::publish_export(
+    members::publish_members(
         state,
         io,
         members::ExportFile {
@@ -815,9 +822,9 @@ fn export_native_result_bundle(
             mime_type: kind.media_type(),
             text: false,
         },
-        samples,
-        move |out| {
-            write_native_bundle(kind, &owned.members(), out)
+        owned,
+        move |members, out| {
+            write_native_bundle(kind, members, out)
                 .map(|facts| {
                     if facts.members > 1 {
                         format!(
@@ -955,6 +962,8 @@ fn export_touchstone(
             return None;
         }
     };
+    // The file holds the network, and has no place for a curve worked out from it.
+    let (member, leaves_out_curves) = member.signals_alone();
     // An incompatible result never asks the reader for a destination it cannot publish, and its
     // refusal is the failed export's, as the writer's own refusals are.
     let ports = match touchstone_ports(&member) {
@@ -965,7 +974,7 @@ fn export_touchstone(
         }
     };
     // A term at another sideband has no row in the file, which holds one frequency per point.
-    let other_sidebands = member.1.iter().any(|waveform| {
+    let other_sidebands = member.signals.iter().any(|waveform| {
         rspice_results::network_matrix::reads_another_sideband(
             waveform
                 .complex
@@ -975,9 +984,7 @@ fn export_touchstone(
                 }),
         )
     });
-    let chosen = [member];
-    let samples = members::read_samples(&chosen);
-    let owned = members::OwnedMembers::of(&chosen);
+    let owned = members::OwnedMembers::of(&member.into());
     let network_extension = format!("s{ports}p");
     let file = members::ExportFile {
         label: "Touchstone",
@@ -1008,17 +1015,25 @@ fn export_touchstone(
             }
         },
     )?;
-    members::write_export(state, io, &file, destination, samples, move |out| {
-        let members = owned.members();
+    let samples = owned.samples();
+    members::write_export(state, io, &file, destination, samples, move |out, stop| {
+        let members = owned.evaluate(stop)?;
+        let members = members.members();
         let member = &members[0];
         let text = touchstone_text(member.analysis, &member.waveforms, version_two)?;
         std::io::Write::write_all(out, text.as_bytes()).map_err(|error| error.to_string())?;
-        let detail = text_detail(ports, &text);
-        Ok(if other_sidebands {
-            format!("{detail}; {OTHER_SIDEBANDS_CLAUSE}")
-        } else {
-            detail
-        })
+        let mut detail = text_detail(ports, &text);
+        for clause in [
+            other_sidebands.then_some(OTHER_SIDEBANDS_CLAUSE),
+            leaves_out_curves.then_some(CALCULATED_CURVES_CLAUSE),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            detail.push_str("; ");
+            detail.push_str(clause);
+        }
+        Ok(detail)
     })
 }
 
@@ -1027,7 +1042,7 @@ fn export_touchstone(
 /// signals' own, so it is known before the reader is asked where to write.
 fn touchstone_ports(member: &members::Member<'_>) -> Result<usize, String> {
     let names = member
-        .1
+        .signals
         .iter()
         .flat_map(|waveform| match &waveform.complex {
             Some(complex) => vec![
@@ -1037,8 +1052,8 @@ fn touchstone_ports(member: &members::Member<'_>) -> Result<usize, String> {
             None => vec![waveform.name.clone()],
         })
         .collect::<Vec<_>>();
-    let quasi_periodic = member.0.analysis_type == crate::state::AnalysisType::Qpsp;
-    let mixed_mode = member.1.iter().any(|waveform| {
+    let quasi_periodic = member.analysis.analysis_type == crate::state::AnalysisType::Qpsp;
+    let mixed_mode = member.signals.iter().any(|waveform| {
         waveform
             .complex
             .as_ref()
@@ -1061,9 +1076,9 @@ fn touchstone_ports(member: &members::Member<'_>) -> Result<usize, String> {
     };
     // One row of each signal answers for the rest: the names, the units and the references are
     // the same down the file, and a value the file cannot hold stops the export that meets it.
-    let rows = rspice_formats::waveform_io::result::network_rows(&member.1)
+    let rows = rspice_formats::waveform_io::result::network_rows(&member.signals)
         .map_err(|error| touchstone_reason(&error))?;
-    touchstone_text(member.0, &rows.iter().collect::<Vec<_>>(), true)?;
+    touchstone_text(member.analysis, &rows.iter().collect::<Vec<_>>(), true)?;
     Ok(ports)
 }
 
@@ -1212,12 +1227,14 @@ fn prepare_waveform_dataset(
     displayed: &crate::workbench::documents::result_document::view_context::ResolvedResultView,
     signals: ExportedSignals,
 ) -> Result<crate::io::WaveformDataset, String> {
-    let (analysis, waveforms) = displayed_member(state, displayed, signals)?;
-    prepare_single_analysis_dataset(analysis, &waveforms, false).map_err(|error| error.to_string())
+    let member = displayed_member(state, displayed, signals)?;
+    let members = members::OwnedMembers::of(&member.into())
+        .evaluate(&std::sync::atomic::AtomicBool::new(false))?;
+    let member = &members.members()[0];
+    prepare_single_analysis_dataset(member.analysis, &member.waveforms, false)
+        .map_err(|error| error.to_string())
 }
 
-/// The displayed view's one analysis and the traces of it an export writes, or why there is
-/// nothing to write.
 fn displayed_member<'a>(
     state: ResultsReads<'a>,
     displayed: &'a crate::workbench::documents::result_document::view_context::ResolvedResultView,
@@ -1232,25 +1249,26 @@ fn displayed_member<'a>(
     let analysis = displayed
         .primary_analysis(state)
         .ok_or_else(|| NO_ACTIVE_ANALYSIS_MESSAGE.to_string())?;
-    let waveforms = exported_waveforms(state, displayed.dataset_id, analysis, signals);
-    if waveforms.is_empty() && !analysis.waveforms.is_empty() {
+    let member = members::Member::of(state, displayed.dataset_id, analysis, signals)?;
+    if member.waveforms().is_empty() && !analysis.waveforms.is_empty() {
         return Err(ALL_TRACES_HIDDEN_MESSAGE.to_owned());
     }
-    Ok((analysis, waveforms))
+    Ok(member)
 }
 
 /// The displayed analyses as the long-form table takes them.
 fn stacked<'a>(
-    members: &'a [members::Member<'a>],
+    members: &[rspice_formats::waveform_io::result::ExportMember<
+        'a,
+        crate::state::RetainedTrace,
+    >],
 ) -> Vec<rspice_formats::result_csv::StackAnalysis<'a, crate::state::RetainedTrace>> {
     members
         .iter()
-        .map(
-            |(analysis, waveforms)| rspice_formats::result_csv::StackAnalysis {
-                analysis,
-                waveforms: waveforms.clone(),
-            },
-        )
+        .map(|member| rspice_formats::result_csv::StackAnalysis {
+            analysis: member.analysis,
+            waveforms: member.waveforms.clone(),
+        })
         .collect()
 }
 
@@ -1260,9 +1278,9 @@ fn stack_members<'a>(
     state: ResultsReads<'a>,
     displayed: &'a crate::workbench::documents::result_document::view_context::ResolvedResultView,
     signals: ExportedSignals,
-) -> Result<Vec<members::Member<'a>>, String> {
+) -> Result<members::Members<'a>, String> {
     let members = members::exported_members(state, displayed, signals)?;
-    rspice_formats::result_csv::check_analysis_stack(&stacked(&members))
+    rspice_formats::result_csv::check_analysis_stack(&stacked(&members::export_members(&members)))
         .map_err(|error| error.to_string())?;
     Ok(members)
 }
@@ -1290,7 +1308,6 @@ fn export_displayed_stack(
             return None;
         }
     };
-    let samples = members::read_samples(&members);
     let owned = members::OwnedMembers::of(&members);
     let dataset_id = displayed.dataset_id;
     let (label, extension, title, filter_name, mime_type) = match delimiter {
@@ -1309,7 +1326,7 @@ fn export_displayed_stack(
             "text/tab-separated-values;charset=utf-8",
         ),
     };
-    members::publish_export(
+    members::publish_members(
         state,
         io,
         members::ExportFile {
@@ -1321,17 +1338,9 @@ fn export_displayed_stack(
             mime_type,
             text: true,
         },
-        samples,
-        move |out| {
-            let members = owned.members();
-            let stacked = members
-                .iter()
-                .map(|member| rspice_formats::result_csv::StackAnalysis {
-                    analysis: member.analysis,
-                    waveforms: member.waveforms.clone(),
-                })
-                .collect::<Vec<_>>();
-            write_analysis_stack(dataset_id, &stacked, delimiter, out)
+        owned,
+        move |members, out| {
+            write_analysis_stack(dataset_id, &stacked(members), delimiter, out)
                 .map(|facts| {
                     let mut detail = format!(
                         "{} visible traces, {} exported samples",

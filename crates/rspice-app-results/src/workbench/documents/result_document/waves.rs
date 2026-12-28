@@ -25,6 +25,7 @@ use rspice_results_ui::waves::{TraceKind, trace_key};
 pub use rspice_results_ui::waves::{
     analysis_default_unit, browser_signal_is_current, browser_signal_unit,
 };
+mod calculated;
 mod event_markers;
 pub(super) mod expression_evaluation;
 mod expressions;
@@ -41,6 +42,7 @@ mod readout;
 mod viewport;
 
 pub use super::document_edit::measurement_table::{measurements_count, measurements_page};
+pub(crate) use calculated::{CalculatedCurve, expression_outline, plotted_expressions};
 #[cfg(test)]
 use expression_evaluation::evaluate_expression;
 use expression_evaluation::{ExpressionWork, Places, evaluate_expression_reading};

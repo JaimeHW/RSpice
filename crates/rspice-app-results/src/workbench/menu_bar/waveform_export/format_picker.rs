@@ -19,9 +19,11 @@ use egui::Context;
 
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use crate::workbench::ChoicePreference;
-use crate::workbench::documents::result_document::ResultsReads;
 use crate::workbench::documents::result_document::view_context::{
     ResolvedResultView, resolve_displayed_result_view,
+};
+use crate::workbench::documents::result_document::{
+    AnalysisPresentationKey, ResultsReads, plotted_expressions,
 };
 use crate::workbench::preferences::UserPreferences;
 
@@ -55,6 +57,7 @@ struct OfferedAnalysis {
     /// Run-local index.
     index: usize,
     label: String,
+    /// Its signals, and the calculated curves on its plot among both.
     traces: usize,
     plotted_traces: usize,
     /// Event nodes of a transient: its digital and real lanes.
@@ -99,13 +102,28 @@ struct ReadFrom {
     /// `None` when no view could be exported.
     view: Option<ResolvedResultView>,
     ticks: rspice_vocabulary::source_revision::SourceRevision,
+    /// The calculated curves on its plots.
+    curves: Vec<String>,
 }
 
 impl ReadFrom {
     fn of(state: ResultsReads<'_>) -> Self {
+        let view = resolve_displayed_result_view(state).ok();
+        let curves = view.as_ref().map_or_else(Vec::new, |view| {
+            view.analyses(state)
+                .flat_map(|analysis| {
+                    plotted_expressions(
+                        state,
+                        AnalysisPresentationKey::new(view.dataset_id, analysis),
+                    )
+                })
+                .map(|expression| expression.text.clone())
+                .collect()
+        });
         Self {
-            view: resolve_displayed_result_view(state).ok(),
+            view,
             ticks: state.results.session.waveform_visibility.revision(),
+            curves,
         }
     }
 }
@@ -238,6 +256,21 @@ fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
             .map(|waveform| waveform.name.clone())
             .collect::<Vec<_>>();
         pwl_traces.sort_by_key(|name| !plotted.iter().any(|waveform| &waveform.name == name));
+        // The calculated curves on the plot stand after the signals on it.
+        let after = pwl_traces
+            .iter()
+            .take_while(|name| plotted.iter().any(|waveform| &waveform.name == *name))
+            .count();
+        let calculated = super::pwl::pwl_expressions(state, displayed.dataset_id, analysis)
+            .map(|(expression, _)| expression.text.clone())
+            .filter(|name| !pwl_traces.contains(name))
+            .collect::<Vec<_>>();
+        pwl_traces.splice(after..after, calculated);
+        let curves = plotted_expressions(
+            state,
+            AnalysisPresentationKey::new(displayed.dataset_id, analysis),
+        )
+        .count();
         let nodes = super::event_nodes(analysis);
         let plotted_lanes = nodes
             .iter()
@@ -264,8 +297,8 @@ fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
         analyses.push(OfferedAnalysis {
             index,
             label,
-            traces: analysis.waveforms.len(),
-            plotted_traces: plotted.len(),
+            traces: analysis.waveforms.len() + curves,
+            plotted_traces: plotted.len() + curves,
             lanes: nodes.len(),
             plotted_lanes,
             pwl_traces,

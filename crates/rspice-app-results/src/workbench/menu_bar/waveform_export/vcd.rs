@@ -76,7 +76,7 @@ pub(super) fn export_vcd(
             text: false,
         },
         0,
-        move |out| {
+        move |out, _| {
             write_result_vcd(&analysis, out)
                 .map(|facts| {
                     format!(

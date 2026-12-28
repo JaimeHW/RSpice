@@ -38,8 +38,7 @@ use rspice_formats::matlab as writer;
 
 use super::job::ResultExportJob;
 use super::members::{
-    ExportFile, Member, OwnedMembers, export_members, exported_members, publish_export,
-    read_samples,
+    ExportFile, Members, OwnedMembers, export_members, exported_members, publish_members,
 };
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
@@ -76,7 +75,7 @@ pub(super) fn matlab_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
     signals: super::ExportedSignals,
-) -> Result<Vec<Member<'a>>, String> {
+) -> Result<Members<'a>, String> {
     let members = exported_members(reads, displayed, signals).map_err(|message| {
         displayed
             .analyses(reads)
@@ -103,9 +102,8 @@ pub(super) fn export_matlab(
             return None;
         }
     };
-    let samples = read_samples(&members);
     let owned = OwnedMembers::of(&members);
-    publish_export(
+    publish_members(
         state,
         io,
         ExportFile {
@@ -117,9 +115,9 @@ pub(super) fn export_matlab(
             mime_type: MATLAB_MIME_TYPE,
             text: false,
         },
-        samples,
-        move |out| {
-            write_matlab(&owned.members(), exported_waveform_limits(), out)
+        owned,
+        |members, out| {
+            write_matlab(members, exported_waveform_limits(), out)
                 .map(|facts| completion_detail(&facts))
                 .map_err(|error| error.to_string())
         },

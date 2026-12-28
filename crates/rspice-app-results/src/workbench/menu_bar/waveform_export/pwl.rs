@@ -32,14 +32,20 @@
 //! whatever its length.
 
 use std::io::Write;
+use std::sync::atomic::AtomicBool;
 
 use super::NO_ACTIVE_ANALYSIS_MESSAGE;
 use super::job::ResultExportJob;
 use super::members::{ExportFile, publish_export};
+use crate::product::DatasetId;
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace};
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
-use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
+use crate::workbench::documents::result_document::{
+    AnalysisPresentationKey, CalculatedCurve, ResultsParts, ResultsReads, expression_outline,
+    plotted_expressions,
+};
 use crate::workbench::workflows::export_workflow::ExportWorkflowIo;
+use rspice_results::result_presentation::ExprTrace;
 
 const LABEL: &str = "SPICE PWL";
 const EXTENSION: &str = "inc";
@@ -316,6 +322,51 @@ pub(super) fn write_pwl(
     })
 }
 
+/// What a PWL source is written from: a signal of the analysis, or a calculated curve on its
+/// plot, evaluated where it is written.
+pub(super) enum PwlTrace {
+    Signal(RetainedTrace),
+    Calculated {
+        /// The curve by name, unit and axis.
+        outline: RetainedTrace,
+        curve: CalculatedCurve,
+    },
+}
+
+impl PwlTrace {
+    fn outline(&self) -> &RetainedTrace {
+        match self {
+            Self::Signal(outline) | Self::Calculated { outline, .. } => outline,
+        }
+    }
+
+    fn read(self, stop: &AtomicBool) -> Result<RetainedTrace, String> {
+        match self {
+            Self::Signal(signal) => Ok(signal),
+            Self::Calculated { curve, .. } => {
+                let curve = curve.evaluate(stop)?;
+                check_pwl(&curve)?;
+                Ok(curve)
+            }
+        }
+    }
+}
+
+/// The calculated curves on the plot of `analysis` a PWL source can be written from, by name,
+/// unit and axis.
+pub(super) fn pwl_expressions<'a>(
+    reads: ResultsReads<'a>,
+    dataset: DatasetId,
+    analysis: &'a AnalysisResult,
+) -> impl Iterator<Item = (&'a ExprTrace, RetainedTrace)> {
+    plotted_expressions(reads, AnalysisPresentationKey::new(dataset, analysis))
+        .map(move |expression| {
+            let outline = expression_outline(reads, dataset, analysis, expression);
+            (expression, outline)
+        })
+        .filter(|(_, outline)| takes_pwl_form(analysis, outline))
+}
+
 /// The analysis and the trace a PWL source of `displayed` is written from:
 /// `trace` as the form names it, else the first one on the plot. Why none
 /// can be, when none can.
@@ -323,7 +374,7 @@ pub(super) fn pwl_source<'a>(
     reads: ResultsReads<'a>,
     displayed: &ResolvedResultView,
     trace: Option<&str>,
-) -> Result<(&'a AnalysisResult, &'a RetainedTrace), String> {
+) -> Result<(&'a AnalysisResult, PwlTrace), String> {
     match displayed.primary_analysis(reads) {
         Some(analysis) if !carries_time_waveforms(analysis.analysis_type) => Err(format!(
             "A PWL source is a waveform in time, and '{}' is a {} result. Choose a transient \
@@ -332,8 +383,9 @@ pub(super) fn pwl_source<'a>(
             analysis.analysis_type.short_label()
         )),
         Some(analysis) => {
-            // The form names the trace; without it, the first one on the plot.
-            let chosen = match trace {
+            // The form names the trace; without it, the first one on the plot. A signal comes
+            // before a calculated curve of its name.
+            let signal = match trace {
                 Some(name) => pwl_traces(analysis).find(|waveform| waveform.name == name),
                 None => super::exported_waveforms(
                     reads,
@@ -344,8 +396,16 @@ pub(super) fn pwl_source<'a>(
                 .into_iter()
                 .find(|waveform| takes_pwl_form(analysis, waveform)),
             };
-            match chosen {
-                Some(waveform) => check_pwl(waveform).map(|()| (analysis, waveform)),
+            if let Some(signal) = signal {
+                return check_pwl(signal).map(|()| (analysis, PwlTrace::Signal(signal.clone())));
+            }
+            let calculated = pwl_expressions(reads, displayed.dataset_id, analysis)
+                .find(|(expression, _)| trace.is_none_or(|name| expression.text == name));
+            match calculated {
+                Some((expression, outline)) => {
+                    let curve = CalculatedCurve::of(reads, analysis, expression)?;
+                    Ok((analysis, PwlTrace::Calculated { outline, curve }))
+                }
                 None => Err(match trace {
                     Some(name) => format!("'{name}' is not a trace of '{}'.", analysis.label),
                     None => format!("No trace of '{}' is plotted to export.", analysis.label),
@@ -363,7 +423,7 @@ pub(super) fn export_pwl(
     trace: Option<&str>,
 ) -> Option<ResultExportJob> {
     let (label, waveform) = match pwl_source(state.results_reads(), displayed, trace) {
-        Ok((analysis, waveform)) => (analysis.label.clone(), waveform.clone()),
+        Ok((analysis, waveform)) => (analysis.label.clone(), waveform),
         Err(message) => {
             state.prompt_warning(message);
             return None;
@@ -371,22 +431,22 @@ pub(super) fn export_pwl(
     };
     // Its time and value, read twice: once to check them and count the breakpoints, once to
     // write them.
-    let samples = (waveform.x.len() as u64).saturating_mul(4);
+    let samples = (waveform.outline().x.len() as u64).saturating_mul(4);
     publish_export(
         state,
         io,
         ExportFile {
             label: LABEL,
             title: "Export SPICE PWL Source",
-            default_name: format!("{}.{EXTENSION}", readable_name(&waveform.name)),
+            default_name: format!("{}.{EXTENSION}", readable_name(&waveform.outline().name)),
             filter_name: "SPICE PWL Source",
             extension: EXTENSION,
             mime_type: MIME_TYPE,
             text: false,
         },
         samples,
-        move |out| {
-            let facts = write_pwl(&label, &waveform, out)?;
+        move |out, stop| {
+            let facts = write_pwl(&label, &waveform.read(stop)?, out)?;
             Ok(format!(
                 "subcircuit {} with a {} source through {} breakpoints; .include it and \
                  instance X<name> <p> <n> {}",

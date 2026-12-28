@@ -567,3 +567,35 @@ fn a_pwl_source_over_a_frequency_sweep_says_why_it_cannot() {
         "{words:?}"
     );
 }
+
+/// A calculated curve put on the plot while the form is open is counted with the signals, and
+/// a PWL source offers it after them.
+#[test]
+fn a_calculated_curve_is_counted_among_the_plotted_signals() {
+    use rspice_results::result_presentation::ExprTrace;
+    let mut state = two_strip_state();
+    state
+        .model
+        .preferences
+        .set_choice(ChoicePreference::EngineeringExport, 0)
+        .unwrap();
+    let mut form = dataset_export_form(state.results_reads()).unwrap();
+    let before = form.signal_counts(0);
+    let run = state.model.simulation.active_run().unwrap();
+    let key = AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]);
+    let curve = |text: &str| ExprTrace {
+        text: text.to_owned(),
+        complex_policy: crate::state::ComplexExpressionPolicy::Rectangular,
+        visible: true,
+    };
+    let session = &mut state.results.results.session;
+    session
+        .analysis_exprs
+        .insert(key, vec![curve("V(out)-V(mid)")]);
+    form.follow(state.results_reads());
+    assert_eq!(form.signal_counts(0), (before.0 + 1, before.1 + 1));
+    assert_eq!(
+        form.analyses[0].pwl_traces,
+        ["V(out)", "V(out)-V(mid)", "V(mid)"]
+    );
+}

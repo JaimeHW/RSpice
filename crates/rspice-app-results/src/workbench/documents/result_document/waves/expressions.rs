@@ -18,7 +18,7 @@ pub(super) use rspice_results_ui::waves::stack::{expr_color, expr_palette_slot, 
 
 /// The baseline `@baseline` reads over the active run, and a fingerprint of
 /// it to fold into an expression's version, so a new pin evaluates again.
-fn pinned(state: ResultsReads<'_>) -> (Option<crate::product::DatasetId>, u64) {
+pub(super) fn pinned(state: ResultsReads<'_>) -> (Option<crate::product::DatasetId>, u64) {
     let pin = state.model.simulation.active_run().and_then(|run| {
         super::super::document_edit::compare::pinned_baseline(state, run.dataset_id)
     });
@@ -109,7 +109,7 @@ pub(super) fn expr_editor_row(
             }
             let sample_selection = state.results.session.sample_selection.clone();
             let (baseline, pin) = pinned(state.results_reads());
-            let places = Places::of(state, (analysis_key, analysis_index), None);
+            let places = Places::of(state.results_reads(), (analysis_key, analysis_index), None);
             // An expression over stored samples is only read here: the strip
             // evaluates it off the frame once it is added, and says there
             // why it could not be, as it says for any other.
@@ -222,7 +222,7 @@ pub(super) fn resolve_strip_exprs(
     let bus_reading = lanes.as_ref().map_or(0, bus_reading_fingerprint);
     let (baseline, pin) = pinned(state.results_reads());
     let places = Places::of(
-        state,
+        state.results_reads(),
         (model.analysis_key, model.analysis_index),
         Some(model),
     );
@@ -564,7 +564,7 @@ pub(super) fn resolve_abscissa_expression(
     let bus_reading = lanes.as_ref().map_or(0, bus_reading_fingerprint);
     let (baseline, pin) = pinned(state.results_reads());
     let places = Places::of(
-        state,
+        state.results_reads(),
         (model.analysis_key, model.analysis_index),
         Some(model),
     );

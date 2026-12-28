@@ -26,8 +26,7 @@
 
 use super::job::ResultExportJob;
 use super::members::{
-    ExportFile, Member, OwnedMembers, export_members, exported_members, publish_export,
-    read_samples,
+    ExportFile, Members, OwnedMembers, export_members, exported_members, publish_members,
 };
 use crate::workbench::documents::result_document::view_context::ResolvedResultView;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
@@ -50,7 +49,7 @@ pub(super) fn hdf5_members<'a>(
     reads: ResultsReads<'a>,
     displayed: &'a ResolvedResultView,
     signals: super::ExportedSignals,
-) -> Result<Vec<Member<'a>>, String> {
+) -> Result<Members<'a>, String> {
     let members = exported_members(reads, displayed, signals)?;
     check_hdf5(&export_members(&members), exported_waveform_limits())
         .map_err(|error| error.to_string())?;
@@ -71,9 +70,8 @@ pub(super) fn export_hdf5(
             return None;
         }
     };
-    let samples = read_samples(&members);
     let owned = OwnedMembers::of(&members);
-    publish_export(
+    publish_members(
         state,
         io,
         ExportFile {
@@ -85,9 +83,9 @@ pub(super) fn export_hdf5(
             mime_type: HDF5_MIME_TYPE,
             text: false,
         },
-        samples,
-        move |out| {
-            write_hdf5(&owned.members(), exported_waveform_limits(), out)
+        owned,
+        |members, out| {
+            write_hdf5(members, exported_waveform_limits(), out)
                 .map(|facts| completion_detail(&facts))
                 .map_err(|error| error.to_string())
         },
