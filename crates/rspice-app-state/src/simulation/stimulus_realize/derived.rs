@@ -1524,8 +1524,14 @@ fn pulse_timing(spec: &SourceSpec, timing: PreviewTiming) -> Option<(f64, f64, f
 /// the fit span, the guides, the readouts and the breakpoints all have to be
 /// looking at the same four numbers.
 fn exp_timing(spec: &SourceSpec, timing: PreviewTiming) -> (f64, f64, f64, f64) {
-    VoltageSources::resolve_source_exp_timing_with_defaults(spec, timing.tstep, timing.rules)
-        .expect("EXP source")
+    VoltageSources::resolve_source_exp_timing_with_defaults(
+        spec,
+        timing.tstep,
+        timing.tstop,
+        timing.tmax,
+        timing.rules,
+    )
+    .expect("EXP source")
 }
 
 fn sin_frequency(frequency: f64, timing: PreviewTiming) -> f64 {
@@ -1820,6 +1826,30 @@ mod tests {
 
         assert_eq!(readout(&realization, "FC"), "1 kHz");
         assert_eq!(readout(&realization, "FM"), "1 kHz");
+    }
+
+    #[test]
+    fn ltspice_exp_preview_uses_the_authored_maximum_step() {
+        let spec = SourceSpec::Exp {
+            v1: 0.0,
+            v2: 1.0,
+            td1: 1.0,
+            tau1: 0.0,
+            td2: 0.0,
+            tau2: f64::NAN,
+            timing_rule: rspice_core::netlist::ExpTimingRule::Ltspice,
+        };
+        let timing = PreviewTiming {
+            tstep: 0.1,
+            tmax: Some(2.0),
+            ..timing(8.0)
+        };
+        assert_eq!(exp_timing(&spec, timing), (1.0, 0.002, 1.002, 0.002));
+        assert_eq!(
+            breakpoints_between(&spec, timing, 0.0, 8.0, 2).times,
+            [1.0, 1.002]
+        );
+        assert!((evaluate_at(&spec, 1.002, timing) + (-1.0_f64).exp_m1()).abs() < 1e-12);
     }
 
     #[test]

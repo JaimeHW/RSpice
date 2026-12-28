@@ -69,6 +69,7 @@ impl Model {
         PreviewTiming {
             tstep: step.unwrap_or(default.tstep),
             tstop: stop.unwrap_or(default.tstop),
+            tmax: seconds(&setup.max_step),
             from_analysis,
             unread_stop: from_analysis && stop.is_none(),
             unread_step: from_analysis && step.is_none(),

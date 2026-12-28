@@ -19,10 +19,7 @@ fn fixture(
     .unwrap();
     let mut circuit = engine.build_circuit(&deck).unwrap();
     circuit.set_independent_source_context(
-        crate::circuit::SourceTimeBasis {
-            tstep: 1e-10,
-            tstop: 1e-8,
-        },
+        crate::circuit::SourceTimeBasis::new(1e-10, 1e-8),
         SpiceDialect::Ngspice,
         engine.config.resource_limits,
     );

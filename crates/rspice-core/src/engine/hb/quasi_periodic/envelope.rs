@@ -220,10 +220,7 @@ impl Engine {
         let mut circuit = engine.build_circuit_with_abort(netlist, abort)?;
         Self::ensure_analysis_capability(&circuit, crate::engine::CapabilityAnalysis::Envelope)?;
         circuit.set_independent_source_context(
-            crate::circuit::SourceTimeBasis {
-                tstep: config.source_time_step,
-                tstop: config.stop_time,
-            },
+            crate::circuit::SourceTimeBasis::new(config.source_time_step, config.stop_time),
             engine.source_rules(netlist),
             limits,
         );

@@ -225,6 +225,7 @@ impl VoltageSources {
             Some(TransientSourceContext {
                 tstep,
                 tstop,
+                ltspice_exp_step: None,
                 rules,
                 xyce_breakpoint_tolerance: Some(0.0),
                 resource_limits: crate::resource::ResourceLimits::default(),

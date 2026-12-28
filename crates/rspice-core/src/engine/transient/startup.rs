@@ -1062,6 +1062,32 @@ impl Engine {
         }
     }
 
+    /// The authored LTspice .TRAN step can be zero. The general source
+    /// hint replaces it, so read the original card before deriving the
+    /// initial EXP time constant. A direct API run has only a maximum.
+    pub(super) fn transient_source_basis(
+        netlist: &Netlist,
+        circuit: &crate::circuit::CircuitData,
+        step_hint: Value,
+        stop: Value,
+        max_step: Value,
+    ) -> crate::circuit::SourceTimeBasis {
+        use crate::circuit::SourceTimeBasis;
+        let mut basis = SourceTimeBasis::new(step_hint, stop);
+        if circuit.needs_ltspice_exp_step() {
+            let (step, maximum) = netlist
+                .analyses
+                .iter()
+                .find_map(|analysis| match analysis {
+                    AnalysisCommand::Tran { step, max_step, .. } => Some((*step, *max_step)),
+                    _ => None,
+                })
+                .unwrap_or((0.0, Some(max_step)));
+            basis.ltspice_exp_step = Some(SourceTimeBasis::ltspice_step(step, stop, maximum));
+        }
+        basis
+    }
+
     #[inline]
     pub(super) fn startup_step_delta_limit(
         mode: InitialSolutionMode,

@@ -36,10 +36,10 @@ impl Engine {
             )),
             None => {
                 let period = config.fundamental_freq.recip();
-                let basis = crate::circuit::SourceTimeBasis {
-                    tstep: period / (2 * config.num_harmonics + 1) as Value,
-                    tstop: period,
-                };
+                let basis = crate::circuit::SourceTimeBasis::new(
+                    period / (2 * config.num_harmonics + 1) as Value,
+                    period,
+                );
                 self.hb_transient_start(netlist, basis, abort)
             }
         };

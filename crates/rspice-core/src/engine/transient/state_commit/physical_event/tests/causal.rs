@@ -5,10 +5,7 @@ use rspice_veriloga_runtime::transport_delay::DelayEventOrder;
 
 pub(super) fn roots(circuit: &mut crate::CircuitData, stop: Value) -> PhysicalSourceEvents {
     circuit.set_independent_source_context(
-        SourceTimeBasis {
-            tstep: stop / 10.0,
-            tstop: stop,
-        },
+        SourceTimeBasis::new(stop / 10.0, stop),
         SpiceDialect::default(),
         options().limits,
     );

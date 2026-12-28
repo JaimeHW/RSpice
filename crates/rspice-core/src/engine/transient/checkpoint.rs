@@ -6919,6 +6919,9 @@ impl TransientCheckpoint {
     ) -> Result<crate::circuit::SourceTimeBasis, String> {
         if let Some(basis) = self.source_time_basis {
             basis.validate()?;
+            if basis.ltspice_exp_step.is_none() && circuit.needs_ltspice_exp_step() {
+                return Err("transient checkpoint lacks the original LTspice EXP step; refusing to change source timing on resume".to_owned());
+            }
             Ok(basis)
         } else if circuit.independent_sources_need_time_basis(dialect) {
             Err("transient checkpoint does not record the analysis defaults needed by its source waveforms; refusing to change their timing on resume".to_owned())
@@ -7159,7 +7162,10 @@ impl TransientCheckpoint {
                     .as_ref()
                     .map_or(0, StaticMatrixSolverCheckpoint::retained_value_count),
             )
-            .saturating_add(2_usize.saturating_mul(usize::from(self.source_time_basis.is_some())))
+            .saturating_add(
+                self.source_time_basis
+                    .map_or(0, |basis| 2 + usize::from(basis.ltspice_exp_step.is_some())),
+            )
             .saturating_add(4_usize.saturating_mul(usize::from(matches!(
                 self.integration_continuation,
                 IntegrationContinuation::Proposed { .. }
@@ -7502,7 +7508,11 @@ impl TransientCheckpoint {
             "source_time_basis {}\n",
             self.source_time_basis.map_or_else(
                 || "none".to_owned(),
-                |basis| format!("{} {}", basis.tstep, basis.tstop),
+                |basis| match basis.ltspice_exp_step {
+                    Some(step) =>
+                        format!("{} {} ltspice-exp-step {step}", basis.tstep, basis.tstop),
+                    None => format!("{} {}", basis.tstep, basis.tstop),
+                },
             )
         ));
         out.push_str(&format!(
@@ -8339,10 +8349,20 @@ impl TransientCheckpoint {
             let fields = collect_checkpoint_fields(field, "source time basis fields", budget)?;
             match fields.as_slice() {
                 ["none"] => None,
-                [tstep, tstop] => Some(crate::circuit::SourceTimeBasis {
-                    tstep: tstep.parse().map_err(|_| "malformed source step default")?,
-                    tstop: tstop.parse().map_err(|_| "malformed source stop default")?,
-                }),
+                [tstep, tstop, extra @ ..] => {
+                    let ltspice_exp_step = match extra {
+                        [] => None,
+                        ["ltspice-exp-step", step] => {
+                            Some(step.parse().map_err(|_| "malformed LTspice EXP step")?)
+                        }
+                        _ => return Err(format!("malformed source time basis line: '{line}'")),
+                    };
+                    Some(crate::circuit::SourceTimeBasis {
+                        tstep: tstep.parse().map_err(|_| "malformed source step default")?,
+                        tstop: tstop.parse().map_err(|_| "malformed source stop default")?,
+                        ltspice_exp_step,
+                    })
+                }
                 _ => return Err(format!("malformed source time basis line: '{line}'")),
             }
         };
@@ -10100,10 +10120,7 @@ mod tests {
         assert_eq!(restored.source_time_basis, source.source_time_basis);
         let mut unknown = source.clone();
         unknown.source_time_basis = None;
-        let fallback = crate::circuit::SourceTimeBasis {
-            tstep: 2e-9,
-            tstop: 2e-6,
-        };
+        let fallback = crate::circuit::SourceTimeBasis::new(2e-9, 2e-6);
         for dialect in [
             crate::config::SpiceDialect::Ngspice,
             crate::config::SpiceDialect::Xyce,
@@ -10145,7 +10162,37 @@ mod tests {
                 );
             }
         }
-        for fields in ["NaN 1", "1 inf", "0 1", "1 -1", "1", "1 2 3"] {
+        let netlist = Netlist::parse("LT defaults\n.options rspice_dialect=ltspice\nV1 out 0 EXP(0 1 1n 1n)\nR1 out 0 1k\n.end\n").unwrap();
+        let circuit = Engine::default().build_circuit(&netlist).unwrap();
+        let dialect = crate::config::SpiceDialect::BestAvailable;
+        assert!(
+            restored
+                .source_time_basis_for_resume(&circuit, fallback, dialect)
+                .is_err()
+        );
+        let mut profiled = source.clone();
+        profiled
+            .source_time_basis
+            .as_mut()
+            .unwrap()
+            .ltspice_exp_step = Some(4e-15);
+        let loaded = TransientCheckpoint::from_text(&profiled.to_text()).unwrap();
+        assert_eq!(
+            loaded
+                .source_time_basis_for_resume(&circuit, fallback, dialect)
+                .unwrap(),
+            profiled.source_time_basis.unwrap()
+        );
+        for fields in [
+            "NaN 1",
+            "1 inf",
+            "0 1",
+            "1 -1",
+            "1",
+            "1 2 3",
+            "1 2 ltspice-exp-step 0",
+            "1 2 ltspice-exp-step inf",
+        ] {
             let text = source
                 .to_text()
                 .lines()
@@ -10520,10 +10567,7 @@ mod tests {
             startup_mode: TransientStartupMode::Uic,
             linearized_startup: true,
             integration_max_step: Some(2.5e-9),
-            source_time_basis: Some(crate::circuit::SourceTimeBasis {
-                tstep: 2.5e-9,
-                tstop: 1e-5,
-            }),
+            source_time_basis: Some(crate::circuit::SourceTimeBasis::new(2.5e-9, 1e-5)),
             integration_continuation: IntegrationContinuation::Proposed {
                 next_step: 1.25e-9,
                 breakpoint_span_ceiling: Some(6.25e-10),

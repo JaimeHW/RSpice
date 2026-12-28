@@ -2731,10 +2731,10 @@ impl Engine {
             &mut circuit,
             config.period() / config.points_per_period as Value,
         );
-        let source_basis = crate::circuit::SourceTimeBasis {
-            tstep: config.period() / config.points_per_period as Value,
-            tstop: config.period(),
-        };
+        let source_basis = crate::circuit::SourceTimeBasis::new(
+            config.period() / config.points_per_period as Value,
+            config.period(),
+        );
         source_basis.validate().map_err(SimulationError::Circuit)?;
         circuit.set_independent_source_context(
             source_basis,

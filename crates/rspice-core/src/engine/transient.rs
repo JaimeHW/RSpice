@@ -4058,10 +4058,10 @@ impl Engine {
             };
         }
         let mut circuit = circuit;
-        let basis = crate::circuit::SourceTimeBasis {
-            tstep: config.period() / config.points_per_period as Value,
-            tstop: config.period(),
-        };
+        let basis = crate::circuit::SourceTimeBasis::new(
+            config.period() / config.points_per_period as Value,
+            config.period(),
+        );
         basis.validate().map_err(SimulationError::Circuit)?;
         circuit.set_independent_source_context(
             basis,
@@ -4151,11 +4151,20 @@ impl Engine {
         source_names: &[String],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SimulationError> {
-        let circuit = self.build_transient_circuit_with_abort(netlist, tstop, abort)?;
+        let mut circuit = self.build_transient_circuit_with_abort(netlist, tstop, abort)?;
         let selected = Self::validated_transient_source_selection(&circuit, source_names)?;
 
         let hinted_max_step = self.integration_max_step(&circuit, max_step, tstop);
         let source_step_hint = Self::transient_source_step_hint(netlist, hinted_max_step);
+        let basis =
+            Self::transient_source_basis(netlist, &circuit, source_step_hint, tstop, max_step);
+        if basis.ltspice_exp_step.is_some() {
+            circuit.set_independent_source_context(
+                basis,
+                self.source_rules(netlist),
+                self.config.resource_limits,
+            );
+        }
         // This API enumerates authored events, not the integrator's merged
         // landing windows. Its strict comparison with the smallest positive
         // float deduplicates equal times while retaining every distinct
@@ -5883,9 +5892,8 @@ impl Engine {
         let source_step_hint = Self::transient_source_step_hint(netlist, hinted_max_step);
         let mut source_basis = state_capture
             .and_then(state_capture::TransientStateCapture::source_basis)
-            .unwrap_or(crate::circuit::SourceTimeBasis {
-                tstep: source_step_hint,
-                tstop,
+            .unwrap_or_else(|| {
+                Self::transient_source_basis(netlist, &circuit, source_step_hint, tstop, max_step)
             });
         if let Some(checkpoint) = resume {
             source_basis = checkpoint
@@ -20477,10 +20485,7 @@ D1 D 0 DMOD
                     .resolved_for_netlist(&deck);
                 let mut circuit = engine.build_circuit(&deck).unwrap();
                 circuit.set_independent_source_context(
-                    crate::circuit::SourceTimeBasis {
-                        tstep: 0.01,
-                        tstop: 10.0,
-                    },
+                    crate::circuit::SourceTimeBasis::new(0.01, 10.0),
                     engine.source_rules(&deck),
                     engine.config.resource_limits,
                 );

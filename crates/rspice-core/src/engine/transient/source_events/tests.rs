@@ -9,10 +9,7 @@ fn circuit(text: &str, dialect: SpiceDialect) -> crate::CircuitData {
         .build_circuit(&Netlist::parse(text).unwrap())
         .unwrap();
     circuit.set_independent_source_context(
-        SourceTimeBasis {
-            tstep: 0.07,
-            tstop: 4.0,
-        },
+        SourceTimeBasis::new(0.07, 4.0),
         dialect,
         ResourceLimits::default(),
     );
@@ -396,10 +393,7 @@ fn physical_source_events_use_file_snapshots_and_reverse_time_scaling() {
             None,
         );
         missing.set_independent_source_context(
-            SourceTimeBasis {
-                tstep: 0.07,
-                tstop: 4.0,
-            },
+            SourceTimeBasis::new(0.07, 4.0),
             SpiceDialect::Xyce,
             ResourceLimits::default(),
         );
@@ -430,10 +424,7 @@ fn physical_source_events_refuse_context_mismatch_limits_and_cancellation() {
     assert!(matches!(
         continuous(
             &points,
-            SourceTimeBasis {
-                tstep: 0.1,
-                tstop: 4.0
-            },
+            SourceTimeBasis::new(0.1, 4.0),
             SpiceDialect::Xyce.into(),
             &signal
         ),
@@ -555,10 +546,7 @@ fn physical_source_events_refuse_collapsed_periods_and_skip_flat_pulses() {
         )
         .unwrap();
     collapsed.set_independent_source_context(
-        SourceTimeBasis {
-            tstep: 0.1,
-            tstop: 2.0,
-        },
+        SourceTimeBasis::new(0.1, 2.0),
         SpiceDialect::Xyce,
         ResourceLimits::default(),
     );

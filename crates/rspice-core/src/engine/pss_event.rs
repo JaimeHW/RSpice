@@ -1152,10 +1152,10 @@ impl Engine {
             .transpose()?;
         // The sources keep the timing a PSS gives them, as native shooting's
         // do: a default that reads the stop time reads one period.
-        let sources = crate::circuit::SourceTimeBasis {
-            tstep: period / config.points_per_period as Value,
-            tstop: period,
-        };
+        let sources = crate::circuit::SourceTimeBasis::new(
+            period / config.points_per_period as Value,
+            period,
+        );
         let (stepped, images) = resolved.run_tran_observed(
             (netlist, built),
             (tstop, max_step, Some(sources)),

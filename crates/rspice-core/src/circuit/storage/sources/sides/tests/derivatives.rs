@@ -217,7 +217,8 @@ fn profiled_exp_limits_resolve_early_and_relative_falls() {
     check_slopes(&lt, 10.0, [-residual, 1.0 - residual]);
     let omitted = make(Ltspice, 10.0, 2.0, Value::NAN);
     check_slopes(&omitted, 2.0, [0.0, -1.0]);
-    check_slopes(&omitted, 10.0, [-residual; 2]);
+    let step = 100.0 / 1024.0 / 1000.0;
+    check_slopes(&omitted, 10.0, [-residual, 1.0 / step - residual]);
     let q = make(Qspice, -2.0, 2.0, 1.0);
     let rise = (-2.0_f64).exp();
     check_slopes(&q, 0.0, [rise, rise - 1.0]);

@@ -338,10 +338,10 @@ impl Engine {
             .fold(Value::INFINITY, Value::min);
         let start = self.hb_transient_start(
             netlist,
-            crate::circuit::SourceTimeBasis {
-                tstep: grid.highest_frequency_hz().recip() / 2.0,
-                tstop: slowest.recip(),
-            },
+            crate::circuit::SourceTimeBasis::new(
+                grid.highest_frequency_hz().recip() / 2.0,
+                slowest.recip(),
+            ),
             abort,
         );
         let (names, solution) = match (start, dc_seed) {

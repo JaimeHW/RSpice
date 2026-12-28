@@ -120,12 +120,9 @@ fn activation(spec: &SourceSpec, basis: SourceTimeBasis, rules: SourceRules) -> 
         }
         SourceSpec::Pulse { delay, .. } => delay.max(0.0),
         SourceSpec::Exp { timing_rule, .. } => {
-            let (rise, _, fall, _) = VoltageSources::resolve_source_exp_timing_with_defaults(
-                spec,
-                basis.tstep.max(1e-18),
-                rules,
-            )
-            .expect("EXP source");
+            let (rise, _, fall, _) =
+                VoltageSources::resolve_exp_timing_on_basis(spec, basis, rules)
+                    .expect("EXP source");
             timing_rule.first_edge(rise, fall).max(0.0)
         }
         SourceSpec::ExpTrain(train) => train.first_edge().max(0.0),
@@ -214,12 +211,8 @@ fn continuous(
         }
         SourceSpec::Exp { timing_rule, .. } => {
             let (first, rise, second, fall) =
-                VoltageSources::resolve_source_exp_timing_with_defaults(
-                    spec,
-                    basis.tstep.max(1e-18),
-                    rules,
-                )
-                .expect("EXP source");
+                VoltageSources::resolve_exp_timing_on_basis(spec, basis, rules)
+                    .expect("EXP source");
             timing_rule.first_edge(first, second) <= second
                 && rise.is_finite()
                 && rise > 0.0

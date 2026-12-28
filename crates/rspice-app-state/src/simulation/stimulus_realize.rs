@@ -361,6 +361,8 @@ pub struct PreviewTiming {
     pub tstep: f64,
     /// TSTOP, in seconds.
     pub tstop: f64,
+    /// Explicit TMAX in seconds. An automatic ceiling is left to the source.
+    pub tmax: Option<f64>,
     /// Whether these came from a transient analysis the plan actually holds.
     pub from_analysis: bool,
     /// Whether that transient's stop was not a number the preview could read
@@ -389,6 +391,7 @@ impl Default for PreviewTiming {
         Self {
             tstep: 1e-8,
             tstop: 1e-3,
+            tmax: None,
             from_analysis: false,
             unread_stop: false,
             unread_step: false,
@@ -477,6 +480,9 @@ fn spelled_time(seconds: f64) -> String {
 /// is still looking at the train a run would produce over its whole stop time,
 /// with the defaults of the simulator the plan follows.
 fn evaluate_at(spec: &SourceSpec, time: f64, timing: PreviewTiming) -> f64 {
+    if matches!(spec, SourceSpec::Exp { .. }) {
+        return prepared(spec, timing).value_at(time);
+    }
     VoltageSources::evaluate_source_spec_at_time_with_dialect(
         spec,
         time,
@@ -489,7 +495,13 @@ fn evaluate_at(spec: &SourceSpec, time: f64, timing: PreviewTiming) -> f64 {
 /// [`evaluate_at`] made ready for the many instants of one preview: a data
 /// file's table is looked up once, not at every instant.
 fn prepared(spec: &SourceSpec, timing: PreviewTiming) -> PreparedSourceSpec<'_> {
-    VoltageSources::prepare_source_spec_with_dialect(spec, timing.tstep, timing.tstop, timing.rules)
+    VoltageSources::prepare_source_spec_with_max_step(
+        spec,
+        timing.tstep,
+        timing.tstop,
+        timing.tmax,
+        timing.rules,
+    )
 }
 
 /// The numbers the preview card reads off its own curve.

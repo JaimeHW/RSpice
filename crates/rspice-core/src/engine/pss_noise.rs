@@ -528,10 +528,10 @@ impl Engine {
             // The circuit the orbit was solved on, state for state.
             let mut circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
             circuit.set_independent_source_context(
-                crate::circuit::SourceTimeBasis {
-                    tstep: config.period() / config.points_per_period as Value,
-                    tstop: config.period(),
-                },
+                crate::circuit::SourceTimeBasis::new(
+                    config.period() / config.points_per_period as Value,
+                    config.period(),
+                ),
                 self.source_rules(netlist),
                 self.config.resource_limits,
             );

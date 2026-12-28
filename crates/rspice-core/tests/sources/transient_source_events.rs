@@ -402,6 +402,56 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
 }
 
 #[test]
+fn ltspice_exp_uses_the_original_initial_step_for_omissions() {
+    use rspice_core::engine::{TransientCheckpoint, TransientCheckpointEncoding};
+
+    let engine = Engine::default();
+    // LTspice 26.1.1 switches to TMAX/1000 above one percent of TMAX.
+    for (tran, step) in [
+        ("0 8n 0 2n", 2e-12),
+        ("0.5p 8n 0 2n", 0.5e-12),
+        ("20p 8n 0 2n", 20e-12),
+        ("21p 8n 0 2n", 2e-12),
+        ("0 8n 4n", 8e-9 / 1024.0 / 1000.0),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "EXP defaults\n.options rspice_dialect=ltspice\nV1 v 0 EXP(0 1 1n 1n)\n\
+             R1 v 0 1k\n.tran {tran}\n.end"
+        ))
+        .unwrap();
+        let clocks = engine
+            .transient_source_event_times_with_abort(&netlist, 8e-9, 1e-10, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(clocks.len(), 2, "{tran}: {clocks:?}");
+        assert!(contains_time(&clocks, 1e-9 + step), "{tran}: {clocks:?}");
+    }
+    // Direct API with no .TRAN. The continuation's maximum step must not
+    // shorten a source whose first edge comes after the checkpoint.
+    let netlist = Netlist::parse(
+        "API defaults\n.options rspice_dialect=ltspice\nV1 v 0 DC 0 EXP(0 1 2u 1u 0 0)\nR1 v 0 1k\n.end"
+    ).unwrap();
+    let (_, end) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 1e-6, 1e-7, &NoAbort)
+        .unwrap();
+    let bytes = end
+        .into_checkpoint()
+        .unwrap()
+        .to_bytes(TransientCheckpointEncoding::Packed)
+        .unwrap();
+    let checkpoint = TransientCheckpoint::from_bytes(&bytes).unwrap();
+    let (tail, _) = engine
+        .run_tran_resume_with_abort(&netlist, &checkpoint, 3e-6, 2e-8, &NoAbort)
+        .unwrap();
+    assert!(contains_time(&tail.time, 2e-6 + 1e-10));
+    let values = tail.try_voltage_waveform_named("v").unwrap();
+    for (&t, &v) in tail.time.iter().zip(values) {
+        let rise = (-(t - 2e-6).max(0.0) / 1e-6).exp();
+        let fall = (-(t - (2e-6 + 1e-10)).max(0.0) / 1e-10).exp();
+        assert!((v - (fall - rise)).abs() < 1e-8, "{t:e}: {v}");
+    }
+}
+
+#[test]
 fn exp_profiles_keep_their_onsets_across_libraries_and_restart() {
     use rspice_core::netlist::NetlistParseOptions;
 

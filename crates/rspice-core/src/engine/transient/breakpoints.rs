@@ -549,10 +549,9 @@ impl Engine {
             rules,
             timestep,
         } = window;
-        let defaults = context.basis.unwrap_or(crate::circuit::SourceTimeBasis {
-            tstep: tstep_hint,
-            tstop,
-        });
+        let defaults = context
+            .basis
+            .unwrap_or(crate::circuit::SourceTimeBasis::new(tstep_hint, tstop));
         let exact = matches!(
             context.geometry,
             SourceBreakpointGeometry::ExactPhysicalEvents
@@ -975,13 +974,10 @@ impl Engine {
                 }
                 // The edges the waveform runtime resolves: a fall that never
                 // comes is an infinite TD2, which schedules nothing.
-                let (td1, _, td2, _) =
-                    crate::circuit::VoltageSources::resolve_source_exp_timing_with_defaults(
-                        spec,
-                        defaults.tstep.max(1e-18),
-                        rules,
-                    )
-                    .expect("EXP source");
+                let (td1, _, td2, _) = crate::circuit::VoltageSources::resolve_exp_timing_on_basis(
+                    spec, defaults, rules,
+                )
+                .expect("EXP source");
                 Self::add_source_clock_if_in_range(breakpoints, td1, tstop);
                 if timing_rule.schedules_fall(td1, td2) {
                     Self::add_source_clock_if_in_range(breakpoints, td2, tstop);
@@ -2018,10 +2014,7 @@ mod tests {
             });
             let mut circuit = engine.build_circuit(&netlist).unwrap();
             circuit.set_independent_source_context(
-                crate::circuit::SourceTimeBasis {
-                    tstep: 0.01,
-                    tstop: 1.0,
-                },
+                crate::circuit::SourceTimeBasis::new(0.01, 1.0),
                 dialect,
                 Default::default(),
             );

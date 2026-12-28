@@ -334,6 +334,7 @@ struct VoltageConstraintProjectionParent {
 struct TransientSourceContext {
     tstep: Value,
     tstop: Value,
+    ltspice_exp_step: Option<Value>,
     /// The dialect's evaluation rules and whose defaults fill omitted fields.
     rules: crate::netlist::SourceRules,
     /// Xyce `SolverState::bpTol_` from the current accepted transient state.
@@ -350,9 +351,34 @@ struct TransientSourceContext {
 pub(crate) struct SourceTimeBasis {
     pub tstep: Value,
     pub tstop: Value,
+    /// LTspice's initial step, fixed at the start of the original run.
+    /// Only present when an explicit LTspice EXP needs it.
+    pub ltspice_exp_step: Option<Value>,
 }
 
 impl SourceTimeBasis {
+    pub(crate) const fn new(tstep: Value, tstop: Value) -> Self {
+        Self {
+            tstep,
+            tstop,
+            ltspice_exp_step: None,
+        }
+    }
+
+    /// LTspice 26.1.1 uses the authored step through one percent of
+    /// TMAX, otherwise one thousandth of TMAX. Its automatic TMAX is
+    /// TSTOP/1024, also when TSTART is nonzero.
+    pub(crate) fn ltspice_step(step: Value, stop: Value, maximum: Option<Value>) -> Value {
+        let maximum = maximum
+            .filter(|x| x.is_finite() && *x > 0.0)
+            .unwrap_or(stop / 1024.0);
+        if step > 0.0 && step <= maximum / 100.0 {
+            step
+        } else {
+            (maximum / 1000.0).max(Value::from_bits(1))
+        }
+    }
+
     pub(crate) fn validate(self) -> Result<(), String> {
         if !self.tstep.is_finite()
             || self.tstep <= 0.0
@@ -362,6 +388,12 @@ impl SourceTimeBasis {
             return Err(
                 "source time basis requires finite positive step and stop defaults".to_owned(),
             );
+        }
+        if self
+            .ltspice_exp_step
+            .is_some_and(|step| !step.is_finite() || step <= 0.0)
+        {
+            return Err("source time basis requires a finite positive LTspice EXP step".to_owned());
         }
         Ok(())
     }
@@ -500,9 +532,9 @@ impl crate::circuit::CircuitData {
     ) {
         let rules = rules.into();
         self.voltage_sources
-            .set_transient_context_with_dialect_and_limits(basis.tstep, basis.tstop, rules, limits);
+            .set_transient_context_with_dialect_and_limits(basis, rules, limits);
         self.current_sources
-            .set_transient_context_with_dialect_and_limits(basis.tstep, basis.tstop, rules, limits);
+            .set_transient_context_with_dialect_and_limits(basis, rules, limits);
     }
 
     /// The rules the prepared sources read under, or `fallback`'s when no
@@ -522,6 +554,7 @@ impl crate::circuit::CircuitData {
             context.map(|context| SourceTimeBasis {
                 tstep: context.tstep,
                 tstop: context.tstop,
+                ltspice_exp_step: context.ltspice_exp_step,
             })
         };
         let voltage = basis(self.voltage_sources.transient_context);
@@ -559,6 +592,7 @@ impl crate::circuit::CircuitData {
             let basis = SourceTimeBasis {
                 tstep: context.tstep,
                 tstop: context.tstop,
+                ltspice_exp_step: context.ltspice_exp_step,
             };
             basis.validate()?;
             let candidate = (basis, context.rules);
@@ -571,6 +605,24 @@ impl crate::circuit::CircuitData {
             selected = Some(candidate);
         }
         selected.ok_or_else(|| "physical source events have no source owner".into())
+    }
+
+    pub(crate) fn needs_ltspice_exp_step(&self) -> bool {
+        use crate::netlist::{ExpTimingRule, SourceSpec};
+        self.voltage_sources.source_specs.iter()
+            .chain(&self.current_sources.source_specs)
+            .flatten()
+            .any(|mut spec| {
+                while let SourceSpec::Distortion {inner, ..}
+                | SourceSpec::RfPort {inner, ..}
+                | SourceSpec::DcTransient {transient: inner, ..}
+                | SourceSpec::AcTransient {transient: inner, ..}
+                | SourceSpec::DcAcTransient {transient: inner, ..} = spec {
+                    spec = inner;
+                }
+                matches!(spec, SourceSpec::Exp { timing_rule: ExpTimingRule::Ltspice, tau1, td2, tau2, .. }
+                    if [*tau1, *td2, *tau2].iter().any(|v| v.is_nan() || *v == 0.0))
+            })
     }
 
     pub(crate) fn independent_sources_need_time_basis(
@@ -694,20 +746,23 @@ macro_rules! shared_source_methods {
             rules: impl Into<crate::netlist::SourceRules>,
         ) {
             self.set_transient_context_with_dialect_and_limits(
-                tstep,
-                tstop,
+                SourceTimeBasis::new(tstep, tstop),
                 rules.into(),
                 crate::resource::ResourceLimits::default(),
             );
         }
 
-        pub(crate) fn set_transient_context_with_dialect_and_limits(
+        fn set_transient_context_with_dialect_and_limits(
             &mut self,
-            tstep: Value,
-            tstop: Value,
+            basis: SourceTimeBasis,
             rules: crate::netlist::SourceRules,
             resource_limits: crate::resource::ResourceLimits,
         ) {
+            let SourceTimeBasis {
+                tstep,
+                tstop,
+                ltspice_exp_step,
+            } = basis;
             let step = if tstep.is_finite() && tstep > 0.0 {
                 tstep
             } else {
@@ -721,6 +776,7 @@ macro_rules! shared_source_methods {
             self.transient_context = Some(TransientSourceContext {
                 tstep: step,
                 tstop: stop,
+                ltspice_exp_step,
                 rules,
                 xyce_breakpoint_tolerance: (rules.dialect == crate::config::SpiceDialect::Xyce)
                     .then_some(0.0),
@@ -1941,7 +1997,20 @@ impl VoltageSources {
         tstop: Value,
         rules: impl Into<crate::netlist::SourceRules>,
     ) -> PreparedSourceSpec<'_> {
-        let context = Self::stateless_preview_context(tstep, tstop, rules.into());
+        Self::prepare_source_spec_with_max_step(spec, tstep, tstop, None, rules)
+    }
+
+    /// Prepare a source with an optional authored transient TMAX.
+    pub fn prepare_source_spec_with_max_step(
+        spec: &crate::netlist::SourceSpec,
+        tstep: Value,
+        tstop: Value,
+        maximum: Option<Value>,
+        rules: impl Into<crate::netlist::SourceRules>,
+    ) -> PreparedSourceSpec<'_> {
+        let mut context = Self::stateless_preview_context(tstep, tstop, rules.into());
+        context.ltspice_exp_step =
+            Some(SourceTimeBasis::ltspice_step(tstep, context.tstop, maximum));
         PreparedSourceSpec {
             spec,
             context,
@@ -1961,6 +2030,8 @@ impl VoltageSources {
         rules: crate::netlist::SourceRules,
     ) -> TransientSourceContext {
         TransientSourceContext {
+            ltspice_exp_step: (tstep == 0.0)
+                .then(|| SourceTimeBasis::ltspice_step(tstep, tstop, None)),
             tstep: if tstep.is_finite() && tstep > 0.0 {
                 tstep
             } else {
@@ -2339,9 +2410,13 @@ impl VoltageSources {
         spec: &crate::netlist::SourceSpec,
         context: Option<TransientSourceContext>,
     ) -> (Value, Value, Value, Value) {
-        Self::resolve_source_exp_timing_with_defaults(
+        Self::resolve_exp_timing_on_basis(
             spec,
-            Self::pulse_step_default(context),
+            SourceTimeBasis {
+                tstep: Self::pulse_step_default(context),
+                tstop: Self::pulse_stop_default(context),
+                ltspice_exp_step: context.and_then(|ctx| ctx.ltspice_exp_step),
+            },
             Self::source_rules(context),
         )
         .expect("EXP source")
@@ -2353,7 +2428,20 @@ impl VoltageSources {
     pub fn resolve_source_exp_timing_with_defaults(
         spec: &crate::netlist::SourceSpec,
         step: Value,
+        stop: Value,
+        maximum: Option<Value>,
         rules: impl Into<crate::netlist::SourceRules>,
+    ) -> Option<(Value, Value, Value, Value)> {
+        let mut basis = SourceTimeBasis::new(step, stop);
+        basis.ltspice_exp_step = Some(SourceTimeBasis::ltspice_step(step, stop, maximum));
+        Self::resolve_exp_timing_on_basis(spec, basis, rules.into())
+    }
+
+    #[inline]
+    pub(crate) fn resolve_exp_timing_on_basis(
+        spec: &crate::netlist::SourceSpec,
+        basis: SourceTimeBasis,
+        rules: crate::netlist::SourceRules,
     ) -> Option<(Value, Value, Value, Value)> {
         use crate::netlist::{ExpTimingRule, SourceRules, SourceSimulator, SourceSpec};
         let SourceSpec::Exp {
@@ -2370,19 +2458,39 @@ impl VoltageSources {
         let profile =
             |source| SourceRules::new(crate::config::SpiceDialect::BestAvailable, Some(source));
         let rules = match timing_rule {
-            ExpTimingRule::Dialect => rules.into(),
+            ExpTimingRule::Dialect => rules,
             ExpTimingRule::Qspice => profile(SourceSimulator::Qspice),
             ExpTimingRule::Ltspice => profile(SourceSimulator::Ltspice),
         };
-        let (rise, mut rise_tau, mut fall, mut fall_tau) =
-            Self::resolve_exp_timing_with_defaults(*td1, *tau1, *td2, *tau2, step, rules);
+        let (rise, mut rise_tau, mut fall, mut fall_tau) = Self::resolve_exp_timing_with_defaults(
+            *td1,
+            *tau1,
+            *td2,
+            *tau2,
+            basis.tstep.max(1e-18),
+            rules,
+        );
         if *timing_rule == ExpTimingRule::Qspice && fall.is_finite() {
             // Add the authored relative delay only after resolving omissions.
             // A resulting absolute zero is a real clock.
             fall = rise + td2;
-        } else if timing_rule.first_edge(rise, fall) < rise && tau2.is_nan() {
-            // LTspice applies a lone TAU to the earlier onset.
-            std::mem::swap(&mut rise_tau, &mut fall_tau);
+        } else if *timing_rule == ExpTimingRule::Ltspice {
+            let step = basis
+                .ltspice_exp_step
+                .unwrap_or_else(|| SourceTimeBasis::ltspice_step(basis.tstep, basis.tstop, None));
+            if td2.is_nan() || *td2 == 0.0 {
+                fall = rise + step;
+            }
+            if timing_rule.first_edge(rise, fall) < rise && tau2.is_nan() {
+                // LTspice applies a lone TAU to the earlier onset.
+                std::mem::swap(&mut rise_tau, &mut fall_tau);
+            }
+            if rise_tau == 0.0 {
+                rise_tau = step;
+            }
+            if fall_tau == 0.0 {
+                fall_tau = step;
+            }
         }
         Some((rise, rise_tau, fall, fall_tau))
     }
@@ -2398,8 +2506,8 @@ impl VoltageSources {
     /// comes (QSPICE's omitted TD2 or TAU2) is an infinite TD2 and TAU2. An
     /// authored zero is read by the dialect: the ngspice manual (§4.1) reads
     /// it as omitted, Xyce 7.10 keeps it (measured), and RSpice's own rules
-    /// read it as QSPICE and LTspice 26 run it (measured): a zero time
-    /// constant is an ideal step and a zero TD2 starts the fall at TD1. TD1's
+    /// treat a zero time constant as an ideal step and start a zero TD2
+    /// at TD1. Explicit source profiles use the card-aware resolver. TD1's
     /// default is 0 everywhere, so a zero TD1 stands in every dialect.
     pub fn resolve_exp_timing_with_defaults(
         td1: Value,
@@ -3924,6 +4032,7 @@ mod tests {
         Some(TransientSourceContext {
             tstep,
             tstop,
+            ltspice_exp_step: None,
             rules: crate::config::SpiceDialect::BestAvailable.into(),
             xyce_breakpoint_tolerance: None,
             resource_limits: crate::resource::ResourceLimits::default(),
@@ -3934,6 +4043,7 @@ mod tests {
         Some(TransientSourceContext {
             tstep,
             tstop,
+            ltspice_exp_step: None,
             rules: crate::config::SpiceDialect::Ngspice.into(),
             xyce_breakpoint_tolerance: None,
             resource_limits: crate::resource::ResourceLimits::default(),
@@ -3944,6 +4054,7 @@ mod tests {
         Some(TransientSourceContext {
             tstep,
             tstop,
+            ltspice_exp_step: None,
             rules: crate::config::SpiceDialect::Xyce.into(),
             xyce_breakpoint_tolerance: Some(0.0),
             resource_limits: crate::resource::ResourceLimits::default(),
