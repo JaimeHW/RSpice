@@ -617,16 +617,29 @@ pub fn pwl_repeated_time_with_delay(
     repeat_from: Option<Value>,
     delay: Value,
 ) -> Value {
+    pwl_repeated_time_and_offset(time, first, last, repeat_from, delay).0
+}
+
+/// The local table time and the scheduled cycle offset. Keep the selected
+/// cycle instead of reconstructing it from an already rounded local time.
+#[doc(hidden)]
+pub fn pwl_repeated_time_and_offset(
+    time: Value,
+    first: Value,
+    last: Value,
+    repeat_from: Option<Value>,
+    delay: Value,
+) -> (Value, Value) {
     let Some((start, period)) = pwl_repeat_geometry(first, last, repeat_from) else {
-        return time - delay;
+        return (time - delay, 0.0);
     };
-    let Some(phase) = pwl_repeat_displacement(time, last + delay, period) else {
-        return time - delay;
+    let Some((phase, cycle)) = pwl_repeat_phase_and_cycle(time, last + delay, period) else {
+        return (time - delay, 0.0);
     };
     if phase > 0.0 {
-        start + phase
+        (start + phase, period * (cycle + 1.0))
     } else {
-        last + phase
+        (last + phase, period * cycle)
     }
 }
 
@@ -636,6 +649,10 @@ pub fn pwl_repeated_time_with_delay(
 /// offset before reducing the time can round an entire ramp onto its seam.
 #[doc(hidden)]
 pub fn pwl_repeat_displacement(time: Value, end: Value, period: Value) -> Option<Value> {
+    pwl_repeat_phase_and_cycle(time, end, period).map(|(phase, _)| phase)
+}
+
+fn pwl_repeat_phase_and_cycle(time: Value, end: Value, period: Value) -> Option<(Value, Value)> {
     if !time.is_finite()
         || !end.is_finite()
         || !period.is_finite()
@@ -645,7 +662,7 @@ pub fn pwl_repeat_displacement(time: Value, end: Value, period: Value) -> Option
         return None;
     }
     let elapsed = time - end;
-    let cycle = (elapsed / period).round();
+    let mut cycle = (elapsed / period).round();
     let mut distance = time - (end + period * cycle);
     // At large indices the rounded quotient can select the seam next to
     // the one the scheduler emitted. Resolve it without a time tolerance.
@@ -659,15 +676,18 @@ pub fn pwl_repeat_displacement(time: Value, end: Value, period: Value) -> Option
         let adjacent = time - (end + period * next);
         if adjacent.abs() < distance.abs() {
             distance = adjacent;
+            cycle = next;
         }
     }
     if distance.abs() < period.abs() {
-        Some(if period > 0.0 { distance } else { -distance })
+        Some((if period > 0.0 { distance } else { -distance }, cycle))
     } else {
         // A direct lookup can reach a quotient beyond the represented
         // event train, including one that overflows to infinity.
         let phase = (elapsed % period).abs();
-        phase.is_finite().then_some(phase)
+        phase
+            .is_finite()
+            .then_some((phase, (elapsed / period).floor()))
     }
 }
 

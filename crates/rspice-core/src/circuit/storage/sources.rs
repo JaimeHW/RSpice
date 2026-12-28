@@ -3123,20 +3123,46 @@ impl VoltageSources {
         if zero_before_delay && time < delay {
             return 0.0;
         }
-        let shifted_time = time - delay;
-        if shifted_time < points[0].0 || (!DERIVATIVE && shifted_time == points[0].0) {
+        let first_clock = points[0].0 + delay;
+        let last = points[points.len() - 1].0;
+        if time < first_clock || (!DERIVATIVE && time == first_clock) {
             return if DERIVATIVE { 0.0 } else { points[0].1 };
         }
         let clock = time;
-        let mut time = crate::numerics::pwl_repeated_time_with_delay(
-            clock,
-            points[0].0,
-            points[points.len() - 1].0,
-            repeat_from,
-            delay,
-        );
+        let (mut time, offset) = if DERIVATIVE && clock == first_clock {
+            (points[0].0, 0.0)
+        } else if repeat_from.is_none() {
+            (clock - delay, 0.0)
+        } else {
+            crate::numerics::pwl_repeated_time_and_offset(
+                clock,
+                points[0].0,
+                last,
+                repeat_from,
+                delay,
+            )
+        };
+        let outgoing = || {
+            Self::pwl_limit::<DERIVATIVE>(
+                points,
+                clock,
+                delay,
+                repeat_from,
+                SourceTimeSide::RightLimit,
+                zero_before_delay,
+            )
+        };
+        // With a negative delay, a clock just before the end can round
+        // onto the local endpoint before segment selection.
+        if time >= last
+            && clock < (last + delay) + offset
+            && offset.is_finite()
+            && (sorted || sorted_pwl_times(points))
+        {
+            return outgoing();
+        }
         if DERIVATIVE
-            && time == points[points.len() - 1].0
+            && time == last
             && let Some(start) = repeat_from.filter(|start| start.is_finite())
         {
             let start = start.max(points[0].0);
@@ -3150,7 +3176,7 @@ impl VoltageSources {
                 time = start;
             }
         }
-        if time >= points[points.len() - 1].0 {
+        if time >= last {
             return if DERIVATIVE {
                 0.0
             } else {
@@ -3160,41 +3186,23 @@ impl VoltageSources {
         if let Some(segment) = pwl_segment(points, time, sorted) {
             let (t1, v1) = points[segment];
             let (t2, v2) = points[segment + 1];
-            // The inverse shift can land either side of a duplicate knot.
-            // Authenticate the segment against the actual event clocks and
-            // use the outgoing physical value at an interior vertical step.
-            if (delay != 0.0 || shifted_time != time)
-                && !(DERIVATIVE && shifted_time == points[0].0)
-                && ((segment > 0 && points[segment - 1].0 == t1)
-                    || points.get(segment + 2).is_some_and(|point| point.0 == t2))
+            // An inverse shift can land either side of an exact event clock.
+            // Recover the scheduled value and outgoing slope at ordinary
+            // knots as well as at vertical steps.
+            if (delay != 0.0 || offset != 0.0)
+                && !(DERIVATIVE && clock == first_clock)
+                && (clock <= (t1 + delay) + offset || clock >= (t2 + delay) + offset || time == t1)
+                && offset.is_finite()
+                && (sorted || sorted_pwl_times(points))
             {
-                let offset = crate::numerics::pwl_repeat_geometry(
-                    points[0].0,
-                    points[points.len() - 1].0,
-                    repeat_from,
-                )
-                .map_or(0.0, |(_, period)| {
-                    period * ((shifted_time - time) / period).round()
-                });
-                if (clock <= (t1 + delay) + offset || clock >= (t2 + delay) + offset)
-                    && (sorted || sorted_pwl_times(points))
-                {
-                    return Self::pwl_limit::<DERIVATIVE>(
-                        points,
-                        clock,
-                        delay,
-                        repeat_from,
-                        SourceTimeSide::RightLimit,
-                        zero_before_delay,
-                    );
-                }
+                return outgoing();
             }
             let dt = t2 - t1;
             if dt == 0.0 {
                 return if DERIVATIVE { 0.0 } else { v1 };
             }
             return if DERIVATIVE {
-                if shifted_time == points[0].0 && v1 != points[0].1 {
+                if clock == first_clock && v1 != points[0].1 {
                     Value::NAN
                 } else if !dt.is_finite() || !(v2 - v1).is_finite() {
                     sides::segment_component::<true>(time, (t1, v1), (t2, v2))
@@ -5347,6 +5355,64 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn published_pwl_ramps_use_the_scheduled_knots_and_outgoing_slopes() {
+        for (delay, period) in [(1e-3, 1e-15), (1e12, 1.0), (1.8e16, 100.0)] {
+            let peak = period * 0.1;
+            let points = [(0.0, 0.0), (peak, 1.0), (period, 0.0)];
+            for sorted in [false, true] {
+                for cycle in [0.0, 1.0, 17.0] {
+                    let knot: Value = (delay + peak) + period * cycle;
+                    let value = |time| {
+                        VoltageSources::pwl_time_component::<false>(
+                            &points,
+                            time,
+                            delay,
+                            Some(0.0),
+                            sorted,
+                            false,
+                        )
+                    };
+                    let slope = |time| {
+                        VoltageSources::pwl_time_component::<true>(
+                            &points,
+                            time,
+                            delay,
+                            Some(0.0),
+                            sorted,
+                            false,
+                        )
+                    };
+                    assert_eq!(value(knot), 1.0);
+                    assert!(value(knot.next_down()) < 1.0);
+                    assert!(value(knot.next_up()) < 1.0);
+                    assert!(slope(knot.next_down()) > 0.0);
+                    assert!(slope(knot) < 0.0);
+                    assert!(slope(knot.next_up()) < 0.0);
+                }
+            }
+        }
+        let falling = [(0.1, 1.0), (0.2, 0.0)];
+        let slope = |time| {
+            VoltageSources::pwl_time_component::<true>(&falling, time, 1e12, None, true, false)
+        };
+        assert_eq!(slope(1e12 + 0.1), -10.0);
+        assert_eq!(slope(1e12 + 0.2), 0.0);
+
+        let shifted = [(1e12 + 0.1, 1.0), (1e12 + 0.2, 0.0)];
+        let end: Value = shifted[1].0 - 1e12;
+        assert!(
+            VoltageSources::pwl_time_component::<true>(
+                &shifted,
+                end.next_down(),
+                -1e12,
+                None,
+                true,
+                false,
+            ) < 0.0
+        );
     }
 
     #[test]
