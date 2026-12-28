@@ -346,6 +346,39 @@ fn prbs_advanced_by_large_bit_counts_keeps_adjacent_clocks_distinct() {
 }
 
 #[test]
+fn prbs_late_edge_times_round_once_and_remain_ordered() {
+    let source = |period, delay| {
+        Prbs::new(
+            [0.0, 1.0],
+            timing(delay, period, 0.25, 0.125),
+            &[2, 5],
+            3,
+            Jitter::default(),
+        )
+        .unwrap()
+    };
+    let prbs = source(0.9, 0.0);
+    let index = 1_u64 << 55;
+    // The power-of-two shift is exact. Project the remaining small
+    // integer with a single FMA, independently of the large index cast.
+    let base = index as Value * 0.9;
+    for offset in 0..64 {
+        assert_eq!(
+            prbs.edge_time(index + offset),
+            0.9_f64.mul_add(offset as Value, base)
+        );
+    }
+    let at = base + 20.0;
+    assert_eq!(prbs.latest_edge(at, true), index + 19);
+    assert_eq!(prbs.latest_edge(at, false), index + 24);
+    // A small delay decides opposite sides of a midpoint on an 8 s grid.
+    let index = 1_u64 << 56;
+    let base = index as Value * 0.5;
+    assert_eq!(source(0.5, 0.25).edge_time(index + 8), base + 8.0);
+    assert_eq!(source(0.5, -0.25).edge_time(index + 8), base);
+}
+
+#[test]
 fn prbs_beyond_the_counter_preserves_fractional_clock_phase() {
     let period = 1e-20;
     let source = Prbs::new(

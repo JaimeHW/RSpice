@@ -207,10 +207,36 @@ impl Prbs {
     #[cold]
     fn project_late_bit(&self, index: u64) -> Value {
         let signed = i128::from(index) - i128::from(self.memo.clock_origin);
+        let PrbsTiming {
+            bit_period, delay, ..
+        } = self.timing;
+        // When the units align, the exact 64-by-53-bit product and the
+        // shifted delay fit in a signed 128-bit integer. Convert their sum
+        // once and restore the power-of-two scale.
+        let exponent = bit_period.to_bits() >> 52;
+        let shift = (delay.abs().to_bits() >> 52).wrapping_sub(exponent);
+        // A shift below 74 leaves one spare bit for the addition and
+        // one for the sign. A normal unit rescales without underflow.
+        if exponent > 52 && (delay == 0.0 || shift < 74) {
+            let digits = |x: Value| i128::from((x.to_bits() & ((1 << 52) - 1)) | (1 << 52));
+            let mut count = signed * digits(bit_period);
+            if delay != 0.0 {
+                let offset = digits(delay) << shift;
+                count += if delay < 0.0 { -offset } else { offset };
+            }
+            return count as Value * Value::from_bits((exponent - 52) << 52);
+        }
         let at = signed as Value;
-        let time = self.timing.bit_period.mul_add(at, self.timing.delay);
         let ticks = (signed - at as i128) as Value;
-        self.timing.bit_period.mul_add(ticks, time)
+        if ticks == 0.0 {
+            return bit_period.mul_add(at, delay);
+        }
+        // Round once. Adding the omitted ticks to a rounded FMA can send
+        // successive starts backwards by a clock tick at a large index.
+        rspice_veriloga_runtime::arithmetic::sum_products(
+            [(bit_period, at), (bit_period, ticks), (delay, 1.0)].into_iter(),
+        )
+        .unwrap_or_else(|_| Value::INFINITY.copysign(at))
     }
 
     /// When edge `index` starts, its jitter included.
