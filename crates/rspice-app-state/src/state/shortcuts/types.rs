@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use egui::{Key, os::OperatingSystem};
+use egui::{Key, Modifiers, os::OperatingSystem};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -95,6 +95,44 @@ impl ShortcutStroke {
             alt,
             shift,
         }
+    }
+
+    /// The stroke that pressing `key` with `modifiers` held makes. `None`
+    /// where Control and Command are held together, and for macOS's Control,
+    /// which no stroke holds.
+    #[must_use]
+    pub const fn of_press(key: Key, modifiers: Modifiers) -> Option<Self> {
+        let named = if modifiers.command {
+            !(modifiers.ctrl && modifiers.mac_cmd)
+        } else {
+            !modifiers.ctrl && !modifiers.mac_cmd
+        };
+        if named {
+            Some(Self::new(
+                key,
+                modifiers.command,
+                modifiers.alt,
+                modifiers.shift,
+            ))
+        } else {
+            None
+        }
+    }
+
+    /// Whether RSpice is given this key on `platform`. A browser keeps the
+    /// keys of its windows and tabs and never gives them to a page. F5 it
+    /// would give, and the page leaves it alone, so that a key which reloads
+    /// it always remains.
+    #[must_use]
+    pub fn reaches(self, platform: CommandPlatform) -> bool {
+        let kept = match self.key() {
+            Key::N | Key::T | Key::W | Key::Tab => self.primary && !self.alt,
+            Key::PageUp | Key::PageDown => self.primary && !self.alt && !self.shift,
+            Key::F4 => self.primary || self.alt,
+            Key::F5 => !self.alt,
+            _ => false,
+        };
+        platform != CommandPlatform::Browser || !kept
     }
 
     #[must_use]
@@ -227,6 +265,12 @@ impl ShortcutSequence {
         }
     }
 
+    /// Whether RSpice is given every key of the sequence on `platform`.
+    #[must_use]
+    pub fn reaches(&self, platform: CommandPlatform) -> bool {
+        self.0.iter().all(|stroke| stroke.reaches(platform))
+    }
+
     pub fn is_prefix_of(&self, other: &Self) -> bool {
         self.0.len() < other.0.len() && other.0.starts_with(&self.0)
     }
@@ -340,32 +384,6 @@ impl CommandShortcutOverride {
         &self.bindings
     }
 
-    pub fn replace_slot(
-        &mut self,
-        slot: ShortcutBindingSlot,
-        replacements: Vec<ProfileShortcutBinding>,
-    ) -> Result<(), ShortcutProfileError> {
-        if replacements.iter().any(|binding| binding.slot != slot) {
-            return Err(ShortcutProfileError::InvalidBinding(format!(
-                "{} replacement contains a {} binding",
-                slot.label(),
-                replacements
-                    .iter()
-                    .find(|binding| binding.slot != slot)
-                    .map_or("different-slot", |binding| binding.slot.label())
-            )));
-        }
-        for binding in &replacements {
-            binding.validate()?;
-        }
-        let mut candidate = self.clone();
-        candidate.bindings.retain(|binding| binding.slot != slot);
-        candidate.bindings.extend(replacements);
-        candidate.validate()?;
-        *self = candidate;
-        Ok(())
-    }
-
     pub(crate) fn validate(&self) -> Result<(), ShortcutProfileError> {
         for binding in &self.bindings {
             binding.validate()?;
@@ -405,13 +423,21 @@ pub struct ResolvedShortcutBinding {
 }
 
 impl ResolvedShortcutBinding {
-    pub(crate) fn from_profile(binding: &ProfileShortcutBinding) -> Self {
-        Self {
+    /// `binding` on the platforms that give RSpice its keys. `None` where
+    /// none does.
+    pub(crate) fn from_profile(binding: &ProfileShortcutBinding) -> Option<Self> {
+        let platforms = binding
+            .platforms
+            .iter()
+            .copied()
+            .filter(|platform| binding.sequence.reaches(*platform))
+            .collect::<Vec<_>>();
+        (!platforms.is_empty()).then(|| Self {
             slot: binding.slot,
-            platforms: binding.platforms.clone(),
+            platforms,
             sequence: binding.sequence.clone(),
             source: ShortcutBindingSource::User,
-        }
+        })
     }
 
     pub(crate) fn from_default(

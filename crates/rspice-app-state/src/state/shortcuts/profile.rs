@@ -163,9 +163,11 @@ impl ShortcutPreferences {
         Ok(())
     }
 
-    /// Replace one slot while retaining all other effective bindings. Starting
-    /// from the resolved projection is important: the first edit materializes
-    /// the complete immutable default profile before changing only this slot.
+    /// Replace what `slot` holds on `platforms`, or empty it there without a
+    /// `sequence`. What it holds on every other platform stays, and so does
+    /// the other slot. Starting from the resolved projection is important:
+    /// the first edit materializes the command's shipped bindings before
+    /// changing only these.
     pub fn set_binding(
         &mut self,
         catalog: &dyn CommandCatalog,
@@ -174,25 +176,26 @@ impl ShortcutPreferences {
         platforms: Vec<CommandPlatform>,
         sequence: Option<ShortcutSequence>,
     ) -> Result<(), ShortcutProfileError> {
-        let bindings = self
-            .resolved_bindings(catalog, command)
-            .into_iter()
-            .map(|binding| {
-                ProfileShortcutBinding::new(
+        let mut bindings = Vec::new();
+        for binding in self.resolved_bindings(catalog, command) {
+            let mut kept = binding.platforms().to_vec();
+            if binding.slot() == slot {
+                kept.retain(|platform| !platforms.contains(platform));
+            }
+            if !kept.is_empty() {
+                bindings.push(ProfileShortcutBinding::new(
                     binding.slot(),
-                    binding.platforms().to_vec(),
+                    kept,
                     binding.sequence().clone(),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut command_override = CommandShortcutOverride::new(bindings)?;
-        let replacement = sequence
-            .map(|sequence| ProfileShortcutBinding::new(slot, platforms, sequence))
-            .transpose()?
-            .into_iter()
-            .collect();
-        command_override.replace_slot(slot, replacement)?;
-        self.set_command_override(command, command_override)
+                )?);
+            }
+        }
+        if let Some(sequence) = sequence {
+            bindings.push(ProfileShortcutBinding::new(slot, platforms, sequence)?);
+        }
+        // A menu shows the first binding, which is the primary one.
+        bindings.sort_by_key(ProfileShortcutBinding::slot);
+        self.set_command_override(command, CommandShortcutOverride::new(bindings)?)
     }
 
     pub fn reset_command(&mut self, command: CommandKey) {
@@ -302,7 +305,7 @@ impl ShortcutPreferences {
             return command_override
                 .bindings()
                 .iter()
-                .map(ResolvedShortcutBinding::from_profile)
+                .filter_map(ResolvedShortcutBinding::from_profile)
                 .collect();
         }
         default_bindings(catalog, command)

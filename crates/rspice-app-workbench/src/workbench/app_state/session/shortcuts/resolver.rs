@@ -409,14 +409,7 @@ fn analyze_prefix(
                     .iter()
                     .copied()
                     .zip(strokes)
-                    .all(|(actual, expected)| {
-                        actual.matches(
-                            expected.key(),
-                            expected.primary(),
-                            expected.alt(),
-                            expected.shift(),
-                        )
-                    })
+                    .all(|(actual, expected)| actual.stroke() == Some(*expected))
             {
                 continue;
             }

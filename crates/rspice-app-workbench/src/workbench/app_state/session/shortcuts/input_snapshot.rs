@@ -6,6 +6,7 @@
 use egui::Event;
 
 use super::{InputState, Key, Modifiers};
+use crate::state::shortcuts::ShortcutStroke;
 
 /// One non-repeating key-down event in exact egui event order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,8 +24,9 @@ impl ShortcutKeyPress {
         self.modifiers
     }
 
-    pub fn matches(self, key: Key, primary: bool, alt: bool, shift: bool) -> bool {
-        self.key == key && modifiers_match(self.modifiers, primary, alt, shift)
+    /// The stroke the press makes, `None` where no binding could name it.
+    pub const fn stroke(self) -> Option<ShortcutStroke> {
+        ShortcutStroke::of_press(self.key, self.modifiers)
     }
 }
 
@@ -131,21 +133,6 @@ fn collect_key_presses(
         .collect()
 }
 
-fn modifiers_match(actual: Modifiers, primary: bool, alt: bool, shift: bool) -> bool {
-    if actual.alt != alt || actual.shift != shift {
-        return false;
-    }
-    if primary {
-        // `command` is egui's portable primary modifier. Reject the only
-        // ambiguous physical state: Control held together with macOS Command.
-        actual.command && !(actual.ctrl && actual.mac_cmd)
-    } else {
-        // Physical macOS Control does not set `command`; include every source
-        // so Ctrl+W cannot accidentally become the plain W canvas tool.
-        !actual.command && !actual.ctrl && !actual.mac_cmd
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,35 +222,24 @@ mod tests {
                 ..Modifiers::NONE
             },
         ] {
-            assert!(
-                ShortcutKeyPress {
-                    key: Key::K,
-                    modifiers
-                }
-                .matches(Key::K, true, false, false)
+            assert_eq!(
+                ShortcutStroke::of_press(Key::K, modifiers),
+                Some(ShortcutStroke::new(Key::K, true, false, false))
             );
         }
-        assert!(
-            !ShortcutKeyPress {
-                key: Key::K,
-                modifiers: Modifiers {
-                    ctrl: true,
-                    mac_cmd: true,
-                    command: true,
-                    ..Modifiers::NONE
-                },
-            }
-            .matches(Key::K, true, false, false)
-        );
-        assert!(
-            !ShortcutKeyPress {
-                key: Key::W,
-                modifiers: Modifiers {
-                    ctrl: true,
-                    ..Modifiers::NONE
-                },
-            }
-            .matches(Key::W, false, false, false)
-        );
+        for modifiers in [
+            Modifiers {
+                ctrl: true,
+                mac_cmd: true,
+                command: true,
+                ..Modifiers::NONE
+            },
+            Modifiers {
+                ctrl: true,
+                ..Modifiers::NONE
+            },
+        ] {
+            assert_eq!(ShortcutStroke::of_press(Key::K, modifiers), None);
+        }
     }
 }

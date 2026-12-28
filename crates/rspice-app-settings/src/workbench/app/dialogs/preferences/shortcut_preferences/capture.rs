@@ -9,6 +9,7 @@
 use super::*;
 use crate::state::command_catalog::CommandCatalog;
 use crate::workbench::framework::command_registry::Registry;
+use rspice_app_workbench::workbench::app_state::session::shortcuts::runtime_command_platform;
 
 pub(super) fn key_capture_control(
     ui: &mut Ui,
@@ -124,6 +125,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
     let Some(target) = editor.recording else {
         return;
     };
+    let platform = runtime_command_platform(ctx);
     let events = ctx.input(|input| {
         input
             .events
@@ -145,22 +147,20 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
         }
         let no_modifiers = modifiers_are_empty(modifiers);
         if key == Key::Enter && no_modifiers && !editor.capture_strokes.is_empty() {
-            finish_capture(editor, target, registry);
+            finish_capture(editor, target, platform, registry);
             return;
         }
         if key == Key::Backspace && no_modifiers && editor.capture_strokes.is_empty() {
             clear_capture(editor, target, registry);
             return;
         }
-        editor.capture_strokes.push(ShortcutStroke::new(
-            key,
-            modifiers.command,
-            modifiers.alt,
-            modifiers.shift,
-        ));
+        let Some(stroke) = ShortcutStroke::of_press(key, modifiers) else {
+            continue;
+        };
+        editor.capture_strokes.push(stroke);
         editor.capture_last_input_at = Some(ctx.input(|input| input.time));
         if editor.capture_strokes.len() == MAX_SHORTCUT_SEQUENCE_STROKES {
-            finish_capture(editor, target, registry);
+            finish_capture(editor, target, platform, registry);
             return;
         }
     }
@@ -179,7 +179,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
     if let (Some(timeout), Some(last)) = (timeout, editor.capture_last_input_at) {
         let now = ctx.input(|input| input.time);
         if !editor.capture_strokes.is_empty() && now - last >= timeout {
-            finish_capture(editor, target, registry);
+            finish_capture(editor, target, platform, registry);
         } else {
             ctx.request_repaint_after(Duration::from_secs_f64((timeout - (now - last)).max(0.01)));
         }
@@ -189,6 +189,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
 pub(super) fn finish_capture(
     editor: &mut ShortcutEditorState,
     target: ShortcutCaptureTarget,
+    platform: CommandPlatform,
     registry: &Registry,
 ) {
     let strokes = std::mem::take(&mut editor.capture_strokes);
@@ -196,12 +197,21 @@ pub(super) fn finish_capture(
         cancel_capture(editor);
         return;
     };
-    let platforms = binding_platforms(
+    if !sequence.reaches(platform) {
+        cancel_capture(editor);
+        editor.error_summary = Some(format!(
+            "The browser keeps {sequence} for itself. Record another key."
+        ));
+        return;
+    }
+    // Where the key never reaches RSpice, the one bound there stays.
+    let mut platforms = binding_platforms(
         editor.draft.as_ref().expect("editor draft"),
         target.command,
         target.slot,
         registry,
     );
+    platforms.retain(|platform| sequence.reaches(*platform));
     match editor.draft.as_mut().expect("editor draft").set_binding(
         registry,
         target.command,
