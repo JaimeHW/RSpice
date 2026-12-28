@@ -156,6 +156,51 @@ fn dimensions_inspect_builtins_typedefs_and_packed_rows_before_flattening() {
 }
 
 #[test]
+fn local_queries_and_foreach_use_declared_indices_even_for_one_bit() {
+    let source = r#"module m;
+        logic [6:0] shadow;
+        logic [7:0] sum, q;
+        initial begin : blk
+            logic shadow;
+            logic [8:8] bitvec;
+            logic [3:0] words [4:6];
+            sum=0;
+            foreach (words[i]) sum=sum+i;
+            q={$dimensions(shadow)===0, $dimensions(bitvec)===1,
+               $left(bitvec)===8, $size(bitvec)===1, $unpacked_dimensions(words)===1,
+               $size(words)===3, $left(words[4])===3, $size(words,2)===4};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["sum", "q"]), ["00001111", "11111111"]);
+}
+
+#[test]
+fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
+    let source = r#"module m;
+        logic [7:0] folded, live, result;
+        function automatic [7:0] f(input logic [7:7] w);
+            logic [3:0] words [4:6];
+            f={$dimensions(words)===2, $unpacked_dimensions(words)===1,
+               $left(words)===4, $right(words)===6, $size(words,2)===4,
+               $bits(words)===12, $bits(words[5])===4, $left(w)===7};
+        endfunction
+        localparam [7:0] C=f(1'b0);
+        task automatic t(output logic [7:0] q);
+            logic [2:0] words [11:9];
+            int idx;
+            q={$dimensions(words)===2, $unpacked_dimensions(words)===1,
+               $left(words)===11, $right(words)===9, $increment(words)===1,
+               $bits(words)===9, $dimensions(idx)===1, $size(idx)===32};
+        endtask
+        initial begin folded=C; live=f(1'b0); t(result); end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["folded", "live", "result"]),
+        ["11111111"; 3]
+    );
+}
+
+#[test]
 fn dynamic_dimensions_evaluate_only_the_index_and_return_x_out_of_range() {
     let source = r#"module m;
         logic [4:0] words[1:3];

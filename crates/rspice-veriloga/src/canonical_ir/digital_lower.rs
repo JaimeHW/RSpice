@@ -6106,7 +6106,7 @@ impl ProcessLowerer<'_> {
             );
         }
         if let Some(array) = self.array_declaration(name) {
-            return Some(&array.dimensions);
+            return Some(array.declared_dimensions());
         }
         self.analog_array(name)?;
         Some(&self.analog_variables[name].dimensions)

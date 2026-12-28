@@ -56,12 +56,16 @@ fn bounds(
             dims.unpacked = dims.ranges.len();
         }
         if consumed <= lowerer.array_rank(name) && !shape.real {
-            let is_vector = shape.width > 1
-                || lowerer.constants.bounds.contains_key(name)
-                || lowerer
-                    .index
-                    .get(name)
-                    .is_some_and(|id| lowerer.signals[usize::from(*id)].bounds.is_some());
+            let is_vector = if let Some(id) = lowerer.lookup_local(name) {
+                lowerer.locals[usize::from(id)].packed
+            } else {
+                shape.width > 1
+                    || lowerer.constants.bounds.contains_key(name)
+                    || lowerer
+                        .index
+                        .get(name)
+                        .is_some_and(|id| lowerer.signals[usize::from(*id)].bounds.is_some())
+            };
             if is_vector {
                 dims.ranges.push(lowerer.declared_range_of(name));
             }

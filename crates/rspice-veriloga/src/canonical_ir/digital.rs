@@ -588,15 +588,21 @@ pub struct DigitalArray {
 }
 
 impl DigitalArray {
-    pub fn layout(
-        &self,
-    ) -> Result<crate::array_index::UnpackedArrayLayout, crate::array_index::ArrayShapeError> {
-        let bounds = if self.dimensions.is_empty() {
+    pub(super) fn declared_dimensions(&self) -> &[(i64, i64)] {
+        if self.dimensions.is_empty() {
             std::slice::from_ref(&self.bounds)
         } else {
             &self.dimensions
-        };
-        crate::array_index::UnpackedArrayLayout::new(bounds, crate::semantic::max_array_elements())
+        }
+    }
+
+    pub fn layout(
+        &self,
+    ) -> Result<crate::array_index::UnpackedArrayLayout, crate::array_index::ArrayShapeError> {
+        crate::array_index::UnpackedArrayLayout::new(
+            self.declared_dimensions(),
+            crate::semantic::max_array_elements(),
+        )
     }
 
     pub fn element_name(&self, offset: usize) -> Option<SmolStr> {

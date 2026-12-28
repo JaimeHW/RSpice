@@ -206,12 +206,11 @@ impl ProcessLowerer<'_> {
         } else {
             (0, i64::from(len) - 1)
         };
-        let dimensions = if axes.len() > 1 { axes } else { Vec::new() };
         if self.process.is_none() {
             self.locals[usize::from(local)].frame_array = Some(Box::new(RoutineArray {
                 whole_values: false,
                 layout,
-                dimensions,
+                dimensions: axes,
                 bounds: VectorBounds { msb, lsb },
             }));
             return;
@@ -222,7 +221,9 @@ impl ProcessLowerer<'_> {
                 return;
             };
             let array = declared.storage;
-            if array.lower != msb.min(lsb) || array.len != len || declared.dimensions != dimensions
+            if array.lower != msb.min(lsb)
+                || array.len != len
+                || declared.declared_dimensions() != axes
             {
                 self.invariant("analog local array disagrees with its shared layout", span);
                 return;
@@ -254,7 +255,7 @@ impl ProcessLowerer<'_> {
             RoutineArray {
                 whole_values: false,
                 layout,
-                dimensions,
+                dimensions: axes,
                 bounds: VectorBounds { msb, lsb },
             },
             Some((block, initial)),
@@ -314,7 +315,13 @@ impl ProcessLowerer<'_> {
             storage_name.insert(0, '$');
         }
         let metadata = DigitalArray {
-            dimensions,
+            // Only the serialized signal layout stores a single axis
+            // in bounds. A routine frame needs every axis for queries.
+            dimensions: if dimensions.len() == 1 {
+                Vec::new()
+            } else {
+                dimensions
+            },
             name: storage_name.into(),
             bounds: (msb, lsb),
             storage: array,
