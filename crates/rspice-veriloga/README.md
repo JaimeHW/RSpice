@@ -811,6 +811,29 @@ mode used for each group.
 * An omitted ANSI input with a constant default gets its value after
   parameter specialization. An explicit `.name()` leaves it disconnected.
   A matching declaration in `.*` takes precedence over the default.
+* [Clocked assertions](../rspice-core/src/xspice/verilog/tests/properties.rs)
+  check one rising or falling edge at module scope. For example,
+  `grant: assert property (@(posedge clk) disable iff (rst) req |-> ##[1:3] ack);`
+  checks each request independently. A grant one to three clocks later
+  satisfies it. Use `|=>` to start a cycle later. The total delay and the
+  history depth of `$past` are each limited to 4,096 clocks. Use single-bit
+  signals with `$past`, `$rose`, `$fell` and `$stable`. Use sized one-bit
+  constants for bitwise operations and signed comparisons.
+  The condition samples values before updates. The reset reads live values
+  and cancels pending attempts even between edges. Repeated triggers of the
+  same assertion in one physical time slot are refused. A failure reports
+  the instance, source, tick and sampled values. An unfinished attempt at
+  shutdown produces an informational message. An explicit `else` can call
+  `$error("message")`, set a single-bit variable to 0 or 1 with a blocking
+  assignment, or suppress the report with an empty statement. Multiple
+  clocks in one property and unbounded sequences are unsupported.
+* [Deferred immediate checks](../rspice-core/src/xspice/verilog/tests/assertions.rs)
+  such as `assert final (valid) else $warning("invalid");` capture the
+  decision when evaluated. A process that wakes again can discard a pending
+  report. `#0` reports mature in the observed region, before reactive
+  assertion writes. `final` reports wait until the postponed region.
+  Use `assert` or `assume` with a default diagnostic or a plain string
+  passed to `$info`, `$warning` or `$error`.
 * [Static interfaces](tests/sv_ports/interfaces.rs) can have value and
   packed type parameters. Connect a concrete instance to `channel p`,
   `channel.sink p` or a generic `interface p`. A modport exposes its listed
