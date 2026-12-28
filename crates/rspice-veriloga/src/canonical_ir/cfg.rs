@@ -3644,6 +3644,11 @@ impl SsaBuilder {
         id
     }
 
+    /// Inspect lowered operands before emitting a continuous driver's wait.
+    pub(super) fn values_so_far(&self) -> &[CfgValue] {
+        &self.values
+    }
+
     /// The type of a value defined so far.
     ///
     /// A lowering that computes a result width from its operands' widths needs

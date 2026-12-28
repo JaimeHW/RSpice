@@ -167,7 +167,7 @@ impl Access {
                         signed,
                     } => {
                         let Some((first, count, dynamic)) =
-                            array_prefix(function, array, index, signed)
+                            array_prefix(&function.values, array, index, signed)
                         else {
                             continue;
                         };

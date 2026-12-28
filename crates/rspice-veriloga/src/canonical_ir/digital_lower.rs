@@ -2788,19 +2788,13 @@ fn lower_continuous_assign(
         );
     }
 
-    let mut reads = BTreeSet::new();
     // A bidirectional switch's driver wakes on its control alone: the store
     // resolves the island whenever one of its nets changes.
-    match gated {
-        Some((_, enable, _)) if bidirectional => collect_expression_reads(enable, &mut reads),
-        _ => collect_expression_reads(&assignment.assignment.value, &mut reads),
-    }
+    let terms = lowerer.continuous_terms(match gated {
+        Some((_, enable, _)) if bidirectional => enable,
+        _ => &assignment.assignment.value,
+    });
     lowerer.validate_analog_event_reads(&assignment.assignment.value);
-    let terms: Vec<DigitalSensitivityTerm> = reads
-        .into_iter()
-        .flat_map(|name| lowerer.read_dependencies(&name))
-        .map(|signal| DigitalSensitivityTerm::whole(signal, None))
-        .collect();
 
     if !lowerer.diagnostics.is_empty() {
         return Err(lowerer.diagnostics);

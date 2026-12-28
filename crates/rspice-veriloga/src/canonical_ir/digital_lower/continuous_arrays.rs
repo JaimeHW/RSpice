@@ -1,4 +1,4 @@
-//! Whole-array continuous assignments (IEEE 1800-2017 7.6).
+//! Continuous assignment sensitivity and whole-array copies (IEEE 1800-2017 7.6).
 use super::super::digital::DigitalArrayRef;
 use super::*;
 use crate::array_values::{ArrayType, ElementType, initializer_elements};
@@ -13,6 +13,60 @@ fn word(base: DigitalSignalId, ty: &ArrayType, ordinal: usize) -> DigitalSignalI
 }
 
 impl ProcessLowerer<'_> {
+    /// Do not turn N word connections into N² event subscriptions. Derive
+    /// the prefix from the same signed, sized indices used by the read.
+    pub(super) fn continuous_terms(&self, expr: &Expression) -> Vec<DigitalSensitivityTerm> {
+        let mut reads = BTreeSet::new();
+        collect_reads(expr, &mut reads, false);
+        let mut terms = Vec::new();
+        let mut arrays = std::collections::BTreeMap::new();
+        let whole = |signal| DigitalSensitivityTerm::whole(signal, None);
+        for name in reads {
+            if let Some(array) = self.digital_array(&name) {
+                arrays
+                    .entry(array.base)
+                    .or_insert_with(|| (array, Vec::new()));
+            } else {
+                terms.extend(self.read_dependencies(&name).into_iter().map(whole));
+            }
+        }
+        if arrays.is_empty() {
+            return terms;
+        }
+        let values = self.builder.values_so_far();
+        for node in values {
+            if let CfgValueKind::DigitalArrayRead {
+                array,
+                index,
+                signed,
+            } = node.kind
+                && let Some((_, spans)) = arrays.get_mut(&array.base)
+                && let Some((start, count, _)) =
+                    super::super::digital_ownership::array_prefix(values, array, index, signed)
+            {
+                spans.push((start.index(), start.index() + count));
+            }
+        }
+        for (array, mut spans) in arrays.into_values() {
+            // Keep the conservative dependency for a non-indexed array use.
+            if spans.is_empty() {
+                let full = array.cell_range().expect("validated array storage");
+                spans.push((full.start, full.end));
+            }
+            spans.sort_unstable();
+            let mut covered = 0;
+            for (start, end) in spans {
+                terms.extend(
+                    (start.max(covered)..end)
+                        .map(DigitalSignalId::new)
+                        .map(whole),
+                );
+                covered = covered.max(end);
+            }
+        }
+        terms
+    }
+
     pub(super) fn drive_array(
         mut self,
         assignment: &crate::semantic::AnalyzedContinuousAssign,
@@ -99,13 +153,7 @@ impl ProcessLowerer<'_> {
         for (ordinal, value) in values.into_iter().enumerate() {
             self.drive_resolved(entry, dest(ordinal), (value, None), id, drivers, span);
         }
-        let mut reads = BTreeSet::new();
-        collect_expression_reads(value, &mut reads);
-        let terms = reads
-            .into_iter()
-            .flat_map(|name| self.read_dependencies(&name))
-            .map(|signal| DigitalSensitivityTerm::whole(signal, None))
-            .collect();
+        let terms = self.continuous_terms(value);
         processes.push(finish_continuous(
             self.builder,
             entry,

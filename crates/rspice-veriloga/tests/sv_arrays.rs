@@ -399,3 +399,44 @@ fn continuous_array_drivers_check_shape_element_type_and_each_variable_writer() 
         assert!(unit.compile(Some("m")).is_err());
     }
 }
+
+#[test]
+fn continuous_reads_watch_only_the_selected_memory_words_and_live_indices() {
+    let plan = compile(
+        "module m;
+         logic [7:0] a[-4:3], b[1:2][7:5];
+         logic [2:0] idx;
+         wire [7:0] single=a[-2], folded=a[1+1], repeated=a[-1]^a[1]^a[-1];
+         wire [7:0] row=b[2][idx] | b[2][6];
+         wire [7:0] dynamic_word = a[idx];
+         wire [7:0] shape=$bits(b[1][idx]);
+         endmodule",
+    )
+    .unwrap()
+    .digital;
+    let dependencies = |name: &str| {
+        let driver = plan
+            .drivers
+            .iter()
+            .find(|driver| plan.signals[usize::from(driver.target.signal)].name == name)
+            .unwrap();
+        let process = &plan.processes[usize::from(driver.process)];
+        let mut names: Vec<_> = process
+            .static_sensitivity
+            .iter()
+            .flat_map(|event| &event.terms)
+            .map(|term| plan.signals[usize::from(term.signal)].name.as_str())
+            .collect();
+        names.sort_unstable();
+        names
+    };
+    assert_eq!(dependencies("single"), ["a[-2]"]);
+    assert_eq!(dependencies("folded"), ["a[2]"]);
+    assert_eq!(dependencies("repeated"), ["a[-1]", "a[1]"]);
+    assert_eq!(
+        dependencies("row"),
+        ["b[2][5]", "b[2][6]", "b[2][7]", "idx"]
+    );
+    assert_eq!(dependencies("dynamic_word").len(), 9);
+    assert!(dependencies("shape").is_empty());
+}

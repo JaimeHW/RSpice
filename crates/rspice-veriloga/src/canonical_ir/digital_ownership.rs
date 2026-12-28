@@ -2,7 +2,7 @@
 //! storage after elaboration so that aliases and cross-root writes name the
 //! same cells. The result adds no checks to the event path.
 
-use super::cfg::{CfgFunction, CfgTerminator, CfgValueKind, CfgValueType, DigitalWait};
+use super::cfg::{CfgFunction, CfgTerminator, CfgValue, CfgValueKind, CfgValueType, DigitalWait};
 use super::diagnostic::{CompilerPhase, IrDiagnostic, IrValidationResult, SourceSpanRef};
 use super::digital::{
     CanonicalDigitalPlan, CfgDigitalProcess, DigitalArrayRef, DigitalArrayWriteSelect,
@@ -70,14 +70,10 @@ impl WritePrefix {
 /// arbitrary expressions, chase a cyclic graph, or allocate to an unchecked
 /// width while inspecting an artifact. Unknown selects retain the containing
 /// storage as their static prefix.
-fn constant_bits(
-    function: &CfgFunction,
-    id: ValueId,
-    budget: &mut usize,
-) -> Option<FourStateValue> {
+fn constant_bits(values: &[CfgValue], id: ValueId, budget: &mut usize) -> Option<FourStateValue> {
     use CfgValueKind::*;
     *budget = budget.checked_sub(1)?;
-    let node = function.values.get(usize::from(id))?;
+    let node = values.get(usize::from(id))?;
     let width = match node.value_type {
         CfgValueType::Integer => 32,
         CfgValueType::FourState {
@@ -85,7 +81,7 @@ fn constant_bits(
         } => width,
         _ => return None,
     };
-    let mut bits = |id| constant_bits(function, id, budget);
+    let mut bits = |id| constant_bits(values, id, budget);
     let value = match &node.kind {
         FourStateConstant(v) => v.clone(),
         IntegerConstant(v) => FourStateValue::from_integer(32, i128::from(*v)),
@@ -132,8 +128,8 @@ fn constant_bits(
     (value.width() == width).then_some(value)
 }
 
-fn coordinate(function: &CfgFunction, id: ValueId, signed: bool) -> Option<i64> {
-    let node = function.values.get(usize::from(id))?;
+fn coordinate(values: &[CfgValue], id: ValueId, signed: bool) -> Option<i64> {
+    let node = values.get(usize::from(id))?;
     match &node.kind {
         CfgValueKind::FourStateConstant(value)
             if value.width() > 0
@@ -147,14 +143,14 @@ fn coordinate(function: &CfgFunction, id: ValueId, signed: bool) -> Option<i64> 
         }
         CfgValueKind::IntegerConstant(value) => Some(i64::from(*value)),
         CfgValueKind::RealConstant(value) => crate::array_index::checked_rounded_i64(*value).ok(),
-        _ => constant_bits(function, id, &mut 128)?.bit_index(signed),
+        _ => constant_bits(values, id, &mut 128)?.bit_index(signed),
     }
 }
 
 /// Flat start and remaining span of a multidimensional static prefix.
 /// For a[i][j], a constant i and variable j claim just row i.
 fn array_offset(
-    function: &CfgFunction,
+    values: &[CfgValue],
     dimensions: &[(i64, i64)],
     indices: &[(ValueId, bool)],
 ) -> Option<(i64, Option<u32>)> {
@@ -166,7 +162,7 @@ fn array_offset(
         UnpackedArrayLayout::new(dimensions, crate::semantic::max_array_elements()).ok()?;
     let mut offset = 0;
     for (axis, &(index, signed)) in layout.axes().iter().zip(indices) {
-        let Some(index) = coordinate(function, index, signed) else {
+        let Some(index) = coordinate(values, index, signed) else {
             return Some((
                 offset as i64,
                 Some(u32::try_from(axis.len() * axis.stride()).ok()?),
@@ -189,21 +185,21 @@ pub(super) fn constant_index(function: &CfgFunction, index: ValueId, signed: boo
         if node.value_type != (CfgValueType::FourState { width: 64 }) {
             return None;
         }
-        let (offset, dynamic) = array_offset(function, dimensions, indices)?;
+        let (offset, dynamic) = array_offset(&function.values, dimensions, indices)?;
         return dynamic.is_none().then_some(offset);
     }
-    coordinate(function, index, signed)
+    coordinate(&function.values, index, signed)
 }
 
 /// Resolve whole cells before any packed select. Keep a dynamic coordinate
 /// dynamic even on a one-element axis, where it can still be out of range.
 pub(super) fn array_prefix(
-    function: &CfgFunction,
+    values: &[CfgValue],
     array: DigitalArrayRef,
     index: ValueId,
     signed: bool,
 ) -> Option<(DigitalSignalId, u32, bool)> {
-    let node = function.values.get(usize::from(index))?;
+    let node = values.get(usize::from(index))?;
     let (index, dynamic) = if let CfgValueKind::DigitalArrayOffset {
         dimensions,
         indices,
@@ -212,8 +208,8 @@ pub(super) fn array_prefix(
         if node.value_type != (CfgValueType::FourState { width: 64 }) {
             return None;
         }
-        array_offset(function, dimensions, indices)?
-    } else if let Some(index) = coordinate(function, index, signed) {
+        array_offset(values, dimensions, indices)?
+    } else if let Some(index) = coordinate(values, index, signed) {
         (index, None)
     } else {
         (array.lower, Some(array.len))
@@ -288,7 +284,7 @@ pub(super) fn write_prefix(
             select,
             ..
         } => {
-            let (base, len, dynamic) = array_prefix(function, *array, *index, *signed)?;
+            let (base, len, dynamic) = array_prefix(&function.values, *array, *index, *signed)?;
             if dynamic {
                 return WritePrefix::array(
                     plan,
@@ -378,7 +374,8 @@ fn reachable_instructions(function: &CfgFunction) -> Vec<bool> {
                 else_target,
                 ..
             } => {
-                let known = constant_bits(function, *condition, &mut 128).and_then(|v| v.to_u64());
+                let known =
+                    constant_bits(&function.values, *condition, &mut 128).and_then(|v| v.to_u64());
                 if known != Some(0) {
                     pending.push(*then_target);
                 }
