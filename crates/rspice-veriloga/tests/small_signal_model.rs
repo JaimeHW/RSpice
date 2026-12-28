@@ -1461,6 +1461,11 @@ fn batched_charge_probes_distinguish_polarities_aliases_and_nested_calls() {
     for (body, expected) in [
         ("I(a)<+ddt(V(a,b))+ddt(2*V(a,b))+ddt(3*V(a,b));", 6.),
         ("I(a)<+ddt(1e20*V(a))+ddt(V(a))+ddt(-1e20*V(a));", 1.),
+        (
+            "I(a)<+ddt(2*V(a,b))*1e20+ddt(3*V(a))*2-ddt(4*V(a,b))*5e19;",
+            6.,
+        ),
+        ("I(a)<+ddt(V(a))*2+3*ddt(2*V(a))-ddt(V(b))*5;", 8.),
         ("x=ddt(V(a)); y=ddt(V(a)); q=ddt(V(a)); I(a)<+x+y+q;", 3.),
         (
             "x=ddt(ddt(V(a))); y=ddt(V(a)); q=ddt(V(a)); I(a)<+x+y+q;",

@@ -26,7 +26,7 @@ impl VerilogADevice {
     /// the scalar Jacobians. Identify each input by site and destination.
     pub(super) fn direct_products(
         &self,
-        low: usize,
+        low: Option<usize>,
         mut entry: usize,
         cuts: &[(Cut, f64)],
         count: usize,
@@ -34,7 +34,7 @@ impl VerilogADevice {
         let mut gains = Vec::new();
         let mut trace = ProductTrace::default();
         let mut terminals = Vec::new();
-        let direction = Direction::Physical(low);
+        let direction = low.map_or(Direction::Unscaled, Direction::Physical);
         let assigned = trace.assignments(&self.model.assignment_steps, direction, &self.context);
         let mut complete = assigned.is_some();
         let slots = assigned.unwrap_or_default();
@@ -127,15 +127,19 @@ impl VerilogADevice {
 
 #[derive(Clone, Copy)]
 enum Direction {
+    /// A simple weighted charge can have one gain on either side
+    /// without the extra probe slots used for stacked gains.
+    Unscaled,
     Physical(usize),
     Source(usize),
 }
 
 impl Direction {
-    fn probe(self) -> usize {
+    fn probe(self) -> Option<usize> {
         match self {
-            Self::Physical(low) => low + 1,
-            Self::Source(probe) => probe,
+            Self::Unscaled => None,
+            Self::Physical(low) => Some(low + 1),
+            Self::Source(probe) => Some(probe),
         }
     }
 }
@@ -420,7 +424,7 @@ fn direct_product(
         // (1 - probe) + low or its exact half when a gain has been
         // split around the sum.
         if let [PushConst(1.), PushVariable(probe), Sub, tail @ ..] = ops
-            && *probe == direction.probe()
+            && Some(*probe) == direction.probe()
         {
             let Direction::Physical(low) = direction else {
                 stack.push(Slope(ScaledValue::new(1.), false));
@@ -604,7 +608,16 @@ fn direct_product(
                     _ => unreachable!(),
                 };
                 stack.truncate(stack.len().saturating_sub(following));
-                let value = stack.pop();
+                let value = match stack.pop() {
+                    // With no injected probe the ordinary derivative itself
+                    // is the input. Only a proven scalar may replace it.
+                    Some(Scalar(x))
+                        if matches!(direction, Direction::Unscaled) && x.is_finite() =>
+                    {
+                        Some(Slope(ScaledValue::new(x), false))
+                    }
+                    other => other,
+                };
                 stack.truncate(stack.len().saturating_sub(preceding));
                 let gain = match value {
                     Some(Scalar(0.)) => {

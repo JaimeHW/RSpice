@@ -9412,11 +9412,10 @@ impl VerilogADevice {
         // runs once per run, never twice.
         let variable_seed = self.context.variables.clone();
         let probe_slot = crate::ir::cut_probe_slot(&self.model.variable_names);
-        let low_slot = crate::ir::cut_scale_slot(&self.model.variable_names).filter(|_| {
-            !self.model.has_ddx
-                && self.model.row_charges.is_none()
-                && self.context.periodic_frame.is_none()
-        });
+        let direct = !self.model.has_ddx
+            && self.model.row_charges.is_none()
+            && self.context.periodic_frame.is_none();
+        let low_slot = crate::ir::cut_scale_slot(&self.model.variable_names).filter(|_| direct);
         let mode = crate::vm::VerilogAEvaluationMode::SmallSignal;
         if let Err(error) = self.try_evaluate_with_task_recording(mode, false) {
             // A shadow assignment may overflow even though its physical
@@ -9512,15 +9511,33 @@ impl VerilogADevice {
             if let Some(error) = tape.error {
                 return Err(error);
             }
-            let scalable_inputs = low_slot.filter(|_| zero).map(|low| {
-                if tape.cuts.iter().any(|(_, v)| !v.is_normal())
-                    || (!tape.cuts.is_empty() && !device.facts.parallel_charges(&device.model))
-                {
-                    device.direct_products(low, structural_values.len(), &tape.cuts, entries.len())
-                } else {
-                    crate::small_signal::DirectProducts::Inputs(Vec::new())
-                }
-            });
+            use crate::small_signal::DirectProducts;
+            let scalable_inputs = if !zero || !direct {
+                None
+            } else if low_slot.is_some() {
+                Some(
+                    if tape.cuts.iter().any(|(_, v)| !v.is_normal())
+                        || (!tape.cuts.is_empty() && !device.facts.parallel_charges(&device.model))
+                    {
+                        device.direct_products(
+                            low_slot,
+                            structural_values.len(),
+                            &tape.cuts,
+                            entries.len(),
+                        )
+                    } else {
+                        DirectProducts::Inputs(Vec::new())
+                    },
+                )
+            } else if probe_slot.is_none()
+                && tape.weighted_charges()
+                && let flat @ DirectProducts::Flat(_) =
+                    device.direct_products(None, structural_values.len(), &tape.cuts, entries.len())
+            {
+                Some(flat)
+            } else {
+                None
+            };
             Ok(Run {
                 entries,
                 tape,

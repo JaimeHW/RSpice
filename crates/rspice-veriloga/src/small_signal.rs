@@ -456,6 +456,18 @@ impl SmallSignalTape {
                 .all(|(cut, _)| matches!(cut, Cut::Derivative(_)));
     }
 
+    /// Large weighted sums otherwise require one full replay per site.
+    /// Small or unweighted rows already have a single class probe.
+    pub(crate) fn weighted_charges(&self) -> bool {
+        self.summed_drives
+            && !self.parallel_charges
+            && !self.has_products
+            && self
+                .cuts
+                .iter()
+                .all(|(cut, _)| matches!(cut, Cut::Derivative(_)))
+    }
+
     /// Keep the ordinary DC action of a filter while collecting the
     /// checked source values. Derivatives and integrators still freeze.
     pub(crate) fn capturing_readbacks(&self) -> bool {
