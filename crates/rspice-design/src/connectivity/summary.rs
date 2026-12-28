@@ -431,14 +431,11 @@ fn summarize(
     // connectivity table reads the same way twice for the same drawing.
     let mut terminals: HashMap<usize, Vec<NetTerminal>> = HashMap::new();
     let mut endpoints: HashMap<usize, NetEndpoints> = HashMap::new();
-    // What the pin at each vector terminal carries, for the bits of its bus.
-    let mut vector_pins = HashMap::new();
-    let vector_terminals: HashSet<_> = extracted
-        .vector_nets
-        .nets
-        .iter()
-        .flat_map(|vector| vector.terminals.iter().copied())
-        .collect();
+    // A bus joins by position in its declaration. Resolve its conductors
+    // once, preserving any bit aliased through a tap or another label.
+    let vectors = &extracted.vector_nets;
+    let lanes = extracted.vector_conductors(|net| net.id);
+    let mut placeholders = HashSet::new();
     // A master's pins are read once, however often it is placed.
     let mut master_pins: HashMap<String, PinCarriers> = HashMap::new();
     let no_carriers = PinCarriers::new();
@@ -480,13 +477,33 @@ fn summarize(
                 .map(|carrier| one_conductor(carrier, false))
                 .or_else(|| key.as_ref().and_then(|key| carriers.get(key)).copied())
                 .unwrap_or_else(|| one_conductor(PortCarrier::Electrical, false));
-            let on_bus = vector_terminals.contains(&position);
-            if conductor && on_bus {
+            if let Some(vector) = vectors.terminal_net.get(&(component.id, position)) {
+                if let Some(&net) = extracted.point_to_net.get(&position) {
+                    placeholders.insert(net);
+                }
                 let bits = key.map_or_else(Vec::new, |key| pin_bit_carriers(carriers, &key));
-                vector_pins.insert(position, (pin_endpoints, bits));
+                let nets = &lanes[vector.net_index];
+                for (i, (net, member)) in nets.iter().zip(vector.declaration.members()).enumerate()
+                {
+                    let Some(&net) = net.as_ref() else { continue };
+                    if conductor {
+                        let carried = if bits.len() == nets.len() {
+                            bits[i]
+                        } else {
+                            pin_endpoints
+                        };
+                        join(endpoints.entry(net).or_default(), carried);
+                    }
+                    terminals.entry(net).or_default().push(NetTerminal {
+                        component_id: component.id,
+                        reference: component.name.clone(),
+                        pin: member.to_string(),
+                    });
+                }
+                continue;
             }
             if let Some(net) = net_at(position) {
-                if conductor && !on_bus {
+                if conductor {
                     join(endpoints.entry(net.id).or_default(), pin_endpoints);
                 }
                 terminals.entry(net.id).or_default().push(NetTerminal {
@@ -494,29 +511,6 @@ fn summarize(
                     reference: component.name.clone(),
                     pin,
                 });
-            }
-        }
-    }
-    // A vector pin puts one conductor on every bit of the bus it meets; a
-    // placed schematic's vector pin puts on each bit what meets on that bit
-    // inside, bit for bit in declared order, as the deck wires them.
-    for vector in &extracted.vector_nets.nets {
-        for point in &vector.terminals {
-            let Some((pin_endpoints, bits)) = vector_pins.get(point) else {
-                continue;
-            };
-            let members = vector.declaration.members();
-            let per_bit = bits.len() == members.len();
-            for (position, member) in members.iter().enumerate() {
-                let name = deck_bit_name(&vector.declaration.name, member.index);
-                let carried = if per_bit {
-                    bits[position]
-                } else {
-                    *pin_endpoints
-                };
-                if let Some(net) = extracted.net_named(&name) {
-                    join(endpoints.entry(net.id).or_default(), carried);
-                }
             }
         }
     }
@@ -544,7 +538,16 @@ fn summarize(
     let mut nets: Vec<(DesignNet, NetEndpoints)> = extracted
         .nets
         .iter()
-        .map(|net| {
+        .filter_map(|net| {
+            // The point of a drawn vector pin alone names no scalar net.
+            // Keep a real scalar connection at the same location.
+            if placeholders.contains(&net.id)
+                && net.wires.is_empty()
+                && net.label.is_none()
+                && !terminals.contains_key(&net.id)
+            {
+                return None;
+            }
             let name = net.spice_name();
             let authored_name = net.label.is_some();
             let port = ports.get(&name.to_ascii_lowercase()).copied();
@@ -568,7 +571,7 @@ fn summarize(
                 domain: met.domain(),
                 name,
             };
-            (net, met)
+            Some((net, met))
         })
         .collect();
 

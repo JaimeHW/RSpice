@@ -236,16 +236,16 @@ fn a_global_ground_label_is_node_zero() {
 fn a_vector_terminal_on_its_bus_is_attached() {
     use crate::schematic::component::LibraryCellInstance;
 
-    let place = |id: u64, at: Point| {
+    let place = |id: u64, at: Point, port: &str| {
         let mut binding = LibraryCellInstance::new("work", "cell", "verilog");
-        binding.terminal_order = vec!["mode[1:0]".to_owned()];
+        binding.terminal_order = vec![port.to_owned()];
         binding.interface_bound = true;
         Component::new(id, ComponentType::CellInstance, at).with_library_cell(binding)
     };
     let (driver, load, open) = (
-        place(1, Point::new(0, 0)),
-        place(2, Point::new(0, 200)),
-        place(3, Point::new(400, 0)),
+        place(1, Point::new(0, 0), "mode[1:0]"),
+        place(2, Point::new(0, 200), "data[0:1]"),
+        place(3, Point::new(400, 0), "mode[1:0]"),
     );
     let pin = |component: &Component| component.terminal_positions()[0].1;
     let (from, to) = (pin(&driver), pin(&load));
@@ -273,6 +273,18 @@ fn a_vector_terminal_on_its_bus_is_attached() {
         .map(|terminal| (terminal.component_id, terminal.attached))
         .collect::<Vec<_>>();
     assert_eq!(attached, [(1, true), (2, true), (3, false)]);
+    let nets = summary::design_nets(&document);
+    assert_eq!(nets.len(), 3, "two bits and one open terminal: {nets:?}");
+    for (bit, load) in [(0, "data[1]"), (1, "data[0]")] {
+        let name = deck_bit_name("mode", bit);
+        let net = nets
+            .iter()
+            .find(|net| net.name.eq_ignore_ascii_case(&name))
+            .unwrap();
+        assert_eq!(net.terminals.len(), 2);
+        assert_eq!(net.terminals[0].pin, format!("mode[{bit}]"));
+        assert_eq!(net.terminals[1].pin, load);
+    }
 }
 
 /// Every name written on a net finds it, whichever of them the net carries,

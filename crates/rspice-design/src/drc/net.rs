@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::checker::component_identity;
 use super::input::ComponentInfo;
 use super::types::DrcLocation;
-use crate::connectivity::{ExtractedConnectivity, deck_bit_name};
+use crate::connectivity::{ExtractedConnectivity, Net};
 use crate::schematic::port::PortDirection;
 
 /// What the rules know about one electrical node.
@@ -116,26 +116,7 @@ pub(super) fn fold_nets(
     // there in the deck. Resolve its bus members once per bus, including
     // bits aliased through a tap, label or ground.
     let vectors = &connectivity.vector_nets;
-    let conductors: Vec<Vec<String>> = vectors
-        .nets
-        .iter()
-        .map(|vector| {
-            if vector.terminals.is_empty() {
-                return Vec::new();
-            }
-            vector
-                .declaration
-                .members()
-                .into_iter()
-                .map(|member| {
-                    let bit = deck_bit_name(&vector.declaration.name, member.index);
-                    connectivity
-                        .net_named(&bit)
-                        .map_or(bit, crate::connectivity::Net::spice_name)
-                })
-                .collect()
-        })
-        .collect();
+    let conductors = connectivity.vector_conductors(Net::spice_name);
 
     for component in components {
         if super::stopped() {
@@ -171,8 +152,8 @@ pub(super) fn fold_nets(
                 }
                 entry.on_node.push(terminal);
             };
-            if let Some(&index) = vectors.terminal_net.get(&(component.id, pin.point)) {
-                for name in &conductors[index] {
+            if let Some(vector) = vectors.terminal_net.get(&(component.id, pin.point)) {
+                for name in conductors[vector.net_index].iter().flatten() {
                     if let Some(entry) = nets.get_mut(name) {
                         bind(entry);
                     }

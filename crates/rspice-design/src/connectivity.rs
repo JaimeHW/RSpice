@@ -232,17 +232,44 @@ impl ExtractedConnectivity {
     /// has that conductor asks [`ExtractedConnectivity::net_of_wire`] instead.
     pub fn net_at(&self, point: Point) -> Option<&Net> {
         let id = *self.point_to_net.get(&point)?;
-        self.nets.iter().find(|net| net.id == id)
+        self.net_by_id(id)
     }
 
     /// The net the drawing knows by `name`, in any letter case: the name the
     /// netlist gives it, or any other name written on it.
     pub fn net_named(&self, name: &str) -> Option<&Net> {
         let id = *self.net_of_name.get(&name_key(name))?;
+        self.net_by_id(id)
+    }
+
+    fn net_by_id(&self, id: usize) -> Option<&Net> {
         if let Some(&position) = self.vector_net_positions.get(&id) {
             return self.nets.get(position);
         }
         self.nets.iter().find(|net| net.id == id)
+    }
+
+    /// Resolve each connected bus once in declaration order. Taps, labels
+    /// and ties to ground may give individual bits a different deck name.
+    pub(crate) fn vector_conductors<T>(&self, project: impl Fn(&Net) -> T) -> Vec<Vec<Option<T>>> {
+        self.vector_nets
+            .nets
+            .iter()
+            .map(|vector| {
+                if vector.terminals.is_empty() {
+                    return Vec::new();
+                }
+                vector
+                    .declaration
+                    .members()
+                    .into_iter()
+                    .map(|bit| {
+                        self.net_named(&deck_bit_name(&bit.name, bit.index))
+                            .map(&project)
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// The names that lead to each net besides the one it carries, by the

@@ -251,6 +251,14 @@ impl VectorWidthMismatch {
     }
 }
 
+/// A matched terminal keeps its own bit order and name. A port named
+/// data[0:7] can meet a bus called RX[7:0] by width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct VectorTerminal {
+    pub net_index: usize,
+    pub declaration: BusDeclaration,
+}
+
 /// Vector connectivity of one schematic: its vector nets and the attachments
 /// that disagree about width.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -259,7 +267,7 @@ pub struct VectorConnectivity {
     pub mismatches: Vec<VectorWidthMismatch>,
     /// Only terminals that actually matched the declaration. A scalar pin
     /// at the same point as a vector terminal does not join every bit.
-    pub(crate) terminal_net: crate::fast_hash::FastMap<(u64, Point), usize>,
+    pub(crate) terminal_net: crate::fast_hash::FastMap<(u64, Point), VectorTerminal>,
 }
 
 /// Extract the schematic's vector nets in one union-find pass.
@@ -355,7 +363,13 @@ pub fn vector_connectivity(
                 Some(index) => {
                     let root = find(&mut parents, index);
                     if let Some(net_index) = net_of_root[root] {
-                        terminal_net.insert((component.id, point), net_index);
+                        terminal_net.insert(
+                            (component.id, point),
+                            VectorTerminal {
+                                net_index,
+                                declaration,
+                            },
+                        );
                         attach(&mut nets[net_index], point);
                         if !nets[net_index].terminals.contains(&point) {
                             nets[net_index].terminals.push(point);
