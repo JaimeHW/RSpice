@@ -153,9 +153,18 @@ impl Register {
 
     /// Every bit from index 0 on.
     pub(super) fn bits(&self) -> Bits<'_> {
+        self.bits_starting_at(0)
+    }
+
+    /// Jump once, then walk consecutive bits at the usual cost.
+    pub(super) fn bits_starting_at(&self, index: u64) -> Bits<'_> {
         Bits {
             register: self,
-            window: self.seed,
+            window: if index == 0 {
+                self.seed
+            } else {
+                self.window_at(index)
+            },
         }
     }
 
@@ -364,7 +373,7 @@ impl Memo {
     }
 }
 
-/// The sequence from index 0 on, one bit at a time.
+/// The sequence from the selected window on, one bit at a time.
 pub(super) struct Bits<'a> {
     register: &'a Register,
     window: u64,

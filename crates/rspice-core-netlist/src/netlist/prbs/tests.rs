@@ -163,6 +163,73 @@ fn the_breakpoints_are_every_ramp_start_and_end() {
 }
 
 #[test]
+fn windowed_prbs_clocks_include_earlier_ramp_ends_and_exact_limits() {
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(-150.0 * NS, NS, 23.1 * NS, 74.2 * NS),
+        &[7, 6],
+        0x7f,
+        Jitter {
+            random_rms: 0.05 * NS,
+            tones: vec![JitterTone {
+                amplitude: 0.12 * NS,
+                frequency: 42e6,
+            }],
+            ..Jitter::default()
+        },
+    )
+    .unwrap();
+    let mut all = Vec::new();
+    for (before, pair) in prbs.first_bits(400).windows(2).enumerate() {
+        if pair[0] != pair[1] {
+            let start = prbs.edge_time(before as u64 + 1);
+            let duration = if pair[1] {
+                prbs.timing.rise
+            } else {
+                prbs.timing.fall
+            };
+            all.extend([start, start + duration]);
+        }
+    }
+    for &corner in all.iter().filter(|&&t| (0.0..100.0 * NS).contains(&t)) {
+        for (from, stop) in [
+            (corner, corner),
+            (corner.next_up(), corner + 3.0 * NS),
+            (0.0, corner),
+        ] {
+            let actual = prbs.edges_between(from, stop).collect::<Vec<_>>();
+            let expected = all
+                .iter()
+                .copied()
+                .filter(|&t| from <= t && t <= stop)
+                .collect::<Vec<_>>();
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn prbs_clock_search_handles_slow_jitter_and_extreme_indices() {
+    let prbs = source(
+        &[7, 6],
+        1,
+        Jitter {
+            tones: vec![JitterTone {
+                amplitude: 1.0,
+                frequency: 0.1,
+            }],
+            ..Jitter::default()
+        },
+    );
+    let index = 2_000_000_000;
+    let clock = prbs.edge_time(index);
+    assert_eq!(prbs.latest_edge(clock, true), index - 1);
+    assert_eq!(prbs.latest_edge(clock, false), index);
+    let ideal = source(&[7, 6], 1, Jitter::default());
+    assert_eq!(ideal.latest_edge(1e12, false), u64::MAX);
+}
+
+#[test]
 fn random_access_in_any_order_matches_a_walk_forward() {
     let prbs = source(&[15, 14], 0x7fff, Jitter::default());
     let times: Vec<Value> = (0..4000).map(|step| step as Value * 0.37 * NS).collect();
@@ -357,6 +424,7 @@ fn constant_and_repeating_sources_are_recognised() {
     let stuck = source(&[3, 2, 1], 0b111, Jitter::default());
     assert!(stuck.is_constant());
     assert_eq!(stuck.first_ramp(), None);
+    assert_eq!(stuck.edges_until(1e9).next(), None);
     let prbs = source(&[7, 6], 0x7f, Jitter::default());
     assert!(!prbs.is_constant());
     assert_eq!(prbs.first_ramp(), Some(7.0 * NS));

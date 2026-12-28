@@ -202,31 +202,53 @@ impl Prbs {
     /// The last edge reached at `time` (`0` before the first), where `left`
     /// leaves out an edge at exactly `time`.
     fn latest_edge(&self, time: Value, left: bool) -> u64 {
+        self.latest_corner(time, left, 0.0)
+    }
+
+    // Compare on the same clock as the emitted ramp end. Subtracting
+    // the duration first is useful only as an estimate near a boundary.
+    #[inline]
+    fn latest_corner(&self, time: Value, left: bool, duration: Value) -> u64 {
         let reached = |index: u64| {
             index == 0 || {
-                let edge = self.edge_time(index);
+                let edge = self.edge_time(index) + duration;
                 edge < time || (edge == time && !left)
             }
         };
+        let time = time - duration;
         let warped = if self.ideal {
             time
         } else {
             time - self.jitter.periodic_at(time)
         };
-        let estimate = ((warped - self.timing.delay) / self.timing.bit_period).floor();
-        let mut index = if estimate >= 1.0 {
-            // Past 2^63 bits the time has no meaning left to resolve.
-            estimate.min(9.0e18) as u64
-        } else {
-            0
-        };
-        while index > 0 && !reached(index) {
+        let mut index = ((warped - self.timing.delay) / self.timing.bit_period) as u64;
+        if index > 0 && !reached(index) {
             index -= 1;
-        }
-        while reached(index + 1) {
+            if !reached(index) {
+                return Self::last_reached(0, index - 1, reached);
+            }
+        } else if index < u64::MAX && reached(index + 1) {
             index += 1;
+            if index < u64::MAX && reached(index + 1) {
+                return Self::last_reached(index + 1, u64::MAX, reached);
+            }
         }
         index
+    }
+
+    // A slow periodic jitter can move a large number of bits. The
+    // validated edge ordering bounds the search even far from the estimate.
+    #[cold]
+    fn last_reached(mut first: u64, mut last: u64, reached: impl Fn(u64) -> bool) -> u64 {
+        while first < last {
+            let middle = first + (last - first).div_ceil(2);
+            if reached(middle) {
+                first = middle;
+            } else {
+                last = middle - 1;
+            }
+        }
+        first
     }
 
     /// Value and slope at `time`; `left` asks for the limit from the left.
@@ -288,18 +310,48 @@ impl Prbs {
         (value, slope)
     }
 
-    /// Every ramp start and end up to `stop`, in edge order. Edges where the
-    /// bit repeats are not listed: nothing happens there.
+    /// Both corners of every ramp starting by `stop`, in edge order.
     pub fn edges_until(&self, stop: Value) -> impl Iterator<Item = Value> + '_ {
-        let mut bits = self.register.bits();
-        let mut before = bits.next().unwrap_or(false);
-        let mut index = 0u64;
-        std::iter::from_fn(move || {
-            loop {
-                index += 1;
-                if self.ideal_edge_time(index) - self.reach > stop {
+        let last = if self.is_constant() {
+            0
+        } else {
+            self.latest_edge(stop, false)
+        };
+        self.ramp_times(0, last)
+    }
+
+    /// Only corners in this inclusive window, including ends of ramps
+    /// started before it. Jump across expired bits and gaps between the
+    /// three possible windows of contributing starts.
+    #[doc(hidden)]
+    pub fn edges_between(&self, from: Value, stop: Value) -> impl Iterator<Item = Value> + '_ {
+        let PrbsTiming { rise, fall, .. } = self.timing;
+        let mut previous = 0;
+        let active = from <= stop && !self.is_constant();
+        [rise.max(fall), rise.min(fall), 0.0]
+            .into_iter()
+            .filter_map(move |duration| {
+                if !active {
                     return None;
                 }
+                let last = self.latest_corner(stop, false, duration);
+                if last <= previous {
+                    return None;
+                }
+                let before = previous.max(self.latest_corner(from, true, duration));
+                previous = last;
+                (before < last).then_some((before, last))
+            })
+            .flat_map(move |(before, last)| self.ramp_times(before, last))
+            .filter(move |&edge| edge >= from && edge <= stop)
+    }
+
+    fn ramp_times(&self, mut index: u64, last: u64) -> impl Iterator<Item = Value> + '_ {
+        let mut bits = self.register.bits_starting_at(index);
+        let mut before = bits.next().unwrap_or(false);
+        std::iter::from_fn(move || {
+            while index < last {
+                index += 1;
                 let now = bits.next().unwrap_or(false);
                 if now == before {
                     continue;
@@ -313,6 +365,7 @@ impl Prbs {
                 };
                 return Some([edge, edge + duration]);
             }
+            None
         })
         .flatten()
     }

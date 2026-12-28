@@ -586,6 +586,30 @@ fn exp_train_schedules_budget_only_active_cycles() {
 }
 
 #[test]
+fn prbs_clocks_skip_pre_zero_bits_and_constant_patterns() {
+    let period = 2.0_f64.powi(-30);
+    let engine = Engine::default();
+    let clocks = |levels: &str, bits: f64, register: &str, stop: f64| {
+        let deck = Netlist::parse(&format!(
+            "PRBS clocks\nV1 v 0 LFSR({levels} {:e} {:e} {:e} 1073741824 {register})\nR1 v 0 1k\n.end",
+            -bits * period, period / 8.0, period / 4.0,
+        )).unwrap();
+        engine
+            .transient_source_event_times_with_abort(&deck, stop, period / 16.0, &[], &NoAbort)
+            .unwrap()
+    };
+    let stop = 12.0 * period;
+    let ordinary = clocks("0 1", 31., "3 [2, 5]", stop);
+    assert_eq!(ordinary.len(), 9);
+    assert_eq!(
+        clocks("0 1", 31. * 2.0_f64.powi(31), "3 [2, 5]", stop),
+        ordinary
+    );
+    assert!(clocks("1 1", 0., "3 [2, 5]", 1e6).is_empty());
+    assert!(clocks("0 1", 0., "7 [3, 2, 1]", 1e6).is_empty());
+}
+
+#[test]
 fn pat_schedules_only_the_cycles_that_touch_the_window() {
     let sample = 2.0_f64.powi(-39);
     let edge = sample / 4.;
