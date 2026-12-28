@@ -67,44 +67,64 @@ fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn mos3_dc_sensitivity_follows_the_channel_current_through_saturation() {
+fn classic_mos_dc_sensitivity_tracks_gate_and_bulk_bias() {
     let engine = Engine::default();
-    for (device, sign) in [
+    for (device, gate, drain, bulk, ac_gm) in [
+        (
+            "M1 d g s b fet W=40u L=1u\n.model fet NMOS(level=2 VTO=.7 U0=450 NSUB=1e16 TOX=20n",
+            2.,
+            0.2,
+            -0.4,
+            Some(1.210489277963e-3),
+        ),
+        (
+            "M1 d g s b fet W=40u L=1u\n.model fet NMOS(level=2 VTO=.7 U0=450 NSUB=1e16 TOX=20n NFS=3e11 XJ=.15u DELTA=.12",
+            0.7,
+            0.01,
+            -0.15,
+            None,
+        ),
         (
             "M1 d g s b fet W=40u L=1u\n.model fet NMOS(level=3 VTO=.7",
-            1.,
+            2.,
+            2.,
+            -0.25,
+            Some(4.213432595565e-3),
         ),
         (
             "M1 s g d b fet W=40u L=1u\n.model fet PMOS(level=9 VTO=-.7 U0=450 THETA=.2 NSUB=1e16 TOX=20n RD=2 RS=3",
-            -1.,
+            -2.,
+            -2.,
+            0.25,
+            None,
         ),
     ] {
-        let deck = |gate: f64| {
+        let deck = |gate: f64, bulk: f64| {
             Netlist::parse(&format!(
-                "Saturated MOS\n.param vp={gate:.16e}\nVD d 0 {}\nVG g 0 {{vp}} AC 1\n\
-                 VS s 0 0\nH1 view 0 VS 1\nVB b 0 {}\n{device} KP=200u GAMMA=.45 PHI=.61 VMAX=1e5)\n\
-                 .sens I(VS) VG:DC PARAM:vp\n.end\n",
-                2. * sign,
-                -0.25 * sign
+                "MOS slopes\n.param vp={gate:.16e}\nVD d 0 {drain}\nVG g 0 {{vp}} AC 1\n\
+                 VS s 0 0\nH1 view 0 VS 1\nVB b 0 {bulk:.16e}\n{device} KP=200u GAMMA=.45 PHI=.61 VMAX=1e5)\n\
+                 .sens I(VS) VG:DC VB:DC PARAM:vp\n.end\n"
             ))
             .unwrap()
         };
-        let gate = 2. * sign;
-        let netlist = deck(gate);
+        let netlist = deck(gate, bulk);
         let SensitivityCardResult::Dc(dc) = engine
             .run_sensitivity_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
             .unwrap()
         else {
             unreachable!()
         };
-        let current = |v| {
+        let current = |vg, vb| {
             engine
-                .run_dc_op(&deck(v))
+                .run_dc_op(&deck(vg, vb))
                 .unwrap()
                 .branch_current_named("VS")
                 .unwrap()
         };
-        let slope = (current(gate + 1e-4) - current(gate - 1e-4)) / 2e-4;
+        let h = 5e-6;
+        let slope = (current(gate + h, bulk) - current(gate - h, bulk)) / (2. * h);
+        let body = (current(gate, bulk + h) - current(gate, bulk - h)) / (2. * h);
+        close(dc.get("VB").unwrap().absolute.into(), body.into());
         for name in ["VG", "PARAM:VP"] {
             close(dc.get(name).unwrap().absolute.into(), slope.into());
         }
@@ -119,12 +139,12 @@ fn mos3_dc_sensitivity_follows_the_channel_current_through_saturation() {
             .run_sensitivity_linearized(&netlist, node, None)
             .unwrap();
         close(adjoint.get("VG").unwrap().absolute.into(), slope.into());
-        if sign > 0. {
+        if let Some(expected) = ac_gm {
             // LTspice and QSPICE use the classic model's approximate
-            // transconductance in AC, about 6% below this DC slope.
+            // transconductance in AC across both linear and saturated operation.
             let ac = engine.run_ac(&netlist, &[1.]).unwrap();
             let vs = ac[0].branch_names.iter().position(|n| n == "VS").unwrap();
-            close(ac[0].currents[vs].re.into(), 4.213432595565e-3.into());
+            close(ac[0].currents[vs].re.into(), expected.into());
         }
     }
 }

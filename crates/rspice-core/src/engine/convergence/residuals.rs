@@ -994,7 +994,7 @@ impl Engine {
         let tangents = matrix.with_probe_values(|probe, rhs| {
             let gmin_floor = self.dc_operating_point_nodal_floor(circuit);
             self.stamp_dc_static_probe_system(circuit, probe, rhs, solution, gmin_floor)?;
-            // MOS3 and MOS9 retain approximate channel derivatives in
+            // MOS2, MOS3 and MOS9 retain approximate channel derivatives in
             // Newton and AC. Correct the DC matrix once for all directions.
             for mos in &circuit.mosfets.devices {
                 mos.stamp_dc_channel_correction(solution, |row, col, v| probe.add(row, col, v))

@@ -275,7 +275,7 @@ impl Mosfet {
     }
 
     /// Correct only the converged DC tangent. Newton and AC retain the
-    /// classic MOS3/9 channel slopes. Body junctions and GMIN are unchanged.
+    /// classic MOS2/3/9 channel slopes. Body junctions and GMIN are unchanged.
     /// Emit zero-based entries for either the real or the adjoint matrix.
     #[doc(hidden)]
     pub fn stamp_dc_channel_correction(
@@ -283,11 +283,15 @@ impl Mosfet {
         voltages: &[Value],
         mut add: impl FnMut(usize, usize, Value),
     ) -> Result<(), String> {
-        if !self.uses_mos3_core() || self.legacy_bsim_model.is_some() {
+        if !(self.level == 2 || self.uses_mos3_core()) || self.legacy_bsim_model.is_some() {
             return Ok(());
         }
         let (vgs, vds, vbs) = self.branch_voltages(voltages);
-        let [gm, gds, gmb] = self.mos3_dc_channel_correction(vgs, vds, vbs);
+        let [gm, gds, gmb] = if self.level == 2 {
+            self.level2_dc_channel_correction(vgs, vds, vbs)
+        } else {
+            self.mos3_dc_channel_correction(vgs, vds, vbs)
+        };
         let (gm, gds, gmb, gss) =
             Self::terminal_channel_derivatives(self.polarity() * vds < 0., gm, gds, gmb);
         let (gm, gds, gmb, gss, _) = Self::channel_stamp_terms(

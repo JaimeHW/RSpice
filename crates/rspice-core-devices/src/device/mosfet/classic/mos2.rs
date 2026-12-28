@@ -240,7 +240,7 @@ impl Mosfet {
         let lvgs = if mode > 0.0 { vgs_m } else { vgd_m };
 
         let (forward, forward_eval) =
-            self.level2_forward_operating_point(lvgs, lvds, lvbs, constants);
+            self.level2_forward_operating_point::<false>(lvgs, lvds, lvbs, constants);
         let (gm, gds, gmb, gss) =
             Self::terminal_channel_derivatives(mode < 0.0, forward.gm, forward.gds, forward.gmb);
         let sanitize = |value: Value| if value.is_finite() { value } else { 0.0 };
@@ -654,7 +654,30 @@ impl Mosfet {
         }
     }
 
-    fn level2_forward_operating_point(
+    /// Only velocity saturation and fast surface states replace parts of
+    /// the dual Jacobian with the classic model's small-signal conventions.
+    pub(in crate::device::mosfet::classic) fn level2_dc_channel_correction(
+        &self,
+        vgs: Value,
+        vds: Value,
+        vbs: Value,
+    ) -> [Value; 3] {
+        let constants = self.level2_constants();
+        if self.mos2_max_drift_vel <= 0. && !constants.fast_surface {
+            return [0.; 3];
+        }
+        let p = self.polarity();
+        let drain = p * vds;
+        let gate = p * vgs - drain.min(0.);
+        let bulk = p * vbs - drain.min(0.);
+        let (dc, _) =
+            self.level2_forward_operating_point::<true>(gate, drain.abs(), bulk, &constants);
+        let (held, _) =
+            self.level2_forward_operating_point::<false>(gate, drain.abs(), bulk, &constants);
+        [dc.gm - held.gm, dc.gds - held.gds, dc.gmb - held.gmb]
+    }
+
+    fn level2_forward_operating_point<const DC: bool>(
         &self,
         lvgs: Value,
         lvds: Value,
@@ -712,9 +735,12 @@ impl Mosfet {
         let gamasd = self.level2_short_channel_gamma_dual(sarg, barg, effective_length, xd);
         let mut von = vbin.widen() + gamasd * sarg.widen();
 
+        // The Meyer evaluator already differentiates the scalar onset and
+        // the selected velocity-saturation root, including body dependence.
+        let dc_bias = DC.then(|| self.level2_meyer_state_dual(lvgs, lvds, lvbs));
         let mut argg = Dual::<2>::constant(0.0);
         if fast_surface {
-            if let Some((delta_von, surface_argg)) = self.level2_fast_surface_state_shift_dual(
+            if let Some((mut delta_von, surface_argg)) = self.level2_fast_surface_state_shift_dual(
                 gamasd,
                 sarg,
                 Level2SurfaceShiftBias {
@@ -726,8 +752,14 @@ impl Mosfet {
                 },
                 constants,
             ) {
+                argg = if let Some((onset, _)) = dc_bias {
+                    let shift = onset - von.widen();
+                    delta_von.derivative = [shift.derivative[1], shift.derivative[2]];
+                    1. / delta_von
+                } else {
+                    surface_argg
+                };
                 von = von + delta_von;
-                argg = surface_argg;
             }
         } else if lvgs.value <= self.level2_cutoff_voltage(vbin.value, von.value) {
             return (
@@ -795,7 +827,9 @@ impl Mosfet {
                 (1.0, 0.0)
             };
         }
-        if self.mos2_max_drift_vel > 0.0 {
+        if let Some((_, saturation)) = dc_bias {
+            vdsat = saturation;
+        } else if self.mos2_max_drift_vel > 0.0 {
             // VMAX given: velocity saturation lowers vdsat (Baum quartic).
             // The root is found at value level; ngspice's analytic
             // dfunds/dfundg/dfundb sensitivities seed the dual so all
@@ -868,14 +902,22 @@ impl Mosfet {
                 } else {
                     let channel_charge = self.mos2_channel_charge.max(1.0e-18);
                     let xdv = xd / channel_charge.sqrt();
-                    let ueff = ufact.value * (self.u0_card * 1.0e-4);
-                    if ueff.is_finite() && ueff > 0.0 {
+                    let ueff = ufact * (self.u0_card * 1.0e-4);
+                    if ueff.value.is_finite() && ueff.value > 0.0 {
                         let xlv = self.mos2_max_drift_vel * xdv / (2.0 * ueff);
                         let argv = (lvds - vdsat).max_const(0.0);
                         let xls = (xlv * xlv + argv).sqrt();
-                        if xls.value.is_finite() && xls.value > 0.0 {
+                        if DC && xls.value.is_finite() {
+                            // Below saturation the clamped excess is zero
+                            // and the physical channel length is constant.
+                            xlamda = if argv.value > 0. {
+                                xdv / (effective_length * lvds) * (xls - xlv)
+                            } else {
+                                Dual3::constant(0.)
+                            };
+                        } else if xls.value.is_finite() && xls.value > 0.0 {
                             xlamda = Dual3::constant(
-                                xdv / (effective_length * lvds.value) * (xls.value - xlv),
+                                xdv / (effective_length * lvds.value) * (xls.value - xlv.value),
                             );
                             // Xyce's MOS2 Jacobian treats the mobility
                             // factor xlv as frozen in this channel-shortening
@@ -973,7 +1015,7 @@ impl Mosfet {
             beta1 * ((over_flat - eta * vdsat / 2.0) * vdsat - gamasd.widen() * bodys / 1.5)
         };
 
-        if fast_surface && lvgs.value <= von.value {
+        if !DC && fast_surface && lvgs.value <= von.value {
             let derivatives = self.level2_fast_surface_state_operating_point(
                 lvgs.value,
                 lvds.value,
