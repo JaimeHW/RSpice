@@ -827,6 +827,17 @@ mode used for each group.
   `$error("message")`, set a single-bit variable to 0 or 1 with a blocking
   assignment, or suppress the report with an empty statement. Multiple
   clocks in one property and unbounded sequences are unsupported.
+* Use [`bind`](../rspice-core/src/xspice/verilog/tests/bind.rs) to
+  attach a leaf assertion module without editing the design. For example,
+  `bind lane: top.a, top.b check_word #(.W(WIDTH)) audit(.clk, .data(payload));`
+  reads each selected lane's own `WIDTH`. Omit the colon and list to check
+  all lanes.
+  A direct instance path such as `bind top.bank[1].u probe p(.*);` is also
+  supported. Write directives at compilation-unit scope or in the selected
+  top module. Connect all inputs by simple name, position or `.*`. The
+  checker can use local continuous logic and clocked properties. Arbitrary
+  processes, output ports, nested attachments and the `checker` declaration
+  syntax are unsupported.
 * [Deferred immediate checks](../rspice-core/src/xspice/verilog/tests/assertions.rs)
   such as `assert final (valid) else $warning("invalid");` capture the
   decision when evaluated. A process that wakes again can discard a pending
