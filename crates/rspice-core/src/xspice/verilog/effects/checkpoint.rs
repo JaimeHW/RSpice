@@ -142,6 +142,10 @@ impl EffectsImage {
                     matches!(
                         site.kind,
                         super::DigitalSystemCallKind::DecisionViolation { .. }
+                            | super::DigitalSystemCallKind::DeferredReport {
+                                postponed: true,
+                                ..
+                            }
                     )
                 })
             {

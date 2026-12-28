@@ -2148,6 +2148,10 @@ impl DigitalHost {
                 promoted = true;
             }
 
+            if region == DigitalSchedulingRegion::Monitor {
+                self.effects
+                    .publish_observed(&self.plan, self.store.read_clock());
+            }
             // Observed and Reactive occur after the last NBA and before
             // postponed observers. A reactive write starts another active
             // pass while preserving the original preponed sample.

@@ -160,7 +160,7 @@ pub(crate) enum CallOrigin {
     Observer,
 }
 
-/// IEEE 1800-2017 12.4.2.1. A suspended process keeps its own reports.
+/// IEEE 1800-2017 12.4.2.1 and 16.4. A suspended process keeps its own reports.
 /// When a fork branch ends its reports cannot be flushed by a reused slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingViolation {
@@ -490,27 +490,80 @@ impl HdlEffects {
         }
     }
 
-    /// Observed precedes the monitor region. A mixed trial retains both
-    /// queues until it accepts the tick, including across a checkpoint.
+    // #0 matures in Observed, before a reactive write wakes the
+    // originating process again. Final reports stay flushable until
+    // Postponed, including while a coupled trial holds that region.
+    pub(super) fn publish_observed(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        clock: Option<DigitalClock>,
+    ) {
+        if !self.violations.is_empty() {
+            self.publish_reports(plan, clock, true);
+        }
+    }
+
     pub(super) fn publish_violations(
         &mut self,
         plan: &CanonicalDigitalPlan,
         clock: Option<DigitalClock>,
     ) {
+        self.publish_reports(plan, clock, false);
+    }
+
+    fn publish_reports(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        clock: Option<DigitalClock>,
+        observed_only: bool,
+    ) {
+        use rspice_veriloga::canonical_ir::digital::DeferredDiagnostic;
+        let mut kept = 0;
         for index in 0..self.violations.len() {
-            let site = &plan.system_calls[self.violations[index].site.index()];
-            self.severities.warnings += 1;
-            self.record(
-                plan,
-                site,
-                clock,
-                HdlStream::Diagnostic {
-                    severity: HdlSeverity::Warning,
-                },
-                site.kind.name(),
-            );
+            let pending = self.violations[index];
+            let site = &plan.system_calls[pending.site.index()];
+            if observed_only
+                && !matches!(
+                    site.kind,
+                    DigitalSystemCallKind::DeferredReport {
+                        postponed: false,
+                        ..
+                    }
+                )
+            {
+                self.violations[kept] = pending;
+                kept += 1;
+                continue;
+            }
+            let (severity, text) = match site.kind {
+                DigitalSystemCallKind::DeferredReport { diagnostic, .. } => {
+                    let [DigitalSystemArgument::String(text)] = site.arguments.as_slice() else {
+                        unreachable!("validated deferred report")
+                    };
+                    let severity = match diagnostic {
+                        DeferredDiagnostic::Info => HdlSeverity::Info,
+                        DeferredDiagnostic::Warning => HdlSeverity::Warning,
+                        DeferredDiagnostic::Error => HdlSeverity::Error,
+                    };
+                    (severity, text.to_string())
+                }
+                DigitalSystemCallKind::DecisionViolation { .. } => {
+                    (HdlSeverity::Warning, site.kind.name())
+                }
+                _ => unreachable!("validated pending diagnostic"),
+            };
+            match severity {
+                HdlSeverity::Error => {
+                    self.severities.errors = self.severities.errors.saturating_add(1)
+                }
+                HdlSeverity::Warning => {
+                    self.severities.warnings = self.severities.warnings.saturating_add(1)
+                }
+                _ => {}
+            }
+            self.record(plan, site, clock, HdlStream::Diagnostic { severity }, text);
         }
-        self.violations.clear();
+        self.violations.truncate(kept);
     }
 
     /// Take the monitor region's queue in scheduling order.
@@ -974,13 +1027,21 @@ impl HdlEffects {
                 );
                 outcome.control = DigitalTaskControl::Halt;
             }
-            DigitalSystemCallKind::DecisionViolation { .. } => {
+            DigitalSystemCallKind::DecisionViolation { .. }
+            | DigitalSystemCallKind::DeferredReport { .. } => {
                 if let CallOrigin::Process(_, thread) = origin {
                     self.violations.push(PendingViolation {
                         thread: Some(thread),
                         site: site.id,
                     });
                 } else {
+                    // An observer cannot enqueue new assertion actions.
+                    if matches!(site.kind, DigitalSystemCallKind::DeferredReport { .. }) {
+                        return Err(DigitalEvalError::SystemCallUnavailable {
+                            site: site.id,
+                            detail: "deferred assertion inside a monitor argument".into(),
+                        });
+                    }
                     // A monitor argument is already executing after settling.
                     self.severities.warnings += 1;
                     self.record(
