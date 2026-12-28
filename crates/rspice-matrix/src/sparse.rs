@@ -5503,10 +5503,6 @@ impl StaticMatrix {
         {
             return solved;
         }
-        log::debug!(
-            "Solved a system of {} unknowns in extended precision after its pivots lost their digits to cancellation",
-            self.nrows
-        );
         self.unsettled_correction.clear();
         Ok(())
     }
@@ -5544,6 +5540,9 @@ impl StaticMatrix {
         for (rhs, solution) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
             factors.solve(sums, rhs, side, solution)?;
         }
+        log::debug!(
+            "Solved a system of {n} unknowns in extended precision after its pivots lost their digits to cancellation"
+        );
         Ok(())
     }
 
