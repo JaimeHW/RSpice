@@ -756,7 +756,7 @@ pub(super) fn draw_pdf_decorations(
             surface,
             fonts,
             (left, baseline),
-            scene.metadata.title(),
+            page_title(scene, page)?,
             TextAnchor::Start,
             PdfTextStyle {
                 font: SceneFont::SansSemibold,

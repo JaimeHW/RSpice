@@ -58,17 +58,49 @@ pub(super) fn page_primitives<'a>(
     scene: &'a HardcopyScene,
     page: &PreviewPage,
 ) -> Result<&'a [ScenePrimitive], HardcopyRenderError> {
-    if scene.aggregate_sections.is_empty() {
-        return Ok(&scene.primitives);
+    match page_section(scene, page)? {
+        Some(section) => scene
+            .primitives
+            .get(section.primitive_start..section.primitive_end)
+            .ok_or(HardcopyRenderError::AggregatePaginationMismatch),
+        None => Ok(&scene.primitives),
     }
-    let section = scene
+}
+
+/// What the legend on `page` names: the objects drawn on it.
+pub(super) fn page_legend<'a>(
+    scene: &'a HardcopyScene,
+    page: &PreviewPage,
+) -> Result<&'a [LegendEntry], HardcopyRenderError> {
+    match page_section(scene, page)?.and_then(|section| section.legend) {
+        Some((start, end)) => scene
+            .legend
+            .get(start..end)
+            .ok_or(HardcopyRenderError::AggregatePaginationMismatch),
+        None => Ok(&scene.legend),
+    }
+}
+
+/// What `page` is headed: the document it draws, by its own name within an aggregate.
+pub(super) fn page_title<'a>(
+    scene: &'a HardcopyScene,
+    page: &PreviewPage,
+) -> Result<&'a str, HardcopyRenderError> {
+    Ok(page_section(scene, page)?.map_or(scene.metadata.title(), |section| &section.display_name))
+}
+
+fn page_section<'a>(
+    scene: &'a HardcopyScene,
+    page: &PreviewPage,
+) -> Result<Option<&'a AggregateSection>, HardcopyRenderError> {
+    if scene.aggregate_sections.is_empty() {
+        return Ok(None);
+    }
+    scene
         .aggregate_sections
         .iter()
         .find(|section| section.ordinal == page.section_ordinal())
-        .ok_or(HardcopyRenderError::AggregatePaginationMismatch)?;
-    scene
-        .primitives
-        .get(section.primitive_start..section.primitive_end)
+        .map(Some)
         .ok_or(HardcopyRenderError::AggregatePaginationMismatch)
 }
 

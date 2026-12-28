@@ -1142,7 +1142,7 @@ impl ValidatedPageGeometry {
                 .print_mapping
                 .entries()
                 .iter()
-                .filter(|entry| entry.include_in_legend())
+                .filter(|entry| entry.is_named_on(section_ordinal))
                 .count()
         } else {
             0

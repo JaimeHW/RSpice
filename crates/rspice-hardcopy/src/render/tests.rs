@@ -297,6 +297,7 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
                 page_break_before: false,
                 primitive_start: 0,
                 primitive_end: 1,
+                legend: None,
             },
             AggregateSection {
                 ordinal: 1,
@@ -308,6 +309,7 @@ fn aggregate_plan_and_scene(format: OutputFormat) -> (HardcopyPlan, HardcopyScen
                 page_break_before: true,
                 primitive_start: 1,
                 primitive_end: 2,
+                legend: None,
             },
         ],
     };

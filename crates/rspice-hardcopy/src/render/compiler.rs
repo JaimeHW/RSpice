@@ -199,6 +199,8 @@ impl<'a> SemanticSceneCompiler<'a> {
                 Length::from_micrometres(height),
             )
             .map_err(|error| conversion_error(error.to_string()))?;
+            let legend_start = self.legend.len();
+            self.legend.extend(compiler.legend);
             self.aggregate_sections.push(AggregateSection {
                 ordinal: child.ordinal,
                 source_key: child.source_key.clone(),
@@ -209,13 +211,9 @@ impl<'a> SemanticSceneCompiler<'a> {
                 page_break_before: child.page_break_before,
                 primitive_start,
                 primitive_end,
+                legend: Some((legend_start, self.legend.len())),
             });
             self.primitives.extend(compiler.primitives);
-            for legend in compiler.legend {
-                if !self.legend.iter().any(|existing| existing == &legend) {
-                    self.legend.push(legend);
-                }
-            }
         }
         Ok(())
     }
@@ -1699,6 +1697,7 @@ impl<'a> SemanticSceneCompiler<'a> {
             page_break_before: section.page_break_before(),
             primitive_start,
             primitive_end: self.primitives.len(),
+            legend: None,
         });
     }
 }

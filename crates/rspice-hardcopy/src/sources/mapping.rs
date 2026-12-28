@@ -233,7 +233,7 @@ pub(super) fn default_print_mapping(
                          }| PrintColor::Rgb { red, green, blue },
                     ),
                     redundancy,
-                    true,
+                    !trace.look.is_some_and(|look| look.named_beside),
                 )?);
             }
             for cursor in &plot.cursors {
@@ -306,18 +306,17 @@ pub(super) fn default_print_mapping(
                         .iter()
                         .map(|byte| format!("{byte:02x}"))
                         .collect::<String>();
-                    entries.push(mapping_entry(
+                    // Each child has pages of its own, which name it at their head.
+                    let entry = mapping_entry(
                         object.kind(),
                         format!("aggregate:{}:{stable_suffix}", child.ordinal),
-                        compact_display(
-                            &format!("{} · {}", child.display_name, object.display_name()),
-                            "Aggregate object",
-                        ),
+                        object.display_name(),
                         object.screen_style(),
                         entry.print_color(),
                         entry.redundancy(),
                         entry.include_in_legend(),
-                    )?);
+                    )?;
+                    entries.push(entry.in_section(child.ordinal));
                 }
             }
         }

@@ -1807,10 +1807,11 @@ fn validate_decoration_capacity(
             let geometry = page.geometry();
             let grid = LegendGrid::of_band(geometry.printable_rect().width, geometry.legend_band());
             let maximum = usize::try_from(grid.capacity()).unwrap_or(usize::MAX);
-            if scene.legend.len() > maximum {
+            let named = page_legend(scene, page)?.len();
+            if named > maximum {
                 return Err(HardcopyRenderError::DecorationOverflow {
                     decoration: "legend",
-                    actual: scene.legend.len(),
+                    actual: named,
                     maximum,
                 });
             }
@@ -2589,6 +2590,7 @@ fn validate_aggregate_pagination(
 
 mod style;
 use style::{
-    PUBLICATION_MONO, PUBLICATION_SANS, ResolvedStroke, background_color, page_primitives,
-    page_transform, publication_face, resolve_color, resolve_stroke, resolve_tint, svg_color,
+    PUBLICATION_MONO, PUBLICATION_SANS, ResolvedStroke, background_color, page_legend,
+    page_primitives, page_title, page_transform, publication_face, resolve_color, resolve_stroke,
+    resolve_tint, svg_color,
 };

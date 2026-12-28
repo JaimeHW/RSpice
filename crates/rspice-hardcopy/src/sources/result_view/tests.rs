@@ -1036,6 +1036,14 @@ fn digital_lanes_stand_over_the_panes() {
     // The key names a lane in full where its row has no room to.
     assert_eq!(words, ["clk", "\u{2026}nt[3:0]", "A"]);
     assert_eq!(plot.traces[1].key_label(), "count[3:0]");
+    let beside: Vec<_> = plot
+        .traces
+        .iter()
+        .filter_map(|trace| trace.look)
+        .map(|look| look.named_beside)
+        .collect();
+    assert_eq!(beside[..2], [true, false]);
+    assert!(beside[2..].iter().all(|named| !named), "{beside:?}");
 }
 
 /// One strip is a page; a hundred strips are a hundred, in the sheet's order.

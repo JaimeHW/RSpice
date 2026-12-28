@@ -1,6 +1,7 @@
 //! A strip of more lanes and panes than one page can show runs over as many as it takes.
 
 use super::*;
+use crate::sources::PLOT_WIDTH_UM;
 use crate::sources::{ResultsQuickViewPresentation, resolve_results_strips};
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
@@ -47,10 +48,12 @@ fn pane(number: usize) -> DrawnPane {
     }
 }
 
-/// Sixty lanes and forty panes take nine pages: two of thirty lanes, then seven of the panes, each
-/// lane and pane once, every one tall enough to read and over the same time under the cursor.
+/// Sixty lanes and forty panes print on nine pages: two of thirty lanes, then seven of the panes,
+/// each lane and pane once, every one tall enough to read and over the same time under the
+/// cursor. A page is headed by its own name and its key names what that page draws, so the key of
+/// a long strip leaves each page its height.
 #[test]
-fn a_strip_of_many_lanes_and_panes_stands_on_as_many_pages_as_it_can_be_read_on() {
+fn a_strip_of_many_lanes_and_panes_prints_each_once_and_tall_enough_to_read() {
     let mut run: SimulationRun = SimulationRun::from_persisted_identity(
         1,
         "Run 1".to_owned(),
@@ -129,7 +132,7 @@ fn a_strip_of_many_lanes_and_panes_stands_on_as_many_pages_as_it_can_be_read_on(
         let [cursor] = plot.cursors.as_slice() else {
             panic!("the cursor stands on every page")
         };
-        assert_eq!(cursor.start.x_um, crate::sources::PLOT_WIDTH_UM / 2);
+        assert_eq!(cursor.start.x_um, PLOT_WIDTH_UM / 2);
     }
     assert_eq!(held, [30, 30, 6, 6, 6, 6, 6, 5, 5]);
     let expected: Vec<String> = (0..60)
@@ -137,4 +140,43 @@ fn a_strip_of_many_lanes_and_panes_stands_on_as_many_pages_as_it_can_be_read_on(
         .chain((0..40).map(|number| format!("V(n{number})")))
         .collect();
     assert_eq!(drawn, expected);
+
+    let base = setup(OutputFormat::SvgVector, false);
+    let setup = HardcopySetup::try_new(
+        base.physical_page().clone(),
+        base.scale(),
+        base.render().clone(),
+        base.decorations().clone(),
+        resolved.default_print_mapping().clone(),
+    )
+    .unwrap();
+    let schematic = setup.schematic();
+    let plan = HardcopyPlan::compile_with_sections(
+        resolved.authority().clone(),
+        setup,
+        resolved.content_extent(),
+        resolved.hardcopy_sections_for_setup(schematic).unwrap(),
+    )
+    .unwrap();
+    let printed = HardcopyRenderer::render_resolved(&plan, &resolved, resolved_metadata())
+        .expect("the pages print");
+    assert_eq!(printed.parts().len(), 9);
+    for (index, (part, page)) in printed
+        .parts()
+        .iter()
+        .zip(plan.pagination().pages())
+        .enumerate()
+    {
+        let svg = std::str::from_utf8(part.bytes()).unwrap();
+        assert!(svg.contains(&format!("Transient ({} of 9)</text>", index + 1)));
+        let (_, key) = svg.split_once("data-rspice-decoration=\"legend\"").unwrap();
+        let (key, _) = key.split_once("</g>").unwrap();
+        // The lanes are named at their rows.
+        let curves = if index < 2 { 0 } else { held[index] };
+        assert_eq!(key.matches("V(n").count(), curves, "page {}", index + 1);
+        assert_eq!(key.matches("Cursor A").count(), 1);
+        assert_eq!(key.matches("<text").count(), curves + 1);
+        let scale = f64::from(page.scale().hundredths_percent()) / 10_000.0;
+        assert!(scale > 0.8, "page {} is drawn at {scale}", index + 1);
+    }
 }

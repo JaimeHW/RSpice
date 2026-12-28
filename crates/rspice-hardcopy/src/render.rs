@@ -574,6 +574,9 @@ struct AggregateSection {
     page_break_before: bool,
     primitive_start: usize,
     primitive_end: usize,
+    /// The part of the scene's legend that names what the section draws. None where every page
+    /// of one document prints the whole of it.
+    legend: Option<(usize, usize)>,
 }
 
 /// Fully validated source scene. Coordinates are in the same one-to-one
@@ -945,6 +948,8 @@ fn scene_from_clipped_aggregate(
         let primitive_start = primitives.len();
         primitives.extend(translate_primitives(child_primitives, origin)?);
         let primitive_end = primitives.len();
+        let legend_start = legend.len();
+        legend.extend(compiler.legend);
         aggregate_sections.push(AggregateSection {
             ordinal: child.ordinal,
             source_key: child.source_key.clone(),
@@ -955,12 +960,8 @@ fn scene_from_clipped_aggregate(
             page_break_before: child.page_break_before,
             primitive_start,
             primitive_end,
+            legend: Some((legend_start, legend.len())),
         });
-        for entry in compiler.legend {
-            if !legend.iter().any(|existing| existing == &entry) {
-                legend.push(entry);
-            }
-        }
     }
     let scene = HardcopyScene {
         extent,

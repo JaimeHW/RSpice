@@ -184,6 +184,9 @@ pub struct PrintMappingEntry {
     print_color: PrintColor,
     redundancy: PrintRedundancy,
     include_in_legend: bool,
+    /// The one section of an aggregate whose pages draw the object.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    section: Option<u32>,
 }
 
 impl PrintMappingEntry {
@@ -198,9 +201,17 @@ impl PrintMappingEntry {
             print_color,
             redundancy,
             include_in_legend,
+            section: None,
         };
         value.validate()?;
         Ok(value)
+    }
+
+    /// The entry of an object that only section `ordinal` of an aggregate draws.
+    #[must_use]
+    pub const fn in_section(mut self, ordinal: u32) -> Self {
+        self.section = Some(ordinal);
+        self
     }
 
     pub(super) fn validate(&self) -> Result<(), HardcopyError> {
@@ -227,6 +238,12 @@ impl PrintMappingEntry {
     #[must_use]
     pub const fn include_in_legend(&self) -> bool {
         self.include_in_legend
+    }
+
+    /// Whether the legend on a page of section `ordinal` names the object.
+    #[must_use]
+    pub fn is_named_on(&self, ordinal: u32) -> bool {
+        self.include_in_legend && self.section.is_none_or(|section| section == ordinal)
     }
 }
 

@@ -29,6 +29,8 @@ struct Look<'a> {
     key: String,
     /// The name, the ink and the dash of the family it is named as one with.
     family: Option<FamilyLook<'a>>,
+    /// Its name stands whole beside it.
+    named_beside: bool,
 }
 
 /// A pane as a page draws it: its axes, and its curves, each with the place of its axis here.
@@ -167,6 +169,7 @@ fn page_plot(
                 points: false,
                 key: lane.label.clone(),
                 family: None,
+                named_beside: gutter_name(&lane.label) == lane.label,
             });
         }
     }
@@ -197,6 +200,7 @@ fn page_plot(
         trace.look = Some(SemanticTraceLook {
             ink: look.ink,
             dash: look.dash,
+            named_beside: look.named_beside,
         });
         trace.key = Some(look.key.clone());
         if look.points {
@@ -240,6 +244,7 @@ fn look<'a>(curve: &'a DrawnCurve, unit: Option<&str>) -> Look<'a> {
             .family
             .as_deref()
             .map(|family| (family, curve.ink, dash)),
+        named_beside: false,
     }
 }
 
@@ -349,6 +354,26 @@ fn lane_points(lane: &DrawnLane, floor: f64) -> Vec<(f64, f64)> {
     points
 }
 
+/// A lane's name as the gutter holds it. One wider than the gutter keeps its end, which tells one
+/// net from another.
+fn gutter_name(label: &str) -> String {
+    let room = (PLOT_INSET_UM - Y_VALUE_GAP_UM).unsigned_abs();
+    let mut name = label;
+    while lettered_width(name) > room && !name.is_empty() {
+        let next = name.chars().next().map_or(1, char::len_utf8);
+        name = &name[next..];
+    }
+    if name.len() == label.len() {
+        name.to_owned()
+    } else {
+        format!("\u{2026}{}", name.chars().skip(1).collect::<String>())
+    }
+}
+
+fn lettered_width(text: &str) -> u64 {
+    crate::sources::set_width(rspice_fonts::Role::Mono, text, WORD_TEXT_UM)
+}
+
 /// The lanes' names at the left of their rows, and each bus word inside its span where it fits.
 fn lane_words(
     lanes: &[DrawnLane],
@@ -366,25 +391,13 @@ fn lane_words(
         let share = project(x_scale, x).map_or(0.0, |x| (x - low) / (high - low));
         frame.minimum.x_um as f64 + share.clamp(0.0, 1.0) * width
     };
-    let set = |text: &str| crate::sources::set_width(rspice_fonts::Role::Mono, text, WORD_TEXT_UM);
-    let room = (PLOT_INSET_UM - Y_VALUE_GAP_UM).unsigned_abs();
     let mut captions = Vec::new();
     for (row, lane) in lanes.iter().enumerate() {
         let baseline = frame.minimum.y_um
             + ((row as f64 + 0.5) * height / rows).round() as i64
             + WORD_TEXT_UM as i64 / 3;
-        // A name wider than the gutter keeps its end, which tells one net from another.
-        let mut name = lane.label.as_str();
-        while set(name) > room && !name.is_empty() {
-            let next = name.chars().next().map_or(1, char::len_utf8);
-            name = &name[next..];
-        }
         captions.push(SemanticPlotCaption {
-            text: if name.len() == lane.label.len() {
-                name.to_owned()
-            } else {
-                format!("\u{2026}{}", name.chars().skip(1).collect::<String>())
-            },
+            text: gutter_name(&lane.label),
             position: SemanticPoint::new(PLOT_INSET_UM - Y_VALUE_GAP_UM, baseline),
             anchor: SemanticCaptionAnchor::Row,
         });
@@ -393,7 +406,7 @@ fn lane_words(
                 continue;
             };
             let (left, right) = (across(*from), across(*to));
-            let wide = set(word) as f64;
+            let wide = lettered_width(word) as f64;
             if wide + 1_000.0 <= right - left {
                 captions.push(SemanticPlotCaption {
                     text: word.clone(),

@@ -261,6 +261,8 @@ pub struct SemanticTraceLook {
     pub ink: [u8; 3],
     /// Dash and gap, in micrometres; `None` is a solid line.
     pub dash: Option<(u64, u64)>,
+    /// Its name stands whole beside it on the plot, so the key does not repeat it.
+    pub named_beside: bool,
 }
 
 impl SemanticPlotTrace {

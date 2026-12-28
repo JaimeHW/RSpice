@@ -83,7 +83,7 @@ pub(super) fn render_page_svg(
     )
     .expect("write to string");
     let primitives = page_primitives(scene, page)?;
-    write_svg_hatch_defs(&mut output, plan, primitives, &scene.legend);
+    write_svg_hatch_defs(&mut output, plan, primitives, page_legend(scene, page)?);
     if let Some(background) = background_color(plan) {
         write!(
             output,
@@ -804,7 +804,7 @@ pub(super) fn write_svg_decorations(
             output,
             faces,
             SceneFont::SansSemibold,
-            scene.metadata.title(),
+            page_title(scene, page)?,
             SvgLine {
                 x: printable.x.micrometres() as f64,
                 anchor: TextAnchor::Start,

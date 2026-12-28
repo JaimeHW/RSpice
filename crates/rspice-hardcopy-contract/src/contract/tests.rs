@@ -633,6 +633,71 @@ fn per_object_print_mapping_covers_mockup_style() {
     );
 }
 
+/// A page of an aggregate holds a legend for what its own section draws and for what every section
+/// does, so a long aggregate leaves each page the height of its drawing.
+#[test]
+fn a_page_reserves_its_legend_for_what_its_own_section_draws() {
+    let entry = |name: String| {
+        PrintMappingEntry::try_new(
+            PrintObjectIdentity::try_new(PrintObjectKind::Trace, &name, &name, "solid").unwrap(),
+            PrintColor::Black,
+            PrintRedundancy::SourceStyle,
+            true,
+        )
+        .unwrap()
+    };
+    let mut entries = vec![entry("shared".to_owned())];
+    entries.extend((0..60).map(|number| entry(format!("first {number}")).in_section(0)));
+    entries.push(entry("second".to_owned()).in_section(1));
+    let base = HardcopySetup::default();
+    let setup = HardcopySetup::try_new(
+        base.physical_page().clone(),
+        base.scale(),
+        base.render().clone(),
+        DecorationSetup::new(true, false, false),
+        PrintMappingTable::try_new(entries).unwrap(),
+    )
+    .unwrap();
+    let side = Length::from_micrometres(100_000);
+    let extent = ContentExtent::try_new(side, side).unwrap();
+    let section = |ordinal: u32, below: Length| {
+        HardcopyContentSection::try_new(
+            ordinal,
+            digest(0x20 + ordinal as u8),
+            Length::ZERO,
+            below,
+            extent,
+            ordinal > 0,
+        )
+        .unwrap()
+    };
+    let plan = HardcopyPlan::compile_with_sections(
+        source(),
+        setup,
+        ContentExtent::try_new(side, Length::from_micrometres(200_000)).unwrap(),
+        vec![section(0, Length::ZERO), section(1, side)],
+    )
+    .unwrap();
+    let bands: Vec<_> = plan
+        .pagination()
+        .pages()
+        .iter()
+        .map(|page| {
+            let geometry = page.geometry();
+            let reserve = |entries| {
+                LegendGrid::reserve(geometry.printable_rect().width, entries)
+                    .and_then(LegendGrid::band_height)
+                    .unwrap()
+            };
+            (geometry.legend_band(), [61, 2].map(reserve))
+        })
+        .collect();
+    let [(first, [long, _]), (second, [_, short])] = bands.as_slice() else {
+        panic!("a page for each section: {bands:?}")
+    };
+    assert_eq!((first, second), (long, short));
+}
+
 #[test]
 fn print_mapping_rejects_duplicate_semantic_objects_and_invalid_physical_styles() {
     let object = PrintObjectIdentity::try_new(
