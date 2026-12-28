@@ -3213,6 +3213,25 @@ impl CurrentSources {
         )
     }
 
+    /// Keep source terms separate for rows that may also have an ac_stim.
+    #[cfg(feature = "veriloga")]
+    pub(crate) fn ac_injections(&self) -> Vec<(usize, Complex64)> {
+        let mut currents = Vec::new();
+        for i in 0..self.names.len() {
+            let (p, n) = (self.node_pos[i], self.node_neg[i]);
+            if p != n && self.ac_magnitudes[i] != 0.0 {
+                let drive = ac_phasor(self.ac_magnitudes[i], self.ac_phases[i]);
+                if p != 0 {
+                    currents.push((p, -drive));
+                }
+                if n != 0 {
+                    currents.push((n, drive));
+                }
+            }
+        }
+        currents
+    }
+
     pub(crate) fn stamp_ac_rhs(&self, rhs: &mut [Complex64]) {
         self.stamp_currents(
             rhs,

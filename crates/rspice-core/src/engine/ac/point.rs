@@ -18,7 +18,7 @@ pub(in crate::engine) struct AcLinearization {
 
 /// A fixed RHS and the corresponding exact independent-source constraints.
 pub(in crate::engine) struct AcExcitation {
-    rhs: Vec<Complex64>,
+    pub(super) rhs: Vec<Complex64>,
     projection: AcVoltageConstraintProjection,
 }
 
@@ -297,9 +297,7 @@ impl AcLinearization {
         self.solve_stimulated(ac_matrix, excitation, None, abort)
     }
 
-    /// [`Self::solve`] with `stimulus`, the injections the circuit's own
-    /// devices drive at this frequency (a Verilog-A `ac_stim`), added to the
-    /// excitation.
+    /// With a device stimulus, use the complete coherently summed RHS.
     pub(in crate::engine) fn solve_stimulated(
         &self,
         ac_matrix: &mut ComplexMatrix,
@@ -307,19 +305,7 @@ impl AcLinearization {
         stimulus: Option<&[Complex64]>,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Complex64>, SimulationError> {
-        let stimulated: Vec<Complex64>;
-        let rhs: &[Complex64] = match stimulus {
-            Some(stimulus) => {
-                stimulated = excitation
-                    .rhs
-                    .iter()
-                    .zip(stimulus)
-                    .map(|(source, stimulus)| source + stimulus)
-                    .collect();
-                &stimulated
-            }
-            None => &excitation.rhs,
-        };
+        let rhs = stimulus.unwrap_or(&excitation.rhs);
         let sparse_solution = match self.denominator_floor.as_deref() {
             Some(floor) => ac_matrix.solve_with_row_denominator_floors(rhs, floor),
             None => ac_matrix.solve(rhs),

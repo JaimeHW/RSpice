@@ -840,12 +840,15 @@ fn opposing_ac_stimuli_leave_the_smaller_source_on_the_same_node() {
            analog I(p,n)<+gain*ac_stim();
            endmodule"#,
     );
-    let deck = netlist(
-        &model,
-        "X1 y 0 drive gain=1e100\nX2 y 0 drive gain=1m\nX3 0 y drive gain=1e100\nRy y 0 1k\n",
-    );
-    for y in ac(&deck, &[1., 1e3, 1e6], "y") {
-        assert!((y + 1.).norm() < 1e-12, "{y}");
+    for sources in [
+        "X1 y 0 drive gain=1e100\nX2 y 0 drive gain=1m\nX3 0 y drive gain=1e100",
+        "X1 y 0 drive gain=1e100\nX2 y 0 drive gain=1m\nI3 0 y AC 1e100",
+        "I1 y 0 AC 1e100\nI2 y 0 AC 1m\nX3 0 y drive gain=1e100",
+    ] {
+        let deck = netlist(&model, &format!("{sources}\nRy y 0 1k\n"));
+        for y in ac(&deck, &[1., 1e3, 1e6], "y") {
+            assert!((y + 1.).norm() < 1e-12, "{sources}: {y}");
+        }
     }
 }
 

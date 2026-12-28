@@ -60,19 +60,44 @@ fn measure_ac_drives(circuit: &CircuitData, bias: &[Value]) -> Result<AcDrives, 
 }
 
 #[cfg(feature = "veriloga")]
-fn ac_drive_rhs(
-    drives: &AcDrives,
-    freq: Value,
-    size: usize,
-) -> Result<Vec<Complex64>, SimulationError> {
-    let mut rhs = vec![Complex64::new(0.0, 0.0); size];
-    rspice_veriloga::small_signal::AcStimulus::add_sources_to_rhs(
-        freq,
-        &mut rhs,
-        drives.iter().map(|(name, drive)| (name.as_str(), drive)),
-    )
-    .map_err(|error| SimulationError::Circuit(error.to_string()))?;
-    Ok(rhs)
+struct AcDriveSweep {
+    points: [std::sync::OnceLock<Result<AcDrives, String>>; 2],
+    currents: Vec<(usize, Complex64)>,
+}
+
+#[cfg(feature = "veriloga")]
+impl AcDriveSweep {
+    fn new(circuit: &CircuitData) -> Option<Self> {
+        ac_drivers(circuit).next()?;
+        Some(Self {
+            points: Default::default(),
+            currents: circuit.current_sources.ac_injections(),
+        })
+    }
+
+    fn fill(
+        &self,
+        circuit: &CircuitData,
+        bias: &[Value],
+        freq: Value,
+        final_step: bool,
+        rhs: &mut [Complex64],
+    ) -> Result<(), SimulationError> {
+        let drives = self.points[usize::from(final_step)]
+            .get_or_init(|| measure_ac_drives(circuit, bias))
+            .as_ref()
+            .map_err(|error| SimulationError::Circuit(error.clone()))?;
+        // Keep the independent voltage rows. Rebuild nodal currents
+        // together, since either group can hide the final residual.
+        rhs[..circuit.num_nodes()].fill(Complex64::default());
+        rspice_veriloga::small_signal::AcStimulus::add_sources_with_currents_to_rhs(
+            freq,
+            rhs,
+            drives.iter().map(|(name, drive)| (name.as_str(), drive)),
+            &self.currents,
+        )
+        .map_err(|error| SimulationError::Circuit(error.to_string()))
+    }
 }
 
 /// An AC sweep and the `device:param` values of its bias point.
@@ -3444,9 +3469,7 @@ impl Engine {
         let unlisted_labels: Arc<[bool]> = unlisted_labels.into();
         // Whether a Verilog-A `ac_stim` drives this sweep beside the sources.
         #[cfg(feature = "veriloga")]
-        let drives = ac_drivers(&circuit)
-            .next()
-            .map(|_| [std::sync::OnceLock::new(), std::sync::OnceLock::new()]);
+        let drives = AcDriveSweep::new(&circuit);
         // Closure to solve at a single frequency. Takes the circuit as a
         // parameter so the parallel path below can hand each worker its own
         // clone (device-evaluation caches are Cell-based and not Sync).
@@ -3459,11 +3482,9 @@ impl Engine {
             let omega = 2.0 * PI * freq;
             #[cfg(feature = "veriloga")]
             let stimulus = if let Some(drives) = &drives {
-                let measured = drives[usize::from(final_step)]
-                    .get_or_init(|| measure_ac_drives(circuit, &linearization.bias))
-                    .as_ref()
-                    .map_err(|error| SimulationError::Circuit(error.clone()))?;
-                Some(ac_drive_rhs(measured, freq, size)?)
+                let mut rhs = excitation.rhs.clone();
+                drives.fill(circuit, &linearization.bias, freq, final_step, &mut rhs)?;
+                Some(rhs)
             } else {
                 None
             };

@@ -1085,6 +1085,17 @@ impl AcStimulus {
         rhs: &mut [Complex64],
         sources: impl IntoIterator<Item = (&'a str, &'a Self)>,
     ) -> Result<(), VmError> {
+        Self::add_sources_with_currents_to_rhs(frequency_hz, rhs, sources, &[])
+    }
+
+    /// Include each signed native current injection (one-based row)
+    /// before rounding a row shared with Verilog-A drives.
+    pub fn add_sources_with_currents_to_rhs<'a>(
+        frequency_hz: f64,
+        rhs: &mut [Complex64],
+        sources: impl IntoIterator<Item = (&'a str, &'a Self)>,
+        currents: &[(usize, Complex64)],
+    ) -> Result<(), VmError> {
         use rspice_veriloga_runtime::arithmetic::sum_products;
         std::thread_local! {
             static TERMS: std::cell::RefCell<Vec<(usize, Complex64)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -1095,6 +1106,15 @@ impl AcStimulus {
             let mut shared = terms.try_borrow_mut().ok();
             let terms = shared.as_deref_mut().unwrap_or(&mut local);
             terms.clear();
+            if currents
+                .iter()
+                .any(|&(node, _)| node == 0 || node > rhs.len())
+            {
+                return Err(VmError::InvalidInstruction(
+                    "AC current injection lies outside the solved system",
+                ));
+            }
+            terms.extend_from_slice(currents);
             for (name, source) in sources {
                 source
                     .visit(frequency_hz, |injection| {
