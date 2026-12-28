@@ -393,7 +393,7 @@ impl SimulateFeature {
     pub fn show_run_in_verify(cx: &mut Cx<'_, Self>, run_sequence: u64) {
         let Some(run) = cx.model.simulation.retained.run_by_sequence(run_sequence) else {
             cx.wb
-                .prompt(crate::state::RetainedSimulationState::retired_run_message(
+                .prompt_warning(crate::state::RetainedSimulationState::retired_run_message(
                     run_sequence,
                 ));
             return;
