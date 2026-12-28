@@ -25,7 +25,9 @@ use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
-use crate::state::model_library::{ModelLibrary, ModelSourceAuthority};
+use crate::state::model_library::{
+    ModelLibrary, ModelLibraryManager, ModelSourceAuthority, ModelSubcircuitInterface,
+};
 
 use super::Model;
 
@@ -70,6 +72,11 @@ pub struct ModelFilesOnDisk {
     /// Findings by library name. A library with none is absent from the map,
     /// so an empty map is the healthy state and says nothing.
     libraries: BTreeMap<String, Vec<OnDiskFinding>>,
+    /// The pins of each subcircuit a changed file lists otherwise than when
+    /// the project read it, by library name, then by the key the library
+    /// keeps the subcircuit under. A run writes a part's nets in the order
+    /// it was placed with, and joins them to these.
+    pins_now: BTreeMap<String, BTreeMap<String, Vec<String>>>,
 }
 
 impl ModelFilesOnDisk {
@@ -82,6 +89,7 @@ impl ModelFilesOnDisk {
         let mut hasher = DefaultHasher::new();
         self.looked.hash(&mut hasher);
         self.libraries.hash(&mut hasher);
+        self.pins_now.hash(&mut hasher);
         hasher.finish()
     }
 }
@@ -107,21 +115,46 @@ impl Model {
     }
 
     /// Read every linked model file again and record what is no longer as
-    /// the project read it.
+    /// the project read it. Only a file that changed is parsed again, for
+    /// the pins its subcircuits list now.
     pub fn look_at_model_files(&mut self) {
-        let libraries = self
-            .model_library_manager
-            .libraries_sorted()
-            .into_iter()
-            .filter_map(|library| {
-                let findings = library_findings(library);
-                (!findings.is_empty()).then(|| (library.name.clone(), findings))
-            })
-            .collect();
+        let mut libraries = BTreeMap::new();
+        let mut pins_now = BTreeMap::new();
+        for library in self.model_library_manager.libraries_sorted() {
+            let findings = library_findings(library);
+            if findings.is_empty() {
+                continue;
+            }
+            if findings
+                .iter()
+                .all(|finding| finding.on_disk == OnDisk::Changed)
+            {
+                let pins = pins_listed_otherwise(library);
+                if !pins.is_empty() {
+                    pins_now.insert(library.name.clone(), pins);
+                }
+            }
+            libraries.insert(library.name.clone(), findings);
+        }
         self.model_files_on_disk = ModelFilesOnDisk {
             looked: Some(on_disk_scope(self)),
             libraries,
+            pins_now,
         };
+    }
+
+    /// The pins `subcircuit` of `library` takes in a run: those the last
+    /// look read in a linked file that changed, else the library's.
+    pub(super) fn pins_run<'a>(
+        &'a self,
+        library: &ModelLibrary,
+        subcircuit: &'a ModelSubcircuitInterface,
+    ) -> &'a [String] {
+        self.model_files_on_disk
+            .pins_now
+            .get(&library.name)
+            .and_then(|pins| pins.get(&interface_key(subcircuit)))
+            .unwrap_or(&subcircuit.ports)
     }
 
     /// Look at the model files on disk when the last look no longer
@@ -185,6 +218,35 @@ fn library_findings(library: &ModelLibrary) -> Vec<OnDiskFinding> {
             })
         })
         .collect()
+}
+
+/// The pins of each subcircuit of `library` that its file, read again, lists
+/// in another order or under other names. Nothing for a file that cannot be
+/// read as a model file now, which the run says itself.
+fn pins_listed_otherwise(library: &ModelLibrary) -> BTreeMap<String, Vec<String>> {
+    let Some(path) = library.root_path.as_deref() else {
+        return BTreeMap::new();
+    };
+    ModelLibraryManager::library_read_again(Some(library.clone()), &library.name, path)
+        .map(|now| {
+            now.subcircuits
+                .values()
+                .map(|subcircuit| (interface_key(subcircuit), subcircuit))
+                .filter(|(key, subcircuit)| {
+                    library
+                        .subcircuits
+                        .get(key)
+                        .is_some_and(|held| held.ports != subcircuit.ports)
+                })
+                .map(|(key, subcircuit)| (key, subcircuit.ports.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The key a library keeps `subcircuit` under.
+fn interface_key(subcircuit: &ModelSubcircuitInterface) -> String {
+    rspice_model_library::subcircuit_interface_key(subcircuit.section.as_deref(), &subcircuit.name)
 }
 
 /// The bytes at one path, when this platform can read a path at all.

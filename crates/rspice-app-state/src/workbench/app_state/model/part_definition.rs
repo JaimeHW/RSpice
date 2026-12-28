@@ -194,7 +194,9 @@ impl Model {
 
     /// The subcircuits of the project's model files that parts were placed
     /// with in another order of pins than a run of the open test reads them
-    /// in, each order once, as a design check reads them.
+    /// in, each order once, as a design check reads them. A linked file that
+    /// changed is judged by the pins the last look at it read, since a run
+    /// reads it as it is on disk.
     pub(in crate::workbench) fn pin_order_changes(&self) -> Vec<PinOrderChange> {
         let lookup = self.model_lookup();
         let mut changes = Vec::new();
@@ -209,22 +211,24 @@ impl Model {
                 let Some(definition) = self.part_definition_in(&lookup, component) else {
                     continue;
                 };
-                let Some(subcircuit) = self.subcircuit_defining(&definition) else {
+                let (Some(library), Some(subcircuit)) = (
+                    self.library_defining(&definition),
+                    self.subcircuit_defining(&definition),
+                ) else {
                     continue;
                 };
-                if !PinOrderChange::reorders(&binding.terminal_order, &subcircuit.ports) {
+                let read = self.pins_run(library, subcircuit);
+                if !PinOrderChange::reorders(&binding.terminal_order, read) {
                     continue;
                 }
                 let file = subcircuit
                     .file_path
                     .as_deref()
                     .and_then(std::path::Path::file_name)
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .or_else(|| {
-                        self.library_defining(&definition)
-                            .map(|library| library.name.clone())
-                    })
-                    .unwrap_or_else(|| binding.library.clone());
+                    .map_or_else(
+                        || library.name.clone(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
                 changes.push(PinOrderChange {
                     library: binding.library.clone(),
                     subcircuit: binding
@@ -232,7 +236,7 @@ impl Model {
                         .clone()
                         .unwrap_or_else(|| binding.cell.clone()),
                     placed: binding.terminal_order.clone(),
-                    read: subcircuit.ports.clone(),
+                    read: read.to_vec(),
                     section: subcircuit.section.clone(),
                     file,
                 });

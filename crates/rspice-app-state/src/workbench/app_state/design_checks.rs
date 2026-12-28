@@ -340,6 +340,9 @@ impl Model {
         scope: CheckScope,
         facts: SlotFacts,
     ) -> (Result<DrcResult, String>, Option<String>) {
+        // A run reads a linked model file as it is on disk, so it is judged
+        // as it is there now.
+        self.look_at_model_files();
         (self.run_design_check(subject, scope, facts), None)
     }
 

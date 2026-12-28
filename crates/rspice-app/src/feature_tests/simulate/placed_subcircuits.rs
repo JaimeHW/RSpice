@@ -499,15 +499,86 @@ e1 out 0 inp inm 1e5
 .endl
 ";
 
+/// Place the part `amp` of the project's model files at each of `xs`.
+fn place_amps(e: &mut Engineer, xs: &[i32]) {
+    let model = &mut e.replay.app.state.model;
+    let catalog = model.parts_index();
+    let Some(Ok(PartPlacement::CellInstance(binding))) = catalog
+        .parts
+        .iter()
+        .find(|row| row.name == "amp")
+        .expect("the file's parts are listed")
+        .placement(&model.model_library_manager)
+    else {
+        panic!("amp is placed as an instance");
+    };
+    for x in xs {
+        model
+            .schematic
+            .add_library_cell_component(Point::new(*x, 100), (*binding).clone());
+    }
+    e.replay.app.state.sync_active_schematic_to_workspace();
+}
+
+/// What Check says of the order the placed parts take their pins in.
+fn pin_order_findings(e: &mut Engineer) -> Vec<rspice_design::drc::DrcViolation> {
+    let (checked, _) = e.replay.app.state.model.run_active_design_checks(
+        rspice_app_state::workbench::app_state::model::SlotFacts {
+            preflight_report_retained: false,
+        },
+    );
+    checked
+        .expect("the design is checked")
+        .violations()
+        .iter()
+        .filter(|finding| {
+            finding.violation_type == rspice_design::drc::DrcViolationType::PinOrderChanged
+        })
+        .cloned()
+        .collect()
+}
+
+/// A run reads a linked file as it is on disk, so once the file on disk
+/// lists a subcircuit's pins in another order, Check says so before the
+/// project reads the file again.
+#[test]
+fn check_takes_the_pin_order_of_a_linked_file_from_the_disk() {
+    let folder = std::env::temp_dir().join(format!("rspice-pins-now-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("amps.lib");
+    // A file that reads another stays where it is, linked by its path.
+    std::fs::write(folder.join("rails.lib"), ".param rail=5\n")
+        .expect("the second file is written");
+    let write = |pins: &str| {
+        let text = format!(".include rails.lib\n.subckt amp {pins}\ne1 out 0 inp inm 1e5\n.ends\n");
+        std::fs::write(&file, text).expect("the model file is written");
+    };
+    write("inp inm out");
+    let mut e = Engineer::new_project("pins-now");
+    e.add_model_file(&file).expect("the model file is added");
+    e.top_sheet();
+    place_amps(&mut e, &[300]);
+    assert!(pin_order_findings(&mut e).is_empty());
+
+    write("out inp inm");
+    let findings = pin_order_findings(&mut e);
+    let _ = std::fs::remove_dir_all(&folder);
+    let [finding] = findings.as_slice() else {
+        panic!("one finding, not {findings:#?}");
+    };
+    assert_eq!(
+        finding.message,
+        "X1 connects the pins of amp in the order inp, inm, out, but amps.lib takes them as \
+         out, inp, inm, so a run joins them to other nets than the drawing shows."
+    );
+}
+
 /// Two amplifiers placed while the test read `tt` keep tt's order of pins.
 /// Check says nothing while the test reads `tt`, and once the test reads
 /// `ss`, which takes the pins in another order, it says so once, naming
 /// both.
 #[test]
 fn check_says_once_when_the_section_read_takes_the_pins_in_another_order() {
-    use rspice_app_state::workbench::app_state::model::SlotFacts;
-    use rspice_design::drc::DrcViolationType;
-
     let folder = std::env::temp_dir().join(format!("rspice-pin-order-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&folder).expect("the fixture folder is made");
     let file = folder.join("amps.lib");
@@ -524,40 +595,11 @@ fn check_says_once_when_the_section_read_takes_the_pins_in_another_order() {
         }];
     };
     choose(&mut e, "tt");
-    let model = &mut e.replay.app.state.model;
-    let catalog = model.parts_index();
-    let Some(Ok(PartPlacement::CellInstance(binding))) = catalog
-        .parts
-        .iter()
-        .find(|row| row.name == "amp")
-        .expect("the file's parts are listed")
-        .placement(&model.model_library_manager)
-    else {
-        panic!("amp is placed as an instance");
-    };
-    for x in [300, 500] {
-        model
-            .schematic
-            .add_library_cell_component(Point::new(x, 100), (*binding).clone());
-    }
-    e.replay.app.state.sync_active_schematic_to_workspace();
+    place_amps(&mut e, &[300, 500]);
 
     for (section, said) in [("tt", 0), ("ss", 1)] {
         choose(&mut e, section);
-        let (checked, _) = e
-            .replay
-            .app
-            .state
-            .model
-            .run_active_design_checks(SlotFacts {
-                preflight_report_retained: false,
-            });
-        let checked = checked.expect("the design is checked");
-        let findings = checked
-            .violations()
-            .iter()
-            .filter(|finding| finding.violation_type == DrcViolationType::PinOrderChanged)
-            .collect::<Vec<_>>();
+        let findings = pin_order_findings(&mut e);
         assert_eq!(findings.len(), said, "{section}: {findings:#?}");
         if let [finding] = findings.as_slice() {
             assert_eq!(
