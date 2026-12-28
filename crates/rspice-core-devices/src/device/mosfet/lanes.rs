@@ -63,6 +63,7 @@ pub trait Lanes:
     fn abs(self) -> Self;
     fn sqrt(self) -> Self;
     /// The greater and the lesser of two numbers, neither of them undefined.
+    /// Keep the first operand on a tie, including the sign of zero.
     fn max(self, other: Self) -> Self;
     fn min(self, other: Self) -> Self;
     /// The number where `mask` holds, else zero.
@@ -143,12 +144,12 @@ impl Lanes for Value {
 
     #[inline(always)]
     fn max(self, other: Self) -> Self {
-        self.max(other)
+        if self < other { other } else { self }
     }
 
     #[inline(always)]
     fn min(self, other: Self) -> Self {
-        self.min(other)
+        if self > other { other } else { self }
     }
 
     #[inline(always)]
@@ -308,8 +309,7 @@ mod four {
 
         #[inline(always)]
         fn max(self, other: Self) -> Self {
-            // Of two zeros the instruction gives the second operand, the
-            // function the first.
+            // Both instructions return their second operand on a tie.
             unsafe { Self(_mm256_max_pd(other.0, self.0)) }
         }
 
@@ -483,10 +483,8 @@ mod tests {
                 assert_eq!(bits(x.abs().to_array()), bits(a.map(Value::abs)));
                 assert_eq!(bits(x.sqrt().to_array()), bits(a.map(Value::sqrt)));
                 if a.iter().chain(&b).all(|value| !value.is_nan()) {
-                    // Either zero is the greater of two.
-                    let positive = |values: [Value; 4]| bits(values.map(|value| value + 0.0));
-                    assert_eq!(positive(x.max(y).to_array()), positive(pairs(Value::max)));
-                    assert_eq!(positive(x.min(y).to_array()), positive(pairs(Value::min)));
+                    assert_eq!(bits(x.max(y).to_array()), bits(pairs(Lanes::max)));
+                    assert_eq!(bits(x.min(y).to_array()), bits(pairs(Lanes::min)));
                 }
                 let holds = |of: fn(Value, Value) -> bool| -> [bool; 4] {
                     std::array::from_fn(|lane| of(a[lane], b[lane]))
