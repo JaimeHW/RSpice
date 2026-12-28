@@ -36,9 +36,7 @@
         },
         "document_control": {"revision":""},
         "title_block_field_values": {"organization":"","document-id":""},
-        "new_sheet_policy": "project-default",
-        "remember_last_explicit_format": false,
-        "last_explicit_format": null
+        "new_sheet_policy": "project-default"
       }
     },
     "standard_value_series": "E24",

@@ -462,7 +462,6 @@ fn edited_sheet_format(
             .try_update(|draft| draft.inheritance = DrawingSheetInheritance::Explicit)
             .map_err(|error| error.to_string())?;
     }
-    remember_explicit_format(candidate, &sheet_format)?;
     Ok(sheet_format)
 }
 
@@ -698,28 +697,6 @@ fn publish_staged_document_control(
     }
     let mut settings = candidate.drawing_sheet_settings().clone();
     settings.document_control.clone_from(document_control);
-    candidate
-        .update_drawing_sheet_settings(candidate.revision(), settings)
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
-
-fn remember_explicit_format(
-    candidate: &mut crate::state::DesignManagementCatalog,
-    format: &SchematicSheetFormat,
-) -> Result<(), String> {
-    let settings = candidate.drawing_sheet_settings();
-    if !settings.remember_last_explicit_format
-        || format.inheritance != DrawingSheetInheritance::Explicit
-    {
-        return Ok(());
-    }
-    let remembered = format.as_drawing_sheet_default();
-    if settings.last_explicit_format.as_ref() == Some(&remembered) {
-        return Ok(());
-    }
-    let mut settings = settings.clone();
-    settings.last_explicit_format = Some(remembered);
     candidate
         .update_drawing_sheet_settings(candidate.revision(), settings)
         .map_err(|error| error.to_string())?;

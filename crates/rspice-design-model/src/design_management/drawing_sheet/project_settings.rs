@@ -292,8 +292,6 @@ pub struct DrawingSheetProjectSettings {
     /// ([`DrawingSheetTitleFieldId::PROJECT_DEFAULTED`]), once one is given.
     pub title_block_field_values: BTreeMap<DrawingSheetTitleFieldId, String>,
     pub new_sheet_policy: DrawingSheetNewSheetPolicy,
-    pub remember_last_explicit_format: bool,
-    pub last_explicit_format: Option<SchematicSheetFormat>,
     /// The logo every title block seats in the cell that names the legal
     /// owner, like the owner's name a value of the project's.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -311,8 +309,6 @@ impl Default for DrawingSheetProjectSettings {
             transaction_receipts: Vec::new(),
             title_block_field_values: default_project_title_block_field_values(),
             new_sheet_policy: DrawingSheetNewSheetPolicy::ProjectDefault,
-            remember_last_explicit_format: false,
-            last_explicit_format: None,
             owner_logo: None,
         }
     }
@@ -329,8 +325,6 @@ struct DrawingSheetProjectSettingsWire {
     transaction_receipts: Vec<DrawingSheetTransactionReceipt>,
     title_block_field_values: BTreeMap<DrawingSheetTitleFieldId, String>,
     new_sheet_policy: DrawingSheetNewSheetPolicy,
-    remember_last_explicit_format: bool,
-    last_explicit_format: Option<SchematicSheetFormat>,
     #[serde(default)]
     owner_logo: Option<DrawingSheetOwnerLogo>,
 }
@@ -347,8 +341,6 @@ impl<'de> Deserialize<'de> for DrawingSheetProjectSettings {
             transaction_receipts: wire.transaction_receipts,
             title_block_field_values: wire.title_block_field_values,
             new_sheet_policy: wire.new_sheet_policy,
-            remember_last_explicit_format: wire.remember_last_explicit_format,
-            last_explicit_format: wire.last_explicit_format,
             owner_logo: wire.owner_logo,
         };
         settings.validate().map_err(D::Error::custom)?;
@@ -367,15 +359,6 @@ impl DrawingSheetProjectSettings {
         self.document_control.validate()?;
         validate_no_project_owned_title_values(&self.default_format)?;
         validate_project_drawing_sheet_title_field_values(&self.title_block_field_values)?;
-        if let Some(format) = &self.last_explicit_format {
-            format.validate()?;
-            validate_no_project_owned_title_values(format)?;
-            if format.inheritance != DrawingSheetInheritance::Explicit {
-                return Err(DesignManagementError::NumericRange(
-                    "last explicit drawing sheet format inheritance",
-                ));
-            }
-        }
         require_limit(
             "drawing sheet transaction receipts",
             self.transaction_receipts.len(),
