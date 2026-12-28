@@ -726,11 +726,13 @@ fn changed_lines(before: &Rope, after: &Rope) -> Option<ChangedLines> {
     })
 }
 
-fn common_prefix(before: &Rope, after: &Rope) -> usize {
+/// The bytes the two texts share from their start.
+pub(in crate::workbench::text_editor) fn common_prefix(before: &Rope, after: &Rope) -> usize {
     common_run(before.chunks(), after.chunks(), false)
 }
 
-fn common_suffix(before: &Rope, after: &Rope) -> usize {
+/// The bytes the two texts share up to their end.
+pub(in crate::workbench::text_editor) fn common_suffix(before: &Rope, after: &Rope) -> usize {
     fn backwards(text: &Rope) -> ropey::iter::Chunks<'_> {
         text.chunks_at_byte(text.len_bytes()).0.reversed()
     }

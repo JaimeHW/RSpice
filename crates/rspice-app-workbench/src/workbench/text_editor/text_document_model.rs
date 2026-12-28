@@ -10,6 +10,7 @@ use std::ops::Range;
 
 use ropey::Rope;
 
+use super::text_editor_commands::veriloga_syntax::{common_prefix, common_suffix};
 use crate::state::{TextSnapshot, preferred_newline};
 use rspice_core::netlist::DeckTextChange;
 
@@ -100,6 +101,71 @@ impl FoldRegion {
     }
 }
 
+/// The lines an edit replaced: `first..old_end` of the text before it became
+/// `first..new_end` of the text after. An edit that only puts whole lines
+/// before `first` replaces none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LineChange {
+    first: usize,
+    old_end: usize,
+    new_end: usize,
+}
+
+impl LineChange {
+    /// The lines `after` has in place of those of `before`.
+    fn between(before: &Rope, after: &Rope) -> Self {
+        let first = before.byte_to_line(common_prefix(before, after));
+        let most = before.len_bytes().min(after.len_bytes()) - before.line_to_byte(first);
+        let shared = common_suffix(before, after).min(most);
+        let starts_line = |text: &Rope| {
+            let at = text.len_bytes() - shared;
+            text.line_to_byte(text.byte_to_line(at)) == at
+        };
+        let within = usize::from(!starts_line(before) || !starts_line(after));
+        let end = |text: &Rope| text.byte_to_line(text.len_bytes() - shared) + within;
+        Self {
+            first,
+            old_end: end(before),
+            new_end: end(after),
+        }
+    }
+
+    const fn keeps_line_count(self) -> bool {
+        self.old_end == self.new_end
+    }
+
+    /// The change that takes this one back.
+    const fn reversed(self) -> Self {
+        Self {
+            first: self.first,
+            old_end: self.new_end,
+            new_end: self.old_end,
+        }
+    }
+
+    /// Where the change leaves `fold`: moved with its lines when they are
+    /// below it, longer or shorter when it is inside. `None` opens the fold:
+    /// the change took in its first line or took away its last.
+    fn moved(self, fold: FoldRegion) -> Option<FoldRegion> {
+        let below = |line: usize| line - self.old_end + self.new_end;
+        if fold.end_line <= self.first {
+            return Some(fold);
+        }
+        if fold.start_line >= self.old_end {
+            return Some(FoldRegion {
+                start_line: below(fold.start_line),
+                end_line: below(fold.end_line),
+            });
+        }
+        let inside = fold.start_line < self.first && self.old_end <= fold.end_line;
+        let end_went = self.old_end == fold.end_line && self.new_end == self.first;
+        (inside && !end_went).then(|| FoldRegion {
+            start_line: fold.start_line,
+            end_line: below(fold.end_line),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewportLine {
     pub visible_row: usize,
@@ -118,6 +184,9 @@ struct HistoryEntry {
     before_selections: Vec<TextSelection>,
     after: Rope,
     after_selections: Vec<TextSelection>,
+    /// The lines the step changed, each change against the text the one
+    /// before it left.
+    lines: Vec<LineChange>,
     /// The text the step keeps alive that no other step shares: what it
     /// removed and inserted, and the rope it copied to do so.
     bytes: usize,
@@ -461,6 +530,7 @@ impl TextDocumentModel {
             self.keep_published();
             return false;
         }
+        self.move_folds_to(source);
         if let Some(published) = self
             .published
             .take()
@@ -681,6 +751,7 @@ impl TextDocumentModel {
         let before = self.text.clone();
         let before_selections = self.selections.clone();
         let mut bytes = STEP_OVERHEAD_BYTES;
+        let mut lines = Vec::with_capacity(edits.len());
         // The bytes from the first edit's start to the last one's end, and
         // what the edits add to them.
         let start = before.char_to_byte(edits.iter().map(|range| range.start).min().unwrap_or(0));
@@ -698,11 +769,8 @@ impl TextDocumentModel {
                 let removed = self.text.slice(range.clone()).len_bytes();
                 bytes += removed;
                 added -= removed as isize;
-                self.text.remove(range.clone());
             }
-            if !replacement.is_empty() {
-                self.text.insert(range.start, replacement);
-            }
+            lines.push(self.replace_characters(range.clone(), replacement));
         }
 
         if let Some(mapped) = mapped {
@@ -729,8 +797,32 @@ impl TextDocumentModel {
             old_end,
             new_end: old_end.saturating_add_signed(added),
         };
-        self.commit_history(before, before_selections, bytes, change);
+        self.commit_history(before, before_selections, bytes, change, lines);
         true
+    }
+
+    /// Put `replacement` in place of the characters `range` of the text, and
+    /// say which lines that changed.
+    fn replace_characters(&mut self, range: Range<usize>, replacement: &str) -> LineChange {
+        let starts_line = |text: &Rope, at: usize| text.line_to_char(text.char_to_line(at)) == at;
+        let first = self.text.char_to_line(range.start);
+        let last = self.text.char_to_line(range.end);
+        let last_kept = starts_line(&self.text, range.end);
+        let (count, length) = (self.text.len_lines(), self.text.len_chars());
+        if !range.is_empty() {
+            self.text.remove(range.clone());
+        }
+        if !replacement.is_empty() {
+            self.text.insert(range.start, replacement);
+        }
+        // The text after the edit still starts a line of its own.
+        let after = range.end + self.text.len_chars() - length;
+        let old_end = last + usize::from(!last_kept || !starts_line(&self.text, after));
+        LineChange {
+            first,
+            old_end,
+            new_end: old_end + self.text.len_lines() - count,
+        }
     }
 
     /// Replace the characters `range` with `replacement` as one exact undo
@@ -757,10 +849,9 @@ impl TextDocumentModel {
             old_end: self.text.char_to_byte(range.end),
             new_end: start + replacement.len(),
         };
-        self.text.remove(range.clone());
-        self.text.insert(range.start, replacement);
+        let lines = self.replace_characters(range, replacement);
         self.selections = normalize_selections(selections, self.text.len_chars());
-        self.commit_history(before, before_selections, bytes, change);
+        self.commit_history(before, before_selections, bytes, change, vec![lines]);
         true
     }
 
@@ -862,6 +953,12 @@ impl TextDocumentModel {
             }
             previous.after = step.after;
             previous.after_selections = step.after_selections;
+            // A word typed on one line changes the same line at each letter.
+            let repeats = step.lines.iter().all(|change| change.keeps_line_count())
+                && previous.lines.ends_with(&step.lines);
+            if !repeats {
+                previous.lines.extend(step.lines);
+            }
             previous.bytes += step.bytes.saturating_sub(STEP_OVERHEAD_BYTES);
             self.steps_made -= 1;
         }
@@ -921,6 +1018,9 @@ impl TextDocumentModel {
         Self::keep_selections_before_change(&mut self.published, self.revision, &self.selections);
         self.text = entry.before.clone();
         self.selections = entry.before_selections.clone();
+        for change in entry.lines.iter().rev() {
+            self.move_folds(change.reversed());
+        }
         self.redo.push(entry);
         self.revision = TextSnapshot::next_revision();
         self.edit = None;
@@ -936,6 +1036,9 @@ impl TextDocumentModel {
         Self::keep_selections_before_change(&mut self.published, self.revision, &self.selections);
         self.text = entry.after.clone();
         self.selections = entry.after_selections.clone();
+        for change in &entry.lines {
+            self.move_folds(*change);
+        }
         self.undo.push(entry);
         self.revision = TextSnapshot::next_revision();
         self.edit = None;
@@ -1210,6 +1313,7 @@ impl TextDocumentModel {
         before_selections: Vec<TextSelection>,
         bytes: usize,
         change: DeckTextChange,
+        lines: Vec<LineChange>,
     ) {
         // An edit before the owner took the text the last one left is one
         // edit with it, from the revision the owner holds.
@@ -1230,11 +1334,15 @@ impl TextDocumentModel {
         Self::keep_selections_before_change(&mut self.published, self.revision, &before_selections);
         self.open_step = None;
         self.steps_made += 1;
+        for change in &lines {
+            self.move_folds(*change);
+        }
         self.undo.push(HistoryEntry {
             before,
             before_selections,
             after: self.text.clone(),
             after_selections: self.selections.clone(),
+            lines,
             bytes,
         });
         // The oldest steps give way to the newest; the newest is always kept.
@@ -1259,6 +1367,41 @@ impl TextDocumentModel {
             ..edit
         });
         self.prune_invalid_folds();
+    }
+
+    /// Keep each fold on the lines it covers through `change`.
+    fn move_folds(&mut self, change: LineChange) {
+        self.folds = self
+            .folds
+            .iter()
+            .filter_map(|fold| change.moved(*fold))
+            .collect();
+    }
+
+    /// Keep each fold on the lines it covers in `text`, which the document's
+    /// owner puts in place of this one. A replacement that keeps the lines'
+    /// number, as a renamed net does, opens only the folds whose first line
+    /// it changed.
+    fn move_folds_to(&mut self, text: &Rope) {
+        if self.folds.is_empty() {
+            return;
+        }
+        let change = LineChange::between(&self.text, text);
+        let stands = |fold: &FoldRegion| {
+            change.keeps_line_count()
+                && self.text.line(fold.start_line) == text.line(fold.start_line)
+        };
+        self.folds = self
+            .folds
+            .iter()
+            .filter_map(|fold| {
+                if stands(fold) {
+                    Some(*fold)
+                } else {
+                    change.moved(*fold)
+                }
+            })
+            .collect();
     }
 
     fn prune_invalid_folds(&mut self) {
@@ -1794,6 +1937,135 @@ mod tests {
         );
         assert!(model.unfold_at_line(3));
         assert_eq!(model.visible_line_count(), model.line_count());
+    }
+
+    /// Ten numbered lines, of which `4` to `6` are folded under `3`.
+    fn folded() -> TextDocumentModel {
+        let text = (0..10).map(|line| format!("{line}\n")).collect::<String>();
+        let mut model = TextDocumentModel::from_source(&text);
+        assert!(model.fold_lines(3, 7));
+        model
+    }
+
+    /// The first line and the last of each fold, as they read.
+    fn folded_lines(model: &TextDocumentModel) -> Vec<(String, String)> {
+        let line = |line: usize| model.text.line(line).to_string().trim_end().to_owned();
+        model
+            .folds()
+            .iter()
+            .map(|fold| (line(fold.start_line), line(fold.end_line - 1)))
+            .collect()
+    }
+
+    /// Put `text` in place of the characters `range` of line `line`.
+    fn edit(model: &mut TextDocumentModel, line: usize, range: Range<usize>, text: &str) {
+        let start = model.text.line_to_char(line);
+        model.set_selections(vec![TextSelection {
+            anchor: start + range.start,
+            cursor: start + range.end,
+        }]);
+        assert!(model.insert_at_selections(text));
+    }
+
+    #[test]
+    fn a_fold_moves_with_its_lines_through_edits_undo_and_redo() {
+        let stands = vec![("3".to_owned(), "6".to_owned())];
+        // Lines added above it, at the end of the line before it, right
+        // before its first line, and below it; lines taken away above it.
+        for (line, range, text) in [
+            (0, 1..1, "\nnew\nnew"),
+            (2, 1..1, "\n"),
+            (3, 0..0, "whole\nlines\n"),
+            (7, 0..1, "a\nb"),
+            (1, 0..4, ""),
+            (0, 0..3, "x"),
+        ] {
+            let mut model = folded();
+            edit(&mut model, line, range.clone(), text);
+            assert_eq!(folded_lines(&model), stands, "{text:?} at {line}:{range:?}");
+            assert!(model.undo());
+            assert_eq!(folded_lines(&model), stands, "undone {text:?} at {line}");
+            assert_eq!(model.folds()[0].start_line, 3);
+            assert!(model.redo());
+            assert_eq!(folded_lines(&model), stands, "redone {text:?} at {line}");
+        }
+
+        // Several carets change several places as one step.
+        let mut model = folded();
+        let start = |line: usize| model.text.line_to_char(line);
+        let carets = [0, 1, 8].map(|line| TextSelection::caret(start(line)));
+        model.set_selections(carets.to_vec());
+        assert!(model.insert_at_selections("n\n"));
+        assert_eq!(
+            (folded_lines(&model), model.folds()[0].start_line),
+            (stands.clone(), 5)
+        );
+        assert!(model.undo());
+        assert_eq!(
+            (folded_lines(&model), model.folds()[0].start_line),
+            (stands.clone(), 3)
+        );
+
+        // Line breaks typed one after another are one step of the history.
+        let mut model = folded();
+        model.set_selections(vec![TextSelection::caret(0)]);
+        for at in [0.0, 0.1, 0.2] {
+            assert!(model.keystroke(Keystroke::Typing, "\n", at));
+        }
+        assert_eq!(
+            (folded_lines(&model), model.folds()[0].start_line),
+            (stands.clone(), 6)
+        );
+        assert!(model.undo());
+        assert_eq!(
+            (folded_lines(&model), model.folds()[0].start_line),
+            (stands, 3)
+        );
+        assert!(!model.can_undo());
+    }
+
+    #[test]
+    fn an_edit_of_a_folds_first_line_opens_it_and_one_inside_changes_its_length() {
+        for (line, range, text) in [
+            (3, 0..1, "x"),
+            (3, 1..1, "\n"),
+            (2, 1..2, ""),
+            (2, 0..4, "x"),
+            (6, 0..2, ""),
+        ] {
+            let mut model = folded();
+            // Unfolded lines cannot hold a caret; a replacement reaches them.
+            let start = model.text.line_to_char(line);
+            let range = start + range.start..start + range.end;
+            assert!(model.replace_range_transaction(range, text, vec![TextSelection::caret(0)]));
+            assert!(model.folds().is_empty(), "{text:?} at line {line}");
+        }
+
+        let mut model = folded();
+        let start = model.text.line_to_char(5);
+        let caret = || vec![TextSelection::caret(0)];
+        assert!(model.replace_range_transaction(start..start + 1, "a\nb\nc", caret()));
+        assert_eq!(folded_lines(&model), [("3".to_owned(), "6".to_owned())]);
+        assert_eq!(model.visible_line_count(), 8);
+        assert!(model.undo());
+        assert_eq!(folded_lines(&model), [("3".to_owned(), "6".to_owned())]);
+        assert_eq!(model.visible_line_count(), 8);
+    }
+
+    #[test]
+    fn a_text_its_owner_replaces_keeps_the_folds_on_their_lines() {
+        let stands = [("3".to_owned(), "6".to_owned())];
+        let mut model = folded();
+        let source = model.to_source();
+        assert!(model.synchronize_source(&format!("new\nlines\n{source}")));
+        assert_eq!(folded_lines(&model), stands);
+        // Every line but the fold's first changed, and none came or went.
+        let renamed = source.replace(['0', '5', '9'], "z");
+        assert!(model.synchronize_source(&source));
+        assert!(model.synchronize_source(&renamed));
+        assert_eq!(folded_lines(&model), stands);
+        assert!(model.synchronize_source(&renamed.replace('3', "z")));
+        assert!(model.folds().is_empty());
     }
 
     #[test]
