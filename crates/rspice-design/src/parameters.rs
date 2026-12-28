@@ -237,6 +237,12 @@ pub(crate) fn decode_parameter_value(raw: &str) -> String {
     decoded
 }
 
+/// Whether `value` is one group from its first character to its last: a
+/// formula in braces, a list in brackets or a quoted text.
+pub(crate) fn is_one_group(value: &str) -> bool {
+    value.starts_with(['\'', '"', '{', '[']) && value_end(value, 0) == Ok(value.len())
+}
+
 fn encode_parameter_value(value: &str) -> String {
     // Braces hold a formula together, spaces and all, and the simulator reads
     // no formula in double quotes.

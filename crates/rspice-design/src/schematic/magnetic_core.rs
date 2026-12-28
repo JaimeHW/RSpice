@@ -3,6 +3,8 @@
 //! through one saturating core with hysteresis, each winding counted by its
 //! turns on the core.
 
+use crate::properties::card_value::card_word;
+
 /// The coupling's Core setting and its two settings.
 pub const CORE: &str = "core";
 pub const NO_CORE: &str = "None";
@@ -75,7 +77,7 @@ pub fn core_card(params: &str, coupling: &str) -> Option<CoreCard> {
             let written =
                 match rspice_core_netlist::netlist::lexer::parse_spice_value_complete(&value) {
                     Ok(number) => (number / divisor).to_string(),
-                    Err(_) if *divisor == 1.0 => value,
+                    Err(_) if *divisor == 1.0 => card_word(&value).into_owned(),
                     Err(_) => format!("{{({})/{divisor}}}", value.trim_matches(['{', '}'])),
                 };
             Some(format!("{parameter}={written}"))

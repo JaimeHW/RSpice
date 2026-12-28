@@ -2,6 +2,7 @@
 //! function of s, or a measured frequency table.
 
 use super::component::Component;
+use crate::properties::card_value::card_word;
 
 /// The setting that chooses the mode.
 pub const MODE: &str = "mode";
@@ -291,9 +292,13 @@ pub fn card_tail(params: &str, input: &str) -> Option<String> {
                 _ => "DB DEG",
             };
             let table = field(TABLE_FIELD).unwrap_or_else(|| DEFAULT_TABLE.to_owned());
-            let entries = table_text(&table_rows(&table));
+            let rows = table_rows(&table)
+                .into_iter()
+                .map(|row| row.map(|value| card_word(&value).into_owned()))
+                .collect::<Vec<_>>();
+            let entries = table_text(&rows);
             let delay = field(TABLE_DELAY_FIELD)
-                .map(|delay| format!(" DELAY={delay}"))
+                .map(|delay| format!(" DELAY={}", card_word(&delay)))
                 .unwrap_or_default();
             Some(format!("FREQ {{{input}}} {keywords} = {entries}{delay}"))
         }

@@ -4,6 +4,7 @@
 //! out cards with continuations where a line would otherwise be too long.
 
 use super::*;
+use rspice_design::properties::card_value::card_word;
 
 impl<'a> NetlistGenerator<'a> {
     pub(super) fn get_node_name(&self, point: Point) -> String {
@@ -214,7 +215,7 @@ impl<'a> NetlistGenerator<'a> {
                     return literal;
                 }
                 let pwl_data = source.primary();
-                let mut specification = format!("PWL({})", pwl_data);
+                let mut specification = format!("PWL({})", Self::table_words(pwl_data));
                 if let Some(delay) = params.get("td").filter(|delay| {
                     !delay.trim().is_empty() && !matches!(delay.trim(), "0" | "0.0" | "0s")
                 }) {
@@ -485,6 +486,7 @@ impl<'a> NetlistGenerator<'a> {
                 ];
                 let mut specification = format!("SIN({})", head.join(" "));
                 for tone in rspice_design::properties::tone_rows(source.field("tones")) {
+                    let tone = tone.into_iter().map(card_word).collect::<Vec<_>>();
                     specification.push_str(&format!(" TONE({})", tone.join(" ")));
                 }
                 specification
@@ -646,6 +648,22 @@ impl<'a> NetlistGenerator<'a> {
                 .collect::<Vec<_>>()
                 .join(", "),
         )
+    }
+
+    /// The points of an inline table as the card lists them: as they are
+    /// written, but for a formula outside braces, which the card would read as
+    /// more than one value.
+    fn table_words(table: &str) -> std::borrow::Cow<'_, str> {
+        let tokens = rspice_design::properties::pwl_table::tokens(table);
+        if tokens.iter().all(|token| card_word(token) == *token) {
+            return table.into();
+        }
+        tokens
+            .iter()
+            .map(|token| card_word(token))
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
     }
 
     fn waveform_arguments(head: &[String], tail: &[(String, &str)]) -> String {

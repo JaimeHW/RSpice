@@ -17,6 +17,7 @@
 //! is refused before the engine sees it.
 
 use super::{Component, ComponentType};
+use crate::properties::card_value::card_word;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
@@ -555,7 +556,7 @@ impl CouplingPlanner {
             return None;
         }
 
-        let coefficient = component.value.trim();
+        let coefficient = card_word(&component.value);
         if coefficient.is_empty() {
             self.refuse(CouplingRefusal::MissingCoefficient { coupling });
             return None;
@@ -565,7 +566,7 @@ impl CouplingPlanner {
         {
             self.refuse(CouplingRefusal::InvalidCoefficient {
                 coupling,
-                coefficient: coefficient.to_owned(),
+                coefficient: coefficient.into_owned(),
             });
             return None;
         }
@@ -577,7 +578,7 @@ impl CouplingPlanner {
                 role: CardRole::Element,
                 name: component.written_element_name(),
                 windings: resolved,
-                coefficient: coefficient.to_owned(),
+                coefficient: coefficient.into_owned(),
             },
             CouplingSource::Drawn(coupling),
         ))

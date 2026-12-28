@@ -5,6 +5,7 @@
 
 use super::*;
 use rspice_design::parameters::source_value_is_zero_or_blank;
+use rspice_design::properties::card_value::with_card_words;
 use rspice_design::schematic::component_references::{
     InstanceReference, resolve_instance_reference,
 };
@@ -44,6 +45,7 @@ pub fn independent_source_card(
     let mut generator = NetlistGenerator::new(&schematic, source_data);
     let nodes = [node_names[0].to_owned(), node_names[1].to_owned()];
     let driven = source_data.stimulus_library.driven(component);
+    let driven = with_card_words(&driven);
     match generator.generate_independent_source(&driven, &nodes, instance_name) {
         Some(card) if generator.errors.is_empty() => Ok(card),
         _ if generator.errors.is_empty() => Err(vec![format!(
@@ -195,6 +197,7 @@ impl<'a> NetlistGenerator<'a> {
 
     /// Generate a single SPICE instance line
     fn generate_instance_line(&mut self, component: &Component) -> Option<String> {
+        let component = &*with_card_words(component);
         let terminals = self.component_terminal_positions(component);
         let node_names: Vec<String> = terminals
             .iter()

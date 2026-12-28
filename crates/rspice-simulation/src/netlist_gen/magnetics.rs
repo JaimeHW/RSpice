@@ -6,6 +6,7 @@
 //! `rspice_design::schematic::component`, which the design check reads too.
 
 use super::*;
+use rspice_design::properties::card_value::with_card_words;
 use rspice_design::schematic::component::{
     CardRole, CouplingCard, TransformerCards, coupling_cards,
 };
@@ -35,6 +36,7 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     fn transformer_instance_lines(&mut self, component: &Component) -> Option<Vec<String>> {
+        let component = &*with_card_words(component);
         let terminals = component.terminal_positions();
         let node_names: Vec<String> = terminals
             .iter()
@@ -215,10 +217,7 @@ impl<'a> NetlistGenerator<'a> {
     }
 
     fn derive_secondary_inductance(primary_inductance: &str, turns_ratio: &str) -> String {
-        format!(
-            "(({})*(({})*({})))",
-            primary_inductance, turns_ratio, turns_ratio
-        )
+        format!("{{({primary_inductance})*({turns_ratio})*({turns_ratio})}}")
     }
 
     /// The mutual-inductance cards the cellview's couplings ask for, as

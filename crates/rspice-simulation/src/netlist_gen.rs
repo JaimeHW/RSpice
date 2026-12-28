@@ -65,6 +65,8 @@ mod placed_source_runs;
 mod sheet_geometry;
 mod source_tables;
 mod subcircuits;
+#[cfg(test)]
+mod value_tests;
 mod vector_nets;
 
 use directive_notes::DirectiveScope;

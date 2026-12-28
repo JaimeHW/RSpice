@@ -20,6 +20,7 @@ pub use rspice_vocabulary::property::{
 
 use crate::schematic::component_type::ComponentType;
 
+pub mod card_value;
 mod catalog;
 pub mod component;
 pub mod field_edit;
