@@ -7549,7 +7549,7 @@ impl ComplexLuWorkspace {
     /// low series resistance the two voltage terms can be many orders
     /// larger than an ammeter reading. A certified row can then still
     /// report the wrong sign of the real current into a reactive load.
-    /// Use the original, unscaled stamps for one compensated correction.
+    /// Use the original, unscaled stamps for a compensated correction.
     fn refine_weak_current(
         &mut self,
         system: (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
@@ -7557,15 +7557,16 @@ impl ComplexLuWorkspace {
         solution: &mut [Complex64],
         operation: ComplexSolveOp,
         scaled_weights: bool,
+        low: (&[Value], &[Value]),
     ) {
         let (csc, layout, values) = system;
         let (row, col) = match operation {
             ComplexSolveOp::Normal => (&self.row_scale, &self.col_scale),
             ComplexSolveOp::Transpose => (&self.col_scale, &self.row_scale),
         };
-        // A branch column has one or two signed incidences and may
-        // contain an explicit zero on the diagonal. Skip empty rows and
-        // resolved currents, including unexcited sidebands.
+        // A branch column has one or two signed incidences and can
+        // have a series impedance on the diagonal. Compare both the
+        // branch current in KCL and its voltage drop in KVL.
         let weak = solution.iter().enumerate().any(|(j, &x)| {
             let offsets = match operation {
                 ComplexSolveOp::Normal => csc.col_ptr(),
@@ -7576,6 +7577,7 @@ impl ComplexLuWorkspace {
                 return false;
             }
             let mut weak = false;
+            let mut impedance = 0.0;
             for index in span {
                 let (i, value) = match operation {
                     ComplexSolveOp::Normal => (csc.row_idx()[index], values[index]),
@@ -7586,35 +7588,30 @@ impl ComplexLuWorkspace {
                 if value == Complex64::default() {
                     continue;
                 }
-                if i == j || value.re.abs() != 1.0 || value.im != 0.0 {
+                if i == j {
+                    impedance = complex_abs1(value);
+                    continue;
+                }
+                if value.re.abs() != 1.0 || value.im != 0.0 {
                     return false;
                 }
                 let scale = if scaled_weights { row[i] } else { 1.0 };
                 weak |= self.row_nnz[i] >= 3
                     && complex_abs1(x) * scale < Value::EPSILON.sqrt() * self.denominator[i];
             }
-            weak
+            // Two nearly equal terminal voltages can lose a small
+            // drop even when the branch currents sum accurately.
+            // Leave five guard bits for pivot and scaling error.
+            let scale = if scaled_weights { row[j] } else { 1.0 };
+            weak || (impedance > 0.0
+                && self.row_nnz[j] >= 3
+                && complex_abs1(x) * impedance * scale
+                    < 32.0 * Value::EPSILON.sqrt() * self.denominator[j])
         });
         if !weak {
             return;
         }
 
-        if compensated_complex_componentwise_backward_error(
-            csc,
-            values,
-            solution,
-            rhs,
-            None,
-            &mut self.residual,
-            &mut self.denominator,
-            &mut self.compensation,
-            &mut self.row_nnz,
-            operation,
-        )
-        .is_err()
-        {
-            return;
-        }
         // Other columns in a batched solve still hold unread solutions.
         let correction = if self.rhs.ncols() == 1 {
             &mut self.rhs
@@ -7623,36 +7620,84 @@ impl ComplexLuWorkspace {
                 .resize_with(rhs.len(), 1, |_, _| Complex64::default());
             &mut self.branch_correction
         };
-        for ((out, &r), &scale) in correction
-            .col_as_slice_mut(0)
-            .iter_mut()
-            .zip(&self.residual)
-            .zip(row)
-        {
-            *out = r * scale;
-        }
-        if self.factors.solve_in_place(correction, operation).is_err() {
-            return;
-        }
-        let candidate = correction.col_as_slice_mut(0);
-        for ((v, &x), &scale) in candidate.iter_mut().zip(solution.iter()).zip(col) {
-            *v = x + *v * scale;
-        }
-        if complex_componentwise_backward_error(
-            csc,
-            values,
-            candidate,
-            rhs,
-            None,
-            &mut self.residual,
-            &mut self.denominator,
-            &mut self.compensation,
-            &mut self.row_nnz,
-            operation,
-        )
-        .is_ok_and(|error| error.accepted())
-        {
-            solution.copy_from_slice(candidate);
+        // A correction that changed a leading digit can itself carry
+        // roundoff into a much smaller branch. Recheck once in that case.
+        // A nearly correct current can still miss the certificate on
+        // a row containing only tiny currents. Refine that candidate
+        // without publishing it or allocating another solution vector.
+        let mut retry_candidate = false;
+        for _ in 0..2 {
+            let input = if retry_candidate {
+                correction.col_as_slice(0)
+            } else {
+                &*solution
+            };
+            if compensated_complex_componentwise_backward_error(
+                csc,
+                values,
+                Some(low),
+                input,
+                rhs,
+                None,
+                &mut self.residual,
+                &mut self.denominator,
+                &mut self.compensation,
+                &mut self.row_nnz,
+                operation,
+            )
+            .is_err()
+            {
+                return;
+            }
+            // On a retry the compensation buffer is free after the
+            // residual. Save the trial here before overwriting its column.
+            if retry_candidate {
+                self.compensation.copy_from_slice(input);
+            }
+            for ((out, &r), &scale) in correction
+                .col_as_slice_mut(0)
+                .iter_mut()
+                .zip(&self.residual)
+                .zip(row)
+            {
+                *out = r * scale;
+            }
+            if self.factors.solve_in_place(correction, operation).is_err() {
+                return;
+            }
+            let candidate = correction.col_as_slice_mut(0);
+            let mut changed = false;
+            let base = if retry_candidate {
+                self.compensation.as_slice()
+            } else {
+                &*solution
+            };
+            for ((v, &x), &scale) in candidate.iter_mut().zip(base).zip(col) {
+                let delta = *v * scale;
+                *v = x + delta;
+                changed |= complex_abs1(delta) > Value::EPSILON.sqrt() * complex_abs1(*v);
+            }
+            if complex_componentwise_backward_error(
+                csc,
+                values,
+                candidate,
+                rhs,
+                None,
+                &mut self.residual,
+                &mut self.denominator,
+                &mut self.compensation,
+                &mut self.row_nnz,
+                operation,
+            )
+            .is_ok_and(|error| error.accepted())
+            {
+                solution.copy_from_slice(candidate);
+                if !changed {
+                    return;
+                }
+            } else {
+                retry_candidate = true;
+            }
         }
     }
 
@@ -8256,6 +8301,7 @@ fn complex_componentwise_backward_error(
     compensated_complex_componentwise_backward_error(
         csc,
         values,
+        None,
         solution,
         rhs,
         denominator_floor,
@@ -8404,6 +8450,7 @@ fn fast_complex_componentwise_backward_error(
 fn compensated_complex_componentwise_backward_error(
     csc: &SymbolicSparseColMat<usize>,
     values: &[Complex64],
+    low: Option<(&[Value], &[Value])>,
     solution: &[Complex64],
     rhs: &[Complex64],
     denominator_floor: Option<&[Value]>,
@@ -8458,6 +8505,22 @@ fn compensated_complex_componentwise_backward_error(
                 value,
                 x,
             );
+            // A small shunt can be the entire load on a driven branch
+            // even when it rounded out of a much larger diagonal stamp.
+            if let Some((real, imag)) = low {
+                let tail = Complex64::new(
+                    real.get(idx).copied().unwrap_or_default(),
+                    imag.get(idx).copied().unwrap_or_default(),
+                );
+                if tail != Complex64::default() {
+                    complex_dd_subtract(
+                        &mut residual[equation],
+                        &mut compensation[equation],
+                        tail,
+                        x,
+                    );
+                }
+            }
             denominator[equation] = (denominator[equation] + magnitude).min(Value::MAX);
         }
     }
@@ -9215,6 +9278,7 @@ impl ComplexMatrix {
                         &mut solution[range],
                         operation,
                         false,
+                        (&self.real_lo, &self.imag_lo),
                     );
                 } else {
                     all_accepted = false;
@@ -9516,6 +9580,7 @@ impl ComplexMatrix {
                 solution,
                 operation,
                 true,
+                (&self.real_lo, &self.imag_lo),
             );
             Ok(())
         };
@@ -13726,6 +13791,85 @@ mod tests {
                     (actual - expected).norm() <= 1e-12 * expected.norm(),
                     "{actual} vs {expected}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_admittances_preserve_the_load_and_the_resistive_current_split() {
+        // One volt through a series resistor and two parallel paths. The
+        // terminal voltages round equal. In the nodal form the load can
+        // disappear from the rounded shunt admittance as well.
+        let (a, b, c, drive, series, link, other) = (0, 1, 2, 3, 4, 5, 6);
+        let r = 1. / 6000.;
+        let one = Complex64::new(1., 0.);
+        for backend in [RealSolverBackend::Klu, RealSolverBackend::Faer] {
+            for nodal in [false, true] {
+                let n = if nodal { 6 } else { 7 };
+                let mut entries = vec![
+                    (a, drive, 1.),
+                    (drive, a, 1.),
+                    (b, b, 0.),
+                    (c, c, 0.),
+                    (b, c, 0.),
+                    (c, b, 0.),
+                ];
+                for (p, q, j, ohms) in [(a, b, series, r / 2.), (b, c, link, r), (b, c, other, r)] {
+                    if j < n {
+                        entries.extend([
+                            (p, j, 1.),
+                            (j, p, 1.),
+                            (q, j, -1.),
+                            (j, q, -1.),
+                            (j, j, -ohms),
+                        ]);
+                    }
+                }
+                let real = real_matrix_with_equations(n, &entries, RealSolveOp::Normal, backend);
+                let mut matrix = ComplexMatrix::from_real_structure(&real);
+                let mut rhs = vec![Complex64::default(); n];
+                rhs[drive] = one;
+                let block = [rhs.clone(), rhs.iter().map(|v| -v).collect()].concat();
+                for (load, susceptance) in [(1e-12, 1.), (1e-18, 99.), (1e-12, 0.)] {
+                    matrix.clear_values();
+                    for &(i, j, v) in &entries {
+                        matrix.add_real(i, j, v);
+                    }
+                    let split = Complex64::new(2., susceptance);
+                    let y = Complex64::new(if nodal { 1. } else { 0. }, susceptance) / r;
+                    for (i, j, sign) in [(b, b, 1.), (c, c, 1.), (b, c, -1.), (c, b, -1.)] {
+                        matrix.add(i, j, y * sign);
+                    }
+                    matrix.add_real(c, c, load);
+                    let expected = load / (one + load * (r / 2. + r / split));
+                    for transpose in [false, true] {
+                        let mut x = Vec::new();
+                        let mut both = Vec::new();
+                        if transpose {
+                            matrix.solve_transpose_into(&rhs, &mut x).unwrap();
+                            matrix
+                                .solve_many_transpose_into(&block, 2, &mut both)
+                                .unwrap();
+                        } else {
+                            matrix.solve_into(&rhs, &mut x).unwrap();
+                            matrix.solve_many_into(&block, 2, &mut both).unwrap();
+                        }
+                        for (v, i) in [
+                            (&x[..], expected),
+                            (&both[..n], expected),
+                            (&both[n..], -expected),
+                        ] {
+                            for (actual, want) in
+                                [(-v[drive], i), (v[series], i), (v[link], i / split)]
+                            {
+                                assert!(
+                                    (actual - want).norm() <= 1e-10 * want.norm(),
+                                    "{backend:?} {nodal} {transpose} {actual} != {want}"
+                                );
+                            }
+                        }
+                    }
+                }
             }
         }
     }
