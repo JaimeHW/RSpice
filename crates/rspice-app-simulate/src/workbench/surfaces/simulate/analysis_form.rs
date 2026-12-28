@@ -88,6 +88,9 @@ pub(super) struct TestFacts {
     pub(super) accuracy: AccuracyFacts,
     /// The test's transients, which a small-signal form's At row offers.
     pub(super) transients: Vec<TransientChoice>,
+    /// The folder a run makes for the Touchstone files the S-parameter form
+    /// asks for, by example, or why it cannot write them.
+    pub(super) touchstone_folder: Option<Result<String, &'static str>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -174,9 +177,15 @@ pub(super) fn form(
         AnalysisDraft::HarmonicBalance(setup) => {
             harmonic_balance::fields(ui, setup, names, policy, locale)
         }
-        AnalysisDraft::SParameter(setup) => {
-            s_parameter::fields(ui, setup, placed_rf_ports, names, policy, locale)
-        }
+        AnalysisDraft::SParameter(setup) => s_parameter::fields(
+            ui,
+            setup,
+            placed_rf_ports,
+            facts.touchstone_folder.as_ref(),
+            names,
+            policy,
+            locale,
+        ),
         AnalysisDraft::Pac(setup) | AnalysisDraft::Hbac(setup) => {
             pac::fields(ui, setup, names, policy, locale);
         }

@@ -209,13 +209,8 @@ const UNTITLED: &str = "untitled";
 fn touchstone_output_prefix(
     design_file: Option<&Path>,
 ) -> Result<(PathBuf, OsString), PreparationError> {
-    let named = |file: &Path| {
-        file.file_stem()
-            .filter(|stem| !stem.is_empty())
-            .map_or_else(|| OsString::from(UNTITLED), OsString::from)
-    };
     if cfg!(target_arch = "wasm32") {
-        let stem = design_file.map_or_else(|| OsString::from(UNTITLED), named);
+        let stem = design_file.map_or_else(|| OsString::from(UNTITLED), design_name);
         return Ok((PathBuf::from("."), stem));
     }
     let Some(file) = design_file else {
@@ -229,7 +224,31 @@ fn touchstone_output_prefix(
         .parent()
         .ok_or_else(|| PreparationError::new(PreparationStage::AnalysisPlan, NO_FOLDER))?;
     let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
-    Ok((folder, named(&file)))
+    Ok((folder, design_name(&file)))
+}
+
+/// The name the design in `file` gives the files it writes.
+fn design_name(file: &Path) -> OsString {
+    file.file_stem()
+        .filter(|stem| !stem.is_empty())
+        .map_or_else(|| OsString::from(UNTITLED), OsString::from)
+}
+
+/// The name of the folder the first run of the design in `design_file` makes
+/// beside it for its Touchstone files, for the form that asks for them.
+/// `None` in the browser, where each file is a download.
+///
+/// # Errors
+///
+/// Why a design not saved yet writes no file, and what to do.
+pub fn first_run_folder(design_file: Option<&Path>) -> Result<Option<String>, &'static str> {
+    if cfg!(target_arch = "wasm32") {
+        return Ok(None);
+    }
+    let name = design_name(design_file.ok_or(NO_FOLDER)?);
+    Ok(Some(
+        run_folder_name(&name, 1).to_string_lossy().into_owned(),
+    ))
 }
 
 /// Why a design not saved yet exports no Touchstone file, and what to do.

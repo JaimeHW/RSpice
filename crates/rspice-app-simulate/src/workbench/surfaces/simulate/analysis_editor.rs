@@ -1282,6 +1282,11 @@ fn test_facts(
             options_preset: model.sim_setup.options.preset_label(),
         };
     }
+    if matches!(draft, AnalysisDraft::SParameter(setup) if setup.touchstone_export) {
+        facts.touchstone_folder =
+            rspice_simulation::preparation::touchstone::first_run_folder(model.design_file())
+                .transpose();
+    }
     if draft.small_signal_at().is_some() {
         facts.transients = model
             .sim_setup

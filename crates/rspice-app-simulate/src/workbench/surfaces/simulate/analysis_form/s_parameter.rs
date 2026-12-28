@@ -9,8 +9,8 @@ use crate::simulation::placed_sources::PlacedRfPort;
 
 use super::{
     FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, action_line, choice_row,
-    design_name_row, field_advisory, input_row, property_row, quantity_input_row, sub_header,
-    sweep_point_field_label, switch_row,
+    design_name_row, field_advisory, field_note, input_row, property_row, quantity_input_row,
+    sub_header, sweep_point_field_label, switch_row,
 };
 use rspice_simulation_contract::design_names::DesignNameKind;
 
@@ -111,6 +111,7 @@ pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut SpDialogState,
     placed_rf_ports: &[PlacedRfPort],
+    touchstone_folder: Option<&Result<String, &'static str>>,
     names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
@@ -147,6 +148,17 @@ pub(super) fn fields(
         let mut version_idx = setup.touchstone_version_index();
         if choice_row(ui, "Version", &TOUCHSTONE_VERSION_LABELS, &mut version_idx) {
             setup.set_touchstone_version_index(version_idx);
+        }
+        match touchstone_folder {
+            Some(Ok(folder)) => field_note(
+                ui,
+                &format!(
+                    "Each run writes its files into a new folder beside the design, such as \
+                     {folder}."
+                ),
+            ),
+            Some(Err(reason)) => field_advisory(ui, reason),
+            None => {}
         }
     }
     sp_port_fields(ui, setup, placed_rf_ports, names)
