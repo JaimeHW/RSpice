@@ -618,6 +618,49 @@ fn escape_dismisses_an_open_popup_before_its_dialog() {
 }
 
 #[test]
+fn escape_closes_the_open_cell_of_a_table_before_the_dialog() {
+    use crate::widgets::table::{Cell, CellEditor, Column, DataTable, EditOutcome};
+
+    let ctx = Context::default();
+    crate::Theme::default().apply(&ctx);
+    let mut underlying = String::new();
+    let mut typed = String::from("1k");
+    let columns = [Column::name("Default", 140.0)];
+    // Whether the cell is open, and whether it takes the keyboard.
+    let mut draw = |open: Option<bool>, events: Vec<egui::Event>| {
+        let mut edited = None;
+        let (choice, _) = run_dialog(&ctx, raw_input(events), &mut underlying, false, |ui| {
+            edited = DataTable::new("cells", &columns, 1)
+                .editing(open.map(|focus| CellEditor {
+                    row: 0,
+                    column: 0,
+                    text: &mut typed,
+                    focus,
+                }))
+                .show(ui, |_| vec![Cell::text("1k").editable()])
+                .edited;
+        });
+        (choice, edited)
+    };
+    let escape = || vec![key_event(Key::Escape, Modifiers::NONE)];
+
+    let _ = draw(None, Vec::new());
+    let _ = draw(Some(true), Vec::new());
+    let _ = draw(Some(false), Vec::new());
+    assert_eq!(
+        draw(Some(false), escape()),
+        (DialogChoice::None, Some(EditOutcome::Cancel)),
+        "the first Escape is the cell's"
+    );
+    let _ = draw(None, Vec::new());
+    assert_eq!(
+        draw(None, escape()),
+        (DialogChoice::Cancelled, None),
+        "the next one is the dialog's"
+    );
+}
+
+#[test]
 fn unavailable_initial_focus_target_falls_back_to_modal_container() {
     let ctx = Context::default();
     crate::Theme::default().apply(&ctx);

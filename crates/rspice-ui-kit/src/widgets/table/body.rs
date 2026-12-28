@@ -1503,6 +1503,12 @@ impl DataTable<'_> {
             ui.memory_mut(|memory| memory.surrender_focus(id));
             return (Some(EditOutcome::Commit), onward);
         }
+        // A dialog takes Escape before the field sees it: the open cell
+        // closes first, and the dialog on the next press.
+        if response.has_focus() && crate::widgets::dialog::cancel_inline_edit(ui) {
+            ui.memory_mut(|memory| memory.surrender_focus(id));
+            return (Some(EditOutcome::Cancel), None);
+        }
         let outcome = response
             .lost_focus()
             .then(|| EditOutcome::of_lost_focus(ui));
