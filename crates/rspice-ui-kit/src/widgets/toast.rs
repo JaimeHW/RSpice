@@ -73,6 +73,8 @@ pub enum NotificationAction {
     OpenPublishedPage { page: usize },
     /// Open the Publish window, where a page that was not published says why.
     ShowPublishing,
+    /// Open Problems, with nothing filtered away, on what the notice says.
+    ShowInProblems,
 }
 
 impl NotificationAction {
@@ -87,6 +89,7 @@ impl NotificationAction {
             Self::Save => "Save",
             Self::OpenPublishedPage { .. } => "Open page",
             Self::ShowPublishing => "Publish\u{2026}",
+            Self::ShowInProblems => "Show in Problems",
         }
     }
 }

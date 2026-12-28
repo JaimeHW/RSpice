@@ -452,6 +452,18 @@ impl Model {
         );
     }
 
+    /// [`Self::report_failure`] of something Problems lists, which the notice
+    /// leads to.
+    pub fn report_listed_failure(&mut self, title: impl Into<String>, detail: impl Into<String>) {
+        self.report(
+            NoticeKind::Error,
+            title.into(),
+            detail.into(),
+            None,
+            NoticeOffer::ShowInProblems,
+        );
+    }
+
     /// [`Self::report_failure`], with the technical `cause` behind `detail`
     /// (what a file reader said) in the Console line only: the toast says
     /// what is wrong in the reader's terms and what to do.

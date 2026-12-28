@@ -872,7 +872,7 @@ fn refuse(
         notice.clone()
     };
     list_refusal(cx, place, said);
-    cx.model.report_failure(messages.text(title), notice);
+    cx.model.report_listed_failure(messages.text(title), notice);
 }
 
 /// Where a failure is: the line, from 1, and the file the deck includes that

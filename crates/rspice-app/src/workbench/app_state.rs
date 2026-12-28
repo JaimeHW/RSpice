@@ -385,6 +385,7 @@ impl AppState {
                 },
                 NoticeOffer::LocateModelFile => NotificationAction::LocateModelFile,
                 NoticeOffer::Save => NotificationAction::Save,
+                NoticeOffer::ShowInProblems => NotificationAction::ShowInProblems,
             };
             self.workbench.toasts.notify_with_action(
                 ctx,

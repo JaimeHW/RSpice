@@ -29,6 +29,8 @@ pub enum NoticeOffer {
     LocateModelFile,
     /// Save the project.
     Save,
+    /// Show Problems, where what the notice says is listed.
+    ShowInProblems,
 }
 
 /// One notice, and the Console line that keeps it.

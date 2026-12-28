@@ -231,6 +231,10 @@ pub(crate) fn follow_notification_action(
             workbench.outbox.push(Execute(ids::PUBLISH));
             false
         }
+        NotificationAction::ShowInProblems => {
+            workbench.show_problem_findings();
+            false
+        }
     }
 }
 
