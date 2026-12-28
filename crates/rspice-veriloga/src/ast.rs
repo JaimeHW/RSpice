@@ -3904,6 +3904,8 @@ pub enum DigitalRoutineKind {
 /// The value type of a routine argument, local or function result.
 #[derive(Debug, Clone)]
 pub struct DigitalRoutineType {
+    /// Resolved at the declaration, before routine analysis and lowering.
+    pub named: Option<Box<TypeRef>>,
     pub kind: DigitalRoutineValueKind,
     pub signedness: Signedness,
     pub range: Option<VectorRange>,

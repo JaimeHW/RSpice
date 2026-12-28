@@ -51,6 +51,7 @@ pub(crate) fn resolve(source: &mut SourceFile) -> crate::error::CompileResult<()
     }
     type_parameters::partition(source)?;
     let mut unit = Unit::collect(source)?;
+    unit.bind_routine_types()?;
     unit.enum_values = std::sync::Arc::new(unit.check()?);
     for item in &mut source.items {
         let (Item::Module(module) | Item::ConnectModule(module)) = item else {
@@ -429,6 +430,7 @@ impl Unit {
             &nettype.name,
             found_in.qualify(&target.name),
             data,
+            None,
         )
         .map(Some)
     }
@@ -623,6 +625,9 @@ impl BoundModule {
     /// Point each of `module`'s nettype nets at the resolution function its
     /// nettype names.
     fn apply_nets(&self, module: &mut Module) -> Result<(), SemanticError> {
+        for function in &mut module.digital_routines {
+            typedefs::bind_signature(function, self.types.as_deref(), &module.typedefs)?;
+        }
         module
             .digital_routines
             .extend(self.functions.iter().cloned());
@@ -706,6 +711,7 @@ impl ModuleScope<'_, '_> {
         &self,
         nettype: &NettypeDecl,
         data: Option<&SvPackedType>,
+        types: Option<&SvTypes>,
     ) -> Result<Option<NettypeResolver>, SemanticError> {
         let Some(target) = &nettype.resolution else {
             return Ok(None);
@@ -718,6 +724,7 @@ impl ModuleScope<'_, '_> {
                 &nettype.name,
                 scope.qualify(&target.name),
                 data,
+                None,
             )
             .map(Some);
         }
@@ -733,6 +740,7 @@ impl ModuleScope<'_, '_> {
                 &nettype.name,
                 target.name.clone(),
                 data,
+                types,
             )
             .map(Some);
         }
@@ -743,6 +751,7 @@ impl ModuleScope<'_, '_> {
                 &nettype.name,
                 scope.qualify(&target.name),
                 data,
+                None,
             )
             .map(Some),
             None => Err(nettype_error(
@@ -1064,6 +1073,7 @@ fn resolver_of(
     nettype: &str,
     qualified: SmolStr,
     data: Option<&SvPackedType>,
+    local_types: Option<&SvTypes>,
 ) -> Result<NettypeResolver, SemanticError> {
     let written = target.written();
     let refuse = |detail: String| {
@@ -1079,6 +1089,8 @@ fn resolver_of(
     let Declared::Routine(function) = declared else {
         return refuse(format!("is {}", declared.describe()));
     };
+    let mut function = function.clone();
+    typedefs::bind_signature(&mut function, local_types, &[])?;
     let result = match &function.kind {
         DigitalRoutineKind::Function(ty) => ty,
         DigitalRoutineKind::Task => return refuse("is a task, not a function".into()),
@@ -1128,7 +1140,7 @@ fn resolver_of(
     }
     Ok(NettypeResolver {
         name: qualified,
-        function: function.clone(),
+        function,
         span: target.span,
     })
 }

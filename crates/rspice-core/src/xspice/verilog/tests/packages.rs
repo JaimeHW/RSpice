@@ -458,6 +458,71 @@ endmodule
 }
 
 #[test]
+fn resolver_type_aliases_are_bound_where_the_function_is_declared() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package types;
+  typedef logic signed [3:0] word_t;
+  typedef word_t value_t;
+  function automatic word_t pick(input value_t d[]);
+    pick = 0;
+    foreach (d[i]) if (d[i] < pick) pick = d[i];
+  endfunction
+  nettype value_t low_t with pick;
+endpackage
+module top;
+  typedef bit [7:0] word_t;
+  function automatic word_t fold(input word_t d[]);
+    fold = d.size();
+    foreach (d[i]) fold = fold + d[i];
+  endfunction
+  nettype word_t sum_t with fold;
+  nettype types::word_t local_t with types::pick;
+  import types::low_t;
+  low_t low;
+  local_t alt;
+  sum_t sum;
+  assign low = -3;
+  assign low = 2;
+  assign alt = -5;
+  assign sum = 8'b1xz0_0001;
+  assign sum = 8'd3;
+  initial #1 $display("%0d %0d %0d",low,alt,sum);
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "-3 -5 134\n");
+}
+
+#[test]
+fn named_routine_signatures_require_a_visible_matching_type() {
+    for (declarations, reason) in [
+        (
+            "function automatic absent f(input logic d[]); f = 0; endfunction",
+            "does not name a visible data type",
+        ),
+        (
+            "function automatic t f(input logic d[]); f = 0; endfunction typedef logic t;",
+            "declared before use",
+        ),
+        (
+            "typedef bit t; function automatic t f(input t d[]); f = 0; endfunction",
+            "must return",
+        ),
+        (
+            "typedef bit t; function automatic logic f(input t d[]); f = 0; endfunction",
+            "same element type",
+        ),
+    ] {
+        let detail = refused(&format!(
+            "module top; {declarations} nettype logic test_t with f; test_t x; endmodule\n"
+        ));
+        assert!(detail.contains(reason), "{declarations}: {detail}");
+    }
+}
+
+#[test]
 fn integral_net_drivers_and_port_identity_are_checked_before_execution() {
     for (decl, reason) in [
         (

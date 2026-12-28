@@ -425,3 +425,106 @@ impl SvTypes {
         )
     }
 }
+
+/// A routine's named result and input types belong to the scope where
+/// the routine is declared. Only flat packed values fit the current ABI.
+fn resolve_signature<'a>(
+    function: &mut DigitalRoutine,
+    lookup: impl Fn(&TypeRef) -> Result<&'a SvPackedType, SemanticError>,
+) -> Result<(), SemanticError> {
+    let resolve = |ty: &mut DigitalRoutineType| {
+        let Some(target) = ty.named.take() else {
+            return Ok(());
+        };
+        let data = lookup(&target)?;
+        if data.aggregate.is_some() || data.enumeration.is_some() {
+            return Err(error(
+                "a routine typedef must denote a flat integral value".into(),
+                target.span,
+            ));
+        }
+        ty.kind = DigitalRoutineValueKind::Integral(data.integral);
+        ty.signedness = data.signedness;
+        ty.range = data.range.clone();
+        Ok(())
+    };
+    if let DigitalRoutineKind::Function(result) = &mut function.kind {
+        resolve(result)?;
+    }
+    for arg in &mut function.arguments {
+        resolve(&mut arg.ty)?;
+    }
+    Ok(())
+}
+
+pub(super) fn bind_signature(
+    function: &mut DigitalRoutine,
+    types: Option<&SvTypes>,
+    declarations: &[SvTypedef],
+) -> Result<(), SemanticError> {
+    resolve_signature(function, |target| {
+        if target.package.is_none()
+            && declarations
+                .iter()
+                .any(|decl| decl.name == target.name && decl.span.start >= target.span.start)
+        {
+            return Err(error(
+                format!("typedef `{}` must be declared before use", target.name),
+                target.span,
+            ));
+        }
+        types
+            .and_then(|types| types.aliases.get(target.written().as_str()))
+            .ok_or_else(|| missing(target))
+    })
+}
+
+impl Unit {
+    /// Close package signatures before checking even unused nettypes.
+    /// Only functions with a named type need a replacement.
+    pub(super) fn bind_routine_types(&mut self) -> Result<(), SemanticError> {
+        let mut bound = Vec::new();
+        for (package, declarations) in self
+            .packages
+            .iter()
+            .map(|(name, d)| (Some(name), d))
+            .chain(std::iter::once((None, &self.unit)))
+        {
+            let scope = package.map_or(Scope::Unit, |name| Scope::Package(name));
+            for (index, routine) in declarations.functions.iter().enumerate() {
+                if !matches!(&routine.kind, DigitalRoutineKind::Function(ty) if ty.named.is_some())
+                    && !routine.arguments.iter().any(|arg| arg.ty.named.is_some())
+                {
+                    continue;
+                }
+                let mut routine = routine.clone();
+                resolve_signature(&mut routine, |target| {
+                    let found = match &target.package {
+                        Some(p) => Some(self.scoped(p, &target.name, target.span)?),
+                        None => self.lookup(scope, &target.name, target.span)?,
+                    };
+                    let Some((owner, Declared::Typedef(alias))) = found else {
+                        return Err(missing(target));
+                    };
+                    if owner == scope && alias.span.start >= target.span.start {
+                        return Err(error(
+                            format!("typedef `{}` must be declared before use", alias.name),
+                            target.span,
+                        ));
+                    }
+                    let (_, data) = self.type_source(owner, alias)?;
+                    Ok(data)
+                })?;
+                bound.push((package.cloned(), index, routine));
+            }
+        }
+        for (package, index, routine) in bound {
+            let declarations = match package {
+                Some(name) => self.packages.get_mut(&name).expect("collected package"),
+                None => &mut self.unit,
+            };
+            declarations.functions[index] = routine;
+        }
+        Ok(())
+    }
+}

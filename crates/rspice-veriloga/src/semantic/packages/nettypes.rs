@@ -149,13 +149,13 @@ impl<'u> ModuleScope<'_, 'u> {
         match &nettype.data {
             NettypeData::Real => Ok(Definition::real(
                 nettype,
-                self.module_resolver(nettype, None)?,
+                self.module_resolver(nettype, None, types)?,
             )),
             NettypeData::Integral(data) => Definition::integral(
                 nettype,
                 data,
                 None,
-                self.module_resolver(nettype, Some(data))?,
+                self.module_resolver(nettype, Some(data), types)?,
             ),
             NettypeData::Alias(target) => {
                 if let Some(ty) = types.and_then(|t| t.aliases.get(target.written().as_str())) {
@@ -174,7 +174,7 @@ impl<'u> ModuleScope<'_, 'u> {
                         nettype,
                         ty,
                         None,
-                        self.module_resolver(nettype, Some(ty))?,
+                        self.module_resolver(nettype, Some(ty), types)?,
                     );
                 }
                 check_alias(nettype, depth)?;

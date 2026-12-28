@@ -29,6 +29,7 @@ pub(crate) fn matches_resolver_type(
     ty: &crate::ast::DigitalRoutineType,
 ) -> bool {
     let expected = crate::ast::DigitalRoutineType {
+        named: None,
         kind: crate::ast::DigitalRoutineValueKind::Integral(data.integral),
         signedness: data.signedness,
         range: data.range.clone(),

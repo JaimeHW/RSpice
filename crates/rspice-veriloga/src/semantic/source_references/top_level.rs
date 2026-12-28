@@ -171,6 +171,7 @@ impl Resolver {
                 None => None,
             };
             Ok(DigitalRoutineType {
+                named: None,
                 kind: ty.kind,
                 signedness: ty.signedness,
                 range,

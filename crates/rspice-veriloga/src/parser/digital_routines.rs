@@ -416,6 +416,7 @@ impl Parser<'_> {
         };
         self.advance();
         Some(DigitalRoutineType {
+            named: None,
             kind,
             signedness,
             range: None,
@@ -426,9 +427,18 @@ impl Parser<'_> {
     /// keyword type.
     fn parse_routine_argument_type(&mut self) -> Result<DigitalRoutineType, ParseError> {
         let span = self.current_span();
+        if self.language == SourceLanguage::SystemVerilog && self.named_port_type_follows() {
+            return Ok(DigitalRoutineType {
+                named: Some(Box::new(self.parse_type_ref()?)),
+                kind: DigitalRoutineValueKind::Reg,
+                signedness: Signedness::Unsigned,
+                range: None,
+            });
+        }
         if let Some(ty) = self.take_sv_variable_type() {
             let (signedness, range) = self.sv_integral_shape(ty, span)?;
             return Ok(DigitalRoutineType {
+                named: None,
                 kind: DigitalRoutineValueKind::Integral(ty),
                 signedness,
                 range,
@@ -441,6 +451,7 @@ impl Parser<'_> {
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
         Ok(DigitalRoutineType {
+            named: None,
             kind: DigitalRoutineValueKind::Reg,
             signedness,
             range,
@@ -495,6 +506,8 @@ impl Parser<'_> {
                 self.advance();
                 current = Some((direction, self.parse_routine_argument_type()?));
             } else if current.is_none()
+                || (self.language == SourceLanguage::SystemVerilog
+                    && self.named_port_type_follows())
                 || self.packed_variable_declaration()
                 || (self.language == SourceLanguage::SystemVerilog
                     && matches!(
@@ -875,6 +888,7 @@ fn type_arguments(
                 return true;
             };
             arguments[index].ty = DigitalRoutineType {
+                named: None,
                 kind,
                 signedness: Signedness::Signed,
                 range: None,
@@ -908,6 +922,7 @@ fn type_arguments(
                 return true;
             };
             arguments[index].ty = DigitalRoutineType {
+                named: None,
                 kind: if time {
                     DigitalRoutineValueKind::Time
                 } else {
