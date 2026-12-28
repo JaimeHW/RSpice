@@ -101,14 +101,17 @@ fn dynamic_coordinates_shadow_module_constants_in_reads_and_writes() {
 }
 
 #[test]
-fn two_state_row_updates_and_task_results_write_the_selected_storage() {
+fn two_state_row_updates_and_routine_arguments_keep_the_selected_storage() {
     let source = r#"module m;
         bit [1:0][3:0] data;
-        logic [3:0] old, next, invalid;
+        logic [3:0] old, next, invalid, copied;
         integer i;
         task automatic transfer(output logic [3:0] dst, inout logic [3:0] src);
             dst=src; src=src+1;
         endtask
+        function automatic logic [3:0] sample(inout logic [3:0] src);
+            sample=src; src=1;
+        endfunction
         initial begin
             data=8'h23; i=0;
             old=data[i++]++;
@@ -116,11 +119,12 @@ fn two_state_row_updates_and_task_results_write_the_selected_storage() {
             transfer(data[1], data[0]);
             i=2;
             invalid=data[i]++;
+            copied=sample(data[i]);
         end
     endmodule"#;
     assert_eq!(
-        execute(source, ["data", "old", "next", "invalid"]),
-        ["01000101", "0011", "0011", "0000"]
+        execute(source, ["data", "old", "next", "invalid", "copied"]),
+        ["01000101", "0011", "0011", "0000", "0000"]
     );
 }
 
