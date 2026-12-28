@@ -343,7 +343,7 @@ fn run_hbnoise(
             power,
             share_pct: output_power
                 .filter(|total| *total > 0.0)
-                .map_or(0.0, |total| 100.0 * power / total),
+                .map_or(0.0, |total| (100.0 * power / total).min(100.0)),
         });
         contributors.insert(name, values);
     }

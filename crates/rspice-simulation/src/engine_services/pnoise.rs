@@ -337,7 +337,7 @@ fn contributor_percentages_with_abort(
         percentages.push((
             name.clone(),
             if total > 0.0 {
-                100.0 * share / total
+                (100.0 * share / total).min(100.0)
             } else {
                 0.0
             },
