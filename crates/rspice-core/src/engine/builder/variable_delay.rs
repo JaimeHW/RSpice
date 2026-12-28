@@ -274,7 +274,7 @@ impl CodeModel for VariableDelay {
         if !output_port.eq_ignore_ascii_case("out") {
             return Vec::new();
         }
-        let phase = crate::engine::delay_phase(frequency, ctx.input("delay"));
+        let phase = crate::numerics::delay_phase(frequency, ctx.input("delay"));
         vec![("in".to_string(), Complex64::from_polar(1.0, phase))]
     }
 }

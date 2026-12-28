@@ -13,6 +13,7 @@ use crate::device::semiconductor::{
     BJT_DYNAMIC_CHARGE_COUNT, BJT_EXTERNAL_STATE_DIM, BJT_INTERNAL_STATE_DIM, BjtChargeSnapshot,
 };
 use crate::device::{MatrixStamper, NonlinearDevice};
+use crate::numerics::delay_phase;
 use crate::solver::{ComplexMatrix, SolverError, StaticMatrix};
 use crate::{CircuitData, Complex64, Netlist, NodeId, Value};
 use std::collections::VecDeque;
@@ -115,19 +116,6 @@ impl SmallSignalFrequency {
             hertz: omega / (2.0 * PI),
         }
     }
-}
-
-/// Argument of exp(-jωτ). Reduce the high and low halves of the cycle
-/// count separately before converting to radians.
-pub(crate) fn delay_phase(frequency: Value, delay: Value) -> Value {
-    let cycles = frequency * delay;
-    // Even an exact product of two f64s has at most 106 significant bits.
-    // An overflowing product of finite operands is therefore integral.
-    if delay == 0.0 || (cycles.is_infinite() && frequency.is_finite() && delay.is_finite()) {
-        return 0.0;
-    }
-    let tail = frequency.mul_add(delay, -cycles);
-    -std::f64::consts::TAU * ((cycles - cycles.round()) + (tail - tail.round()))
 }
 
 /// Physical Verilog-A identity of a frequency-domain small-signal operator.

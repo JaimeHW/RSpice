@@ -358,7 +358,7 @@ fn tline_ac_impedances_uncached(
     let alpha = db_to_log_amplitude("a", tline_attenuation(ctx)?)? / 2.0;
     let gamma_l = Complex64::new(
         alpha * length,
-        -crate::engine::delay_phase(frequency, length / C0),
+        -crate::numerics::delay_phase(frequency, length / C0),
     );
     let z = Complex64::new(impedance, 0.0);
     finite_two_port_impedances(
@@ -597,7 +597,7 @@ fn cpline_ac_impedances_uncached(
     let ero = cpline_odd_permittivity(ctx)?;
     let ae_log = db_to_log_amplitude("ae", cpline_even_attenuation(ctx)?)?;
     let ao_log = db_to_log_amplitude("ao", cpline_odd_attenuation(ctx)?)?;
-    let phase = |er: Value| -crate::engine::delay_phase(frequency, length / C0 * er.sqrt());
+    let phase = |er: Value| -crate::numerics::delay_phase(frequency, length / C0 * er.sqrt());
     let arg_e = Complex64::new(ae_log * length / 2.0, phase(ere));
     let arg_o = Complex64::new(ao_log * length / 2.0, phase(ero));
     let ze_c = Complex64::new(ze, 0.0);

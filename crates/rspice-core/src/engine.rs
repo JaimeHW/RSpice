@@ -43,7 +43,6 @@
 //! in. Every driver is now a sibling.
 
 mod ac;
-pub(crate) use ac::delay_phase;
 mod analog_tasks;
 mod analysis_capability;
 pub use analysis_capability::{
