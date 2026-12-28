@@ -393,6 +393,16 @@ fn search(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     if changed {
         edit(cx, OptimizationEdit::SetStopWhenMet(stop));
     }
+    if setup.stop_when_met
+        && let Some(goal) = setup.endless_goal()
+    {
+        let sentence = format!(
+            "This run has a {} goal, which is never met, so the run goes on until the search \
+             settles or its steps are used.",
+            goal.kind.label()
+        );
+        let _ = page_kit::note_line(ui, &sentence, page_kit::Tone::Dim);
+    }
 }
 
 /// The variables the run tunes, as the Variables page holds them.
