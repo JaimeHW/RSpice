@@ -433,6 +433,27 @@ pub(super) struct OutputProjection {
 }
 
 impl OutputProjection {
+    /// A port's source drives its plane through a series resistor. When
+    /// the resistor has no branch row, an unloaded internal node still
+    /// gives its voltage drop from the source current. Otherwise let the
+    /// ordinary branch path read the realized circuit.
+    pub(super) fn read_port(
+        &mut self,
+        matrix: &ComplexMatrix,
+        circuit: &CircuitData,
+        output: [usize; 2],
+        source: &str,
+        solution: &[Complex64],
+        rhs: &[Complex64],
+    ) -> Complex64 {
+        if self.path.is_none()
+            && let Some(path) = unloaded_port(matrix, circuit, output, source)
+        {
+            self.path = Some(path);
+        }
+        self.read(matrix, circuit, output, solution, rhs)
+    }
+
     /// For a weakly loaded differential port, driving one ampere into
     /// the adjoint can send nearly all of it down the measured branch.
     /// The remainder is then lost in KCL. For a path of branch rows s,
@@ -645,6 +666,56 @@ fn impedance_step(
             sign,
         },
     ))
+}
+
+/// The private node q has V(q) − V(n) = b_s and
+/// G (V(q) − V(p)) + I_s = b_q. Validate both equations before using
+/// V(p) − V(n) = b_s + (I_s − b_q) / G.
+fn unloaded_port(
+    matrix: &ComplexMatrix,
+    circuit: &CircuitData,
+    [p, n]: [usize; 2],
+    source: &str,
+) -> Option<Vec<BranchVoltage>> {
+    let p = p.checked_sub(1)?;
+    let row = circuit
+        .get_branch_matrix_index(circuit.get_branch_by_name(source)?)
+        .checked_sub(1)?;
+    let (q, step) = impedance_step(matrix, circuit.num_nodes(), n.checked_sub(1)?, row)?;
+    if step.sign != -1. || step.impedance != Complex64::default() || q == p {
+        return None;
+    }
+    let (mut g, mut other, mut incidence) = (0., 0., 0.);
+    for (col, value) in matrix.row_entries(q).ok()? {
+        if value == Complex64::default() {
+            continue;
+        }
+        if value.im != 0. {
+            return None;
+        }
+        match col {
+            i if i == q => g = value.re,
+            i if i == p => other = value.re,
+            i if i == row => incidence = value.re,
+            _ => return None,
+        }
+    }
+    let z = g.recip();
+    if !(g > 0. && z.is_finite() && g == -other && incidence == 1.) {
+        return None;
+    }
+    Some(vec![
+        BranchVoltage {
+            row,
+            impedance: z.into(),
+            sign: 1.,
+        },
+        BranchVoltage {
+            row: q,
+            impedance: Complex64::default(),
+            sign: -z,
+        },
+    ])
 }
 
 /// Walk incident branch rows only. Each sweep point shares one output

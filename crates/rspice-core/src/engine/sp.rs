@@ -17,6 +17,7 @@ use crate::netlist::AnalysisCommand;
 use crate::solver::ComplexMatrix;
 use crate::{Complex64, Netlist, Value};
 
+use super::transfer::{OutputProjection, cancellation};
 use super::{Engine, SimulationError};
 
 /// One authored `.SP` card's complete typed result.
@@ -284,6 +285,7 @@ impl Engine {
                 )?;
                 let mut matrix = SMatrix::new(frequency, count);
                 let mut voltages = Vec::with_capacity(count);
+                let mut projections = Vec::new();
                 for (column, excitation) in excitations.iter().enumerate() {
                     if abort.is_aborted() {
                         return Err(SimulationError::Aborted);
@@ -300,8 +302,28 @@ impl Engine {
                         })
                     };
                     voltages.clear();
-                    for &(positive, negative) in &nodes {
-                        voltages.push(voltage(positive)? - voltage(negative)?);
+                    for (index, &(positive, negative)) in nodes.iter().enumerate() {
+                        let (p, n) = (voltage(positive)?, voltage(negative)?);
+                        let measured = if positive != 0
+                            && negative != 0
+                            && positive != negative
+                            && cancellation(p, n)
+                        {
+                            if projections.is_empty() {
+                                projections.resize_with(count, OutputProjection::default);
+                            }
+                            projections[index].read_port(
+                                ac_workspace,
+                                ac_point,
+                                [positive, negative],
+                                &ports[index].source_name,
+                                &solution,
+                                excitation.rhs(),
+                            )
+                        } else {
+                            p - n
+                        };
+                        voltages.push(measured);
                     }
                     let values = s_column_from_port_voltages(&voltages, column, &terminations)
                         .map_err(map_wave_error)?;

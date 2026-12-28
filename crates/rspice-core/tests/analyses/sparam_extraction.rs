@@ -472,6 +472,43 @@ fn nonpositive_port_impedance_is_refused_while_parsing() {
 }
 
 #[test]
+fn differential_ports_keep_reciprocity_below_the_common_mode_roundoff() {
+    // The ground path is in parallel with R2. It and R3 leave 5H/3
+    // between the two ports. Exercise both nodal and branch terminations.
+    for (kind, h, z1, z2, other, sign) in [
+        ("V", 1e9, 1f64, 1f64, "c d", 1.),
+        ("V", 1e18, 50., 75., "c d", 1.),
+        ("P", 1e22, 50., 75., "d c", -1.),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "Differential bridge\n{kind}1 a b 0 portnum=1 z0={z1}\n{kind}2 {other} 0 portnum=2 z0={z2}\n\
+             R2 a c {h:e}\nR3 b d {h:e}\nR5 a 0 {h:e}\nR6 c 0 {h:e}\n.end\n"
+        ))
+        .unwrap();
+        let run = Engine::default()
+            .run_sp_over_grid_with_abort(&netlist, &[1.], false, &NoAbort)
+            .unwrap();
+        let expected = sign * 2. * (z1 * z2).sqrt() / (z1 + z2 + 5. * h / 3.);
+        let point = &run.scattering.data[0];
+        for gain in [point.get(1, 2), point.get(2, 1)] {
+            assert!((gain / expected - 1.).norm() < 1e-9, "{gain} vs {expected}");
+        }
+    }
+}
+
+#[test]
+fn a_matched_floating_port_retains_the_applied_drive() {
+    let netlist = Netlist::parse(
+        "Matched port\nV1 a b 0 portnum=1 z0=1\nVS a m 0\nR1 m b 1\nH1 b 0 VS 1e18\n.end\n",
+    )
+    .unwrap();
+    let run = Engine::default()
+        .run_sp_over_grid_with_abort(&netlist, &[1.], false, &NoAbort)
+        .unwrap();
+    assert!(run.scattering.data[0].s11().norm() < 1e-12);
+}
+
+#[test]
 fn reciprocal_three_port_stays_symmetric_under_unequal_references() {
     // Theory: power-wave S and its transpose are both functions of D Y D, which
     // is symmetric whenever Y is, so reciprocity survives unequal z0.
