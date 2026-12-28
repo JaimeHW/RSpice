@@ -216,10 +216,14 @@ fn xspice_tline_ac_partials_match_official_hyperbolic_impedances() {
 
 #[test]
 fn xspice_tline_transient_uses_delayed_remote_history_after_time_of_flight() {
+    check_tline_history(1.0e-9);
+    check_tline_history(2.0_f64.powi(-54));
+}
+
+fn check_tline_history(delay: f64) {
     let model = rspice_core::xspice::models::GenericTransmissionLine;
     let mut ctx = CmContext::new();
     let impedance = 50.0;
-    let delay = 1.0e-9;
     ctx.analysis = AnalysisType::Transient;
     ctx.set_param("l", delay * 299_792_458.0);
     ctx.set_param("z", impedance);
@@ -235,7 +239,7 @@ fn xspice_tline_transient_uses_delayed_remote_history_after_time_of_flight() {
     assert!((ctx.output("in") - 3.5).abs() < 1.0e-12);
     assert!((ctx.output("out") - 2.5).abs() < 1.0e-12);
 
-    ctx.time = 0.5e-9;
+    ctx.time = 0.5 * delay;
     ctx.set_input_analog("V1sens", 4.0);
     ctx.set_input_analog("V2sens", 8.0);
     ctx.set_input_analog("in", 0.03);
@@ -244,7 +248,7 @@ fn xspice_tline_transient_uses_delayed_remote_history_after_time_of_flight() {
         .evaluate(&mut ctx)
         .expect("tline records pre-flight history sample");
 
-    ctx.time = 1.5e-9;
+    ctx.time = 1.5 * delay;
     ctx.set_input_analog("V1sens", 20.0);
     ctx.set_input_analog("V2sens", 30.0);
     ctx.set_input_analog("in", 0.07);
@@ -335,9 +339,13 @@ fn xspice_cpline_ac_solves_beside_idle_port_sources_near_resonance() {
 
 #[test]
 fn xspice_cpline_transient_uses_delayed_even_odd_modal_history() {
+    check_cpline_history(1.0e-9);
+    check_cpline_history(2.0_f64.powi(-54));
+}
+
+fn check_cpline_history(delay: f64) {
     let model = rspice_core::xspice::models::CoupledTransmissionLine;
     let mut ctx = CmContext::new();
-    let delay = 1.0e-9;
     ctx.analysis = AnalysisType::Transient;
     ctx.set_param("l", delay * 299_792_458.0);
     ctx.set_param("ze", 80.0);
@@ -369,7 +377,7 @@ fn xspice_cpline_transient_uses_delayed_even_odd_modal_history() {
         );
     }
 
-    ctx.time = 0.5e-9;
+    ctx.time = 0.5 * delay;
     for (name, value) in [
         ("p1s", 4.0),
         ("p2s", 8.0),
@@ -386,7 +394,7 @@ fn xspice_cpline_transient_uses_delayed_even_odd_modal_history() {
         .evaluate(&mut ctx)
         .expect("cpline records pre-flight history sample");
 
-    ctx.time = 1.5e-9;
+    ctx.time = 1.5 * delay;
     for (name, value) in [
         ("p1s", 20.0),
         ("p2s", 30.0),
