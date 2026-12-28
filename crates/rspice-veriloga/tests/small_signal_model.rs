@@ -427,6 +427,10 @@ fn scaled_source_paths_keep_their_polarity_and_copy_count() {
         ("2*x-ddt(x)*a*a*a*b*b*b", 2. - j),
         ("ddt(x*a*a*(-b)*b)+x", 1. - j),
         ("x*b*b*b*a*a*a+ddt(x)", 1. + j),
+        ("(x+2*ddt(x))*a*a*a*b*b*b", 1. + 2. * j),
+        ("(ddt(x)-3*ddt(x))*a*a*a*b*b*b", -2. * j),
+        ("ddt(x*a*a*a+2*x*a*a*a)*b*b*b", 3. * j),
+        ("ddt(ddt(x)*a*a*a+2*ddt(x)*a*a*a)*b*b*b", 3. * j * j),
         ("ddt(x*(a*a))*b*b", j * 0.),
     ] {
         for source in ["ac_stim()", "white_noise(1)"] {
@@ -778,6 +782,18 @@ fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
             1.,
         ),
         ("I(p,q)<+ddt(V(p,q))*b*b*b*a*a*a;", j, 1.),
+        (
+            "x=V(p,q); I(p,q)<+(ddt(x)+2*ddt(x))*a*a*a*b*b*b;",
+            3. * j,
+            3.,
+        ),
+        ("x=V(p,q); I(p,q)<+ddt((x-2*x)*a*a*a)*b*b*b;", -j, -1.),
+        (
+            "x=V(p,q); I(p,q)<+ddt((ddt(x)+2*x)*a*a*a)*b*b*b;",
+            j * j + 2. * j,
+            2.,
+        ),
+        ("x=ddt(V(p,q)); I(p,q)<+(x-3*x)*b*b*b*a*a*a;", -2. * j, -2.),
         ("I(p,q)<+ddt(V(p,q)*a*a*a)*b*b*b;", j, 1.),
         ("I(p,q)<+ddt(V(p,q)*b*b*b)*a*a*a;", j, 1.),
         ("x=ddt(V(p,q)); I(p,q)<+x*a*a*a*b*b*b;", j, 1.),

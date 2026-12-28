@@ -201,6 +201,7 @@ impl ProductTrace {
         let mut pairs = Vec::new();
         let mut paths = Vec::new();
         let mut pending = Vec::new();
+        let mut sites = Vec::new();
         // Reused assignments can describe exponentially many paths. Stay
         // linear in the tape and destinations or retain ordinary probing.
         let mut budget = 4 * (cuts.len() + terminals.len() + self.sums.len());
@@ -211,19 +212,39 @@ impl ProductTrace {
             .collect::<Option<rustc_hash::FxHashMap<_, _>>>()?;
         for (entry, result, sign) in terminals {
             let mut restore = false;
-            pending.push((result, sign));
-            while let Some((term, sign)) = pending.pop() {
+            // Descend from the destination. A sum forks the path but
+            // shares the operators and gains between it and the entry.
+            pending.push((result, sign, ScaledValue::new(1.), 0));
+            while let Some((term, sign, scale, depth)) = pending.pop() {
                 budget = budget.checked_sub(1)?;
+                sites.truncate(depth);
                 match term {
+                    Factor::Slope(value, _) if depth != 0 => {
+                        let gain = value.multiply(scale);
+                        if !gain.is_finite() {
+                            return None;
+                        }
+                        if !gain.is_zero() {
+                            budget = budget.checked_sub(depth)?;
+                            paths.push(DirectCascade {
+                                entry,
+                                sites: sites.iter().rev().copied().collect(),
+                                gain,
+                                sign,
+                            });
+                        }
+                    }
                     Factor::Slope(value, wide) if sources.is_some() => {
-                        direct.push([value, ScaledValue::new(sign)]);
+                        direct.push([value.multiply(scale), ScaledValue::new(sign)]);
                         restore |= wide;
                     }
                     Factor::Slope(..) | Factor::Scalar(0.) => {}
-                    Factor::Sum(index) => {
+                    Factor::Sum(index, weight, wide) => {
                         let (left, right, polarity) = self.sums[index];
-                        pending.push((right, sign * polarity));
-                        pending.push((left, sign));
+                        let scale = scale.multiply(weight);
+                        restore |= depth == 0 && wide;
+                        pending.push((right, sign * polarity, scale, depth));
+                        pending.push((left, sign, scale, depth));
                     }
                     Factor::Action {
                         stage,
@@ -233,34 +254,21 @@ impl ProductTrace {
                         if gain.is_zero() {
                             continue;
                         }
+                        let source = self.stages[stage];
+                        let weight = segment.multiply(scale);
                         if flat.is_some() {
-                            let source = self.stages[stage];
-                            let weight = segment.multiply_binary64(sign);
-                            if source.previous.is_some()
-                                || source.wide
-                                || !weight.is_normal()
-                                || !sites_by_slot.contains_key(&source.site)
-                            {
+                            let Factor::Slope(input, false) = source.input else {
+                                return None;
+                            };
+                            let weight = weight.multiply_binary64(sign);
+                            if !weight.is_normal() || !sites_by_slot.contains_key(&source.site) {
                                 return None;
                             }
-                            pairs.push((source.input.binary64(), weight));
-                            continue;
+                            pairs.push((input.binary64(), weight));
+                        } else {
+                            sites.push(*sites_by_slot.get(&source.site)?);
+                            pending.push((source.input, sign, weight, sites.len()));
                         }
-                        let mut sites = Vec::new();
-                        let mut cursor = Some(stage);
-                        while let Some(i) = cursor {
-                            budget = budget.checked_sub(1)?;
-                            let link = self.stages[i];
-                            sites.push(*sites_by_slot.get(&link.site)?);
-                            cursor = link.previous;
-                        }
-                        sites.reverse();
-                        paths.push(DirectCascade {
-                            entry,
-                            sites,
-                            gain,
-                            sign,
-                        });
                     }
                     _ => return None,
                 }
@@ -296,9 +304,7 @@ impl ProductTrace {
 #[derive(Clone, Copy)]
 struct Stage {
     site: DirectSite,
-    previous: Option<usize>,
-    input: ScaledValue,
-    wide: bool,
+    input: Factor,
 }
 
 #[derive(Clone, Copy)]
@@ -310,7 +316,7 @@ enum Factor {
         gain: ScaledValue,
         segment: ScaledValue,
     },
-    Sum(usize),
+    Sum(usize, ScaledValue, bool),
     Primal,
     // Keep the stack position of an opaque variable until its consumer
     // can prove it is only a primal argument of a differentiated site.
@@ -348,7 +354,12 @@ impl Factor {
             }
             Self::Primal | Self::Unknown => Some(self),
             Self::Scalar(v) => Some(Self::Scalar(if divide { v / x } else { v * x })),
-            Self::Sum(_) => None,
+            Self::Sum(index, gain, wide) => {
+                let gain = scale(gain);
+                let wide = wide || !gain.is_regular();
+                *lost |= wide;
+                Some(Self::Sum(index, gain, wide))
+            }
         }
     }
 
@@ -420,9 +431,10 @@ fn direct_product(
             PushVariable(i) => {
                 let value = slots.get(i).copied().flatten();
                 if let Some(Action { stage, .. }) = value
-                    && stages[stage].wide
+                    && let Slope(input, true) = stages[stage].input
+                    && !input.is_zero()
                 {
-                    emit(stages[stage].site, stages[stage].input);
+                    emit(stages[stage].site, input);
                 }
                 Some(value.unwrap_or(Unknown))
             }
@@ -441,9 +453,19 @@ fn direct_product(
             Add | Sub if stack.len() >= 2 => {
                 let right = stack.pop()?;
                 let left = stack.pop()?;
-                let index = sums.len();
-                sums.push((left, right, if matches!(op, Sub) { -1. } else { 1. }));
-                Some(Sum(index))
+                let subtract = matches!(op, Sub);
+                match (left, right) {
+                    (Scalar(a), Scalar(b)) => Some(Scalar(if subtract { a - b } else { a + b })),
+                    (Slope(a, aw), Slope(b, bw)) => {
+                        let gain = a.plus(if subtract { b.negated() } else { b });
+                        Some(Slope(gain, aw || bw || !gain.is_regular()))
+                    }
+                    _ => {
+                        let index = sums.len();
+                        sums.push((left, right, if subtract { -1. } else { 1. }));
+                        Some(Sum(index, ScaledValue::new(1.), false))
+                    }
+                }
             }
             Neg => match stack.pop() {
                 Some(Scalar(x)) => Some(Scalar(-x)),
@@ -495,7 +517,7 @@ fn direct_product(
                 stack.truncate(stack.len().saturating_sub(following));
                 let value = stack.pop();
                 stack.truncate(stack.len().saturating_sub(preceding));
-                let (previous, gain, wide) = match value {
+                let gain = match value {
                     Some(Scalar(0.)) => {
                         stack.push(Slope(ScaledValue::new(0.), false));
                         continue;
@@ -505,9 +527,10 @@ fn direct_product(
                         if wide {
                             emit(site, gain);
                         }
-                        (None, gain, wide)
+                        *lost |= wide;
+                        gain
                     }
-                    Some(Action { stage, gain, .. }) => (Some(stage), gain, false),
+                    Some(Action { gain, .. } | Sum(_, gain, _)) => gain,
                     _ => {
                         stack.clear();
                         continue;
@@ -516,9 +539,7 @@ fn direct_product(
                 let stage = stages.len();
                 stages.push(Stage {
                     site,
-                    previous,
-                    input: gain,
-                    wide,
+                    input: value?,
                 });
                 Some(Action {
                     stage,
