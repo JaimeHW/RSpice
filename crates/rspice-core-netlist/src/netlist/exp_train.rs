@@ -45,6 +45,43 @@ pub struct ExpTrain {
     burst_shift: Value,
 }
 
+/// A pulse at row j, column i has offset j * spacing + i * period.
+/// LTspice adds the pulses, so its two independent axes are interchangeable.
+#[derive(Clone, Copy)]
+struct PulseGrid {
+    spacing: Value,
+    rows: u64,
+    period: Value,
+    columns: u64,
+}
+
+impl PulseGrid {
+    fn offset(self, row: u64, column: u64) -> Value {
+        row as Value * self.spacing + column as Value * self.period
+    }
+
+    fn latest(self, time: Value, td: Value) -> Option<Value> {
+        if time < td {
+            return None;
+        }
+        let last = latest_index(time, td, self.spacing, false).min(self.rows - 1);
+        let mut recent = td;
+        for row in (0..=last).rev() {
+            if td + self.offset(row, self.columns - 1) <= recent {
+                break;
+            }
+            let offset = row as Value * self.spacing;
+            let column =
+                latest_offset_index(time, td, offset, self.period, false).min(self.columns - 1);
+            recent = recent.max(td + self.offset(row, column));
+            if time == recent {
+                break;
+            }
+        }
+        Some(recent)
+    }
+}
+
 impl ExpTrain {
     /// `timing` is `[TD1, TAU1, TD2, TAU2, PERIOD]`. A count or spacing that
     /// repeats nothing leaves a single pulse, as the simulator named does;
@@ -275,7 +312,166 @@ impl ExpTrain {
         (value, slope)
     }
 
+    fn grid(&self, transpose: bool) -> PulseGrid {
+        let spacing = self.burst.unwrap_or(0.0);
+        let count = self.pulses.unwrap_or(u64::MAX);
+        if transpose
+            && self.dialect == ExpTrainDialect::Ltspice
+            && spacing > 0.0
+            && spacing < self.period
+        {
+            return PulseGrid {
+                spacing: self.period,
+                rows: count,
+                period: spacing,
+                columns: u64::MAX,
+            };
+        }
+        PulseGrid {
+            spacing,
+            rows: if spacing > 0.0 { u64::MAX } else { 1 },
+            period: self.period,
+            columns: count,
+        }
+    }
+
+    // Keep ordinary short tails on the direct path. Widely separated absolute
+    // onsets, long time constants and overlapping bursts can keep many pulses
+    // in flight even before the first requested sample.
+    fn long_ltspice_history(&self, time: Value) -> bool {
+        const DIRECT: Value = 128.0;
+        let age = time - self.first_edge();
+        if self.period <= 0.0 || age <= 0.0 {
+            return false;
+        }
+        let count = self.pulses.unwrap_or(u64::MAX) as Value;
+        let span = (self.td1 - self.td2).abs()
+            + SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
+        let active = age.min(span);
+        if let Some(burst) = self.burst {
+            return (count * self.period > burst && age > DIRECT * burst)
+                || (1.0 + active / burst) * count.min(1.0 + active / self.period) > DIRECT;
+        }
+        count > DIRECT && active > DIRECT * self.period
+    }
+
+    /// Group complete trains into rectangles. Only rows crossed by an onset
+    /// need separate treatment. Each rectangle's decay separates into two
+    /// geometric sums, one over pulses and one over bursts.
+    fn summed_ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        let grid = self.grid(true);
+        let tail = grid.offset(0, grid.columns - 1);
+        let onsets = [self.td1, self.td2].map(|td| {
+            let end = |offset| {
+                let first = td + offset;
+                if time < first || (left && time == first) {
+                    0
+                } else {
+                    latest_offset_index(time, td, offset, grid.spacing, left)
+                        .saturating_add(1)
+                        .min(grid.rows)
+                }
+            };
+            (td, end(tail), end(0.0))
+        });
+        let trains = onsets[0].2.max(onsets[1].2);
+        let mut row = 0;
+        let (mut shape, mut slope) = (0.0, 0.0);
+        while row < trains {
+            let mut end = trains;
+            let [rises, falls] = onsets.map(|(td, complete, reached)| {
+                if row >= reached {
+                    return 0;
+                }
+                if row < complete {
+                    end = end.min(complete);
+                    return grid.columns;
+                }
+                end = row + 1;
+                let offset = grid.offset(row, 0);
+                latest_offset_index(time, td, offset, grid.period, left)
+                    .saturating_add(1)
+                    .min(grid.columns)
+            });
+            let rows = (end - row) as Value;
+            let common = rises.min(falls);
+            let extra = rises.max(falls) - common;
+            let log_decay = |edge: Value, tau: Value, columns: u64| {
+                if tau <= 0.0 {
+                    return Value::NEG_INFINITY;
+                }
+                -(time - edge) / tau
+                    + log_mean_decay(grid.period / tau, columns as Value)
+                    + log_mean_decay(grid.spacing / tau, rows)
+            };
+            if common != 0 {
+                let offset = grid.offset(end - 1, common - 1);
+                let (r, f) = (self.td1 + offset, self.td2 + offset);
+                let size = rows * common as Value;
+                let a = log_decay(r, self.tau1, common);
+                let b = log_decay(f, self.tau2, common);
+                let rise = size * a.exp();
+                let fall = size * b.exp();
+                // A paired pulse has no constant term. Resolve close time
+                // constants before subtracting two potentially huge tails.
+                let close = self.tau1 > 0.0
+                    && (self.tau2 - self.tau1).abs() <= 0.25 * self.tau1
+                    && a.is_finite()
+                    && b.is_finite();
+                let relative = if close {
+                    (self.tau2 - self.tau1) / self.tau2
+                } else {
+                    0.0
+                };
+                let delta = if close {
+                    (r - f) / self.tau1 - relative * ((time - f) / self.tau1)
+                        + log_mean_ratio(grid.period, common as Value, self.tau1, self.tau2)
+                        + log_mean_ratio(grid.spacing, rows, self.tau1, self.tau2)
+                } else if a == b {
+                    0.0
+                } else {
+                    a - b
+                };
+                let value = if delta > 0.0 {
+                    rise * (-delta).exp_m1()
+                } else {
+                    -fall * delta.exp_m1()
+                };
+                shape += value;
+                if close {
+                    slope += (relative * fall - value) / self.tau1;
+                } else {
+                    if self.tau1 > 0.0 {
+                        slope += rise / self.tau1;
+                    }
+                    if self.tau2 > 0.0 {
+                        slope -= fall / self.tau2;
+                    }
+                }
+            }
+            if extra != 0 {
+                let offset = grid.offset(end - 1, rises.max(falls) - 1);
+                let (td, tau, sign) = if rises > falls {
+                    (self.td1, self.tau1, 1.0)
+                } else {
+                    (self.td2, self.tau2, -1.0)
+                };
+                let scale = sign * rows * extra as Value;
+                let decay = log_decay(td + offset, tau, extra);
+                shape -= scale * decay.exp_m1();
+                if tau > 0.0 {
+                    slope += scale * decay.exp() / tau;
+                }
+            }
+            row = end;
+        }
+        (shape, slope)
+    }
+
     fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        if self.long_ltspice_history(time) {
+            return self.summed_ltspice_shape(time, left);
+        }
         let (mut shape, mut slope) = (0.0, 0.0);
         self.visit_ltspice_pulses(time, |start| {
             let (rise, rise_slope, rise_settled) =
@@ -340,6 +536,10 @@ impl ExpTrain {
                 [rise.max(start), fall.max(start).max(rise)].map(|t| (t <= time).then_some(t))
             }
             ExpTrainDialect::Ltspice => {
+                if self.long_ltspice_history(time) {
+                    let grid = self.grid(true);
+                    return [self.td1, self.td2].map(|td| grid.latest(time, td));
+                }
                 let mut recent: [Option<Value>; 2] = [None; 2];
                 self.visit_ltspice_pulses(time, |start| {
                     for (latest, td) in recent.iter_mut().zip([self.td1, self.td2]) {
@@ -394,33 +594,36 @@ impl ExpTrain {
     pub fn edges_between(&self, from: Value, stop: Value) -> impl Iterator<Item = Value> + '_ {
         let advanced = self.advanced_playback(from);
         let active = advanced.as_ref().unwrap_or(self);
-        let spacing = active.burst.unwrap_or(0.0);
-        let period = active.period;
-        let count = active.pulses.unwrap_or(u64::MAX);
+        // Preserve pulse order for edges_until. An active window can
+        // instead visit the shorter axis first when bursts overlap.
+        let grid = active.grid(from > self.first_edge());
+        let transposed = grid.period != active.period;
         let (origins, tail) = if active.dialect == ExpTrainDialect::Ltspice {
-            let tail = active
-                .pulses
-                .map_or(Value::INFINITY, |p| (p - 1) as Value * period);
             (
                 [active.td1.max(active.td2), active.td1.min(active.td2)],
-                tail,
+                grid.offset(0, grid.columns - 1),
             )
         } else {
             ([active.td1; 2], 0.0)
         };
-        let trains = if spacing > 0.0 { u64::MAX } else { 1 };
-        window_indices(origins, spacing, tail, trains, from, stop)
+        window_indices(origins, grid.spacing, tail, grid.rows, from, stop)
             .flat_map(move |train| {
-                let train_offset = train as Value * spacing;
+                let train_offset = train as Value * grid.spacing;
                 window_indices(
                     origins.map(|edge| edge + train_offset),
-                    period,
+                    grid.period,
                     0.0,
-                    count,
+                    grid.columns,
                     from,
                     stop,
                 )
-                .map(move |index| (train, index))
+                .map(move |index| {
+                    if transposed {
+                        (index, train)
+                    } else {
+                        (train, index)
+                    }
+                })
             })
             .flat_map(move |(train, index)| {
                 advanced
@@ -500,6 +703,50 @@ fn window_indices(
     early.chain(next..late.end)
 }
 
+/// For small x and y, log(phi(x)) - log(phi(y)) with phi(x) = (1-exp(-x))/x.
+/// Factor out x-y to retain small differences between nearly equal decays.
+fn log_phi_difference(x: Value, y: Value, delta: Value) -> Value {
+    let (xx, yy) = (x * x, y * y);
+    delta
+        * (-0.5
+            + (x + y)
+                * (1.0 / 24.0 - (xx + yy) / 2880.0 + (xx * xx + xx * yy + yy * yy) / 181440.0))
+}
+
+/// Log of the mean of 1, exp(-step), ..., exp(-(n-1)*step).
+fn log_mean_decay(step: Value, n: Value) -> Value {
+    if n <= 1.0 || step == 0.0 {
+        return 0.0;
+    }
+    let span = n * step;
+    if span < 0.05 {
+        log_phi_difference(span, step, (n - 1.0) * step)
+    } else {
+        ((-span).exp_m1() / (-step).exp_m1() / n).ln()
+    }
+}
+
+/// Log of the ratio of two mean decays for nearby time constants.
+fn log_mean_ratio(spacing: Value, count: Value, t1: Value, t2: Value) -> Value {
+    if t1 == t2 || count <= 1.0 || spacing == 0.0 {
+        return 0.0;
+    }
+    let step = spacing / t1.min(t2);
+    let relative = (t2 - t1) / t1.max(t2);
+    let small = count * step < 0.05;
+    let ratio = |x: Value| {
+        let y = x * (1.0 - relative.abs());
+        let d = x * relative;
+        if small {
+            return log_phi_difference(x, y, d);
+        }
+        (-(-d.abs()).exp_m1() / y.exp_m1())
+            .ln_1p()
+            .copysign(relative)
+    };
+    ratio(count * step) - ratio(step)
+}
+
 /// Value, slope and whether settled, `x` after one exponential onset.
 fn onset(x: Value, tau: Value, left: bool) -> (Value, Value, bool) {
     if x < 0.0 || (x == 0.0 && left) {
@@ -570,6 +817,65 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn long_ltspice_tails_preserve_small_differences() {
+        // Independent 90-digit sums by doubling the number of pulses.
+        // The first pair has nearly equal rates. On the second, even the
+        // oldest pulse has barely moved from its initial value.
+        for (n, t1, t2, voltage, slope) in [
+            (
+                1e12,
+                1e12,
+                1e12 + 1.0,
+                0.3432561875106045,
+                1.2888643713173482e-12,
+            ),
+            (1e6, 1e19, 5e19, 4.00000424999984e-8, 8.000009999999521e-14),
+        ] {
+            let train = ExpTrain::new(
+                ExpTrainDialect::Ltspice,
+                [0.0, 1.0],
+                [-n, t1, -n + 0.125, t2, 1.0],
+                None,
+                None,
+            )
+            .unwrap();
+            let (v, s) = train.value_and_slope(0.0, false);
+            assert!((v / voltage - 1.0).abs() < 1e-10, "{v} vs {voltage}");
+            assert!((s / slope - 1.0).abs() < 1e-10, "{s} vs {slope}");
+        }
+    }
+
+    #[test]
+    fn overlapping_ltspice_bursts_sum_the_two_periodic_sources() {
+        let period = 2.0_f64.powi(40);
+        let make = |delay, period, count, burst| {
+            ExpTrain::new(
+                ExpTrainDialect::Ltspice,
+                [0.0, 1.0],
+                [delay, 0.25, delay + 0.125, 0.25, period],
+                count,
+                burst,
+            )
+            .unwrap()
+        };
+        let pair = make(-2.0 * period, period, Some(2), Some(1.0));
+        let single = make(-64.0, 1.0, None, None);
+        assert_eq!(
+            pair.edges_between(0.0, 0.5).collect::<Vec<_>>(),
+            [0.0, 0.125, 0.0, 0.125]
+        );
+        for t in [0.0, 0.125, 0.25, 1.0] {
+            assert_eq!(pair.recent_edges(t), single.recent_edges(t));
+            for left in [true, false] {
+                let (v, s) = single.value_and_slope(t, left);
+                let (w, d) = pair.value_and_slope(t, left);
+                assert!((w - 2.0 * v).abs() < 1e-12);
+                assert!((d - 2.0 * s).abs() < 1e-12);
+            }
+        }
     }
 
     #[test]
