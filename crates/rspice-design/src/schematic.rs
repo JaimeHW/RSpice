@@ -3,6 +3,7 @@
 pub mod array;
 pub mod array_edit;
 pub mod attachment;
+pub mod automatic_nets;
 pub mod bus;
 pub mod bus_edit;
 pub mod bus_route;

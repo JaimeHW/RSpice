@@ -129,6 +129,9 @@ pub struct SchematicSnapshot {
     /// The design-rule findings accepted as they stand. Recording or removing
     /// one is an edit like any other, and undone like one.
     pub waivers: crate::drc::DrcWaivers,
+    /// What each net nobody named is called. It comes back with the drawing
+    /// it belongs to and never makes an undo step.
+    pub automatic_nets: super::automatic_nets::AutomaticNets,
     /// Which sheet each object sat on while this snapshot was the live design.
     ///
     /// Sheet membership belongs to the project's sheet catalog, not to the
@@ -162,6 +165,7 @@ impl SchematicSnapshot {
             probes: state.probes.clone(),
             connections: state.connections.clone(),
             waivers: state.waivers.clone(),
+            automatic_nets: state.automatic_nets.clone(),
             sheet_assignments: BTreeMap::new(),
         }
     }
@@ -191,6 +195,7 @@ impl SchematicSnapshot {
         state.probes = self.probes.clone();
         state.connections = self.connections.clone();
         state.waivers = self.waivers.clone();
+        state.automatic_nets.change_to(&self.automatic_nets);
 
         electrical_changed
     }

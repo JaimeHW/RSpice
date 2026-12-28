@@ -31,6 +31,7 @@ pub mod bus;
 pub(crate) mod contact;
 mod names;
 mod net;
+mod numbers;
 pub mod shared_nodes;
 pub mod summary;
 #[cfg(test)]
@@ -214,6 +215,8 @@ pub struct ExtractedConnectivity {
     net_of_name: HashMap<String, usize>,
     /// Each global written on a net that carries another name, with that net.
     renamed_globals: Vec<(String, usize)>,
+    /// The net each number the drawing keeps leads to, in its table's order.
+    numbered: Vec<Option<usize>>,
 }
 
 impl ExtractedConnectivity {
@@ -237,7 +240,8 @@ impl ExtractedConnectivity {
     }
 
     /// The names that lead to each net besides the one it carries, by the
-    /// net's id, in one letter case.
+    /// net's id, in one letter case: those written on it, and the numbers it
+    /// was called by.
     pub(crate) fn other_names(&self) -> HashMap<usize, Vec<String>> {
         let carried: HashMap<usize, String> = self
             .nets
@@ -900,7 +904,13 @@ where
 
     /// Give every net its name: the first of the names written on it by right,
     /// or a number no written name uses.
-    fn name_nets(&mut self) -> (HashMap<String, usize>, Vec<(String, usize)>) {
+    fn name_nets(
+        &mut self,
+    ) -> (
+        HashMap<String, usize>,
+        Vec<(String, usize)>,
+        Vec<Option<usize>>,
+    ) {
         let (names, bits) = std::mem::take(&mut self.names).into_nets();
         let mut of_name: HashMap<String, usize> = names
             .iter()
@@ -924,14 +934,21 @@ where
             .filter(|name| name.right == Right::Global)
             .map(|name| (name.spelling.clone(), name.net))
             .collect();
-        self.number_unnamed_nets(&mut of_name);
-        (of_name, renamed_globals)
+        let numbered = numbers::nets_numbered(self.schematic, &self.terminals, &self.point_to_net);
+        self.number_unnamed_nets(&mut of_name, &numbered);
+        (of_name, renamed_globals, numbered)
     }
 
     /// Give each net nobody named a number whose name the drawing does not
-    /// write. A net keeps its own number where that is free, so one name taken
-    /// moves one net, and the net it moves goes past every other.
-    fn number_unnamed_nets(&mut self, of_name: &mut HashMap<String, usize>) {
+    /// write: the oldest the drawing keeps for it, of those `numbered` leads
+    /// here, or one never given. The other numbers that lead to a net are
+    /// names it answers to. A drawing that keeps none has its nets counted;
+    /// there one name taken moves one net, which goes past every other.
+    fn number_unnamed_nets(
+        &mut self,
+        of_name: &mut HashMap<String, usize>,
+        numbered: &[Option<usize>],
+    ) {
         let promote = self.promote_label;
         // An unconnected vector pin writes its bits on its net's name, so a
         // bus of that name would meet them.
@@ -942,20 +959,49 @@ where
             .filter_map(|bus| bus.declaration.as_ref())
             .map(|declaration| net_name_key(&declaration.name))
             .collect();
-        let mut next = self.nets.last().map_or(1, |net| net.id + 1);
-        for net in self.nets.iter_mut().filter(|net| net.label.is_none()) {
+        let stored = &self.schematic.automatic_nets;
+        let mut own: FastMap<usize, Vec<usize>> = FastMap::default();
+        for (stored, net) in stored.nets().iter().zip(numbered) {
+            if let Some(net) = net {
+                own.entry(*net).or_default().push(stored.number);
+            }
+        }
+        let mut next = if stored.is_empty() {
+            self.nets.last().map_or(1, |net| net.id + 1)
+        } else {
+            stored.given() + 1
+        };
+        for net in &mut self.nets {
+            let own = own.get(&net.id).map_or(&[][..], Vec::as_slice);
+            let counted = [net.number];
+            let candidates = if stored.is_empty() { &counted[..] } else { own };
             let taken = |number: usize| {
                 let name = format!("net{number}");
                 of_name.contains_key(&name) || buses.contains(&name) || promote(&name).is_some()
             };
-            if taken(net.number) {
-                while taken(next) {
-                    next += 1;
-                }
-                net.number = next;
-                next += 1;
+            if net.label.is_none() {
+                net.number = match candidates.iter().find(|&&number| !taken(number)) {
+                    Some(&number) => number,
+                    None => {
+                        while taken(next) {
+                            next += 1;
+                        }
+                        next += 1;
+                        next - 1
+                    }
+                };
             }
-            of_name.insert(net.spice_name(), net.id);
+            let answers_to: Vec<usize> = own
+                .iter()
+                .copied()
+                .filter(|&number| !taken(number))
+                .collect();
+            if net.label.is_none() {
+                of_name.insert(net.spice_name(), net.id);
+            }
+            for number in answers_to {
+                of_name.entry(format!("net{number}")).or_insert(net.id);
+            }
         }
     }
 
@@ -1138,7 +1184,7 @@ where
     fn finish(mut self) -> ExtractedConnectivity {
         let schematic = self.schematic;
         let ground_net = self.names.net_of("0");
-        let (net_of_name, renamed_globals) = self.name_nets();
+        let (net_of_name, renamed_globals, numbered) = self.name_nets();
 
         // A wire belongs to exactly one net; index it under that net so a
         // conductor-level finding can name the drawn object. The net is found
@@ -1206,6 +1252,7 @@ where
             display_names,
             net_of_name,
             renamed_globals,
+            numbered,
         }
     }
 }

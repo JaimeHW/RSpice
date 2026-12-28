@@ -1216,8 +1216,10 @@ fn voltage_badges(
     // own spelling of it.
     let notations = bus_notations(&state.model.workspace, &state.model.schematic);
     // After an edit the run's points need not lie on the drawing any more: a
-    // badge then stands on the net of its name as drawn now, provided that
-    // net still holds a point the run read it at, else it goes.
+    // badge then stands on the net of its name as drawn now. A name somebody
+    // wrote may have moved to another net since, so that net must still hold a
+    // point the run read it at, else the badge goes; the number of a net
+    // nobody named is never given to another.
     let drawn = operating_point_is_stale(state).then(|| drawn_nets(state, &visible));
     let mut badges = Vec::new();
     for voltage in &dc_op.node_voltages {
@@ -1258,13 +1260,14 @@ fn voltage_badges(
                 let Some(net) = drawn.get(&leaf.to_ascii_lowercase()) else {
                     continue;
                 };
-                let holds = points.iter().any(|point| {
-                    net.points.contains(point)
-                        || state
-                            .design_view()
-                            .active_wire_at(*point)
-                            .is_some_and(|wire| net.wires.binary_search(&wire).is_ok())
-                });
+                let holds = net.numbered
+                    || points.iter().any(|point| {
+                        net.points.contains(point)
+                            || state
+                                .design_view()
+                                .active_wire_at(*point)
+                                .is_some_and(|wire| net.wires.binary_search(&wire).is_ok())
+                    });
                 let Some(anchor) = net
                     .points
                     .iter()
@@ -1317,6 +1320,8 @@ struct DrawnNet {
     points: std::collections::HashSet<Point>,
     /// Its wires, sorted.
     wires: Vec<u64>,
+    /// Nobody named it.
+    numbered: bool,
 }
 
 /// Every net the drawing in front has now, by its folded name, as the design
@@ -1363,7 +1368,11 @@ fn drawn_nets(
                 .collect();
             (
                 net.name.to_ascii_lowercase(),
-                DrawnNet { points, wires: own },
+                DrawnNet {
+                    points,
+                    wires: own,
+                    numbered: !net.authored_name,
+                },
             )
         })
         .collect()

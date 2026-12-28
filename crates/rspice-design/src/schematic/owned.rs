@@ -1,5 +1,6 @@
 //! Live schematic document, identity, revisions and edit history.
 
+use super::automatic_nets::AutomaticNets;
 use super::component_type::ComponentType;
 use super::document::SchematicDocument;
 use super::history::{Restored, SchematicHistory, SchematicSnapshot};
@@ -217,6 +218,17 @@ impl Schematic {
     }
     pub fn generate_name(&mut self, kind: ComponentType) -> String {
         self.identity.generate_name(&self.document, kind)
+    }
+
+    /// Keep what each net nobody named is called. The table follows from the
+    /// drawing as it stands, so keeping it is no edit: the drawing's stamp and
+    /// its place in the history stay.
+    pub fn keep_automatic_nets(&mut self, automatic_nets: &AutomaticNets) {
+        let mut kept = self.document.automatic_nets.clone();
+        kept.change_to(automatic_nets);
+        if self.document.automatic_nets != kept {
+            self.document.unstamped_mut().automatic_nets = kept;
+        }
     }
 
     /// External symbol/catalog changes also invalidate document geometry caches.

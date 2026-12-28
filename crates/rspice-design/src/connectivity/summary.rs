@@ -1,13 +1,14 @@
 //! Connectivity summaries shared by design inspection, publication and simulation preparation.
 
 use super::{
-    deck_bit_name, extract_with_hierarchy, net_at_schematic_point,
+    ExtractedConnectivity, deck_bit_name, extract_with_hierarchy, net_at_schematic_point,
     terminal_positions_with_hierarchy,
 };
 use crate::hierarchy::HierarchySource;
 use crate::library::metadata::{
     VERILOGA_PORTS_KEY, decode_source_view_ports, module_interface_view,
 };
+use crate::schematic::automatic_nets::AutomaticNets;
 use crate::schematic::component::{Component, LibraryCellInstance};
 use crate::schematic::document::SchematicDocument;
 /// What a net carries at run, and which event side a converted net has.
@@ -66,8 +67,9 @@ pub struct DesignNet {
     /// `true` when the name comes from an authored label, interface port, or
     /// ground symbol rather than the netlister's isolated-node fallback.
     pub authored_name: bool,
-    /// The other names the drawing writes on this net, in lower case. The deck
-    /// does not write them, so what names the net by one reads it by `name`.
+    /// The other names the drawing writes on this net and those it was called
+    /// by before it was named or joined, in lower case. The deck does not
+    /// write them, so what names the net by one reads it by `name`.
     pub other_names: Vec<String>,
     /// Electrical class of the conductor.
     pub class: NetClass,
@@ -156,24 +158,52 @@ pub fn projection_nets(
     projection: &crate::projection::DesignProjection,
     cell_view_key: &str,
 ) -> Arc<Vec<DesignNet>> {
-    let extract = || -> Arc<Vec<DesignNet>> {
-        Arc::new(
-            projection
-                .schematic_buffers()
-                .iter()
-                .find(|(key, _)| key.eq_ignore_ascii_case(cell_view_key))
-                .map(|(_, schematic)| {
-                    design_nets_with_hierarchy(
-                        schematic,
-                        &HierarchySource::from_design_projection(catalog, projection),
-                    )
-                })
-                .unwrap_or_default(),
-        )
+    cell_view_nets(catalog, projection, cell_view_key)
+        .nets
+        .clone()
+}
+
+/// What each unnamed net of one cell view is called, as [`projection_nets`]
+/// finds it: the table to keep with the drawing.
+pub fn projection_net_numbers(
+    catalog: &crate::library::LibraryCatalog,
+    projection: &crate::projection::DesignProjection,
+    cell_view_key: &str,
+) -> AutomaticNets {
+    let nets = cell_view_nets(catalog, projection, cell_view_key);
+    nets.automatic_nets.clone()
+}
+
+/// The nets of one cell view, and the numbers its unnamed ones are called by.
+#[derive(Default)]
+struct CellViewNets {
+    nets: Arc<Vec<DesignNet>>,
+    automatic_nets: AutomaticNets,
+}
+
+fn cell_view_nets(
+    catalog: &crate::library::LibraryCatalog,
+    projection: &crate::projection::DesignProjection,
+    cell_view_key: &str,
+) -> Arc<CellViewNets> {
+    let extract = || -> Arc<CellViewNets> {
+        let mut buffers = projection.schematic_buffers().iter();
+        let Some((_, schematic)) = buffers.find(|(key, _)| key.eq_ignore_ascii_case(cell_view_key))
+        else {
+            return Arc::default();
+        };
+        let schematic: &SchematicDocument = schematic.as_ref();
+        let hierarchy = HierarchySource::from_design_projection(catalog, projection);
+        let extracted = extract_with_hierarchy(schematic, Some(&hierarchy));
+        let nets = summarize(schematic, &extracted, Some(&hierarchy), &mut Vec::new());
+        Arc::new(CellViewNets {
+            nets: Arc::new(nets.into_iter().map(|(net, _)| net).collect()),
+            automatic_nets: extracted.automatic_nets(schematic),
+        })
     };
     projection
         .memo_nets(cell_view_key, || extract() as Arc<dyn Any + Send + Sync>)
-        .downcast::<Vec<DesignNet>>()
+        .downcast::<CellViewNets>()
         .unwrap_or_else(|_| extract())
 }
 
@@ -378,6 +408,16 @@ fn collect_design_nets(
     visiting: &mut Vec<String>,
 ) -> Vec<(DesignNet, NetEndpoints)> {
     let extracted = extract_with_hierarchy(schematic, hierarchy);
+    summarize(schematic, &extracted, hierarchy, visiting)
+}
+
+/// [`collect_design_nets`] over connectivity already extracted.
+fn summarize(
+    schematic: &SchematicDocument,
+    extracted: &ExtractedConnectivity,
+    hierarchy: Option<&HierarchySource<'_>>,
+    visiting: &mut Vec<String>,
+) -> Vec<(DesignNet, NetEndpoints)> {
     let net_at =
         |point| net_at_schematic_point(schematic, &extracted.nets, &extracted.point_to_net, point);
 

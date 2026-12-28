@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::automatic_nets::AutomaticNets;
 use super::bus::{Bus, BusTap};
 use super::component::Component;
 use super::design_note::DesignNote;
@@ -70,6 +71,11 @@ pub struct SchematicDocument {
     /// build can still open it.
     #[serde(default, skip_serializing_if = "DrcWaivers::is_empty")]
     pub waivers: DrcWaivers,
+
+    /// What each net nobody named is called. It follows the nets of the
+    /// drawing and is no edit of its own.
+    #[serde(default, skip_serializing_if = "AutomaticNets::is_empty")]
+    pub automatic_nets: AutomaticNets,
 }
 
 impl Default for SchematicDocument {
@@ -90,6 +96,7 @@ impl Default for SchematicDocument {
             junctions: Vec::new(),
             connections: Vec::new(),
             waivers: DrcWaivers::default(),
+            automatic_nets: AutomaticNets::default(),
         }
     }
 }

@@ -390,6 +390,9 @@ pub fn render_schematic_view(
     canvas: &mut CanvasFrame<'_>,
     symbol_library: Option<&SymbolLibrary>,
 ) {
+    // What the last edit left unnamed is numbered before the next one, which
+    // so leaves it its name.
+    canvas.model.keep_net_numbers();
     let available = ui.available_rect_before_wrap();
     let mut symbol_context = frame_symbol_context(canvas.model);
     let drawing_sheet = canvas.model.active_drawing_sheet();
@@ -584,6 +587,11 @@ pub fn render_schematic_view(
     // Refresh the frame-coherent canvas cache (culling bounds + hover
     // hit-test index) after interactions may have edited topology.
     canvas.model.schematic.ensure_canvas_cache();
+    // The frame that ends an edit has its own work; the next one numbers the
+    // nets.
+    if canvas.model.net_numbers_due() {
+        ui.ctx().request_repaint();
+    }
     // The net highlight is read again after an edit, so it lights what is on
     // its net now rather than the wires it covered when it was lit.
     canvas.model.follow_net_highlight();

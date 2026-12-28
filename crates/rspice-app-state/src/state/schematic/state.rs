@@ -26,6 +26,7 @@ use super::selection::Selection;
 #[cfg(test)]
 use super::snap::SnapEngine;
 use super::tool::Tool;
+use rspice_design::schematic::automatic_nets::AutomaticNets;
 #[cfg(test)]
 use rspice_design::schematic::wire::{Wire, WireConnection};
 use rspice_design_model::Point;
@@ -181,6 +182,9 @@ pub struct SchematicSession {
     pub(in crate::state::schematic) operation_cancel:
         Option<super::undo_history::OperationCancelState>,
 
+    /// The topology version the numbers of the unnamed nets were kept at.
+    pub(crate) net_numbers_kept_at: Option<u64>,
+
     /// The turns and flips made one after another of what is selected.
     pub(in crate::state::schematic) turn_row: Option<Box<TurnRow>>,
 
@@ -213,6 +217,11 @@ impl SchematicState {
     /// Read-only access to persisted schematic content.
     pub fn document(&self) -> &SchematicDocument {
         self.design.document()
+    }
+
+    /// See [`rspice_design::schematic::owned::Schematic::keep_automatic_nets`].
+    pub(crate) fn keep_automatic_nets(&mut self, automatic_nets: &AutomaticNets) {
+        self.design.keep_automatic_nets(automatic_nets);
     }
 
     pub fn document_and_editor(&mut self) -> (&SchematicDocument, &mut EditorSession) {

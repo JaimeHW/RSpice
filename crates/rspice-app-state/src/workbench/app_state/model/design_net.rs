@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use rspice_design::connectivity::summary::{DesignNet, projection_nets};
+use rspice_design::connectivity::summary::{DesignNet, projection_net_numbers, projection_nets};
 
 use super::Model;
 
@@ -28,6 +28,35 @@ impl Model {
                 Arc::new(Vec::new())
             }
         }
+    }
+
+    /// Keep with the open drawing what each net nobody named is called, once
+    /// an edit is over, so the next edit leaves the nets their names. Reads
+    /// the nets only when the drawing changed since they were last kept.
+    pub fn keep_net_numbers(&mut self) {
+        if !self.net_numbers_due() {
+            return;
+        }
+        let view = &self.workspace.content.active_view;
+        // The generator writes no name for a design it cannot resolve.
+        let projection =
+            self.workspace
+                .design_projection(&self.library_manager, view, &self.schematic);
+        if let Ok(projection) = projection {
+            let catalog = self.library_manager.catalog();
+            let numbers = projection_net_numbers(catalog, &projection, &view.key());
+            self.schematic.keep_automatic_nets(&numbers);
+        }
+        self.schematic.session.net_numbers_kept_at = Some(self.schematic.topology_version());
+    }
+
+    /// Whether an edit is over whose nets [`Self::keep_net_numbers`] has not
+    /// read yet.
+    pub fn net_numbers_due(&self) -> bool {
+        let session = &self.schematic.session;
+        !session.read_only
+            && session.net_numbers_kept_at != Some(self.schematic.topology_version())
+            && !self.schematic.has_pending_operation()
     }
 
     /// Keep the net highlight on its net after an edit: a wire drawn onto the
@@ -240,4 +269,53 @@ fn conductor_selection(selection: &crate::state::Selection) -> bool {
         && selection.design_notes.is_empty()
         && selection.documentation_shapes.is_empty()
         && selection.probes.is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::simulation::table_route::generate_netlist;
+    use crate::state::{ComponentType, Point};
+
+    /// An output names a net nobody named by its number, and so does the
+    /// deck. A source added further left has both of its nets numbered after
+    /// it, an undo gives the drawing back as it was, and keeping the numbers
+    /// is no edit.
+    #[test]
+    fn a_source_added_further_left_leaves_every_net_its_name() {
+        let mut model = Model::session_start();
+        for x in [200, 400] {
+            let at = Point::new(x, 100);
+            model.schematic.add_component(ComponentType::Resistor, at);
+        }
+        let cards = |model: &Model| -> Vec<String> {
+            let deck = generate_netlist(&model.schematic);
+            let parts = deck.netlist.lines().filter(|line| line.starts_with('R'));
+            parts.map(str::to_owned).collect()
+        };
+        let edits = |model: &Model| {
+            let steps = model.schematic.history().undo_count();
+            (steps, model.schematic.content_stamp())
+        };
+        let drawn = edits(&model);
+        model.keep_net_numbers();
+        assert_eq!(edits(&model), drawn);
+        assert!(!model.schematic.document().automatic_nets.is_empty());
+        let before = cards(&model);
+        assert_eq!(before.len(), 2, "{before:?}");
+
+        model.schematic.with_undo("place", |schematic| {
+            let at = Point::new(-400, 100);
+            schematic.add_component(ComponentType::VoltageSource, at);
+        });
+        model.keep_net_numbers();
+        assert_eq!(cards(&model), before);
+        let numbers = model.schematic.document().automatic_nets.clone();
+
+        assert!(model.schematic.undo());
+        assert_eq!(edits(&model).0, drawn.0);
+        assert_eq!(cards(&model), before);
+        let given = &model.schematic.document().automatic_nets;
+        assert_eq!(given.given(), numbers.given());
+    }
 }

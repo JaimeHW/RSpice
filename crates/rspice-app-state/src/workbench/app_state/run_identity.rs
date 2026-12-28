@@ -18,6 +18,7 @@
 use std::collections::BTreeMap;
 
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_project::registry::SchematicDocumentContent;
 use sha2::{Digest, Sha256};
 
 use crate::product::ContentDigest;
@@ -107,7 +108,7 @@ impl Model {
     /// evidence expires on.
     pub(crate) fn configured_design_content(&self) -> Result<Vec<(String, ContentDigest)>, String> {
         self.configured_closure(|document, _| {
-            let encoded = serde_json::to_vec(document)
+            let encoded = serde_json::to_vec(&SchematicDocumentContent::from(document))
                 .map_err(|error| format!("could not encode the configured design: {error}"))?;
             Ok::<_, String>(ContentDigest::from_bytes(Sha256::digest(encoded).into()))
         })

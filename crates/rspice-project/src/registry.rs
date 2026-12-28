@@ -376,6 +376,8 @@ impl<'a> From<&'a SchematicDocument> for SchematicDocumentContent<'a> {
             // Worked out again from the wires and the parts' pins.
             connections: _,
             waivers,
+            // Follows from the drawing and is no edit of its own.
+            automatic_nets: _,
         } = schematic;
         Self {
             schema_version: 6,
