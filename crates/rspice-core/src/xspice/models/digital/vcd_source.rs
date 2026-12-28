@@ -126,62 +126,91 @@ fn range_width(range: &str) -> Option<u64> {
 /// A variable's scoped name with the whitespace a declaration may put before
 /// its range removed: `d [3:0]` in scope `tb` is `tb.d[3:0]`.
 fn compact_name(signal: &VcdSignal, variable: usize) -> String {
-    signal.variables[variable]
-        .scoped_name()
-        .split_whitespace()
-        .collect()
+    let mut name = signal.variables[variable].scoped_name();
+    name.retain(|ch| !ch.is_whitespace());
+    name
 }
 
-/// The one signal `request` names, by its full name or, failing that, by the
-/// name without a range.
-fn find_signal<'a>(
+/// The matching (signal, variable) pairs for a requested name, in file order.
+type Matches = Vec<(usize, usize)>;
+
+/// Index only the requested names in a single pass over the declarations.
+/// Keep full names separate: brackets may be literal in a declared name.
+struct Selection<'a> {
     document: &'a VcdDocument,
-    request: &str,
-    path: &str,
-) -> CmResult<&'a VcdSignal> {
-    let named = |matches: &dyn Fn(&str) -> bool| -> Vec<(usize, String)> {
-        let mut found: Vec<(usize, String)> = Vec::new();
+    requests: &'a [&'a str],
+    exact: HashMap<&'a str, Matches>,
+    bases: HashMap<&'a str, Matches>,
+}
+
+impl<'a> Selection<'a> {
+    fn new(document: &'a VcdDocument, requests: &'a [&'a str]) -> Self {
+        let mut exact = HashMap::new();
+        let mut bases = HashMap::new();
+        for &request in requests {
+            exact.entry(request).or_default();
+            bases.entry(split_range(request).0).or_default();
+        }
         for (index, signal) in document.signals.iter().enumerate() {
             for variable in 0..signal.variables.len() {
                 let name = compact_name(signal, variable);
-                if matches(&name) && found.iter().all(|(seen, _)| *seen != index) {
-                    found.push((index, name));
+                let record = |found: &mut Matches| {
+                    // All aliases of an identifier are visited together.
+                    if found.last().is_none_or(|(seen, _)| *seen != index) {
+                        found.push((index, variable));
+                    }
+                };
+                if let Some(found) = exact.get_mut(name.as_str()) {
+                    record(found);
+                }
+                if let Some(found) = bases.get_mut(split_range(&name).0) {
+                    record(found);
                 }
             }
         }
-        found
-    };
-    let mut found = named(&|name| name == request);
-    if found.is_empty() {
-        // Brackets can be literal in a declared name. When falling back
-        // to the base name, however, they must specify a valid range.
-        let (base, range) = split_range(request);
-        if range.is_some_and(|text| range_width(text).is_none()) {
-            return Err(invalid(
-                SIGNALS_PARAM,
-                format!("'{request}' has an invalid or out-of-range bit selection"),
-            ));
+        Self {
+            document,
+            requests,
+            exact,
+            bases,
         }
-        found = named(&|name| split_range(name).0 == base);
     }
-    match found.as_slice() {
-        [(index, _)] => Ok(&document.signals[*index]),
-        [] => Err(invalid(
-            SIGNALS_PARAM,
-            format!("'{request}' names no variable in '{path}'"),
-        )),
-        several => Err(invalid(
-            SIGNALS_PARAM,
-            format!(
-                "'{request}' names {} variables in '{path}' ({}); name one",
-                several.len(),
-                several
-                    .iter()
-                    .map(|(_, name)| name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-        )),
+
+    fn find(&self, request: &str, path: &str) -> CmResult<&'a VcdSignal> {
+        let mut found = self
+            .exact
+            .get(request)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        if found.is_empty() {
+            let (base, range) = split_range(request);
+            if range.is_some_and(|text| range_width(text).is_none()) {
+                return Err(invalid(
+                    SIGNALS_PARAM,
+                    format!("'{request}' has an invalid or out-of-range bit selection"),
+                ));
+            }
+            found = self.bases.get(base).map(Vec::as_slice).unwrap_or_default();
+        }
+        match found {
+            [(index, _)] => Ok(&self.document.signals[*index]),
+            [] => Err(invalid(
+                SIGNALS_PARAM,
+                format!("'{request}' names no variable in '{path}'"),
+            )),
+            several => Err(invalid(
+                SIGNALS_PARAM,
+                format!(
+                    "'{request}' names {} variables in '{path}' ({}); name one",
+                    several.len(),
+                    several
+                        .iter()
+                        .map(|&(index, var)| compact_name(&self.document.signals[index], var))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )),
+        }
     }
 }
 
@@ -305,8 +334,7 @@ struct Timelines {
 /// The file's value budget counts a change once per identifier. Keep just
 /// one copy here even when multiple output ports select the same data.
 fn build_timelines(
-    document: &VcdDocument,
-    requests: &[&str],
+    selection: &Selection<'_>,
     path: &str,
     offset: Value,
     digital: usize,
@@ -317,7 +345,7 @@ fn build_timelines(
     let mut first_bit = HashMap::new();
     let mut shifted = Vec::new();
     let mut check_order = false;
-    let time_scale = document.timescale;
+    let time_scale = selection.document.timescale;
     let mut time_at = |tick: u64, name: &str| -> CmResult<Value> {
         let time = change_time(time_scale, tick, offset, name)?;
         // If every shifted instant recovers its original tick then the
@@ -329,8 +357,8 @@ fn build_timelines(
         }
         Ok(time)
     };
-    for request in requests {
-        let signal = find_signal(document, request, path)?;
+    for request in selection.requests {
+        let signal = selection.find(request, path)?;
         let next = ports.len();
         let width = match signal.kind {
             VcdSignalKind::Logic => {
@@ -397,7 +425,7 @@ fn build_timelines(
         };
         // Validate every selection above, including another name for an
         // existing signal or a different stated range on that signal.
-        let first = if requests.len() == 1 {
+        let first = if selection.requests.len() == 1 {
             0
         } else {
             *first_bit
@@ -492,9 +520,10 @@ fn load(ctx: &mut CmContext, scalar_pair: bool) -> CmResult<()> {
     let document = parse_vcd_bytes_with_limits(contents.as_bytes(), limits)
         .map_err(|error| invalid(FILE_PARAM, format!("'{path}': {error}")))?;
     refuse_dump_off(&document, &path)?;
+    let selection = Selection::new(&document, &requests);
     if scalar_pair
         && let [_, second] = requests.as_slice()
-        && find_signal(&document, second, &path)?.kind == VcdSignalKind::Real
+        && selection.find(second, &path)?.kind == VcdSignalKind::Real
     {
         for (port, kind) in [
             (DIGITAL_PORT, PortType::Digital),
@@ -506,7 +535,7 @@ fn load(ctx: &mut CmContext, scalar_pair: bool) -> CmResult<()> {
     }
     let digital = ctx.port_width(DIGITAL_PORT);
     let real = ctx.port_width(REAL_PORT);
-    let timelines = build_timelines(&document, &requests, &path, offset, digital, real)?;
+    let timelines = build_timelines(&selection, &path, offset, digital, real)?;
 
     let mut offsets = Vec::with_capacity(timelines.unique.len() + 1);
     let mut times = Vec::new();
@@ -916,13 +945,53 @@ mod tests {
         )
         .unwrap();
         let bind = |request: &str, width| {
-            build_timelines(&document, &[request], "test.vcd", 0.0, width, 0)
+            build_timelines(
+                &Selection::new(&document, &[request]),
+                "test.vcd",
+                0.0,
+                width,
+                0,
+            )
         };
         assert!(bind("bus[-2:1]", 4).is_ok());
         assert!(bind("\\flag[hi]", 1).is_ok());
         for request in ["bus[4:-3]", "bus[hi]", "bus[0:18446744073709551615]"] {
             assert!(bind(request, 4).is_err(), "{request}");
         }
+    }
+
+    #[test]
+    fn exact_names_win_and_fallback_counts_identifiers_in_declaration_order() {
+        let document = parse_vcd_bytes_with_limits(
+            b"$timescale 1ns $end\n$scope module tb $end\n\
+              $var wire 1 ! d [0] $end\n$var wire 1 ! d [2] $end\n\
+              $var wire 1 # d [1] $end\n$var wire 1 % d $end\n\
+              $var wire 1 # \\flag[hi] $end\n$var wire 1 # \\flag[hi] $end\n\
+              $upscope $end\n$enddefinitions $end\n",
+            Default::default(),
+        )
+        .unwrap();
+        let names = [
+            "tb.d",
+            "tb.d[0]",
+            "tb.d[1]",
+            "tb.\\flag[hi]",
+            "tb.d[3]",
+            "missing",
+        ];
+        let selection = Selection::new(&document, &names);
+        for (name, id) in names.iter().zip(["%", "!", "#", "#"]) {
+            assert_eq!(selection.find(name, "test.vcd").unwrap().identifier, id);
+        }
+        let error = selection
+            .find("tb.d[3]", "test.vcd")
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("names 3 variables in 'test.vcd' (tb.d[0], tb.d[1], tb.d)"),
+            "{error}"
+        );
+        assert!(selection.find("missing", "test.vcd").is_err());
     }
 
     #[test]
@@ -1002,8 +1071,7 @@ mod tests {
         .unwrap();
         let bind = |requests: &[&str], offset| {
             build_timelines(
-                &document,
-                requests,
+                &Selection::new(&document, requests),
                 "test.vcd",
                 offset,
                 1,
@@ -1017,7 +1085,9 @@ mod tests {
             i64::from(DigitalValue::one().event_code())
         );
         assert_eq!(valid[1].times, [1.0 + 1e-15]);
-        assert!(build_timelines(&document, &["v"], "test.vcd", 1000.0, 0, 1).is_ok());
+        assert!(
+            build_timelines(&Selection::new(&document, &["v"]), "test.vcd", 1000.0, 0, 1).is_ok()
+        );
         for (requests, tick) in [(&["clk"][..], 2), (&["clk", "v"][..], 1)] {
             let err = bind(requests, 1000.0).err().unwrap().to_string();
             assert!(
