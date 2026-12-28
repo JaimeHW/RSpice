@@ -623,6 +623,46 @@ fn a_definition_previews_the_table_it_stores_when_the_named_file_is_gone() {
     assert!(card.contains("bridge_step_not_here.csv"), "{card}");
 }
 
+#[test]
+fn a_repeated_table_keeps_the_engine_clock_and_levels_after_a_long_advance() {
+    let path = crate::fixture_root::canonical_temp_dir()
+        .join(format!("rspice-preview-clock-{}.csv", uuid::Uuid::new_v4()));
+    std::fs::write(&path, "0 0\n1 1\n2 0\n").unwrap();
+    let tick = 2.0_f64.powi(-34);
+    for delay in [0., tick] {
+        let spec = SourceSpec::PwlFile {
+            path: path.to_string_lossy().into_owned(),
+            time_scale: 5. * tick,
+            value_scale: 3.,
+            time_offset: (-1_310_720.0_f64).next_down(),
+            value_offset: -1.,
+            delay,
+            repeat_from: Some(0.),
+            wav_channel: None,
+        };
+        let table = super::table::Table::of(&spec).unwrap().unwrap();
+        assert_eq!(table.span(), 10. * tick);
+        assert_eq!(table.level_range(), (-1., 2.));
+        let peak = delay + tick;
+        assert_eq!(table.extremes_between(peak, peak), Some((2., 2.)));
+        assert_eq!(table.count_between(0., 3. * tick, 10), 1);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_table_stops_repeating_when_the_cycle_counter_stalls() {
+    let table = super::table::Table::of(&SourceSpec::Pwl {
+        points: vec![(0., 0.), (1., 1.)],
+        delay: 0.,
+        repeat_from: Some(0.),
+    })
+    .unwrap()
+    .unwrap();
+    // The count cap also bounds the test on a broken implementation.
+    assert!(table.count_between(1e20, 1e20, 8) <= 2);
+}
+
 /// A table of a hundred thousand rows is drawn from its own points: a spike
 /// one row wide is in the band its column draws, the shape's own window is
 /// the whole table, and the strip states the rows, the span and the extremes.

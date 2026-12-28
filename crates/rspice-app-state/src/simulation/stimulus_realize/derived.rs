@@ -695,7 +695,7 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
         // window starts rather than a share of what it holds.
         SourceSpec::Pwl { .. } | SourceSpec::PwlFile { .. } => match Table::of(spec) {
             Some(Ok(table)) => {
-                let span = table.time_range().1.max(0.0);
+                let span = table.last_table_time().max(0.0);
                 let more = table.repeated_pass().map_or(0.05 * span, |pass| 1.5 * pass);
                 table.end().max(0.0) + more
             }
@@ -1421,11 +1421,10 @@ fn table_readouts(shape: &SourceSpec, unit: &str) -> Vec<Readout> {
     let Some(Ok(table)) = Table::of(shape) else {
         return Vec::new();
     };
-    let (first, last) = table.time_range();
     let (low, high) = table.level_range();
     vec![
         readout("rows", Reading::Count(table.rows())),
-        readout("span", amount(last - first, "s")),
+        readout("span", amount(table.span(), "s")),
         readout("min", amount(low, unit)),
         readout("max", amount(high, unit)),
     ]

@@ -23,15 +23,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use rspice_core::netlist::SourceSpec;
 
-/// One table, in table time, with how the source plays it.
+/// Playback points use the engine clock. Readouts keep the authored timing.
 #[derive(Debug, Clone)]
 pub(super) struct Table {
-    /// The points, in table time, scaled as the card scales them.
     points: Arc<Vec<(f64, f64)>>,
-    /// The card's delay: table time zero plays at this source time.
-    delay: f64,
-    /// Where repetition starts after the last point, and how long one
-    /// repeated pass is, in table time.
+    last_table_time: f64,
+    span: f64,
+    end: f64,
+    /// Start of the repeated tail and its period, in source time.
     repeat: Option<(f64, f64)>,
 }
 
@@ -48,9 +47,12 @@ impl Table {
                 let first = points.first()?.0;
                 let last = points.last()?.0;
                 Some(Ok(Self {
-                    points: Arc::new(points.clone()),
-                    delay: *delay,
-                    repeat: rspice_core::numerics::pwl_repeat_geometry(first, last, *repeat_from),
+                    points: Arc::new(points.iter().map(|&(t, v)| (t + delay, v)).collect()),
+                    last_table_time: last,
+                    span: last - first,
+                    end: last + delay,
+                    repeat: rspice_core::numerics::pwl_repeat_geometry(first, last, *repeat_from)
+                        .map(|(start, period)| (start + delay, period)),
                 }))
             }
             SourceSpec::PwlFile {
@@ -62,19 +64,18 @@ impl Table {
                 delay,
                 repeat_from,
                 wav_channel,
-            } => Some(
-                read_file(
-                    path,
-                    [*time_scale, *value_scale, *time_offset, *value_offset],
-                    *wav_channel,
-                    *repeat_from,
-                )
-                .map(|(points, repeat)| Self {
-                    points,
-                    delay: *delay,
-                    repeat,
-                }),
-            ),
+            } => Some(read_file(
+                path,
+                [
+                    *time_scale,
+                    *value_scale,
+                    *time_offset,
+                    *value_offset,
+                    *delay,
+                ],
+                *wav_channel,
+                *repeat_from,
+            )),
             _ => None,
         }
     }
@@ -84,11 +85,12 @@ impl Table {
         self.points.len()
     }
 
-    /// The first and last point's times, in table time.
-    pub(super) fn time_range(&self) -> (f64, f64) {
-        let first = self.points.first().map_or(0.0, |(time, _)| *time);
-        let last = self.points.last().map_or(first, |(time, _)| *time);
-        (first, last)
+    pub(super) fn last_table_time(&self) -> f64 {
+        self.last_table_time
+    }
+
+    pub(super) fn span(&self) -> f64 {
+        self.span
     }
 
     /// The lowest and highest level the table holds.
@@ -101,7 +103,7 @@ impl Table {
 
     /// The source time the table's first pass ends at.
     pub(super) fn end(&self) -> f64 {
-        self.delay + self.time_range().1
+        self.end
     }
 
     /// How long one repeated pass is, for a table that repeats.
@@ -118,37 +120,32 @@ impl Table {
         mut visit: impl FnMut(f64, f64) -> bool,
     ) {
         let points = self.points.as_slice();
-        let pass = |offset: f64, from_time: f64, visit: &mut dyn FnMut(f64, f64) -> bool| {
-            let ahead = points.partition_point(|(time, _)| offset + time < from);
-            for (time, value) in &points[ahead..] {
-                if *time < from_time {
-                    continue;
-                }
-                let at = offset + time;
-                if at > to {
-                    return false;
-                }
-                if !visit(at, *value) {
+        let Some(&(last, _)) = points.last() else {
+            return;
+        };
+        let (start, period) = self.repeat.unwrap_or((f64::INFINITY, 0.0));
+        let pass = |cycle: f64, visit: &mut dyn FnMut(f64, f64) -> bool| {
+            let clock =
+                |time| rspice_core::numerics::pwl_event_clock(time, start, last, period, cycle);
+            let ahead = points
+                .partition_point(|&(time, _)| (cycle > 0.0 && time < start) || clock(time) < from);
+            for &(time, value) in &points[ahead..] {
+                let at = clock(time);
+                if at > to || !visit(at, value) {
                     return false;
                 }
             }
             true
         };
-        if !pass(self.delay, f64::NEG_INFINITY, &mut visit) {
+        if !pass(0.0, &mut visit) || period <= 0.0 || !period.is_finite() {
             return;
         }
-        let Some((start, period)) = self.repeat else {
-            return;
-        };
-        let last = self.time_range().1;
-        let mut cycle = ((from - self.delay - last) / period).floor().max(1.0);
-        loop {
-            let offset = self.delay + cycle * period;
-            if offset + start > to || !offset.is_finite() {
-                return;
-            }
-            if !pass(offset, start, &mut visit) {
-                return;
+        // Include a neighbouring cycle for quotient rounding. Stop if
+        // the floating-point cycle counter can no longer advance.
+        let mut cycle = (((from - last) / period).floor() - 1.0).max(1.0);
+        while last + period * (cycle - 1.0) <= to {
+            if !pass(cycle, &mut visit) || cycle + 1.0 == cycle {
+                break;
             }
             cycle += 1.0;
         }
@@ -173,7 +170,7 @@ impl Table {
         let mut high = f64::NEG_INFINITY;
         if let Some((start, period)) = self.repeat
             && to - from >= 2.0 * period
-            && from >= self.delay + self.time_range().1
+            && from >= self.end
         {
             // Past the first pass the table repeats exactly, so an interval
             // holding a whole pass holds every level a pass takes.
@@ -199,18 +196,18 @@ impl Table {
 type FileKey = (
     PathBuf,
     crate::simulation::table_route::TableStanding,
-    [u64; 4],
+    [u64; 5],
     Option<u16>,
     Option<u64>,
 );
 
-type ReadTable = Result<(Arc<Vec<(f64, f64)>>, Option<(f64, f64)>), String>;
+type ReadTable = Result<Table, String>;
 
 /// The points of the file `path` as the engine's loader reads them with the
 /// card's scaling, and its repeat geometry.
 fn read_file(
     path: &str,
-    scaling: [f64; 4],
+    scaling: [f64; 5],
     channel: Option<u16>,
     repeat_from: Option<f64>,
 ) -> ReadTable {
@@ -233,7 +230,7 @@ fn read_file(
     if let Some(table) = read.get(&key) {
         return table.clone();
     }
-    let [time_scale, value_scale, time_offset, value_offset] = scaling;
+    let [time_scale, value_scale, time_offset, value_offset, delay] = scaling;
     let table =
         crate::simulation::table_route::parsed_table(path, standing, channel).map(|parsed| {
             let waveform = rspice_core::device::pwl_file::PwlWaveform::clone(&parsed).with_scaling(
@@ -242,14 +239,20 @@ fn read_file(
                 time_offset,
                 value_offset,
             );
-            let points = waveform
-                .scaled_knot_times()
-                .map(|time| (time, waveform.value_at(time)))
-                .collect::<Vec<_>>();
-            (
-                Arc::new(points),
-                waveform.physical_repeat_geometry(repeat_from),
-            )
+            let (first, last) = parsed.time_range();
+            let last_table_time = waveform.time_range().1;
+            // Read levels directly. Looking each knot up on the shifted clock
+            // loses peaks to rounding and costs a binary search per row.
+            let (clocks, repeat) = waveform.event_clocks(repeat_from, delay, true);
+            let mut points = Vec::with_capacity(waveform.len());
+            points.extend(clocks.zip(waveform.unshifted_points().map(|(_, value)| value)));
+            Table {
+                points: Arc::new(points),
+                last_table_time,
+                span: (last - first) * time_scale,
+                end: last_table_time + delay,
+                repeat,
+            }
         });
     if read.len() >= REMEMBERED {
         read.clear();
