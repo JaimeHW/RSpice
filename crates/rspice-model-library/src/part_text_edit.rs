@@ -618,11 +618,12 @@ mod tests {
             .expect_err("Latin-1 has no ohm sign"),
             "l.lib is written as Latin-1 text, which has no \u{201c}\u{3a9}\u{201d}."
         );
-        let wide = |text: &str, mark: &[u8], unit: fn(u16) -> [u8; 2]| {
+        type EncodeUnit = fn(u16) -> [u8; 2];
+        let wide = |text: &str, mark: &[u8], unit: EncodeUnit| {
             let units = text.encode_utf16().flat_map(unit);
             mark.iter().copied().chain(units).collect::<Vec<_>>()
         };
-        let forms: [(&[u8], fn(u16) -> [u8; 2]); 3] = [
+        let forms: [(&[u8], EncodeUnit); 3] = [
             (&[0xFF, 0xFE], u16::to_le_bytes),
             (&[0xFE, 0xFF], u16::to_be_bytes),
             (&[], u16::to_le_bytes),
