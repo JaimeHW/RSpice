@@ -2,7 +2,6 @@
 //! choosing one writes down, and what the stack then draws.
 
 use super::*;
-use crate::derived::DerivedSeries;
 use crate::waves::{NOISE_DENSITY_UNIT, ProjectionOptions};
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::executed_deck::ExecutedDeckArchive;
@@ -11,9 +10,15 @@ use rspice_results::provenance::{
     AnalysisResultFamilyMember, AnalysisResultProvenance, AnalysisResultStepCoordinate,
 };
 use rspice_results::run::{ExecutionTarget, SimulationRun};
+use rspice_ui_kit::plot::SampleInterpolation;
 use rspice_ui_kit::tokens::Tokens;
 use rspice_vocabulary::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use std::collections::HashSet;
+
+/// Every sample of `values`, once it has been read.
+fn whole(values: &SharedWaveformValues) -> Option<Vec<f64>> {
+    values.fetch_whole().ready().map(|held| held.to_vec())
+}
 
 /// The delay of the line the tests read.
 const DELAY: f64 = 1.0e-6;
@@ -186,7 +191,13 @@ fn a_strip_shown_as_group_delay_draws_the_delay_lines_delay() {
 
     let arranged = HashMap::from([(model.analysis_key, strips.clone())]);
     let mut models = vec![model];
-    project_strips(&mut models, &[&run], &arranged, None);
+    project_strips(
+        &mut models,
+        &mut DerivedSeries::default(),
+        &[&run],
+        &arranged,
+        None,
+    );
     model = models.remove(0);
     model.arrangement = strips;
     let kinds: Vec<u8> = model.traces.iter().map(|trace| trace.kind as u8).collect();
@@ -280,7 +291,13 @@ fn a_stepped_runs_group_delay_strip_draws_every_member_and_overlay() {
 
     let strips = set_projection(model, 0, StripProjection::GroupDelay).expect("a delay strip");
     let arranged = HashMap::from([(analysis_key, strips.clone())]);
-    project_strips(&mut models, &runs, &arranged, None);
+    project_strips(
+        &mut models,
+        &mut DerivedSeries::default(),
+        &runs,
+        &arranged,
+        None,
+    );
     let model = &mut models[0];
     model.arrangement = strips;
 
@@ -352,7 +369,13 @@ fn a_projection_under_a_sample_selection_reads_the_selected_rows() {
     assert_eq!(models[0].traces[0].x.len(), rows.len());
     let strips = set_projection(&models[0], 0, StripProjection::GroupDelay).expect("a delay strip");
     let arranged = HashMap::from([(models[0].analysis_key, strips)]);
-    project_strips(&mut models, &[&run], &arranged, Some(&selection));
+    project_strips(
+        &mut models,
+        &mut DerivedSeries::default(),
+        &[&run],
+        &arranged,
+        Some(&selection),
+    );
     let delay = models[0]
         .traces
         .iter()
@@ -363,6 +386,91 @@ fn a_projection_under_a_sample_selection_reads_the_selected_rows() {
     for sample in samples {
         assert!((sample / DELAY - 1.0).abs() < 1.0e-9, "{sample}");
     }
+}
+
+/// A projection made of samples still being read off the frame stands in its
+/// strip without a value, names them for the build that follows their
+/// arrival, and is the projection then.
+#[test]
+fn a_projection_is_made_once_the_samples_it_is_made_of_are_read() {
+    use rspice_results::waveform::{
+        ColumnSource, Read, ReadService, ReadValue, StoredWindow, WaveformValues, WindowLead,
+        never_wait_for_reads_here, perform, read_through,
+    };
+    struct Column(Vec<f64>);
+    impl ColumnSource for Column {
+        fn name(&self) -> &str {
+            "column"
+        }
+        fn store(&self) -> String {
+            "run.rsr".to_owned()
+        }
+        fn rows(&self) -> u64 {
+            self.0.len() as u64
+        }
+        fn read(&self, first: u64, out: &mut [f64]) -> Result<(), String> {
+            let first = first as usize;
+            out.copy_from_slice(&self.0[first..first + out.len()]);
+            Ok(())
+        }
+    }
+    struct Held(bool);
+    impl ReadService for Held {
+        fn request(
+            &self,
+            _run: u64,
+            values: &WaveformValues,
+            x: &WaveformValues,
+            read: Read,
+        ) -> Option<ReadValue> {
+            self.0.then(|| perform(values, x, read))
+        }
+    }
+    let mut run = delay_line();
+    let complex = run.analyses[0].waveforms[0]
+        .complex
+        .as_mut()
+        .expect("the response's complex samples");
+    for part in [&mut complex.real, &mut complex.imag] {
+        let samples = whole(part).expect("samples in memory");
+        let window = StoredWindow {
+            first: 0,
+            rows: samples.len() as u64,
+            lead: WindowLead::None,
+        };
+        *part = WaveformValues::stored(Arc::new(Column(samples)), window)
+            .expect("the window fits")
+            .into();
+    }
+    let strips =
+        set_projection(&model_of(&run), 0, StripProjection::GroupDelay).expect("a delay strip");
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            never_wait_for_reads_here();
+            let delay = |arrived| {
+                let service: &'static Held = Box::leak(Box::new(Held(arrived)));
+                read_through(service, || {
+                    let mut models = models_of(&[&run]);
+                    let mut derived = DerivedSeries::default();
+                    let arranged = HashMap::from([(models[0].analysis_key, strips.clone())]);
+                    project_strips(&mut models, &mut derived, &[&run], &arranged, None);
+                    let curve = models[0]
+                        .traces
+                        .iter()
+                        .find(|trace| trace.kind == TraceKind::GroupDelay)
+                        .expect("a delay curve");
+                    let value = models[0].trace_value(curve, 1.0e4, SampleInterpolation::Linear);
+                    (value, derived.take_unread().len())
+                })
+            };
+            let (value, unread) = delay(false);
+            assert!(value.is_nan(), "{value}");
+            assert_eq!(unread, 2, "the real and the imaginary part");
+            let (value, unread) = delay(true);
+            assert!((value / DELAY - 1.0).abs() < 1.0e-9, "{value}");
+            assert_eq!(unread, 0);
+        });
+    });
 }
 
 /// A noise run's output spectrum, `onoise`, retained as a power density in
@@ -406,7 +514,13 @@ fn a_noise_strip_shown_as_power_density_reads_the_square_of_its_density() {
     );
     let arranged = HashMap::from([(model.analysis_key, strips.clone())]);
     let mut models = vec![model];
-    project_strips(&mut models, &[&run], &arranged, None);
+    project_strips(
+        &mut models,
+        &mut DerivedSeries::default(),
+        &[&run],
+        &arranged,
+        None,
+    );
     model = models.remove(0);
     model.arrangement = strips;
 

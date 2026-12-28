@@ -645,7 +645,7 @@ mod tests {
             },
             |_| None,
         );
-        crate::waves::extent::resolve_x_ranges(&mut models);
+        crate::waves::extent::resolve_x_ranges(&mut models, &mut DerivedSeries::default());
         let mut model = models.remove(0);
         model.x_scale = XScale::Log10;
         model

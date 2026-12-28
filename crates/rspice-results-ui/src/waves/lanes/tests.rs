@@ -103,7 +103,7 @@ fn model(plotted: &[&str]) -> StripModel {
         },
         |_| None,
     );
-    crate::waves::extent::resolve_x_ranges(&mut models);
+    crate::waves::extent::resolve_x_ranges(&mut models, &mut DerivedSeries::default());
     models.remove(0)
 }
 

@@ -1373,7 +1373,10 @@ pub fn log_x_refusal(model: &StripModel) -> Option<String> {
 /// are the ends of any axis its curves' shape finds monotone; any other axis
 /// is held in memory, or read off the frame by the reader service and taken
 /// once it has arrived.
-pub(crate) fn visible_x_bounds(model: &StripModel) -> Option<(f64, f64)> {
+pub(crate) fn visible_x_bounds(
+    model: &StripModel,
+    derived: &mut crate::derived::DerivedSeries,
+) -> Option<(f64, f64)> {
     use rspice_results::sampling::SweepClass;
     let (mut minimum, mut maximum) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut take = |x: f64| {
@@ -1409,7 +1412,7 @@ pub(crate) fn visible_x_bounds(model: &StripModel) -> Option<(f64, f64)> {
             }
             _ => {}
         }
-        if let Some(x) = x.fetch_whole().ready() {
+        if let Some(x) = derived.whole(x) {
             x.iter().copied().for_each(&mut take);
         }
     }

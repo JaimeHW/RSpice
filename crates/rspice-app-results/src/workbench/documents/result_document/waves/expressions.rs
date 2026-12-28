@@ -1063,7 +1063,7 @@ pub(crate) fn copy_cursor_text(
     );
     // Same order as the cached path: the extent is a memo of the traces the
     // strip draws, and the overrides above decide which those are.
-    super::extent::resolve_x_ranges(&mut models);
+    super::extent::resolve_x_ranges(&mut models, &mut parts.results.session.derived);
     let model = parts
         .results
         .session

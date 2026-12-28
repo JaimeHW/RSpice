@@ -166,6 +166,7 @@ fn built_models(
             // member and overlay run the stack draws.
             rspice_results_ui::waves::project_strips(
                 &mut built,
+                derived,
                 &display_runs,
                 strips,
                 projection.selection,

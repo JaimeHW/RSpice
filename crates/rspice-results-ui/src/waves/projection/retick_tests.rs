@@ -12,6 +12,7 @@ use crate::waves::extent::FamilyEnvelopeCache;
 use rspice_results::result_presentation::{AnalysisPresentationKey, ResultViewer};
 use rspice_results::run::ExecutionTarget;
 use rspice_results::visualization_document::TraceColor;
+use rspice_ui_kit::plot::SampleInterpolation;
 use rspice_vocabulary::source_revision::SourceRevision;
 
 type Run = SimulationRun<AnalysisResult<RetainedTrace>>;
@@ -57,6 +58,7 @@ struct Host<'r> {
     envelopes: FamilyEnvelopeCache,
     colors: HashMap<SourceWaveformPresentationKey, TraceColor>,
     looks: HashMap<SourceWaveformPresentationKey, WaveformLook>,
+    phase_continuous: bool,
     builds: usize,
 }
 
@@ -74,6 +76,7 @@ impl<'r> Host<'r> {
             envelopes: FamilyEnvelopeCache::default(),
             colors: HashMap::new(),
             looks: HashMap::new(),
+            phase_continuous: false,
             builds: 0,
         }
     }
@@ -93,7 +96,10 @@ impl<'r> Host<'r> {
                 shown_run: Some(run.run_id),
                 overlay_dataset_ids: &[],
                 viewer: self.viewer,
-                projection: options(ticks, &hidden, &self.indices, &self.revision),
+                projection: ProjectionOptions {
+                    phase_continuous: self.phase_continuous,
+                    ..options(ticks, &hidden, &self.indices, &self.revision)
+                },
                 waveform_visibility: ticks,
                 waveform_colors: colors,
                 waveform_looks: looks,
@@ -146,9 +152,10 @@ impl<'r> Host<'r> {
             &self.colors,
         );
         for model in &mut built {
-            model.x_bounds = crate::waves::stack::visible_x_bounds(model);
+            model.x_bounds =
+                crate::waves::stack::visible_x_bounds(model, &mut DerivedSeries::default());
         }
-        crate::waves::extent::resolve_x_ranges(&mut built);
+        crate::waves::extent::resolve_x_ranges(&mut built, &mut DerivedSeries::default());
         built
     }
 }
@@ -297,12 +304,12 @@ fn ticks_edited_past_what_is_known_build_the_strips_afresh() {
     assert_eq!(names, ["V(n0)", "V(n3)"]);
 }
 
-/// A stored sweep stepped down, which does not ascend.
-struct SteppedDown;
+/// A column of a results store.
+struct Stored(Vec<f64>);
 
-impl rspice_results::waveform::ColumnSource for SteppedDown {
+impl rspice_results::waveform::ColumnSource for Stored {
     fn name(&self) -> &str {
-        "sweep"
+        "column"
     }
 
     fn store(&self) -> String {
@@ -310,15 +317,25 @@ impl rspice_results::waveform::ColumnSource for SteppedDown {
     }
 
     fn rows(&self) -> u64 {
-        3
+        self.0.len() as u64
     }
 
     fn read(&self, first: u64, out: &mut [f64]) -> Result<(), String> {
-        for (row, value) in (first..).zip(out) {
-            *value = 2.0 - row as f64;
-        }
+        let first = first as usize;
+        out.copy_from_slice(&self.0[first..first + out.len()]);
         Ok(())
     }
+}
+
+/// `samples` as a store holds them.
+fn stored(samples: &[f64]) -> rspice_results::waveform::WaveformValues {
+    use rspice_results::waveform::{StoredWindow, WaveformValues, WindowLead};
+    let window = StoredWindow {
+        first: 0,
+        rows: samples.len() as u64,
+        lead: WindowLead::None,
+    };
+    WaveformValues::stored(Arc::new(Stored(samples.to_vec())), window).expect("the window fits")
 }
 
 /// A reader service whose reads arrive once it is opened.
@@ -346,13 +363,7 @@ impl rspice_results::waveform::ReadService for Gate {
 #[test]
 fn strips_built_without_their_axis_are_built_again_once_it_arrives() {
     use rspice_results::sampling::SweepClass;
-    use rspice_results::waveform::{StoredWindow, WaveformValues, WindowLead};
-    let window = StoredWindow {
-        first: 0,
-        rows: 3,
-        lead: WindowLead::None,
-    };
-    let sweep = WaveformValues::stored(Arc::new(SteppedDown), window).expect("the window fits");
+    let sweep = stored(&[2.0, 1.0, 0.0]);
     let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
     run.analyses.push(
         AnalysisResult::new(1, AnalysisType::DcSweep, "DC", 0.0).with_waveforms(vec![
@@ -379,6 +390,116 @@ fn strips_built_without_their_axis_are_built_again_once_it_arrives() {
                     "built while the axis was read, and once it arrived"
                 );
             });
+        });
+    });
+}
+
+/// A level in decibels, an unwrapped phase, a noise density and a curve on a
+/// sweep that falls, each drawn from stored samples: whether a build put the
+/// curve on the plot or a tick did, it has no value while those are read,
+/// and its own once they are.
+#[test]
+fn a_curve_made_of_stored_samples_is_drawn_once_they_are_read() {
+    let run = |analysis, name: &str, unit: &str, x: rspice_results::waveform::WaveformValues, y| {
+        let mut trace = RetainedTrace::new(name, x, y, "").with_unit(unit);
+        trace.visible = false;
+        let mut run = SimulationRun::new(1, 0.0, ExecutionTarget::LocalDesktop);
+        run.analyses
+            .push(AnalysisResult::new(1, analysis, name, 0.0).with_waveforms(vec![trace]));
+        run
+    };
+    let decades = || vec![1.0e3, 1.0e4, 1.0e5].into();
+    // Each with the X it is read at, and what it reads there.
+    let cases = [
+        (
+            run(
+                AnalysisType::Ac,
+                "|V(out)|",
+                "V",
+                decades(),
+                stored(&[1.0, 0.1, 0.01]),
+            ),
+            ResultViewer::Bode,
+            (1.0e4, -20.0),
+        ),
+        (
+            run(
+                AnalysisType::Ac,
+                "phase(V(out))",
+                "",
+                decades(),
+                stored(&[170.0, -170.0, -150.0]),
+            ),
+            ResultViewer::Bode,
+            (1.0e5, 210.0),
+        ),
+        (
+            run(
+                AnalysisType::Noise,
+                "onoise",
+                "V^2/Hz",
+                decades(),
+                stored(&[4.0e-14, 4.0e-16, 4.0e-18]),
+            ),
+            ResultViewer::NoiseContrib,
+            (1.0e4, 20.0),
+        ),
+        (
+            run(
+                AnalysisType::DcSweep,
+                "V(out)",
+                "V",
+                stored(&[5.0, 4.0, 3.0, 2.0, 1.0, 0.0]),
+                vec![2.5, 2.0, 1.5, 1.0, 0.5, 0.0].into(),
+            ),
+            ResultViewer::DcSweep,
+            (4.0, 2.0),
+        ),
+    ];
+    // On the thread that draws the window, which never waits for a read.
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            rspice_results::waveform::never_wait_for_reads_here();
+            for (run, viewer, (x, value)) in &cases {
+                let signal = SourceWaveformPresentationKey::new(
+                    AnalysisPresentationKey::new(run.dataset_id, &run.analyses[0]),
+                    &run.analyses[0].waveforms[0].name,
+                );
+                for ticked in [false, true] {
+                    let gate: &'static Gate = Box::leak(Box::default());
+                    rspice_results::waveform::read_through(gate, || {
+                        let mut host = Host::new(run);
+                        host.viewer = *viewer;
+                        host.phase_continuous = true;
+                        let mut ticks = VisibilityOverrides::default();
+                        if ticked {
+                            drop(host.models(&ticks));
+                        }
+                        ticks.set(signal.clone(), Some(true));
+                        let mut read = || {
+                            let models = host.models(&ticks);
+                            let [trace] = models[0].traces.as_slice() else {
+                                panic!("one curve, got {}", models[0].traces.len());
+                            };
+                            let value =
+                                models[0].trace_value(trace, *x, SampleInterpolation::Linear);
+                            (value, models[0].x_range.is_some())
+                        };
+                        for _ in 0..2 {
+                            assert!(read().0.is_nan(), "{signal:?}, ticked {ticked}");
+                        }
+                        gate.open.store(true, std::sync::atomic::Ordering::SeqCst);
+                        for _ in 0..2 {
+                            let (read, spans) = read();
+                            assert!(
+                                (read - value).abs() < 1.0e-9 && spans,
+                                "{signal:?}, ticked {ticked}: {read}"
+                            );
+                        }
+                        assert_eq!(host.builds, 2, "one more build, once they are read");
+                    });
+                }
+            }
         });
     });
 }

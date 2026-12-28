@@ -192,7 +192,16 @@ impl StripTrace {
         rspice_results::waveform::HeldColumn,
         rspice_results::waveform::HeldColumn,
     )> {
+        if self.is_unread() {
+            return None;
+        }
         held_pair(&self.x, &self.y)
+    }
+
+    /// Whether the trace is worked out from samples still being read off the
+    /// frame: it has places along X and no value at any of them.
+    pub(crate) fn is_unread(&self) -> bool {
+        self.y.is_empty() && !self.x.is_empty()
     }
 }
 

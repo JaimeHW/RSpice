@@ -95,6 +95,11 @@ impl Measuring {
         );
     }
 
+    /// Whether an extent asked for has not arrived yet.
+    pub(super) fn under_way(&self) -> bool {
+        self.sent.is_some() || !self.asked.is_empty()
+    }
+
     /// Wake `ctx` when a measurement arrives.
     pub(super) fn wake(&mut self, ctx: &egui::Context) {
         if self.waker.is_none() {

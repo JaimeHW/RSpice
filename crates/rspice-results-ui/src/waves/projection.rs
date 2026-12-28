@@ -40,39 +40,33 @@ mod retick_tests;
 #[cfg(test)]
 mod ticked_tests;
 
+/// The rows `selection` draws of a series, both columns of it, kept under
+/// `key`. A stored column is read off the frame; the rows are drawn once it
+/// has arrived.
 fn selected_series_pair(
-    x: &SharedWaveformValues,
-    y: &SharedWaveformValues,
-    selection: Option<&SourceSampleSelection>,
+    derived: &mut DerivedSeries,
+    key: u64,
+    (x, y): (&SharedWaveformValues, &SharedWaveformValues),
+    selection: &SourceSampleSelection,
 ) -> Option<(SharedWaveformValues, SharedWaveformValues)> {
-    let Some(selection) = selection else {
-        return Some((x.clone(), y.clone()));
-    };
-    selected_series_pair_indices(x, y, &selection.source_indices)
+    let rows = &selection.source_indices;
+    let y = selected_values(derived, key, (x, y), rows);
+    let x = derived.rows_or(stable_hash(&("selected-x", key)), x, rows);
+    Some((x?, y?))
 }
 
-fn selected_series_pair_indices(
-    x: &SharedWaveformValues,
-    y: &SharedWaveformValues,
-    source_indices: &[usize],
-) -> Option<(SharedWaveformValues, SharedWaveformValues)> {
-    if x.len() != y.len() || source_indices.last().is_some_and(|index| *index >= x.len()) {
+/// The values at `rows` of the series `y` against `x`, kept under `key`, as
+/// [`selected_series_pair`] keeps them.
+fn selected_values(
+    derived: &mut DerivedSeries,
+    key: u64,
+    (x, y): (&SharedWaveformValues, &SharedWaveformValues),
+    rows: &[usize],
+) -> Option<SharedWaveformValues> {
+    if x.len() != y.len() || rows.last().is_some_and(|row| *row >= x.len()) {
         return None;
     }
-    // A stored pair is read off the frame; the selection is drawn once it has arrived.
-    let (x, y) = (x.fetch_whole().ready()?, y.fetch_whole().ready()?);
-    let selected_x = source_indices
-        .iter()
-        .map(|index| x[*index])
-        .collect::<Vec<f64>>();
-    let selected_y = source_indices
-        .iter()
-        .map(|index| y[*index])
-        .collect::<Vec<f64>>();
-    Some((
-        SharedWaveformValues::from(selected_x),
-        SharedWaveformValues::from(selected_y),
-    ))
+    derived.rows_or(stable_hash(&("selected-y", key)), y, rows)
 }
 
 struct FamilyProjection<'a> {
@@ -81,9 +75,12 @@ struct FamilyProjection<'a> {
     y: SharedWaveformValues,
 }
 
+/// The series a column draws: one, or one for each member of the family
+/// `selection` slices it into. `key` names the column and the selection.
 fn projected_family_series<'a>(
-    x: &SharedWaveformValues,
-    y: &SharedWaveformValues,
+    derived: &mut DerivedSeries,
+    key: u64,
+    (x, y): (&SharedWaveformValues, &SharedWaveformValues),
     selection: Option<&'a SourceSampleSelection>,
 ) -> Vec<FamilyProjection<'a>> {
     let Some(selection) = selection else {
@@ -101,7 +98,8 @@ fn projected_family_series<'a>(
         return groups
             .iter()
             .filter_map(|group| {
-                selected_series_pair_indices(x, y, &group.source_indices).and_then(|(_, y)| {
+                let key = stable_hash(&(key, group.stable_key));
+                selected_values(derived, key, (x, y), &group.source_indices).and_then(|y| {
                     (group.x_values.len() == y.len()).then(|| FamilyProjection {
                         group: Some(group),
                         x: SharedWaveformValues::from(group.x_values.clone()),
@@ -111,7 +109,7 @@ fn projected_family_series<'a>(
             })
             .collect();
     }
-    selected_series_pair(x, y, Some(selection))
+    selected_series_pair(derived, key, (x, y), selection)
         .map(|(x, y)| vec![FamilyProjection { group: None, x, y }])
         .unwrap_or_default()
 }
@@ -235,7 +233,13 @@ fn append_projected_traces(
         phase_continuous,
         ..
     } = context;
-    for projection in projected_family_series(source.source_x, source.source_y, sample_selection) {
+    let selected = stable_hash(&(analysis_key, source.source_waveform_name, selection_key));
+    for projection in projected_family_series(
+        derived,
+        selected,
+        (source.source_x, source.source_y),
+        sample_selection,
+    ) {
         let presentation_key = projection.group.map_or(0, |group| group.stable_key);
         let derived_key =
             stable_hash(&(analysis_key, source.source_waveform_name, source.kind as u8))
@@ -1037,6 +1041,10 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                 // projection of the overlay is its own.
                 let base_key = (*source as u64) << 32 | overlay_index as u64;
                 let derived_key = run_mixed_key(base_key, overlay_run.id, true);
+                // A curve still being read off the frame is no reason to
+                // leave its run out.
+                let misses = derived.misses();
+                let selected = stable_hash(&(derived_key, *signal_kind as u8, selection_key));
                 let source_y = match *signal_kind {
                     TraceKind::MagnitudeDb => derived.db(derived_key, &overlay_waveform.y),
                     TraceKind::NoiseDensity => {
@@ -1070,11 +1078,15 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                         incompatible_source = true;
                         break;
                     };
-                    let Some((_, y)) = selected_series_pair_indices(
-                        &overlay_waveform.x,
-                        &source_y,
+                    let Some(y) = selected_values(
+                        derived,
+                        stable_hash(&(selected, group.stable_key)),
+                        (&overlay_waveform.x, &source_y),
                         &group.source_indices,
                     ) else {
+                        if derived.misses() > misses {
+                            continue;
+                        }
                         incompatible_source = true;
                         break;
                     };
@@ -1084,9 +1096,15 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                     }
                     (SharedWaveformValues::from(group.x_values.clone()), y)
                 } else if let Some(selection) = sample_selection {
-                    let Some(series) =
-                        selected_series_pair(&overlay_waveform.x, &source_y, Some(selection))
-                    else {
+                    let Some(series) = selected_series_pair(
+                        derived,
+                        selected,
+                        (&overlay_waveform.x, &source_y),
+                        selection,
+                    ) else {
+                        if derived.misses() > misses {
+                            continue;
+                        }
                         incompatible_source = true;
                         break;
                     };

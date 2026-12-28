@@ -106,9 +106,10 @@ struct CachedModels {
     /// The schematic may ask every frame. Group the digital bits only
     /// when this generation, the visible strips or their grouping changes.
     inks: Arc<std::sync::Mutex<Option<TraceInks>>>,
-    /// The stored axes the models were built without, the reader service
-    /// reading them off the frame: once one has arrived, a build gives the
-    /// curves on it their shape and the strip its X extent.
+    /// The stored columns the models were made without, the reader service
+    /// reading them off the frame: once one has arrived, a build draws what
+    /// is worked out from it, a level in decibels, a noise density or the
+    /// shape of a sweep that falls.
     awaiting: Vec<SharedWaveformValues>,
     /// The axes held in memory being classified away from the frame as the
     /// models were built: once one has arrived, a build gives its curves
@@ -203,32 +204,17 @@ impl TraceInks {
 }
 
 impl CachedModels {
-    /// Whether an axis the models were built without has arrived, or will
+    /// Whether a column the models were made without has arrived, or will
     /// not: either way a build reads what it can of it.
-    fn axis_arrived(&self) -> bool {
+    fn read_arrived(&self) -> bool {
         self.awaiting
             .iter()
-            .any(|x| !matches!(x.fetch_whole(), Fetched::Pending))
+            .any(|column| !matches!(column.fetch_whole(), Fetched::Pending))
             || self
                 .classifying
                 .iter()
                 .any(crate::derived::Classification::arrived)
     }
-}
-
-/// The distinct stored axes of `models`' curves that do not ascend and are
-/// still being read off the frame.
-fn awaiting_axes<'m>(
-    models: impl IntoIterator<Item = &'m StripModel>,
-) -> Vec<SharedWaveformValues> {
-    let axes = models
-        .into_iter()
-        .flat_map(|model| model.traces.iter().map(|trace| &trace.x));
-    extent::each_axis_once(axes)
-        .filter(|x| x.is_stored() && !x.is_ascending_axis())
-        .filter(|x| matches!(x.fetch_whole(), Fetched::Pending))
-        .cloned()
-        .collect()
 }
 
 impl ModelsCache {
@@ -398,7 +384,7 @@ impl ModelsCache {
         if let Some(mut cached) = self.views.remove(&view).filter(|cached| {
             cached.fingerprint == fp
                 && cached.decks.shares_content_with(executed_decks)
-                && !cached.axis_arrived()
+                && !cached.read_arrived()
         }) {
             // The ticks it was built from, or ones another view put in since
             // and this view's own put back.
@@ -412,11 +398,13 @@ impl ModelsCache {
                 return models;
             }
         }
+        // What was noted since the last build is no part of this one.
+        input.derived.take_unread();
         let mut built = (maker.build)(input.derived, input.projection, input.waveform_visibility);
         // The reader's X scale replaces the analysis' own, unless a
         // logarithmic axis cannot show the strip's domain.
         for model in &mut built {
-            model.x_bounds = super::stack::visible_x_bounds(model);
+            model.x_bounds = super::stack::visible_x_bounds(model, input.derived);
             if let Some(scale) = input.x_scales.get(&model.analysis_key)
                 && (*scale == rspice_ui_kit::plot::XScale::Linear
                     || super::stack::log_x_refusal(model).is_none())
@@ -429,7 +417,7 @@ impl ModelsCache {
         }
         // Only now is it settled which traces the strip draws, so only now can
         // its shared X extent be resolved.
-        extent::resolve_x_ranges(&mut built);
+        extent::resolve_x_ranges(&mut built, input.derived);
         built.retain(|model| match input.viewer {
             ResultViewer::DcSweep => model.analysis_type == AnalysisType::DcSweep,
             ResultViewer::Waves => model.analysis_type.is_time_domain(),
@@ -452,7 +440,7 @@ impl ModelsCache {
             },
             _ => true,
         });
-        let awaiting = awaiting_axes(&built);
+        let awaiting = input.derived.take_unread();
         let classifying = input.derived.classifications_under_way();
         let models = Arc::new(built);
         self.next_generation(envelopes);
@@ -502,14 +490,15 @@ impl ModelsCache {
             return None;
         }
         let mut models = Arc::try_unwrap(cached.models).ok()?;
+        input.derived.take_unread();
         let touched = retick(&mut *input.derived, &mut models, &edited, input.projection)?;
         for &place in &touched {
             let model = &mut models[place];
-            model.x_bounds = super::stack::visible_x_bounds(model);
-            extent::resolve_x_ranges(std::slice::from_mut(model));
+            model.x_bounds = super::stack::visible_x_bounds(model, input.derived);
+            extent::resolve_x_ranges(std::slice::from_mut(model), input.derived);
         }
         let mut awaiting = cached.awaiting;
-        awaiting.extend(awaiting_axes(touched.iter().map(|&place| &models[place])));
+        awaiting.extend(input.derived.take_unread());
         let models = Arc::new(models);
         self.next_generation(envelopes);
         self.views.insert(

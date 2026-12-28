@@ -117,18 +117,20 @@ pub fn retick<A: AsRef<AnalysisResult<RetainedTrace>>>(
             phase_continuous: with.options.phase_continuous,
         };
         // Placed in the palette once the strip is ranked below.
+        let misses = derived.misses();
         let fresh = column_traces(derived, &context, analysis, &added, with.options.ac);
         if fresh.len() != added.len() {
             // A column drawn as other than one curve is placed in the
             // palette by a build, which counts its curves by source.
             return None;
         }
-        changes.push((place, fresh, taken));
+        changes.push((place, fresh, taken, derived.misses() > misses));
     }
     derived.forget_build_axes();
     let mut touched = Vec::with_capacity(changes.len());
-    for (place, fresh, taken) in changes {
+    for (place, fresh, taken, reading) in changes {
         let model = &mut models[place];
+        model.reading |= reading;
         let analysis = with.run.analyses[model.analysis_index].as_ref();
         if !taken.is_empty() {
             model

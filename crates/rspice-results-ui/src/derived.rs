@@ -1,7 +1,9 @@
 //! Shared derived display columns and measurements for result viewers.
 //! The host supplies source keys and decides when source changes require reset.
 
-use rspice_results::waveform::{SharedWaveformValues, ValueExtent};
+use rspice_results::waveform::{
+    Fetched, HeldColumn, SharedWaveformValues, SharingKey, ValueExtent,
+};
 
 mod classifying;
 mod extrema;
@@ -59,12 +61,16 @@ pub struct DerivedSeries {
     /// held so that its key names it while the build lasts: the curves of a run share its axis,
     /// which is classified once rather than once a curve.
     axis_shapes: std::collections::HashMap<
-        rspice_results::waveform::SharingKey,
+        SharingKey,
         (
             SharedWaveformValues,
             std::sync::Arc<rspice_results::sampling::SweepShape>,
         ),
     >,
+    /// The stored columns the build under way did without, each still being read off the frame.
+    unread: std::collections::HashMap<SharingKey, SharedWaveformValues>,
+    /// How many times a build did without a column.
+    misses: u64,
     /// An analysis' committed event history as lanes, per analysis key.
     /// Reading every point is a pass over the history, so it is done once per
     /// data version rather than each time the strips are rebuilt.
@@ -202,6 +208,7 @@ impl DerivedSeries {
             self.shapes_before = std::mem::take(&mut self.shapes);
             self.classifying.keep_under_way();
             self.axis_shapes.clear();
+            self.unread.clear();
             self.event_lanes.clear();
             self.bus_lanes.clear();
             self.xy_curves.clear();
@@ -309,7 +316,7 @@ impl DerivedSeries {
                 return None;
             }
         } else {
-            std::sync::Arc::new(SweepShape::of(&x.fetch_whole().ready()?))
+            std::sync::Arc::new(SweepShape::of(&self.whole(x)?))
         };
         self.axis_shapes
             .insert(sharing, (x.clone(), std::sync::Arc::clone(&shape)));
@@ -614,6 +621,66 @@ impl DerivedSeries {
         series
     }
 
+    /// Every sample of `values`. A stored column is read off the frame: until it has arrived a
+    /// build does without it, and [`Self::take_unread`] names it, so that a build is made again
+    /// once it is there.
+    pub fn whole(&mut self, values: &SharedWaveformValues) -> Option<HeldColumn> {
+        match values.fetch_whole() {
+            Fetched::Ready(samples) => Some(samples),
+            Fetched::Pending => {
+                self.misses = self.misses.wrapping_add(1);
+                self.unread
+                    .entry(values.sharing_key())
+                    .or_insert_with(|| values.clone());
+                None
+            }
+            Fetched::Refused(_) => None,
+        }
+    }
+
+    /// How many times a build did without a column so far: what was made while this grew waits
+    /// for one.
+    pub(crate) fn misses(&self) -> u64 {
+        self.misses
+    }
+
+    /// The columns builds did without since they were last taken.
+    pub(crate) fn take_unread(&mut self) -> Vec<SharedWaveformValues> {
+        self.unread.drain().map(|(_, values)| values).collect()
+    }
+
+    /// The series `build` makes of the columns it reads, kept under `key` once it has them all:
+    /// a series kept needs its columns no more, so builds made as columns arrive come to an end
+    /// however few of them the reader service holds at once.
+    pub(crate) fn kept_or(
+        &mut self,
+        key: u64,
+        build: impl FnOnce(&mut Self) -> Option<SharedWaveformValues>,
+    ) -> Option<SharedWaveformValues> {
+        if let Some(hit) = self.map.get(&key) {
+            return Some(hit.clone());
+        }
+        let series = build(self)?;
+        self.map.insert(key, series.clone());
+        Some(series)
+    }
+
+    /// The samples of `values` at `rows`, kept under `key`.
+    pub(crate) fn rows_or(
+        &mut self,
+        key: u64,
+        values: &SharedWaveformValues,
+        rows: &[usize],
+    ) -> Option<SharedWaveformValues> {
+        self.kept_or(key, |derived| {
+            let held = derived.whole(values)?;
+            rows.iter()
+                .map(|&row| held.get(row).copied())
+                .collect::<Option<Vec<f64>>>()
+                .map(Into::into)
+        })
+    }
+
     /// The series `build` makes of every sample of `source`, cached under `key`. A stored source
     /// is read off the frame: until it has arrived the series is empty and is not kept.
     fn derive(
@@ -622,15 +689,10 @@ impl DerivedSeries {
         source: &SharedWaveformValues,
         build: impl FnOnce(&[f64]) -> Vec<f64>,
     ) -> SharedWaveformValues {
-        if let Some(hit) = self.map.get(&key) {
-            return hit.clone();
-        }
-        let Some(samples) = source.fetch_whole().ready() else {
-            return SharedWaveformValues::default();
-        };
-        let series = SharedWaveformValues::from(build(&samples));
-        self.map.insert(key, series.clone());
-        series
+        self.kept_or(key, |derived| {
+            derived.whole(source).map(|samples| build(&samples).into())
+        })
+        .unwrap_or_default()
     }
 
     /// 20·log₁₀ of a linear-magnitude series, cached under `key`.
@@ -649,23 +711,14 @@ impl DerivedSeries {
     const NOISE_DENSITY_KEY_BIT: u64 = 1 << 61;
 
     /// nV/√Hz spectral density of a retained V²/Hz PSD series, cached
-    /// under `key` like `db`. Negative retained samples clamp to zero
-    /// rather than inventing NaNs the plot would silently drop.
+    /// under `key` like `db`.
     pub fn noise_density_nv(
         &mut self,
         key: u64,
         psd_v2_per_hz: &SharedWaveformValues,
     ) -> SharedWaveformValues {
         self.derive(Self::NOISE_DENSITY_KEY_BIT | key, psd_v2_per_hz, |psd| {
-            psd.iter()
-                .map(|&value| {
-                    if value.is_finite() {
-                        1.0e9 * value.max(0.0).sqrt()
-                    } else {
-                        f64::NAN
-                    }
-                })
-                .collect()
+            psd.iter().copied().map(density_nv).collect()
         })
     }
 
@@ -681,6 +734,17 @@ impl DerivedSeries {
             phase_deg,
             rspice_results::calculator::functions::unwrap_phase_deg,
         )
+    }
+}
+
+/// The density in nV/√Hz of the power density `psd` in V²/Hz. A negative
+/// one clamps to zero rather than inventing a NaN the plot would silently
+/// drop.
+pub(crate) fn density_nv(psd: f64) -> f64 {
+    if psd.is_finite() {
+        1.0e9 * psd.max(0.0).sqrt()
+    } else {
+        f64::NAN
     }
 }
 

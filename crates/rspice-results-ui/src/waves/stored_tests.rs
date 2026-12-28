@@ -131,7 +131,7 @@ fn models(
         },
         |_| None,
     );
-    extent::resolve_x_ranges(&mut models);
+    extent::resolve_x_ranges(&mut models, &mut DerivedSeries::default());
     models
 }
 
@@ -845,8 +845,9 @@ fn the_bounds_never_read_a_stored_axis_whole_themselves() {
                 );
                 // The bounds are counted alone.
                 sweep.reads.store(0, Ordering::SeqCst);
-                models[0].x_bounds = super::stack::visible_x_bounds(&models[0]);
-                extent::resolve_x_ranges(&mut models);
+                models[0].x_bounds =
+                    super::stack::visible_x_bounds(&models[0], &mut DerivedSeries::default());
+                extent::resolve_x_ranges(&mut models, &mut DerivedSeries::default());
                 assert_eq!(models[0].x_bounds, None, "the axis is still on its way");
                 assert_eq!(models[0].x_range, None, "the axis is still on its way");
                 assert_eq!(

@@ -53,7 +53,7 @@ fn model(columns: &[(&str, &str, [f64; 3])]) -> StripModel {
         },
         |_| None,
     );
-    crate::waves::extent::resolve_x_ranges(&mut models);
+    crate::waves::extent::resolve_x_ranges(&mut models, &mut DerivedSeries::default());
     models.remove(0)
 }
 

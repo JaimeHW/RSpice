@@ -17,6 +17,7 @@ use rspice_results::waveform::WaveformValues;
 use rspice_ui_kit::plot::XScale;
 
 use super::{StripModel, StripTrace, UnitPane, stable_hash};
+use crate::derived::DerivedSeries;
 
 /// Resolve every strip's X extent, once, against the traces it will draw.
 ///
@@ -25,10 +26,13 @@ use super::{StripModel, StripTrace, UnitPane, stable_hash};
 /// navigator or the inspector writes only the override map, so an extent
 /// baked out of the raw data flags would keep the span of a trace nobody can
 /// see — and would report a domain for a strip whose last trace was hidden.
-pub fn resolve_x_ranges(models: &mut [StripModel]) {
+///
+/// An axis still being read off the frame spans nothing yet, and `derived`
+/// notes it.
+pub fn resolve_x_ranges(models: &mut [StripModel], derived: &mut DerivedSeries) {
     for model in models {
         if model.x_bounds.is_none() {
-            model.x_bounds = super::stack::visible_x_bounds(model);
+            model.x_bounds = super::stack::visible_x_bounds(model, derived);
         }
         // On a linear axis with no event lane shown, the strip's extent is
         // the visible traces' bounds, which the model already holds: an axis
@@ -45,7 +49,7 @@ pub fn resolve_x_ranges(models: &mut [StripModel]) {
                 }
             })
         } else {
-            x_range(model)
+            x_range(model, derived)
         };
         // A running transient's strip spans the run from start to stop while it runs, so the
         // trace grows across a still axis rather than the axis stretching under it.
@@ -81,7 +85,7 @@ impl LiveExtent {
 /// Resolved once per strip model. The models are rebuilt whenever anything
 /// this reads changes — the retained data, which traces are visible, the
 /// phase projection — so the answer cannot outlive its inputs.
-fn x_range(model: &StripModel) -> Option<(f64, f64)> {
+fn x_range(model: &StripModel, derived: &mut DerivedSeries) -> Option<(f64, f64)> {
     note_extent(0);
     let mut x0 = f64::INFINITY;
     let mut x1 = f64::NEG_INFINITY;
@@ -125,7 +129,7 @@ fn x_range(model: &StripModel) -> Option<(f64, f64)> {
         }
         // Any other axis is held in memory, or read off the frame and taken
         // once it has arrived.
-        if let Some(x) = x.fetch_whole().ready() {
+        if let Some(x) = derived.whole(x) {
             x.iter().copied().for_each(&mut take);
         }
     }

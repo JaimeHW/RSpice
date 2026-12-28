@@ -28,9 +28,10 @@ use rspice_results::waveform::RetainedTrace;
 
 use super::super::{
     AnalysisPresentationKey, FamilyTraceVisibilityKey, SharedWaveformValues, StripModel,
-    StripTrace, TraceKind, signal_form, signal_unit, strip_layout,
+    StripTrace, TraceKind, signal_form, signal_unit, stable_hash, strip_layout,
 };
 use super::member_family::{Family, FamilyRole, member_families};
+use crate::derived::{DerivedSeries, density_nv};
 
 /// A complex signal of an analysis: the retained magnitude that carries its
 /// complex samples, and its retained phase when there is one.
@@ -428,11 +429,6 @@ pub(crate) fn projection_menu(ui: &mut Ui, model: &StripModel, index: usize) -> 
     chosen
 }
 
-/// Every sample of `values`, once it has been read.
-fn whole(values: &SharedWaveformValues) -> Option<Vec<f64>> {
-    values.fetch_whole().ready().map(|held| held.to_vec())
-}
-
 /// The group delay of a response sampled at `frequency` in hertz: the slope
 /// of its unwrapped phase against angular frequency, negated, in seconds.
 /// Each sample takes the slope across its two neighbours, an end sample the
@@ -468,68 +464,70 @@ pub(crate) fn group_delay(frequency: &[f64], real: &[f64], imaginary: &[f64]) ->
 }
 
 /// The samples `waveform`, the retained column of a signal, draws in
-/// `projection`, at the rows `rows` names, or at every row.
+/// `projection`, at the rows `rows` names, or at every row. They are kept
+/// under `key`; `None` while a column they are made of is read off the frame.
 fn projected_samples(
+    derived: &mut DerivedSeries,
+    key: u64,
     waveform: &RetainedTrace,
     projection: StripProjection,
     phase_continuous: bool,
     rows: Option<&[usize]>,
 ) -> Option<SharedWaveformValues> {
-    let at = |values: &SharedWaveformValues| -> Option<SharedWaveformValues> {
-        let Some(rows) = rows else {
-            return Some(values.clone());
+    let as_stored = match projection {
+        StripProjection::Magnitude | StripProjection::PowerDensity => Some(&waveform.y),
+        StripProjection::Real => Some(&waveform.complex.as_ref()?.real),
+        StripProjection::Imaginary => Some(&waveform.complex.as_ref()?.imag),
+        _ => None,
+    };
+    if let Some(column) = as_stored {
+        return match rows {
+            None => Some(column.clone()),
+            Some(rows) => derived.rows_or(key, column, rows),
         };
-        let held = whole(values)?;
-        rows.iter()
-            .map(|&row| held.get(row).copied())
-            .collect::<Option<Vec<f64>>>()
-            .map(Into::into)
-    };
-    let read = |values: &SharedWaveformValues| whole(&at(values)?);
-    let mapped = |values: &SharedWaveformValues, map: fn(f64) -> f64| {
-        read(values).map(|samples| samples.into_iter().map(map).collect::<Vec<_>>().into())
-    };
-    let complex = waveform.complex.as_ref();
-    match projection {
-        StripProjection::Decibels => mapped(&waveform.y, |magnitude| 20.0 * magnitude.log10()),
-        StripProjection::Magnitude | StripProjection::PowerDensity => at(&waveform.y),
-        StripProjection::Real => at(&complex?.real),
-        StripProjection::Imaginary => at(&complex?.imag),
-        StripProjection::Phase => {
-            let complex = complex?;
-            let (real, imaginary) = (read(&complex.real)?, read(&complex.imag)?);
-            let wrapped: Vec<f64> = real
-                .iter()
-                .zip(&imaginary)
-                .map(|(re, im)| im.atan2(*re).to_degrees())
-                .collect();
-            Some(if phase_continuous {
-                unwrap_degrees(&wrapped).into()
-            } else {
-                wrapped.into()
-            })
-        }
-        StripProjection::GroupDelay => {
-            let complex = complex?;
-            Some(
-                group_delay(
-                    &read(&waveform.x)?,
-                    &read(&complex.real)?,
-                    &read(&complex.imag)?,
-                )
-                .into(),
-            )
-        }
-        // In nV/√Hz, as the noise sheet reads a density; a negative PSD
-        // sample clamps to zero rather than inventing a NaN.
-        StripProjection::Density => mapped(&waveform.y, |psd| {
-            if psd.is_finite() {
-                1.0e9 * psd.max(0.0).sqrt()
-            } else {
-                f64::NAN
-            }
-        }),
     }
+    derived.kept_or(key, |derived| {
+        let mut read = |values: &SharedWaveformValues| -> Option<Vec<f64>> {
+            let held = derived.whole(values)?;
+            match rows {
+                None => Some(held.to_vec()),
+                Some(rows) => rows.iter().map(|&row| held.get(row).copied()).collect(),
+            }
+        };
+        let samples = match projection {
+            StripProjection::Decibels => read(&waveform.y)?
+                .into_iter()
+                .map(|magnitude| 20.0 * magnitude.log10())
+                .collect(),
+            // In nV/√Hz, as the noise sheet reads a density.
+            StripProjection::Density => read(&waveform.y)?.into_iter().map(density_nv).collect(),
+            StripProjection::Phase => {
+                let complex = waveform.complex.as_ref()?;
+                let (real, imaginary) = (read(&complex.real), read(&complex.imag));
+                let wrapped: Vec<f64> = real?
+                    .iter()
+                    .zip(&imaginary?)
+                    .map(|(re, im)| im.atan2(*re).to_degrees())
+                    .collect();
+                if phase_continuous {
+                    unwrap_degrees(&wrapped)
+                } else {
+                    wrapped
+                }
+            }
+            StripProjection::GroupDelay => {
+                let complex = waveform.complex.as_ref()?;
+                let frequency = read(&waveform.x);
+                let (real, imaginary) = (read(&complex.real), read(&complex.imag));
+                group_delay(&frequency?, &real?, &imaginary?)
+            }
+            StripProjection::Magnitude
+            | StripProjection::PowerDensity
+            | StripProjection::Real
+            | StripProjection::Imaginary => return None,
+        };
+        Some(samples.into())
+    })
 }
 
 /// `degrees` with each jump of more than half a turn taken out.
@@ -634,8 +632,12 @@ impl<A: AsRef<AnalysisResult<RetainedTrace>>> Readings<'_, A> {
     /// `base`'s curve of `source` drawn in `projection` instead: from the
     /// same analysis and rows, standing where `base` stands, in its member's
     /// style or its run's.
+    ///
+    /// The curve holds no sample while those it is made of are read off the
+    /// frame.
     fn project(
         &self,
+        derived: &mut DerivedSeries,
         analysis_key: AnalysisPresentationKey,
         source: Projectable<'_>,
         projection: StripProjection,
@@ -648,10 +650,26 @@ impl<A: AsRef<AnalysisResult<RetainedTrace>>> Readings<'_, A> {
             .enumerate()
             .find(|(_, waveform)| waveform.name == source.column())?;
         let rows = self.rows(base, analysis)?;
-        let y = projected_samples(waveform, projection, self.phase_continuous, rows.as_deref())?;
-        if y.len() != base.x.len() {
-            return None;
-        }
+        let key = stable_hash(&(
+            (analysis_key, base.run_id, analysis.id, index),
+            (projection as u8, self.phase_continuous),
+            self.selection.map(SourceSampleSelection::fingerprint),
+            (base.presentation_key, base.family_group_ordinal),
+        ));
+        let misses = derived.misses();
+        let y = projected_samples(
+            derived,
+            key,
+            waveform,
+            projection,
+            self.phase_continuous,
+            rows.as_deref(),
+        );
+        let y = match y {
+            Some(y) if y.len() == base.x.len() => y,
+            None if derived.misses() > misses => SharedWaveformValues::default(),
+            _ => return None,
+        };
         // A curve of the active run keeps the strip's own source identity,
         // as a family member's does; an overlay's names its run's column.
         let (host_index, host_column) = self
@@ -715,6 +733,7 @@ impl<A: AsRef<AnalysisResult<RetainedTrace>>> Readings<'_, A> {
 /// visibility, and every overlay its run's.
 pub fn project_strips<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<SimulationRun<A>>>(
     models: &mut [StripModel],
+    derived: &mut DerivedSeries,
     display_runs: &[&R],
     strips: &HashMap<AnalysisPresentationKey, Vec<Strip>>,
     selection: Option<&SourceSampleSelection>,
@@ -797,7 +816,9 @@ pub fn project_strips<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulati
                     trace.kind == form.kind
                         && trace.source_waveform_name == form.source_waveform_name
                 })
-                .filter_map(|base| readings.project(model.analysis_key, source, projection, base))
+                .filter_map(|base| {
+                    readings.project(derived, model.analysis_key, source, projection, base)
+                })
                 .collect();
             if curves.is_empty() {
                 continue;
