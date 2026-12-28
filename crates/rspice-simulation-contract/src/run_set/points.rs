@@ -266,15 +266,12 @@ pub(super) fn key_names(key: &str, id: &str) -> bool {
     })
 }
 
-/// Whether the declared space still contains the point `key` names.
-///
-/// Decided from the key itself rather than by expanding the space: a key is one
-/// value identity per enabled dimension, and value identities are unique across
-/// the run set, so membership is a lookup per coordinate. A space of a million
-/// points is therefore checked in the size of its declaration. A corner's key
-/// also names the corner, and holds one value for each axis it leaves blank.
-#[must_use]
-pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
+/// The axes a point is told apart by, which for a corner's point are those the
+/// corner leaves blank, and the value identities `key` holds.
+fn parts_of_key<'a, 'k>(
+    state: &'a RunSetState,
+    key: &'k str,
+) -> (Vec<&'a RunSetDimension>, Vec<&'k str>) {
     let dimensions: Vec<&RunSetDimension> = expandable_dimensions(state);
     let mut ids: Vec<&str> = if key.is_empty() {
         Vec::new()
@@ -291,7 +288,32 @@ pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
         }
         None => dimensions,
     };
+    (axes, ids)
+}
+
+/// Whether the declared space still contains the point `key` names.
+///
+/// Decided from the key itself rather than by expanding the space: a key is one
+/// value identity per enabled dimension, and value identities are unique across
+/// the run set, so membership is a lookup per coordinate. A space of a million
+/// points is therefore checked in the size of its declaration. A corner's key
+/// also names the corner, and holds one value for each axis it leaves blank.
+#[must_use]
+pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
+    let (axes, ids) = parts_of_key(state, key);
     holds(&axes, &ids, state.composition.mode)
+}
+
+/// Whether the point `key` names was told apart by fewer axes than the space
+/// has now: its values are all listed still, and it has none on some axis
+/// that was added or switched on since.
+pub(super) fn has_fewer_axes(state: &RunSetState, key: &str) -> bool {
+    let (axes, ids) = parts_of_key(state, key);
+    let listed = |id: &&str| {
+        axes.iter()
+            .any(|axis| axis.values.iter().any(|value| value.id == **id))
+    };
+    ids.iter().all(listed) && axes.iter().any(|axis| !key_names(key, &axis.id))
 }
 
 /// The point `key` names, with the corner that makes it and a value for each

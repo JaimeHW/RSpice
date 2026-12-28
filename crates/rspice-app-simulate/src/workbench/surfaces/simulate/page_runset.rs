@@ -28,6 +28,7 @@ use rspice_simulation_contract::run_set::{
     RunSetValidation,
 };
 
+use super::page_kit;
 use super::participation::PlanParticipation;
 use super::run_points::{PointTable, axis_units};
 
@@ -96,9 +97,35 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
         let design = trial_design_of(cx.model);
         axes::show(ui, cx, &frame.validation, design);
-        axes::supply_facts(ui, &cx.model.sim_setup.run_set);
+        let supplies = axes::supply_facts(&cx.model.sim_setup.run_set);
+        let warnings = frame.validation.warnings.iter();
+        let notes: Vec<&str> = supplies
+            .iter()
+            .map(String::as_str)
+            .chain(warnings.map(|warning| warning.message.as_str()))
+            .collect();
+        table_notes(ui, &notes);
         axes::trial_facts(ui, cx, design);
         points::show(ui, cx, &frame);
+    });
+}
+
+/// What the table above does not say of its rows, a sentence each: they
+/// start where its first column does and stand clear of its last rule.
+fn table_notes(ui: &mut Ui, notes: &[&str]) {
+    if notes.is_empty() {
+        return;
+    }
+    let inset = egui::vec2(
+        rspice_ui_kit::panels::PANEL_INSET,
+        crate::ui::tokens::FORM_ROW_GAP,
+    );
+    egui::Frame::NONE.inner_margin(inset).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = crate::ui::tokens::FORM_ROW_GAP;
+        for note in notes {
+            let _ = page_kit::note_line(ui, note, page_kit::Tone::Dim);
+        }
     });
 }
 

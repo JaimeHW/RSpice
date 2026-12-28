@@ -364,8 +364,6 @@ pub fn validate_with_task_count(
 
     corner_errors(state, targets, &mut errors);
 
-    let lengths: Vec<usize> = axis_lengths(state);
-
     // Paired rows step together and a shorter one is not repeated to fill
     // the gap, so each row shorter than the longest it is paired with is
     // refused at that row, naming the row it must match.
@@ -396,20 +394,56 @@ pub fn validate_with_task_count(
     let composed_count = space_point_count(state);
 
     let excluded = classify_exclusions(state);
-    if !excluded.unknown.is_empty() {
-        // A warning, not a refusal: widening or retyping an axis legitimately
-        // strands an exclusion, and blocking the whole space until a key that
-        // names nothing is hunted down would punish the edit rather than the
-        // mistake. The exclusion is kept and named, so restoring the values it
-        // was placed on restores it.
+    // A warning, not a refusal: widening or retyping an axis legitimately
+    // strands an exclusion, and blocking the whole space until a key that
+    // names nothing is hunted down would punish the edit rather than the
+    // mistake. The exclusion is kept and named, so restoring the values it
+    // was placed on restores it.
+    let (widened, gone): (Vec<&String>, Vec<&String>) = excluded
+        .unknown
+        .iter()
+        .partition(|key| super::points::has_fewer_axes(state, key));
+    let named = |keys: &[&String]| {
+        let mut named: Vec<String> = keys
+            .iter()
+            .take(NAMED_EXCLUSIONS)
+            .map(|key| super::point_key_label(state, key))
+            .collect();
+        if keys.len() > NAMED_EXCLUSIONS {
+            named.push(format!("and {} more", keys.len() - NAMED_EXCLUSIONS));
+        }
+        named.join("; ")
+    };
+    if !gone.is_empty() {
+        let named = named(&gone);
         warnings.push(RunSetWarning {
             id: "RUNSET-EXCLUSION-UNKNOWN",
-            message: format!(
-                "{} of the declared exclusions name a point this space no longer contains, so they \
-                 subtract nothing: {}. They are kept and apply again if those values return.",
-                excluded.unknown.len(),
-                excluded.unknown.join("; ")
-            ),
+            message: match gone.len() {
+                1 => format!(
+                    "One point that was cleared is no longer in the table: {named}. It is \
+                     cleared again if its values return."
+                ),
+                count => format!(
+                    "{count} points that were cleared are no longer in the table: {named}. They \
+                     are cleared again if their values return."
+                ),
+            },
+        });
+    }
+    if !widened.is_empty() {
+        let named = named(&widened);
+        warnings.push(RunSetWarning {
+            id: "RUNSET-EXCLUSION-WIDENED",
+            message: match widened.len() {
+                1 => format!(
+                    "One point was cleared when the table had fewer rows, and its points are on \
+                     again: {named}."
+                ),
+                count => format!(
+                    "{count} points were cleared when the table had fewer rows, and their points \
+                     are on again: {named}."
+                ),
+            },
         });
     }
 
@@ -449,14 +483,6 @@ pub fn validate_with_task_count(
             "RUNSET-MACHINE",
             format!("{refusal} Take out rows or corners, or switch analyses off."),
         ));
-    }
-
-    if lengths.is_empty() && state.enabled_corners().next().is_none() {
-        warnings.push(RunSetWarning {
-            id: "RUNSET-NO-DIMENSIONS",
-            message: "Every row is switched off, so the test runs at its one nominal point."
-                .to_owned(),
-        });
     }
 
     RunSetValidation {
@@ -563,6 +589,10 @@ fn corner_errors(state: &RunSetState, targets: &RunSetTargets, errors: &mut Vec<
         }
     }
 }
+
+/// How many of the exclusions that name no point the warning about them
+/// spells before it counts the rest.
+const NAMED_EXCLUSIONS: usize = 4;
 
 /// How the declared exclusions stand against the current space.
 #[derive(Default)]

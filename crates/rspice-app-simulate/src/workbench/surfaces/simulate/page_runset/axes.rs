@@ -29,7 +29,6 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
 
-use super::super::page_kit::{Tone, note_line};
 use super::super::workflows::unique_copy_name;
 use super::{
     RunSetEdit, commit_edit, commit_one, leaves_an_analysis_nowhere,
@@ -1586,21 +1585,21 @@ pub(crate) fn add_trial_corner(
     Ok(())
 }
 
-/// Under the table, what a supply row that names several sources sets each
-/// of them to. One source alone takes the listed voltage itself.
-pub(super) fn supply_facts(ui: &mut Ui, state: &RunSetState) {
-    for axis in state.dimensions.iter().filter(|axis| axis.enabled) {
-        if let AxisTarget::Supply { sources } = &axis.target
-            && sources.len() > 1
-        {
-            let sentence = format!(
-                "{}: the source with the largest voltage takes each listed voltage, and the \
-                 others keep their ratio to it.",
-                axis.name
-            );
-            let _ = note_line(ui, &sentence, Tone::Dim);
-        }
-    }
+/// What each supply row that names several sources sets them to, a sentence a
+/// row. One source alone takes the listed voltage itself.
+pub(super) fn supply_facts(state: &RunSetState) -> Vec<String> {
+    let several = |axis: &&RunSetDimension| {
+        axis.enabled && matches!(&axis.target, AxisTarget::Supply { sources } if sources.len() > 1)
+    };
+    let rows = state.dimensions.iter().filter(several);
+    rows.map(|axis| {
+        format!(
+            "{}: the source with the largest voltage takes each listed voltage, and the \
+             others keep their ratio to it.",
+            axis.name
+        )
+    })
+    .collect()
 }
 
 /// The facts of the selected corner where it holds a trial: its run, the

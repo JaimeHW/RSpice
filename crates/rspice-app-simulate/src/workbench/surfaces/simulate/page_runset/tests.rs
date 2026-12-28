@@ -412,8 +412,9 @@ fn a_rows_box_and_a_points_box_change_what_runs() {
 
 /// A cleared point and an analysis's chosen point stay with their conditions
 /// while the row is edited around them. A value taken out takes the choice of
-/// an analysis that is switched off with it, and the edit says so. The cleared
-/// point is cleared again when its value returns.
+/// an analysis that is switched off with it, and the edit says so; the page
+/// names the cleared point that went, which is cleared again when its value
+/// returns.
 #[test]
 fn a_row_edited_around_a_point_leaves_it_cleared_and_chosen() {
     use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
@@ -470,9 +471,19 @@ fn a_row_edited_around_a_point_leaves_it_cleared_and_chosen() {
         .entries()
         .any(|entry| entry.message.contains("switched off") && entry.message.contains("85 °C"));
     assert!(said, "the edit says what the analysis lost");
+    let words = painted_words(&mut harness).join(" ").replace('\n', " ");
+    assert!(
+        words.contains("no longer in the table") && words.contains("125 °C"),
+        "{words}"
+    );
 
     values(&mut harness, "Temperature", "125, 27");
     assert_eq!(RunSetFrame::resolve(&harness.model).points_on(), 1);
+    assert!(
+        !painted_words(&mut harness)
+            .join(" ")
+            .contains("no longer in the table")
+    );
 }
 
 #[test]

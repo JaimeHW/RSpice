@@ -954,7 +954,7 @@ fn a_point_identity_survives_reordering_the_dimensions_that_built_it() {
 }
 
 #[test]
-fn an_exclusion_the_space_outgrew_is_reported_by_identity_and_never_dropped() {
+fn an_exclusion_the_space_outgrew_is_named_and_never_dropped() {
     let mut state = bound_default();
     // Point 26 is the last of the cartesian expansion, so it uses the last
     // value of every axis — including the temperature about to be removed.
@@ -970,7 +970,11 @@ fn an_exclusion_the_space_outgrew_is_reported_by_identity_and_never_dropped() {
         .iter()
         .find(|warning| warning.id == "RUNSET-EXCLUSION-UNKNOWN")
         .expect("a stranded exclusion is reported");
-    assert!(warning.message.contains(&key), "{}", warning.message);
+    assert!(
+        warning.message.contains("125 °C") && !warning.message.contains("dimension-"),
+        "{}",
+        warning.message
+    );
     assert!(
         validation.errors.is_empty(),
         "a stranded exclusion must not block the space: {:?}",
@@ -1016,6 +1020,34 @@ fn a_run_set_with_every_point_excluded_is_refused() {
             .is_err(),
         "a space with nothing to run must never become an executable configuration"
     );
+}
+
+/// A point is known by a value on every axis, so one cleared while an axis was
+/// off names no point once it is on again. The warning says that its points
+/// run, not that its values are gone, for they still stand in the table.
+#[test]
+fn a_point_cleared_with_fewer_axes_is_said_to_be_on_again() {
+    let mut state = bound_default();
+    let id = state.dimensions[0].id.clone();
+    let enabled = |id: &str, enabled| RunSetAction::SetEnabled {
+        id: id.to_owned(),
+        enabled,
+    };
+    let _ = dispatch(&mut state, enabled(&id, false));
+    let key = key_of(&state, 0);
+    exclude(&mut state, &key);
+    let told = |state: &RunSetState| {
+        let warnings = validate(state, 1).warnings;
+        warnings
+            .iter()
+            .map(|warning| warning.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(told(&state), [""; 0]);
+
+    let _ = dispatch(&mut state, enabled(&id, true));
+    assert_eq!(told(&state), ["RUNSET-EXCLUSION-WIDENED"]);
+    assert_eq!(validate(&state, 1).forecast.point_count, 27);
 }
 
 #[test]
