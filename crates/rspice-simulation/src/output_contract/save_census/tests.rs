@@ -11,6 +11,7 @@ fn net(name: &str, class: NetClass, domain: NetDomain, pins: &[(&str, &str)]) ->
     DesignNet {
         name: name.to_owned(),
         authored_name: true,
+        other_names: Vec::new(),
         class,
         terminals: pins
             .iter()

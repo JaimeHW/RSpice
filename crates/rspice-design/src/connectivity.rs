@@ -231,6 +231,26 @@ impl ExtractedConnectivity {
         self.nets.iter().find(|net| net.id == id)
     }
 
+    /// The names that lead to each net besides the one it carries, by the
+    /// net's id, in one letter case.
+    pub(crate) fn other_names(&self) -> HashMap<usize, Vec<String>> {
+        let carried: HashMap<usize, String> = self
+            .nets
+            .iter()
+            .map(|net| (net.id, name_key(&net.spice_name())))
+            .collect();
+        let mut others: HashMap<usize, Vec<String>> = HashMap::new();
+        for (name, id) in &self.net_of_name {
+            if carried.get(id).is_some_and(|own| own != name) {
+                others.entry(*id).or_default().push(name.clone());
+            }
+        }
+        for names in others.values_mut() {
+            names.sort_unstable();
+        }
+        others
+    }
+
     /// Each global the drawing writes on a net that carries another name: the
     /// global as written, and that net.
     pub fn renamed_globals(&self) -> impl Iterator<Item = (&str, &Net)> {
@@ -370,7 +390,7 @@ fn net_name_key(name: &str) -> String {
 }
 
 /// [`net_name_key`] with every spelling of ground read as node 0.
-fn name_key(name: &str) -> String {
+pub(crate) fn name_key(name: &str) -> String {
     if is_ground_reference(name) {
         return "0".to_owned();
     }

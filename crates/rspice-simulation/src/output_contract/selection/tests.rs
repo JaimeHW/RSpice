@@ -10,6 +10,7 @@ fn output_test_net(
     DesignNet {
         name: name.to_owned(),
         authored_name,
+        other_names: Vec::new(),
         class,
         terminals: Vec::new(),
         port,
@@ -489,4 +490,38 @@ fn a_name_left_out_of_simulation_is_said_to_be() {
     );
     assert_eq!(unknown("I(R9)").as_deref(), Some("No part R9 in top"));
     assert_eq!(unknown("V(out)"), None);
+}
+
+/// A net two labels name carries one of them. An output that asks for it by
+/// the other reads the same net, keeping the name it was given, and is not
+/// said to name a net the design lacks.
+#[test]
+fn an_output_reads_a_net_by_any_name_written_on_it() {
+    let net = |name: &str, other: &str| DesignNet {
+        other_names: vec![other.to_owned()],
+        ..output_test_net(name, true, NetClass::Signal, None)
+    };
+    let mut occurrences = root_occurrence(vec![net("VDDA", "vddd"), net("mid", "tap")]);
+    occurrences.push(instance_occurrence("/X1", vec![net("n1", "sense")]));
+    let output = SavedOutput::new(
+        "Ripple",
+        "db(V(VDDD)/V(tap)) - V(x1.sense)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a valid output");
+
+    assert_eq!(unknown_signal(&output, &occurrences, "top"), None);
+    let outputs = effective_plan_saved_outputs(
+        OutputSelectionMode::ExplicitOnly,
+        &[output],
+        &[],
+        &occurrences,
+        SimulationPlanId::new(),
+    )
+    .expect("outputs");
+    assert_eq!(outputs[0].name, "Ripple");
+    assert_eq!(
+        outputs[0].source_expression,
+        "db(V(VDDA)/V(mid)) - V(x1.n1)"
+    );
 }

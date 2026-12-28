@@ -226,6 +226,7 @@ fn conductors_on_one_net_inspect_that_net_and_a_split_falls_back_to_multi() {
         DesignNet {
             name: "vout".to_owned(),
             authored_name: true,
+            other_names: Vec::new(),
             class: NetClass::Signal,
             terminals: Vec::new(),
             port: None,
@@ -235,6 +236,7 @@ fn conductors_on_one_net_inspect_that_net_and_a_split_falls_back_to_multi() {
         DesignNet {
             name: "vin".to_owned(),
             authored_name: true,
+            other_names: Vec::new(),
             class: NetClass::Signal,
             terminals: Vec::new(),
             port: None,
@@ -302,6 +304,7 @@ fn wireless_semantic_net_selection_routes_to_the_exact_net_inspector() {
     let nets = vec![DesignNet {
         name: "PORT_OUT".to_owned(),
         authored_name: true,
+        other_names: Vec::new(),
         class: NetClass::Signal,
         terminals: vec![rspice_design::connectivity::summary::NetTerminal {
             component_id: 71,
@@ -344,6 +347,7 @@ fn explicit_junction_selection_resolves_its_live_net() {
     let nets = vec![DesignNet {
         name: "BIAS".to_owned(),
         authored_name: true,
+        other_names: Vec::new(),
         class: NetClass::Signal,
         terminals: Vec::new(),
         port: None,
@@ -378,6 +382,7 @@ fn a_selected_interface_port_routes_to_the_shared_net_inspector() {
     let nets = vec![DesignNet {
         name: "VIN".to_owned(),
         authored_name: true,
+        other_names: Vec::new(),
         class: NetClass::Signal,
         terminals: Vec::new(),
         port: Some(PortDirection::In),

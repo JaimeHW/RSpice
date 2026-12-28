@@ -431,6 +431,9 @@ pub fn effective_plan_saved_outputs(
             output
         })
         .collect::<Vec<_>>();
+    for output in &mut explicit {
+        read_by_carried_names(output, occurrences);
+    }
     let mut present_expressions = explicit
         .iter()
         .map(|output| prepared_output_expression_key(&output.source_expression))
@@ -474,6 +477,7 @@ pub fn effective_plan_saved_outputs(
         } else {
             SavedOutputDisplayIntent::DataBrowserOnly
         });
+        read_by_carried_names(&mut output, occurrences);
         let identity = format!("rspice.schematic-probe/v1/{expression_key}");
         output.id = SavedOutputId::from_namespace(plan_id.as_uuid(), identity.as_bytes());
         explicit.push(output);
@@ -616,10 +620,9 @@ pub fn unknown_signal(
         let place = &occurrences[index];
         let held = if argument.voltage {
             target.leaf == "0"
-                || place
-                    .nets
-                    .iter()
-                    .any(|net| net.name.eq_ignore_ascii_case(&target.leaf))
+                || place.nets.iter().any(|net| {
+                    net.name.eq_ignore_ascii_case(&target.leaf) || goes_by(net, &target.leaf)
+                })
         } else {
             place.devices.iter().any(|device| {
                 device.drawn.eq_ignore_ascii_case(&target.leaf)
@@ -634,6 +637,60 @@ pub fn unknown_signal(
             format!("No {kind} {name} in {design}")
         })
     })
+}
+
+/// Whether `name` is written on `net`, which carries another name.
+fn goes_by(net: &DesignNet, name: &str) -> bool {
+    net.other_names
+        .iter()
+        .any(|other| other.eq_ignore_ascii_case(name))
+}
+
+/// Spell each net `output` reads by the name the deck writes it under. A net
+/// two labels name carries one of them, and an output that asks for it by the
+/// other reads the same net. The output's own name is left as given.
+fn read_by_carried_names(output: &mut SavedOutput, occurrences: &[OccurrenceNets]) {
+    let Ok(arguments) = rspice_results::calculator::parser::Parser::new(
+        &output.source_expression,
+        rspice_results::spice_value::parse_spice_literal,
+    )
+    .try_parse_probe_arguments() else {
+        return;
+    };
+    // From the last to the first, so each span still says where its name is.
+    for argument in arguments
+        .into_iter()
+        .rev()
+        .filter(|argument| argument.voltage)
+    {
+        let Ok(target) =
+            rspice_vocabulary::hierarchy_path::ProbeTarget::parse(argument.name.trim())
+        else {
+            continue;
+        };
+        let Some(place) =
+            occurrence_at(occurrences, &target.scope).map(|index| &occurrences[index])
+        else {
+            continue;
+        };
+        if place
+            .nets
+            .iter()
+            .any(|net| net.name.eq_ignore_ascii_case(&target.leaf))
+        {
+            continue;
+        }
+        let Some(net) = place.nets.iter().find(|net| goes_by(net, &target.leaf)) else {
+            continue;
+        };
+        let spelled = &output.source_expression[argument.span.clone()];
+        if let Some(leaf) = spelled.rfind(&target.leaf) {
+            let start = argument.span.start + leaf;
+            output
+                .source_expression
+                .replace_range(start..start + target.leaf.len(), &net.name);
+        }
+    }
 }
 
 /// Whether `name` is one of `parts`, by the name the drawing gives it or the

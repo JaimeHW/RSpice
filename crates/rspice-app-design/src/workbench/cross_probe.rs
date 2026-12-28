@@ -355,6 +355,7 @@ mod tests {
         let nets = vec![rspice_design::connectivity::summary::DesignNet {
             name: "PORT_OUT".to_owned(),
             authored_name: true,
+            other_names: Vec::new(),
             class: rspice_design::connectivity::summary::NetClass::Signal,
             terminals: vec![rspice_design::connectivity::summary::NetTerminal {
                 component_id: 17,

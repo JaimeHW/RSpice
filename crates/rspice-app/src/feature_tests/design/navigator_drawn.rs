@@ -445,6 +445,7 @@ fn wireless_navigator_net_selection_is_exact_and_self_invalidating() {
     let net = DesignNet {
         name: "PORT_OUT".to_owned(),
         authored_name: true,
+        other_names: Vec::new(),
         class: rspice_design::connectivity::summary::NetClass::Signal,
         terminals: vec![rspice_design::connectivity::summary::NetTerminal {
             component_id: 9,

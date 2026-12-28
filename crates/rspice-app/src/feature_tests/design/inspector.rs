@@ -87,6 +87,7 @@ fn a_net_offers_the_probe_its_kind_publishes() {
         let nets = vec![DesignNet {
             name: "en".to_owned(),
             authored_name: true,
+            other_names: Vec::new(),
             class: NetClass::Signal,
             terminals: Vec::new(),
             port: None,
@@ -225,6 +226,7 @@ fn terminals_list_each_pin_and_a_press_selects_its_net() {
         nets: std::sync::Arc::new(vec![DesignNet {
             name: "in".to_owned(),
             authored_name: true,
+            other_names: Vec::new(),
             class: NetClass::Signal,
             terminals: vec![NetTerminal {
                 component_id: 7,
@@ -1056,6 +1058,7 @@ fn plot_v_is_greyed_with_why_on_a_cell_the_test_does_not_simulate() {
     let nets = vec![DesignNet {
         name: "OUT".to_owned(),
         authored_name: true,
+        other_names: Vec::new(),
         class: NetClass::Signal,
         terminals: Vec::new(),
         port: None,

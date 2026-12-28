@@ -66,6 +66,9 @@ pub struct DesignNet {
     /// `true` when the name comes from an authored label, interface port, or
     /// ground symbol rather than the netlister's isolated-node fallback.
     pub authored_name: bool,
+    /// The other names the drawing writes on this net, in lower case. The deck
+    /// does not write them, so what names the net by one reads it by `name`.
+    pub other_names: Vec<String>,
     /// Electrical class of the conductor.
     pub class: NetClass,
     /// Component terminals on this net, in document order.
@@ -490,6 +493,7 @@ fn collect_design_nets(
         }
     }
 
+    let mut other_names = extracted.other_names();
     let mut nets: Vec<(DesignNet, NetEndpoints)> = extracted
         .nets
         .iter()
@@ -509,6 +513,7 @@ fn collect_design_nets(
             };
             let net = DesignNet {
                 authored_name,
+                other_names: other_names.remove(&net.id).unwrap_or_default(),
                 class,
                 port,
                 terminals: terminals.remove(&net.id).unwrap_or_default(),
