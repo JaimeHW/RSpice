@@ -752,6 +752,7 @@ impl TransitionFilter {
         self.candidate = self.committed.clone();
         self.candidate_refinement = None;
         self.candidate_valid = false;
+        self.input_step_origin = None;
     }
 }
 
@@ -1285,6 +1286,16 @@ mod tests {
             &accepted,
             filter.candidate.pending.as_ref().unwrap()
         ));
+    }
+
+    #[test]
+    fn restoring_a_transition_forgets_an_abandoned_discrete_step() {
+        let mut filter = seeded_transition(0.);
+        let saved = filter.checkpoint();
+        filter.set_input_step_origin(Some(0.));
+        assert_eq!(filter.eval(1., 0.5, 0., 1., 1.).unwrap(), 0.5);
+        filter.restore_checkpoint(&saved);
+        assert_eq!(filter.eval(1., 0.5, 0., 1., 1.).unwrap(), 0.);
     }
 
     #[test]

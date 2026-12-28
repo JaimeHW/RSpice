@@ -2403,6 +2403,9 @@ impl VmContext {
         self.timer_event_bound = checkpoint.timer_event_bound.unwrap_or(f64::INFINITY);
         self.timer_accepted_time = checkpoint.time;
         self.accepted_event_step = checkpoint.accepted_event_step;
+        // Only the model's accepted event belongs to the checkpoint. The
+        // host will supply any discrete step for the resumed interval.
+        self.host_input_step_origin = None;
         self.event_newton_retry = None;
         self.event_lane_after.clear();
         self.event_integrals.clear();
@@ -2485,6 +2488,7 @@ impl VmContext {
         self.timer_event_bound = f64::INFINITY;
         self.timer_accepted_time = 0.0;
         self.accepted_event_step = None;
+        self.host_input_step_origin = None;
         self.event_newton_retry = None;
         self.event_lane_after.clear();
         self.event_integrals.clear();

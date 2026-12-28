@@ -50,6 +50,34 @@ fn a_late_discrete_edge_refines_only_outside_the_authored_window() {
 }
 
 #[test]
+fn restarting_a_device_drops_the_previous_trials_discrete_step() {
+    let fixture = DeviceFixture::compile(
+        "module restart_ramp(p); inout p; electrical p; analog I(p)<+transition(V(p),0,1,1); endmodule",
+    );
+    for restore in [false, true] {
+        let mut device = fixture.device("X", &[1]);
+        device.try_begin_analysis(2).unwrap();
+        assert_eq!(trial(&mut device, 0., 0.), 0.);
+        device.advance_state();
+        let saved = device.checkpoint_state().unwrap();
+        device.set_transition_input_step_origin(Some(0.));
+        assert_eq!(trial(&mut device, 0.5, 1.), 0.5);
+        if restore {
+            device.validate_checkpoint_state(&saved).unwrap();
+            device.apply_validated_checkpoint_state(&saved);
+        } else {
+            device.try_begin_analysis(2).unwrap();
+            assert_eq!(trial(&mut device, 0., 0.), 0.);
+            device.advance_state();
+        }
+        // No host step belongs to the new trial, so its ramp starts at 0.5.
+        assert_eq!(trial(&mut device, 0.5, 1.), 0., "restore={restore}");
+        device.advance_state();
+        assert_eq!(device.try_transient_event_time().unwrap(), Some(1.5));
+    }
+}
+
+#[test]
 fn delayed_reversal_stamps_only_the_slope_since_the_new_edge() {
     let fixture = DeviceFixture::compile(
         "module ramp(p); inout p; electrical p; analog I(p)<+transition(V(p),0.25,1,0.5); endmodule",
