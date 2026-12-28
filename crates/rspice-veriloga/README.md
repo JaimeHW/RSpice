@@ -774,6 +774,11 @@ mode used for each group.
   nibble from the left. The same bounds apply to `$bits` and `$dimensions`
   in each instance. Use flat element types for routine signatures, value
   parameters, packed fields and user-defined nettypes.
+* [Fixed unpacked typedefs](tests/sv_arrays.rs) keep their own dimensions
+  after those on the variable. In `typedef bit [3:0] row[2]; row bank[3];`,
+  `bank` contains three rows of two nibbles. `$bits(bank)` is 24 and
+  `$bits(bank[i +: 2])` is 16. Fixed-size slice queries need no runtime
+  read of `i` or `bank`. Use individual elements to read slice values.
 * [Integral nettypes](../rspice-core/src/xspice/verilog/tests/packages.rs)
   such as `nettype logic signed [7:0] sample_t;` take a single whole-net
   driver unless a resolution function is supplied. Four-state elements
