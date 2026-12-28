@@ -41,6 +41,12 @@ pub struct FftSeries {
     level: std::sync::Arc<[f64]>,
     /// Each bin's phase, in degrees.
     phase: std::sync::Arc<[f64]>,
+    /// The peaks rising out of the noise floor, loudest first, each with its
+    /// frequency and its level in decibels.
+    peaks: Arc<[(f64, f64)]>,
+    /// Told from every other series a plot has kept, for what is worked out
+    /// from it and kept elsewhere.
+    identity: u64,
     /// Cached finite (lo, hi) of the level within view: (x1 bits, lo, hi).
     y_extremes: Option<(u64, f64, f64)>,
 }
@@ -68,6 +74,9 @@ pub struct FftModel {
     pub frequency: Arc<[f64]>,
     pub level: Arc<[f64]>,
     pub phase: Arc<[f64]>,
+    /// The peaks the details list, and the series they were found in.
+    peaks: Arc<[(f64, f64)]>,
+    series: u64,
     /// The fundamental's frequency and its level in the drawn scale.
     pub fundamental: Option<(f64, f64)>,
     /// Each measured harmonic: order, frequency and dBc.
@@ -150,12 +159,16 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
                 .map(|p| scale.level(p.magnitude, data.normalization, bandwidth))
                 .collect(),
             phase: data.points.iter().map(|p| p.phase.to_degrees()).collect(),
+            peaks: spectral_peaks(fft).into(),
+            identity: crate::waves::next_revision(),
             y_extremes: None,
         }),
     };
     let frequency = Arc::clone(&series.frequency);
     let level = Arc::clone(&series.level);
     let phase = Arc::clone(&series.phase);
+    let peaks = Arc::clone(&series.peaks);
+    let series = series.identity;
 
     let fundamental_db = analysis.fundamental_frequency.zip(analysis.fundamental_db);
     // Every measured harmonic: order, frequency, dBc relative to the
@@ -191,6 +204,8 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
         frequency,
         level,
         phase,
+        peaks,
+        series,
         fundamental,
         harmonics,
     })
@@ -617,12 +632,11 @@ pub fn right_panel(
         section_header(ui, "Harmonics", None);
         harmonic_table(ui, analysis, resolution, quantity_policy, level_unit);
     }
-    let peaks = spectral_peaks(fft);
-    if !peaks.is_empty() {
+    if !model.peaks.is_empty() {
         section_header(ui, "Peaks", None);
         peak_table(
             ui,
-            &peaks,
+            (&model.peaks, model.series),
             analysis.fundamental_db,
             resolution,
             quantity_policy,
@@ -766,85 +780,106 @@ fn harmonic_table(
 }
 
 /// Every spectral peak rising over the noise floor, loudest first, at the
-/// transform's resolution.
+/// transform's resolution. The words of its rows are worked out once for as
+/// long as the `series` the peaks were found in and the units hold.
 fn peak_table(
     ui: &mut Ui,
-    peaks: &[(f64, f64)],
+    (peaks, series): (&[(f64, f64)], u64),
     carrier_db: Option<f64>,
     resolution: f64,
     quantity_policy: &QuantityPresentationPolicy,
     level_unit: &str,
 ) {
-    let frequency = columns::frequencies(
-        &peaks
-            .iter()
-            .map(|(frequency, _)| *frequency)
-            .collect::<Vec<_>>(),
-        columns::decade_step(resolution),
-        quantity_policy,
-    );
-    let level = columns::at_resolution(
-        &peaks
-            .iter()
-            .map(|(_, level)| Some(*level))
-            .collect::<Vec<_>>(),
-        HUNDREDTH,
-        level_unit,
-    );
-    let dbc = columns::at_resolution(
-        &peaks
-            .iter()
-            .map(|(_, level)| carrier_db.map(|carrier| level - carrier))
-            .collect::<Vec<_>>(),
-        HUNDREDTH,
-        "dBc",
-    );
-    let text = |cells: &[Option<String>]| {
-        cells
-            .iter()
-            .map(|cell| (cell.clone().unwrap_or_else(|| "\u{2014}".to_owned()), true))
-            .collect::<Vec<_>>()
+    /// The peaks' columns in words: frequency, level and level under the
+    /// carrier.
+    type PeakColumns = [columns::Printed; 3];
+    let revision = {
+        use std::hash::{Hash, Hasher};
+        let (scale, offset, unit) = quantity_policy.frequency_axis_transform();
+        let mut hasher = std::hash::DefaultHasher::new();
+        [scale, offset, resolution]
+            .map(f64::to_bits)
+            .hash(&mut hasher);
+        (series, unit, level_unit, carrier_db.map(f64::to_bits)).hash(&mut hasher);
+        hasher.finish()
     };
+    let id = ui.id().with("rspice.results.fft.peak-columns");
+    let printed = match ui.data(|data| data.get_temp::<(u64, Arc<PeakColumns>)>(id)) {
+        Some((held, printed)) if held == revision => printed,
+        _ => {
+            let frequencies: Vec<f64> = peaks.iter().map(|(frequency, _)| *frequency).collect();
+            let levels: Vec<Option<f64>> = peaks.iter().map(|(_, level)| Some(*level)).collect();
+            let under_carrier: Vec<Option<f64>> = peaks
+                .iter()
+                .map(|(_, level)| carrier_db.map(|carrier| level - carrier))
+                .collect();
+            let printed = Arc::new([
+                columns::frequencies(
+                    &frequencies,
+                    columns::decade_step(resolution),
+                    quantity_policy,
+                ),
+                columns::at_resolution(&levels, HUNDREDTH, level_unit),
+                columns::at_resolution(&under_carrier, HUNDREDTH, "dBc"),
+            ]);
+            ui.data_mut(|data| data.insert_temp(id, (revision, Arc::clone(&printed))));
+            printed
+        }
+    };
+    let row_cells = |index: usize| -> Vec<Cell> {
+        let (at, level_db) = peaks[index];
+        let keys = [at, level_db, level_db - carrier_db.unwrap_or(0.0)];
+        printed
+            .iter()
+            .zip(keys)
+            .map(|(column, key)| {
+                column.cells[index]
+                    .clone()
+                    .map_or_else(Cell::absent, |text| {
+                        Cell::number(text).sort_by(SortKey::Number(key))
+                    })
+            })
+            .collect()
+    };
+    let widest = columns::widest_cells(
+        ui,
+        "fft.peaks",
+        revision,
+        &[true; 3],
+        peaks.len(),
+        row_cells,
+    );
+    let [frequency, level, _] = &*printed;
     let (level_title, level_tooltip) = level_head(&level.unit, "Level");
+    let heads = [
+        (
+            frequency.unit.clone(),
+            Some(format!("Frequency, in {}", frequency.unit)),
+        ),
+        (level_title, level_tooltip),
+        (
+            "dBc".to_owned(),
+            Some("Level under the fundamental, in dBc".to_owned()),
+        ),
+    ];
     let columns = columns::fitted(
         ui,
-        vec![
-            Fitting {
-                head: frequency.unit.clone(),
-                tooltip: Some(format!("Frequency, in {}", frequency.unit)),
+        heads
+            .into_iter()
+            .zip(widest.iter())
+            .map(|((head, tooltip), cells)| Fitting {
+                head,
+                tooltip,
                 align: Align::Right,
-                cells: text(&frequency.cells),
-            },
-            Fitting {
-                head: level_title,
-                tooltip: level_tooltip,
-                align: Align::Right,
-                cells: text(&level.cells),
-            },
-            Fitting {
-                head: "dBc".to_owned(),
-                tooltip: Some("Level under the fundamental, in dBc".to_owned()),
-                align: Align::Right,
-                cells: text(&dbc.cells),
-            },
-        ],
+                cells: cells.clone(),
+            })
+            .collect(),
     );
     with_table_state(ui, "fft.peaks", |ui, state| {
         DataTable::new("rspice.results.fft.peaks", &columns, peaks.len())
             .state(state)
-            .show(ui, |index| {
-                let (at, level_db) = peaks[index];
-                let cell = |cells: &[Option<String>], key: f64| {
-                    cells[index].clone().map_or_else(Cell::absent, |text| {
-                        Cell::number(text).sort_by(SortKey::Number(key))
-                    })
-                };
-                vec![
-                    cell(&frequency.cells, at),
-                    cell(&level.cells, level_db),
-                    cell(&dbc.cells, level_db - carrier_db.unwrap_or(0.0)),
-                ]
-            });
+            .revision(revision)
+            .show(ui, row_cells);
     });
 }
 
