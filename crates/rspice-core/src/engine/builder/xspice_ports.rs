@@ -577,7 +577,6 @@ fn pack_scalar_vector_port(
     use crate::netlist::XspicePort;
 
     let expects_event = port_spec.default_type.is_event_driven();
-    let expects_real = port_spec.default_type == crate::xspice::PortType::Real;
     let mut nodes = Vec::with_capacity(parsed_ports.len());
     for port in parsed_ports {
         if let Some(explicit_type) = explicit_xspice_port_type(port)
@@ -625,9 +624,7 @@ fn pack_scalar_vector_port(
         }
     }
 
-    Ok(if expects_real {
-        XspicePort::DigitalVector(nodes.into_iter().map(|node| node.name).collect())
-    } else if expects_event {
+    Ok(if expects_event {
         if nodes.iter().any(|node| node.inverted) {
             XspicePort::DigitalVectorMixed(nodes)
         } else {
@@ -1343,9 +1340,30 @@ mod tests {
             [PortConnection::RealVector(input), PortConnection::RealVector(output)]
                 if input.len() == 1 && output.len() == 2
         ));
-        let mut instance = XspiceInstance::new("A1", model, connections, &[], &[], &[], &[])
-            .expect("the real vector connections construct an instance");
+        let mut instance =
+            XspiceInstance::new("A1", model.clone(), connections, &[], &[], &[], &[])
+                .expect("the real vector connections construct an instance");
         instance.init().expect("the instance initializes");
+
+        // Inversion is digital even on a single packed element. A real
+        // vector must reject it just as it rejects an inverted wider bus.
+        for input in ["~r", "[~r]", "[~r s]"] {
+            let netlist = Netlist::parse(&format!(
+                "Real vectors\nA1 {input} [q1 q2] real_vectors\n.end\n"
+            ))
+            .unwrap();
+            let crate::netlist::ElementKind::Xspice { ports, .. } = &netlist.elements[0].kind
+            else {
+                panic!("XSPICE element");
+            };
+            let connections =
+                coerce_xspice_connections(&mut circuit, model.ports(), ports, "A1", "real_vectors")
+                    .unwrap();
+            assert!(matches!(
+                XspiceInstance::new("A1", model.clone(), connections, &[], &[], &[], &[]),
+                Err(crate::xspice::CmError::InvalidPortConnection(_))
+            ));
+        }
     }
 
     #[test]
