@@ -41,7 +41,7 @@ pub(crate) fn run_snapshot_source_in(model: &Model, netlist: &NetlistDocumentSta
         .executed_decks
         .get(selection.run_id)
         .and_then(|deck| deck.point(selection.point))
-        .map(|point| point.deck.to_string())
+        .map(|point| point.deck.text().into_owned())
         .unwrap_or_default()
 }
 
@@ -96,7 +96,7 @@ impl ExecutedDeckVerification {
         let sealed = receipt.source_content_digest();
         let recomputed = rspice_simulation::sealed_source::sealed_executable_source_digest(
             domain,
-            &selected.deck,
+            &selected.deck.text(),
         );
         let Some(recomputed) = recomputed else {
             return Some(Self::NotRecorded);
@@ -104,18 +104,16 @@ impl ExecutedDeckVerification {
         if recomputed == sealed {
             return Some(Self::Verified);
         }
-        // Points that solved one source share one allocation, so a sweep whose
-        // points all ran the run-level deck verbatim is one hash, not one per
-        // point. The scan also stops at the first match.
-        let mut hashed: Vec<*const u8> = Vec::new();
+        // Points that solved one source hold one deck, so a sweep whose points
+        // all ran the run-level deck verbatim is one hash, not one per point.
+        // The scan also stops at the first match.
+        let mut hashed = std::collections::HashSet::new();
         let run_source_retained = record.points.iter().any(|other| {
-            let identity = std::ptr::from_ref::<str>(other.deck.as_ref()).cast::<u8>();
-            if hashed.contains(&identity) {
-                return false;
-            }
-            hashed.push(identity);
-            rspice_simulation::sealed_source::sealed_executable_source_digest(domain, &other.deck)
-                == Some(sealed)
+            hashed.insert(other.deck.key())
+                && rspice_simulation::sealed_source::sealed_executable_source_digest(
+                    domain,
+                    &other.deck.text(),
+                ) == Some(sealed)
         });
         Some(if run_source_retained {
             Self::PointVariant

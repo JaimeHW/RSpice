@@ -285,7 +285,7 @@ pub(super) fn executed_deck(e: &Engineer, run: &SimulationRun) -> String {
         .executed_decks
         .get(run.id)
         .and_then(|deck| deck.point(0))
-        .map(|point| point.deck.to_string())
+        .map(|point| point.deck.text().into_owned())
         .expect("the run keeps its deck")
 }
 

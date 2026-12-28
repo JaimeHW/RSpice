@@ -1043,11 +1043,10 @@ impl SimulationController {
                         .tasks()
                         .map(|task| {
                             // Read out of this very deck where the run was prepared.
-                            crate::state::ExecutedDeckPoint::digested(
+                            crate::state::ExecutedDeckPoint::new(
                                 task.label(),
-                                std::sync::Arc::clone(task.executable_netlist()),
+                                task.deck().clone(),
                                 task.sealed_model_sources().to_vec(),
-                                task.executable_netlist_digest(),
                             )
                         })
                         .collect(),
@@ -1417,7 +1416,7 @@ impl SimulationController {
             config_digest,
             spec_options,
             execution_limits,
-            executable_netlist_digest,
+            op_source_digest,
             saved_output_contracts,
             ..
         } = turn;
@@ -1460,17 +1459,7 @@ impl SimulationController {
         self.current_execution_limits = Some(execution_limits);
         self.current_provenance = Some(provenance);
         self.current_config_digest = Some(config_digest);
-        self.current_op_effective_source_content_digest = config.as_ref().and_then(|config| {
-            let AnalysisConfig::DcOp(config) = config else {
-                return None;
-            };
-            Some(
-                rspice_simulation::execution_identity::operating_point_effective_source_digest_of(
-                    executable_netlist_digest,
-                    config.run_point.clone(),
-                ),
-            )
-        });
+        self.current_op_effective_source_content_digest = op_source_digest;
         self.current_saved_output_contracts = saved_output_contracts;
 
         let status_msg = state

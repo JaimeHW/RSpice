@@ -114,17 +114,22 @@ fn a_runs_executed_decks_round_trip_and_stay_shared_between_its_points() {
         record
             .points
             .iter()
-            .map(|point| (point.label.as_str(), point.deck.as_ref()))
+            .map(|point| (point.label.as_str(), point.deck.text().into_owned()))
             .collect::<Vec<_>>(),
-        vec![("TT 27C", NOMINAL), ("SS 27C", NOMINAL), ("TT 125C", HOT),],
+        [("TT 27C", NOMINAL), ("SS 27C", NOMINAL), ("TT 125C", HOT)]
+            .map(|(label, deck)| (label, deck.to_owned())),
         "every point reopens with the exact bytes its engine read"
     );
     assert!(
-        std::sync::Arc::ptr_eq(&record.points[0].deck, &record.points[1].deck),
+        record.points[0]
+            .deck
+            .shares_text_with(&record.points[1].deck),
         "the points that solved one source still share one allocation"
     );
     assert!(
-        !std::sync::Arc::ptr_eq(&record.points[0].deck, &record.points[2].deck),
+        !record.points[0]
+            .deck
+            .shares_text_with(&record.points[2].deck),
         "and a point that solved a different source is not folded into it"
     );
     assert_eq!(

@@ -79,7 +79,7 @@ fn independent_ac_data_instances_keep_their_own_parameter_tables() {
             assert!(!task.executable_netlist().contains(".DATA"));
             continue;
         }
-        let parsed = rspice_core::Netlist::parse(task.executable_netlist()).unwrap();
+        let parsed = rspice_core::Netlist::parse(&task.executable_netlist()).unwrap();
         assert_eq!(parsed.data_tables.len(), 1);
         assert_eq!(
             parsed.data_tables[0].params.len(),

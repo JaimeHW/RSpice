@@ -1,7 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rspice_core::AbortSignal;
@@ -305,10 +304,7 @@ fn run_point(
             emit_progress(args, host.index, "task_skipped", &authored.id, None);
             continue;
         }
-        executed_netlists.insert(
-            instance_id.to_string(),
-            Arc::clone(task.executable_netlist()),
-        );
+        executed_netlists.insert(instance_id.to_string(), task.deck().clone());
         let resolved = task
             .resolve_dependency_artifacts(&artifacts)
             .map_err(|error| internal(error.to_string()))?;
@@ -620,7 +616,7 @@ struct StudyRunArtifact<'a> {
     results: &'a ProjectSimulationResults,
     success: bool,
     task_outcomes: &'a [TaskOutcome<'a>],
-    executed_netlists: &'a BTreeMap<String, Arc<str>>,
+    executed_netlists: &'a BTreeMap<String, rspice_results::deck_text::DeckText>,
 }
 
 fn write_artifact(

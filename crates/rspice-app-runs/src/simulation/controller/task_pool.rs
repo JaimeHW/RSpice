@@ -138,7 +138,9 @@ pub(super) struct TaskTurn {
     pub(super) config_digest: crate::product::ContentDigest,
     pub(super) spec_options: SpecExecutionOptions,
     pub(super) execution_limits: rspice_core::ResourceLimits,
-    pub(super) executable_netlist_digest: crate::product::ContentDigest,
+    /// What an operating point's result says it was solved from: its deck
+    /// written out, and the point it was solved at.
+    pub(super) op_source_digest: Option<crate::product::ContentDigest>,
     pub(super) saved_output_contracts: Vec<PreparedSavedOutput>,
 }
 
@@ -160,7 +162,15 @@ impl TaskTurn {
             config_digest: task.config_digest(),
             spec_options: task.spec_options().clone(),
             execution_limits: task.execution_limits(),
-            executable_netlist_digest: task.executable_netlist_digest(),
+            op_source_digest: match task.config() {
+                Some(AnalysisConfig::DcOp(config)) => Some(
+                    rspice_simulation::execution_identity::operating_point_effective_source_digest_of(
+                        task.executable_netlist_digest(),
+                        config.run_point.clone(),
+                    ),
+                ),
+                _ => None,
+            },
             saved_output_contracts: task.saved_output_contracts().to_vec(),
         }
     }

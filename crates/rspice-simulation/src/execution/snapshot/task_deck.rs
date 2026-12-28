@@ -6,6 +6,7 @@ use std::ops::{Deref, Range};
 use std::sync::{Arc, OnceLock};
 
 use rspice_results::deck_text::DeckText;
+use rspice_vocabulary::product::ContentDigest;
 
 /// A deck one or more tasks run. Its shared text is scanned once for every
 /// task that shares it.
@@ -13,6 +14,8 @@ use rspice_results::deck_text::DeckText;
 pub(crate) struct TaskDeck {
     deck: DeckText,
     places: Arc<CardPlaces>,
+    /// The digest of the deck written out, once it is asked for.
+    text_digest: OnceLock<ContentDigest>,
 }
 
 /// Where a shared text takes the cards of a task, and what it names.
@@ -47,7 +50,19 @@ impl TaskDeck {
         Self {
             deck,
             places: Arc::new(places),
+            text_digest: OnceLock::new(),
         }
+    }
+
+    /// Put `text` in place of `at` of the shared text.
+    fn change(&mut self, at: Range<usize>, text: String) {
+        self.text_digest = OnceLock::new();
+        self.deck.replace(at, text);
+    }
+
+    /// The content digest of the deck written out, read once.
+    pub(super) fn text_digest(&self) -> ContentDigest {
+        *self.text_digest.get_or_init(|| self.deck.text_digest())
     }
 
     /// Whether this is `run`, the run's own deck, with nothing changed.
@@ -83,7 +98,7 @@ impl TaskDeck {
         if open && end == self.deck.shared().len() {
             lines.truncate(lines.len() - newline.len());
         }
-        self.deck.replace(at, lines);
+        self.change(at, lines);
     }
 
     /// Put `block` behind the title line, ahead of every card of the deck.
@@ -99,12 +114,12 @@ impl TaskDeck {
             block.trim(),
             self.deck.at(&at)
         );
-        self.deck.replace(at, lines);
+        self.change(at, lines);
     }
 
     /// Put `card` in place of the line at `line` of the shared text.
     pub(super) fn set_line(&mut self, line: Range<usize>, card: String) {
-        self.deck.replace(line, card);
+        self.change(line, card);
     }
 
     /// Whether the deck holds `cards` as they are written.

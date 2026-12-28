@@ -22,7 +22,7 @@ pub struct PreparedArtifactProducer {
     spec: AnalysisSpec,
     config: Option<AnalysisConfig>,
     source_basis: ContentDigest,
-    source: Arc<str>,
+    source: rspice_results::deck_text::DeckText,
     environment: Option<PeriodicOperatingEnvironment>,
     /// The times this transient schedules checkpoints at, in order.
     checkpoint_times: Vec<f64>,
@@ -56,7 +56,7 @@ impl PreparedArtifactProducer {
             spec: task.spec().clone(),
             config: task.config().cloned(),
             source_basis: task.source_basis_digest(),
-            source: Arc::clone(task.executable_netlist()),
+            source: task.deck().clone(),
             environment,
             checkpoint_times: task
                 .spec_options()
@@ -182,7 +182,7 @@ impl PreparedArtifactProducer {
                     self.revision,
                     self.config_digest,
                     &self.spec,
-                    Some(&self.source),
+                    Some(&self.source.text()),
                     result,
                     self.environment.clone(),
                 )

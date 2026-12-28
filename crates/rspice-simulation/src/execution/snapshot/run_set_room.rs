@@ -2,17 +2,21 @@
 //!
 //! On the reader's own machine a run set is as large as that machine holds,
 //! as a sweep is in Spectre and HSPICE, and is never stopped at a fixed
-//! count: each of its tasks holds its point's deck in memory until it runs,
-//! and the results the run keeps are written to disk. A run set whose tasks
-//! need more memory than the machine has installed, or whose results need
-//! more disk than is free where results are kept, is refused before anything
-//! runs, saying what it needs and what there is. A host that cannot say what
+//! count: each of its tasks holds its record, and what its deck changes of
+//! the text the run's decks share, in memory until it runs, and the results
+//! the run keeps are written to disk. A run set whose tasks need more memory
+//! than the machine has installed, or whose results need more disk than is
+//! free where results are kept, is refused before anything runs, saying what
+//! it needs and what there is; one that needs more than the memory free is
+//! the reader's to start. A host that cannot say what
 //! it has (the cloud's shared hardware, a browser tab) bounds a run set by
 //! the engine's fixed count of runs instead.
 
 use super::PreparedTask;
 use crate::capture_ledger::{CaptureLedger, plan_capture_workload};
-use crate::execution::run_memory::{MachineMemory, grouped, memory_words};
+use crate::execution::run_memory::{
+    MachineMemory, MemoryUse, MemoryWarning, grouped, memory_words,
+};
 use crate::preparation::{PreparationError, PreparationStage};
 use rspice_simulation_contract::run_set::RunSetMachine;
 use rspice_simulation_contract::saved_output::SavedOutput;
@@ -37,8 +41,8 @@ fn free_disk() -> Option<u64> {
 /// its disk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RunSetRoom {
-    /// The memory the machine has installed.
-    pub(crate) installed_memory: u64,
+    /// The memory the machine has, installed and free.
+    pub(crate) memory: MachineMemory,
     /// The disk free where results are kept; `None` where it cannot be read.
     pub(crate) free_disk: Option<u64>,
     /// What the run's results take on disk at least: the outputs it saves,
@@ -55,7 +59,7 @@ impl RunSetRoom {
         results_bytes: impl FnOnce() -> u64,
     ) -> Option<Self> {
         memory.map(|memory| Self {
-            installed_memory: memory.installed_bytes,
+            memory,
             free_disk: free_disk(),
             results_bytes: results_bytes(),
         })
@@ -63,7 +67,7 @@ impl RunSetRoom {
 
     /// The machine this room is on, as the run set's own checks ask it.
     pub(crate) const fn machine(self) -> RunSetMachine {
-        RunSetMachine::with_memory(self.installed_memory, TASK_RECORD_BYTES)
+        RunSetMachine::with_memory(self.memory.installed_bytes, TASK_RECORD_BYTES)
     }
 
     /// Refuse a run whose results need more disk than is free.
@@ -82,27 +86,35 @@ impl RunSetRoom {
         }
     }
 
-    /// Refuse a run set of `tasks` whose decks, `deck_bytes` together, and
-    /// records need more memory than the machine has installed.
+    /// Weigh a run set of `tasks`, whose decks hold `deck_bytes` together,
+    /// against the machine's memory: refused when it needs more than is
+    /// installed, and the reader's to start when it needs more than is free.
     pub(super) fn check_memory(
         &self,
         tasks: usize,
         deck_bytes: u64,
-    ) -> Result<(), PreparationError> {
+    ) -> Result<Option<MemoryWarning>, PreparationError> {
         let needed = (tasks as u64)
             .saturating_mul(TASK_RECORD_BYTES)
             .saturating_add(deck_bytes);
-        if needed <= self.installed_memory {
-            return Ok(());
+        if needed <= self.memory.free_bytes {
+            return Ok(None);
+        }
+        if needed <= self.memory.installed_bytes {
+            return Ok(Some(MemoryWarning {
+                held: MemoryUse::Tasks(tasks),
+                needed_bytes: needed,
+                memory: self.memory,
+            }));
         }
         Err(PreparationError::new(
             PreparationStage::AnalysisPlan,
             format!(
-                "This run's {} tasks hold about {} of decks in memory, more than the {} this \
-                 computer has. Take out rows or corners, or switch analyses off.",
+                "This run's {} tasks need about {} of memory before they start, more than the \
+                 {} this computer has. Take out rows or corners, or switch analyses off.",
                 grouped(tasks),
                 memory_words(needed),
-                memory_words(self.installed_memory)
+                memory_words(self.memory.installed_bytes)
             ),
         ))
     }

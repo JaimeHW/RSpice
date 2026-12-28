@@ -2730,7 +2730,7 @@ fn retained_rc_input_has_the_exact_executed_transient_settings() {
         .executed_decks
         .get(id)
         .unwrap();
-    let text = held.points[0].deck.to_ascii_lowercase();
+    let text = held.points[0].deck.text().to_ascii_lowercase();
     // Preserve what was executed, including the solver's normalized
     // decimal spellings of the plan's 2 us step and 3 ms stop time.
     let tran = text

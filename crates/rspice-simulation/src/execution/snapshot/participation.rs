@@ -70,18 +70,45 @@ pub(super) fn run_set_point_task_label(
     label
 }
 
+/// How many tasks `tasks` expand to across their points, and the bytes of
+/// deck text those hold until they run: each text the decks of `point_decks`
+/// share once, and what each task's deck changes of it.
+pub(super) fn held_by_tasks(
+    tasks: &[PreparedTask],
+    point_decks: &PointDecks,
+    participation: &RunSetParticipation,
+) -> Result<(usize, u64), PreparationError> {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    let mut shared = HashSet::new();
+    for task in tasks {
+        for point_index in participating_positions(task, participation)? {
+            count = count.saturating_add(1);
+            let Some(deck) = &point_decks.point(point_index).deck else {
+                continue;
+            };
+            let (text, _) = deck.key();
+            if shared.insert(text) {
+                bytes = bytes.saturating_add(deck.shared().len() as u64);
+            }
+            bytes = bytes.saturating_add(deck.own_bytes() as u64);
+        }
+    }
+    Ok((count, bytes))
+}
+
 /// Expand every ordinary plan analysis across the points it declared itself at.
 ///
-/// Each point's deck is in `point_decks`. On a machine whose `room` is known
-/// the tasks must fit its memory; elsewhere their count must fit the engine's
-/// fixed count of runs.
+/// Each point's deck is in `point_decks`. The tasks of a machine that says
+/// what it has are `weighed` against it already ([`held_by_tasks`]);
+/// elsewhere their count must fit the engine's fixed count of runs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn expand_global_run_set_tasks(
     tasks: Vec<PreparedTask>,
     pvt_points: &[PreparedPvtPoint],
     point_decks: &PointDecks,
     participation: &RunSetParticipation,
-    room: Option<RunSetRoom>,
+    weighed: bool,
     run_deck: &TaskDeck,
     reference_temperature_celsius: f64,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
@@ -102,7 +129,7 @@ pub(super) fn expand_global_run_set_tasks(
             )
         })?;
     }
-    if room.is_none() {
+    if !weighed {
         ensure_pvt_point_capacity(
             0,
             requested,
@@ -144,20 +171,6 @@ pub(super) fn expand_global_run_set_tasks(
         .iter()
         .map(|task| (task.instance_id, task.label.clone()))
         .collect();
-
-    // Each task keeps its own copy of its point's deck: weighed before any
-    // is made.
-    if let Some(room) = room {
-        let mut deck_bytes = 0u64;
-        for task in &tasks {
-            for point_index in participating_positions(task, participation)? {
-                let deck = point_decks.point(point_index).deck.as_ref();
-                let deck = deck.map_or(0, |deck| deck.len());
-                deck_bytes = deck_bytes.saturating_add(deck as u64);
-            }
-        }
-        room.check_memory(requested, deck_bytes)?;
-    }
 
     let mut identities = HashMap::with_capacity(requested);
     let mut derivations = HashMap::with_capacity(requested);

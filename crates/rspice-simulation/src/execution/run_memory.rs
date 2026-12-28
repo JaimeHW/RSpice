@@ -318,12 +318,21 @@ pub enum MemoryFit {
 /// what it needs, and what the machine has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MemoryWarning {
-    /// The devices of the flattened deck.
-    pub devices: usize,
+    /// What needs the memory.
+    pub held: MemoryUse,
     /// The memory the run needs, about.
     pub needed_bytes: u64,
     /// The machine's memory as the run was prepared.
     pub memory: MachineMemory,
+}
+
+/// What of a run needs more memory than is free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemoryUse {
+    /// The devices of the flattened deck, as one task solves them.
+    Devices(usize),
+    /// The tasks of the run, each holding its record until it runs.
+    Tasks(usize),
 }
 
 impl MemoryWarning {
@@ -356,10 +365,14 @@ impl MemoryWarning {
     /// hover says what running it anyway does.
     #[must_use]
     pub fn numbers_of(&self, run: RunOf) -> String {
+        let held = match self.held {
+            MemoryUse::Devices(devices) => {
+                format!("{} {} devices need", run.possessive(), grouped(devices))
+            }
+            MemoryUse::Tasks(tasks) => format!("This run's {} tasks need", grouped(tasks)),
+        };
         format!(
-            "{} {} devices need about {} of memory; {} of {} is free.",
-            run.possessive(),
-            grouped(self.devices),
+            "{held} about {} of memory; {} of {} is free.",
             memory_words(self.needed_bytes),
             memory_words(self.memory.free_bytes),
             memory_words(self.memory.installed_bytes)
@@ -484,7 +497,7 @@ pub fn check_fits(devices: usize, memory: MachineMemory) -> MemoryFit {
     }
     if needed <= memory.installed_bytes {
         return MemoryFit::Warn(MemoryWarning {
-            devices,
+            held: MemoryUse::Devices(devices),
             needed_bytes: needed,
             memory,
         });

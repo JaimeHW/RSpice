@@ -225,10 +225,10 @@ fn periodic_op_handoff_snapshot_preserves_source_basis_and_distinct_numerics() {
             rspice_design::netlist_document::content_digest(source)
         );
         assert_ne!(op.executable_netlist, qp.executable_netlist);
-        assert!(ac.executable_netlist.contains("R1 out 0 1k"));
+        assert!(ac.executable_netlist().contains("R1 out 0 1k"));
         let config = op.config().unwrap();
         let result = crate::engine_bridge::EngineBridge::new()
-            .run(config, &op.executable_netlist)
+            .run(config, &op.executable_netlist())
             .unwrap();
         let AnalysisConfig::DcOp(config) = config else {
             unreachable!()
@@ -244,7 +244,7 @@ fn periodic_op_handoff_snapshot_preserves_source_basis_and_distinct_numerics() {
         )
         .unwrap()
         .unwrap();
-        let deck = qp.executable_netlist.clone();
+        let deck = qp.executable_netlist().into_owned();
         let resolved = qp
             .resolve_dependency_artifacts(&HashMap::from([(op.instance_id, artifact)]))
             .unwrap();

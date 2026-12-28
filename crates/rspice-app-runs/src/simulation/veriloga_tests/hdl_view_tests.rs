@@ -542,7 +542,7 @@ fn run_against_twin(state: RunTestHost, modules: &[(&str, &str, &str)]) -> Twin 
         .pop_front()
         .expect("one task")
         .executable_netlist()
-        .to_owned();
+        .into_owned();
     assert_eq!(
         executable
             .lines()

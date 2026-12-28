@@ -423,34 +423,6 @@ pub struct PreparedTask {
     /// it is, and the card's one time or the sealed checkpoint's. Known at
     /// binding; `None` for every other task.
     transient_state: Option<rspice_results::provenance::AnalysisResultTransientState>,
-    /// What the frame a run starts in reads of this task's deck, read once
-    /// the snapshot has composed it. `None` until then.
-    deck_facts: Option<TaskDeckFacts>,
-}
-
-/// What the frame a run starts in reads of a task's deck, read where the
-/// snapshot is made: its content digest, which the run's archive of decks
-/// keeps, and the model sources its sealed-source comments name.
-#[derive(Debug, Clone)]
-struct TaskDeckFacts {
-    digest: ContentDigest,
-    model_sources: Arc<[String]>,
-}
-
-impl TaskDeckFacts {
-    fn of(deck: &TaskDeck) -> Self {
-        Self::of_digested(deck, None)
-    }
-
-    /// The same for a deck whose content digest is `digest`, where it was
-    /// taken already.
-    fn of_digested(deck: &TaskDeck, digest: Option<ContentDigest>) -> Self {
-        Self {
-            digest: digest
-                .unwrap_or_else(|| rspice_design::netlist_document::content_digest(&deck.text())),
-            model_sources: Arc::clone(deck.model_sources()),
-        }
-    }
 }
 
 impl PreparedTask {
@@ -503,7 +475,6 @@ impl PreparedTask {
             bound_state_readers: Vec::new(),
             transient_resumes: Arc::from([]),
             transient_state: None,
-            deck_facts: None,
         }
     }
 
@@ -805,11 +776,9 @@ pub struct AuthorizedTaskDispatch {
     config_digest: ContentDigest,
     task: QueuedAnalysis,
     saved_output_contracts: Vec<PreparedSavedOutput>,
-    executable_netlist: Arc<str>,
-    /// `executable_netlist`'s content digest, read where the run was prepared.
-    executable_digest: ContentDigest,
-    /// The model sources `executable_netlist`'s sealed-source comments name.
-    sealed_model_sources: Arc<[String]>,
+    /// The deck the task runs, held as what it changes of the text it shares
+    /// with the run's other tasks, and written out as the task starts.
+    executable_netlist: TaskDeck,
     source_basis_digest: ContentDigest,
     project_veriloga_runtimes: crate::veriloga::PreparedVerilogARuntimeSet,
     measurement_references: crate::measurement_references::PreparedMeasurementReferences,
@@ -1068,21 +1037,30 @@ impl AuthorizedTaskDispatch {
         &self.saved_output_contracts
     }
 
-    pub fn executable_netlist(&self) -> &Arc<str> {
+    /// The deck the task's engine reads, written out.
+    pub fn executable_netlist(&self) -> std::borrow::Cow<'_, str> {
+        self.executable_netlist.text()
+    }
+
+    /// [`Self::executable_netlist`] as the run holds it: what it changes of
+    /// the text it shares with the run's other decks.
+    pub fn deck(&self) -> &rspice_results::deck_text::DeckText {
         &self.executable_netlist
     }
 
-    /// The content digest of [`Self::executable_netlist`], read when the run
-    /// was prepared.
-    pub const fn executable_netlist_digest(&self) -> ContentDigest {
-        self.executable_digest
+    /// The content digest of [`Self::executable_netlist`], which the engine
+    /// takes of the text it is given. It was read when the run was prepared
+    /// for an operating point and for a task that reads another's result; for
+    /// any other it reads the whole deck here.
+    pub fn executable_netlist_digest(&self) -> ContentDigest {
+        self.executable_netlist.text_digest()
     }
 
     /// The model sources [`Self::executable_netlist`]'s sealed-source
     /// comments name, in the order they appear, read when the run was
     /// prepared.
     pub fn sealed_model_sources(&self) -> &[String] {
-        &self.sealed_model_sources
+        self.executable_netlist.model_sources()
     }
 }
 
@@ -1113,7 +1091,7 @@ impl ResolvedTaskDispatch {
     pub(crate) fn into_runner_parts(self) -> RunnerParts {
         RunnerParts {
             task: self.dispatch.task,
-            executable_netlist: self.dispatch.executable_netlist,
+            executable_netlist: self.dispatch.executable_netlist.written(),
             project_veriloga_runtimes: self.dispatch.project_veriloga_runtimes,
             measurement_references: self.dispatch.measurement_references,
             data_files: self.dispatch.data_files,
@@ -1555,6 +1533,7 @@ impl PreparedRunSnapshot {
             super::run_memory::decks_at_once(0, run_deck.shared(), limits),
             abort,
         )?;
+        let mut tasks_warning = None;
         parts.tasks = if global_run_set_has_axes {
             // Resolved before anything is minted, and from the run set's own
             // resolver rather than from a second reading of it here, so the
@@ -1566,12 +1545,20 @@ impl PreparedRunSnapshot {
                 parts.run_set.as_ref(),
                 parts.reference_temperature_celsius,
             )?;
+            // What the tasks hold in memory until they run, weighed before
+            // any of them is made.
+            let room = parts.run_set.as_ref().and_then(PreparedRunSet::room);
+            if let Some(room) = room {
+                let (tasks, bytes) =
+                    participation::held_by_tasks(&parts.tasks, &point_decks, &participation)?;
+                tasks_warning = room.check_memory(tasks, bytes)?;
+            }
             expand_global_run_set_tasks(
                 parts.tasks,
                 &pvt_points,
                 &point_decks,
                 &participation,
-                parts.run_set.as_ref().and_then(PreparedRunSet::room),
+                room.is_some(),
                 &run_deck,
                 parts.reference_temperature_celsius,
                 abort,
@@ -1598,17 +1585,9 @@ impl PreparedRunSnapshot {
         // under the analysis's own bounds. The parser takes the last card per
         // key, so the analysis wins over the plan without either block having
         // to know the other exists.
-        // The run's own deck is digested once, for every task that runs it
-        // and for what the frame a run starts in reads of it.
-        let mut run_deck_digest: Option<ContentDigest> = None;
         for task in &mut parts.tasks {
             PreparationError::check_abort(abort)?;
-            task.source_basis_digest = Some(match &task.executable_netlist_override {
-                Some(deck) => rspice_design::netlist_document::content_digest(&deck.text()),
-                None => *run_deck_digest.get_or_insert_with(|| {
-                    rspice_design::netlist_document::content_digest(&parts.executable_netlist)
-                }),
-            });
+            task.source_basis_digest = Some(task.deck(&run_deck).digest());
             let Some(block) = task
                 .task
                 .numeric_override
@@ -1927,9 +1906,13 @@ impl PreparedRunSnapshot {
                 )
             })?;
         PreparationError::check_abort(abort)?;
+        // The larger need of the two is the one the reader is told.
         let memory_warning = hierarchy
             .as_ref()
-            .and_then(crate::netlist_preparation::ExecutableHierarchy::memory_warning);
+            .and_then(crate::netlist_preparation::ExecutableHierarchy::memory_warning)
+            .into_iter()
+            .chain(tasks_warning)
+            .max_by_key(|warning| warning.needed_bytes);
         let task_devices = hierarchy
             .as_ref()
             .map(crate::netlist_preparation::ExecutableHierarchy::devices);
@@ -2111,19 +2094,38 @@ impl PreparedRunSnapshot {
         let hierarchy_map = hierarchy_map::sealed(parts.cross_probe.as_ref())
             .map_err(|error| PreparationError::new(PreparationStage::Authorization, error))?;
 
-        // What the frame a run starts in reads of each task's deck, read here
-        // with the rest of its preparation. The run's own deck is read once
-        // for every task that runs it.
-        let mut run_deck_facts: Option<TaskDeckFacts> = None;
-        for task in &mut parts.tasks {
+        // The frame a run starts in names the model sources of each task's
+        // deck. They are read here with the rest of its preparation, once for
+        // every text the decks share.
+        for task in &parts.tasks {
             PreparationError::check_abort(abort)?;
-            task.deck_facts = Some(match &task.executable_netlist_override {
-                Some(deck) => TaskDeckFacts::of(deck),
-                None => run_deck_facts
-                    .get_or_insert_with(|| TaskDeckFacts::of_digested(&run_deck, run_deck_digest))
-                    .clone(),
-            });
+            task.deck(&run_deck).model_sources();
         }
+        // An operating point's result says which deck it was solved from, and
+        // a task that reads another's result proves both read one circuit.
+        // That digest reads the whole deck: taken here too, not in a frame.
+        each_deck::each_deck(
+            parts
+                .tasks
+                .iter()
+                .filter(|task| {
+                    !task.dependency_bindings.is_empty()
+                        || matches!(
+                            task.task.config,
+                            Some(rspice_simulation_contract::config::AnalysisConfig::DcOp(_))
+                        )
+                })
+                .map(|task| task.deck(&run_deck))
+                .collect(),
+            super::run_memory::decks_at_once(0, run_deck.shared(), limits),
+            abort,
+            |deck: &TaskDeck| {
+                PreparationError::check_abort(abort)?;
+                deck.text_digest();
+                Ok::<_, PreparationError>(())
+            },
+            |_| {},
+        )?;
 
         let snapshot = Self {
             execution_limits: parts.execution_limits,
@@ -2268,9 +2270,8 @@ impl PreparedRunSnapshot {
         let hierarchy_map = self.hierarchy_map;
         let source_lines = self.source_lines.as_ref();
         let executable_netlist = Arc::clone(self.executable_netlist.shared());
-        let run_source_lines = source_lines.and_then(|lines| {
-            super::source_lines::aligned_line_map(lines, &executable_netlist, &executable_netlist)
-        });
+        let mut line_maps = source_lines
+            .map(|lines| super::source_lines::DeckLineMaps::new(lines, &executable_netlist));
         let default_touchstone_export = self.touchstone_export.clone();
         let project_veriloga_runtimes = self.project_veriloga_runtimes.clone();
         let measurement_references = self.measurement_references.clone();
@@ -2280,14 +2281,7 @@ impl PreparedRunSnapshot {
             .tasks
             .into_iter()
             .map(|prepared| {
-                let deck_facts = prepared
-                    .deck_facts
-                    .clone()
-                    .unwrap_or_else(|| TaskDeckFacts::of(prepared.deck(&self.executable_netlist)));
-                let deck = prepared
-                    .executable_netlist_override
-                    .as_ref()
-                    .map(|deck| deck.written());
+                let deck = prepared.deck(&self.executable_netlist).clone();
                 let touchstone_export = if matches!(
                     &prepared.task.spec,
                     rspice_simulation_contract::analysis_spec::AnalysisSpec::SParameter { .. }
@@ -2314,15 +2308,8 @@ impl PreparedRunSnapshot {
                     source_basis_digest: prepared
                         .source_basis_digest
                         .expect("prepared task has a source basis"),
-                    source_lines: match (&deck, source_lines) {
-                        (Some(deck), Some(lines)) => {
-                            super::source_lines::aligned_line_map(lines, &executable_netlist, deck)
-                        }
-                        _ => run_source_lines.clone(),
-                    },
-                    executable_netlist: deck.unwrap_or_else(|| Arc::clone(&executable_netlist)),
-                    executable_digest: deck_facts.digest,
-                    sealed_model_sources: deck_facts.model_sources,
+                    source_lines: line_maps.as_mut().and_then(|maps| maps.of(&deck)),
+                    executable_netlist: deck,
                     project_veriloga_runtimes: prepared
                         .veriloga_runtimes
                         .unwrap_or_else(|| project_veriloga_runtimes.clone()),
@@ -2383,7 +2370,7 @@ fn validate_prepared_task_integrity(
     validate_retained_operating_point_contract(
         &task.task,
         || match &task.executable_netlist_override {
-            Some(deck) => rspice_design::netlist_document::content_digest(&deck.text()),
+            Some(deck) => deck.text_digest(),
             None => source_digest,
         },
         || task.deck(run_deck).text(),
@@ -2878,7 +2865,7 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
             policy.encode(writer);
         });
         writer.option(task.executable_netlist_override.as_ref(), |writer, deck| {
-            writer.string(&deck.text())
+            writer.digest(deck.digest())
         });
         writer.option(task.source_basis_digest.as_ref(), |writer, digest| {
             writer.digest(*digest)

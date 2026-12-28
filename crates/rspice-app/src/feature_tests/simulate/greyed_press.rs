@@ -80,11 +80,11 @@ fn the_greyed_run_chip_pressed_says_why() {
 /// and pressed it names that question, not a start still under way.
 #[test]
 fn a_run_held_for_memory_greys_run_and_names_the_question() {
-    use rspice_simulation::execution::run_memory::{MachineMemory, MemoryWarning};
+    use rspice_simulation::execution::run_memory::{MachineMemory, MemoryUse, MemoryWarning};
 
     let mut app = RSpiceApp::test_instance();
     app.state.runs.preflight.held_for_memory = Some(MemoryWarning {
-        devices: 2_400_000,
+        held: MemoryUse::Devices(2_400_000),
         needed_bytes: 48 << 30,
         memory: MachineMemory {
             installed_bytes: 32 << 30,

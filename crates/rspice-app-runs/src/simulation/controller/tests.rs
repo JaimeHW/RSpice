@@ -428,9 +428,9 @@ fn a_schematic_run_retains_the_deck_it_executed() {
         .expect("a schematic run seals its executed deck too");
     let executed = deck.point(0).expect("the run has a first point");
     assert!(
-        executed.deck.contains(".end"),
+        executed.deck.text().contains(".end"),
         "what is retained is a deck: {}",
-        executed.deck
+        executed.deck.text()
     );
     assert!(
         state.runs.manual_run.newest().is_none(),

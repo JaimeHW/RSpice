@@ -8,6 +8,8 @@
 //! the CLI reports for the same deck, which parses the files themselves.
 
 use rspice_core::netlist::{ExpandedLineMap, NetlistSourceLocation};
+use rspice_results::deck_text::DeckText;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -49,20 +51,93 @@ pub(crate) fn aligned_line_map(
     mapped: &str,
     text: &str,
 ) -> Option<Arc<ExpandedLineMap>> {
-    let line_count = |text: &str| text.bytes().filter(|byte| *byte == b'\n').count();
     let mut kept = if std::ptr::eq(mapped, text) || line_count(mapped) == line_count(text) {
         lines.len()
     } else {
-        let common = mapped
-            .bytes()
-            .zip(text.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        line_count(&text[..common])
+        line_count(&text[..common_prefix(mapped, text)])
     };
     if let Some(end) = crate::netlist_preparation::terminal_end_card_offset(text) {
         kept = kept.min(line_count(&text[..end]));
     }
+    truncated(lines, kept)
+}
+
+/// The line maps of a run's decks: [`aligned_line_map`] of each, taken from
+/// what the deck changes of the text it shares. Decks that keep the same
+/// lines share one map.
+pub(crate) struct DeckLineMaps<'a> {
+    lines: &'a Arc<ExpandedLineMap>,
+    mapped: &'a str,
+    /// Of each shared text, by where it is held: the bytes it begins with as
+    /// `mapped` does, its lines, and where its terminal `.end` stands.
+    shared: HashMap<usize, (usize, usize, Option<usize>)>,
+    kept: HashMap<usize, Option<Arc<ExpandedLineMap>>>,
+}
+
+fn line_count(text: &str) -> usize {
+    text.bytes().filter(|byte| *byte == b'\n').count()
+}
+
+fn common_prefix(a: &str, b: &str) -> usize {
+    a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count()
+}
+
+impl<'a> DeckLineMaps<'a> {
+    /// The maps of decks derived from `mapped`, which `lines` was made for.
+    pub(crate) fn new(lines: &'a Arc<ExpandedLineMap>, mapped: &'a str) -> Self {
+        Self {
+            lines,
+            mapped,
+            shared: HashMap::new(),
+            kept: HashMap::new(),
+        }
+    }
+
+    /// The part of the map that still describes `deck`.
+    pub(crate) fn of(&mut self, deck: &DeckText) -> Option<Arc<ExpandedLineMap>> {
+        let text = deck.shared();
+        let mapped = self.mapped;
+        let (common, lines, end) = *self.shared.entry(deck.key().0).or_insert_with(|| {
+            (
+                common_prefix(mapped, text),
+                line_count(text),
+                crate::netlist_preparation::terminal_end_card_offset(text),
+            )
+        });
+        // How far the changes move the lines behind them.
+        let moved = |until: usize| {
+            deck.changes()
+                .iter()
+                .filter(|change| change.to <= until)
+                .fold((0, 0), |(added, removed), change| {
+                    (
+                        added + line_count(&change.text),
+                        removed + line_count(&text[change.from..change.to]),
+                    )
+                })
+        };
+        let (added, removed) = moved(text.len());
+        let mut kept = if lines + added - removed == line_count(mapped) {
+            self.lines.len()
+        } else {
+            let first = deck.changes().first().map_or(text.len(), |change| {
+                change.from + common_prefix(&change.text, &text[change.from..])
+            });
+            line_count(&text[..first.min(common)])
+        };
+        if let Some(end) = end {
+            let (added, removed) = moved(end);
+            kept = kept.min(line_count(&text[..end]) + added - removed);
+        }
+        self.kept
+            .entry(kept)
+            .or_insert_with(|| truncated(self.lines, kept))
+            .clone()
+    }
+}
+
+/// The first `kept` lines of the map, or none of it.
+fn truncated(lines: &Arc<ExpandedLineMap>, kept: usize) -> Option<Arc<ExpandedLineMap>> {
     match kept {
         0 => None,
         kept if kept >= lines.len() => Some(Arc::clone(lines)),
@@ -431,5 +506,30 @@ mod tests {
         assert_eq!(aligned_line_map(&lines, &text, &spliced).unwrap().len(), 6);
         let inserted = text.replacen("R1 a b 1k\n", "R1 a b 1k\nR8 a 0 1\n", 1);
         assert_eq!(aligned_line_map(&lines, &text, &inserted).unwrap().len(), 5);
+
+        // A deck held as what it changes of the text keeps the lines its
+        // written text does.
+        let mut maps = DeckLineMaps::new(&lines, &text);
+        let card = text.find("R1 a b 1k").expect("the card");
+        let end = crate::netlist_preparation::terminal_end_card_offset(&text).expect("an end");
+        let rewrite = (card..card + 9, "R1 a b 2k");
+        let insert = (card + 10..card + 10, "R8 a 0 1\n");
+        let splice = (end..end, ".options temp=30\n");
+        for changes in [
+            vec![],
+            vec![rewrite.clone()],
+            vec![insert.clone()],
+            vec![splice.clone()],
+            vec![rewrite.clone(), splice.clone()],
+            vec![rewrite, insert, splice],
+        ] {
+            let mut deck = DeckText::whole(text.as_str());
+            for (at, card) in changes {
+                deck.replace(at, card.to_owned());
+            }
+            let written = aligned_line_map(&lines, &text, &deck.text()).expect("a map");
+            let kept = maps.of(&deck).expect("a map");
+            assert_eq!(kept.len(), written.len(), "{}", deck.text());
+        }
     }
 }

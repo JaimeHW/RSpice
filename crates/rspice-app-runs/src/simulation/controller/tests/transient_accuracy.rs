@@ -104,7 +104,7 @@ fn deck(state: &RunTestHost, run: &SimulationRun) -> rspice_core::Netlist {
         .get(run.id)
         .and_then(|deck| deck.point(0))
         .expect("the run keeps the transient's deck");
-    rspice_core::Netlist::parse(&point.deck).expect("the executed deck reads")
+    rspice_core::Netlist::parse(&point.deck.text()).expect("the executed deck reads")
 }
 
 fn steps(run: &SimulationRun) -> usize {

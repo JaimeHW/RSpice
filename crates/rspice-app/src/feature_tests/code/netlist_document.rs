@@ -83,7 +83,7 @@ fn a_sweep_points_executed_deck_stays_on_screen_on_the_next_frames() {
         rspice_app_state::state::DeckId::new(),
         rspice_app_runs::simulation::manual_run::DeckRun::new(3, MANUAL),
     );
-    let point = |label: &str, deck: &str| ExecutedDeckPoint::new(label, deck.into(), Vec::new());
+    let point = |label: &str, deck: &str| ExecutedDeckPoint::new(label, deck, Vec::new());
     app.state
         .model
         .simulation

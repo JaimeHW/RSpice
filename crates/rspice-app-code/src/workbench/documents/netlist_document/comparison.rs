@@ -282,7 +282,7 @@ fn run_input_text(
             messages.format(MessageId::NetlistRunInputGone, &[("run", &run.to_string())])
         })?;
     match deck.points.as_slice() {
-        [point] => Ok(point.deck.to_string()),
+        [point] => Ok(point.deck.text().into_owned()),
         _ => Err(messages.format(
             MessageId::NetlistRunInputPoints,
             &[

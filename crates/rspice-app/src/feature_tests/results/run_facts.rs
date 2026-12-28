@@ -73,7 +73,7 @@ fn run_details_shown_keeping(run: SimulationRun, deck: Option<&str>) -> Shown {
             .executed_decks
             .retain(ExecutedDeck {
                 run_id,
-                points: vec![ExecutedDeckPoint::new("op", deck.into(), Vec::new())],
+                points: vec![ExecutedDeckPoint::new("op", deck, Vec::new())],
             });
     }
     run_details::open(

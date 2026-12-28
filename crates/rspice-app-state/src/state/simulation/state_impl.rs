@@ -1655,7 +1655,7 @@ mod tests {
                 .retained
                 .executed_decks
                 .iter()
-                .map(|deck| (deck.run_id, deck.points[0].deck.to_string()))
+                .map(|deck| (deck.run_id, deck.points[0].deck.text().into_owned()))
                 .collect::<Vec<_>>()
         };
         let all_decks = decks(&state);

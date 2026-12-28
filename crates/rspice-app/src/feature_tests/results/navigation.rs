@@ -337,7 +337,7 @@ fn the_task_deck_hop_is_refused_by_the_reason_it_would_have_failed() {
             run_id: sequence,
             points: vec![ExecutedDeckPoint::new(
                 "nominal",
-                "task deck\nV1 1 0 1\nR1 1 0 1k\n.op\n.end\n".into(),
+                "task deck\nV1 1 0 1\nR1 1 0 1k\n.op\n.end\n",
                 Vec::new(),
             )],
         });

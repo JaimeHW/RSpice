@@ -4,9 +4,10 @@
 //! verify exact deck bytes against the prepared receipt's source-content digest.
 //! Dataset pruning also removes its decks; a missing entry remains explicit.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 
+use crate::deck_text::DeckText;
 use rspice_vocabulary::product::ContentDigest;
 use sha2::{Digest as _, Sha256};
 
@@ -43,9 +44,10 @@ pub const MAX_RETAINED_BYTES: usize = 8 * 1024 * 1024;
 pub struct ExecutedDeckPoint {
     /// The task label the run dispatched this point under.
     pub label: String,
-    /// The exact bytes handed to the engine, shared with every other point
-    /// that solved the same source.
-    pub deck: Arc<str>,
+    /// The deck the engine was given: the text it shares with the run's other
+    /// points, and what it changes of it. [`DeckText::text`] writes it out as
+    /// the engine read it.
+    pub deck: DeckText,
     /// What the deck's own sealed-source comments say the model blocks in it
     /// came from, in the order they appear.
     ///
@@ -53,39 +55,19 @@ pub struct ExecutedDeckPoint {
     /// what the engine was given, so a label here can never describe a source
     /// the deck does not actually contain.
     pub model_sources: Vec<String>,
-    /// `deck`'s content digest: what tells two decks apart, and what the
-    /// project's result fingerprint reads in place of the text.
-    digest: ContentDigest,
 }
 
 impl ExecutedDeckPoint {
-    /// A point over `deck`, digested here.
-    pub fn new(label: impl Into<String>, deck: Arc<str>, model_sources: Vec<String>) -> Self {
-        let digest = deck_digest(&deck);
-        Self::digested(label, deck, model_sources, digest)
-    }
-
-    /// A point over `deck` whose content digest, `digest`, was read where the
-    /// deck was made: a run's decks are digested as the run is prepared, so
-    /// the frame it starts in reads none of them.
-    pub fn digested(
+    pub fn new(
         label: impl Into<String>,
-        deck: Arc<str>,
+        deck: impl Into<DeckText>,
         model_sources: Vec<String>,
-        digest: ContentDigest,
     ) -> Self {
         Self {
             label: label.into(),
-            deck,
+            deck: deck.into(),
             model_sources,
-            digest,
         }
-    }
-
-    /// The content digest of [`Self::deck`].
-    #[must_use]
-    pub const fn digest(&self) -> ContentDigest {
-        self.digest
     }
 }
 
@@ -104,24 +86,23 @@ pub struct ExecutedDeck {
 }
 
 impl ExecutedDeck {
-    /// Distinct deck text this record holds, counting shared sources once.
+    /// The deck text this record holds: each text its points share once, and
+    /// what each point changes of it.
     ///
     /// This is what a retained run's decks cost, and the only spelling of it:
     /// the archive's own size ceiling and the Save page's per-run accounting
     /// both read it, so neither can report a size the other does not enforce.
     #[must_use]
     pub fn bytes(&self) -> usize {
-        let mut seen: Vec<*const u8> = Vec::new();
-        let mut total = 0;
-        for point in &self.points {
-            let identity = std::ptr::from_ref::<str>(point.deck.as_ref()).cast::<u8>();
-            if seen.contains(&identity) {
-                continue;
-            }
-            seen.push(identity);
-            total += point.deck.len();
-        }
-        total
+        let mut seen = HashSet::new();
+        self.points
+            .iter()
+            .map(|point| {
+                let shared = point.deck.shared();
+                let first = seen.insert(Arc::as_ptr(shared).cast::<u8>());
+                point.deck.own_bytes() + if first { shared.len() } else { 0 }
+            })
+            .sum()
     }
 
     /// The point at an index, or the first one when there is no choice to make.
@@ -266,7 +247,7 @@ mod tests {
     use super::*;
 
     fn point(label: &str, deck: &Arc<str>) -> ExecutedDeckPoint {
-        ExecutedDeckPoint::new(label, Arc::clone(deck), Vec::new())
+        ExecutedDeckPoint::new(label, DeckText::whole(Arc::clone(deck)), Vec::new())
     }
 
     fn deck_of(run_id: u64, text: &str, points: usize) -> ExecutedDeck {
@@ -381,7 +362,8 @@ mod tests {
             archive
                 .get(7)
                 .and_then(|deck| deck.point(0))
-                .map(|point| point.deck.as_ref()),
+                .map(|point| point.deck.text())
+                .as_deref(),
             Some("second\n.end\n")
         );
     }

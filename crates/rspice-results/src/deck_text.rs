@@ -8,7 +8,21 @@
 
 use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+
+use rspice_vocabulary::canonical::CanonicalWriter;
+use rspice_vocabulary::product::ContentDigest;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha2::{Digest as _, Sha256};
+
+use crate::executed_deck::deck_digest;
+
+/// A text decks share, and its content digest, taken once for them all.
+#[derive(Debug)]
+struct SharedText {
+    text: Arc<str>,
+    digest: OnceLock<ContentDigest>,
+}
 
 /// What stands in a deck in place of the bytes `from..to` of the text it
 /// shares: lines added where `from` is `to`.
@@ -22,7 +36,7 @@ pub struct DeckChange {
 /// One deck: a text it may share with others, and what it changes of it.
 #[derive(Debug, Clone)]
 pub struct DeckText {
-    shared: Arc<str>,
+    shared: Arc<SharedText>,
     /// In the order of the text, none over another.
     changes: Vec<DeckChange>,
 }
@@ -31,7 +45,10 @@ impl DeckText {
     /// The deck that is `text` as it stands.
     pub fn whole(text: impl Into<Arc<str>>) -> Self {
         Self {
-            shared: text.into(),
+            shared: Arc::new(SharedText {
+                text: text.into(),
+                digest: OnceLock::new(),
+            }),
             changes: Vec::new(),
         }
     }
@@ -39,7 +56,7 @@ impl DeckText {
     /// The text the deck shares.
     #[must_use]
     pub fn shared(&self) -> &Arc<str> {
-        &self.shared
+        &self.shared.text
     }
 
     /// What the deck changes of [`Self::shared`], in the order of the text.
@@ -51,13 +68,14 @@ impl DeckText {
     /// What tells this deck from the others of its run.
     #[must_use]
     pub fn key(&self) -> DeckKey<'_> {
-        (Arc::as_ptr(&self.shared).cast::<u8>().addr(), &self.changes)
+        let shared = Arc::as_ptr(&self.shared.text).cast::<u8>().addr();
+        (shared, &self.changes)
     }
 
     /// Whether `self` and `other` hold one copy of the text they share.
     #[must_use]
     pub fn shares_text_with(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.shared, &other.shared)
+        Arc::ptr_eq(&self.shared.text, &other.shared.text)
     }
 
     /// What stands at `at` of the shared text: the text itself, or what the
@@ -67,7 +85,7 @@ impl DeckText {
         self.changes
             .iter()
             .find(|change| (change.from..change.to) == *at)
-            .map_or_else(|| &self.shared[at.clone()], |change| &change.text)
+            .map_or_else(|| &self.shared.text[at.clone()], |change| &change.text)
     }
 
     /// Put `text` in place of `at` of the shared text, and of what the deck
@@ -114,13 +132,53 @@ impl DeckText {
         self.changes
             .iter()
             .flat_map(move |change| {
-                let before = &self.shared[from..change.from];
+                let before = &self.shared.text[from..change.from];
                 from = change.to;
                 [before, change.text.as_str()]
             })
             .chain(std::iter::once(
-                &self.shared[self.changes.last().map_or(0, |change| change.to)..],
+                &self.shared.text[self.changes.last().map_or(0, |change| change.to)..],
             ))
+    }
+
+    /// The lines of the deck, as [`str::lines`] gives those of its text,
+    /// without writing it out.
+    pub fn lines(&self) -> impl Iterator<Item = Cow<'_, str>> {
+        let mut parts = self.parts();
+        let mut rest = "";
+        std::iter::from_fn(move || {
+            let mut line: Option<Cow<'_, str>> = None;
+            loop {
+                if rest.is_empty() {
+                    match parts.next() {
+                        Some(part) => rest = part,
+                        None => return line,
+                    }
+                    continue;
+                }
+                let (piece, behind) = rest
+                    .split_once('\n')
+                    .map_or((rest, None), |(piece, behind)| (piece, Some(behind)));
+                rest = behind.unwrap_or_default();
+                let read = match line.take() {
+                    Some(begun) => begun + piece,
+                    None => Cow::Borrowed(piece),
+                };
+                if behind.is_none() {
+                    line = Some(read);
+                    continue;
+                }
+                return Some(match read {
+                    Cow::Borrowed(read) => Cow::Borrowed(read.strip_suffix('\r').unwrap_or(read)),
+                    Cow::Owned(mut read) => {
+                        if read.ends_with('\r') {
+                            read.pop();
+                        }
+                        Cow::Owned(read)
+                    }
+                });
+            }
+        })
     }
 
     /// How many bytes the deck is, written out.
@@ -138,7 +196,7 @@ impl DeckText {
     #[must_use]
     pub fn text(&self) -> Cow<'_, str> {
         if self.changes.is_empty() {
-            return Cow::Borrowed(&self.shared);
+            return Cow::Borrowed(&self.shared.text);
         }
         let mut text = String::with_capacity(self.len());
         text.extend(self.parts());
@@ -150,14 +208,74 @@ impl DeckText {
     #[must_use]
     pub fn written(&self) -> Arc<str> {
         match self.text() {
-            Cow::Borrowed(_) => Arc::clone(&self.shared),
+            Cow::Borrowed(_) => Arc::clone(&self.shared.text),
             Cow::Owned(text) => text.into(),
         }
+    }
+
+    /// The bytes the deck holds of its own, beside the text it shares.
+    #[must_use]
+    pub fn own_bytes(&self) -> usize {
+        self.changes
+            .iter()
+            .map(|change| size_of::<DeckChange>() + change.text.len())
+            .sum()
+    }
+
+    /// What tells the deck from others by its content: the digest of its text
+    /// for a deck that changes nothing, and otherwise one of the text it
+    /// shares and its changes, so that a run's decks are not each read in full
+    /// to tell them apart.
+    #[must_use]
+    pub fn digest(&self) -> ContentDigest {
+        let shared = *self
+            .shared
+            .digest
+            .get_or_init(|| deck_digest(&self.shared.text));
+        if self.changes.is_empty() {
+            return shared;
+        }
+        let mut writer = CanonicalWriter::new("rspice.changed-deck/v1");
+        writer.digest(shared);
+        writer.sequence(self.changes.len());
+        for change in &self.changes {
+            writer.usize(change.from);
+            writer.usize(change.to);
+            writer.string(&change.text);
+        }
+        writer.finish()
+    }
+
+    /// The content digest of the deck written out, which an engine takes of
+    /// the text it is given. It reads the whole deck.
+    #[must_use]
+    pub fn text_digest(&self) -> ContentDigest {
+        if self.changes.is_empty() {
+            return self.digest();
+        }
+        let mut hash = Sha256::new();
+        for part in self.parts() {
+            hash.update(part.as_bytes());
+        }
+        ContentDigest::from_bytes(hash.finalize().into())
     }
 }
 
 /// Where the text a deck shares is held, and what the deck changes of it.
 pub type DeckKey<'a> = (usize, &'a [DeckChange]);
+
+/// A deck is stored as its text.
+impl Serialize for DeckText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.text())
+    }
+}
+
+impl<'de> Deserialize<'de> for DeckText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        String::deserialize(deserializer).map(Self::whole)
+    }
+}
 
 /// Decks are equal where their text is, however each is held.
 impl PartialEq for DeckText {
@@ -196,8 +314,12 @@ mod tests {
         let written = "title\nV1 a 0 2 AC 1\nR1 a 0 1k\n.options temp=27\n.op\n.end\n";
         assert_eq!(deck.text(), written);
         assert_eq!(deck.len(), written.len());
+        assert!(deck.lines().eq(written.lines()));
         assert!(deck.shares_text_with(&shared));
         assert_eq!(deck, DeckText::whole(written));
         assert_ne!(deck, shared);
+        assert_eq!(shared.digest(), deck_digest(text));
+        assert_ne!(deck.digest(), shared.digest());
+        assert_eq!(deck.text_digest(), deck_digest(written));
     }
 }

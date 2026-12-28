@@ -375,7 +375,10 @@ const GB: u64 = 1024 * 1024 * 1024;
 
 /// A machine with room for any run set these tests declare.
 const ROOMY: RunSetRoom = RunSetRoom {
-    installed_memory: 16 * GB,
+    memory: crate::execution::run_memory::MachineMemory {
+        installed_bytes: 16 * GB,
+        free_bytes: 16 * GB,
+    },
     free_disk: Some(1024 * GB),
     results_bytes: 0,
 };
@@ -432,31 +435,49 @@ fn a_run_set_whose_results_need_more_disk_than_is_free_is_refused_with_the_numbe
     );
 }
 
-/// Each task keeps its own copy of its point's deck, so a run set whose
-/// decks need more memory than the machine has is refused before any is
-/// copied, saying what they need and what there is.
+/// The decks of a run share their text, so its tasks need that text once,
+/// whatever their number, and what each changes of it. A run set whose tasks
+/// need more memory than the machine has is refused before any is made, with
+/// the numbers; one that needs more than is free is the reader's to start.
 #[test]
-fn a_run_set_whose_decks_need_more_memory_than_the_machine_has_is_refused_with_the_numbers() {
-    let mut run = parts();
-    // A deck of 2 MB: two points of it need about 4 MB.
-    run.executable_netlist = format!(
-        "memory\n* {}\n.param CLOAD=1p\nV1 in 0 1\nR1 in out 1k\nC1 out 0 {{CLOAD}}\n.op\n.end\n",
-        "x".repeat(2 * 1024 * 1024)
-    );
-    run.run_set = Some(
-        global_parameter_run_set("CLOAD", &["2p", "20p"]).in_room(Some(RunSetRoom {
-            installed_memory: 3 * 1024 * 1024,
-            ..ROOMY
-        })),
-    );
+fn a_run_sets_tasks_are_weighed_against_the_memory_with_their_text_held_once() {
+    let run = |installed_bytes, free_bytes| {
+        let mut run = parts();
+        // A deck of 4 MB.
+        run.executable_netlist = format!(
+            "memory\n* {}\n.param CLOAD=1p\nV1 in 0 1\nR1 in out 1k\nC1 out 0 {{CLOAD}}\n.op\n\
+             .end\n",
+            "x".repeat(4 * 1024 * 1024)
+        );
+        run.run_set = Some(
+            global_parameter_run_set("CLOAD", &["2p", "20p"]).in_room(Some(RunSetRoom {
+                memory: crate::execution::run_memory::MachineMemory {
+                    installed_bytes,
+                    free_bytes,
+                },
+                ..ROOMY
+            })),
+        );
+        PreparedRunSnapshot::new(run)
+    };
+    const MB: u64 = 1024 * 1024;
 
-    let refused = PreparedRunSnapshot::new(run).expect_err("the machine does not hold the decks");
-
+    let refused = run(3 * MB, 3 * MB).expect_err("the machine does not hold the tasks");
     assert_eq!(
         refused.message(),
-        "This run's 2 tasks hold about 4 MB of decks in memory, more than the 3 MB this \
-         computer has. Take out rows or corners, or switch analyses off."
+        "This run's 2 tasks need about 4 MB of memory before they start, more than the 3 MB \
+         this computer has. Take out rows or corners, or switch analyses off."
     );
+    let waits = run(16 * MB, 3 * MB).expect("the machine holds the tasks");
+    assert_eq!(
+        waits
+            .memory_warning()
+            .map(|warning| warning.numbers())
+            .as_deref(),
+        Some("This run's 2 tasks need about 4 MB of memory; 3 MB of 16 MB is free.")
+    );
+    let runs = run(16 * MB, 6 * MB).expect("the machine holds the tasks");
+    assert_eq!(runs.memory_warning(), None);
 }
 
 #[test]

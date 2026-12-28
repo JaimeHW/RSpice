@@ -26,6 +26,8 @@
 //! does not actually contain.
 
 use super::*;
+use rspice_results::deck_text::DeckText;
+use std::collections::HashMap;
 
 /// The decks every retained run executed, deduplicated across the project.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -38,39 +40,40 @@ pub struct ProjectExecutedDecks {
     pub runs: Vec<ProjectExecutedDeck>,
 }
 
-/// One distinct executed deck's text, shared with the session archive that
-/// holds it, and its content digest: what tells two sources apart, and what
-/// the result fingerprint reads in place of the text.
+/// One distinct executed deck, shared with the session archive that holds it,
+/// and its digest: what tells two sources apart, and what the result
+/// fingerprint reads in place of the text.
 ///
-/// Written as the text alone; the digest is read again from the text on load.
+/// Written as the deck's text alone, one at a time; the digest is read again
+/// from the text on load.
 #[derive(Debug, Clone)]
 pub struct ExecutedDeckSource {
-    text: std::sync::Arc<str>,
+    deck: DeckText,
     digest: ContentDigest,
 }
 
 impl ExecutedDeckSource {
-    /// A source over `text`, digested here.
-    pub fn new(text: impl Into<std::sync::Arc<str>>) -> Self {
-        let text = text.into();
-        let digest = rspice_results::executed_deck::deck_digest(&text);
-        Self { text, digest }
+    /// A source over `deck`, digested here.
+    pub fn new(deck: impl Into<DeckText>) -> Self {
+        let deck = deck.into();
+        let digest = deck.digest();
+        Self { deck, digest }
     }
 
-    /// The deck text.
+    /// The deck, whose [`DeckText::text`] is what the file holds.
     #[must_use]
-    pub const fn text(&self) -> &std::sync::Arc<str> {
-        &self.text
+    pub const fn deck(&self) -> &DeckText {
+        &self.deck
     }
 
-    /// The content digest of [`Self::text`].
+    /// The digest of [`Self::deck`].
     #[must_use]
     pub const fn digest(&self) -> ContentDigest {
         self.digest
     }
 }
 
-/// Equal digests are equal text; comparing them reads neither.
+/// Equal digests are equal decks; comparing them reads neither.
 impl PartialEq for ExecutedDeckSource {
     fn eq(&self, other: &Self) -> bool {
         self.digest == other.digest
@@ -81,7 +84,7 @@ impl Eq for ExecutedDeckSource {}
 
 impl Serialize for ExecutedDeckSource {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(&self.text)
+        self.deck.serialize(serializer)
     }
 }
 
@@ -124,6 +127,7 @@ impl ProjectExecutedDecks {
         retained_runs: impl Iterator<Item = u64> + Clone,
     ) -> Self {
         let mut sources: Vec<ExecutedDeckSource> = Vec::new();
+        let mut places: HashMap<ContentDigest, usize> = HashMap::new();
         let mut runs: Vec<ProjectExecutedDeck> = Vec::new();
         for record in archive.iter() {
             if !retained_runs.clone().any(|id| id == record.run_id) {
@@ -138,16 +142,14 @@ impl ProjectExecutedDecks {
                     // that solved one source, and two runs' identical decks
                     // are separate allocations that would otherwise both be
                     // written. The text is shared, never copied.
-                    let source = sources
-                        .iter()
-                        .position(|held| held.digest == point.digest())
-                        .unwrap_or_else(|| {
-                            sources.push(ExecutedDeckSource {
-                                text: std::sync::Arc::clone(&point.deck),
-                                digest: point.digest(),
-                            });
-                            sources.len() - 1
+                    let digest = point.deck.digest();
+                    let source = *places.entry(digest).or_insert_with(|| {
+                        sources.push(ExecutedDeckSource {
+                            deck: point.deck.clone(),
+                            digest,
                         });
+                        sources.len() - 1
+                    });
                     ProjectExecutedDeckPoint {
                         label: point.label.clone(),
                         source,
@@ -186,11 +188,10 @@ impl ProjectExecutedDecks {
                                 self.sources.len()
                             )
                         })?;
-                        Ok(rspice_results::executed_deck::ExecutedDeckPoint::digested(
+                        Ok(rspice_results::executed_deck::ExecutedDeckPoint::new(
                             point.label.clone(),
-                            std::sync::Arc::clone(&source.text),
-                            rspice_model_library::sealed_model_sources(&source.text),
-                            source.digest,
+                            source.deck.clone(),
+                            rspice_model_library::sealed_model_sources(&source.deck.text()),
                         ))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
