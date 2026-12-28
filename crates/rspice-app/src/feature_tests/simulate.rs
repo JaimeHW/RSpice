@@ -16,6 +16,7 @@ mod excitations;
 mod field_editing;
 mod field_refusals;
 mod frame_cost;
+mod full_screen;
 mod geometry;
 #[cfg(not(target_arch = "wasm32"))]
 mod gf180_corners;

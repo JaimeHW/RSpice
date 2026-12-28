@@ -225,6 +225,19 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
         docks::show_drawers(root, app, layout);
     }
 
+    answer_frame(ctx, app);
+    if let Some(action) = show_toasts(ctx, &mut app.state, layout) {
+        ResultsFeature::perform_notification_action(&mut features::cx(app), action);
+        app.after_contribution();
+    }
+    apply_platform_full_screen_request(ctx, app);
+}
+
+/// What every frame of the main window does once its page has drawn, in the
+/// window's own layout and in full screen alike: the start screen and the
+/// Examples, the run asked for, the finding followed, and what the pages and
+/// their dialogs asked for while they drew.
+fn answer_frame(ctx: &Context, app: &mut RSpiceApp) {
     // The launcher is a canonical route even though its mockup composition is
     // an application-modal manager. Browser navigation and restored history
     // therefore own its lifetime; the transient flag only retains modal focus
@@ -278,12 +291,7 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     app.state
         .design
         .follow_workspace(app.state.workbench.workspace);
-    if let Some(action) = show_toasts(ctx, &mut app.state, layout) {
-        ResultsFeature::perform_notification_action(&mut features::cx(app), action);
-        app.after_contribution();
-    }
     app.state.reconcile_schematic_drag(ctx, true);
-    apply_platform_full_screen_request(ctx, app);
 }
 
 /// The application window with the keyboard, or the main window when none
@@ -1177,11 +1185,7 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
         app.state.exit_full_screen_presentation();
     }
 
-    answer_result_requests(ctx, app);
-    app.state
-        .design
-        .follow_workspace(app.state.workbench.workspace);
-    app.state.drain_notices(ctx);
+    answer_frame(ctx, app);
     // A detached window with the keyboard draws the toasts instead.
     if toast_window(ctx) == ctx.viewport_id() {
         let large_targets = toast_large_targets(ctx);
