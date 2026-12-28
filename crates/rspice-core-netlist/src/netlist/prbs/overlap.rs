@@ -29,11 +29,45 @@ impl Prbs {
         }
     }
 
+    // A maximal sequence visits every nonzero register state. Half of
+    // all states have the output set, and half have unequal adjacent bits.
+    // Count each whole cycle at once and walk only the shorter of the
+    // remaining interval and its complement. Work in phase coordinates
+    // so even a complement extending past u64::MAX has a valid end.
+    fn maximal_counts(&self, first: u64, end: u64, stride: u64) -> Option<([u64; 2], [u64; 2])> {
+        if stride != (1_u64 << self.register_length()) - 1 {
+            return None;
+        }
+        let len = end - first;
+        let tail = len % stride;
+        let subtract = tail > stride / 2;
+        let whole = len / stride + u64::from(subtract);
+        let total = whole * stride.div_ceil(2);
+        let (start, count) = if subtract {
+            (end % stride, stride - tail)
+        } else {
+            (first % stride, tail)
+        };
+        let (mut highs, mut changes) = (0_u64, 0_u64);
+        for (_, before, now) in self.bit_pairs(start, start + count) {
+            highs += u64::from(before);
+            changes += u64::from(before != now);
+        }
+        let combine = |n| if subtract { total - n } else { total + n };
+        let highs = combine(highs);
+        let changes = combine(changes);
+        let rises = (changes + u64::from(!self.bit(first))) / 2;
+        Some(([len - highs, highs], [changes - rises, rises]))
+    }
+
     fn transitions(&self, first: u64, end: u64, rising: bool) -> u64 {
         if first >= end {
             return 0;
         }
         let stride = self.repeat_stride(end - first);
+        if let Some((_, counts)) = self.maximal_counts(first, end, stride) {
+            return counts[usize::from(rising)];
+        }
         self.bit_pairs(first, first + (end - first).min(stride))
             .filter(|&(_, before, bit)| bit != before && bit == rising)
             .map(|(k, _, _)| 1 + (end - k) / stride)
@@ -150,7 +184,14 @@ impl Prbs {
             }
             // Over complete periods the same transition repeats with
             // linearly varying weight. Its mean is the endpoint average.
-            for (k, before, now) in self.bit_pairs(start, start + len.min(period)) {
+            let mut visit = len.min(period);
+            if long == short
+                && let Some(totals) = self.maximal_counts(start, end, period)
+            {
+                (widths, counts) = totals;
+                visit = 0;
+            }
+            for (k, before, now) in self.bit_pairs(start, start + visit) {
                 let copies = 1 + (end - k) / period;
                 widths[usize::from(before)] += copies;
                 if now != before && (recent || now == rising) {

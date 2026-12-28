@@ -276,6 +276,36 @@ fn long_prbs_ramps_sum_whole_periods_and_preserve_small_slopes() {
 }
 
 #[test]
+fn equal_prbs_ramps_covering_billions_of_bits_keep_the_partial_period() {
+    for n in [31, 32] {
+        let period = (1_u64 << n) - 1;
+        for extra in [-1, 0, 1] {
+            let width = 8.0 * period as Value + Value::from(extra);
+            let prbs = Prbs::new(
+                [0.0, 1.0],
+                timing(-16.0 * period as Value, 1.0, width, width),
+                standard_taps(n).unwrap(),
+                1,
+                Jitter::default(),
+            )
+            .unwrap();
+            // Eight complete periods end at t=0. Shortening the window
+            // omits the first bit, lengthening it adds the previous bit.
+            let level = |k| prbs.level(prbs.bit(k));
+            let (change, start) = match extra {
+                -1 => (-level(0), 1),
+                1 => (level(period - 1), period - 1),
+                _ => (0.0, 0),
+            };
+            let high_time = 8.0 * (1_u64 << (n - 1)) as Value + change;
+            let (v, slope) = prbs.value_and_slope(0.0, false);
+            assert!((v - high_time / width).abs() <= Value::EPSILON);
+            assert_eq!(slope, (level(0) - level(start)) / width);
+        }
+    }
+}
+
+#[test]
 fn prbs_advanced_by_large_bit_counts_keeps_adjacent_clocks_distinct() {
     for period in [1.0, 1e-9] {
         let at = 1_u64 << 63;
