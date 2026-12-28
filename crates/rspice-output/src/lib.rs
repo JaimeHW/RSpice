@@ -723,14 +723,40 @@ fn commit_staging_file(
             Durability::WithSystem => 0,
         };
 
-    // SAFETY: Both buffers are NUL-terminated and remain alive through this
-    // call. Staging beside the destination guarantees a same-volume move.
-    let succeeded = unsafe { MoveFileExW(staging_wide.as_ptr(), destination_wide.as_ptr(), flags) };
-    if succeeded == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
+    retry_windows_replace(destination, || {
+        // SAFETY: Both buffers are NUL-terminated and remain alive through
+        // the call. Staging beside the destination guarantees a same-volume move.
+        let succeeded =
+            unsafe { MoveFileExW(staging_wide.as_ptr(), destination_wide.as_ptr(), flags) };
+        if succeeded == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
+        }
+    })
+}
+
+/// An indexer can briefly hold a freshly closed checkpoint without
+/// sharing deletion. Retry only the atomic move, never the writer or a
+/// durability operation, and never remove an existing destination.
+#[cfg(windows)]
+fn retry_windows_replace(
+    destination: &Path,
+    mut replace: impl FnMut() -> io::Result<()>,
+) -> io::Result<()> {
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    let mut delays = [1, 2, 4, 8, 16, 32, 64].into_iter();
+    while let Err(error) = replace() {
+        if error.raw_os_error() != Some(ERROR_SHARING_VIOLATION as i32) {
+            return Err(error);
+        }
+        let Some(delay) = delays.next() else {
+            return Err(error);
+        };
+        std::thread::sleep(std::time::Duration::from_millis(delay));
+        reject_symlink_destination(destination)?;
     }
+    Ok(())
 }
 
 /// [`sync_parent_directory`] of an artifact that is to be on the disk.
@@ -888,6 +914,47 @@ mod tests {
                 Ok(())
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_transient_sharing_violation_retries_only_the_atomic_move() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let directory = TestDirectory::new("brief-sharing");
+        let destination = directory.destination();
+        let staging = directory.path().join("prepared");
+        std::fs::write(&destination, b"original").unwrap();
+        std::fs::write(&staging, b"complete").unwrap();
+        let mut reader = Some(
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&staging)
+                .unwrap(),
+        );
+        retry_windows_replace(&destination, || {
+            let result = std::fs::rename(&staging, &destination);
+            if let Some(reader) = reader.take() {
+                assert!(result.is_err());
+                assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+                drop(reader);
+            }
+            result
+        })
+        .unwrap();
+        assert_eq!(std::fs::read(&destination).unwrap(), b"complete");
+        assert!(!staging.exists());
+
+        let mut attempts = 0;
+        let error = retry_windows_replace(&destination, || {
+            attempts += 1;
+            Err(io::ErrorKind::PermissionDenied.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(attempts, 1);
     }
 
     #[test]
