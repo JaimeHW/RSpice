@@ -800,6 +800,56 @@ impl SchematicMapping for Mapped {
     }
 }
 
+/// A printed operating point holds the sheet's own words: the reader's
+/// digits, the prefix, the unit in the head, a dash for what a device does
+/// not report, and the filter the reader set.
+#[test]
+fn a_printed_operating_point_reads_as_its_sheet() {
+    let dc = DcOpResult {
+        node_voltages: vec![node("V(vdd)", 3.3), node("V(bias)", 0.65)],
+        ..DcOpResult::default()
+    };
+    let report = DeviceOpReport {
+        entries: vec![
+            device("M1", "MOSFET", Some("saturation"), vec![("id", 1.0e-4)]),
+            device("M2", "MOSFET", Some("triode"), vec![("vgs", 0.65)]),
+        ],
+    };
+    let mapped = Mapped {
+        node: true,
+        device: None,
+    };
+    let owned = |cells: &[&str]| {
+        cells
+            .iter()
+            .map(|cell| (*cell).to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let plan = plan_of(Some(&dc), Some(&report));
+    let tables = plan.printed(Some(&dc), Some(&report), &mapped);
+    let (title, (heads, rows)) = &tables[0];
+    assert_eq!(title, "Node voltages");
+    assert_eq!(heads, &owned(&["Node", "Voltage (V)"]));
+    let expected = [owned(&["bias", "650.000 m"]), owned(&["vdd", "3.30000"])];
+    assert_eq!(rows, &expected);
+    let (title, (heads, rows)) = tables
+        .iter()
+        .find(|(title, _)| title == "MOSFET")
+        .expect("the transistors print");
+    assert_eq!(title, "MOSFET");
+    assert_eq!(heads[..2], owned(&["Instance", "Region"]));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][..2], owned(&["M1", "saturation"]));
+    let id = heads.iter().position(|head| head == "id (A)").expect("id");
+    assert_eq!(rows[0][id], "100.000 \u{b5}");
+    assert_eq!(rows[1][id], "\u{2014}");
+
+    let filtered = plan_with("vdd", &OpSort::new(), &BTreeSet::new(), Some(&dc), None);
+    let tables = filtered.printed(Some(&dc), None, &mapped);
+    assert_eq!(tables[0].1.1, [owned(&["vdd", "3.30000"])]);
+}
+
 #[test]
 fn a_cross_probe_names_its_target_or_says_why_not() {
     let mapped = Mapped {

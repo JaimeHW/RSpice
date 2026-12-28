@@ -18,6 +18,7 @@ use rspice_ui_kit::tokens::Tokens;
 use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented, select};
 
 use crate::presentation::well_hint;
+use crate::printed::{PrintedTable, printed_card};
 use crate::requirement_lines::{self, PlotWithRequirements, RequirementLine};
 use crate::strip::{self, LegendChip};
 use rspice_results::family_measurements::trial_number;
@@ -1069,6 +1070,28 @@ pub fn right_panel(
     {
         response.on_hover_text(reproduced);
     }
+}
+
+/// The sheet's tables in its words, for a printed page: the statistics of
+/// each column drawn, and every trial.
+pub fn printed(
+    plan: &PopulationData,
+    sheet: &BoxViolinSheetState,
+    significant_digits: usize,
+) -> Vec<(String, PrintedTable)> {
+    let mut tables: Vec<(String, PrintedTable)> = drawn_columns(plan, sheet)
+        .unwrap_or_default()
+        .iter()
+        .map(|column| {
+            let rows = statistics_rows(column, plan, significant_digits);
+            (
+                format!("Distribution of {}", column.name),
+                printed_card(rows.into_iter().map(|(name, reading, _)| (name, reading))),
+            )
+        })
+        .collect();
+    tables.extend(crate::scatter::printed_trials(plan, significant_digits));
+    tables
 }
 
 fn statistics_rows(

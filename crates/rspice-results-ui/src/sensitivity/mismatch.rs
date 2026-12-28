@@ -6,6 +6,7 @@ use super::{
 };
 use crate::{
     presentation::{panel_note, table_row_height, well_hint},
+    printed::{PrintedTable, printed_card, printed_table},
     strip::StripHeader,
     virtual_rows::RowOffsets,
 };
@@ -545,6 +546,56 @@ pub fn show(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&MismatchPlan>
         })
         .noted(ui.ctx());
 }
+/// The contributor table's heads, and which of them head a name.
+const RANKED_HEADS: [(&str, bool); 8] = [
+    ("#", false),
+    ("Instance", true),
+    ("Parameter", true),
+    ("Scope", true),
+    ("\u{3c3} param", false),
+    ("Sensitivity", false),
+    ("Contribution", false),
+    ("Share", false),
+];
+
+/// The cells of the listed contributor at `row`.
+fn ranked_cells(view: &MismatchView<'_>, plan: &MismatchPlan, row: usize) -> Vec<Cell> {
+    let digits = view.significant_digits;
+    let rank = plan.listed[row];
+    let row = &view.evidence.contributors[rank];
+    let number = |text: String, value: f64| Cell::number(text).sort_by(SortKey::Number(value));
+    let name = |text: &str| Cell::text(text).sort_by(SortKey::Text(text.to_owned()));
+    vec![
+        number((rank + 1).to_string(), rank as f64),
+        name(&row.instance),
+        name(&row.parameter),
+        name(row.scope.tag()),
+        number(
+            exact_value(row.sigma_parameter, digits),
+            row.sigma_parameter,
+        ),
+        number(exact_value(row.sensitivity, digits), row.sensitivity),
+        number(
+            quantity(row.contribution, &view.evidence.output_unit, digits),
+            row.contribution,
+        ),
+        number(percent(row.share, digits), row.share),
+    ]
+}
+
+/// The sheet's tables in its words, for a printed page: the spread of the
+/// output, and the contributors to it the filter keeps.
+pub fn printed(view: &MismatchView<'_>, plan: &MismatchPlan) -> Vec<(String, PrintedTable)> {
+    let ranked = (0..plan.listed.len()).map(|row| ranked_cells(view, plan, row));
+    vec![
+        ("DC mismatch".to_owned(), printed_card(spread_rows(view))),
+        (
+            "Ranked contributors".to_owned(),
+            printed_table(RANKED_HEADS.map(|(head, _)| head), ranked),
+        ),
+    ]
+}
+
 pub fn right_panel(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&MismatchPlan>) {
     let view = match source {
         ActiveMismatch::Ready(view) => view,
@@ -561,8 +612,60 @@ pub fn right_panel(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&Mismat
     };
     let evidence = view.evidence;
     let digits = view.significant_digits;
+    let output_unit = evidence.output_unit.as_str();
 
     section_header(ui, "DC mismatch", None);
+    let spread = spread_rows(&view);
+    let rows: Vec<(&str, &str)> = spread
+        .iter()
+        .map(|(name, text)| (*name, text.as_str()))
+        .collect();
+    measurement_table(ui, &rows);
+
+    section_header(ui, "Ranked contributors", None);
+    if evidence.contributors.is_empty() {
+        panel_note(ui, "No contributor above the threshold.");
+        return;
+    }
+
+    let Some(plan) = plan else {
+        return;
+    };
+    if plan.listed.is_empty() {
+        panel_note(ui, "No contributor matches the filter.");
+        return;
+    }
+    let policy = &view.quantity_policy;
+    ranked_table::ranked_table(
+        ui,
+        &ranked_table::RankedTable {
+            salt: "mismatch-ranked",
+            columns: &RANKED_HEADS,
+            keys: &plan.keys,
+            revision: plan.revision ^ digits as u64,
+        },
+        |row| ranked_cells(&view, plan, row),
+        |row| {
+            let rank = plan.listed[row];
+            let row = &evidence.contributors[rank];
+            exact_row(&[
+                (rank + 1).to_string(),
+                row.instance.clone(),
+                row.parameter.clone(),
+                row.scope.tag().to_owned(),
+                exact_copy(row.sigma_parameter, "", policy),
+                exact_copy(row.sensitivity, "", policy),
+                exact_copy(row.contribution, output_unit, policy),
+                exact_copy(row.share * 100.0, "%", policy),
+            ])
+        },
+    );
+}
+
+/// The card's rows: the output, its nominal value and the spread about it.
+fn spread_rows(view: &MismatchView<'_>) -> Vec<(&'static str, String)> {
+    let evidence = view.evidence;
+    let digits = view.significant_digits;
     let output_unit = evidence.output_unit.as_str();
     let nominal = quantity(evidence.nominal_value, output_unit, digits);
     let sigma_total = quantity(evidence.sigma_total, output_unit, digits);
@@ -605,92 +708,17 @@ pub fn right_panel(ui: &mut Ui, source: ActiveMismatch<'_>, plan: Option<&Mismat
     // The analysis is the pane's own name, the scopes are restated by which
     // sigma rows are non-zero, the retained count and threshold are the
     // card's own settings, and the method was a constant.
-    let mut rows: Vec<(&str, &str)> = vec![
-        ("Output", evidence.output.as_str()),
-        ("Nominal", nominal.as_str()),
-        ("\u{3c3} total", sigma_total.as_str()),
-        ("\u{3c3} mismatch", sigma_mismatch.as_str()),
-        ("\u{3c3} process", sigma_process.as_str()),
-        ("Quoted", quoted.as_str()),
+    let mut rows = vec![
+        ("Output", evidence.output.clone()),
+        ("Nominal", nominal),
+        ("\u{3c3} total", sigma_total),
+        ("\u{3c3} mismatch", sigma_mismatch),
+        ("\u{3c3} process", sigma_process),
+        ("Quoted", quoted),
     ];
-    if let Some(remainder) = remainder.as_deref() {
-        rows.push(("Remainder", remainder));
-    }
-    if let Some(correlations) = correlations.as_deref() {
-        rows.push(("Correlations", correlations));
-    }
-    measurement_table(ui, &rows);
-
-    section_header(ui, "Ranked contributors", None);
-    if evidence.contributors.is_empty() {
-        panel_note(ui, "No contributor above the threshold.");
-        return;
-    }
-
-    let Some(plan) = plan else {
-        return;
-    };
-    if plan.listed.is_empty() {
-        panel_note(ui, "No contributor matches the filter.");
-        return;
-    }
-    let listed = |row: usize| {
-        let rank = plan.listed[row];
-        (rank, &evidence.contributors[rank])
-    };
-    let number = |text: String, value: f64| Cell::number(text).sort_by(SortKey::Number(value));
-    let name = |text: &str| Cell::text(text).sort_by(SortKey::Text(text.to_owned()));
-    let policy = &view.quantity_policy;
-    ranked_table::ranked_table(
-        ui,
-        &ranked_table::RankedTable {
-            salt: "mismatch-ranked",
-            columns: &[
-                ("#", false),
-                ("Instance", true),
-                ("Parameter", true),
-                ("Scope", true),
-                ("\u{3c3} param", false),
-                ("Sensitivity", false),
-                ("Contribution", false),
-                ("Share", false),
-            ],
-            keys: &plan.keys,
-            revision: plan.revision ^ digits as u64,
-        },
-        |row| {
-            let (rank, row) = listed(row);
-            vec![
-                number((rank + 1).to_string(), rank as f64),
-                name(&row.instance),
-                name(&row.parameter),
-                name(row.scope.tag()),
-                number(
-                    exact_value(row.sigma_parameter, digits),
-                    row.sigma_parameter,
-                ),
-                number(exact_value(row.sensitivity, digits), row.sensitivity),
-                number(
-                    quantity(row.contribution, output_unit, digits),
-                    row.contribution,
-                ),
-                number(percent(row.share, digits), row.share),
-            ]
-        },
-        |row| {
-            let (rank, row) = listed(row);
-            exact_row(&[
-                (rank + 1).to_string(),
-                row.instance.clone(),
-                row.parameter.clone(),
-                row.scope.tag().to_owned(),
-                exact_copy(row.sigma_parameter, "", policy),
-                exact_copy(row.sensitivity, "", policy),
-                exact_copy(row.contribution, output_unit, policy),
-                exact_copy(row.share * 100.0, "%", policy),
-            ])
-        },
-    );
+    rows.extend(remainder.map(|remainder| ("Remainder", remainder)));
+    rows.extend(correlations.map(|correlations| ("Correlations", correlations)));
+    rows
 }
 
 #[cfg(any(test, feature = "test-support"))]

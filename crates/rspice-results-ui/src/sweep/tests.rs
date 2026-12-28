@@ -74,6 +74,49 @@ fn a_signal_column_names_where_it_was_read() {
     assert_eq!(output_head(&table, 1, Some(5e-3)), "gain");
 }
 
+/// A printed sweep is the sheet's own plot, a line with a dot at every point
+/// measured for each level of the quantity off X, and its table of points.
+#[test]
+fn a_printed_sweep_is_the_sheets_plot_and_its_points() {
+    let table = table();
+    let state = SweepSheetState::default();
+    let values = &table.outputs[1].values;
+    let points = SweepPoints {
+        table: &table,
+        values,
+        state: &state,
+        significant_digits: 4,
+    };
+    let inks = [egui::Color32::RED, egui::Color32::BLUE];
+    let strip = drawn_strip(&points, PlotView::default(), 7, &inks).expect("a plot");
+    assert_eq!(strip.analysis_id, 7);
+    assert_eq!(strip.title, "gain against r");
+    assert_eq!(strip.abscissa.quantity, "r");
+    let looks: Vec<_> = strip
+        .curves()
+        .map(|curve| (curve.label.as_str(), curve.ink, curve.join))
+        .collect();
+    let (red, blue) = ([255, 0, 0], [0, 0, 255]);
+    assert_eq!(
+        looks,
+        [
+            ("tt", red, DrawnJoin::Line),
+            ("tt", red, DrawnJoin::Points),
+            ("ff", blue, DrawnJoin::Line),
+            ("ff", blue, DrawnJoin::Points),
+        ]
+    );
+    let measured = [0.5, 0.5, 1.0 / 3.0, 1.0 / 3.0];
+    for (curve, value) in strip.curves().zip(measured) {
+        assert!(curve.y == vec![value], "{}", curve.label);
+    }
+    let (heads, rows) = printed(&points);
+    assert_eq!(heads, ["corner", "r", "gain"]);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1][0], "ff");
+    assert_eq!(rows[1][2], "0.3333");
+}
+
 /// A swept number right-aligns in its column with its scale suffix in a
 /// slot as wide as the widest, so in mono the digits of `500`, `2k` and
 /// `1Meg` end in one column; a resistor's ohms follow the slot, and a unit

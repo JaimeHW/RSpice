@@ -3,6 +3,7 @@
 use crate::{
     op_inspector::op_column_rect as column_rect,
     presentation::{panel_note, table_row_height, well_hint},
+    printed::{PrintedTable, printed_card, printed_table},
     strip::StripHeader,
     virtual_rows::RowOffsets,
 };
@@ -635,6 +636,56 @@ pub fn show(
             ui.allocate_space(egui::vec2(width, rows.trailing * row_height));
         });
 }
+/// The ranked table's heads, and which of them head a name.
+const RANKED_HEADS: [(&str, bool); 4] = [
+    ("#", false),
+    ("Parameter", true),
+    ("Normalized", false),
+    ("Raw", false),
+];
+
+/// The card's rows: what was differentiated, and at what.
+fn basis_rows(view: &SensitivityView<'_>) -> [(&'static str, String); 2] {
+    [
+        ("Reference metric", view.output.to_owned()),
+        ("Basis", exact_basis_label(view.result_mode)),
+    ]
+}
+
+/// The cells of the listed row at `row`.
+fn ranked_cells(
+    view: &SensitivityView<'_>,
+    plan: &SensitivityPlan,
+    significant_digits: usize,
+    row: usize,
+) -> Vec<Cell> {
+    let rank = plan.ranks[row];
+    let row = &view.rows[plan.order[row]];
+    vec![
+        rank_cell(rank, row.normalized),
+        Cell::text(row.parameter.as_str()).sort_by(SortKey::Text(row.parameter.clone())),
+        sensitivity_cell(row.normalized, significant_digits),
+        sensitivity_cell(row.raw, significant_digits),
+    ]
+}
+
+/// The sheet's tables in its words, for a printed page: what was
+/// differentiated, and the ranking of the parameters the filter keeps.
+pub fn printed(
+    view: &SensitivityView<'_>,
+    plan: &SensitivityPlan,
+    significant_digits: usize,
+) -> Vec<(String, PrintedTable)> {
+    let ranked = (0..plan.order.len()).map(|row| ranked_cells(view, plan, significant_digits, row));
+    vec![
+        ("Sensitivity".to_owned(), printed_card(basis_rows(view))),
+        (
+            "Ranked sensitivity".to_owned(),
+            printed_table(RANKED_HEADS.map(|(head, _)| head), ranked),
+        ),
+    ]
+}
+
 pub fn right_panel(
     ui: &mut Ui,
     source: ActiveSensitivity<'_>,
@@ -656,14 +707,14 @@ pub fn right_panel(
     };
 
     section_header(ui, "Sensitivity", None);
-    let basis = exact_basis_label(view.result_mode);
     let ranked = plan.map_or(&[][..], SensitivityPlan::order);
     // The analysis is the pane's own name, the parameter count is the length
     // of the table below, rank 1 of that table is the highest magnitude, and
     // the method, normalization and cross-term rows were constants.
+    let basis = basis_rows(&view);
     measurement_table(
         ui,
-        &[("Reference metric", view.output), ("Basis", basis.as_str())],
+        &basis.each_ref().map(|(name, text)| (*name, text.as_str())),
     );
 
     section_header(ui, "Ranked sensitivity", None);
@@ -683,24 +734,11 @@ pub fn right_panel(
         ui,
         &ranked_table::RankedTable {
             salt: "ranked",
-            columns: &[
-                ("#", false),
-                ("Parameter", true),
-                ("Normalized", false),
-                ("Raw", false),
-            ],
+            columns: &RANKED_HEADS,
             keys: &plan.keys,
             revision: plan.revision ^ significant_digits as u64,
         },
-        |row| {
-            let (rank, row) = listed(row);
-            vec![
-                rank_cell(rank, row.normalized),
-                Cell::text(row.parameter.as_str()).sort_by(SortKey::Text(row.parameter.clone())),
-                sensitivity_cell(row.normalized, significant_digits),
-                sensitivity_cell(row.raw, significant_digits),
-            ]
-        },
+        |row| ranked_cells(&view, plan, significant_digits, row),
         |row| {
             let (rank, row) = listed(row);
             exact_row(&[

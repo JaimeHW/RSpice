@@ -11,10 +11,14 @@
 use crate::presentation::{
     PlotView, table_row_menu, well_hint, well_hint_leading, with_table_state,
 };
+use crate::printed::{PrintedTable, printed_table};
 use crate::quantity_field::{QuantityField, RowRefusal};
 use crate::strip::{LegendChip, LegendGlyph, StripHeader};
-use crate::table::PrintedTable;
 use egui::Ui;
+use rspice_results::display_preferences::CursorInterpolation;
+use rspice_results::drawn_strip::{
+    DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnPane, DrawnStrip,
+};
 use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepTable};
@@ -274,12 +278,98 @@ pub struct SweepPoints<'a> {
 pub fn printed(points: &SweepPoints<'_>) -> PrintedTable {
     let (output, _) = resolve(points.table, points.state);
     let rows = PointRows::of(points, output);
-    (
+    printed_table(
         rows.heads(),
-        (0..points.table.rows.len())
-            .map(|row| rows.cells(row).into_iter().map(|cell| cell.text).collect())
-            .collect(),
+        (0..points.table.rows.len()).map(|row| rows.cells(row)),
     )
+}
+
+/// The sheet's plot for a printed page: its curves in the inks of `traces`,
+/// each with a dot at every point measured, over the window `plot_view` shows.
+/// `None` where the sheet draws no plot.
+pub fn drawn_strip(
+    points: &SweepPoints<'_>,
+    plot_view: PlotView,
+    analysis_id: u64,
+    traces: &[egui::Color32],
+) -> Option<DrawnStrip> {
+    let table = points.table;
+    let (output, x) = resolve(table, points.state);
+    let (output, x) = output.zip(x)?;
+    let (axis, column) = (&table.axes[x], &table.outputs[output]);
+    let curves = table.curves(&axis.name);
+    let lines: Vec<(Vec<f64>, Vec<f64>)> = curves
+        .iter()
+        .map(|curve| curve_points(table, points.values, x, curve))
+        .collect();
+    let scales = PlotScales::of(&lines)?;
+    // A page has no symbols to tell the third quantity's levels by, so they
+    // take further dashes.
+    let second = |curve: &SweepCurve| curve.levels.get(1).copied();
+    let dashes = curves
+        .iter()
+        .filter_map(second)
+        .max()
+        .map_or(0, |most| most + 1);
+    let mut drawn = Vec::with_capacity(2 * curves.len());
+    for (index, (curve, (xs, ys))) in curves.iter().zip(lines).enumerate() {
+        let level = curve.levels.first().copied().unwrap_or(0);
+        let ink = traces[level % traces.len()];
+        let dash = second(curve).and_then(|second| {
+            let third = curve.levels.get(2).copied().unwrap_or(0);
+            let style = Trace::new(&[], &[], ink).dash_style(second + dashes * third);
+            style.look(0, false).dash
+        });
+        let name = if curve.label.is_empty() {
+            output_head(table, output, points.state.at)
+        } else {
+            curve.label.clone()
+        };
+        let line = DrawnCurve {
+            identity: format!("curve:{index}"),
+            label: name.clone(),
+            family: Some(name),
+            ink: [ink.r(), ink.g(), ink.b()],
+            dash,
+            join: DrawnJoin::Line,
+            x: xs.into(),
+            y: ys.into(),
+        };
+        let dots = DrawnCurve {
+            identity: format!("points:{index}"),
+            join: DrawnJoin::Points,
+            ..line.clone()
+        };
+        drawn.extend([line, dots]);
+    }
+    Some(DrawnStrip {
+        analysis_id,
+        title: format!(
+            "{} against {}",
+            output_head(table, output, points.state.at),
+            axis.name
+        ),
+        abscissa: DrawnAbscissa {
+            quantity: axis.name.clone(),
+            unit: axis.unit.clone(),
+            logarithmic: scales.log,
+            window: plot_view.x.unwrap_or(scales.x),
+        },
+        lanes: Vec::new(),
+        panes: vec![DrawnPane {
+            axes: vec![DrawnAxis {
+                key: column.name.clone(),
+                unit: column.unit.clone(),
+                logarithmic: false,
+                range: plot_view.y,
+                curves: drawn,
+            }],
+        }],
+        interpolation: CursorInterpolation::default(),
+        cursors: [None, None],
+        markers: Vec::new(),
+        notes: Vec::new(),
+    })
 }
 
 /// What the points' table lists: every swept quantity, every output that is
@@ -431,23 +521,15 @@ impl<'a> DrawnSweep<'a> {
             .iter()
             .map(|curve| curve_points(table, values, x, curve))
             .collect();
-        let (low, high) = extent(points.iter().flat_map(|(xs, _)| xs));
         Some(Self {
             x: axis,
             output: &table.outputs[output],
             head: output_head(table, output, state.at),
             curves,
+            logarithmic: PlotScales::of(&points).is_some_and(|scales| scales.log),
             points,
-            logarithmic: low > 0.0 && high / low >= 100.0,
         })
     }
-}
-
-/// The least and the greatest of `values`.
-fn extent<'a>(values: impl Iterator<Item = &'a f64>) -> (f64, f64) {
-    values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
-        (lo.min(*value), hi.max(*value))
-    })
 }
 
 /// List the points on the Table tab, a row for each.
@@ -471,6 +553,41 @@ fn curve_points(
         .unzip()
 }
 
+/// The scales that hold every curve whole.
+struct PlotScales {
+    /// A sweep across decades is read on a logarithmic axis, as a decade
+    /// `.STEP` is declared.
+    log: bool,
+    x: (f64, f64),
+    y: (f64, f64),
+}
+
+impl PlotScales {
+    /// The scales of `curves`, or `None` where no point has a value.
+    fn of(curves: &[(Vec<f64>, Vec<f64>)]) -> Option<Self> {
+        let extent = |values: &mut dyn Iterator<Item = f64>| {
+            values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| {
+                (lo.min(value), hi.max(value))
+            })
+        };
+        let (x_lo, x_hi) = extent(&mut curves.iter().flat_map(|(xs, _)| xs.iter().copied()));
+        let y = extent(&mut curves.iter().flat_map(|(_, ys)| ys.iter().copied()));
+        if curves.iter().all(|(_, ys)| ys.is_empty()) {
+            return None;
+        }
+        let log = x_lo > 0.0 && x_hi / x_lo >= 100.0;
+        Some(Self {
+            log,
+            x: if log {
+                (x_lo, x_hi)
+            } else {
+                plot::padded_fit((x_lo, x_hi))
+            },
+            y: plot::padded_fit(y),
+        })
+    }
+}
+
 /// The colour of the curve that holds `level` of the first other quantity.
 fn curve_color(ui: &Ui, level: usize) -> egui::Color32 {
     let traces = Tokens::get(ui.ctx()).color.traces;
@@ -492,7 +609,7 @@ fn draw_plot(
         head,
         curves,
         points,
-        logarithmic: log,
+        ..
     }) = DrawnSweep::of(table, view.values, view.state)
     else {
         return;
@@ -518,28 +635,21 @@ fn draw_plot(
     );
     StripHeader::new(view.kind_tag, &subtitle, &legend).show(ui);
 
-    if points.iter().all(|(_, ys)| ys.is_empty()) {
+    let Some(PlotScales {
+        log,
+        x: fitted_x,
+        y: fitted_y,
+    }) = PlotScales::of(&points)
+    else {
         well_hint(ui, &format!("No point measured {}", column.name));
         return;
-    }
-    // A sweep across decades is read on a logarithmic axis, as a decade
-    // `.STEP` is declared.
-    let (x_lo, x_hi) = extent(points.iter().flat_map(|(xs, _)| xs));
-    let (y_lo, y_hi) = extent(points.iter().flat_map(|(_, ys)| ys));
-    let fitted_x = if log {
-        (x_lo, x_hi)
-    } else {
-        plot::padded_fit((x_lo, x_hi))
     };
     let x_axis = match view.plot_view.x.unwrap_or(fitted_x) {
         (lo, hi) if log => Axis::log_decades(lo, hi, &axis.unit),
         (lo, hi) => Axis::linear_with(lo, hi, &axis.unit, 7),
     }
     .with_label(&axis.name);
-    let (y0, y1) = view
-        .plot_view
-        .y
-        .unwrap_or_else(|| plot::padded_fit((y_lo, y_hi)));
+    let (y0, y1) = view.plot_view.y.unwrap_or(fitted_y);
     let y_axis = Axis::linear_with(y0, y1, &column.unit, 7).with_label(&column.name);
     let mut spec = PlotSpec::new(
         x_axis,

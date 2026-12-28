@@ -5,6 +5,7 @@
 use crate::{
     operational::{FailureSiteControl, failure_site_hint, failure_site_label},
     presentation::well_hint,
+    printed::{PrintedTable, printed_card},
     virtual_rows::RowOffsets,
 };
 use egui::{
@@ -69,6 +70,10 @@ const DEVICE_FAMILY_ORDER: [&str; 3] = ["MOSFET", "BJT", "DIODE"];
 /// After the known families and every other built-in one.
 const MODULE_SECTION_RANK: usize = DEVICE_FAMILY_ORDER.len() + 1;
 const NON_FINITE: &str = "non-finite";
+/// A change of nothing from the baseline.
+const UNCHANGED: &str = "0";
+/// A quantity the row does not report.
+const NOT_REPORTED: &str = "\u{2014}";
 const NODE_NOT_ON_SCHEMATIC: &str = "This node no longer maps to one net on the schematic.";
 const DEVICE_NOT_ON_SCHEMATIC: &str = "This device no longer matches a part on the schematic.";
 const SCHEMATIC_CHANGED: &str = "Schematic changed since this run; cross-probing is off.";
@@ -267,6 +272,24 @@ fn name_parts(name: &str) -> (String, String) {
         Ok(target) => (String::new(), target.leaf),
         Err(_) => (String::new(), signal.to_owned()),
     }
+}
+
+/// A row's enclosing path and its own name, as the drawing spells them.
+fn shown_name(
+    row: RowSource<'_>,
+    kind: OpRowKind,
+    mapping: &impl SchematicMapping,
+) -> (String, String) {
+    let (parent, leaf) = name_parts(row.name());
+    let leaf = if kind == OpRowKind::Node {
+        mapping.display_node(&leaf)
+    } else {
+        mapping.display_element(&leaf)
+    };
+    (
+        mapping.display_element(&parent).into_owned(),
+        leaf.into_owned(),
+    )
 }
 
 /// Present values in the reader's direction, missing and non-finite ones
@@ -894,6 +917,66 @@ impl OpPlan {
         self
     }
 
+    /// The sheet's tables in its words, for a printed page: each section's
+    /// rows as the plan lists them, then the sums of the details pane. A
+    /// section with a note in place of rows prints nothing.
+    pub fn printed(
+        &self,
+        dc: Option<&DcOpResult>,
+        devices: Option<&DeviceOpReport>,
+        mapping: &impl SchematicMapping,
+    ) -> Vec<(String, PrintedTable)> {
+        let mut tables: Vec<(String, PrintedTable)> = Vec::new();
+        for row in &self.rows {
+            match *row {
+                PlanRow::Columns(section) => {
+                    let section = &self.sections[section];
+                    let mut heads = vec![section.name_header.clone()];
+                    heads.extend(section.region.then(|| REGION_HEADER.to_owned()));
+                    heads.extend(section.columns.iter().map(PlanColumn::head));
+                    tables.push((section.title.clone(), (heads, Vec::new())));
+                }
+                PlanRow::Value { section, index } => {
+                    let section = &self.sections[section];
+                    let (Some(row), Some((_, (_, rows)))) = (
+                        RowSource::of(section.kind, index, dc, devices),
+                        tables.last_mut(),
+                    ) else {
+                        continue;
+                    };
+                    let (parent, leaf) = shown_name(row, section.kind, mapping);
+                    let mut cells = vec![format!("{parent}{leaf}")];
+                    cells.extend(
+                        section
+                            .region
+                            .then(|| row.region().unwrap_or_default().to_owned()),
+                    );
+                    cells.extend(
+                        section
+                            .columns
+                            .iter()
+                            .map(|column| self.cell(row, section.kind, column).words()),
+                    );
+                    rows.push(cells);
+                }
+                PlanRow::Gap | PlanRow::Title(_) | PlanRow::Note(_) => {}
+            }
+        }
+        let card = |rows: Vec<(&str, String, bool)>| {
+            printed_card(rows.into_iter().map(|(name, reading, _)| (name, reading)))
+        };
+        if let Some(power) = &self.summary.power {
+            tables.push((
+                "Power".to_owned(),
+                card(power.rows(self.significant_digits)),
+            ));
+        }
+        if self.summary.biased > 0 {
+            tables.push(("Bias".to_owned(), card(self.summary.bias_rows())));
+        }
+        tables
+    }
+
     /// One cell of `row` under `column`, read against the baseline when the
     /// sheet compares: a moved value is marked, and as a change it is signed.
     fn cell(&self, row: RowSource<'_>, kind: OpRowKind, column: &PlanColumn) -> CellValue {
@@ -1338,6 +1421,24 @@ impl OpSummary {
     }
 }
 
+impl OpSummary {
+    /// The Bias card's rows: the transistors outside their gain region, or
+    /// that every one of them is in it.
+    fn bias_rows(&self) -> Vec<(&str, String, bool)> {
+        if self.off_bias.is_empty() {
+            return vec![(
+                "Gain region",
+                gain_region_words(self.biased, &self.gain_regions),
+                false,
+            )];
+        }
+        self.off_bias
+            .iter()
+            .map(|(name, region)| (name.as_str(), (*region).to_owned(), false))
+            .collect()
+    }
+}
+
 /// Every judged transistor in its gain region, read as a sentence:
 /// `1 transistor, saturation`, `all 2 in saturation`.
 fn gain_region_words(biased: usize, regions: &[&str]) -> String {
@@ -1376,23 +1477,7 @@ pub fn summary_panel(
     }
     if summary.biased > 0 {
         section_header(ui, "Bias", None);
-        if summary.off_bias.is_empty() {
-            crate::presentation::stat_table(
-                ui,
-                &[(
-                    "Gain region",
-                    gain_region_words(summary.biased, &summary.gain_regions),
-                    false,
-                )],
-            );
-        } else {
-            let rows: Vec<(&str, String, bool)> = summary
-                .off_bias
-                .iter()
-                .map(|(name, region)| (name.as_str(), (*region).to_owned(), false))
-                .collect();
-            crate::presentation::stat_table(ui, &rows);
-        }
+        crate::presentation::stat_table(ui, &summary.bias_rows());
     }
     if let (Some(baseline), Some(changed)) = (baseline, plan.changed) {
         section_header(ui, "Compare", None);
@@ -1488,6 +1573,19 @@ enum CellValue {
     Same,
     Refused,
     Missing,
+}
+
+impl CellValue {
+    /// The cell's words, the number and what follows it apart by a space.
+    fn words(self) -> String {
+        match self {
+            Self::Number { mantissa, unit, .. } if unit.is_empty() => mantissa,
+            Self::Number { mantissa, unit, .. } => format!("{mantissa} {unit}"),
+            Self::Same => UNCHANGED.to_owned(),
+            Self::Refused => NON_FINITE.to_owned(),
+            Self::Missing => NOT_REPORTED.to_owned(),
+        }
+    }
 }
 
 impl<'a> RowSource<'a> {
@@ -1997,13 +2095,7 @@ impl<M: SchematicMapping> SheetPainter<'_, M> {
         row: RowSource<'_>,
         kind: OpRowKind,
     ) -> Option<String> {
-        let (parent, leaf) = name_parts(row.name());
-        let parent = self.source.mapping.display_element(&parent);
-        let leaf = if kind == OpRowKind::Node {
-            self.source.mapping.display_node(&leaf)
-        } else {
-            self.source.mapping.display_element(&leaf)
-        };
+        let (parent, leaf) = shown_name(row, kind, self.source.mapping);
         let (shown_parent, shown_leaf) = elide_name(&parent, &leaf, self.grid.max_name_chars());
         let font = theme::mono(tokens::FS_1, FontWeight::Regular);
         let mut job = LayoutJob::default();
@@ -2024,7 +2116,7 @@ impl<M: SchematicMapping> SheetPainter<'_, M> {
             galley,
             self.colors.text,
         );
-        (shown_parent != parent || shown_leaf != *leaf).then(|| format!("{parent}{leaf}"))
+        (shown_parent != parent || shown_leaf != leaf).then(|| format!("{parent}{leaf}"))
     }
 
     fn paint_value(
@@ -2088,7 +2180,7 @@ impl<M: SchematicMapping> SheetPainter<'_, M> {
                 painter.text(
                     egui::pos2(mantissa_edge(cell, unit_slot), cell.center().y),
                     egui::Align2::RIGHT_CENTER,
-                    "\u{2014}",
+                    NOT_REPORTED,
                     font,
                     self.colors.text_faint,
                 );
@@ -2097,7 +2189,7 @@ impl<M: SchematicMapping> SheetPainter<'_, M> {
                 painter.text(
                     egui::pos2(mantissa_edge(cell, unit_slot), cell.center().y),
                     egui::Align2::RIGHT_CENTER,
-                    "0",
+                    UNCHANGED,
                     font,
                     self.colors.text_faint,
                 );

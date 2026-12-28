@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 
 use crate::presentation::frequency_readout;
+use crate::printed::{PrintedTable, printed_card};
 use egui::Ui;
 use rspice_results::bode::AcBodeMetrics;
 use rspice_results::engine_evidence::{
@@ -852,6 +853,32 @@ pub fn noise_spectrum_right_panel(
         crate::presentation::panel_note(ui, "No noise spectrum in this run.");
         return;
     };
+    crate::presentation::stat_table(ui, &noise_spectrum_rows(model, significant_digits));
+    let output_absent = model.total_absent.filter(|_| model.jitter.is_none());
+    for why in output_absent.into_iter().chain(model.input_absent) {
+        crate::presentation::panel_note(ui, why);
+    }
+}
+
+/// The noise card in its words, for a printed page: the band and the totals
+/// over it, each in its own unit.
+pub fn printed_noise_spectrum(
+    model: &NoiseSpectrumModel,
+    significant_digits: usize,
+) -> (String, PrintedTable) {
+    let rows = noise_spectrum_rows(model, significant_digits);
+    (
+        "Noise spectrum".to_owned(),
+        printed_card(rows.into_iter().map(|(name, reading, _)| (name, reading))),
+    )
+}
+
+/// The noise card's rows: the band, the output's total or jitter over it and
+/// the total referred to the input.
+fn noise_spectrum_rows(
+    model: &NoiseSpectrumModel,
+    significant_digits: usize,
+) -> Vec<(&'static str, String, bool)> {
     let figure = |value: Option<f64>, unit: &str| {
         (
             value.map_or_else(
@@ -880,11 +907,7 @@ pub fn noise_spectrum_right_panel(
     }
     let (text, strong) = figure(model.input_rms, model.input_rms_unit);
     rows.push(("Input referred", text, strong));
-    crate::presentation::stat_table(ui, &rows);
-    let output_absent = model.total_absent.filter(|_| model.jitter.is_none());
-    for why in output_absent.into_iter().chain(model.input_absent) {
-        crate::presentation::panel_note(ui, why);
-    }
+    rows
 }
 
 #[cfg(test)]

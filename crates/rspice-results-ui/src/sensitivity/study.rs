@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     presentation::{panel_note, table_row_height, well_hint},
+    printed::{PrintedTable, printed_card, printed_table},
     strip::StripHeader,
     virtual_rows::RowOffsets,
 };
@@ -720,6 +721,97 @@ pub fn show(
         })
         .noted(ui.ctx());
 }
+/// The ranked table's heads, and which of them head a name; a phase is
+/// stated only of a study solved over frequency.
+const RANKED_HEADS: [(&str, bool); 5] = [
+    ("#", false),
+    ("Variable", true),
+    ("Normalized", false),
+    ("Raw", false),
+    ("Phase", false),
+];
+
+/// The heads `evidence` fills.
+fn ranked_heads(evidence: &SensitivityStudyEvidence) -> &'static [(&'static str, bool)] {
+    if matches!(evidence.basis, SensitivityBasisEvidence::Ac { .. }) {
+        &RANKED_HEADS
+    } else {
+        &RANKED_HEADS[..4]
+    }
+}
+
+/// The card's rows: what was differentiated, over what, and the point the
+/// table is read at.
+fn basis_rows(view: &StudyView<'_>, index: usize) -> [(&'static str, String); 3] {
+    [
+        ("Reference metric", view.evidence.output.clone()),
+        ("Basis", basis_label(view.evidence, &view.quantity_policy)),
+        (
+            "Read at",
+            read_at_label(view.evidence, index, &view.quantity_policy),
+        ),
+    ]
+}
+
+/// The listed row at `row`: its place in the whole ranking, its data, and the
+/// values it holds at the point the table is read at.
+fn listed_row<'a>(
+    view: &StudyView<'a>,
+    plan: &StudyPlan,
+    row: usize,
+) -> (usize, &'a SensitivityStudyRow, Vec<SensitivityValue<f64>>) {
+    let data = &view.evidence.rows[plan.order[row]];
+    let columns = [&data.normalized, &data.raw, &data.phase];
+    let values = columns
+        .into_iter()
+        .take(ranked_heads(view.evidence).len() - 2)
+        .map(|column| column_at(column, plan.index))
+        .collect();
+    (plan.ranks[row], data, values)
+}
+
+/// The cells of the listed row at `row`.
+fn ranked_cells(
+    view: &StudyView<'_>,
+    plan: &StudyPlan,
+    significant_digits: usize,
+    row: usize,
+) -> Vec<Cell> {
+    let (rank, data, values) = listed_row(view, plan, row);
+    let mut cells = vec![
+        rank_cell(rank, values[0]),
+        Cell::text(data.parameter.as_str()).sort_by(SortKey::Text(data.parameter.clone())),
+    ];
+    cells.extend(
+        values
+            .into_iter()
+            .map(|value| sensitivity_cell(value, significant_digits)),
+    );
+    cells
+}
+
+/// The sheet's tables in its words, for a printed page: what was
+/// differentiated and where it is read, and the ranking there of the
+/// variables the filter keeps.
+pub fn printed(
+    view: &StudyView<'_>,
+    plan: &StudyPlan,
+    significant_digits: usize,
+) -> Vec<(String, PrintedTable)> {
+    let ranked = (0..plan.order.len()).map(|row| ranked_cells(view, plan, significant_digits, row));
+    let heads = ranked_heads(view.evidence).iter().map(|(head, _)| *head);
+    vec![
+        (
+            "Sensitivity".to_owned(),
+            printed_card(basis_rows(view, plan.index)),
+        ),
+        (
+            "Ranked sensitivity".to_owned(),
+            printed_table(heads, ranked),
+        ),
+    ]
+}
+
 pub fn right_panel(
     ui: &mut Ui,
     source: ActiveStudy<'_>,
@@ -742,20 +834,15 @@ pub fn right_panel(
     let index = plan.map_or(0, |plan| plan.index);
 
     section_header(ui, "Sensitivity", None);
-    let basis = basis_label(view.evidence, &view.quantity_policy);
-    let read_at = read_at_label(view.evidence, index, &view.quantity_policy);
     let ranked = plan.map_or(&[][..], StudyPlan::order);
     // The analysis is the pane's own name, the setup owns the filter, the
     // variable count is the length of the table below, rank 1 of that table
     // is the highest magnitude, and the method and normalization rows were
     // constants.
+    let basis = basis_rows(&view, index);
     measurement_table(
         ui,
-        &[
-            ("Reference metric", view.evidence.output.as_str()),
-            ("Basis", basis.as_str()),
-            ("Read at", read_at.as_str()),
-        ],
+        &basis.each_ref().map(|(name, text)| (*name, text.as_str())),
     );
 
     section_header(ui, "Ranked sensitivity", None);
@@ -771,59 +858,20 @@ pub fn right_panel(
         panel_note(ui, "No variable matches the filter.");
         return;
     }
-    let has_phase = matches!(view.evidence.basis, SensitivityBasisEvidence::Ac { .. });
-    let columns: &[(&str, bool)] = if has_phase {
-        &[
-            ("#", false),
-            ("Variable", true),
-            ("Normalized", false),
-            ("Raw", false),
-            ("Phase", false),
-        ]
-    } else {
-        &[
-            ("#", false),
-            ("Variable", true),
-            ("Normalized", false),
-            ("Raw", false),
-        ]
-    };
-    let listed = |row: usize| {
-        let data = &view.evidence.rows[plan.order[row]];
-        let at = |column: &[SensitivityValue<f64>]| column_at(column, index);
-        (
-            plan.ranks[row],
-            data,
-            [at(&data.normalized), at(&data.raw), at(&data.phase)],
-        )
-    };
-    let shown = if has_phase { 3 } else { 2 };
     ranked_table::ranked_table(
         ui,
         &ranked_table::RankedTable {
             salt: "study-ranked",
-            columns,
+            columns: ranked_heads(view.evidence),
             keys: &plan.keys,
             revision: plan.revision ^ significant_digits as u64,
         },
+        |row| ranked_cells(&view, plan, significant_digits, row),
         |row| {
-            let (rank, data, values) = listed(row);
-            let mut cells = vec![
-                rank_cell(rank, values[0]),
-                Cell::text(data.parameter.as_str()).sort_by(SortKey::Text(data.parameter.clone())),
-            ];
-            cells.extend(
-                values[..shown]
-                    .iter()
-                    .map(|value| sensitivity_cell(*value, significant_digits)),
-            );
-            cells
-        },
-        |row| {
-            let (rank, data, values) = listed(row);
+            let (rank, data, values) = listed_row(&view, plan, row);
             let mut fields = vec![exact_rank(rank, values[0]), data.parameter.clone()];
             fields.extend(
-                values[..shown]
+                values
                     .iter()
                     .map(|value| full_precision(*value, &view.quantity_policy)),
             );

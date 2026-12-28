@@ -23,6 +23,7 @@ use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented, select};
 
 use crate::fft::view::columns::{Fitting, fitted};
 use crate::presentation::{PlotView, well_hint};
+use crate::printed::{PrintedTable, printed_card};
 use crate::requirement_lines::{self, PlotWithRequirements, RequirementLine};
 use crate::strip::{self, LegendChip};
 use rspice_results::population::{
@@ -918,6 +919,89 @@ fn cell_text(value: f64, unit: &str, significant_digits: usize) -> String {
     }
 }
 
+/// The sheet's tables in its words, for a printed page: the correlation the
+/// card states of the two columns drawn, and every trial.
+pub fn printed(
+    plan: &PopulationData,
+    state: &ScatterSheetState,
+    significant_digits: usize,
+) -> Vec<(String, PrintedTable)> {
+    let mut tables = Vec::new();
+    if let Some(pair) = active_pair(plan, state) {
+        let (x_column, y_column) = (&plan.columns[pair.x], &plan.columns[pair.y]);
+        if plan.columns_are_paired(x_column, y_column) {
+            let points = paired_points(plan, &pair);
+            let rows = register_rows(plan, &points, x_column, y_column, significant_digits);
+            tables.push((
+                format!("{} against {}", y_column.name, x_column.name),
+                printed_card(rows.into_iter().map(|(name, reading, _)| (name, reading))),
+            ));
+        }
+    }
+    tables.extend(printed_trials(plan, significant_digits));
+    tables
+}
+
+/// Every trial of the population, for a printed page: its verdict and what it
+/// measured, each value in the unit its head names. The sampled variables
+/// stand beside the measurements where the run says which trial drew them, and
+/// in a table of their own where it does not.
+pub(crate) fn printed_trials(
+    plan: &PopulationData,
+    significant_digits: usize,
+) -> Vec<(String, PrintedTable)> {
+    let value = |column: &PopulationColumn, row: usize| {
+        column.values.get(row).copied().flatten().map_or_else(
+            || "\u{2014}".to_owned(),
+            |value| cell_text(value, &column.unit, significant_digits),
+        )
+    };
+    let (beside, apart): (Vec<_>, Vec<_>) = plan
+        .columns
+        .iter()
+        .partition(|column| plan.variables_paired || column.kind == ColumnKind::Measurement);
+    let mut tables = Vec::new();
+    if !beside.is_empty() && plan.trial_count() > 0 {
+        let mut heads = vec!["Trial".to_owned(), "Status".to_owned()];
+        heads.extend(beside.iter().map(|column| column_head(column)));
+        let rows = plan.trials.iter().enumerate().map(|(row, trial)| {
+            let mut cells = vec![
+                trial.number.to_string(),
+                status_words(plan.status.get(row)).0.to_owned(),
+            ];
+            cells.extend(beside.iter().map(|column| value(column, row)));
+            cells
+        });
+        tables.push(("Trials".to_owned(), (heads, rows.collect())));
+    }
+    let samples = apart
+        .iter()
+        .map(|column| column.values.len())
+        .max()
+        .unwrap_or(0);
+    if samples > 0 {
+        let mut heads = vec!["Sample".to_owned()];
+        heads.extend(apart.iter().map(|column| column_head(column)));
+        let rows = (0..samples).map(|row| {
+            let mut cells = vec![(row + 1).to_string()];
+            cells.extend(apart.iter().map(|column| value(column, row)));
+            cells
+        });
+        tables.push(("Sampled variables".to_owned(), (heads, rows.collect())));
+    }
+    tables
+}
+
+/// A trial's verdict as the sheets word it, and the tone it is set in.
+fn status_words(status: Option<&TrialStatus>) -> (&'static str, Tone) {
+    match status {
+        Some(TrialStatus::Failing) => ("fail", Tone::Error),
+        Some(TrialStatus::Unmeasured) => ("no result", Tone::Caution),
+        Some(TrialStatus::NotEvaluated) => ("no requirement", Tone::Neutral),
+        _ => ("pass", Tone::Neutral),
+    }
+}
+
 /// A column's head, its unit in brackets as every other table states one.
 fn column_head(column: &PopulationColumn) -> String {
     if column.unit.is_empty() {
@@ -956,12 +1040,7 @@ fn brushed_table(
                 .trials
                 .get(row)
                 .map_or(trial_number(row), |trial| trial.number);
-            let (status, tone) = match plan.status.get(row) {
-                Some(TrialStatus::Failing) => ("fail", Tone::Error),
-                Some(TrialStatus::Unmeasured) => ("no result", Tone::Caution),
-                Some(TrialStatus::NotEvaluated) => ("no requirement", Tone::Neutral),
-                _ => ("pass", Tone::Neutral),
-            };
+            let (status, tone) = status_words(plan.status.get(row));
             BrushedRow {
                 trial,
                 x,
@@ -1260,6 +1339,30 @@ mod tests {
             },
         )
     }
+    /// Every trial prints, with what it measured in the unit its head names;
+    /// a sampled variable stands beside the measurements only where the run
+    /// says which trial drew it.
+    #[test]
+    fn every_trial_of_a_population_prints() {
+        let (mut plan, state) = fixture(12, None);
+        plan.columns[0].unit = "V".to_owned();
+        let tables = printed(&plan, &state, 4);
+        let (title, (heads, rows)) = tables.last().expect("the trials print");
+        assert_eq!(title, "Trials");
+        assert_eq!(heads[..2], ["Trial", "Status"]);
+        assert_eq!(heads.len(), 2 + plan.columns.len());
+        assert!(heads.contains(&column_head(&plan.columns[0])));
+        assert_eq!(rows.len(), 12);
+        assert!(rows.iter().all(|row| row.len() == heads.len()));
+        assert_eq!(rows[11][..2], ["12", "no requirement"]);
+
+        plan.variables_paired = false;
+        let tables = printed_trials(&plan, 4);
+        let titles: Vec<&str> = tables.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["Trials", "Sampled variables"]);
+        assert_eq!(tables[1].1.1.len(), 12);
+    }
+
     fn fixture(trials: usize, limit: Option<f64>) -> (PopulationData, ScatterSheetState) {
         let specs = limit
             .map(|min| SpecEntry {

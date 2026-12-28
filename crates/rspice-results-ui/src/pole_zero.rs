@@ -2,6 +2,7 @@
 
 use crate::{
     presentation::{PlotView, frequency_readout, well_hint, with_table_state},
+    printed::{PrintedTable, printed_card, printed_table},
     strip::{self, LegendChip},
 };
 use egui::Ui;
@@ -314,6 +315,35 @@ fn root_cells(
         cells.push(Cell::number(q_cell(q, digits)).sort_by(SortKey::Number(q)));
     }
     cells
+}
+
+/// The sheet's tables in its words, for a printed page: every root, and the
+/// card's verdict and figures.
+pub fn printed(
+    data: &PoleZeroData,
+    quantity_policy: &QuantityPresentationPolicy,
+    significant_digits: usize,
+) -> Vec<(String, PrintedTable)> {
+    let (_, _, frequency_unit) = quantity_policy.frequency_axis_transform();
+    let roots = root_names(data)
+        .into_iter()
+        .zip(&data.roots)
+        .map(|(name, root)| root_cells(&name, root, quantity_policy, significant_digits));
+    let card = stability_rows(data, quantity_policy, significant_digits)
+        .into_iter()
+        .map(|(name, reading, _)| (name, reading));
+    vec![
+        (
+            "Poles and zeros".to_owned(),
+            printed_table(
+                root_columns(frequency_unit)
+                    .iter()
+                    .map(|column| column.head().to_owned()),
+                roots,
+            ),
+        ),
+        ("Stability".to_owned(), printed_card(card)),
+    ]
 }
 
 /// Q = 1/(2ζ) as a card prints it. A growing pair has ζ < 0, so its Q keeps
@@ -661,13 +691,23 @@ pub fn right_panel(
     quantity_policy: &QuantityPresentationPolicy,
     significant_digits: usize,
 ) {
-    let digits = significant_digits;
     section_header(ui, "Stability", None);
     let Some(data) = data else {
         crate::presentation::panel_note(ui, "Roots appear once a pole-zero analysis runs.");
         return;
     };
+    crate::presentation::stat_table(
+        ui,
+        &stability_rows(data, quantity_policy, significant_digits),
+    );
+}
 
+/// The card's rows: the verdict, the dominant pole, the worst Q and the gain.
+fn stability_rows(
+    data: &PoleZeroData,
+    quantity_policy: &QuantityPresentationPolicy,
+    digits: usize,
+) -> Vec<(&'static str, String, bool)> {
     let verdict = pole_stability(data);
     let summary = summarize_roots(data);
     // The verdict and what makes it are one statement: "Unstable" with the
@@ -690,7 +730,7 @@ pub fn right_panel(
             summary.imaginary_axis_poles
         ));
     }
-    let mut summary_rows: Vec<(&str, String, bool)> = vec![("Verdict", verdict_text, true)];
+    let mut summary_rows = vec![("Verdict", verdict_text, true)];
     if let Some(root) = summary.dominant_pole {
         summary_rows.push((
             "Dominant pole",
@@ -711,7 +751,7 @@ pub fn right_panel(
     if let Some(gain) = data.gain {
         summary_rows.push(("Gain", fmt_column_reading(gain, "", digits), false));
     }
-    crate::presentation::stat_table(ui, &summary_rows);
+    summary_rows
 }
 
 #[cfg(test)]

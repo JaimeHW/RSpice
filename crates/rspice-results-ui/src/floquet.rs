@@ -4,6 +4,7 @@
 
 use crate::fft::view::columns::{Fitting, fitted_widths};
 use crate::presentation::{PlotView, angle_readout, well_hint, with_table_state};
+use crate::printed::{PrintedTable, printed_card, printed_table};
 use crate::strip::{self, LegendChip};
 use egui::Ui;
 use rspice_results::floquet::{FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence};
@@ -431,21 +432,51 @@ fn rate(value: f64, digits: usize) -> Cell {
     .sort_by(SortKey::Number(value))
 }
 
-/// Every mode in a table, its selection the mode pinned on the plane.
-/// Returns whether the reader selected another mode, or none.
-fn mode_table(
-    ui: &mut Ui,
-    (result, data): (ResultIdentity, &FloquetData),
-    pin: &mut Option<(usize, usize)>,
+/// The sheet's tables in its words, for a printed page: every mode, and the
+/// card's verdict and figures.
+pub fn printed(
+    data: &FloquetData,
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
-) -> bool {
-    let angle_head = match quantity_policy.angle_display {
-        AngleDisplay::Degrees => "∠μ (°)",
-        AngleDisplay::Radians => "∠μ (rad)",
-    };
-    let rows: Vec<Vec<Cell>> = data
-        .modes
+) -> Vec<(String, PrintedTable)> {
+    let card = stability_rows(data, digits)
+        .into_iter()
+        .map(|(name, reading, _)| (name, reading));
+    vec![
+        (
+            "Floquet multipliers".to_owned(),
+            printed_table(
+                mode_heads(quantity_policy),
+                mode_rows(data, quantity_policy, digits),
+            ),
+        ),
+        ("Stability".to_owned(), printed_card(card)),
+    ]
+}
+
+/// The mode table's heads, the angle's in the unit the reader shows angles in.
+fn mode_heads(quantity_policy: &QuantityPresentationPolicy) -> [&'static str; 7] {
+    [
+        "#",
+        "|μ|",
+        match quantity_policy.angle_display {
+            AngleDisplay::Degrees => "∠μ (°)",
+            AngleDisplay::Radians => "∠μ (rad)",
+        },
+        "Re λ (1/s)",
+        "Im λ (rad/s)",
+        "Margin (dB)",
+        "Verdict",
+    ]
+}
+
+/// The mode table's rows, one for each mode.
+fn mode_rows(
+    data: &FloquetData,
+    quantity_policy: &QuantityPresentationPolicy,
+    digits: usize,
+) -> Vec<Vec<Cell>> {
+    data.modes
         .iter()
         .enumerate()
         .map(|(index, mode)| {
@@ -478,16 +509,20 @@ fn mode_table(
                 verdict_cell,
             ]
         })
-        .collect();
-    let heads = [
-        "#",
-        "|μ|",
-        angle_head,
-        "Re λ (1/s)",
-        "Im λ (rad/s)",
-        "Margin (dB)",
-        "Verdict",
-    ];
+        .collect()
+}
+
+/// Every mode in a table, its selection the mode pinned on the plane.
+/// Returns whether the reader selected another mode, or none.
+fn mode_table(
+    ui: &mut Ui,
+    (result, data): (ResultIdentity, &FloquetData),
+    pin: &mut Option<(usize, usize)>,
+    quantity_policy: &QuantityPresentationPolicy,
+    digits: usize,
+) -> bool {
+    let rows = mode_rows(data, quantity_policy, digits);
+    let heads = mode_heads(quantity_policy);
     // Each column as wide as its words. The figures share the spare width,
     // so neither the mode's number nor its verdict takes it.
     let verdict_column = heads.len() - 1;
@@ -558,7 +593,12 @@ pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize, empty
         return;
     };
     section_header(ui, "Stability", None);
-    let rows: Vec<(&str, String, bool)> = vec![
+    crate::presentation::stat_table(ui, &stability_rows(data, digits));
+}
+
+/// The card's rows: the verdict and the figures it rests on.
+fn stability_rows(data: &FloquetData, digits: usize) -> Vec<(&'static str, String, bool)> {
+    vec![
         ("Verdict", verdict_text(data), true),
         ("Unstable modes", data.unstable_count().to_string(), false),
         (
@@ -588,8 +628,7 @@ pub fn right_panel(ui: &mut Ui, data: Option<&FloquetData>, digits: usize, empty
             fmt_column_reading(data.period_s, "s", digits),
             false,
         ),
-    ];
-    crate::presentation::stat_table(ui, &rows);
+    ]
 }
 
 #[cfg(test)]

@@ -1,10 +1,13 @@
 //! Optimization convergence plots and exact retained candidate presentation.
 
 use crate::presentation::{PlotView, stat_table, with_table_state};
+use crate::printed::{PrintedTable, printed_table};
 use crate::session::DrawnPlot;
 use crate::strip::StripHeader;
 use egui::Ui;
-use rspice_results::optimization::OptimizationObjectiveGoal;
+use rspice_results::optimization::{
+    OptimizationConstraintObservation, OptimizationObjectiveGoal, OptimizationObjectiveObservation,
+};
 use rspice_results::result_presentation::{ResultIdentity, ResultPart};
 use rspice_results::waveform::{HeldColumn, RetainedTrace};
 use rspice_results::{analysis_result::AnalysisResult, optimization::history::OptimizationView};
@@ -611,6 +614,101 @@ struct CandidateRows<'a, 'v> {
     digits: usize,
 }
 
+/// The sheet's tables in its words, for a printed page: every candidate, and
+/// each goal and constraint as the best one met it. `None` while the history
+/// is still being read.
+pub fn printed(
+    view: &OptimizationView<'_>,
+    units: &BTreeMap<String, &str>,
+    digits: usize,
+) -> Option<Vec<(String, PrintedTable)>> {
+    let cost = view.cost.y.fetch_whole().ready()?;
+    let variables = view
+        .variables
+        .iter()
+        .map(|(name, waveform)| Some((*name, waveform.y.fetch_whole().ready()?)))
+        .collect::<Option<Vec<_>>>()?;
+    let tables = OptimizationTable::offered(view).into_iter().map(|table| {
+        let printed = match table {
+            OptimizationTable::Candidates => printed_table(
+                candidate_heads(&variables),
+                (0..view.iterations.len())
+                    .map(|index| candidate_cells(view, &cost, &variables, units, digits, index)),
+            ),
+            OptimizationTable::Goals => printed_table(
+                GOAL_HEADS.map(|(head, ..)| head),
+                view.best_objectives
+                    .iter()
+                    .map(|observation| goal_cells(observation, digits)),
+            ),
+            OptimizationTable::Constraints => printed_table(
+                CONSTRAINT_HEADS.map(|(head, ..)| head),
+                view.best_constraints
+                    .iter()
+                    .map(|observation| constraint_cells(observation, digits)),
+            ),
+        };
+        (table.label().to_owned(), printed)
+    });
+    Some(tables.collect())
+}
+
+/// The candidates' heads: the iteration, the cost, its distance from the best
+/// and each design variable.
+fn candidate_heads<'n>(variables: &[(&'n str, HeldColumn)]) -> Vec<&'n str> {
+    let mut heads = vec!["Iteration", "Cost", "\u{0394} from best"];
+    heads.extend(variables.iter().map(|(name, _)| *name));
+    heads.push("Disposition");
+    heads
+}
+
+/// The cells of the candidate at `index`.
+fn candidate_cells(
+    view: &OptimizationView<'_>,
+    cost: &[f64],
+    variables: &[(&str, HeldColumn)],
+    units: &BTreeMap<String, &str>,
+    digits: usize,
+    index: usize,
+) -> Vec<Cell> {
+    let iteration = view.iterations[index];
+    let cost = cost.get(index).copied().unwrap_or(f64::NAN);
+    let mut cells = vec![
+        Cell::number(iteration_text(iteration, digits)).sort_by(SortKey::Number(iteration)),
+        Cell::number(value_text(cost, "", digits)).sort_by(SortKey::Number(cost)),
+        Cell::number(signed_readout(cost - view.best_cost, "", digits))
+            .sort_by(SortKey::Number(cost - view.best_cost)),
+    ];
+    cells.extend(variables.iter().map(|(name, values)| {
+        let value = values.get(index).copied().unwrap_or(f64::NAN);
+        Cell::number(value_text(value, unit_of(units, name), digits))
+            .sort_by(SortKey::Number(value))
+    }));
+    let last = index + 1 == view.iterations.len();
+    cells.push(if view.best_index == index {
+        disposition(
+            if last && view.converged {
+                "best · converged"
+            } else {
+                "best"
+            },
+            true,
+        )
+    } else if last {
+        disposition(
+            if view.converged {
+                "converged"
+            } else {
+                "stopped"
+            },
+            view.converged,
+        )
+    } else {
+        Cell::text("Evaluated")
+    });
+    cells
+}
+
 /// Every evaluated candidate: a column for the iteration, the cost and its
 /// distance from the best, then one per design variable. Returns the row
 /// the reader picked.
@@ -624,25 +722,20 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
         result,
         digits,
     } = *rows;
-    let cost_at = |index: usize| cost.get(index).copied().unwrap_or(f64::NAN);
-    let outcome = if view.converged {
-        "converged"
-    } else {
-        "stopped"
-    };
-    let mut columns = vec![
-        Column::name("Iteration", 64.0).align(Align::Right),
-        Column::name("Cost", 72.0).align(Align::Right),
-        Column::name("\u{0394} from best", 72.0).align(Align::Right),
-    ];
-    columns.extend(
-        variables
-            .iter()
-            .map(|(name, _)| Column::name(*name, 72.0).align(Align::Right)),
-    );
-    columns.push(Column::name("Disposition", 96.0));
+    let heads = candidate_heads(variables);
+    let last = heads.len() - 1;
+    let columns: Vec<Column> = heads
+        .into_iter()
+        .enumerate()
+        .map(|(column, head)| {
+            if column == last {
+                Column::name(head, 96.0)
+            } else {
+                Column::name(head, if column == 0 { 64.0 } else { 72.0 }).align(Align::Right)
+            }
+        })
+        .collect();
     let candidates = view.iterations.len();
-    let best_index = view.best_index;
     let revision = result.part(("candidates-table", digits));
     let mut requested = None;
     with_table_state(ui, "optimization", |ui, state| {
@@ -658,42 +751,98 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
             .revision(revision)
             .max_height(height)
             .show(ui, |index| {
-                let iteration = view.iterations[index];
-                let cost = cost_at(index);
-                let mut cells = vec![
-                    Cell::number(iteration_text(iteration, digits))
-                        .sort_by(SortKey::Number(iteration)),
-                    Cell::number(value_text(cost, "", digits)).sort_by(SortKey::Number(cost)),
-                    Cell::number(signed_readout(cost - view.best_cost, "", digits))
-                        .sort_by(SortKey::Number(cost - view.best_cost)),
-                ];
-                cells.extend(variables.iter().map(|(name, values)| {
-                    let value = values.get(index).copied().unwrap_or(f64::NAN);
-                    Cell::number(value_text(value, unit_of(units, name), digits))
-                        .sort_by(SortKey::Number(value))
-                }));
-                let last = index + 1 == candidates;
-                cells.push(if best_index == index {
-                    disposition(
-                        if last && view.converged {
-                            "best · converged"
-                        } else {
-                            "best"
-                        },
-                        true,
-                    )
-                } else if last {
-                    disposition(outcome, view.converged)
-                } else {
-                    Cell::text("Evaluated")
-                });
-                cells
+                candidate_cells(view, cost, variables, units, digits, index)
             });
         if response.clicked.is_some() || response.selection_changed {
             requested = state.selected_row();
         }
     });
     requested
+}
+
+/// The goals' heads: each with its width and whether its cells are figures.
+const GOAL_HEADS: [(&str, f32, bool); 7] = [
+    ("Measurement", 96.0, false),
+    ("Goal", 80.0, false),
+    ("Value", 72.0, true),
+    ("Target", 72.0, true),
+    ("Scale", 64.0, true),
+    ("Weight", 56.0, true),
+    ("Cost", 64.0, true),
+];
+
+/// The constraints' heads: each with its width and whether its cells are
+/// figures.
+const CONSTRAINT_HEADS: [(&str, f32, bool); 7] = [
+    ("Measurement", 96.0, false),
+    ("Value", 72.0, true),
+    ("Lower", 72.0, true),
+    ("Upper", 72.0, true),
+    ("Tolerance", 64.0, true),
+    ("Scale", 64.0, true),
+    ("Violation", 64.0, true),
+];
+
+/// The columns of a table with these heads.
+fn columns_of(heads: &[(&str, f32, bool)]) -> Vec<Column> {
+    heads
+        .iter()
+        .map(|&(head, width, figure)| {
+            let column = Column::name(head, width);
+            if figure {
+                column.align(Align::Right)
+            } else {
+                column
+            }
+        })
+        .collect()
+}
+
+/// The cells of one goal's row.
+fn goal_cells(observation: &OptimizationObjectiveObservation, digits: usize) -> Vec<Cell> {
+    let term = &observation.objective;
+    vec![
+        Cell::text(term.measurement.clone()),
+        Cell::text(goal_word(term.goal)),
+        Cell::number(value_text(observation.value, &term.unit, digits))
+            .sort_by(SortKey::Number(observation.value)),
+        term.target.map_or_else(Cell::absent, |target| {
+            Cell::number(value_text(target, &term.unit, digits)).sort_by(SortKey::Number(target))
+        }),
+        Cell::number(value_text(term.scale, &term.unit, digits))
+            .sort_by(SortKey::Number(term.scale)),
+        Cell::number(value_text(term.weight, "", digits)).sort_by(SortKey::Number(term.weight)),
+        Cell::number(value_text(observation.contribution, "", digits))
+            .sort_by(SortKey::Number(observation.contribution)),
+    ]
+}
+
+/// The cells of one constraint's row.
+fn constraint_cells(observation: &OptimizationConstraintObservation, digits: usize) -> Vec<Cell> {
+    let term = &observation.constraint;
+    let bound = |value: Option<f64>| {
+        value.map_or_else(Cell::absent, |value| {
+            Cell::number(value_text(value, &term.unit, digits)).sort_by(SortKey::Number(value))
+        })
+    };
+    let violation = Cell::number(value_text(observation.violation, "", digits))
+        .sort_by(SortKey::Number(observation.violation));
+    vec![
+        Cell::text(term.measurement.clone()),
+        Cell::number(value_text(observation.value, &term.unit, digits))
+            .sort_by(SortKey::Number(observation.value)),
+        bound(term.lower),
+        bound(term.upper),
+        Cell::number(value_text(term.tolerance, &term.unit, digits))
+            .sort_by(SortKey::Number(term.tolerance)),
+        Cell::number(value_text(term.scale, &term.unit, digits))
+            .sort_by(SortKey::Number(term.scale)),
+        if observation.violation > 0.0 {
+            violation.toned(Tone::Caution)
+        } else {
+            violation
+        },
+    ]
 }
 
 /// Each goal as the best candidate met it: what it measures, what it asks,
@@ -705,15 +854,7 @@ fn goals_table(
     digits: usize,
     result: ResultIdentity,
 ) {
-    let columns = [
-        Column::name("Measurement", 96.0),
-        Column::name("Goal", 80.0),
-        Column::name("Value", 72.0).align(Align::Right),
-        Column::name("Target", 72.0).align(Align::Right),
-        Column::name("Scale", 64.0).align(Align::Right),
-        Column::name("Weight", 56.0).align(Align::Right),
-        Column::name("Cost", 64.0).align(Align::Right),
-    ];
+    let columns = columns_of(&GOAL_HEADS);
     let goals = view.best_objectives;
     let revision = result.part(("goals-table", digits));
     with_table_state(ui, "optimization-goals", |ui, state| {
@@ -722,26 +863,7 @@ fn goals_table(
             .freeze(1)
             .revision(revision)
             .max_height(height)
-            .show(ui, |index| {
-                let observation = &goals[index];
-                let term = &observation.objective;
-                vec![
-                    Cell::text(term.measurement.clone()),
-                    Cell::text(goal_word(term.goal)),
-                    Cell::number(value_text(observation.value, &term.unit, digits))
-                        .sort_by(SortKey::Number(observation.value)),
-                    term.target.map_or_else(Cell::absent, |target| {
-                        Cell::number(value_text(target, &term.unit, digits))
-                            .sort_by(SortKey::Number(target))
-                    }),
-                    Cell::number(value_text(term.scale, &term.unit, digits))
-                        .sort_by(SortKey::Number(term.scale)),
-                    Cell::number(value_text(term.weight, "", digits))
-                        .sort_by(SortKey::Number(term.weight)),
-                    Cell::number(value_text(observation.contribution, "", digits))
-                        .sort_by(SortKey::Number(observation.contribution)),
-                ]
-            });
+            .show(ui, |index| goal_cells(&goals[index], digits));
     });
 }
 
@@ -754,15 +876,7 @@ fn constraints_table(
     digits: usize,
     result: ResultIdentity,
 ) {
-    let columns = [
-        Column::name("Measurement", 96.0),
-        Column::name("Value", 72.0).align(Align::Right),
-        Column::name("Lower", 72.0).align(Align::Right),
-        Column::name("Upper", 72.0).align(Align::Right),
-        Column::name("Tolerance", 64.0).align(Align::Right),
-        Column::name("Scale", 64.0).align(Align::Right),
-        Column::name("Violation", 64.0).align(Align::Right),
-    ];
+    let columns = columns_of(&CONSTRAINT_HEADS);
     let constraints = view.best_constraints;
     let revision = result.part(("constraints-table", digits));
     with_table_state(ui, "optimization-constraints", |ui, state| {
@@ -775,34 +889,7 @@ fn constraints_table(
         .freeze(1)
         .revision(revision)
         .max_height(height)
-        .show(ui, |index| {
-            let observation = &constraints[index];
-            let term = &observation.constraint;
-            let bound = |value: Option<f64>| {
-                value.map_or_else(Cell::absent, |value| {
-                    Cell::number(value_text(value, &term.unit, digits))
-                        .sort_by(SortKey::Number(value))
-                })
-            };
-            let violation = Cell::number(value_text(observation.violation, "", digits))
-                .sort_by(SortKey::Number(observation.violation));
-            vec![
-                Cell::text(term.measurement.clone()),
-                Cell::number(value_text(observation.value, &term.unit, digits))
-                    .sort_by(SortKey::Number(observation.value)),
-                bound(term.lower),
-                bound(term.upper),
-                Cell::number(value_text(term.tolerance, &term.unit, digits))
-                    .sort_by(SortKey::Number(term.tolerance)),
-                Cell::number(value_text(term.scale, &term.unit, digits))
-                    .sort_by(SortKey::Number(term.scale)),
-                if observation.violation > 0.0 {
-                    violation.toned(Tone::Caution)
-                } else {
-                    violation
-                },
-            ]
-        });
+        .show(ui, |index| constraint_cells(&constraints[index], digits));
     });
 }
 
@@ -957,6 +1044,51 @@ fn disposition(label: &str, converged: bool) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A goal prints in the sheet's words, and one without a unit names none.
+    #[test]
+    fn a_printed_goal_reads_as_its_sheet() {
+        use rspice_results::optimization::OptimizationObjectiveTerm;
+        let cost =
+            rspice_results::waveform::RetainedWaveform::new("OPT_COST", vec![0.0], vec![2.5e-3]);
+        let goal = |measurement: &str, unit: &str, goal, target| OptimizationObjectiveObservation {
+            objective: OptimizationObjectiveTerm {
+                measurement: measurement.to_owned(),
+                unit: unit.to_owned(),
+                goal,
+                target,
+                scale: 1.0,
+                weight: 2.0,
+            },
+            value: 1.5e-3,
+            contribution: 2.5e-3,
+        };
+        let goals = [
+            goal("offset", "V", OptimizationObjectiveGoal::Minimize, None),
+            goal("ratio", "", OptimizationObjectiveGoal::Target, Some(1.0)),
+        ];
+        let view = OptimizationView {
+            iterations: &[0.0],
+            cost: &cost,
+            variables: Vec::new(),
+            goals: Vec::new(),
+            best_cost: 2.5e-3,
+            best_objectives: &goals,
+            best_constraints: &[],
+            best_index: 0,
+            converged: true,
+        };
+        let tables = printed(&view, &BTreeMap::new(), 4).expect("the history is in memory");
+        let titles: Vec<&str> = tables.iter().map(|(title, _)| title.as_str()).collect();
+        assert_eq!(titles, ["Candidates", "Goals"]);
+        let rows = &tables[1].1.1;
+        assert_eq!(rows[0][..4], ["offset", "minimize", "1.5 mV", "\u{2014}"]);
+        assert_eq!(rows[1][..4], ["ratio", "reach the target", "0.0015", "1"]);
+        assert_eq!(
+            tables[0].1.1[0].last().map(String::as_str),
+            Some("Best \u{b7} converged")
+        );
+    }
 
     #[test]
     fn convergence_selection_snaps_to_exact_candidate() {

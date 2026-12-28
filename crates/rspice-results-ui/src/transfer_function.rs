@@ -8,6 +8,7 @@
 //! to. Each reads at the reader's significant digits.
 
 use crate::presentation::{stat_table, well_hint, with_table_state};
+use crate::printed::{PrintedTable, printed_table};
 use egui::Ui;
 use rspice_results::transfer_function::{
     TransferFunctionAccuracyEvidence, TransferFunctionNormalizationEvidence,
@@ -48,15 +49,23 @@ pub fn show(ui: &mut Ui, view: Option<TransferFunctionView<'_>>, significant_dig
     // what the two leave, so a wide sheet does not part a name from its
     // number. The rows keep the order a transfer function reports them in.
     let columns = [
-        Column::words("Output", 168.0).unsortable(),
-        Column::number("Value", 168.0).unsortable(),
-        Column::name("Signal", 168.0).unsortable(),
+        Column::words(HEADS[0], 168.0).unsortable(),
+        Column::number(HEADS[1], 168.0).unsortable(),
+        Column::name(HEADS[2], 168.0).unsortable(),
     ];
     with_table_state(ui, "transfer-function", |ui, state| {
         DataTable::new("rspice.results.transfer-function", &columns, rows.len())
             .state(state)
             .show(ui, |index| rows[index].clone())
     });
+}
+
+/// The sheet's heads.
+const HEADS: [&str; 3] = ["Output", "Value", "Signal"];
+
+/// The sheet's table in its words, for a printed page.
+pub fn printed(view: &TransferFunctionView<'_>, significant_digits: usize) -> PrintedTable {
+    printed_table(HEADS, output_rows(view, significant_digits))
 }
 
 /// The sheet's rows: each output, its value with its unit, and the signal it
