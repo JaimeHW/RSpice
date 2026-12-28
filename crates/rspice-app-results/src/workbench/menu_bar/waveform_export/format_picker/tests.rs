@@ -53,10 +53,10 @@ fn export_remembers_the_format_and_cancel_does_not() {
     let ctx = Context::default();
     crate::ui::Theme::default().apply(&ctx);
     let mut state = ResultsTestHost::default();
-    state.results.dataset_export = Some(DatasetExportPicker {
+    state.results.dataset_export = Some(Box::new(DatasetExportForm {
         format: 2,
-        several_analyses: false,
-    });
+        ..DatasetExportForm::default()
+    }));
     let escape = egui::RawInput {
         events: vec![egui::Event::Key {
             key: egui::Key::Escape,
@@ -72,7 +72,6 @@ fn export_remembers_the_format_and_cancel_does_not() {
         exported |= show_dataset_export_picker(
             ctx,
             &mut state.results.dataset_export,
-            &mut state.results.dataset_export_form,
             &mut state.model.preferences,
         )
         .is_some();
@@ -85,7 +84,6 @@ fn export_remembers_the_format_and_cancel_does_not() {
         exported |= show_dataset_export_picker(
             ctx,
             &mut state.results.dataset_export,
-            &mut state.results.dataset_export_form,
             &mut state.model.preferences,
         )
         .is_some();
@@ -139,10 +137,9 @@ fn two_strip_state() -> ResultsTestHost {
 
 /// Open the form over `state`'s view on `format`, as Export dataset… does.
 fn open_form(state: &mut ResultsTestHost, format: usize) {
-    let mut picker = dataset_export_picker(state.results_reads()).expect("a displayed view");
-    picker.format = format;
-    state.results.dataset_export = Some(picker);
-    state.results.dataset_export_form = Some(Box::new(dataset_export_form(state.results_reads())));
+    let mut form = dataset_export_form(state.results_reads()).expect("a displayed view");
+    form.format = format;
+    state.results.dataset_export = Some(Box::new(form));
 }
 
 /// Every AccessKit node the form publishes over a few frames.
@@ -166,7 +163,6 @@ fn form_nodes(
                 show_dataset_export_picker(
                     ctx,
                     &mut state.results.dataset_export,
-                    &mut state.results.dataset_export_form,
                     &mut state.model.preferences,
                 );
             },
@@ -207,7 +203,6 @@ fn painted(state: &mut ResultsTestHost) -> Vec<String> {
                 show_dataset_export_picker(
                     ctx,
                     &mut state.results.dataset_export,
-                    &mut state.results.dataset_export_form,
                     &mut state.model.preferences,
                 );
             },
@@ -359,7 +354,6 @@ fn the_form_opens_with_no_field_focused() {
                 show_dataset_export_picker(
                     ctx,
                     &mut state.results.dataset_export,
-                    &mut state.results.dataset_export_form,
                     &mut state.model.preferences,
                 );
             },
@@ -407,7 +401,7 @@ fn a_view_of_one_analysis_asks_no_analysis_question() {
 fn the_choice_names_the_analysis_the_reader_picked() {
     let mut state = two_strip_state();
     open_form(&mut state, NPY);
-    let form = state.results.dataset_export_form.as_mut().unwrap();
+    let form = state.results.dataset_export.as_mut().unwrap();
     assert_eq!(form.choice(NPY).analysis, Some(1), "the active strip");
     assert_eq!(form.choice(0).analysis, None, "CSV writes the stack");
     assert_eq!(
@@ -492,7 +486,7 @@ fn nothing_plotted_holds_export_back_and_says_why() {
         words.iter().any(|word| word.contains("Choose All")),
         "{words:?}"
     );
-    state.results.dataset_export_form.as_mut().unwrap().signals = ExportedSignals::All;
+    state.results.dataset_export.as_mut().unwrap().signals = ExportedSignals::All;
     let nodes = form_nodes(&mut state);
     assert!(
         !nodes
@@ -522,7 +516,7 @@ fn a_pwl_source_asks_for_its_trace_in_place_of_the_signals() {
         !words.iter().any(|word| word.starts_with("Plotted")),
         "{words:?}"
     );
-    let form = state.results.dataset_export_form.as_mut().unwrap();
+    let form = state.results.dataset_export.as_mut().unwrap();
     assert_eq!(form.choice(PWL).trace.as_deref(), Some("V(out)"));
     form.trace = Some("V(mid)".to_owned());
     assert_eq!(form.choice(PWL).trace.as_deref(), Some("V(mid)"));

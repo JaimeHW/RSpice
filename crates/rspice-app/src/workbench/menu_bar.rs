@@ -16,11 +16,11 @@ pub(crate) use file_menu::{
 
 use crate::workbench::app_state::AppState;
 
-/// Open the dataset export picker over the view that is showing, or say why
-/// no view can be exported.
+/// Open the dataset export form over the view that is showing, or say why no
+/// view can be exported.
 pub(crate) fn open_dataset_export_picker(state: &mut AppState) {
-    match waveform_export::dataset_export_picker(state.results_reads()) {
-        Ok(picker) => state.results.dataset_export = Some(picker),
+    match waveform_export::dataset_export_form(state.results_reads()) {
+        Ok(form) => state.results.dataset_export = Some(Box::new(form)),
         Err(message) => state.prompt_warning(message),
     }
 }

@@ -24,8 +24,8 @@ use rspice_results_ui::eye_diagram::EyeTimebaseProvenance;
 use typed_csv::prepare_typed_result_csv;
 
 pub use format_picker::{
-    DatasetExportChoice, DatasetExportForm, DatasetExportPicker, EXPORT_BUSY_REFUSAL,
-    ExportedSignals, dataset_export_form, dataset_export_picker, show_dataset_export_picker,
+    DatasetExportChoice, DatasetExportForm, EXPORT_BUSY_REFUSAL, ExportedSignals,
+    dataset_export_form, show_dataset_export_picker,
 };
 pub use job::{ResultExportJob, finish_export_job};
 

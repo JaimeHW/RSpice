@@ -370,9 +370,8 @@ fn render_result_import(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
 }
 
 /// "Export dataset…" asks for a format, the analysis and the signals, then
-/// writes the displayed result as chosen. What the form offers is read from
-/// the view once, on the frame it opens. An export written as it is read runs
-/// beside the window, one at a time, and is said here when it ends.
+/// writes the displayed result as chosen. An export written as it is read
+/// runs beside the window, one at a time, and is said here when it ends.
 fn render_dataset_export(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
     if let Some(export) = cx.state.dataset_export_job.take() {
         let running = crate::workbench::menu_bar::waveform_export::finish_export_job(
@@ -384,34 +383,22 @@ fn render_dataset_export(cx: &mut Cx<'_, ResultsFeature>, ctx: &egui::Context) {
         }
         cx.state.dataset_export_job = running;
     }
-    if cx.state.dataset_export_form.is_none() {
-        let form = crate::workbench::menu_bar::waveform_export::dataset_export_form(
-            cx.state.reads(cx.model, cx.wb),
-        );
-        cx.state.dataset_export_form = Some(Box::new(form));
-    }
-    // The form greys Export with what the export would refuse its choice
-    // with, read again whenever the choice or the results change.
-    if let Some(picker) = cx.state.dataset_export
-        && let Some(mut form) = cx.state.dataset_export_form.take()
-    {
+    // The form counts what the view shows now, and greys Export with what
+    // the export would refuse its choice with.
+    if let Some(mut form) = cx.state.dataset_export.take() {
         let busy = cx.state.dataset_export_job.is_some();
-        let generation = (
-            cx.model.simulation.view.data_version,
-            cx.model.simulation.retained.runs.len(),
-        );
         let reads = cx.state.reads(cx.model, cx.wb);
-        form.check_choice(picker.format, generation, busy, |format, choice| {
+        form.follow(reads);
+        form.check_choice(busy, |format, choice| {
             crate::workbench::menu_bar::waveform_export::dataset_export_refusal(
                 reads, format, choice,
             )
         });
-        cx.state.dataset_export_form = Some(form);
+        cx.state.dataset_export = Some(form);
     }
     if let Some(choice) = crate::workbench::menu_bar::show_dataset_export_picker(
         ctx,
         &mut cx.state.dataset_export,
-        &mut cx.state.dataset_export_form,
         &mut cx.model.preferences,
     ) {
         if cx.state.dataset_export_job.is_some() {

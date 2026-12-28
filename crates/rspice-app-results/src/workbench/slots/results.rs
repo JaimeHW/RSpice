@@ -11,13 +11,9 @@ use crate::workbench::state::WorkbenchSession;
 /// What the results feature keeps open between frames.
 #[derive(Debug, Clone, Default)]
 pub struct ResultsState {
-    /// The format question "Export dataset…" asks, while it is open.
-    pub dataset_export: Option<crate::workbench::menu_bar::DatasetExportPicker>,
-    /// The rest of that form, the analysis and the signals, read from the
-    /// view when it opens and dropped when it is answered. Boxed: the slot
+    /// The form "Export dataset…" asks, while it is open. Boxed: the slot
     /// holds it only while the form is open.
-    pub dataset_export_form:
-        Option<Box<crate::workbench::menu_bar::waveform_export::DatasetExportForm>>,
+    pub dataset_export: Option<Box<crate::workbench::menu_bar::waveform_export::DatasetExportForm>>,
     /// The export being written as it is read, while it is written.
     pub dataset_export_job: Option<crate::workbench::menu_bar::waveform_export::ResultExportJob>,
     /// Run details…: the provenance of one retained run. Boxed: the

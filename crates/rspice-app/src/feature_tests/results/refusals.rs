@@ -276,6 +276,38 @@ fn an_export_format_the_result_cannot_be_written_in_greys_export_with_why() {
     );
 }
 
+/// The form counts the signals on the plot as it opens, and counts them
+/// again when one is ticked while it is open, keeping what was chosen.
+#[test]
+fn the_export_form_counts_the_signals_on_the_plot_now() {
+    use rspice_app_results::workbench::documents::result_document::toggle_visibility;
+    let mut desk = Desk::new();
+    toggle_visibility(&mut desk.app.state.results_parts(), 0, 1);
+    crate::workbench::menu_bar::open_dataset_export_picker(&mut desk.app.state);
+    let format = |desk: &Desk| {
+        let form = desk.app.state.results.dataset_export.as_ref();
+        form.expect("the form stands open").format
+    };
+    let form = desk.app.state.results.dataset_export.as_mut();
+    form.expect("the form opens over the transient").format = 2;
+    let counts = |desk: &mut Desk| {
+        desk.frame(Vec::new());
+        nodes(&desk.frame(Vec::new()))
+            .values()
+            .filter_map(|node| node.label())
+            .filter(|label| label.starts_with("Plotted (") || label.starts_with("All ("))
+            .map(str::to_owned)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(counts(&mut desk), ["All (2)", "Plotted (1)"]);
+
+    toggle_visibility(&mut desk.app.state.results_parts(), 0, 1);
+    assert_eq!(counts(&mut desk), ["All (2)", "Plotted (2)"]);
+    assert_eq!(format(&desk), 2, "the format chosen stays");
+}
+
 /// A trace on a strip no view keeps cannot be given a style: the
 /// inspector's style rows grey, and hovering one says why.
 #[test]

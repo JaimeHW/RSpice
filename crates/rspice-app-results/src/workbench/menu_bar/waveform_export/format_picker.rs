@@ -20,16 +20,10 @@ use egui::Context;
 use crate::ui::widgets::{CommandForm, DialogChoice, FieldLine};
 use crate::workbench::ChoicePreference;
 use crate::workbench::documents::result_document::ResultsReads;
+use crate::workbench::documents::result_document::view_context::{
+    ResolvedResultView, resolve_displayed_result_view,
+};
 use crate::workbench::preferences::UserPreferences;
-
-/// The open "Export result dataset…" form: the format chosen so far, by its stored
-/// index, and whether the view it exports shows more than one analysis, so
-/// that the form asks which.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DatasetExportPicker {
-    pub format: usize,
-    pub several_analyses: bool,
-}
 
 /// Which of an analysis' signals an export writes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -70,12 +64,16 @@ struct OfferedAnalysis {
     pwl_traces: Vec<String>,
 }
 
-/// The form's answers while it is open, and what it offers.
+/// The open "Export result dataset…" form: its answers so far, and what the
+/// view it exports offers.
 ///
-/// Built once when the form opens, from the view it exports, so a repaint
-/// does not resolve the view again.
+/// Read from the view when the form opens, and again while it is open when
+/// what it was read from has changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DatasetExportForm {
+    /// The format chosen, by its stored index.
+    pub format: usize,
+    read_from: ReadFrom,
     /// The displayed analyses, in strip order.
     analyses: Vec<OfferedAnalysis>,
     /// Position in `analyses` of the active strip's analysis.
@@ -94,13 +92,30 @@ pub struct DatasetExportForm {
     checked: Option<CheckedChoice>,
 }
 
-/// The refusal the export answers a choice with, and the choice and the
-/// state of the results it was checked against.
+/// What a form's offer was read from: the view with the runs as they stood,
+/// and the signals ticked onto its plots.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ReadFrom {
+    /// `None` when no view could be exported.
+    view: Option<ResolvedResultView>,
+    ticks: rspice_vocabulary::source_revision::SourceRevision,
+}
+
+impl ReadFrom {
+    fn of(state: ResultsReads<'_>) -> Self {
+        Self {
+            view: resolve_displayed_result_view(state).ok(),
+            ticks: state.results.session.waveform_visibility.revision(),
+        }
+    }
+}
+
+/// The refusal the export answers a choice with, and the choice it was
+/// asked about.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CheckedChoice {
     format: usize,
     choice: DatasetExportChoice,
-    generation: (u64, usize),
     busy: bool,
     refusal: Option<String>,
 }
@@ -180,37 +195,33 @@ const ONE_MEMBER_REASON: &str = "This format holds one member.";
 const ONE_MEMBER_NOTE: &str = "This format holds one member: it writes the one chosen.";
 const ONE_ANALYSIS_NOTE: &str = "This format holds one analysis: it writes the one chosen.";
 
-/// The picker for the view that is showing, open on the format used last.
-/// The error says why no view can be exported.
-pub fn dataset_export_picker(state: ResultsReads<'_>) -> Result<DatasetExportPicker, String> {
-    let displayed =
-        crate::workbench::documents::result_document::view_context::resolve_displayed_result_view(
-            state,
-        )?;
-    let format = state
-        .model
-        .preferences
-        .choice(ChoicePreference::EngineeringExport)
-        .min(FORMATS.len() - 1);
-    Ok(DatasetExportPicker {
-        format,
-        several_analyses: displayed.analysis_indices.len() > 1,
+/// The form over the view that is showing, open on the format used last. The
+/// error says why no view can be exported.
+pub fn dataset_export_form(state: ResultsReads<'_>) -> Result<DatasetExportForm, String> {
+    resolve_displayed_result_view(state)?;
+    Ok(DatasetExportForm {
+        format: state
+            .model
+            .preferences
+            .choice(ChoicePreference::EngineeringExport)
+            .min(FORMATS.len() - 1),
+        ..offered(state, ReadFrom::of(state))
     })
 }
 
-/// What the form offers over the view that is showing: each displayed
+/// What the form offers over the view it is `read_from`: each displayed
 /// analysis with its trace and lane counts, and the active strip's. A view
 /// that cannot be resolved offers nothing, and Export reports why.
-pub fn dataset_export_form(state: ResultsReads<'_>) -> DatasetExportForm {
-    let Ok(displayed) =
-        crate::workbench::documents::result_document::view_context::resolve_displayed_result_view(
-            state,
-        )
-    else {
-        return DatasetExportForm::default();
+fn offered(state: ResultsReads<'_>, read_from: ReadFrom) -> DatasetExportForm {
+    let nothing = |read_from| DatasetExportForm {
+        read_from,
+        ..DatasetExportForm::default()
+    };
+    let Some(displayed) = read_from.view.clone() else {
+        return nothing(read_from);
     };
     let Some(run) = displayed.run(state) else {
-        return DatasetExportForm::default();
+        return nothing(read_from);
     };
     let mut analyses = Vec::with_capacity(displayed.analysis_indices.len());
     for &index in &displayed.analysis_indices {
@@ -272,6 +283,8 @@ pub fn dataset_export_form(state: ResultsReads<'_>) -> DatasetExportForm {
             .analyses(state)
             .all(|analysis| analysis.family_member().is_some());
     DatasetExportForm {
+        format: 0,
+        read_from,
         owns_table: super::prepare_displayed_table(state, &single).is_some(),
         family,
         analysis: if analyses.len() > 1 { None } else { active },
@@ -284,24 +297,45 @@ pub fn dataset_export_form(state: ResultsReads<'_>) -> DatasetExportForm {
 }
 
 impl DatasetExportForm {
+    /// Read what the form offers again when the view, its run or the signals
+    /// ticked onto its plots have changed since. The answers stay, the
+    /// analysis chosen as long as the view still shows it.
+    pub fn follow(&mut self, state: ResultsReads<'_>) {
+        let read_from = ReadFrom::of(state);
+        if read_from == self.read_from {
+            return;
+        }
+        let fresh = offered(state, read_from);
+        let chosen = self
+            .analysis
+            .and_then(|position| self.analyses.get(position))
+            .and_then(|chosen| {
+                fresh.analyses.iter().position(|offered| {
+                    offered.index == chosen.index && offered.label == chosen.label
+                })
+            });
+        *self = Self {
+            format: self.format,
+            signals: self.signals,
+            trace: self.trace.take(),
+            analysis: chosen.or(fresh.analysis),
+            ..fresh
+        };
+    }
+
     /// Ask `check`, the export's own refusals, about the choice the form
-    /// shows for `format`, unless it was asked about that choice against
-    /// `generation` of the results (their data version and how many runs are
-    /// kept) already. While `busy`, an export is still being written, and
-    /// Export waits for it whatever the choice.
+    /// shows, unless it was asked about that choice since the form was last
+    /// read from the view. While `busy`, an export is still being written,
+    /// and Export waits for it whatever the choice.
     pub fn check_choice(
         &mut self,
-        format: usize,
-        generation: (u64, usize),
         busy: bool,
         check: impl FnOnce(usize, &DatasetExportChoice) -> Result<(), String>,
     ) {
+        let format = self.format;
         let choice = self.choice(format);
         let current = self.checked.as_ref().is_some_and(|checked| {
-            checked.format == format
-                && checked.choice == choice
-                && checked.generation == generation
-                && checked.busy == busy
+            checked.format == format && checked.choice == choice && checked.busy == busy
         });
         if current {
             return;
@@ -314,7 +348,6 @@ impl DatasetExportForm {
         self.checked = Some(CheckedChoice {
             format,
             choice,
-            generation,
             busy,
             refusal,
         });
@@ -402,34 +435,32 @@ impl DatasetExportForm {
 /// export writes and the one the form offers next time.
 pub fn show_dataset_export_picker(
     ctx: &Context,
-    dataset_export: &mut Option<DatasetExportPicker>,
-    form: &mut Option<Box<DatasetExportForm>>,
+    dataset_export: &mut Option<Box<DatasetExportForm>>,
     preferences: &mut UserPreferences,
 ) -> Option<DatasetExportChoice> {
-    let mut picker = (*dataset_export)?;
-    let draft = form.get_or_insert_with(Box::default);
+    let draft = dataset_export.as_deref_mut()?;
     let labels = FORMATS
         .iter()
         .map(|format| format.label.to_owned())
         .collect::<Vec<_>>();
-    let several = picker.several_analyses && draft.analyses.len() > 1;
+    let several = draft.analyses.len() > 1;
     let (owns_table, offers_analyses) = (draft.owns_table, !draft.analyses.is_empty());
     // A sheet that owns its table writes it whole, and a dump is the whole
     // event schedule: neither has a choice of signals to make.
     // A PWL source asks for its one trace instead.
     let asks_signals =
         move |format: usize| !owns_table && !matches!(format, VCD | PWL) && offers_analyses;
-    let (plotted, all) = draft.signal_counts(picker.format);
+    let (plotted, all) = draft.signal_counts(draft.format);
     // What the export would refuse the choice with, so Export is greyed
     // with it before any save dialog opens.
-    let checked = draft.checked_refusal(picker.format);
-    let refusal = if asks_signals(picker.format)
+    let checked = draft.checked_refusal(draft.format);
+    let refusal = if asks_signals(draft.format)
         && draft.signals == ExportedSignals::Plotted
         && plotted == 0
         && all > 0
     {
         Some("Nothing in this analysis is plotted. Choose All to export its signals.")
-    } else if picker.format == PWL && offers_analyses && draft.pwl_trace(PWL).is_none() {
+    } else if draft.format == PWL && offers_analyses && draft.pwl_trace(PWL).is_none() {
         Some("A PWL source is a waveform in time. Choose a transient analysis.")
     } else {
         checked.as_deref()
@@ -445,21 +476,21 @@ pub fn show_dataset_export_picker(
             let format = rows.select_with_disabled(
                 "Format",
                 "results.export-dataset.format",
-                FORMATS[picker.format].label,
+                FORMATS[draft.format].label,
                 &labels,
                 &[],
             );
             if let Some(index) = format.picked {
-                picker.format = index;
+                draft.format = index;
             }
-            if let Some(hint) = FORMATS[picker.format].hint {
+            if let Some(hint) = FORMATS[draft.format].hint {
                 rows.field_line(Some(format.response.id), FieldLine::Derived(hint));
             }
             if several {
-                show_analysis_row(rows, draft, FORMATS[picker.format].one_analysis);
+                show_analysis_row(rows, draft, FORMATS[draft.format].one_analysis);
             }
-            if asks_signals(picker.format) {
-                let (plotted, all) = draft.signal_counts(picker.format);
+            if asks_signals(draft.format) {
+                let (plotted, all) = draft.signal_counts(draft.format);
                 let plotted = format!("Plotted ({plotted})");
                 let all = format!("All ({all})");
                 let mut selected = usize::from(draft.signals == ExportedSignals::All);
@@ -476,7 +507,7 @@ pub fn show_dataset_export_picker(
                     };
                 }
             }
-            if picker.format == PWL {
+            if draft.format == PWL {
                 show_trace_row(rows, draft);
             }
             // Nothing here is typed into, so no field takes the focus when
@@ -487,25 +518,17 @@ pub fn show_dataset_export_picker(
         });
     match choice {
         DialogChoice::Primary => {
-            *dataset_export = None;
-            let choice = form
-                .take()
-                .map(|draft| draft.choice(picker.format))
-                .unwrap_or_default();
+            let form = dataset_export.take()?;
             preferences
-                .set_choice(ChoicePreference::EngineeringExport, picker.format)
-                .expect("the picker offers only formats the export writes");
-            Some(choice)
+                .set_choice(ChoicePreference::EngineeringExport, form.format)
+                .expect("the form offers only formats the export writes");
+            Some(form.choice(form.format))
         }
         DialogChoice::Ghost | DialogChoice::Cancelled => {
             *dataset_export = None;
-            *form = None;
             None
         }
-        DialogChoice::Secondary | DialogChoice::None => {
-            *dataset_export = Some(picker);
-            None
-        }
+        DialogChoice::Secondary | DialogChoice::None => None,
     }
 }
 

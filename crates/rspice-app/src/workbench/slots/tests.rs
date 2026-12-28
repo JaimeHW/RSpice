@@ -15,7 +15,6 @@ use rspice_app_design::workbench::app::dialogs::selection::commands::floating::{
 use rspice_app_design::workbench::app::schematic::edit_authority::SchematicEditAuthority;
 use rspice_app_project::workbench::project::workspace_state::LibraryDeletionTarget;
 use rspice_app_results::workbench::docks::inspector::run_details::RunDetailsDialogState;
-use rspice_app_results::workbench::menu_bar::waveform_export::DatasetExportPicker;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::ProjectCloseDestination;
 use rspice_app_simulate::workbench::app::dialogs::plan_removal::PlanRemovalTarget;
 use rspice_app_workbench::workbench::app::dialogs::window_session::WindowWorkflow;
@@ -244,10 +243,7 @@ const DIALOG_GATE: &[DialogRow] = &[
             Some(rspice_app_state::product::AnalysisInstanceId::new());
     }),
     ("dataset_export", |dialogs| {
-        dialogs.results.dataset_export = Some(DatasetExportPicker {
-            format: 0,
-            several_analyses: false,
-        });
+        dialogs.results.dataset_export = Some(Box::default());
     }),
     ("preferences_open", |dialogs| {
         dialogs.settings.preferences_open = true
