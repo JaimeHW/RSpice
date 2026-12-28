@@ -56,13 +56,8 @@ const STIM_ROWS_RESOURCE: &str = "xspice.pspice_d_stim.rows";
 /// time is expanded and never reached, which costs one row.
 const STIM_TIME_EPSILON: Value = 1e-18;
 
-/// Interpreter step budget beyond the emitted-row budget.
-///
-/// A program whose loop body advances time by zero would otherwise spin: the
-/// horizon check never trips because time never moves. The budget converts
-/// that into a diagnostic instead of a hang. It is generous enough that no
-/// time-advancing program reaches it before the row cap does.
-const STIM_STEP_BUDGET_SLACK: usize = 4096;
+/// Bound control-only loops separately from the rows a program may emit.
+const STIM_CONTROL_BUDGET: usize = 4096;
 
 //=============================================================================
 // Program representation
@@ -372,7 +367,12 @@ fn stim_file_error(message: impl Into<String>) -> CmError {
 /// time, absolute or `+` relative to the one before and scaled by the
 /// timescale, then one value character per column, spaces between them
 /// ignored. `*` starts a comment line and `;` a comment.
-fn decode_stimulus_file(text: &str, path: &str, signals: &[&str]) -> CmResult<StimProgram> {
+fn decode_stimulus_file(
+    text: &str,
+    path: &str,
+    signals: &[&str],
+    value_limit: usize,
+) -> CmResult<StimProgram> {
     let error =
         |line: usize, message: String| stim_file_error(format!("'{path}' line {line}: {message}"));
     let mut lines = text
@@ -434,6 +434,18 @@ fn decode_stimulus_file(text: &str, path: &str, signals: &[&str]) -> CmResult<St
         let Some(line) = line.filter(|line| !line.is_empty()) else {
             continue;
         };
+        // Like d_source, retain one timestamp and the selected outputs per
+        // row. Even rows past the transient horizon are decoded here.
+        let requested = instructions
+            .len()
+            .saturating_add(1)
+            .saturating_mul(signals.len().saturating_add(1));
+        crate::resource::ResourceLimitError::ensure(
+            crate::resource::ResourceKind::ExternalDataValues,
+            requested,
+            value_limit,
+        )
+        .map_err(|limit| error(number, limit.to_string()))?;
         let (relative, rest) = match line.strip_prefix('+') {
             Some(rest) => (true, rest.trim_start()),
             None => (false, line),
@@ -615,18 +627,8 @@ fn expand_program(
     let mut previous = None;
     let mut pc = 0usize;
     let mut repeat_stack: Vec<RepeatFrame> = Vec::new();
-    let budget = max_rows.saturating_add(STIM_STEP_BUDGET_SLACK);
-
-    for step in 0..=budget {
-        if step == budget {
-            return Err(stim_program_error(
-                "stimulus program exceeded its interpreter budget without reaching the transient \
-                 stop time; a loop body that advances time by zero cannot terminate",
-            ));
-        }
-        let Some(instruction) = program.instructions.get_mut(pc) else {
-            break;
-        };
+    let mut control_steps = 0;
+    while let Some(instruction) = program.instructions.get_mut(pc) {
         if let Some(at) = instruction.time_mut() {
             let start = repeat_stack.last().map_or(0.0, |frame| frame.start);
             let next = at.resolve(previous, start)?;
@@ -636,6 +638,21 @@ fn expand_program(
             previous = Some(next);
         }
         let time = previous.unwrap_or_default();
+        if matches!(
+            instruction,
+            StimInstruction::Goto { .. }
+                | StimInstruction::Repeat { .. }
+                | StimInstruction::EndRepeat
+        ) {
+            control_steps += 1;
+            if control_steps > STIM_CONTROL_BUDGET {
+                return Err(stim_program_error(
+                    "stimulus exceeded its interpreter budget without emitting a transition",
+                ));
+            }
+        } else {
+            control_steps = 0;
+        }
         match instruction {
             StimInstruction::Drive { bits: pattern, .. } => {
                 bits.clone_from(pattern);
@@ -760,7 +777,7 @@ fn stim_program_param(ctx: &CmContext) -> &str {
 
 /// Row budget for one instance, derived from the engine's resource policy.
 fn stim_max_rows(ctx: &CmContext) -> usize {
-    ctx.resource_limits().max_external_data_values.max(1)
+    ctx.resource_limits().max_external_data_values
 }
 
 /// Expansion horizon.
@@ -814,7 +831,12 @@ fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
     let text =
         data_file::read_to_string_limited(file, ctx.resource_limits().max_external_data_bytes)
             .map_err(|error| stim_file_error(format!("cannot read '{file}': {error}")))?;
-    decode_stimulus_file(&text, file, &signals)
+    decode_stimulus_file(
+        &text,
+        file,
+        &signals,
+        ctx.resource_limits().max_external_data_values,
+    )
 }
 
 fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<DSourceRows>> {
@@ -1008,6 +1030,7 @@ mod tests {
             "TIMESCALE=10\nout\n\n0 0\n1e308 1\n",
             "clock.stim",
             &["out"],
+            4,
         )
         .unwrap_err()
         .to_string();
@@ -1111,6 +1134,39 @@ mod tests {
             message.contains("4-transition resource limit"),
             "unexpected diagnostic: {message}"
         );
+    }
+
+    #[test]
+    fn control_instructions_do_not_consume_transition_slots() {
+        for body in ["P:5000 I:R:1:1 E", "I:R:1:1 G:R:0:1:4999"] {
+            let program = decode_program(&format!("W1 V:A:0:0 {body}")).unwrap();
+            let rows = expand_program(program, 5000.0, 5001).unwrap();
+            assert_eq!(rows.rows.len(), 5001);
+            assert_eq!(rows.rows.last().unwrap().time, 5000.0);
+        }
+        let silent = decode_program("W1 G:R:0:0:-1").unwrap();
+        let error = expand_program(silent, 1.0, 1).unwrap_err();
+        assert!(error.to_string().contains("interpreter budget"), "{error}");
+        let mut ctx = CmContext::new();
+        let mut limits = ctx.resource_limits();
+        limits.max_external_data_values = 0;
+        ctx.set_resource_limits(limits);
+        assert_eq!(stim_max_rows(&ctx), 0);
+        assert!(expand_program(decode_program("W1 V:A:0:0").unwrap(), 1.0, 0).is_err());
+    }
+
+    #[test]
+    fn stimulus_file_budgets_include_times_and_selected_values() {
+        let file = "a b c\n\n0 001\n1 110\n";
+        let decode = |limit| decode_stimulus_file(file, "bus.stim", &["a", "b"], limit);
+        assert_eq!(decode(6).unwrap().instructions.len(), 2);
+        for (limit, line) in [(5, 4), (0, 3)] {
+            let error = decode(limit).unwrap_err().to_string();
+            assert!(
+                error.contains(&format!("line {line}")) && error.contains("external_data_values"),
+                "{error}"
+            );
+        }
     }
 
     #[test]
