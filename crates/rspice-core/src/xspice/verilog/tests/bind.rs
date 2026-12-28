@@ -1,0 +1,147 @@
+//! IEEE 1800-2017 23.11. A bound module uses the target occurrence's scope.
+use super::*;
+
+#[test]
+fn selected_checkers_inherit_each_specialization_without_leaking_to_siblings() {
+    let src = r#"`timescale 1ns/1ns
+module check_word #(parameter W=1, parameter EXPECT=0)
+    (input logic clk, input logic [W-1:0] data);
+    wire ok;
+    assign ok = data == EXPECT;
+    verify_word: assert property (@(posedge clk) ok);
+endmodule
+module lane #(parameter WIDTH=2, parameter VALUE=3)
+    (input logic clk, input logic [WIDTH-1:0] d);
+    wire [WIDTH-1:0] payload;
+    assign payload = d;
+endmodule
+module top;
+    logic clk;
+    logic [1:0] a;
+    logic [4:0] b;
+    lane first(clk,a);
+    lane #(.WIDTH(5), .VALUE(21)) second(clk,b);
+    lane other(clk,2'b00);
+    initial begin
+        clk=0; a=3; b=21;
+        #1 clk=1;
+        #1 clk=0; a=1;
+        #1 clk=1;
+        #1 clk=0; a=3; b=5;
+        #1 clk=1;
+        #1 $finish;
+    end
+endmodule
+bind lane: top.first, top.second check_word #(.W(WIDTH), .EXPECT(VALUE)) audit(.clk, .data(payload));"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let r = testbench(
+            &[("bound.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.errors, 2, "{r:?}");
+        let events = diagnostics(&r)
+            .map(|f| {
+                assert!(f.origin.file.ends_with("bound.sv"));
+                assert!(f.text.contains("verify_word failed"));
+                (f.tick, f.origin.scope.as_str(), f.origin.line)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            events,
+            [(3, "top.first.audit", 6), (5, "top.second.audit", 6)]
+        );
+    }
+}
+
+#[test]
+fn type_and_instance_directives_share_the_target_scope_but_do_not_create_roots() {
+    let src = r#"`timescale 1ns/1ns
+module sense(input logic clk, enabled);
+  active: assert property (@(negedge clk) enabled);
+endmodule
+module dut(input logic clk, enabled);
+endmodule
+module top;
+  logic clk, x;
+  dut a(clk,x);
+  dut b(clk,x);
+  bind a sense selected(.*);
+  initial begin
+    clk=1; x=0;
+    #1 clk=0;
+    #1 $finish;
+  end
+endmodule
+bind dut sense every(.*);"#;
+    for top_module in [None, Some("top".to_string())] {
+        let r = testbench(
+            &[("top.sv", src)],
+            &HdlTestbenchOptions {
+                top_module,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.errors, 3, "{r:?}");
+        let mut scopes = diagnostics(&r)
+            .map(|f| f.origin.scope.as_str())
+            .collect::<Vec<_>>();
+        scopes.sort_unstable();
+        assert_eq!(scopes, ["top.a.every", "top.a.selected", "top.b.every"]);
+    }
+}
+
+#[test]
+fn invalid_targets_collisions_and_active_checkers_are_refused_at_the_directive() {
+    let base = r#"module watch(input logic clk, enabled);
+    prop: assert property (@(posedge clk) enabled);
+endmodule
+module bad(input logic clk, output logic enabled);
+    prop: assert property (@(posedge clk) enabled);
+endmodule
+module dut(input logic clk, enabled);
+    wire occupied;
+endmodule
+module wrong(input logic clk, enabled); endmodule
+module top;
+    logic clk, enabled;
+    dut left(clk, enabled);
+    wrong right(clk, enabled);
+    initial begin clk=0; enabled=1; #1 clk=1; end
+endmodule"#;
+    for (directive, reason) in [
+        ("bind top.absent watch w(.*);", "not found"),
+        ("bind dut: top.right watch w(.*);", "expected `dut`"),
+        ("bind top.left watch occupied(.*);", "duplicate name"),
+        (
+            "bind dut: top.left, top.left watch w(.*);",
+            "duplicate name",
+        ),
+        ("bind top.left bad w(.*);", "digital inputs only"),
+        ("bind top.left watch w(.clk);", "every checker input"),
+        ("bind top.left missing w(.*);", "assertion module"),
+        (
+            "bind top.left watch w(.*); bind top.left.w watch nested(.*);",
+            "below bound instance",
+        ),
+        (
+            "bind top.left watch w(.*); bind watch watch nested(.*);",
+            "below bound instance",
+        ),
+    ] {
+        let report = run_digital_testbench(
+            &[("invalid.sv".into(), format!("{base}\n{directive}"))],
+            &HdlTestbenchOptions {
+                top_module: Some("top".to_string()),
+                ..Default::default()
+            },
+        );
+        let error = report.unwrap_err().to_string();
+        assert!(
+            error.contains("invalid.sv:17") && error.contains(reason),
+            "{directive}: {error}"
+        );
+    }
+}
