@@ -304,12 +304,25 @@ impl SourceRows {
     /// With `z = A^-T c` for the output selector `c`, the transfer
     /// `c^T A^-1 b` from this source's unit excitation `b` is `z^T b`: the
     /// ordinary transpose, never the conjugate.
-    fn transfer(&self, adjoint: &[Complex64]) -> Result<Complex64, SimulationError> {
+    fn transfer(
+        &self,
+        adjoint: &[Complex64],
+        direct: impl FnOnce([usize; 2], Value) -> Result<Complex64, SimulationError>,
+    ) -> Result<Complex64, SimulationError> {
         let at = |row: Option<usize>| {
             row.and_then(|row| adjoint.get(row).copied())
                 .unwrap_or_default()
         };
-        let response = (at(self.positive) - at(self.negative)) * self.scale;
+        let (a, b) = (at(self.positive), at(self.negative));
+        let response = if let (Some(p), Some(n)) = (self.positive, self.negative)
+            && p != n
+            && self.scale != 0.
+            && cancellation(a, b)
+        {
+            direct([p, n], self.scale)?
+        } else {
+            (a - b) * self.scale
+        };
         if !response.is_finite() {
             return Err(SimulationError::Circuit(format!(
                 "Non-finite swept transfer from source '{}'",
@@ -320,16 +333,156 @@ impl SourceRows {
     }
 }
 
+/// Extra work only for a differential drive whose two adjoint voltages
+/// nearly cancel. Reuse the sweep's factors and buffers.
+#[derive(Default)]
+struct DirectTransfer {
+    rhs: Vec<Complex64>,
+    solution: Vec<Complex64>,
+    repeated: std::collections::HashMap<([usize; 2], u64), Complex64>,
+    output_path: Option<Vec<(usize, Complex64)>>,
+}
+
+fn cancellation(a: Complex64, b: Complex64) -> bool {
+    let size = |x: Complex64| x.re.abs().max(x.im.abs());
+    size(a - b) < 1e-7 * size(a).max(size(b))
+}
+
+impl DirectTransfer {
+    fn solve(
+        &mut self,
+        matrix: &mut ComplexMatrix,
+        circuit: &CircuitData,
+        input: [usize; 2],
+        output: [usize; 2],
+        drive: Value,
+    ) -> Result<Complex64, SimulationError> {
+        let key = (input, drive.to_bits());
+        if let Some(&value) = self.repeated.get(&key) {
+            return Ok(value);
+        }
+        let [p, n] = input;
+        self.rhs.resize(circuit.matrix_size(), Complex64::default());
+        self.rhs[p].re = drive;
+        self.rhs[n].re = -drive;
+        matrix
+            .solve_into(&self.rhs, &mut self.solution)
+            .map_err(SimulationError::Solver)?;
+        self.rhs[p].re = 0.;
+        self.rhs[n].re = 0.;
+        let [a, b] = output.map(|i| {
+            i.checked_sub(1)
+                .map_or(Complex64::default(), |row| self.solution[row])
+        });
+        let mut response = a - b;
+        if output[0] != output[1] && cancellation(a, b) {
+            // Both ports can lose their voltage difference. The branch
+            // currents still resolve small drops across series elements.
+            let path = self
+                .output_path
+                .get_or_insert_with(|| impedance_path(circuit, matrix, output));
+            if !path.is_empty() {
+                let mut drop = Complex64::default();
+                let mut scale = 0.;
+                for &(row, z) in path.iter() {
+                    let term = self.solution[row] * z;
+                    scale += term.re.abs().max(term.im.abs());
+                    drop += term;
+                }
+                if scale < a.re.abs().max(a.im.abs()) {
+                    response = drop;
+                }
+            }
+        }
+        self.repeated.insert(key, response);
+        Ok(response)
+    }
+}
+
+/// Read a homogeneous branch equation of the form V(a) − V(b) = Z I.
+/// Any extra controls, coupling terms or other forms disqualify the row.
+fn impedance_step(
+    matrix: &ComplexMatrix,
+    nodes: usize,
+    a: usize,
+    row: usize,
+) -> Option<(usize, Complex64)> {
+    let mut z = Complex64::default();
+    let mut sign = 0.;
+    let mut other = None;
+    for (index, value) in matrix.row_entries(row).ok()? {
+        if value == Complex64::default() {
+            continue;
+        }
+        if index == row {
+            z = -value;
+        } else if index == a && value.im == 0. && value.re.abs() == 1. {
+            sign = value.re;
+        } else if index < nodes && other.is_none() {
+            other = Some((index, value));
+        } else {
+            return None;
+        }
+    }
+    let (b, coefficient) = other?;
+    (coefficient == Complex64::new(-sign, 0.)).then_some((b, z * sign))
+}
+
+/// Walk incident branch rows only. Each sweep point shares one output
+/// path across all drives that need this recovery.
+fn impedance_path(
+    circuit: &CircuitData,
+    matrix: &ComplexMatrix,
+    output: [usize; 2],
+) -> Vec<(usize, Complex64)> {
+    use std::collections::{HashMap, VecDeque};
+    let nodes = circuit.num_nodes();
+    let [Some(from), Some(to)] = output.map(|i| i.checked_sub(1)) else {
+        return Vec::new();
+    };
+    let mut queue = VecDeque::from([from]);
+    let mut previous = HashMap::new();
+    while let Some(a) = queue.pop_front() {
+        let Ok(entries) = matrix.row_entries(a) else {
+            break;
+        };
+        for (row, _) in entries {
+            if !(nodes..nodes + circuit.num_branches()).contains(&row) {
+                continue;
+            }
+            let Some((b, z)) = impedance_step(matrix, nodes, a, row) else {
+                continue;
+            };
+            if b == from || previous.contains_key(&b) {
+                continue;
+            }
+            previous.insert(b, (a, row, z));
+            if b == to {
+                let mut path = Vec::new();
+                let mut node = to;
+                while let Some(&(parent, row, z)) = previous.get(&node) {
+                    path.push((row, z));
+                    node = parent;
+                }
+                return path;
+            }
+            queue.push_back(b);
+        }
+    }
+    Vec::new()
+}
+
 impl Engine {
     /// Run the swept transfer function: the transfer from every independent
     /// source to one output, at every frequency of `frequencies`.
     ///
-    /// One transpose solve per frequency serves every source. The output
+    /// A shared transpose solve serves the sources at each frequency. The output
     /// selector `c` (a unit at the output node, less one at its reference,
     /// or a unit on the output element's branch current) is solved against
     /// the transposed small-signal matrix, and each source's transfer is read
-    /// off that adjoint at the rows the source writes. Each curve equals an
-    /// AC run with that source alone driven at AC 1.
+    /// off that adjoint at the rows the source writes. A current drive whose
+    /// two adjoint voltages nearly cancel reuses the factors for a forward solve.
+    /// Each curve equals an AC run with that source alone driven at AC 1.
     pub fn run_swept_transfer_function_with_abort(
         &self,
         netlist: &Netlist,
@@ -412,6 +565,7 @@ impl Engine {
         }
         let mut workspace = ComplexMatrix::from_real_structure(&matrix);
         let mut adjoint = vec![Complex64::new(0.0, 0.0); size];
+        let mut direct = DirectTransfer::default();
         let mut solve = |circuit: &mut CircuitData,
                          frequency: Value,
                          final_step: bool|
@@ -431,9 +585,24 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
+            direct.output_path = None;
+            direct.repeated.clear();
             sources
                 .iter()
-                .map(|source| source.transfer(&adjoint))
+                .map(|source| {
+                    source.transfer(&adjoint, |input, scale| {
+                        if abort.is_aborted() {
+                            return Err(SimulationError::Aborted);
+                        }
+                        direct.solve(
+                            &mut workspace,
+                            circuit,
+                            input,
+                            [selector_positive, selector_negative],
+                            scale,
+                        )
+                    })
+                })
                 .collect()
         };
         let mut transfers = vec![Vec::with_capacity(frequencies.len()); sources.len()];

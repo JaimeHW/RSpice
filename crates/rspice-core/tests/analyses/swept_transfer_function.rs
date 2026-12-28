@@ -311,6 +311,43 @@ fn swept_current_sources_match_authored_unit_ac_on_a_complex_load() {
 }
 
 #[test]
+fn swept_transfer_keeps_a_tiny_signal_when_both_ports_ride_on_common_mode() {
+    // The two ground legs put 2e18 ohms in parallel with R2. The signal
+    // across the output pair is much smaller than one ULP of either node.
+    let deck = Netlist::parse(
+        "Differential drive\nI1 a b 0 M=2\nI2 b a 0 M=3\n\
+         R1 a u .5\nR1b b u .5\nR2 a c 1e18\nR3 b d 1e18\n\
+         R4 c w .25\nL4b d w .75\nR5 a 0 1e18\nR6 c 0 1e18\n.end\n",
+    )
+    .unwrap();
+    let frequencies = [1., 4.];
+    for (output, reference, current) in [("R4", None, true), ("c", Some("d"), false)] {
+        let result = Engine::default()
+            .run_swept_transfer_function_with_abort(
+                &deck,
+                output,
+                reference,
+                current,
+                &frequencies,
+                &NoAbort,
+            )
+            .unwrap();
+        for (source, drive) in [("I1", -2.), ("I2", 3.)] {
+            let curve = result.sources.iter().find(|s| s.source == source).unwrap();
+            for (&actual, f) in curve.transfer.iter().zip(frequencies) {
+                let z = Complex64::new(0.25, std::f64::consts::TAU * f * 0.75);
+                let i = drive / (1. + 5e18 / 3. + z);
+                let expected = if current { i } else { i * z };
+                assert!(
+                    (actual - expected).norm() <= 1e-10 * expected.norm(),
+                    "{source} at {f} Hz, {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn swept_current_source_rejects_a_nonfinite_unit_response() {
     let netlist = Netlist::parse("overflow\nI1 0 out 0 M=1e308\nR1 out 0 1k\n.end\n").unwrap();
     let error = Engine::default()
