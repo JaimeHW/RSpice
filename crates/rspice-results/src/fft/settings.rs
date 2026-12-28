@@ -134,6 +134,37 @@ pub const SPECTRUM_PADDING: [u32; 4] = [1, 2, 4, 8];
 /// The most records a sheet averages.
 pub const MAX_SPECTRUM_AVERAGES: u32 = 64;
 
+/// The band, in hertz, a spectrum's figures are measured over.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SpectrumBand {
+    pub from: f64,
+    /// Where it ends; `None` is the end of the spectrum.
+    pub to: Option<f64>,
+}
+
+impl SpectrumBand {
+    /// The whole spectrum, DC to Nyquist.
+    pub const WHOLE: Self = Self {
+        from: 0.0,
+        to: None,
+    };
+
+    /// Whether it holds `frequency`.
+    #[must_use]
+    pub fn holds(self, frequency: f64) -> bool {
+        frequency >= self.from && self.to.is_none_or(|to| frequency <= to)
+    }
+
+    /// Whether it starts at a frequency and ends above it.
+    #[must_use]
+    pub fn is_valid(self) -> bool {
+        self.from.is_finite()
+            && self.from >= 0.0
+            && self.to.is_none_or(|to| to.is_finite() && to > self.from)
+    }
+}
+
 /// How the reader set one spectrum sheet.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -162,9 +193,8 @@ pub struct SpectrumSettings {
     pub signal_bins: Option<usize>,
     /// The fundamental, in hertz; `None` is the largest tone.
     pub fundamental: Option<f64>,
-    /// The band, in hertz, the figures are measured over; `None` is DC to
-    /// Nyquist.
-    pub band: Option<(f64, f64)>,
+    /// The band the figures are measured over.
+    pub band: SpectrumBand,
     pub scale: SpectrumScale,
     /// Frequency drawn on a logarithmic axis.
     pub log_frequency: bool,
@@ -187,7 +217,7 @@ impl Default for SpectrumSettings {
             harmonics: 10,
             signal_bins: None,
             fundamental: None,
-            band: None,
+            band: SpectrumBand::WHOLE,
             scale: SpectrumScale::Db,
             log_frequency: false,
             phase: false,
@@ -262,10 +292,8 @@ impl SpectrumSettings {
         {
             return Err(format!("the fundamental {fundamental} is not a frequency"));
         }
-        if let Some((low, high)) = self.band
-            && !(low.is_finite() && high.is_finite() && low >= 0.0 && high > low)
-        {
-            return Err(format!("the band {low} to {high} is empty"));
+        if !self.band.is_valid() {
+            return Err(format!("the band {:?} is empty", self.band));
         }
         Ok(())
     }
@@ -285,7 +313,10 @@ mod tests {
             kaiser_beta: 12.5,
             record: Some((1.0e-3, 2.0e-3)),
             sampling: SpectrumSampling::Rate(1.0e6),
-            band: Some((0.0, 20.0e3)),
+            band: SpectrumBand {
+                from: 10.0,
+                to: None,
+            },
             ..SpectrumSettings::default()
         };
         settings.validate().expect("valid settings");

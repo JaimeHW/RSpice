@@ -7,7 +7,7 @@ use super::data::{
 };
 use super::pipeline::{FftInputError, Resampling};
 use super::window::{KaiserBeta, WindowFunction};
-use rspice_results::fft::settings::SpectrumScale;
+use rspice_results::fft::settings::{SpectrumBand, SpectrumScale};
 use std::sync::Arc;
 use thiserror::Error;
 
@@ -107,9 +107,8 @@ pub struct FftState {
     /// The fundamental the reader named, in hertz; `None` is the largest
     /// tone.
     pub fundamental: Option<f64>,
-    /// The band the figures are measured over, in hertz; `None` is DC to
-    /// Nyquist.
-    pub band: Option<(f64, f64)>,
+    /// The band the figures are measured over.
+    pub band: SpectrumBand,
     /// What the spectrum's ordinate draws.
     pub scale: SpectrumScale,
     /// Frequency on a logarithmic axis.
@@ -147,7 +146,7 @@ impl Default for FftState {
             averages: 1,
             signal_bins: None,
             fundamental: None,
-            band: None,
+            band: SpectrumBand::WHOLE,
             scale: SpectrumScale::Db,
             log_frequency: false,
             phase: false,

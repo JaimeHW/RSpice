@@ -7,20 +7,20 @@
 
 use egui::Ui;
 use rspice_results::fft::settings::{
-    MAX_SPECTRUM_AVERAGES, SPECTRUM_HARMONICS, SPECTRUM_PADDING, SpectrumAmplitude,
+    MAX_SPECTRUM_AVERAGES, SPECTRUM_HARMONICS, SPECTRUM_PADDING, SpectrumAmplitude, SpectrumBand,
     SpectrumResampling, SpectrumSampling, SpectrumScale, SpectrumSettings, SpectrumWindow,
 };
 use rspice_results::fft::window::KaiserBeta;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens;
 use rspice_ui_kit::widgets::{Button, select_value_width, select_with_response};
-use rspice_vocabulary::quantity::engineering::{
-    EngineeringPrecision, format_engineering_value_with, parse_engineering_value,
-};
+use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 use super::super::FftState;
 use super::super::pipeline::{MAX_REFERENCE_RESAMPLE_POINTS, MIN_FFT_SAMPLES};
 use crate::chrome::bars::bar_label;
+use crate::quantity_field::{QuantityField, RowRefusal};
 
 /// Width of the source, window and amplitude selects while the bar has
 /// room: the longest choice of the window's, so the three stand at one
@@ -28,6 +28,8 @@ use crate::chrome::bars::bar_label;
 const SELECT_WIDTH: f32 = 140.0;
 /// Width of a number typed in the bar or the Display menu.
 const NUMBER_WIDTH: f32 = 72.0;
+/// Width of a quantity typed in the Display menu, with its unit.
+const QUANTITY_WIDTH: f32 = 88.0;
 /// The source select's first entry: follow the first voltage plotted.
 const FIRST_PLOTTED: &str = "First plotted voltage";
 /// The gap between two groups of the bar.
@@ -59,6 +61,7 @@ pub fn domain_bar(
     fft: &FftState,
     sources: &[String],
     cursors: RecordCursors,
+    quantities: QuantityPresentationPolicy,
 ) -> Option<SpectrumSettings> {
     let before = fft.settings();
     let mut settings = before.clone();
@@ -99,7 +102,8 @@ pub fn domain_bar(
 
     ui.add_space(GROUP_GAP);
     let held = fft.source_cache.as_ref().map(|source| source.record);
-    display_menu(ui, &mut settings, cursors, held, fold);
+    let frequency = FieldUnit::shown("Hz", quantities);
+    display_menu(ui, &mut settings, cursors, held, fold, &frequency);
     (settings != before && settings.validate().is_ok()).then_some(settings)
 }
 
@@ -222,6 +226,7 @@ fn display_menu(
     cursors: RecordCursors,
     held: Option<(f64, f64)>,
     fold: Fold,
+    frequency: &FieldUnit,
 ) {
     let display = Button::new("Display")
         .menu()
@@ -248,7 +253,7 @@ fn display_menu(
                     }
                     record_rows(ui, settings, cursors, held);
                     sampling_rows(ui, settings);
-                    measurement_rows(ui, settings);
+                    measurement_rows(ui, settings, frequency);
                     drawing_rows(ui, settings);
                 });
         });
@@ -283,19 +288,46 @@ fn record_rows(
     ui.end_row();
     if let Some((start, stop)) = settings.record.as_mut() {
         bar_label(ui, "Start, stop");
-        ui.horizontal(|ui| {
-            if let Some(value) = si_field(ui, "rspice.fft.record.start", Some(*start), "s") {
-                *start = value.unwrap_or(0.0);
+        let unit = FieldUnit::new("s");
+        let in_order = |start: f64, stop: f64| {
+            if start < stop {
+                Ok(())
+            } else {
+                Err("The record has to start before it stops.".to_owned())
             }
-            if let Some(value) = si_field(ui, "rspice.fft.record.stop", Some(*stop), "s") {
-                *stop = value.unwrap_or(*stop);
+        };
+        let mut refused = RowRefusal::default();
+        ui.horizontal(|ui| {
+            let typed = quantity("record.start", "Record start", Some(*start), &unit)
+                .may_be_empty("0 s")
+                .show(ui, |typed| in_order(typed.unwrap_or(0.0), *stop));
+            if let Some(typed) = refused.note(typed) {
+                *start = typed.unwrap_or(0.0);
+            }
+            let typed = quantity("record.stop", "Record stop", Some(*stop), &unit)
+                .show(ui, |typed| in_order(*start, typed.unwrap_or(*stop)));
+            if let Some(Some(typed)) = refused.note(typed) {
+                *stop = typed;
             }
         });
         ui.end_row();
+        refused.in_grid(ui);
     }
 }
 
+/// A field of the Display menu for `value`.
+fn quantity<'a>(
+    id: &str,
+    label: &'a str,
+    value: Option<f64>,
+    unit: &'a FieldUnit,
+) -> QuantityField<'a> {
+    let id = egui::Id::new("rspice.fft").with(id);
+    QuantityField::new(id, label, value, unit, QUANTITY_WIDTH)
+}
+
 fn sampling_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
+    let mut refused = RowRefusal::default();
     bar_label(ui, "Samples");
     ui.horizontal(|ui| {
         let mut mode = match settings.sampling {
@@ -325,14 +357,18 @@ fn sampling_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
                 );
             }
             SpectrumSampling::Rate(rate) => {
-                if let Some(Some(value)) = si_field(ui, "rspice.fft.rate", Some(*rate), "Hz") {
-                    *rate = value;
+                let unit = FieldUnit::new("Hz");
+                let typed = quantity("rate", "Sample rate", Some(*rate), &unit)
+                    .show(ui, |typed| above_zero(typed, "The sample rate", &unit));
+                if let Some(Some(typed)) = refused.note(typed) {
+                    *rate = typed;
                 }
             }
             SpectrumSampling::Auto => {}
         }
     });
     ui.end_row();
+    refused.in_grid(ui);
 
     bar_label(ui, "Resampling");
     ui.horizontal(|ui| {
@@ -372,12 +408,31 @@ fn sampling_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
     ui.end_row();
 }
 
-fn measurement_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
+/// Whether a field takes `typed` for `what`, which stands above zero.
+fn above_zero(typed: Option<f64>, what: &str, unit: &FieldUnit) -> Result<(), String> {
+    if typed.is_none_or(|typed| typed > 0.0) {
+        Ok(())
+    } else {
+        Err(format!("{what} has to be above 0 {}.", unit.symbol()))
+    }
+}
+
+fn measurement_rows(ui: &mut Ui, settings: &mut SpectrumSettings, frequency: &FieldUnit) {
     bar_label(ui, "Fundamental");
-    if let Some(value) = si_field(ui, "rspice.fft.fundamental", settings.fundamental, "Hz") {
-        settings.fundamental = value;
+    let mut refused = RowRefusal::default();
+    let typed = quantity(
+        "fundamental",
+        "Fundamental",
+        settings.fundamental,
+        frequency,
+    )
+    .may_be_empty("largest tone")
+    .show(ui, |typed| above_zero(typed, "The fundamental", frequency));
+    if let Some(typed) = refused.note(typed) {
+        settings.fundamental = typed;
     }
     ui.end_row();
+    refused.in_grid(ui);
 
     bar_label(ui, "Harmonics");
     ui.add_sized(
@@ -409,29 +464,49 @@ fn measurement_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
     ui.end_row();
 
     bar_label(ui, "Band");
+    let mut refused = RowRefusal::default();
+    let check = |band: SpectrumBand| {
+        if band.from < 0.0 {
+            Err(format!(
+                "The band starts at 0 {} or above.",
+                frequency.symbol()
+            ))
+        } else if band.is_valid() {
+            Ok(())
+        } else {
+            Err("The band has to start below its end.".to_owned())
+        }
+    };
     ui.horizontal(|ui| {
-        let (low, high) = settings.band.unwrap_or((0.0, f64::NAN));
-        let low_field = si_field(ui, "rspice.fft.band.low", settings.band.map(|_| low), "Hz");
-        let high_field = si_field(
-            ui,
-            "rspice.fft.band.high",
-            settings.band.map(|_| high),
-            "Hz",
-        );
-        match (low_field, high_field) {
-            (_, Some(None)) => settings.band = None,
-            (_, Some(Some(high))) => settings.band = Some((low.max(0.0), high)),
-            (Some(low), None) if settings.band.is_some() => {
-                settings.band = Some((low.unwrap_or(0.0), high));
-            }
-            _ => {}
+        let band = &mut settings.band;
+        let from = (band.from > 0.0).then_some(band.from);
+        let start = |typed: Option<f64>| SpectrumBand {
+            from: typed.unwrap_or(0.0),
+            to: band.to,
+        };
+        let typed = quantity("band.low", "Band start", from, frequency)
+            .may_be_empty("DC")
+            .show(ui, |typed| check(start(typed)));
+        if let Some(typed) = refused.note(typed) {
+            *band = start(typed);
+        }
+        let end = |to: Option<f64>| SpectrumBand {
+            from: band.from,
+            to,
+        };
+        let typed = quantity("band.high", "Band end", band.to, frequency)
+            .may_be_empty("Nyquist")
+            .show(ui, |typed| check(end(typed)));
+        if let Some(typed) = refused.note(typed) {
+            *band = end(typed);
         }
     })
     .response
     .on_hover_text(
-        "The band the noise, distortion and spurs are counted over; empty is DC to Nyquist",
+        "The band the noise, distortion and spurs are counted over; an empty end is open",
     );
     ui.end_row();
+    refused.in_grid(ui);
 }
 
 fn drawing_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
@@ -449,36 +524,4 @@ fn drawing_rows(ui: &mut Ui, settings: &mut SpectrumSettings) {
         ui.checkbox(&mut settings.phase, "Phase");
     });
     ui.end_row();
-}
-
-/// One quantity typed in engineering notation, its unit beside it, committed
-/// when the field loses focus or the reader presses Enter: `Some(None)` for
-/// an emptied field, `Some(Some(value))` for a number read, `None` while
-/// nothing was committed. The field shows the value as the deck's notation
-/// writes it, `1Meg` and `10u`, so what it shows reads back as itself.
-fn si_field(ui: &mut Ui, id: &str, value: Option<f64>, unit: &str) -> Option<Option<f64>> {
-    let id = ui.make_persistent_id(id);
-    let shown = value.map_or_else(String::new, |value| {
-        format_engineering_value_with(value, EngineeringPrecision::UpTo(6))
-    });
-    let mut text = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| shown.clone());
-    let response = ui.add_sized(
-        [NUMBER_WIDTH, ui.spacing().interact_size.y],
-        egui::TextEdit::singleline(&mut text),
-    );
-    bar_label(ui, unit);
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-        return None;
-    }
-    ui.data_mut(|data| data.remove::<String>(id));
-    if !response.lost_focus() || text == shown {
-        return None;
-    }
-    if text.trim().is_empty() {
-        return Some(None);
-    }
-    parse_engineering_value(&text).ok().map(Some)
 }

@@ -10,6 +10,7 @@ use super::{
 use crate::fft::binary_parts::{
     materialize_binary_parts, normalize_binary_parts, positive_binary_parts,
 };
+use crate::fft::settings::SpectrumBand;
 use crate::fft::window::WindowFunction;
 // =============================================================================
 // Spectrum Analysis
@@ -70,9 +71,9 @@ pub struct SpectrumMeasurement {
     /// The fundamental the reader named, in hertz; `None` takes the largest
     /// tone in the record.
     pub fundamental: Option<f64>,
-    /// The band, in hertz, noise and spurs are measured over and harmonics
-    /// are counted in; `None` is DC to Nyquist.
-    pub band: Option<(f64, f64)>,
+    /// The band noise and spurs are measured over and harmonics are counted
+    /// in.
+    pub band: SpectrumBand,
 }
 
 impl SpectrumMeasurement {
@@ -83,7 +84,7 @@ impl SpectrumMeasurement {
             harmonics,
             signal_bins: None,
             fundamental: None,
-            band: None,
+            band: SpectrumBand::WHOLE,
         }
     }
 }
@@ -225,11 +226,13 @@ impl SpectrumAnalysis {
             .min(fft.fft_size.max(1));
         // A band the reader set ends the series where it ends: harmonics
         // past it are not asked for, so the series inside it is complete.
-        let band = measurement
-            .band
-            .filter(|(low, high)| low.is_finite() && high.is_finite() && high > low);
-        let num_harmonics = match band {
-            Some((_, high)) => num_harmonics.min(((high / fund_freq).floor() as usize).max(1)),
+        let band = if measurement.band.is_valid() {
+            measurement.band
+        } else {
+            SpectrumBand::WHOLE
+        };
+        let num_harmonics = match band.to {
+            Some(to) => num_harmonics.min(((to / fund_freq).floor() as usize).max(1)),
             None => num_harmonics,
         };
         let analyzed_through = num_harmonics.min(max_observable_order);
@@ -326,7 +329,7 @@ impl SpectrumAnalysis {
             SpectrumAnalysisAllocationStage::NoiseLevelBins,
         )?;
         for (idx, point) in fft.points.iter().enumerate().skip(1) {
-            if band.is_some_and(|(low, high)| point.frequency < low || point.frequency > high) {
+            if !band.holds(point.frequency) {
                 continue;
             }
             band_bins += 1;
@@ -1673,7 +1676,10 @@ mod tests {
             &spectrum(&interfered, WindowFunction::BlackmanHarris),
             &SpectrumMeasurement {
                 fundamental: Some(64.0),
-                band: Some((0.0, 1000.0)),
+                band: SpectrumBand {
+                    from: 0.0,
+                    to: Some(1000.0),
+                },
                 ..SpectrumMeasurement::with_harmonics(10)
             },
         )
@@ -1682,7 +1688,10 @@ mod tests {
         let banded = SpectrumAnalysis::measure(
             &fft,
             &SpectrumMeasurement {
-                band: Some((0.0, 200.0)),
+                band: SpectrumBand {
+                    from: 0.0,
+                    to: Some(200.0),
+                },
                 ..SpectrumMeasurement::with_harmonics(10)
             },
         )
@@ -1695,6 +1704,24 @@ mod tests {
         assert!(
             (banded.thd_percent.unwrap() - 1.0).abs() < 0.01,
             "{banded:?}"
+        );
+        // A band that starts above every tone of the record and has no end
+        // holds noise alone, up to Nyquist.
+        let open = SpectrumAnalysis::measure(
+            &fft,
+            &SpectrumMeasurement {
+                band: SpectrumBand {
+                    from: 1000.0,
+                    to: None,
+                },
+                ..SpectrumMeasurement::with_harmonics(10)
+            },
+        )
+        .expect("figures");
+        assert_eq!(open.harmonics.len(), 9);
+        assert!(
+            open.sfdr_db.unwrap() > banded.sfdr_db.unwrap(),
+            "the spurs below the band are left out: {open:?}"
         );
         let explicit = SpectrumAnalysis::measure(
             &fft,

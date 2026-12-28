@@ -201,7 +201,10 @@ mod tests {
             harmonics: 40,
             signal_bins: Some(5),
             fundamental: Some(64.0),
-            band: Some((1.0, 1000.0)),
+            band: SpectrumBand {
+                from: 1.0,
+                to: Some(1000.0),
+            },
             scale: rspice_results::fft::settings::SpectrumScale::Psd,
             log_frequency: true,
             phase: true,

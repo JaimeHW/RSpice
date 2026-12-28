@@ -170,7 +170,9 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         a: state.results.session.cursors.a,
         b: state.results.session.cursors.b,
     };
-    if let Some(settings) = view::domain_bar(ui, &state.analysis.fft_state, &sources, cursors) {
+    let quantities = state.model.preferences.quantity_presentation_policy();
+    let fft = &state.analysis.fft_state;
+    if let Some(settings) = view::domain_bar(ui, fft, &sources, cursors, quantities) {
         keep_settings(state, settings);
     }
     true
