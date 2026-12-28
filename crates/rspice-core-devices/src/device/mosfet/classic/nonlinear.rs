@@ -667,6 +667,11 @@ impl NonlinearDevice for Mosfet {
         matrix.stamp(self.node_source, self.node_gate, -gm);
         matrix.stamp(self.node_source, self.node_source, gss);
         matrix.stamp(self.node_source, self.node_bulk, -gmb);
+        let (column, correction) = self.channel_balance(eval_vds, [gm, gds, gmb, gss]);
+        if correction != 0. {
+            matrix.stamp(self.node_drain, column, correction);
+            matrix.stamp(self.node_source, column, -correction);
+        }
 
         // Stamp equivalent current source
         matrix.stamp_rhs(self.node_drain, -id_eq);

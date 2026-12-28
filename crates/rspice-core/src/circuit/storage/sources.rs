@@ -302,6 +302,9 @@ pub struct VoltageSources {
     constraint_projection: VoltageConstraintProjectionState,
     /// (diode, source) pairs sharing both floating terminals after linking.
     pub(in crate::circuit) diode_pairs: Vec<(usize, usize)>,
+    /// MOS devices with source-referenced independent drives on every
+    /// untied terminal (gate, drain, bulk). None denotes a source tie.
+    pub(in crate::circuit) mos_drives: Vec<(usize, [Option<usize>; 3])>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1183,6 +1186,7 @@ impl VoltageSources {
 
     pub(crate) fn invalidate_constraint_projection(&mut self) {
         self.diode_pairs.clear();
+        self.mos_drives.clear();
         self.constraint_projection = VoltageConstraintProjectionState::Uninitialized;
     }
 

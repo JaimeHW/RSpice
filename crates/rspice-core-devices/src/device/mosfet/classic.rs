@@ -594,6 +594,9 @@ pub(crate) struct MosfetCold {
     /// startup state is pending: the MODEINITJCT seed applies, and an `OFF`
     /// instance holds its zero bias through MODEINITFIX.
     pub(crate) operating_point_startup: Option<OperatingPointStartup>,
+    /// Terminal coordinates and [Vgs, Vds, Vbs] imposed by independent
+    /// sources for an ill-conditioned floating DC bias.
+    held_bias: Option<([Value; 4], [Value; 3])>,
 }
 
 /// The MODEINITFIX bookkeeping of a primed classic MOSFET. Convergence checks
@@ -927,7 +930,7 @@ impl Mosfet {
                 .operating_point_startup = startup;
         } else if let Some(cold) = self.cold.as_deref_mut() {
             cold.operating_point_startup = None;
-            if cold.initial_condition.is_none() {
+            if cold.initial_condition.is_none() && cold.held_bias.is_none() {
                 self.cold = None;
             }
         }

@@ -57,6 +57,73 @@ m1 d g 0 0 nmod w=10u l=1u
 }
 
 #[test]
+fn directly_driven_floating_mos_retains_its_dc_ac_and_noise_bias() {
+    let engine = Engine::default();
+    for (level, kind, vds, vgs, vto, common) in [
+        (1, "NMOS", 1e-9, 1.5, 0.3, 1e3),
+        (2, "PMOS", -0.05, -1.5, -0.3, 1e18),
+        (3, "NMOS", -0.05, 1.5, 0.3, -1e18),
+        (9, "PMOS", 0.05, -1.5, -0.3, 1e18),
+    ] {
+        let sample = |bias| {
+            let netlist = Netlist::parse(&format!(
+                "Floating MOS\nV1 d s {vds} AC 1\nV2 s 0 {bias}\nVG s g {}\n\
+                 M1 d g s s m W=10u L=1u\n.model m {kind}(LEVEL={level} VTO={vto} KP=1m KF=1e-20)\n\
+                 F1 0 out V1 1\nRout out 0 1 noiseless\n.end\n",
+                -vgs
+            ))
+            .unwrap();
+            let (op, report) = engine.run_dc_op_with_report(&netlist).unwrap();
+            let mos = report
+                .entries
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case("m1"))
+                .unwrap();
+            let get = |label: &str| mos.params.iter().find(|(k, _)| *k == label).unwrap().1;
+            let id = get("id");
+            let drive = -op.branch_current_named("V1").unwrap();
+            assert!(
+                (id / drive - 1.).abs() < 1e-8,
+                "MOS{level}: {id} vs {drive} at {bias}"
+            );
+            assert_eq!(get("vds_intrinsic"), vds);
+            assert_eq!(get("vgs_intrinsic"), vgs);
+            assert!((get("power") / (id * vds) - 1.).abs() < 1e-10);
+            let ac = engine.run_ac(&netlist, &[1.]).unwrap();
+            let v1 = ac[0]
+                .branch_names
+                .iter()
+                .position(|b| b.eq_ignore_ascii_case("V1"))
+                .unwrap();
+            let noise = engine
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "out",
+                    None,
+                    "V1",
+                    &[1.],
+                    300.15,
+                    &rspice_core::NoAbort,
+                )
+                .unwrap();
+            [
+                id,
+                get("gm"),
+                get("gds"),
+                ac[0].currents[v1].re,
+                noise[0].output_noise_density,
+            ]
+        };
+        for (actual, expected) in sample(common).into_iter().zip(sample(0.)) {
+            assert!(
+                (actual / expected - 1.).abs() < 1e-8,
+                "MOS{level}: {actual} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn diode_report_is_consistent_with_shockley_equation() {
     let deck = "\
 * diode op report

@@ -397,11 +397,35 @@ impl Mosfet {
         if node == 0 { 0.0 } else { voltages[node - 1] }
     }
 
+    #[doc(hidden)]
+    pub fn hold_terminal_bias(&mut self, bias: Option<([Value; 4], [Value; 3])>) {
+        if bias.is_some() {
+            self.cold.get_or_insert_with(Default::default).held_bias = bias;
+        } else if let Some(cold) = self.cold.as_deref_mut() {
+            cold.held_bias = None;
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn held_branch_voltages_at(&self, voltages: &[Value]) -> Option<[Value; 3]> {
+        let (anchor, bias) = self.cold.as_deref()?.held_bias?;
+        let terminals = [
+            self.node_drain,
+            self.node_gate,
+            self.node_source,
+            self.node_bulk,
+        ];
+        (anchor == terminals.map(|node| Self::terminal_voltage(voltages, node))).then_some(bias)
+    }
+
     #[inline]
     pub(in crate::device::mosfet::classic) fn branch_voltages(
         &self,
         voltages: &[Value],
     ) -> (Value, Value, Value) {
+        if let Some([vgs, vds, vbs]) = self.held_branch_voltages_at(voltages) {
+            return (vgs, vds, vbs);
+        }
         let vd = Self::terminal_voltage(voltages, self.node_drain);
         let vg = Self::terminal_voltage(voltages, self.node_gate);
         let vs = Self::terminal_voltage(voltages, self.node_source);

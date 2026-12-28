@@ -181,6 +181,38 @@ impl CircuitData {
                 }
             }
         });
+        if dc_drops.is_some() {
+            for &(index, _) in &self.voltage_sources.mos_drives {
+                let mos = &self.mosfets.devices[index];
+                let Some([vg, vd, vb]) = mos.held_branch_voltages_at(solution) else {
+                    continue;
+                };
+                let Some(entry) = entries.get_mut(&mos.name) else {
+                    continue;
+                };
+                for (label, value) in [
+                    (OpLabel::INTRINSIC_VGS, vg),
+                    (OpLabel::INTRINSIC_VDS, vd),
+                    (OpLabel::INTRINSIC_VGD, vg - vd),
+                    (OpLabel::INTRINSIC_VBS, vb),
+                    (OpLabel::INTRINSIC_VBD, vb - vd),
+                    (OpLabel::INTRINSIC_VGB, vg - vb),
+                ] {
+                    if !value.is_finite() {
+                        return Err(format!(
+                            "device '{}' has no finite {} observation at its intrinsic nodes",
+                            mos.name,
+                            label.as_str()
+                        ));
+                    }
+                    if let Some((_, v)) =
+                        entry.params.iter_mut().find(|(k, _)| *k == label.as_str())
+                    {
+                        *v = value;
+                    }
+                }
+            }
+        }
         error.map_or(Ok(()), Err)
     }
 }

@@ -55,7 +55,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| {
-            circuit.seed_diode_voltage_rows(rhs);
+            circuit.seed_dc_terminal_voltage_rows(rhs);
             self.try_stamp_static_probe_nonlinear_devices_for_dc(circuit, probe, rhs, solution)
         });
         if let Err(error) = result {
@@ -231,7 +231,7 @@ impl Engine {
         }
         let dc = matches!(analysis, crate::xspice::AnalysisType::DcOp);
         if dc {
-            circuit.hold_diode_drives(solution, |row, _| rhs[row]);
+            circuit.hold_dc_terminal_drives(solution, |row, _| rhs[row]);
         }
         self.update_operating_point_nonlinear(circuit, matrix.team(), solution);
         if static_probe {
@@ -251,7 +251,7 @@ impl Engine {
             &mut tails,
         );
         if dc {
-            circuit.release_diode_drives();
+            circuit.release_dc_terminal_drives();
         }
         stamped?;
         let shared = circuit.shares_module_rows();
@@ -345,7 +345,7 @@ impl Engine {
         junction_gmin: Value,
         scale: Value,
     ) {
-        circuit.hold_diode_drives(solution, |_, value| value * scale);
+        circuit.hold_dc_terminal_drives(solution, |_, value| value * scale);
         self.update_device_states_for_operating_point(
             circuit,
             team,
@@ -356,7 +356,7 @@ impl Engine {
                 junction_gmin,
             },
         );
-        circuit.release_diode_drives();
+        circuit.release_dc_terminal_drives();
     }
 
     #[inline]

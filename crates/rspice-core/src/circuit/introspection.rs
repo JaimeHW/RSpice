@@ -1185,7 +1185,7 @@ impl CircuitData {
     /// A runtime Verilog-A instance is evaluated once more for its entry,
     /// which `reads_module` can say nobody reads.
     pub(crate) fn device_op_report_for_solution(
-        &self,
+        &mut self,
         solution: &[Value],
         drops: &DcVoltageDrops,
         #[cfg_attr(not(feature = "veriloga"), allow(unused_variables))]
@@ -1195,10 +1195,12 @@ impl CircuitData {
         self.add_electronic_load_entries(&mut report, solution)?;
         self.add_nport_entries(&mut report, solution)?;
         self.replace_jfet_report_currents(&mut report, solution, None)?;
-        self.replace_mosfet_report_currents(&mut report, solution, None)?;
-        self.apply_veriloga_terminal_meters(&mut report, solution)?;
-        self.add_conductive_power_observations(&mut report, solution, true)?;
-        self.add_intrinsic_voltage_observations(&mut report, solution, Some(drops))?;
+        self.with_dc_terminal_drives(solution, |held| {
+            held.replace_mosfet_report_currents(&mut report, solution, None)?;
+            held.apply_veriloga_terminal_meters(&mut report, solution)?;
+            held.add_conductive_power_observations(&mut report, solution, true)?;
+            held.add_intrinsic_voltage_observations(&mut report, solution, Some(drops))
+        })?;
         #[cfg(feature = "veriloga-builtins-base")]
         self.add_generated_veriloga_outputs(&mut report, solution);
         #[cfg(feature = "veriloga")]
@@ -1924,7 +1926,7 @@ impl CircuitData {
 
         // Nonlinear devices
         self.diodes.link_all(matrix);
-        self.link_diode_drives();
+        self.link_dc_terminal_drives();
         self.bjts.link_all(matrix);
         for bjt in &mut self.bjts.devices {
             bjt.resolve_mna_rbi_branch(num_nodes);

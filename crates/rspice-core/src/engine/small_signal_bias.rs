@@ -289,7 +289,7 @@ impl Engine {
         circuit.refresh_jiles_atherton_inductances(&bias);
         // Only a DC bias is held. A transient-state linearization brings
         // its own junction voltages.
-        circuit.hold_diode_drives(&bias, |_, value| value);
+        circuit.hold_dc_terminal_drives(&bias, |_, value| value);
         Self::prepare_small_signal_state(&mut circuit, &bias)?;
         Ok(SmallSignalBias {
             circuit,

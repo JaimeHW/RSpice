@@ -99,6 +99,19 @@ impl Mosfet {
             self.body_source_junction_linearization_cached(op.eval_vbs, cache_matches);
         let (_, _, gbd, ieq_bd) =
             self.body_drain_junction_linearization_cached(op.eval_vds, op.eval_vbs, cache_matches);
+        if let Some([vgs, vds, vbs]) = self.held_branch_voltages_at(solution) {
+            let channel = if self.polarity() * op.eval_vds < 0.0 {
+                id_eq + gm * (vgs - vds) + gss * vds + gmb * (vbs - vds)
+            } else {
+                id_eq + gm * vgs + gds * vds + gmb * vbs
+            };
+            return Ok(self.report_branch_currents(
+                channel,
+                ieq_bs + gbs * self.body_source_diode_voltage(vbs),
+                ieq_bd + gbd * self.body_drain_diode_voltage(vds, vbs),
+                displacement,
+            ));
+        }
         let currents = self.report_branch_currents(
             id_eq + gds * vd + gm * vg - gss * vs + gmb * vb,
             ieq_bs + gbs * self.body_source_diode_voltage(vb - vs),
@@ -200,6 +213,36 @@ impl Mosfet {
         }
     }
 
+    /// The channel is invariant to a shift of all terminals. Rounding the
+    /// dependent slope once would inject the row sum times the common bias.
+    /// Supply its low part as a separate stamp on the intrinsic source.
+    pub(super) fn channel_balance(
+        &self,
+        vds: Value,
+        [gm, gds, gmb, gss]: [Value; 4],
+    ) -> (NodeId, Value) {
+        if self
+            .cold
+            .as_deref()
+            .is_none_or(|cold| cold.held_bias.is_none())
+        {
+            return (0, 0.);
+        }
+        let (mut sum, mut tail) = (gss, 0.);
+        for slope in [-gds, -gm, -gmb] {
+            let next = sum + slope;
+            let z = next - sum;
+            tail += (sum - (next - z)) + (slope - z);
+            sum = next;
+        }
+        let column = if self.polarity() * vds < 0.0 {
+            self.node_drain
+        } else {
+            self.node_source
+        };
+        (column, sum + tail)
+    }
+
     fn stamp_direct_operating_point(
         &self,
         matrix: &mut StaticMatrix,
@@ -255,6 +298,20 @@ impl Mosfet {
         }
         if let Some(idx) = self.indices.sb {
             matrix.stamp_direct(idx, -gmb);
+        }
+        let (column, correction) = self.channel_balance(eval_vds, [gm, gds, gmb, gss]);
+        if correction != 0. {
+            let (dd, sd) = if column == self.node_drain {
+                (self.indices.dd, self.indices.sd)
+            } else {
+                (self.indices.ds, self.indices.ss)
+            };
+            if let Some(idx) = dd {
+                matrix.stamp_direct(idx, correction);
+            }
+            if let Some(idx) = sd {
+                matrix.stamp_direct(idx, -correction);
+            }
         }
 
         // Stamp RHS
@@ -318,6 +375,7 @@ impl Mosfet {
             (self.node_gate, gm),
             (self.node_source, -gss),
             (self.node_bulk, gmb),
+            self.channel_balance(vds, [gm, gds, gmb, gss]),
         ] {
             if column == 0 || value == 0. {
                 continue;

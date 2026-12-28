@@ -360,7 +360,19 @@ impl CircuitData {
                 }
             };
         }
-        sample!(&self.mosfets.devices, d, []);
+        for mos in &self.mosfets.devices {
+            let value =
+                if dc_bias && let Some([vgs, vds, vbs]) = mos.held_branch_voltages_at(solution) {
+                    // The source is a local reference, eliminating the common
+                    // voltage before multiplying currents by terminal voltages.
+                    let [id, ig, _, ib] = mos.reported_currents_at(solution, [0.; 5])?;
+                    id * vds + ig * vgs + ib * vbs
+                } else {
+                    conductive_power(mos, solution, self.num_nodes(), &[])
+                        .map_err(|error| format!("device '{}': {error}", mos.name))?
+                };
+            powers.insert(&mos.name, value);
+        }
         sample!(&self.bsim3v3.devices, d, [d.node_charge_deficit]);
         sample!(&self.bsim4v8.devices, d, [d.node_charge_deficit]);
         sample!(

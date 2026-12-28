@@ -1553,12 +1553,13 @@ impl CircuitData {
         }
     }
 
-    /// Only a source on the junction itself fixes its bias. A series
-    /// resistance, for example, puts the diode on a different node.
-    pub(super) fn link_diode_drives(&mut self) {
+    /// Link only independent drives directly on intrinsic terminals.
+    /// A lead resistance, for example, puts the device on a different node.
+    pub(super) fn link_dc_terminal_drives(&mut self) {
         let sources = &mut self.voltage_sources;
         sources.diode_pairs.clear();
-        if self.diodes.is_empty() || sources.is_empty() {
+        sources.mos_drives.clear();
+        if (self.diodes.is_empty() && self.mosfets.is_empty()) || sources.is_empty() {
             return;
         }
         let mut floating = std::collections::HashMap::new();
@@ -1576,13 +1577,37 @@ impl CircuitData {
                 sources.diode_pairs.push((index, source));
             }
         }
+        for (index, mos) in self.mosfets.devices.iter().enumerate() {
+            let s = mos.node_source;
+            if s == 0
+                || mos.node_drain == s
+                || !matches!(mos.level, 1..=3 | 9)
+                || mos.uses_legacy_bsim()
+            {
+                continue;
+            }
+            let nodes = [mos.node_gate, mos.node_drain, mos.node_bulk];
+            let drivers = nodes.map(|p| floating.get(&(p.min(s), p.max(s))).copied());
+            if nodes
+                .into_iter()
+                .zip(drivers)
+                .all(|(p, src)| p == s || src.is_some())
+            {
+                sources.mos_drives.push((index, drivers));
+            }
+        }
     }
 
     /// A nonlinear observation without the linear assembly still needs
     /// the prescribed voltage rows, normally supplied by the DC stamp.
-    pub(crate) fn seed_diode_voltage_rows(&self, rhs: &mut [Value]) {
+    pub(crate) fn seed_dc_terminal_voltage_rows(&self, rhs: &mut [Value]) {
         let sources = &self.voltage_sources;
-        for &(_, source) in &sources.diode_pairs {
+        let diode = sources.diode_pairs.iter().map(|&(_, source)| source);
+        let mos = sources
+            .mos_drives
+            .iter()
+            .flat_map(|&(_, drivers)| drivers.into_iter().flatten());
+        for source in diode.chain(mos) {
             rhs[self.num_nodes + sources.branch_indices[source] - 1] = sources.dc_values[source];
         }
     }
@@ -1590,31 +1615,70 @@ impl CircuitData {
     /// Supply the very same voltage to the limiter, Jacobian, and candidate
     /// model update. The equivalent current remains I(V) - G(V) V since
     /// the linear solve still includes the independent source's equation.
-    pub(crate) fn hold_diode_drives(
+    pub(crate) fn hold_dc_terminal_drives(
         &mut self,
         solution: &[Value],
         drive: impl Fn(usize, Value) -> Value,
     ) {
         let sources = &self.voltage_sources;
+        let imposed = |p, source: usize| {
+            let row = self.num_nodes + sources.branch_indices[source] - 1;
+            let value = drive(row, sources.dc_values[source]);
+            if sources.node_pos[source] == p {
+                value
+            } else {
+                -value
+            }
+        };
         for &(index, source) in &sources.diode_pairs {
             let diode = &mut self.diodes.devices[index];
             let (p, n) = (diode.node_anode, diode.node_cathode);
             let (a, b) = (solution[p - 1], solution[n - 1]);
-            let row = self.num_nodes + sources.branch_indices[source] - 1;
-            let value = drive(row, sources.dc_values[source]);
-            let vd = if sources.node_pos[source] == p {
-                value
-            } else {
-                -value
-            };
+            let vd = imposed(p, source);
             diode.hold_terminal_voltage(DcVoltageDrops::improves(a, b, vd).then_some(([a, b], vd)));
+        }
+        for &(index, drivers) in &sources.mos_drives {
+            let mos = &mut self.mosfets.devices[index];
+            let (g, d, s, b) = (
+                mos.node_gate,
+                mos.node_drain,
+                mos.node_source,
+                mos.node_bulk,
+            );
+            let anchor = [d, g, s, b].map(|n| solution[n - 1]);
+            let vs = anchor[2];
+            let mut needed = false;
+            let mut consistent = true;
+            let bias = std::array::from_fn(|i| {
+                let p = [g, d, b][i];
+                let v = solution[p - 1];
+                let drop = drivers[i].map_or(0., |source| imposed(p, source));
+                needed |= drop != 0. && DcVoltageDrops::needs_resolution(v, vs);
+                consistent &= (v - vs - drop).abs() <= 64. * Value::EPSILON * v.abs().max(vs.abs());
+                drop
+            });
+            mos.hold_terminal_bias((needed && consistent).then_some((anchor, bias)));
         }
     }
 
-    pub(crate) fn release_diode_drives(&mut self) {
+    pub(crate) fn release_dc_terminal_drives(&mut self) {
         for &(index, _) in &self.voltage_sources.diode_pairs {
             self.diodes.devices[index].hold_terminal_voltage(None);
         }
+        for &(index, _) in &self.voltage_sources.mos_drives {
+            self.mosfets.devices[index].hold_terminal_bias(None);
+        }
+    }
+
+    pub(crate) fn with_dc_terminal_drives<T>(
+        &mut self,
+        solution: &[Value],
+        read: impl FnOnce(&Self) -> T,
+    ) -> T {
+        self.hold_dc_terminal_drives(solution, |_, value| value);
+        let result = read(self);
+        self.release_dc_terminal_drives();
+        result
     }
 
     /// Update all nonlinear devices with current solution
