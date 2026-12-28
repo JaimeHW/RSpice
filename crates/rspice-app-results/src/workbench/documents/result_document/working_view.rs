@@ -96,6 +96,10 @@ pub(crate) struct QuickViewBinding {
     /// a marker sits on its signal only while the signal is drawn, so the
     /// markers are drawn from the view again, and nothing else.
     remark: bool,
+    /// The sheet a marker or a note of the view found no curve on: each
+    /// sheet draws the curves of its own analyses, so on another they are
+    /// drawn from the view again.
+    unplaced: Option<super::ResultViewer>,
 }
 
 impl QuickViewBinding {
@@ -1710,6 +1714,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         settle(state);
     }
     let runs = state.model.simulation.retained.runs.revision();
+    let viewer = state.results.session.viewer;
     let Some(document) = state.model.workspace.content.visualization_document(view) else {
         return;
     };
@@ -1729,7 +1734,10 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         binding.runs == runs || (binding.signals.is_some() && binding.signals == signals)
     });
     if drawn.is_some_and(|binding| {
-        binding.generation == generation && binding.retake.is_none() && !binding.remark
+        binding.generation == generation
+            && binding.retake.is_none()
+            && !binding.remark
+            && binding.unplaced.is_none_or(|sheet| sheet == viewer)
     }) {
         let results = &mut *state.results;
         if let Some(binding) = results.working_view.as_deref_mut() {
@@ -2059,6 +2067,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
     // that is not drawn has nothing to sit on. One drawn before on the same
     // signal sits where it sat while its signal is drawn, so a change of the
     // view builds no models for the markers it left alone.
+    let mut unplaced = false;
     let mut anchored = Vec::with_capacity(markers.len());
     for marker in markers {
         let held = anchors
@@ -2066,7 +2075,12 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
             .filter(|(_, anchor)| anchor.trace.source_name == marker.signal);
         let sits = match held {
             Some(held) => marker.drawn.then(|| held.clone()),
-            None => super::waves::source_waveform_anchor_in(state, marker.index, &marker.signal),
+            None => {
+                let sits =
+                    super::waves::source_waveform_anchor_in(state, marker.index, &marker.signal);
+                unplaced |= sits.is_none();
+                sits
+            }
         };
         let Some((analysis, anchor)) = sits else {
             continue;
@@ -2090,7 +2104,10 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         .filter_map(|(index, key, pane_id, annotation, trace)| {
             let trace: Vec<_> = trace.iter().collect();
             super::notes::document_note((view, pane_id, key), &annotation, &trace, |trace| {
-                super::waves::source_waveform_anchor_in(state, index, trace_signal(trace))
+                let stands =
+                    super::waves::source_waveform_anchor_in(state, index, trace_signal(trace));
+                unplaced |= stands.is_none();
+                stands
             })
         })
         .collect();
@@ -2118,6 +2135,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         redraw: false,
         retake: None,
         remark: false,
+        unplaced: unplaced.then_some(viewer),
     }));
 }
 
