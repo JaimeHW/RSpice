@@ -317,6 +317,56 @@ fn a_base_marker_reads_the_analytic_differences() {
     }
 }
 
+/// The difference between two places on X reads in the axis' own unit on
+/// either scale: a time or a resistance on a decade axis is no frequency, and
+/// a frequency follows Frequency display on a linear axis too.
+#[test]
+fn a_difference_on_x_reads_in_the_axis_unit_on_either_scale() {
+    use rspice_results_ui::waves::cursor_values::{x_delta, x_separation};
+    use rspice_ui_kit::plot::XScale;
+    use rspice_vocabulary::quantity::{FrequencyDisplay, QuantityPresentationPolicy};
+    let mut state = host_on(damped_run());
+    let mut models = strip(&mut state).as_ref().clone();
+    let model = &mut models[0];
+    let hertz = QuantityPresentationPolicy::default();
+    let radians = QuantityPresentationPolicy {
+        frequency_display: FrequencyDisplay::RadiansPerSecond,
+        ..hertz
+    };
+    for scale in [XScale::Linear, XScale::Log10] {
+        model.x_scale = scale;
+        for (unit, a, b, policy, delta, separation) in [
+            (
+                "s",
+                1.0e-3,
+                2.5e-3,
+                hertz,
+                "1.500 ms",
+                "1.500 ms  (666.7 Hz)",
+            ),
+            (
+                "s",
+                1.0e-3,
+                2.5e-3,
+                radians,
+                "1.500 ms",
+                "1.500 ms  (4.189 krad/s)",
+            ),
+            ("Ohm", 1.0e3, 1.0e4, radians, "9.000 kOhm", "9.000 kOhm"),
+            ("Hz", 1.0e3, 2.0e3, hertz, "1.000 kHz", "1.000 kHz"),
+            ("Hz", 1.0e3, 2.0e3, radians, "6.283 krad/s", "6.283 krad/s"),
+        ] {
+            model.x_unit = unit.to_owned();
+            assert_eq!(x_delta(model, a, b, 4, policy), delta, "{unit} {scale:?}");
+            assert_eq!(
+                x_separation(model, a, b, 4, policy),
+                separation,
+                "{unit} {scale:?}"
+            );
+        }
+    }
+}
+
 /// A marker on a sine's zero crossing reads 0 on the Markers row, as the
 /// trace's own row reads it there, not the floating point's 122.5 aV, and
 /// the difference from it reads alike on both rows.

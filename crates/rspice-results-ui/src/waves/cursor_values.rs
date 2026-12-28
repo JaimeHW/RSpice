@@ -149,28 +149,19 @@ pub fn x_separation(
     significant_digits: usize,
     quantity_policy: QuantityPresentationPolicy,
 ) -> String {
-    // The separation reads at the reader's digits like the A and B beside
-    // it: "1.000 ms  (1.000 kHz)" at four digits.
-    let dx = b - a;
-    match model.x_scale {
-        XScale::Linear if model.x_unit == "s" => {
-            let span = fmt_column_reading(dx, "s", significant_digits);
-            if dx == 0.0 {
-                span
-            } else {
-                format!(
-                    "{span}  ({})",
-                    frequency_text(1.0 / dx.abs(), significant_digits, quantity_policy)
-                )
-            }
-        }
-        XScale::Log10 => frequency_text(dx, significant_digits, quantity_policy),
-        _ => fmt_column_reading(dx, &model.x_unit, significant_digits),
+    let span = x_delta(model, a, b, significant_digits, quantity_policy);
+    let rate = (model.x_unit == "s")
+        .then(|| x_reciprocal(model, a, b, significant_digits, quantity_policy))
+        .flatten();
+    match rate {
+        Some(rate) => format!("{span}  ({rate})"),
+        None => span,
     }
 }
 
 /// The separation between the cursors alone, as the table's Δ column reads
-/// it; 1/Δx has its own cell beside it.
+/// it: in the unit the A and B beside it are in, whatever the axis' scale.
+/// 1/Δx has its own cell beside it.
 pub fn x_delta(
     model: &StripModel,
     a: f64,
@@ -178,11 +169,7 @@ pub fn x_delta(
     significant_digits: usize,
     quantity_policy: QuantityPresentationPolicy,
 ) -> String {
-    let dx = b - a;
-    match model.x_scale {
-        XScale::Log10 => frequency_text(dx, significant_digits, quantity_policy),
-        XScale::Linear => fmt_column_reading(dx, &model.x_unit, significant_digits),
-    }
+    model.format_x(b - a, significant_digits, quantity_policy)
 }
 
 /// 1/Δx, the number a period or a spacing is measured for: a frequency for a
