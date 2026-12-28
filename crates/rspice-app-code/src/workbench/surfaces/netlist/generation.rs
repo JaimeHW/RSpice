@@ -169,8 +169,23 @@ fn refresh(cx: &mut Cx<'_, SourceFeature>) {
         .is_some_and(|previous| previous != key);
     cx.model.netlist_artifacts.current_generation_input_digest = Some(key);
     if authoritative_input_changed {
-        rspice_app_runs::workbench::preflight::invalidate(
-            &mut cx.runs.preflight,
+        let code = crate::workbench::framework::run_view::RunCodeFacts {
+            veriloga_compilation: crate::workbench::slots::veriloga_compilation_in(
+                &cx.state.source_editing,
+            ),
+            manual_deck: None,
+        };
+        let mut host = crate::workbench::framework::run_view::RunView::new(
+            &mut *cx.model,
+            &mut *cx.runs,
+            &mut *cx.wb,
+            &*cx.platform,
+            &mut cx.peers,
+            code,
+            cx.commands,
+        );
+        rspice_app_runs::workbench::preflight::settle_after_edit(
+            &mut host,
             cx.handles.run_controller,
         );
         cx.model.invalidate_source_evidence();

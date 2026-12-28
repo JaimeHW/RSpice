@@ -144,9 +144,10 @@ pub struct PreflightOutcome {
     /// When something did, the verdict describes inputs nobody will dispatch,
     /// and the prepared run was not retained.
     pub current: bool,
-    /// Whether everything the run reads still stands as it did at the press:
-    /// an edit that drops no run, such as one to the rules, moves it too.
-    pub inputs_stand: bool,
+    /// The first input the run reads that no longer stands as it did at the
+    /// press, named for the reader: an edit that drops no run, such as one
+    /// to the rules, moves one too. `None` where every one stands.
+    pub moved: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -342,6 +343,12 @@ impl SimulationController {
         })
     }
 
+    /// The first input the pipeline in flight froze that the session no
+    /// longer holds as it was, named for the reader.
+    pub(crate) fn preflight_moved_in(&self, state: &impl RunHost) -> Option<&'static str> {
+        self.preflight.as_ref()?.identity.run_set_moved_in(state)
+    }
+
     /// Stop the pipeline in flight. Its worker stops at the next part, rule,
     /// section, stage boundary, deck or abort point, and its verdict is
     /// dropped. A design check it had finished is kept for
@@ -384,7 +391,7 @@ impl SimulationController {
         };
         let pending = self.preflight.take()?;
         let current = pending.generation == self.retained_run_generation;
-        let inputs_stand = pending.identity.run_set_moved_in(state).is_none();
+        let moved = pending.identity.run_set_moved_in(state);
         // Sent before the verdict, so it is here when the verdict is.
         let design_check = pending.design_check.try_recv().ok().flatten();
         let Some(WorkerReport { local, verdict }) = report else {
@@ -406,7 +413,7 @@ impl SimulationController {
                 local: None,
                 verdict,
                 current,
-                inputs_stand,
+                moved,
             });
         };
         let verdict = match verdict {
@@ -446,7 +453,7 @@ impl SimulationController {
             }),
             verdict,
             current,
-            inputs_stand,
+            moved,
         })
     }
 }

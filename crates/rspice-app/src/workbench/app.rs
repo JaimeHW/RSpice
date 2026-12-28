@@ -37,8 +37,9 @@ const CONTEXT_LONG_PRESS_MOVE_TOLERANCE_POINTS: f32 = 9.0;
 /// canvas, dock, or modal ownership in the same egui frame.
 ///
 /// Individual workflows still invalidate at their commit boundary where
-/// practical. This key is the final authority that prevents an otherwise
-/// valid edit path from leaving a prepared run or preflight receipt behind.
+/// practical. This key catches an edit that did not, so that no finished
+/// check outlives the drawing or the test it checked; a check under way
+/// compares its own inputs when it ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FrameSimulationInput {
     topology_version: u64,
@@ -175,7 +176,10 @@ impl RSpiceApp {
 
     fn invalidate_simulation_preflight_after_frame_edit(&mut self, before: &FrameSimulationInput) {
         if FrameSimulationInput::capture(&self.state) != *before {
-            self.invalidate_simulation_preflight();
+            rspice_app_runs::workbench::preflight::settle_after_edit(
+                &mut self.state,
+                &mut self.simulation_controller,
+            );
         }
     }
 

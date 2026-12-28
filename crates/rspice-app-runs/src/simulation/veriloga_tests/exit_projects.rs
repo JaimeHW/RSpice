@@ -877,7 +877,7 @@ fn check_deck(state: &mut RunTestHost) -> (SimulationController, PreflightVerdic
     let deadline = std::time::Instant::now() + RUN_LIMIT;
     loop {
         if let Some(outcome) = controller.poll_preflight(state) {
-            assert!(outcome.current && outcome.inputs_stand);
+            assert!(outcome.current && outcome.moved.is_none());
             return (controller, outcome.verdict);
         }
         assert!(std::time::Instant::now() < deadline);

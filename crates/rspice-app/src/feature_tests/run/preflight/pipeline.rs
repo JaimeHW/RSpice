@@ -305,6 +305,79 @@ fn an_edit_while_the_engine_builds_queues_nothing_and_stales_what_the_pass_found
     an_edit_at_a_stage_queues_nothing_and_stales_what_the_pass_found(HeldStage::EngineChecking);
 }
 
+/// A check goes on while nothing its run reads has moved, and a change that
+/// does stop it is named. The generated netlist is on screen, whose page
+/// builds it again for any change to the project: the first, to the series
+/// new resistors take their values from, is none of the run's.
+#[test]
+fn a_check_stops_only_for_a_change_in_what_its_run_reads() {
+    use crate::feature_tests::replay::Replay;
+    use egui::{Key, Modifiers};
+
+    let app = super::startup::in_a_block(super::startup::rc(), &["R1", "C1"]);
+    let mut replay = Replay::of(app).sized(egui::vec2(1600.0, 1000.0));
+    replay.app.state.workbench.activate(Workspace::Netlist);
+    rspice_app_code::workbench::documents::netlist_document::show_generated_deck(
+        &mut replay.app.state.model,
+        &mut replay.app.state.code.netlist,
+        &mut replay.app.state.workbench,
+    );
+    replay.frames(Vec::new());
+    // Press Run, make `edit` while the run is prepared, and draw until the
+    // press has come to a run or to a refusal, which is returned.
+    let mut pressed_then = |edit: fn(&mut AppState)| {
+        let app = &mut replay.app;
+        let runs = app.state.model.simulation.retained.runs.len();
+        let release = app
+            .simulation_controller
+            .hold_next_preflight_worker(HeldStage::Preparing);
+        replay.key(Key::F5, Modifiers::NONE);
+        while replay.app.state.runs.preflight.checking.is_none() {
+            replay.frame(Vec::new());
+        }
+        replay.app.await_preflight_stage(HeldStage::Preparing);
+        edit(&mut replay.app.state);
+        for _ in 0..3 {
+            replay.frame(Vec::new());
+        }
+        release.send(()).expect("the worker waits where it is held");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+        loop {
+            replay.frame(Vec::new());
+            let refused = (replay.app.state.model.log_buffer.entries())
+                .map(|entry| entry.message.clone())
+                .find(|message| message.starts_with("Run did not start"));
+            let retained = &replay.app.state.model.simulation.retained.runs;
+            if refused.is_some() || retained.len() > runs {
+                return refused;
+            }
+            assert!(std::time::Instant::now() < deadline, "the press ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    };
+
+    let refused = pressed_then(|state| {
+        let content = &mut state.model.workspace.content;
+        assert_ne!(
+            content.standard_value_series,
+            rspice_vocabulary::quantity::ESeries::E96
+        );
+        content.standard_value_series = rspice_vocabulary::quantity::ESeries::E96;
+    });
+    assert_eq!(refused, None);
+
+    let refused = pressed_then(|state| {
+        state.model.sim_setup.reference_pvt.temperature_celsius = 85.0;
+    });
+    assert_eq!(
+        refused.as_deref(),
+        Some(
+            "Run did not start: The simulation setup changed while the check ran. \
+             Nothing was run. Press Run again."
+        )
+    );
+}
+
 /// A second Run press while the design is as the pass in flight froze it
 /// joins that pass: one worker prepares one run, and it is queued once.
 #[test]

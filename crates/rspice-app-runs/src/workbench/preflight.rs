@@ -54,6 +54,21 @@ pub fn invalidate(
     controller.clear_prepared_run();
 }
 
+/// Drop what a finished check authorised where an edit, known only by the
+/// traces it left, may have moved what the run reads: a frame that changed
+/// the drawing or the test, or a generated netlist whose inputs moved.
+///
+/// A check under way goes on. The inputs it captured at the press are all a
+/// run reads, and compared with the session's when it ends they say whether
+/// it still stands; what moves none of them, such as a page that draws the
+/// design again once the press has read it, does not stop it. A run it
+/// authorised that stands by the same comparison is kept too.
+pub fn settle_after_edit(state: &mut impl RunHost, controller: &mut SimulationController) {
+    if state.runs().preflight.checking.is_none() && !controller.retained_run_is_current(state) {
+        invalidate(&mut state.runs_mut().preflight, controller);
+    }
+}
+
 /// Check Design: the configured design, walked from the simulation root,
 /// with every schematic of the project's own libraries it never reaches.
 pub fn check_design(host: &mut impl RunHost) -> Result<rspice_design::drc::DrcResult, String> {
@@ -172,9 +187,9 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
         }
         // A Run of a plan nobody has edited picks its analysis from the
         // drawing's sources, and says so. A choice that changes the plan is
-        // a plan edit, and the frame that makes an edit drops every check
-        // started in it, so the run is asked for again and starts on the next
-        // frame, against the plan as chosen.
+        // a plan edit, which drops what an earlier check authorised, so the
+        // run is asked for again and starts on the next frame, against the
+        // plan as chosen.
         if let Some(result) = first_run::choose_first_analysis(state.model_mut()) {
             let (choice, changed) = match result {
                 Ok(choice) => choice,
@@ -218,12 +233,15 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
         // The design has moved since that pass's press, so its verdict will
         // authorize nothing, and a press that joined it would be lost with
         // it. It stops, and this press checks the design as it stands.
+        let moved = controller
+            .preflight_moved_in(state)
+            .unwrap_or(UNNAMED_CHANGE);
         state.runs_mut().preflight.checking = None;
         controller.cancel_preflight();
         state.model_mut().record(
             LogSeverity::Info,
             LogSource::Studio,
-            "Check started again: the design changed while it was checked.".to_owned(),
+            format!("Check started again: {moved} changed while the check ran."),
         );
     }
     // A check a stopped pass finished describes the design this press
@@ -576,7 +594,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         local,
         verdict,
         current: retained,
-        inputs_stand,
+        moved,
     }) = controller.poll_preflight(&*state)
     else {
         return;
@@ -607,7 +625,7 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
         }) => (report, publish_design_check(state, design_check)),
         None => (pressed, true),
     };
-    let design_stands = design_stands && inputs_stand;
+    let design_stands = design_stands && moved.is_none();
     let mut converters = Vec::new();
     match verdict {
         PreflightVerdict::Blocked => {}
@@ -687,7 +705,8 @@ pub fn poll(state: &mut impl RunHost, controller: &mut SimulationController) {
             // prepared from has moved: it authorizes nothing now.
             controller.clear_prepared_run();
         }
-        conclude_stale(state.model_mut(), report, inputs_at_press, queue);
+        let moved = moved.unwrap_or(UNNAMED_CHANGE);
+        conclude_stale(state.model_mut(), report, inputs_at_press, queue, moved);
     }
 }
 
@@ -716,21 +735,30 @@ fn stopped_line(why: &str, queue: bool) -> String {
     }
 }
 
+/// What changed under a check when nothing it captured names it: an edit
+/// that dropped the run itself.
+const UNNAMED_CHANGE: &str = "the design";
+
 /// A pass whose run is no longer the one retained: its findings are
 /// published against the inputs it checked, and nothing is authorized or
 /// queued. The report is not retained — whatever moved the run has already
-/// said what the session's report is.
+/// said what the session's report is. `moved` names what changed.
 fn conclude_stale(
     model: &mut Model,
     mut report: PreflightReport,
     inputs_at_press: Option<crate::product::ContentDigest>,
     queue: bool,
+    moved: &str,
 ) {
     report.prepared = None;
     if let Some(inputs_at_press) = inputs_at_press {
         model.publish_dispatch_diagnostics_against(&report, inputs_at_press);
     }
-    report_stopped(model, "the design changed while it was checked", queue);
+    report_stopped(
+        model,
+        &format!("{moved} changed while the check ran"),
+        queue,
+    );
 }
 
 /// Say, in one notice, that the pass a press of Run or Check started

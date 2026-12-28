@@ -255,6 +255,45 @@ fn f5_with_the_caret_in_stop_time_runs_what_the_field_shows() {
     assert_eq!(planned_stop(&replay.app), "100n");
 }
 
+/// One press of Run runs the drawing with the value being typed in the
+/// inspector: the field takes it, and the change it makes to the drawing does
+/// not stop the check the press starts.
+#[test]
+fn one_press_runs_the_value_being_typed_in_the_inspector() {
+    let mut replay = analyses_page();
+    let state = &mut replay.app.state;
+    let resistor = |state: &crate::workbench::app_state::AppState| {
+        let parts = &state.model.schematic.document().components;
+        let part = parts
+            .iter()
+            .find(|part| part.kind == ComponentType::Resistor)
+            .expect("the resistor");
+        (part.id, part.value.clone())
+    };
+    let (id, _) = resistor(state);
+    state.workbench.activate(Workspace::Design);
+    let editor = &mut state.model.schematic.session.editor;
+    editor.selection.select_only_component(id);
+    replay.frames(Vec::new());
+    type_into(&mut replay, "Resistance, \u{3a9}", "47");
+    replay.key(Key::F5, Modifiers::NONE);
+
+    let started = Instant::now();
+    loop {
+        replay.frame(Vec::new());
+        let state = &replay.app.state;
+        let said = format!("{:?}{:?}", state.model.notices, state.workbench.toasts);
+        assert!(!said.contains("Run did not start"), "{said}");
+        let runs = &state.model.simulation.retained.runs;
+        if (runs.iter()).any(|run| run.lifecycle == SimulationRunLifecycle::Completed) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(300), "no run ended");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(resistor(&replay.app.state).1, "47");
+}
+
 #[test]
 fn the_run_control_with_the_caret_in_stop_time_runs_what_the_field_shows() {
     let mut replay = analyses_page();
