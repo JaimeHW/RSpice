@@ -6528,6 +6528,50 @@ fn xyce_edge_replay(deck: &str) -> TransientResult {
     result
 }
 
+#[test]
+fn opposing_instances_preserve_the_small_current_before_and_after_an_edge() {
+    let models = ModelFile::new(
+        "opposing",
+        r#"`timescale 1fs/1fs
+module steady(p);
+  inout p; electrical p; parameter real amp=0;
+  analog I(p)<+ -amp;
+endmodule
+module switched(p);
+  inout p; electrical p; parameter real amp=0; reg q=0;
+  initial #(64'd1000000000) q=1;
+  analog I(p)<+ -amp*q;
+endmodule"#,
+    );
+    for amps in [
+        ["1m", "1e20", "-1e20"],
+        ["1e20", "1m", "-1e20"],
+        ["1e20", "-1e20", "1m"],
+    ] {
+        let mut deck = format!(
+            "* cancelling currents\n.va \"{}\"\nRa a 0 1k\nRb b 0 1k\n",
+            models.deck_path()
+        );
+        for (i, amp) in amps.into_iter().enumerate() {
+            deck += &format!("Xa{i} a steady amp={amp}\nXb{i} b switched amp={amp}\n");
+        }
+        deck += ".options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n";
+        let trace = xyce_edge_replay(&deck);
+        for (node, switched) in [("a", false), ("b", true)] {
+            let v = trace
+                .try_voltage_waveform(trace.node_index_named(node).unwrap())
+                .unwrap();
+            for (&t, &voltage) in trace.time.iter().zip(v) {
+                let expected = if switched && t <= 1e-6 { 0.0 } else { 1.0 };
+                assert!(
+                    (voltage - expected).abs() < 1e-8,
+                    "{amps:?} {node} {t:e}: {voltage}"
+                );
+            }
+        }
+    }
+}
+
 /// A stepped drive also moves its resistive tap instantaneously. The RC and
 /// RL responses and an independent ramp still need their full LTE checks.
 #[test]

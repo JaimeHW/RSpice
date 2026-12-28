@@ -3539,14 +3539,20 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         let mut rhs = vec![0.0; size];
+        let mut tails = crate::device::veriloga::StampRemainders::default();
         for host in &circuit.mixed_signal_hosts {
             if host
-                .add_discrete_read_step(accepted, &mut rhs, circuit.diodes.is_empty())
+                .add_discrete_read_step(
+                    accepted,
+                    |row, value| tails.add(row, &mut rhs[row], value),
+                    circuit.diodes.is_empty(),
+                )
                 .is_none()
             {
                 return Ok(None);
             }
         }
+        tails.finish(&mut rhs);
         if rhs.iter().all(|&v| v == 0.0) {
             return Ok(None);
         }

@@ -6194,7 +6194,7 @@ impl MixedSignalHost {
     pub(crate) fn add_discrete_read_step(
         &self,
         accepted: &[f64],
-        rhs: &mut [f64],
+        mut add: impl FnMut(usize, f64),
         allow_time: bool,
     ) -> Option<()> {
         if !self.analog.is_instantaneous_drive(allow_time) {
@@ -6231,7 +6231,7 @@ impl MixedSignalHost {
                 .try_stamp_with_mode(
                     accepted,
                     |_, _, _| {},
-                    |row, value| rhs[row] += if right { value } else { -value },
+                    |row, value| add(row, if right { value } else { -value }),
                     rspice_veriloga::vm::VerilogAEvaluationMode::StaticDaeProbe,
                 )
                 .ok()?;

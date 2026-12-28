@@ -2000,16 +2000,18 @@ impl CircuitData {
                     crate::device::veriloga::VerilogAEvaluationMode::StaticDaeProbe
                 }
             };
+            let mut tails = crate::device::veriloga::StampRemainders::default();
             veriloga_devices.try_stamp_all_with_mode(
                 voltages,
                 |row, col, value| matrix.add(row, col, value),
                 |index, value| {
                     if let Some(slot) = rhs.get_mut(index) {
-                        *slot += value;
+                        tails.add(index, slot, value);
                     }
                 },
                 evaluation_mode,
             )?;
+            tails.finish(rhs);
         }
         Ok(())
     }

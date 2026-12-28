@@ -596,6 +596,7 @@ impl Trial<'_> {
         solution: &[Value],
         weight: Value,
     ) -> Result<(), SimulationError> {
+        let mut tails = crate::device::veriloga::StampRemainders::default();
         self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
         for index in self.participants.iter() {
@@ -614,12 +615,13 @@ impl Trial<'_> {
                 },
                 |row, value| {
                     if let Some(slot) = rhs.get_mut(row) {
-                        *slot += weight * value;
+                        tails.add(row, slot, weight * value);
                     }
                 },
             );
             named(host, stamped)?;
         }
+        tails.finish(rhs);
         Ok(())
     }
 
@@ -720,6 +722,8 @@ impl Trial<'_> {
     ) -> Result<Vec<Value>, SimulationError> {
         let mut action = vec![0.0; solution.len()];
         let mut rhs = vec![0.0; solution.len()];
+        let mut action_tails = crate::device::veriloga::StampRemainders::default();
+        let mut rhs_tails = crate::device::veriloga::StampRemainders::default();
         self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
         for index in self.participants.iter() {
@@ -730,14 +734,14 @@ impl Trial<'_> {
                 pass,
                 |row, col, value| {
                     if let (Some(slot), Some(voltage)) = (action.get_mut(row), solution.get(col)) {
-                        *slot += value * voltage;
+                        action_tails.add(row, slot, value * voltage);
                     } else {
                         bad_matrix = true;
                     }
                 },
                 |row, value| {
                     if let Some(slot) = rhs.get_mut(row) {
-                        *slot += value;
+                        rhs_tails.add(row, slot, value);
                     } else {
                         bad_rhs = true;
                     }
@@ -751,6 +755,8 @@ impl Trial<'_> {
                 )));
             }
         }
+        action_tails.finish(&mut action);
+        rhs_tails.finish(&mut rhs);
         for (value, rhs) in action.iter_mut().zip(rhs) {
             *value -= rhs;
             if !value.is_finite() {
