@@ -62,8 +62,8 @@ fn planned(e: &Engineer) -> SpDialogState {
 }
 
 /// An S-parameter analysis added from the catalogue as the plan's only
-/// enabled analysis, its form open on the Analyses page with its Touchstone
-/// export turned off.
+/// enabled analysis, its form open on the Analyses page. It exports no
+/// Touchstone file until the reader asks for one.
 fn s_parameter_analysis(e: &mut Engineer) {
     let id = insert_analysis_instance(
         &mut crate::workbench::features::cx(&mut e.replay.app),
@@ -90,11 +90,7 @@ fn s_parameter_analysis(e: &mut Engineer) {
             .expect("an analysis disables");
     }
     e.setup_page("Analyses");
-    e.press("Touchstone export", Role::CheckBox);
-    assert!(
-        !planned(e).touchstone_export,
-        "the form turned the export off"
-    );
+    assert!(!planned(e).touchstone_export);
 }
 
 /// Every coefficient of the two-port matrix the run kept, as magnitudes at
@@ -162,6 +158,38 @@ fn an_s_parameter_run_measures_the_ports_the_schematic_places() {
 
     let run = e.run();
     assert_the_pads_matrix(kept_matrix(&run));
+}
+
+/// A run that exports Touchstone files writes them to a folder of its own
+/// beside the project, under the project's name.
+#[test]
+fn a_touchstone_export_lands_beside_the_project_in_its_runs_folder() {
+    let folder =
+        std::env::temp_dir().join(format!("rspice-touchstone-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).expect("the project's folder");
+    let mut engineer = Engineer::new_project("exported ports");
+    let e = &mut engineer;
+    e.top_sheet();
+    t_pad(e);
+    ports_on_the_pad(e);
+    s_parameter_analysis(e);
+    e.press("Touchstone export", Role::CheckBox);
+    assert!(planned(e).touchstone_export, "the form asks for the export");
+    let state = &mut e.replay.app.state;
+    assert!(
+        state.save_project_to_path(&folder.join("pad.rspiceproj")),
+        "{:?}",
+        state.prompt_text()
+    );
+
+    let run = e.run();
+    let name = format!("pad_run{:04}", run.id);
+    let file = folder.join(&name).join(format!("{name}_sp01.s2p"));
+    let text = std::fs::read_to_string(&file)
+        .unwrap_or_else(|error| panic!("{}: {error}", file.display()));
+    assert!(text.contains("[Version] 2.0"), "{text}");
+    let _ = std::fs::remove_dir_all(folder);
 }
 
 /// A sheet that places no RF port is measured at the ports the form names:

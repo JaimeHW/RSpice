@@ -1,7 +1,7 @@
 //! Captured automatic export settings authenticated with prepared execution.
 
 use super::{PreparationError, PreparationStage};
-use crate::netlist_preparation::dependencies::execution_current_directory;
+use crate::netlist_preparation::dependencies::absolute_source_identity;
 use rspice_simulation_contract::sp_draft::{SpDialogState, SpPlacedPort};
 use rspice_vocabulary::canonical::{CanonicalWriter, content_digest};
 use rspice_vocabulary::product::ContentDigest;
@@ -81,6 +81,9 @@ impl TouchstoneExportPolicy {
         }
     }
 
+    /// The file the run `run_id` writes its analysis `analysis_idx` to: in
+    /// the run's own folder, so a run of many corners or trials leaves one
+    /// folder beside the design and not a file for each point.
     pub fn output_path(
         &self,
         run_id: u64,
@@ -95,13 +98,14 @@ impl TouchstoneExportPolicy {
         else {
             return None;
         };
-        let mut file_name = output_stem.clone();
+        let run = run_folder_name(output_stem, run_id);
+        let mut file_name = run.clone();
         file_name.push(format!(
-            "_run{run_id:04}_sp{:02}.s{}p",
+            "_sp{:02}.s{}p",
             analysis_idx.max(1),
             num_ports.max(2)
         ));
-        Some(output_directory.join(file_name))
+        Some(output_directory.join(run).join(file_name))
     }
 
     pub fn encode(&self, writer: &mut CanonicalWriter) {
@@ -119,6 +123,14 @@ impl TouchstoneExportPolicy {
             }
         }
     }
+}
+
+/// The name of the folder the run `run_id` of the design `stem` writes its
+/// files to.
+fn run_folder_name(stem: &std::ffi::OsStr, run_id: u64) -> OsString {
+    let mut name = stem.to_owned();
+    name.push(format!("_run{run_id:04}"));
+    name
 }
 
 fn exact_path_digest(path: &Path) -> ContentDigest {
@@ -150,10 +162,17 @@ fn exact_path_digest(path: &Path) -> ContentDigest {
     }
 }
 
+/// What a run of the design kept in `design_file` exports of the S-parameter
+/// analysis `dialog` describes, and where.
+///
+/// # Errors
+///
+/// Settings that do not read, and an export of a design not saved yet, which
+/// has no folder to write it to.
 pub fn touchstone_export_policy_for_dialog(
     dialog: &SpDialogState,
     schematic: &impl AsRef<rspice_design::schematic::document::SchematicDocument>,
-    source_path: Option<&Path>,
+    design_file: Option<&Path>,
 ) -> Result<TouchstoneExportPolicy, PreparationError> {
     let ports = rspice_design::rf_ports::rf_ports(schematic);
     let placed = ports
@@ -177,39 +196,70 @@ pub fn touchstone_export_policy_for_dialog(
         return Ok(TouchstoneExportPolicy::disabled());
     }
 
-    let (directory, stem) = touchstone_output_prefix(source_path)?;
+    let (directory, stem) = touchstone_output_prefix(design_file)?;
     TouchstoneExportPolicy::enabled(config.touchstone_version, directory, stem)
 }
 
-fn touchstone_output_prefix(
-    source_path: Option<&Path>,
-) -> Result<(PathBuf, OsString), PreparationError> {
-    let current = execution_current_directory()?;
-    let Some(source) = source_path else {
-        return Ok((current, OsString::from("untitled")));
-    };
+/// What a design with no name of its own is called in a file it writes.
+const UNTITLED: &str = "untitled";
 
-    let absolute = if source.is_absolute() {
-        source.to_path_buf()
-    } else {
-        current.join(source)
+/// The folder and the name the files of a run of the design in `design_file`
+/// are written under. The browser writes no folder: each file is a download,
+/// known by its name.
+fn touchstone_output_prefix(
+    design_file: Option<&Path>,
+) -> Result<(PathBuf, OsString), PreparationError> {
+    let named = |file: &Path| {
+        file.file_stem()
+            .filter(|stem| !stem.is_empty())
+            .map_or_else(|| OsString::from(UNTITLED), OsString::from)
     };
-    let directory = absolute
+    if cfg!(target_arch = "wasm32") {
+        let stem = design_file.map_or_else(|| OsString::from(UNTITLED), named);
+        return Ok((PathBuf::from("."), stem));
+    }
+    let Some(file) = design_file else {
+        return Err(PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            NO_FOLDER,
+        ));
+    };
+    let file = absolute_source_identity(file)?;
+    let folder = file
         .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| current.clone());
-    let directory = directory.canonicalize().unwrap_or(directory);
-    let stem = absolute
-        .file_stem()
-        .filter(|stem| !stem.is_empty())
-        .map(OsString::from)
-        .unwrap_or_else(|| OsString::from("untitled"));
-    Ok((directory, stem))
+        .ok_or_else(|| PreparationError::new(PreparationStage::AnalysisPlan, NO_FOLDER))?;
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.into());
+    Ok((folder, named(&file)))
 }
+
+/// Why a design not saved yet exports no Touchstone file, and what to do.
+const NO_FOLDER: &str = "The Touchstone files go into the design's folder, and the design is not \
+                         saved yet. Save the project first.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A design not saved yet has no folder, and its export is refused
+    /// before the run rather than written where the program was started. The
+    /// same design without the export runs.
+    #[test]
+    fn an_export_of_a_design_not_saved_yet_is_refused() {
+        let schematic = rspice_design::schematic::document::SchematicDocument::default();
+        let mut dialog = SpDialogState::default();
+        assert_eq!(
+            touchstone_export_policy_for_dialog(&dialog, &schematic, None).unwrap(),
+            TouchstoneExportPolicy::disabled()
+        );
+        dialog.touchstone_export = true;
+        assert_eq!(
+            touchstone_export_policy_for_dialog(&dialog, &schematic, None)
+                .unwrap_err()
+                .message(),
+            "The Touchstone files go into the design's folder, and the design is not saved yet. \
+             Save the project first."
+        );
+    }
 
     #[test]
     fn automatic_export_identity_is_derived_from_the_exact_output_prefix() {

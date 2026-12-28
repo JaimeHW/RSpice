@@ -532,6 +532,8 @@ struct CheckInput {
     /// every source that follows a stimulus.
     stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary,
     data_root: Option<std::path::PathBuf>,
+    /// The project's file, which the design's includes are read beside.
+    project_file: Option<std::path::PathBuf>,
     /// The Touchstone files the project's S-parameter blocks may name.
     touchstone_files: rspice_model_library::ModelCatalog,
     #[cfg(target_arch = "wasm32")]
@@ -571,6 +573,7 @@ fn check_input(model: &Model, catalog: &ConfigurationSetCatalog) -> Result<Check
             .project
             .data_root()
             .map(std::path::Path::to_path_buf),
+        project_file: workspace.content.project.path.clone(),
         touchstone_files: model.model_library_manager.catalog().of_touchstone_files(),
         #[cfg(target_arch = "wasm32")]
         sealed: rspice_simulation::model_sources::seal_catalog_execution_sources(
@@ -615,7 +618,7 @@ fn check(input: CheckInput) -> Result<(), String> {
     }
     dependencies::expand_generated_dependencies_with_sealed_sources(
         &generated.netlist,
-        root.current_file(),
+        input.project_file.as_deref().or(root.current_file()),
         &input.include_search,
         {
             #[cfg(target_arch = "wasm32")]

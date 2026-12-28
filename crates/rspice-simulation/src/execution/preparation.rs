@@ -48,9 +48,6 @@ pub struct RunPreparationInputs<'a, R, A> {
     pub design_management: &'a rspice_design_model::design_management::DesignManagementCatalog,
     pub configuration_sets: &'a rspice_design::configuration_set::ConfigurationSetCatalog,
     pub source_data: NetlistSourceData<'a>,
-    /// The file the open schematic was loaded from, which task preparation
-    /// resolves the schematic's relative references against.
-    pub schematic_file: Option<&'a Path>,
     /// The open schematic's topology revision, which a manual deck's run is
     /// recorded against.
     pub schematic_topology_revision: u64,
@@ -162,6 +159,23 @@ pub struct ManualSourceInputs<'a> {
     /// A deck the project keeps as text, which has no file: its include
     /// lines read the files kept with it.
     pub stored: Option<StoredDeckInputs<'a>>,
+}
+
+impl ManualSourceInputs<'_> {
+    /// The file whose folder and name the run's own files take: the deck's,
+    /// or, for a deck the project keeps as text, the one it would be in the
+    /// project's folder. `None` for a deck with no file in a project not
+    /// saved yet.
+    fn output_file(
+        &self,
+        project: &rspice_project_contract::ProjectDescriptor,
+    ) -> Option<std::path::PathBuf> {
+        match (self.origin, self.stored) {
+            (Some(origin), _) => Some(origin.to_path_buf()),
+            (None, Some(stored)) => Some(project.data_root()?.join(stored.name)),
+            (None, None) => None,
+        }
+    }
 }
 
 /// A deck the project keeps as text: its name, and the files kept with it by
@@ -309,6 +323,11 @@ where
             ),
         ));
     }
+    // Where the files the test names are read from and written to.
+    let design_file = inputs.project.design_file(root_schematic.current_file());
+    let design_folder = design_file
+        .and_then(Path::parent)
+        .filter(|folder| !folder.as_os_str().is_empty());
     let hierarchy = rspice_design::hierarchy::HierarchySource::from_execution_projection(
         inputs.libraries,
         &execution_projection,
@@ -402,7 +421,7 @@ where
         inputs.analysis,
         &plan,
         inputs.imported_transient_checkpoints,
-        inputs.schematic_file,
+        design_file,
     )
     .map_err(|errors| PreparationError::new(PreparationStage::AnalysisPlan, errors.join("; ")))?;
     let design_nets = std::sync::Arc::new(
@@ -647,7 +666,7 @@ where
         .with_explicit_search(export.is_some_and(|(_, explicit)| explicit));
     let (expanded_netlist, sealed_source_dependencies) = expand_generated_dependencies_mapped(
         &netlist,
-        root_schematic.current_file(),
+        design_file,
         &include_search,
         Some(&sealed_models),
         export.map(|(limits, _)| (&mut expansion, limits)),
@@ -697,19 +716,12 @@ where
         &measurement_references,
         inputs.execution_limits(),
     )?;
-    // The files the design's `.LOADBIAS` cards name, from beside its root
-    // sheet as the operating-point form's field reads its file. A card on a
-    // block's sheet sets the block's own nodes, as LTspice reads one inside
-    // a subcircuit.
+    // The files the design's `.LOADBIAS` cards name, from its folder as the
+    // operating-point form's field reads its file. A card on a block's sheet
+    // sets the block's own nodes, as LTspice reads one inside a subcircuit.
     if let Some(loads) = crate::preparation::bias_files::read_loads(
         &netlist,
-        &|name| {
-            crate::preparation::bias_files::read_beside(
-                name,
-                root_schematic.current_file(),
-                "design",
-            )
-        },
+        &|name| crate::preparation::bias_files::read_beside(name, design_file, "design"),
         inputs.execution_limits(),
         abort,
     )? {
@@ -721,10 +733,10 @@ where
         }
         netlist = loads.joined(&netlist);
     }
-    // The files the design's code models read, from beside its root sheet.
+    // The files the design's code models read, from the design's folder.
     let data_files = crate::data_files::PreparedDataFiles::capture_with_hdl(
         &netlist,
-        root_schematic.current_file().and_then(Path::parent),
+        design_folder,
         std::iter::once(&project_veriloga_runtimes).chain(corner_veriloga_runtimes.sets()),
         inputs.execution_limits(),
         abort,
@@ -744,10 +756,11 @@ where
     // the snapshot that seals it: a million devices take seconds to flatten.
     let hierarchy = inputs.executable_hierarchy(&netlist, abort)?;
     reject_unresolved_models_in(&hierarchy.parsed, &hierarchy.flattened)?;
-    // A `.WAVE` file lands beside the root sheet, which a run in the browser does not have.
+    // A `.WAVE` file lands in the design's folder, which a run in the browser does not have.
+    let output_folder = source_directory(design_file);
     crate::netlist_preparation::wave_files::refuse_unwritable(
         &hierarchy.parsed,
-        source_directory(root_schematic.current_file()).as_deref(),
+        output_folder.as_deref(),
     )?;
     PreparationError::check_abort(abort)?;
     let project_model_sources = prepared_project_model_sources_of(inputs.models, &hierarchy)?;
@@ -770,7 +783,7 @@ where
     let mut advisories = generated.warnings;
     advisories.extend(crate::data_files::bridge_file_advice(
         &netlist,
-        root_schematic.current_file().and_then(Path::parent),
+        design_folder,
         inputs.execution_limits(),
         abort,
     )?);
@@ -789,7 +802,7 @@ where
         &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.testbench,
         tasks.iter().map(PreparedTask::queued_analysis),
-        root_schematic.current_file(),
+        design_file,
     )?;
     let reference_temperature_celsius =
         crate::netlist_preparation::stated_temperature_celsius(&hierarchy.parsed);
@@ -849,7 +862,7 @@ where
             execution_limits: inputs.execution_limits(),
             measurement_references,
             data_files,
-            hdl_deck_directory: source_directory(root_schematic.current_file()),
+            hdl_deck_directory: output_folder,
             intent: SimulationRunIntent::SimulateRunSet,
             simulation_plan_id: Some(plan.plan_id()),
             project_revision: inputs.project.revision().get(),
@@ -1213,9 +1226,11 @@ fn prepare_manual_deck_reading<R, A>(
         }
     })?;
     // A `.WAVE` file lands beside the deck, which a run in the browser does not have.
+    let output_file = manual.output_file(inputs.project);
+    let output_folder = source_directory(output_file.as_deref());
     crate::netlist_preparation::wave_files::refuse_unwritable(
         &hierarchy.parsed,
-        source_directory(origin).as_deref(),
+        output_folder.as_deref(),
     )?;
     let deck_outputs = super::DeckOutputs::of(&hierarchy.parsed);
     reject_unresolved_models_in(&hierarchy.parsed, &hierarchy.flattened)?;
@@ -1334,7 +1349,7 @@ fn prepare_manual_deck_reading<R, A>(
         &plan_sparameter_draft(inputs.analysis.sim_setup),
         inputs.analysis.testbench,
         tasks.iter().map(PreparedTask::queued_analysis),
-        origin,
+        output_file.as_deref(),
     )?;
     // What the deck its author wrote states.
     let stated = super::snapshot::stated_facts(&[source]);
@@ -1345,7 +1360,7 @@ fn prepare_manual_deck_reading<R, A>(
             execution_limits: inputs.execution_limits(),
             measurement_references,
             data_files,
-            hdl_deck_directory: source_directory(origin),
+            hdl_deck_directory: output_folder,
             intent: SimulationRunIntent::ManualDeck,
             simulation_plan_id: None,
             project_revision: inputs.project.revision().get(),
@@ -1511,10 +1526,10 @@ fn attach_family_members(
     Ok(())
 }
 
-/// The directory of a run's source, where its relative HDL file paths
-/// resolve, as `rspice run` resolves them beside its deck and as the run's
-/// Touchstone export is written: `None` for a source not saved to a file,
-/// whose paths resolve against the working directory.
+/// The folder of a run's source, the deck's file or the design's, where its
+/// relative HDL file paths resolve, as `rspice run` resolves them beside its
+/// deck, and where the files it writes go: `None` for a source not saved to
+/// a file, whose HDL paths resolve against the working directory.
 pub(crate) fn source_directory(source: Option<&Path>) -> Option<std::path::PathBuf> {
     let directory = source?
         .parent()
@@ -1530,7 +1545,7 @@ pub fn touchstone_export_policy<'a>(
     dialog: &rspice_simulation_contract::sp_draft::SpDialogState,
     schematic: &rspice_design::schematic::document::SchematicDocument,
     tasks: impl IntoIterator<Item = &'a QueuedAnalysis>,
-    source_path: Option<&Path>,
+    design_file: Option<&Path>,
 ) -> Result<TouchstoneExportPolicy, PreparationError> {
     if !tasks
         .into_iter()
@@ -1542,7 +1557,7 @@ pub fn touchstone_export_policy<'a>(
     crate::preparation::touchstone::touchstone_export_policy_for_dialog(
         dialog,
         schematic,
-        source_path,
+        design_file,
     )
 }
 
@@ -1750,7 +1765,6 @@ mod tests {
                     None,
                     rspice_design::stimulus_library::library::StimulusLibrary::empty(),
                 ),
-                schematic_file: None,
                 schematic_topology_revision: 0,
                 imported_transient_checkpoints: &self.transient,
                 max_parallel_workers: None,

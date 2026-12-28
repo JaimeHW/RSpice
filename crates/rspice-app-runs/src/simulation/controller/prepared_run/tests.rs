@@ -329,9 +329,8 @@ fn prepared_snapshot_authenticates_plan_owned_saved_outputs() {
 #[test]
 fn automatic_touchstone_export_policy_captures_live_dialog_and_path_once() {
     let mut state = RunTestHost::default();
-    let dialog = rspice_simulation_contract::sp_draft::SpDialogState::from_config(
-        &rspice_simulation_contract::sp_config::SpConfig::default(),
-    );
+    let mut dialog = rspice_simulation_contract::sp_draft::SpDialogState::default();
+    dialog.touchstone_export = true;
     state.model.schematic.session.current_file = Some(PathBuf::from("designs").join("amp.rsch"));
     let tasks = vec![QueuedAnalysis {
         numeric_override: None,
@@ -376,7 +375,7 @@ fn automatic_touchstone_export_policy_captures_live_dialog_and_path_once() {
     .expect("capture disabled policy");
 
     assert!(current.output_path(7, 1, 2).is_none());
-    assert!(prepared_path.ends_with("designs/amp_run0007_sp01.s2p"));
+    assert!(prepared_path.ends_with("designs/amp_run0007/amp_run0007_sp01.s2p"));
 }
 
 #[test]
@@ -385,6 +384,22 @@ fn manual_touchstone_export_uses_imported_deck_origin_not_stale_schematic_path()
     state.model.simulation.execution.run_intent = SimulationRunIntent::ManualDeck;
     state.model.schematic.session.current_file =
         Some(PathBuf::from("stale").join("schematic.rsch"));
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("the test host holds a plan");
+    let (sp, _) = plan
+        .insert(crate::simulation::plan::AnalysisKind::SParameter)
+        .expect("the plan takes an S-parameter analysis");
+    plan.edit(sp, |draft| {
+        let crate::simulation::plan::AnalysisDraft::SParameter(draft) = draft else {
+            panic!("expected an S-parameter draft");
+        };
+        draft.touchstone_export = true;
+    })
+    .expect("the export is asked for");
     state.manual_deck = Some(crate::simulation::ManualDeckCopy::new(PathBuf::from("imported").join("rf_fixture.cir"), "deck\nV2 out 0 dc 0 ac 1 portnum 2 z0 75\nV1 in 0 dc 0 ac 1 portnum 1 z0 50\nR1 in out 100\n.sp lin 3 1Meg 3Meg\n.end\n"
                 .to_owned()));
 
@@ -405,7 +420,7 @@ fn manual_touchstone_export_uses_imported_deck_origin_not_stale_schematic_path()
         .touchstone_export_policy();
 
     let path = policy.output_path(4, 1, 2).expect("export is enabled");
-    assert!(path.ends_with("imported/rf_fixture_run0004_sp01.s2p"));
+    assert!(path.ends_with("imported/rf_fixture_run0004/rf_fixture_run0004_sp01.s2p"));
     assert!(!path.to_string_lossy().contains("schematic"));
 }
 

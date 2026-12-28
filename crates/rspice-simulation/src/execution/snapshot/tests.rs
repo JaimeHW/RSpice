@@ -1465,7 +1465,9 @@ fn automatic_export_policy_is_authenticated_by_snapshot_identity() {
             .touchstone_export
             .output_path(12, 3, 4)
             .expect("enabled output path"),
-        PathBuf::from("sealed-output").join("amp_run0012_sp03.s4p")
+        PathBuf::from("sealed-output")
+            .join("amp_run0012")
+            .join("amp_run0012_sp03.s4p")
     );
 }
 

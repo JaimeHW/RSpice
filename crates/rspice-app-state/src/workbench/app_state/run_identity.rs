@@ -39,6 +39,24 @@ impl Model {
             .map_or(self.schematic.document(), |drawing| drawing.document)
     }
 
+    /// The file the design the active plan runs is kept in: the project's,
+    /// or, in a project not saved yet, the one its top sheet was opened
+    /// from. A run reads the files its test names from beside it and writes
+    /// its own there. `None` for a design not saved yet.
+    pub fn design_file(&self) -> Option<&std::path::Path> {
+        let content = &self.workspace.content;
+        let sheet = self
+            .workspace
+            .schematic_of_root(
+                &self.plan_root_reference(),
+                &content.active_view,
+                &self.schematic,
+            )
+            .and_then(|sheet| sheet.session)
+            .and_then(|session| session.current_file.as_deref());
+        content.project.design_file(sheet)
+    }
+
     /// Why the design the active plan runs cannot be netlisted, as Run
     /// checks before it prepares anything; `None` when its drawing has
     /// parts.

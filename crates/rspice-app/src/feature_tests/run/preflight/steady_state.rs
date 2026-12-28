@@ -6,7 +6,7 @@
 
 use super::pipeline::edit_the_transient;
 use super::setup_page::Page;
-use super::startup::{design_folder, ran, rc};
+use super::startup::{design_folder, ran, rc, save_as};
 use super::*;
 use rspice_simulation_contract::drafts::TranWaveFile;
 
@@ -131,7 +131,7 @@ fn a_wav_row_the_run_cannot_write_is_refused_before_run() {
     let refusals = |rows: Vec<TranWaveFile>| {
         let dir = design_folder("wave-refused");
         let mut app = driven_rc();
-        app.state.model.schematic.session.current_file = Some(dir.join("rc.rsch"));
+        save_as(&mut app, &dir, "rc");
         edit_the_transient(&mut app.state, |draft| draft.wave_files = rows);
         app.invalidate_simulation_preflight();
         start(&mut app.state, &mut app.simulation_controller, false);
@@ -170,7 +170,7 @@ fn a_steady_run_writes_its_wav_file_and_logs_what_it_found() {
     rspice_app_state::diagnostics::engine_log::studio_logger_for_tests();
     let dir = design_folder("wave-run");
     let mut app = driven_rc();
-    app.state.model.schematic.session.current_file = Some(dir.join("rc.rsch"));
+    save_as(&mut app, &dir, "rc");
     edit_the_transient(&mut app.state, |draft| {
         draft.steady.enabled = true;
         draft.steady.keep_startup = false;

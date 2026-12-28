@@ -218,7 +218,7 @@ fn refusal_but_signals(file: &TranWaveFile) -> Option<String> {
 /// that names what the design does not hold.
 fn problem(
     file: &TranWaveFile,
-    sheet: Option<&std::path::Path>,
+    design: Option<&std::path::Path>,
     names: FormNames<'_>,
 ) -> Option<(Col, String)> {
     if let Some((setting, reason)) = file.refusal_at() {
@@ -231,7 +231,7 @@ fn problem(
         return Some((col, reason));
     }
     if let Some(reason) =
-        rspice_simulation::netlist_preparation::wave_files::form_refusal(&file.file, sheet)
+        rspice_simulation::netlist_preparation::wave_files::form_refusal(&file.file, design)
     {
         return Some((Col::File, reason));
     }
@@ -293,12 +293,12 @@ fn new_cells(adding: Option<&TranWaveFile>) -> Vec<Cell> {
 
 /// The transient's WAV files under their header: the table, or while there
 /// is none the kit's compact empty state, which takes no more height than
-/// its words and button. `sheet` is the root sheet, whose folder the files
+/// its words and button. `design` is the design's file, whose folder the files
 /// land in.
 pub(in crate::workbench::surfaces::simulate) fn wave_files(
     ui: &mut Ui,
     files: &mut Vec<TranWaveFile>,
-    sheet: Option<&std::path::Path>,
+    design: Option<&std::path::Path>,
     names: FormNames<'_>,
 ) {
     let id = egui::Id::new(TABLE_ID);
@@ -333,7 +333,7 @@ pub(in crate::workbench::surfaces::simulate) fn wave_files(
     } else {
         let problems = files
             .iter()
-            .map(|file| problem(file, sheet, names))
+            .map(|file| problem(file, design, names))
             .collect::<Vec<_>>();
         table(ui, &mut grid, files, &problems, names);
         row_menu(ui, &mut grid, files);

@@ -358,12 +358,8 @@ impl SimulationController {
                         }
                     }
                 });
-                let prepared_bias_save = target_run_id.and_then(|_| {
-                    self.prepare_bias_save(
-                        &sim_result,
-                        state.model().schematic.session.current_file.as_deref(),
-                    )
-                });
+                let prepared_bias_save = target_run_id
+                    .and_then(|_| self.prepare_bias_save(&sim_result, state.model().design_file()));
                 self.apply_result_side_effects(state, &sim_result);
                 // A transient its results storage stopped keeps the rows it
                 // wrote: its result stands, and the stop is said beside it.

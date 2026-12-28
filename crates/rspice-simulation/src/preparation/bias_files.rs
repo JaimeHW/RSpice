@@ -1,14 +1,14 @@
 //! The bias files an operating point starts from and saves its solved point
 //! to, as LTspice's `.LOADBIAS` and `.SAVEBIAS` name them.
 //!
-//! Preparation reads a file the solve starts from, beside the design's root
-//! sheet, and seals its text into the analysis, so the run never reopens it
+//! Preparation reads a file the solve starts from, beside the design's file,
+//! and seals its text into the analysis, so the run never reopens it
 //! and its identity holds what was read. A `.LOADBIAS` card in the deck is
 //! read the same way, and its file's cards join the deck's own; one in a
 //! subcircuit's body, as a block's sheet is written, sets that subcircuit's
 //! own nodes, as LTspice reads it. A deck the project keeps as text reads
 //! only the files kept with it, which is all a deck in the browser reads. A
-//! file the point is saved to lands in the root sheet's folder and never
+//! file the point is saved to lands in the design's folder and never
 //! outside it; the run writes it once it has kept the result.
 
 use std::path::{Path, PathBuf};
@@ -25,30 +25,30 @@ use rspice_simulation_contract::config::OpBiasFile;
 
 use crate::preparation::{PreparationError, PreparationStage};
 
-/// `spec` with the bias files of an operating point bound beside `sheet`,
-/// the design's root sheet: a file the solve starts from read, and the file
-/// the point is saved to placed. Any other analysis comes back unchanged.
+/// `spec` with the bias files of an operating point bound beside `design`,
+/// the design's file: a file the solve starts from read, and the file the
+/// point is saved to placed. Any other analysis comes back unchanged.
 ///
 /// # Errors
 ///
 /// A file that cannot be read or holds another kind of line, and a save
-/// that would land outside the sheet's folder, in words that name the file.
-pub fn bind(mut spec: AnalysisSpec, sheet: Option<&Path>) -> Result<AnalysisSpec, String> {
+/// that would land outside the design's folder, in words that name the file.
+pub fn bind(mut spec: AnalysisSpec, design: Option<&Path>) -> Result<AnalysisSpec, String> {
     let AnalysisSpec::DcOp { bias_files, .. } = &mut spec else {
         return Ok(spec);
     };
     if let Some(load) = &mut bias_files.load {
-        read(load, sheet)?;
+        read(load, design)?;
     }
     if let Some(save) = &mut bias_files.save {
-        place(save, sheet)?;
+        place(save, design)?;
     }
     Ok(spec)
 }
 
 /// Read the file `load` names and check it holds only startup cards.
-fn read(load: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
-    let (path, text) = read_beside(&load.name, sheet, "design")?;
+fn read(load: &mut OpBiasFile, design: Option<&Path>) -> Result<(), String> {
+    let (path, text) = read_beside(&load.name, design, "design")?;
     load.path = Some(path.display().to_string());
     load.text = Some(text.to_string());
     // The same reading the run starts from, on a deck of no nodes: a line
@@ -303,9 +303,9 @@ impl BiasFileSourceProvider for ReadFiles<'_> {
     }
 }
 
-/// Place the file `save` names in the sheet's folder, refusing a name that
+/// Place the file `save` names in the design's folder, refusing a name that
 /// would land anywhere else.
-fn place(save: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
+fn place(save: &mut OpBiasFile, design: Option<&Path>) -> Result<(), String> {
     let named = rspice_core::netlist::source_path_literal_to_host_path(&save.name);
     // A deck's path reads the same on every host, so a leading separator or
     // a drive letter roots it even where the host's own reading would not.
@@ -337,7 +337,7 @@ fn place(save: &mut OpBiasFile, sheet: Option<&Path>) -> Result<(), String> {
             save.name
         ));
     }
-    let Some(folder) = sheet.and_then(Path::parent) else {
+    let Some(folder) = design.and_then(Path::parent) else {
         return Err(format!(
             "Save the design first: the bias file {} is saved in the design's folder",
             save.name

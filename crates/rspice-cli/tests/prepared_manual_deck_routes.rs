@@ -123,7 +123,6 @@ fn prepared_manual_snapshot(
         design_management: &Default::default(),
         configuration_sets: &Default::default(),
         source_data: NetlistSourceData::project(&NoSchematicFiles, None, StimulusLibrary::empty()),
-        schematic_file: None,
         schematic_topology_revision: 0,
         imported_transient_checkpoints: &Default::default(),
         max_parallel_workers: None,

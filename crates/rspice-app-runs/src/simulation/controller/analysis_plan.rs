@@ -138,7 +138,7 @@ impl SimulationController {
             analysis_inputs(model),
             plan,
             &model.simulation.retained.imported_transient_checkpoints,
-            model.schematic.session.current_file.as_deref(),
+            model.design_file(),
         )
     }
 }

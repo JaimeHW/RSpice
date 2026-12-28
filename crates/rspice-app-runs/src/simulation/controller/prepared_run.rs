@@ -116,7 +116,6 @@ fn run_preparation_inputs_reading<'a>(
         design_management: &model.workspace.content.design_management,
         configuration_sets: &model.workspace.content.configuration_sets,
         source_data: project_netlist_source_data(model).with_files(files),
-        schematic_file: schematic.current_file,
         schematic_topology_revision: schematic.schematic.topology_version(),
         imported_transient_checkpoints: &model.simulation.retained.imported_transient_checkpoints,
         max_parallel_workers: model.preferences.solver_worker_limit(),
@@ -178,7 +177,6 @@ struct FrozenRunInputs {
     /// The top drawing of the design the test runs, unless it is the open
     /// one.
     testbench: Option<rspice_design::schematic::document::SchematicDocument>,
-    schematic_file: Option<std::path::PathBuf>,
     schematic_topology_revision: u64,
     selected_components: HashSet<u64>,
     selection_occurrence: Option<rspice_design::occurrence::DocumentOccurrence>,
@@ -355,7 +353,6 @@ impl FrozenRunInputs {
             schematic: model.schematic.document().clone(),
             testbench: (!std::ptr::eq(model.testbench(), model.schematic.document()))
                 .then(|| model.testbench().clone()),
-            schematic_file: schematic.current_file.map(std::path::Path::to_path_buf),
             schematic_topology_revision: schematic.schematic.topology_version(),
             selected_components: model.schematic.session.editor.selection.components.clone(),
             selection_occurrence: model.workspace.content.active_occurrence().cloned(),
@@ -413,7 +410,6 @@ impl FrozenRunInputs {
                 self.project.data_root(),
                 &self.stimulus_library,
             ),
-            schematic_file: self.schematic_file.as_deref(),
             schematic_topology_revision: self.schematic_topology_revision,
             imported_transient_checkpoints: &self.imported_transient_checkpoints,
             max_parallel_workers: self.max_parallel_workers,
@@ -1138,6 +1134,11 @@ impl SimulationController {
             )
         })?;
         let named_sources = named_model_sources(model.library_manager.catalog(), &projection)?;
+        let design_file = model
+            .workspace
+            .content
+            .project
+            .design_file(root_schematic.current_file());
         let hierarchy = rspice_design::hierarchy::HierarchySource::from_execution_projection(
             model.library_manager.catalog(),
             &projection,
@@ -1219,9 +1220,7 @@ impl SimulationController {
                 generated.netlist,
             ),
             named_sources,
-            origin: root_schematic
-                .current_file()
-                .map(std::path::Path::to_path_buf),
+            origin: design_file.map(std::path::Path::to_path_buf),
             warnings: generated.warnings,
             options_block: model.sim_setup.options_block(),
             written,
@@ -1832,7 +1831,7 @@ pub fn manual_source_inputs(
 
 /// [`manual_source_inputs`], read from the model and the deck in front. With
 /// no deck in front the run reads the editor's text, from beside the
-/// schematic's file.
+/// design's file.
 pub fn manual_source_inputs_in<'a>(
     model: &'a Model,
     deck: Option<crate::simulation::ManualDeck<'a>>,
@@ -1841,7 +1840,7 @@ pub fn manual_source_inputs_in<'a>(
         Some(deck) => deck_source_inputs(deck),
         None => crate::simulation::execution::preparation::ManualSourceInputs {
             source: model.simulation.source.netlist_content.as_str(),
-            origin: model.schematic.session.current_file.as_deref(),
+            origin: model.design_file(),
             stored: None,
         },
     })

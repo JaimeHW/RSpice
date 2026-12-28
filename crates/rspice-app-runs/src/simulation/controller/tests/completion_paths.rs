@@ -73,7 +73,9 @@ fn touchstone_auto_export_uses_export_workflow_io() {
     assert_eq!(writes.len(), 1);
     assert_eq!(
         writes[0].0,
-        PathBuf::from("designs").join("amp_run0001_sp01.s2p")
+        PathBuf::from("designs")
+            .join("amp_run0001")
+            .join("amp_run0001_sp01.s2p")
     );
     assert!(writes[0].1.contains("[Version] 2.0"));
     assert!(writes[0].1.contains("[Reference] 5e1 7.5e1"));

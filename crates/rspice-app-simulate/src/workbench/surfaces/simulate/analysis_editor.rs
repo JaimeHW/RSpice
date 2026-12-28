@@ -1073,13 +1073,9 @@ fn analysis_form_body(
             // they are: a bound this analysis states, in the same grid and
             // with the same label over the same well.
             // The files an operating point starts from and saves to, named
-            // from the root sheet's folder.
+            // from the design's folder.
             if let AnalysisDraft::OperatingPoint(setup) = draft {
-                analysis_form::op_bias_files(
-                    ui,
-                    setup,
-                    model.schematic.session.current_file.as_deref(),
-                );
+                analysis_form::op_bias_files(ui, setup, model.design_file());
             }
             if let AnalysisDraft::Transient(setup) = draft {
                 *checkpoint_action = analysis_form::transient_checkpoint_sources(
@@ -1094,11 +1090,11 @@ fn analysis_form_body(
                     model.preferences.quantity_presentation_policy(),
                     wb.number_locale,
                 );
-                // The files it writes land in the root sheet's folder.
+                // The files it writes land in the design's folder.
                 analysis_form::transient_wave_files(
                     ui,
                     &mut setup.wave_files,
-                    model.schematic.session.current_file.as_deref(),
+                    model.design_file(),
                     analysis_form::FormNames {
                         names: &context.design_names,
                         variables: &context.design_variables,

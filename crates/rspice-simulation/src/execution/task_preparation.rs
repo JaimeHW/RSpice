@@ -19,7 +19,7 @@ pub fn prepare_plan_tasks<'a, R, A, W>(
     inputs: AnalysisInputs<'a, R, A>,
     plan: &FrozenSimulationPlan,
     imported_transient_checkpoints: &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
-    source_path: Option<&std::path::Path>,
+    design_file: Option<&std::path::Path>,
 ) -> Result<Vec<PreparedTask>, Vec<String>>
 where
     R: AsRef<rspice_results::run::SimulationRun<A>>,
@@ -49,19 +49,19 @@ where
             }
         };
         // An operating point's bias files: the one it starts from read, and
-        // the one it saves to placed, beside the root sheet.
-        let spec = match crate::preparation::bias_files::bind(spec, source_path) {
+        // the one it saves to placed, beside the design's file.
+        let spec = match crate::preparation::bias_files::bind(spec, design_file) {
             Ok(spec) => spec,
             Err(error) => {
                 errors.push(format!("{}: {error}", instance.display_name()));
                 continue;
             }
         };
-        // A transient's WAV files land beside the root sheet, which a run in
+        // A transient's WAV files land in the design's folder, which a run in
         // the browser, or of a design not yet saved, does not have.
         if let AnalysisDraft::Transient(setup) = instance.draft()
             && let Some(error) = setup.wave_files.iter().find_map(|file| {
-                crate::netlist_preparation::wave_files::form_refusal(&file.file, source_path)
+                crate::netlist_preparation::wave_files::form_refusal(&file.file, design_file)
             })
         {
             errors.push(format!("{}: {error}", instance.display_name()));
@@ -288,7 +288,7 @@ where
             match crate::preparation::touchstone::touchstone_export_policy_for_dialog(
                 sp,
                 inputs.testbench,
-                source_path,
+                design_file,
             ) {
                 Ok(policy) => {
                     prepared = prepared.with_touchstone_export_policy(policy);

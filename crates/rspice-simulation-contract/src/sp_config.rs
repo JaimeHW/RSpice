@@ -85,7 +85,7 @@ impl Default for SpConfig {
                 SpPortConfig::single_ended(2, "OUT"),
             ],
             do_noise: false,
-            touchstone_export: true,
+            touchstone_export: false,
             touchstone_version: 2,
         }
     }

@@ -180,6 +180,18 @@ impl ProjectDescriptor {
         self.path.as_deref().and_then(std::path::Path::parent)
     }
 
+    /// The file the design is kept in: this project's, or `sheet`, the file
+    /// its top sheet was opened as, while the project has none. A run reads
+    /// the files a test names beside it and writes its own there, under its
+    /// name. `None` for a design not saved yet, which has no folder.
+    #[must_use]
+    pub fn design_file<'a>(
+        &'a self,
+        sheet: Option<&'a std::path::Path>,
+    ) -> Option<&'a std::path::Path> {
+        self.path.as_deref().or(sheet)
+    }
+
     #[must_use]
     pub const fn schema_version(&self) -> u16 {
         self.schema_version

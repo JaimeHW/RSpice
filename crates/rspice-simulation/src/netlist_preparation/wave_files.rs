@@ -1,6 +1,6 @@
-//! Where a deck's `.WAVE` files go in the application: into the deck's folder, or the folder of
-//! the project's root sheet, once the run has finished. A run with no such folder, or one in
-//! the browser, which has no folder to write a file to, refuses the card before it solves.
+//! Where a deck's `.WAVE` files go in the application: into the deck's folder, or the design's,
+//! once the run has finished. A run with no such folder, or one in the browser, which has no
+//! folder to write a file to, refuses the card before it solves.
 
 use std::path::Path;
 
@@ -17,7 +17,7 @@ pub(crate) fn no_folder(file: &(impl std::fmt::Display + ?Sized)) -> String {
 }
 
 /// Why a run cannot write `file`: in the browser, which has no folder to write a file to, or on
-/// the desktop with no `folder`, the deck's or the project's root sheet's.
+/// the desktop with no `folder`, the deck's or the design's.
 fn unwritable(
     file: &(impl std::fmt::Display + ?Sized),
     in_browser: bool,
@@ -39,13 +39,13 @@ fn refusal(card: &WaveFile, in_browser: bool, folder: Option<&Path>) -> Option<S
 }
 
 /// Why this build's run cannot write `file`, a WAV file a transient's form names, into the
-/// folder of `sheet`, the project's root sheet, and what to do: every file in the browser, and
-/// every file of a design not yet saved.
-pub fn form_refusal(file: &str, sheet: Option<&Path>) -> Option<String> {
+/// folder of `design`, the design's file, and what to do: every file in the browser, and every
+/// file of a design not yet saved.
+pub fn form_refusal(file: &str, design: Option<&Path>) -> Option<String> {
     form_refusal_in(
         file.trim(),
         cfg!(target_arch = "wasm32"),
-        sheet.and_then(Path::parent),
+        design.and_then(Path::parent),
     )
 }
 

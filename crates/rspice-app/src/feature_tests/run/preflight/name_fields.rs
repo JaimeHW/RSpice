@@ -357,7 +357,7 @@ fn a_test_reads_its_own_design_while_the_inside_of_a_block_is_open() {
         .sim_setup
         .stable_analysis_plan_mut()
         .expect("a stable plan");
-    let [sweep, ports, stability] = [
+    let [sweep, _, stability] = [
         AnalysisKind::DcSweep,
         AnalysisKind::SParameter,
         AnalysisKind::Stb,
@@ -372,12 +372,6 @@ fn a_test_reads_its_own_design_while_the_inside_of_a_block_is_open() {
         }
     })
     .expect("the sweep takes the model");
-    plan.edit(ports, |draft| {
-        if let AnalysisDraft::SParameter(setup) = draft {
-            setup.touchstone_export = false;
-        }
-    })
-    .expect("the ports write no file");
     plan.edit(stability, |draft| {
         if let AnalysisDraft::Stb(setup) = draft {
             setup.probe_source = "VLOOP1".to_owned();

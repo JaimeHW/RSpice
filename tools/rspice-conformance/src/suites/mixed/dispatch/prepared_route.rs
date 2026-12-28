@@ -85,7 +85,6 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
         design_management: &Default::default(),
         configuration_sets: &Default::default(),
         source_data: NetlistSourceData::project(&NoSchematicFiles, None, StimulusLibrary::empty()),
-        schematic_file: None,
         schematic_topology_revision: 0,
         imported_transient_checkpoints: &Default::default(),
         max_parallel_workers: None,

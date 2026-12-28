@@ -186,9 +186,8 @@ impl<'a> LiveInputs<'a> {
             analysis,
             project,
             models,
-            // The cell library and the file the open schematic was loaded
-            // from are inputs of a run set's projection, and its key names
-            // them. A manual deck reads neither.
+            // The cell library is an input of a run set's projection, and
+            // its key names it. A manual deck does not read it.
             libraries: _,
             project_sources,
             design_management,
@@ -198,7 +197,6 @@ impl<'a> LiveInputs<'a> {
             // the files are the host's, whose answers the preparation itself
             // records.
             source_data: _,
-            schematic_file: _,
             schematic_topology_revision,
             imported_transient_checkpoints,
             max_parallel_workers,

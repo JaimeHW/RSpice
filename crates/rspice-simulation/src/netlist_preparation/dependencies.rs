@@ -68,12 +68,14 @@ pub(crate) fn expand_generated_dependencies_mapped(
     {
         // The browser resolves only through the authenticated bundle.
         let _ = (include_search, mapping, abort);
-        let origin = origin.ok_or_else(|| {
-            PreparationError::new(
-                PreparationStage::SourceChecks,
-                "In the browser, a deck that reads other files runs only once it is imported with them",
-            )
-        })?;
+        let origin = origin
+            .filter(|path| rspice_model_library::is_portable_absolute_path(path))
+            .ok_or_else(|| {
+                PreparationError::new(
+                    PreparationStage::SourceChecks,
+                    "In the browser, a deck that reads other files runs only once it is imported with them",
+                )
+            })?;
         let origin = absolute_source_identity(origin)?;
         let sealed_sources = sealed_sources.ok_or_else(|| {
             PreparationError::new(
@@ -92,26 +94,22 @@ pub(crate) fn expand_generated_dependencies_mapped(
         let owner = generated_source_owner(origin)?;
         let mut processor = IncludeProcessor::new(&owner);
         include_search.apply_to(&mut processor);
-        let expanded = if let Some((lines, limits)) = mapping {
+        let (lines, limits) = mapping.unzip();
+        if let Some(limits) = limits {
             processor = processor.with_resource_limits(limits);
-            let (expanded, origins) = processor
-                .expand_content_rewriting_with_line_map_and_abort(
-                    source,
-                    &owner,
-                    &mut |_, _| None,
-                    abort,
-                )
-                .map_err(|error| unread_dependency(error, &owner))?;
+        }
+        let mut library_files = super::LibraryFiles::of(&owner);
+        let (expanded, origins) = processor
+            .expand_content_rewriting_with_line_map_and_abort(
+                source,
+                &owner,
+                &mut |location, text| library_files.line(location, text),
+                abort,
+            )
+            .map_err(|error| unread_dependency(error, &owner))?;
+        if let Some(lines) = lines {
             *lines = origins.in_memory(&owner);
-            expanded
-        } else {
-            processor.expand_content(source, &owner).map_err(|error| {
-                PreparationError::new(
-                    PreparationStage::SourceChecks,
-                    format!("Could not read the deck's includes: {error}"),
-                )
-            })?
-        };
+        }
         Ok((expanded, processor.resolved_dependencies().to_vec()))
     }
 }
@@ -246,28 +244,22 @@ fn path_identity(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// The file a generated deck's include lines are read from, as written: its
-/// schematic's, or, for a design never saved, a deck in the folder a run
-/// executes in. A run and the Netlist page's check read them from the same
-/// place, so the page finds what the run would.
-#[cfg(not(target_arch = "wasm32"))]
+/// What the deck of a design not saved yet is read as: a file in a folder no
+/// machine has, so nothing is found beside it. A file it names by its full
+/// path, or that a library folder holds, is read all the same.
+#[cfg(windows)]
+const UNSAVED_DESIGN: &str = r"\\?\unsaved design\design.cir";
+#[cfg(not(windows))]
+const UNSAVED_DESIGN: &str = "/unsaved design/design.cir";
+
+/// The file a generated deck's include lines are read from, as written: the
+/// design's, or, for a design not saved yet, one in no folder. A run and the
+/// Netlist page's check read them from the same place, so the page finds what
+/// the run would.
 pub fn generated_source_owner(origin: Option<&Path>) -> Result<PathBuf, PreparationError> {
     match origin {
         Some(path) => absolute_source_identity(path),
-        None => Ok(execution_current_directory()?.join("__rspice_generated_source__.cir")),
-    }
-}
-
-pub fn execution_current_directory() -> Result<PathBuf, PreparationError> {
-    match std::env::current_dir() {
-        Ok(path) => Ok(path),
-        #[cfg(target_arch = "wasm32")]
-        Err(_) => Ok(PathBuf::from(".")),
-        #[cfg(not(target_arch = "wasm32"))]
-        Err(error) => Err(PreparationError::new(
-            PreparationStage::AnalysisPlan,
-            format!("Could not resolve the automatic export folder: {error}"),
-        )),
+        None => Ok(PathBuf::from(UNSAVED_DESIGN)),
     }
 }
 
@@ -369,6 +361,23 @@ fn unread_dependency(
 ) -> PreparationError {
     use rspice_core::netlist::{ParseError, ParseWithAbortError};
     let error = first_unread(error);
+    // A file a design not saved yet names by a relative path is missing for
+    // want of a folder, not from one.
+    if let ParseWithAbortError::Parse(ParseError::SourceNotFound {
+        origin: Some(origin),
+        requested,
+        ..
+    }) = &error
+        && deck == Path::new(UNSAVED_DESIGN)
+        && origin.path.as_deref() == Some(deck)
+        && !Path::new(requested).is_absolute()
+    {
+        return PreparationError::new(
+            PreparationStage::SourceChecks,
+            format!("{requested} not found. Save the project to use a file next to it."),
+        )
+        .at_line(Some(origin.line));
+    }
     let placed = match &error {
         ParseWithAbortError::Parse(ParseError::Syntax { line, message }) => {
             Some((*line, message.clone()))
@@ -576,5 +585,81 @@ mod tests {
             "{moved}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A library a drawing includes finds the data file it names beside
+    /// itself, as it does in a deck, and not a file of that name beside the
+    /// design. A line of the design's own is left as written.
+    #[test]
+    fn a_drawings_library_finds_its_data_file_beside_itself() {
+        let root =
+            std::env::temp_dir().join(format!("rspice_drawing_library_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("parts")).unwrap();
+        for file in ["pad.s2p", "parts/pad.s2p"] {
+            std::fs::write(root.join(file), "# MHz S RI R 50\n0 0 0 1 0 1 0 0 0\n").unwrap();
+        }
+        std::fs::write(
+            root.join("parts/pads.lib"),
+            ".model pad S TSTONEFILE=pad.s2p\n",
+        )
+        .unwrap();
+        let project = root.join("amp.rspiceproj");
+        std::fs::write(&project, "").unwrap();
+        let (expanded, _) = expand_generated_dependencies_with_sealed_sources(
+            "design\n.include parts/pads.lib\n.model own S TSTONEFILE=pad.s2p\n.end\n",
+            Some(&project),
+            &crate::netlist_preparation::IncludeSearchChain::default(),
+            None,
+        )
+        .unwrap();
+        assert!(
+            expanded.contains(".model pad S TSTONEFILE=\"parts/pad.s2p\"")
+                && expanded.contains(".model own S TSTONEFILE=pad.s2p"),
+            "{expanded}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The deck of a design not saved yet reads a file named by its full
+    /// path and one a library folder holds. A file named beside the design
+    /// is refused at its line, also where the folder the program runs in
+    /// holds one of that name.
+    #[test]
+    fn a_design_not_saved_yet_reads_nothing_from_the_working_folder() {
+        let library =
+            std::env::temp_dir().join(format!("rspice_unsaved_design_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&library);
+        std::fs::create_dir_all(&library).unwrap();
+        std::fs::write(library.join("load.inc"), "Rload a 0 1k\n").unwrap();
+        let search = crate::netlist_preparation::IncludeSearchChain::resolve(
+            std::slice::from_ref(&library),
+            None,
+        );
+        let expand = |include: &str| {
+            expand_generated_dependencies_with_sealed_sources(
+                &format!("design\n.include {include}\n.end\n"),
+                None,
+                &search,
+                None,
+            )
+        };
+        let whole = library.join("load.inc").display().to_string();
+        for named in ["load.inc", &format!("\"{whole}\"")] {
+            let (expanded, _) = expand(named).unwrap();
+            assert!(expanded.contains("Rload a 0 1k"), "{expanded}");
+        }
+        assert!(
+            Path::new("Cargo.toml").exists(),
+            "the working folder's file"
+        );
+        for named in ["Cargo.toml", "../rspice-simulation/Cargo.toml"] {
+            let refusal = expand(named).unwrap_err();
+            assert_eq!(
+                refusal.message(),
+                format!("{named} not found. Save the project to use a file next to it.")
+            );
+        }
+        let _ = std::fs::remove_dir_all(&library);
     }
 }

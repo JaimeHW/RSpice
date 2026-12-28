@@ -1,6 +1,6 @@
 //! A solved operating point saved to the bias file its analysis names.
 //!
-//! Preparation placed the file in the root sheet's folder. The text is
+//! Preparation placed the file in the design's folder. The text is
 //! built while the raw result is at hand and written only once the run has
 //! kept the result, as a Touchstone export is.
 
@@ -13,11 +13,12 @@ pub(super) struct PreparedBiasSave {
 
 impl SimulationController {
     /// The bias file the completed operating point saves to, when its
-    /// analysis names one. `sheet` names the design in the file's header.
+    /// analysis names one. `design`, the design's file, names the design in
+    /// the file's header.
     pub(super) fn prepare_bias_save(
         &self,
         result: &crate::simulation::SimulationResult,
-        sheet: Option<&std::path::Path>,
+        design: Option<&std::path::Path>,
     ) -> Option<PreparedBiasSave> {
         let Some(crate::simulation::multi_run::AnalysisSpec::DcOp { bias_files, .. }) =
             self.current_spec.as_ref()
@@ -28,9 +29,9 @@ impl SimulationController {
         let crate::simulation::SimulationResult::DcOp(point) = result else {
             return None;
         };
-        let circuit = sheet.map_or_else(
+        let circuit = design.map_or_else(
             || "untitled".to_owned(),
-            |sheet| sheet.display().to_string(),
+            |design| design.display().to_string(),
         );
         Some(PreparedBiasSave {
             path: path.into(),

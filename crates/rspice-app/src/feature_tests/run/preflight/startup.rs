@@ -1184,6 +1184,16 @@ pub(super) fn design_folder(name: &str) -> std::path::PathBuf {
     dir
 }
 
+/// Save the design of `app` as the project `name` in `dir`.
+pub(super) fn save_as(app: &mut RSpiceApp, dir: &std::path::Path, name: &str) {
+    assert!(
+        app.state
+            .save_project_to_path(&dir.join(name).with_extension("rspiceproj")),
+        "{:?}",
+        app.state.prompt_text()
+    );
+}
+
 /// The OP form's two bias-file fields, typed in, are stated in the Netlist
 /// band under the analysis's .op, as the cards LTspice names them with: a
 /// name holding a space quoted.
@@ -1240,7 +1250,7 @@ fn choose_names_the_bias_file_from_the_designs_folder() {
     use rspice_app_services::io::file_exchange::{ScriptedChoice, script_next_choice};
     let dir = design_folder("choose");
     let mut app = rc();
-    app.state.model.schematic.session.current_file = Some(dir.join("rc.rsch"));
+    save_as(&mut app, &dir, "rc");
     super::engine::add_operating_point(&mut app.state);
     with_op_bias(&mut app, "", "");
     let mut page = Page::open_on(app, SimulationPage::Analyses);
@@ -1293,7 +1303,7 @@ fn choose_names_the_bias_file_from_the_designs_folder() {
 fn a_bias_file_the_app_saves_starts_the_next_run_and_a_bad_one_is_refused() {
     let dir = design_folder("app");
     let mut app = rc();
-    app.state.model.schematic.session.current_file = Some(dir.join("rc.rsch"));
+    save_as(&mut app, &dir, "rc");
     super::engine::add_operating_point(&mut app.state);
     with_op_bias(&mut app, "", "bias.txt");
     let _ = ran(&mut app, "out");
@@ -1351,12 +1361,11 @@ fn a_bias_file_the_app_saves_starts_the_next_run_and_a_bad_one_is_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// The latch with a SPICE directive note holding `text` on its sheet, the
-/// design saved as `latch.rsch` in `dir`.
-fn latch_with_directive(dir: &std::path::Path, text: &str) -> RSpiceApp {
+/// The latch with a SPICE directive note holding `text` on its sheet, in a
+/// project not saved yet.
+fn latch_with_directive(text: &str) -> RSpiceApp {
     use rspice_app_state::state::{DesignNote, DesignNoteKind};
     let mut app = latch();
-    app.state.model.schematic.session.current_file = Some(dir.join("latch.rsch"));
     app.state
         .model
         .schematic
@@ -1387,7 +1396,8 @@ fn a_loadbias_card_on_the_sheet_starts_the_solve_and_a_missing_file_is_refused()
         "* .SAVEBIAS from circuit: latch\n\n.nodeset V(q)=3.3 V(qb)=0\n",
     )
     .expect("the bias file");
-    let mut app = latch_with_directive(&dir, ".loadbias bias.txt");
+    let mut app = latch_with_directive(".loadbias bias.txt");
+    save_as(&mut app, &dir, "latch");
     let (_, volts) = ran(&mut app, "q");
     assert!(
         volts.iter().all(|v| (v - 3.3).abs() < 1e-9),
@@ -1396,17 +1406,51 @@ fn a_loadbias_card_on_the_sheet_starts_the_solve_and_a_missing_file_is_refused()
         volts[volts.len() - 1]
     );
 
-    let mut app = latch_with_directive(&dir, ".loadbias gone.txt");
-    app.invalidate_simulation_preflight();
-    start(&mut app.state, &mut app.simulation_controller, false);
-    app.settle_preflight();
-    let blockers = preflight_blockers(&app)
-        .iter()
-        .map(|issue| issue.observed.clone())
-        .collect::<Vec<_>>();
+    let mut app = latch_with_directive(".loadbias gone.txt");
+    save_as(&mut app, &dir, "missing");
+    let blockers = refusals(&mut app);
     assert!(
         blockers.iter().any(|issue| issue.contains("gone.txt")),
         "{blockers:?}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Why Run refuses the design of `app`.
+fn refusals(app: &mut RSpiceApp) -> Vec<String> {
+    app.invalidate_simulation_preflight();
+    start(&mut app.state, &mut app.simulation_controller, false);
+    app.settle_preflight();
+    preflight_blockers(app)
+        .iter()
+        .map(|issue| issue.observed.clone())
+        .collect()
+}
+
+/// A file a directive on the sheet includes by a relative name is read from
+/// the project's folder. A project not saved yet has none: its run is
+/// refused, and says to save it, rather than read a file of that name from
+/// the folder the program was started in.
+#[test]
+fn an_include_on_the_sheet_is_read_from_the_projects_folder() {
+    let dir = design_folder("sheet-include");
+    std::fs::write(dir.join("start.inc"), ".nodeset V(q)=3.3 V(qb)=0\n").expect("the include");
+    let mut app = latch_with_directive(".include start.inc");
+    let blockers = refusals(&mut app);
+    assert!(
+        blockers.iter().any(|issue| {
+            issue.contains("start.inc not found. Save the project to use a file next to it.")
+        }),
+        "{blockers:?}"
+    );
+
+    save_as(&mut app, &dir, "latch");
+    let (_, volts) = ran(&mut app, "q");
+    assert!(
+        volts.iter().all(|v| (v - 3.3).abs() < 1e-9),
+        "the include sends the latch high: V(q) from {} to {}",
+        volts[0],
+        volts[volts.len() - 1]
     );
     let _ = std::fs::remove_dir_all(dir);
 }
