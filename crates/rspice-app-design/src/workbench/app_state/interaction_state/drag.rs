@@ -6,6 +6,7 @@
 //! over the model and the session it is lent.
 
 use super::{DragState, DragType, SchematicDragOwner};
+use crate::state::Point;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_design::schematic::label_position::InstanceText;
@@ -38,6 +39,7 @@ impl DragState {
             DragType::WireSegment(..) => "drag wire segment",
             DragType::MoveText(_, InstanceText::Name) => "move name",
             DragType::MoveText(_, InstanceText::Value) => "move value",
+            DragType::MoveNetName(_) => "move net name",
             DragType::None => return false,
         };
         let prepared = self.prepared.take();
@@ -61,6 +63,22 @@ impl DragState {
         };
         self.start(position, kind, owner);
         true
+    }
+
+    /// Measured from the original press so passing the Inspector's limit
+    /// and coming back never changes the original grab point.
+    pub(crate) fn net_name_motion(&self) -> Option<(u64, Point)> {
+        let DragType::MoveNetName(id) = self.drag_type else {
+            return None;
+        };
+        let (start, last) = (self.start_pos?, self.last_pos?);
+        Some((
+            id,
+            Point::new(
+                last.0.saturating_sub(start.0),
+                last.1.saturating_sub(start.1),
+            ),
+        ))
     }
 
     pub fn in_progress(&self, model: &Model) -> bool {

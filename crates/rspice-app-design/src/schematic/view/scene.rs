@@ -213,6 +213,7 @@ pub(super) fn draw_scene(
             selection_filter: state.design.schematic_selection_filter,
             hover,
             drawn_elsewhere: None,
+            net_name_motion: state.design.interaction.drag.net_name_motion(),
         },
         scene::SceneSymbols {
             library: symbol_library,

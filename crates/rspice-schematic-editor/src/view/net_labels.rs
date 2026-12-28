@@ -21,7 +21,7 @@ use rspice_design::schematic::{
         self, CONNECTOR_TAB_GAP_WORLD, CONNECTOR_TAB_WIDTH_WORLD, LayoutPoint, LayoutRect,
         NET_LABEL_GLYPH_WIDTH_WORLD as LABEL_GLYPH_WIDTH_WORLD,
     },
-    net_label::{NetLabel, NetLabelDrawing, SupplyDirection},
+    net_label::{NetLabel, NetLabelDrawing, NetLabelKind, SupplyDirection},
 };
 use rspice_design_model::{Point, design_management::CrossSheetPortDirection};
 use rspice_ui_kit::palette::Palette;
@@ -175,10 +175,9 @@ fn screen_layout(
         ),
         None => (text, text_rect),
     };
-    let supply_glyph = label_layout::supply_glyph_marks(label)
+    let mut supply_glyph = label_layout::supply_glyph_marks(label)
         .into_iter()
         .chain(label_layout::net_label_outline(label))
-        .chain(label_layout::net_label_leader(label))
         .map(|marks| marks.map(|mark| anchor + (layout_pos(mark) - label_pos(label)) * zoom))
         .collect::<Vec<_>>();
     let attachment_radius = lod::diamond_half_pt(zoom);
@@ -210,6 +209,12 @@ fn screen_layout(
         .iter()
         .flatten()
         .fold(painted, |rect, point| rect.union(Rect::from_pos(*point)));
+    // A leader paints behind the name. Its bounding box must not steal
+    // clicks from every object between the text and the anchor.
+    if let Some(leader) = label_layout::net_label_leader(label) {
+        supply_glyph
+            .push(leader.map(|point| anchor + (layout_pos(point) - label_pos(label)) * zoom));
+    }
     NetLabelScreenLayout {
         text,
         attachment: anchor,
@@ -604,6 +609,34 @@ pub fn draw_net_label_attached(
     }
 }
 
+/// Only the lettering can start a text-only drag. The attachment diamond
+/// still picks up the label itself, even when the two are very close.
+pub(super) fn draggable_name_at(
+    ctx: &Context,
+    viewport: &Viewport,
+    label: &NetLabel,
+    at: Pos2,
+) -> bool {
+    if label.kind != NetLabelKind::Local || !label.drawing.is_native() {
+        return false;
+    }
+    let layout = screen_layout(ctx, viewport, label, Tokens::get(ctx).color.net_label);
+    layout.text_rect.expand(POINTER_SLOP).contains(at) && !layout.attachment_hit_rect.contains(at)
+}
+
+/// The same displacement drives the preview and the single edit on release.
+/// Going back to the starting point preserves an automatic placement.
+pub fn dragged_name_offset(label: &NetLabel, delta: Point) -> Option<Point> {
+    if delta == Point::origin() {
+        return label.text_offset;
+    }
+    let at = label.text_offset.unwrap_or(Point::origin());
+    Some(Point::new(
+        at.x.saturating_add(delta.x).clamp(-1000, 1000),
+        at.y.saturating_add(delta.y).clamp(-1000, 1000),
+    ))
+}
+
 /// Return the topmost label whose exact shaped-text bounds contain the pointer.
 /// Reverse order matches paint order when labels overlap.
 pub fn net_label_at(
@@ -685,6 +718,40 @@ mod tests {
         rspice_ui_kit::Theme::default().apply(&ctx);
         let _ = ctx.run_headless(egui::RawInput::default(), |_| {});
         ctx
+    }
+
+    #[test]
+    fn net_text_drag_excludes_the_diamond_and_space_under_a_leader() {
+        let ctx = initialized_context();
+        let view = viewport();
+        let mut label = NetLabel::new(42, Point::new(40, 40), "SCLK");
+        assert_eq!(dragged_name_offset(&label, Point::origin()), None);
+        label.text_offset = dragged_name_offset(&label, Point::new(40, 40));
+        assert_eq!(
+            dragged_name_offset(&label, Point::new(-5, -5)),
+            Some(Point::new(35, 35))
+        );
+        let layout = screen_layout(&ctx, &view, &label, Tokens::get(&ctx).color.net_label);
+        assert!(draggable_name_at(
+            &ctx,
+            &view,
+            &label,
+            layout.text_rect.center()
+        ));
+        assert!(!draggable_name_at(&ctx, &view, &label, layout.attachment));
+        let gap = layout.attachment.lerp(layout.text_rect.center(), 0.5);
+        assert_eq!(
+            net_label_at(&ctx, &view, std::slice::from_ref(&label), gap),
+            None
+        );
+        label.kind =
+            NetLabel::off_sheet(44, Point::origin(), "out", CrossSheetPortDirection::Output).kind;
+        assert!(!draggable_name_at(
+            &ctx,
+            &view,
+            &label,
+            layout.text_rect.center()
+        ));
     }
 
     #[test]

@@ -244,6 +244,7 @@ fn draw_parent(
             selection_filter: state.design.schematic_selection_filter,
             hover: None,
             drawn_elsewhere: Some(session.instance_id),
+            net_name_motion: None,
         },
         scene::SceneSymbols {
             library: symbol_library,

@@ -310,7 +310,7 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         use rspice_design_model::Point;
         ui.add_enabled_ui(writable, |ui| {
             let mut locked = offset.is_some();
-            let hint = "Keep the name relative to its anchor. Unlock for automatic placement.";
+            let hint = "Shift-drag the name to move and lock it. Unlock for automatic placement.";
             if ui
                 .checkbox(&mut locked, "Lock text position")
                 .on_hover_text(hint)
@@ -319,7 +319,7 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                 offset = locked.then_some(Point::origin());
             }
             ui.horizontal_wrapped(|ui| {
-                ui.label("Move text");
+                ui.label("Move text").on_hover_text(hint);
                 for (name, dx, dy) in [("←", -5, 0), ("→", 5, 0), ("↑", 0, -5), ("↓", 0, 5)]
                 {
                     let hint = "Move the name by 5 units and lock its position";
@@ -332,6 +332,7 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
                     }
                 }
             });
+            ui.weak("Shift-drag the name to move text only.");
         });
     }
     if kind == label.kind && side == label.side && offset == label.text_offset {

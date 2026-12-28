@@ -66,6 +66,8 @@ pub struct SceneView<'a> {
     /// A part the host draws itself, which the scene leaves out: the
     /// instance a symbol is edited in place on.
     pub drawn_elsewhere: Option<u64>,
+    /// A local net name moving from its start, without moving its anchor.
+    pub net_name_motion: Option<(u64, Point)>,
 }
 
 /// The host resolves run provenance and probe materialization. The canvas only
@@ -494,6 +496,15 @@ pub fn draw_content(
         if !view.design.object_is_visible(label.id) {
             continue;
         }
+        let mut preview;
+        let label = if let Some((_, delta)) = view.net_name_motion.filter(|(id, _)| *id == label.id)
+        {
+            preview = label.clone();
+            preview.text_offset = super::net_labels::dragged_name_offset(label, delta);
+            &preview
+        } else {
+            label
+        };
         let (min, max) = net_label_world_bounds(label);
         if (max.x as f32) < wx0
             || (min.x as f32) > wx1
@@ -783,6 +794,7 @@ mod band_tests {
                 selection_filter: SchematicSelectionFilter::default(),
                 hover: None,
                 drawn_elsewhere: None,
+                net_name_motion: None,
             },
             SceneSymbols {
                 library: None,
@@ -919,6 +931,7 @@ mod hover_tests {
                 selection_filter: SchematicSelectionFilter::default(),
                 hover,
                 drawn_elsewhere: None,
+                net_name_motion: None,
             },
             SceneSymbols {
                 library: None,

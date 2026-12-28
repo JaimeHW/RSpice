@@ -168,6 +168,35 @@ pub fn apply(
                 ctx,
             );
         }
+        SelectionDragAction::BeginNetName { id, position } => {
+            if !state.design_view().object_is_visible(id)
+                || !state
+                    .model
+                    .schematic
+                    .document()
+                    .net_labels
+                    .iter()
+                    .any(|label| {
+                        label.id == id
+                            && label.kind
+                                == rspice_design::schematic::net_label::NetLabelKind::Local
+                            && label.drawing.is_native()
+                    })
+            {
+                return;
+            }
+            state
+                .model
+                .schematic
+                .session
+                .editor
+                .selection
+                .select_only_net_label(id);
+            if state.deny_read_only_edit() {
+                return;
+            }
+            state.begin_schematic_drag((position.x, position.y), DragType::MoveNetName(id), ctx);
+        }
         SelectionDragAction::BeginWireVertex(position) => {
             if state.deny_read_only_edit() {
                 return;
@@ -243,7 +272,7 @@ pub fn apply(
                     .update((position.x, position.y));
             }
         }
-        SelectionDragAction::MoveWireSegment {
+        SelectionDragAction::PreviewMotion {
             operation_id,
             from,
             position,
@@ -251,7 +280,7 @@ pub fn apply(
             if !owns_operation(state, ctx, operation_id, None)
                 || !matches!(
                     state.design.interaction.drag.drag_type,
-                    DragType::WireSegment(..)
+                    DragType::WireSegment(..) | DragType::MoveNetName(_)
                 )
                 || state.design.interaction.drag.last_pos != Some((from.x, from.y))
             {
@@ -331,6 +360,35 @@ pub fn apply(
             if !owns_operation(state, ctx, operation_id, None) {
                 return;
             }
+            if let Some((id, delta)) = state.design.interaction.drag.net_name_motion() {
+                // The document, and therefore its topology caches, stayed
+                // untouched throughout the drag. Commit the final offset
+                // through the same checked edit as the Inspector.
+                if let Some(label) = state
+                    .model
+                    .schematic
+                    .document()
+                    .net_labels
+                    .iter()
+                    .find(|label| label.id == id)
+                    .cloned()
+                {
+                    let offset = rspice_schematic_editor::view::net_labels::dragged_name_offset(
+                        &label, delta,
+                    );
+                    let (kind, side) = (label.kind, label.side);
+                    if let Err(reason) = state
+                        .model
+                        .schematic
+                        .change_net_label_layout(label, kind, side, offset)
+                    {
+                        state.model.schematic.cancel_operation();
+                        state.design.interaction.drag.cancel();
+                        state.prompt_warning(reason);
+                        return;
+                    }
+                }
+            }
             if let DragType::WireSegment(wire_id, segment_index) =
                 state.design.interaction.drag.drag_type
             {
@@ -341,7 +399,7 @@ pub fn apply(
             // A moved name or value leaves every pin and wire where it was.
             if !matches!(
                 state.design.interaction.drag.drag_type,
-                DragType::MoveText(..)
+                DragType::MoveText(..) | DragType::MoveNetName(_)
             ) {
                 let moved = state
                     .model

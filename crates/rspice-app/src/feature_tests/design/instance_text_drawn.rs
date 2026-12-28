@@ -64,6 +64,58 @@ fn painted(output: &egui::FullOutput, text: &str) -> Option<egui::Rect> {
 }
 
 #[test]
+fn shift_drag_previews_a_net_name_then_moves_only_the_text_in_one_step() {
+    use rspice_app_state::state::Point;
+    let mut fixture = Fixture::new(true);
+    let sheet = &mut fixture.app.state.model.schematic;
+    let anchor = Point::new(150, 100);
+    let id = sheet.add_net_label(anchor, "SCLK".to_owned());
+    sheet.clear_undo_history();
+    let wires = sheet.document().wires.clone();
+    fixture.app.state.sync_active_schematic_to_workspace();
+    let output = fixture.frame_output(vec![], true);
+    let from = painted(&output, "SCLK").expect("net label").center();
+    let to = from + vec2(37.0, -26.0);
+    let shifted = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::SHIFT,
+    };
+    let _ = fixture.frame_with_modifiers(
+        vec![Event::PointerMoved(from), shifted(from, true)],
+        true,
+        Modifiers::SHIFT,
+    );
+    let _ = fixture.frame_with_modifiers(
+        vec![Event::PointerMoved(from + vec2(10.0, 0.0))],
+        true,
+        Modifiers::SHIFT,
+    );
+    let preview =
+        fixture.frame_with_modifiers(vec![Event::PointerMoved(to)], true, Modifiers::SHIFT);
+    assert_eq!(
+        fixture.app.state.design.interaction.drag.drag_type,
+        DragType::MoveNetName(id)
+    );
+    assert_eq!(
+        fixture.app.state.model.schematic.document().net_labels[0].text_offset,
+        None
+    );
+    assert!(painted(&preview, "SCLK").unwrap().center().distance(to) < 2.0);
+    let _ = fixture.frame_with_modifiers(vec![shifted(to, false)], true, Modifiers::SHIFT);
+    let sheet = &mut fixture.app.state.model.schematic;
+    let label = &sheet.document().net_labels[0];
+    assert_eq!(label.pos, anchor);
+    assert_eq!(label.text_offset, Some(Point::new(37, -26)));
+    assert_eq!(sheet.document().wires, wires);
+    assert!(!sheet.has_pending_operation());
+    assert!(sheet.undo());
+    assert_eq!(sheet.document().net_labels[0].text_offset, None);
+    assert!(!sheet.can_undo());
+}
+
+#[test]
 fn dragging_a_parts_value_moves_the_text_alone_as_one_undo_step() {
     let mut fixture = Fixture::new(false);
     let before = part(&fixture);

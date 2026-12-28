@@ -57,6 +57,10 @@ pub enum SelectionDragAction {
         hit: InstanceTextHit,
         position: Point,
     },
+    BeginNetName {
+        id: u64,
+        position: Point,
+    },
     BeginWireVertex(Point),
     /// A drag that began on a wire's body, away from its corners: it takes
     /// the wire alone and slides that segment, and the wires meeting its
@@ -89,9 +93,8 @@ pub enum SelectionDragAction {
         delta: Point,
         position: Point,
     },
-    /// The pointer moved during a segment drag. The drawing is untouched
-    /// until release; the canvas previews where the segment would land.
-    MoveWireSegment {
+    /// A segment or net name previews its new position until release.
+    PreviewMotion {
         operation_id: u64,
         from: Point,
         position: Point,
@@ -240,6 +243,18 @@ pub fn start(
             hit,
             position: grid,
         });
+    }
+    if let Some(PointerTarget::NetLabel(id)) = target
+        && ui.input(|input| input.modifiers == egui::Modifiers::SHIFT)
+        && let Some(label) = view
+            .design
+            .document
+            .net_labels
+            .iter()
+            .find(|label| label.id == id)
+        && super::net_labels::draggable_name_at(ui.ctx(), viewport, label, position)
+    {
+        return Some(SelectionDragAction::BeginNetName { id, position: band });
     }
     Some(match target {
         Some(
@@ -436,6 +451,26 @@ pub fn update(
     view: &SelectionDragView<'_>,
     viewport: &Viewport,
 ) -> Option<SelectionDragAction> {
+    // Text need not snap to the connection grid. The release frame can
+    // carry the final movement before the button comes up.
+    if let Some(ActiveSelectionDrag {
+        kind: DragType::MoveNetName(_),
+        last_position: Some(from),
+        operation_id,
+    }) = view.drag
+        && (response.dragged_by(PointerButton::Primary)
+            || response.drag_stopped_by(PointerButton::Primary))
+    {
+        let pointer = response
+            .interact_pointer_pos()
+            .or_else(|| response.hover_pos())?;
+        let position = screen_to_schematic(viewport, pointer);
+        return (position != from).then_some(SelectionDragAction::PreviewMotion {
+            operation_id,
+            from,
+            position,
+        });
+    }
     if !response.dragged_by(PointerButton::Primary) {
         return None;
     }
@@ -461,7 +496,7 @@ pub fn update(
             kind: DragType::WireSegment(..),
             last_position: Some(from),
             operation_id,
-        }) => (position != from).then_some(SelectionDragAction::MoveWireSegment {
+        }) => (position != from).then_some(SelectionDragAction::PreviewMotion {
             operation_id,
             from,
             position,
