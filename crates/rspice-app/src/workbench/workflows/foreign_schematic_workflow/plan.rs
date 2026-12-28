@@ -2,16 +2,18 @@
 //!
 //! Each analysis card becomes the plan's draft for that analysis, written in
 //! the draft's own fields so the plan validates and emits it like one typed
-//! by hand. A constant `.param` is a design variable; a parameter expression,
-//! `.model`, `.func` and subcircuit text is model-library text. Solver
-//! options and a single `.temp` set the plan's options. A stepped run
+//! by hand. A constant `.param` is a design variable. Solver options and a
+//! single `.temp` set the plan's options. A stepped run
 //! (`.step`, or a `.temp` list) is an axis of the plan's run set, and a
 //! `.meas` card a measurement the plan defines. A transient's stop at steady
 //! state, the settings `.options` gives it and its `.wave` files are fields
-//! of its draft. Any other card the netlist can carry goes onto the SPICE
-//! directive note of the block that held it, which every run writes into the
-//! generated netlist. A card none of these can hold stays on the sheet, with
-//! the reason.
+//! of its draft. Any other card the netlist can carry, a parameter
+//! expression, `.model`, `.func` and subcircuit text among them, goes onto
+//! the SPICE directive note of the block that held it, which every run of a
+//! design holding the drawing writes into its netlist. A card none of these
+//! can hold stays on the sheet, with the reason.
+
+use std::collections::HashSet;
 
 use rspice_design::foreign_schematic::{ForeignCard, ForeignCardRole, ForeignTool};
 use rspice_design::schematic::component_type::ComponentType;
@@ -38,12 +40,12 @@ pub(super) struct ForeignPlan {
     pub(super) sweeps: Vec<(ForeignCard, RunSetDimension)>,
     /// Measurements the plan defines, each with its card.
     pub(super) measurements: Vec<(ForeignCard, SpecificationDefinition)>,
-    /// Cards for the project's model library.
-    pub(super) model_text: Vec<String>,
     /// `.include` and `.lib` cards, for the files they name.
     pub(super) includes: Vec<ForeignCard>,
-    /// Cards the netlist carries and no plan field holds: each goes onto the
-    /// SPICE directive note of the block it came from.
+    /// Cards the netlist carries and no plan field holds, the drawing's own
+    /// models, subcircuits, functions and parameter expressions among them:
+    /// each goes onto the SPICE directive note of the block it came from, so
+    /// it reaches the netlists that hold the drawing and no other.
     pub(super) directive_cards: Vec<ForeignCard>,
     /// Cards that stay on the sheet, and why.
     pub(super) kept: Vec<(ForeignCard, String)>,
@@ -86,6 +88,16 @@ pub(super) fn plan_from_cards(
     let mut measurements = Vec::new();
     let mut steady = Vec::new();
     let mut waves = Vec::new();
+    // A parameter one card gives as a number and another as an expression
+    // keeps both on the sheet, where the later one counts.
+    let computed = cards
+        .iter()
+        .filter(|card| card.role == ForeignCardRole::Parameter)
+        .filter_map(|card| parameter_assignments(card).ok())
+        .flatten()
+        .filter(|(_, value)| parse_spice_value_checked(value).is_err())
+        .map(|(name, _)| name.to_ascii_lowercase())
+        .collect::<HashSet<_>>();
     for card in cards {
         match card.role {
             ForeignCardRole::Analysis => match analysis_draft(&card, tool) {
@@ -104,7 +116,7 @@ pub(super) fn plan_from_cards(
                 }
                 Err(reason) => plan.kept.push((card, reason)),
             },
-            ForeignCardRole::Parameter => parameters(&mut plan, card),
+            ForeignCardRole::Parameter => parameters(&mut plan, card, &computed),
             ForeignCardRole::Options => options(&mut plan, card, &mut steady),
             ForeignCardRole::Temperature => {
                 let values = card
@@ -126,7 +138,7 @@ pub(super) fn plan_from_cards(
             }
             ForeignCardRole::Step => steps.push(card),
             ForeignCardRole::Measurement => measurements.push(card),
-            ForeignCardRole::ModelText => plan.model_text.push(card.text),
+            ForeignCardRole::ModelText => plan.directive_cards.push(card),
             ForeignCardRole::Include => plan.includes.push(card),
             // `.backanno` and `.end` tell the source program alone something.
             ForeignCardRole::SourceOnly => {}
@@ -393,9 +405,9 @@ fn add_sweep(plan: &mut ForeignPlan, card: ForeignCard, mut dimension: RunSetDim
             .iter()
             .any(|(variable, _)| variable.eq_ignore_ascii_case(&name))
             || plan
-                .model_text
+                .directive_cards
                 .iter()
-                .any(|text| defines_parameter(text, &name));
+                .any(|card| defines_parameter(&card.text, &name));
         if !defined && let Some(first) = dimension.values().first() {
             plan.variables.push((name, first.lexical.clone()));
         }
@@ -512,14 +524,9 @@ fn check_measurement(plan: &ForeignPlan, statement: &str) -> Result<(), String> 
         }
     }
     let base = deck.clone();
-    for text in &plan.model_text {
-        let keyword = text
-            .split_whitespace()
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if keyword == ".param" || keyword == ".func" {
-            deck.push_str(text);
+    for card in &plan.directive_cards {
+        if matches!(card.keyword().as_str(), ".param" | ".func") {
+            deck.push_str(&card.text);
             deck.push('\n');
         }
     }
@@ -539,21 +546,19 @@ fn check_measurement(plan: &ForeignPlan, statement: &str) -> Result<(), String> 
         .map_err(|error| format!("RSpice does not read it: {error}"))
 }
 
-fn parameters(plan: &mut ForeignPlan, card: ForeignCard) {
-    let text = one_line(&card);
-    let body = text
-        .split_once(char::is_whitespace)
-        .map_or("", |(_, body)| body);
-    let assignments = match assignments(body) {
+fn parameters(plan: &mut ForeignPlan, card: ForeignCard, computed: &HashSet<String>) {
+    let assignments = match parameter_assignments(&card) {
         Ok(assignments) => assignments,
         Err(reason) => {
             plan.kept.push((card, reason));
             return;
         }
     };
-    let mut expressions = Vec::new();
+    let mut on_sheet = Vec::new();
     for (name, value) in assignments {
-        if parse_spice_value_checked(&value).is_ok() {
+        if parse_spice_value_checked(&value).is_ok()
+            && !computed.contains(&name.to_ascii_lowercase())
+        {
             // The same assignment written twice is one variable; two that
             // differ both stay, in source order.
             let repeated = plan.variables.iter().any(|(written, was)| {
@@ -563,13 +568,62 @@ fn parameters(plan: &mut ForeignPlan, card: ForeignCard) {
                 plan.variables.push((name, value));
             }
         } else {
-            expressions.push(format!("{name}={value}"));
+            on_sheet.push((name, value));
         }
     }
-    if !expressions.is_empty() {
-        plan.model_text
-            .push(format!(".param {}", expressions.join(" ")));
+    if !on_sheet.is_empty() {
+        plan.directive_cards
+            .push(parameter_card(card.position, &on_sheet));
     }
+}
+
+/// The assignments of a `.param` card, in order.
+fn parameter_assignments(card: &ForeignCard) -> Result<Vec<(String, String)>, String> {
+    let text = one_line(card);
+    let body = text
+        .split_once(char::is_whitespace)
+        .map_or("", |(_, body)| body);
+    assignments(body)
+}
+
+/// The `.param` card of `assignments`, written as the netlist reads one.
+fn parameter_card(
+    position: rspice_design_model::Point,
+    assignments: &[(String, String)],
+) -> ForeignCard {
+    let written = assignments
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>();
+    ForeignCard {
+        position,
+        role: ForeignCardRole::Parameter,
+        text: format!(".param {}", written.join(" ")),
+        tokens: std::iter::once(".param".to_owned())
+            .chain(written)
+            .collect(),
+    }
+}
+
+/// What of a block's own `cards` its netlist carries, as the source program
+/// writes them inside the block's subcircuit: its parameters, models,
+/// subcircuits and functions, and the nodes it shares, holds or guesses.
+pub(super) fn block_directive_cards(cards: &[ForeignCard]) -> Vec<ForeignCard> {
+    cards
+        .iter()
+        .filter_map(|card| match card.role {
+            ForeignCardRole::Parameter => Some(parameter_assignments(card).map_or_else(
+                |_| card.clone(),
+                |assignments| parameter_card(card.position, &assignments),
+            )),
+            ForeignCardRole::ModelText => Some(card.clone()),
+            ForeignCardRole::Other => {
+                matches!(card.keyword().as_str(), ".global" | ".ic" | ".nodeset")
+                    .then(|| card.clone())
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The name and value pairs of a `.param` card, written `name=value`,

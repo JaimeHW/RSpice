@@ -31,8 +31,10 @@ const OPENING: &str = "* SPICE directive note ";
 const CLOSING: &str = "* End of SPICE directive note ";
 
 /// Cards SPICE reads for the whole deck, which a `.subckt` body cannot scope.
-const DECK_WIDE_CARDS: [&str; 8] = [
-    ".options", ".option", ".opt", ".temp", ".global", ".include", ".inc", ".lib",
+/// `.global` is not one of them: it shares its nodes with the whole deck
+/// wherever it stands, which is what it says.
+const DECK_WIDE_CARDS: [&str; 7] = [
+    ".options", ".option", ".opt", ".temp", ".include", ".inc", ".lib",
 ];
 
 /// Where a schematic's directive notes are written.

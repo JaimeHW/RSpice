@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{DeviceModel, ModelDefinitionMetadata, ProcessCorner};
+use crate::lookup::DefinitionKind;
 use rspice_vocabulary::product::{ContentDigest, ModelSourceId, ObjectRevision};
 
 /// The comment every materialized model block is sealed under in a deck.
@@ -728,6 +729,35 @@ impl ModelLibrary {
                             .then_with(|| left.section.cmp(&right.section))
                     })
             })
+    }
+
+    /// The text of the definition of `name` a test reading `sections` of the
+    /// file uses, in lower case, its spacing made single and its comments left
+    /// out, so two files that write it alike agree. `None` when the file does
+    /// not define it, or keeps no text of it.
+    #[must_use]
+    pub fn definition_text(
+        &self,
+        kind: DefinitionKind,
+        name: &str,
+        sections: &[String],
+    ) -> Option<String> {
+        let (path, line) = match kind {
+            DefinitionKind::Model => {
+                let model = self.model_reading(name, sections)?;
+                (model.file_path.as_ref()?, model.source_line?)
+            }
+            DefinitionKind::Subcircuit => {
+                let subcircuit = self.subcircuits_named(name, sections).into_iter().next()?;
+                (subcircuit.file_path.as_ref()?, subcircuit.source_line?)
+            }
+        };
+        let content = self
+            .source_contents
+            .iter()
+            .find(|content| content.path == *path)?;
+        let text = content.text();
+        crate::section_overlap::card_text(&text.lines().collect::<Vec<_>>(), line)
     }
 
     /// Every subcircuit `wanted` of the sections `sections` in turn, then of

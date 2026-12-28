@@ -178,6 +178,24 @@ pub(super) fn drawing_centre(model: &Model, document: &SchematicDocument) -> Poi
         })
 }
 
+/// A place for text of its own below what `document` draws, at its left.
+pub(super) fn below_drawing(model: &Model, document: &SchematicDocument) -> Point {
+    let resolver = SymbolResolver::new(
+        model.library_manager.catalog(),
+        &model.workspace.content.schematic_buffers,
+    );
+    SchematicSymbolContext::new(document, None, &resolver, 0)
+        .content_bounds(document)
+        .map_or(Point::new(0, 0), |(min_x, _, _, max_y)| {
+            Point::new(min_x, max_y + 2 * note_line())
+        })
+}
+
+/// From one line of a note lettered at full size to the next.
+pub(super) fn note_line() -> i32 {
+    rspice_design::schematic::design_note::lettered_note_line_advance(100).round() as i32
+}
+
 /// The standard sheets of `project`'s series larger than it, smallest
 /// first, each in the project's orientation and then the other.
 fn larger_sheets(project: &SchematicSheetFormat) -> impl Iterator<Item = SchematicSheetFormat> {

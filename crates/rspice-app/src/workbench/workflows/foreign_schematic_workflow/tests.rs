@@ -303,14 +303,6 @@ fn parameters_options_and_temperature_find_their_plan_places() {
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(variables, [("R", "1k"), ("Vdd", "15"), ("sel", "3")]);
-    assert_eq!(
-        plan.model_text,
-        [
-            ".param Gain={R/100}",
-            ".param RG={RF / 2}",
-            ".model D1N D(Is=1n)"
-        ]
-    );
     assert_eq!(plan.options.reltol, 1e-4);
     assert_eq!(plan.options.method, IntegrationMethod::Gear2);
     assert_eq!(plan.temperature, Some(50.0));
@@ -323,15 +315,24 @@ fn parameters_options_and_temperature_find_their_plan_places() {
         kept,
         [".options cshunt=1p", ".four 1k V(out)", ".plot tran V(out)"]
     );
-    // A card the netlist can carry and the plan has no field for goes onto
-    // its block's SPICE directive note; an analysis there would be refused,
-    // so it stays.
+    // A card the netlist can carry and the plan has no field for, the
+    // drawing's own models and expressions among them, goes onto its block's
+    // SPICE directive note; an analysis there would be refused, so it stays.
     let carried = plan
         .directive_cards
         .iter()
         .map(|card| card.text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(carried, ["K1 L1 L2 1", ".nodeset V(out)=0"]);
+    assert_eq!(
+        carried,
+        [
+            ".param Gain={R/100}",
+            ".param RG={RF / 2}",
+            ".model D1N D(Is=1n)",
+            "K1 L1 L2 1",
+            ".nodeset V(out)=0"
+        ]
+    );
     assert!(plan.notices[0].contains("plotwinsize=0"));
     // A temperature list and a stepped parameter are axes of the run set.
     assert_eq!(
@@ -364,10 +365,12 @@ fn a_parameter_card_reads_spaced_expressions_and_every_assignment() {
             ("f".to_owned(), "3".to_owned()),
         ]
     );
-    assert_eq!(
-        plan.model_text,
-        [".param a=1 + 2 d=a * 2", ".param g=2*(1 + 1)"]
-    );
+    let on_sheet = plan
+        .directive_cards
+        .iter()
+        .map(|card| card.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(on_sheet, [".param a=1 + 2 d=a * 2", ".param g=2*(1 + 1)"]);
     assert!(plan.kept.is_empty(), "{:?}", plan.kept);
 }
 
@@ -735,18 +738,11 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
         .into_iter()
         .map(|library| library.name.clone())
         .collect::<Vec<_>>();
-    assert!(
-        libraries.iter().any(|name| name == "filter"),
-        "{libraries:?}"
-    );
-    assert!(
-        libraries.iter().any(|name| name == "buffers"),
-        "{libraries:?}"
-    );
+    assert_eq!(libraries, ["buffers"]);
 
-    // The blocks the plan and the model libraries took leave the sheet; the
-    // start-up guess, which no plan field holds, is a SPICE directive note
-    // where the block stood, and runs from there.
+    // The cards the plan and the model files took leave the sheet; the
+    // drawing's own model and the start-up guess, which no plan field holds,
+    // are a SPICE directive note where the block stood, and run from there.
     let document = model.schematic.document();
     let notes = document
         .design_notes
@@ -757,7 +753,7 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
         notes,
         [(
             rspice_app_state::state::DesignNoteKind::SpiceDirective,
-            ".nodeset V(out)=0"
+            ".model D1N D(Is=1n)\n.nodeset V(out)=0"
         )]
     );
     assert!(
@@ -839,65 +835,6 @@ fn a_model_file_a_part_reads_is_bound_once_and_nothing_is_said_against_it() {
     assert_eq!(bound, 1);
 }
 
-/// A part runs the model its drawing defines: the card reaches the deck of
-/// the plan the drawing imported with. A second drawing holding the same card
-/// reads that library, since a second provider of the name refuses every run
-/// in the project.
-#[test]
-fn a_part_runs_the_model_its_drawing_defines_and_a_repeat_adds_no_provider() {
-    let folder = drawing_folder();
-    for name in ["one.asc", "two.asc"] {
-        std::fs::write(
-            folder.join(name),
-            "Version 4\nSHEET 1 880 680\nWIRE 96 96 32 96\nFLAG 32 176 0\nFLAG 96 160 0\n\
-             SYMBOL voltage 32 80 R0\nSYMATTR InstName V1\nSYMATTR Value 1\n\
-             SYMBOL diode 80 96 R0\nSYMATTR InstName D1\nSYMATTR Value MYD\n\
-             TEXT 32 240 Left 2 !.op\nTEXT 32 270 Left 2 !.model MYD D(Is=1n)\n",
-        )
-        .expect("schematic");
-    }
-    let mut app = RSpiceApp::test_instance();
-    app.state.open_project_session();
-    let mut controller = rspice_app_runs::simulation::controller::SimulationController::new();
-
-    import_foreign_schematic_file(
-        &mut app,
-        &folder.join("one.asc"),
-        ForeignTool::Ltspice,
-        &mut replace,
-    )
-    .expect("the first schematic imports");
-    assert_eq!(model_files(&app), ["one"]);
-    assert!(
-        app.state.model.sim_setup.model_file_choices.is_empty(),
-        "the test reads every file of the project"
-    );
-    controller
-        .preflight_run_set(&app.state)
-        .expect("the diode finds the model its drawing defines");
-
-    import_foreign_schematic_file(
-        &mut app,
-        &folder.join("two.asc"),
-        ForeignTool::Ltspice,
-        &mut replace,
-    )
-    .expect("the second schematic imports");
-    assert_eq!(model_files(&app), ["one"]);
-    let model = &app.state.model;
-    assert!(
-        model.model_library_manager.get_library("two").is_none(),
-        "the repeated card made no second provider"
-    );
-    model
-        .run_reference_model_cards()
-        .expect("the project's model names stay uncontested");
-    controller
-        .preflight_run_set(&app.state)
-        .expect("the second drawing reads the library holding its card");
-    std::fs::remove_dir_all(&folder).ok();
-}
-
 /// Run the active plan as the Run command does, through its checks, to the end.
 fn run_the_active_plan(app: &mut RSpiceApp) {
     // The frame after an import, on which the controller lets go of the
@@ -931,6 +868,11 @@ fn run_the_active_plan(app: &mut RSpiceApp) {
 
 /// The current the newest run drew through source `V1`, by its magnitude.
 fn v1_current(app: &RSpiceApp) -> f64 {
+    source_current(app, "v1")
+}
+
+/// The current the newest run drew through `source`, by its magnitude.
+fn source_current(app: &RSpiceApp, source: &str) -> f64 {
     let run = app.state.model.simulation.active_run().expect("a run");
     assert!(run.success, "{:?}", run.analyses);
     let op = run
@@ -940,120 +882,211 @@ fn v1_current(app: &RSpiceApp) -> f64 {
         .expect("the run retained its operating point");
     op.branch_currents
         .iter()
-        .find(|value| value.name.to_ascii_lowercase().contains("v1"))
-        .unwrap_or_else(|| panic!("no V1 current in {:?}", op.branch_currents))
+        .find(|value| value.name.to_ascii_lowercase().contains(source))
+        .unwrap_or_else(|| panic!("no {source} current in {:?}", op.branch_currents))
         .value
         .abs()
 }
 
-/// Two drawings may each define one model name with their own text. Both
-/// files join the project in the order the drawings came, and every test reads
-/// both, so a run uses the earlier file's card and the name is listed as
-/// defined twice. A test that turns the earlier file off runs its own
-/// drawing's card, and the other test keeps reading both.
+/// Two drawings may each define one model or one parameter with their own
+/// text. The lines stay on the sheet they came with, and a part whose model
+/// the drawing takes from a file names that file, so a run of either drawing
+/// reads its own, whichever was imported first.
 #[test]
-fn every_test_reads_both_drawings_files_and_the_earlier_card_is_used() {
-    let folder = drawing_folder();
-    for (name, saturation) in [("one.asc", "1n"), ("two.asc", "2n")] {
-        std::fs::write(
-            folder.join(name),
-            format!(
-                "Version 4
-SHEET 1 880 680
-WIRE 96 96 32 96
-FLAG 32 176 0
-FLAG 96 160 0
-                 SYMBOL voltage 32 80 R0
-SYMATTR InstName V1
-SYMATTR Value 0.3
-                 SYMBOL diode 80 96 R0
-SYMATTR InstName D1
-SYMATTR Value MYD
-                 TEXT 32 240 Left 2 !.op
-TEXT 32 270 Left 2 !.model MYD D(Is={saturation})
-"
-            ),
+fn two_drawings_that_define_one_name_each_run_their_own() {
+    let drawing = |cards: &str| {
+        format!(
+            "Version 4\nSHEET 1 880 680\nWIRE 96 96 32 96\nWIRE 192 96 96 96\n\
+             FLAG 32 176 0\nFLAG 96 160 0\nFLAG 192 176 0\n\
+             SYMBOL voltage 32 80 R0\nSYMATTR InstName V1\nSYMATTR Value 0.3\n\
+             SYMBOL diode 80 96 R0\nSYMATTR InstName D1\nSYMATTR Value MYD\n\
+             SYMBOL res 176 80 R0\nSYMATTR InstName R1\nSYMATTR Value {{Rf}}\n\
+             TEXT 32 240 Left 2 !.op\\n.param R0=1k\nTEXT 32 270 Left 2 !{cards}\n"
         )
-        .expect("schematic");
+    };
+    let diode = |saturation: f64| saturation * ((0.3_f64 / 0.025_864_9).exp() - 1.0);
+    each_drawing_runs_as_it_says(
+        &[
+            (
+                "one",
+                drawing(".model MYD D(Is=1n)\\n.param Rf={3*R0}"),
+                "",
+                diode(1e-9) + 0.3 / 3e3,
+            ),
+            (
+                "two",
+                drawing(".model MYD D(Is=2n)\\n.param Rf={1*R0}"),
+                "",
+                diode(2e-9) + 0.3 / 1e3,
+            ),
+        ],
+        &[],
+    );
+    // The same two diodes, each from a file beside its drawing. The two
+    // files bear one name, so the project calls the later one otherwise.
+    each_drawing_runs_as_it_says(
+        &[
+            (
+                "one",
+                drawing(".lib parts.lib\\n.param Rf=3k"),
+                ".model MYD D(Is=1n)\n",
+                diode(1e-9) + 0.3 / 3e3,
+            ),
+            (
+                "two",
+                drawing(".lib parts.lib\\n.param Rf=1k"),
+                ".model MYD D(Is=2n)\n",
+                diode(2e-9) + 0.3 / 1e3,
+            ),
+        ],
+        &["parts", "parts_2"],
+    );
+}
+
+/// Import two drawings, each a name, its text and the text of the `parts.lib`
+/// beside it, into one project in either order, and run both: each draws its
+/// own current from V1. `files` are the project's model files afterwards.
+fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files: &[&str]) {
+    for order in [[0, 1], [1, 0]] {
+        let folder = drawing_folder();
+        let mut app = RSpiceApp::test_instance();
+        app.state.open_project_session();
+        let library = app
+            .state
+            .model
+            .workspace
+            .content
+            .active_view
+            .library
+            .clone();
+        let mut plans = Vec::new();
+        for (name, text, parts, _) in order.map(|index| &drawings[index]) {
+            let beside = folder.join(name);
+            std::fs::create_dir_all(&beside).expect("a folder of its own");
+            std::fs::write(beside.join("parts.lib"), parts).expect("model file");
+            let file = beside.join(format!("{name}.asc"));
+            std::fs::write(&file, text).expect("schematic");
+            import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+                .expect("the schematic imports");
+            plans.push(
+                app.state
+                    .model
+                    .sim_setup
+                    .stable_analysis_plan()
+                    .expect("a plan")
+                    .id(),
+            );
+        }
+        assert_eq!(model_files(&app), files);
+        for place in [1, 0] {
+            let (name, _, _, expected) = &drawings[order[place]];
+            let model = &mut app.state.model;
+            if place == 0 {
+                model
+                    .sim_setup
+                    .activate_plan(plans[place])
+                    .expect("the first drawing's plan is retained");
+                model
+                    .set_project_top(&library, name)
+                    .expect("the first drawing is the top cell again");
+            }
+            run_the_active_plan(&mut app);
+            let current = v1_current(&app);
+            assert!(
+                (current / expected - 1.0).abs() < 1e-3,
+                "{name}, imported {order:?}: {current} against {expected}"
+            );
+        }
+        std::fs::remove_dir_all(&folder).ok();
     }
+}
+
+/// A block's own `.param` and `.model` act inside the block alone, as
+/// LTspice writes them inside its subcircuit: the top sheet keeps its own
+/// value and model of the same names, and a placed copy that gives the
+/// parameter a value runs with it. The block's analysis, which LTspice
+/// ignores, stays on its sheet as text.
+#[test]
+fn a_blocks_own_parameters_and_models_act_inside_the_block() {
+    let folder = drawing_folder();
+    std::fs::write(
+        folder.join("stage.asy"),
+        "Version 4\nSymbolType BLOCK\nRECTANGLE Normal -32 -32 32 32\n\
+         PIN -32 0 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\n\
+         PIN 32 0 RIGHT 8\nPINATTR PinName D\nPINATTR SpiceOrder 2\n",
+    )
+    .expect("symbol");
+    std::fs::write(
+        folder.join("stage.asc"),
+        "Version 4\nSHEET 1 880 680\nWIRE 0 96 0 80\n\
+         FLAG 0 80 IN\nIOPIN 0 80 In\nFLAG 160 96 D\nIOPIN 160 96 In\n\
+         FLAG 0 176 0\nFLAG 160 160 0\n\
+         SYMBOL res -16 80 R0\nSYMATTR InstName R1\nSYMATTR Value {Rf}\n\
+         SYMBOL diode 144 96 R0\nSYMATTR InstName D1\nSYMATTR Value DX\n\
+         TEXT 0 240 Left 2 !.param Rf=1k\\n.model DX D(Is=2n)\\n.tran 1m\n",
+    )
+    .expect("block");
+    let file = folder.join("top.asc");
+    std::fs::write(
+        &file,
+        "Version 4\nSHEET 1 1880 680\n\
+         FLAG 32 96 in\nFLAG 32 176 0\nFLAG 232 96 d\nFLAG 232 176 0\n\
+         FLAG 432 96 in\nFLAG 432 176 0\nFLAG 632 96 d\nFLAG 632 160 0\n\
+         FLAG 800 96 in\nFLAG 864 96 d\nFLAG 1000 96 in\nFLAG 1064 96 d\n\
+         SYMBOL voltage 32 80 R0\nSYMATTR InstName V1\nSYMATTR Value 1\n\
+         SYMBOL voltage 232 80 R0\nSYMATTR InstName V2\nSYMATTR Value 0.3\n\
+         SYMBOL res 416 80 R0\nSYMATTR InstName R9\nSYMATTR Value {Rf}\n\
+         SYMBOL diode 616 96 R0\nSYMATTR InstName D9\nSYMATTR Value DX\n\
+         SYMBOL stage 832 96 R0\nSYMATTR InstName X1\n\
+         SYMBOL stage 1032 96 R0\nSYMATTR InstName X2\nSYMATTR SpiceLine Rf=3k\n\
+         TEXT 32 240 Left 2 !.op\\n.param Rf=10k\\n.model DX D(Is=1n)\n",
+    )
+    .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(
-        &mut app,
-        &folder.join("one.asc"),
-        ForeignTool::Ltspice,
-        &mut replace,
-    )
-    .expect("the first schematic imports");
-    let first_plan = app
-        .state
-        .model
-        .sim_setup
-        .stable_analysis_plan()
-        .expect("a plan")
-        .id();
-    import_foreign_schematic_file(
-        &mut app,
-        &folder.join("two.asc"),
-        ForeignTool::Ltspice,
-        &mut replace,
-    )
-    .expect("the second schematic imports");
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+        .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
-    assert_eq!(model_files(&app), ["one", "two"]);
-    assert!(app.state.model.sim_setup.model_file_choices.is_empty());
-    let row = app
-        .state
-        .model
-        .definition_index()
-        .into_iter()
-        .find(|row| row.definition.eq_ignore_ascii_case("myd"))
-        .expect("MYD is listed");
+
+    let model = &app.state.model;
+    assert!(model_files(&app).is_empty());
+    let library = model.workspace.content.active_view.library.clone();
+    let block = model
+        .workspace
+        .schematic_editor(&CellViewRef::new(&library, "stage", "schematic").key())
+        .expect("the block's schematic");
+    let notes = block
+        .document()
+        .design_notes
+        .iter()
+        .map(|note| (note.kind, note.text.as_str()))
+        .collect::<Vec<_>>();
+    use rspice_app_state::state::DesignNoteKind;
     assert_eq!(
-        row.sources,
-        ["one", "two"],
-        "defined twice, the earlier used"
+        notes,
+        [
+            (
+                DesignNoteKind::SpiceDirective,
+                ".param Rf=1k\n.model DX D(Is=2n)"
+            ),
+            (DesignNoteKind::PlainText, ".tran 1m"),
+        ]
     );
 
     run_the_active_plan(&mut app);
-    let earlier = v1_current(&app);
-
-    let setup = &mut app.state.model.sim_setup;
-    setup
-        .model_file_choices
-        .push(rspice_app_state::state::model_library::ModelFileChoice {
-            file: "one".to_owned(),
-            enabled: false,
-            sections: Vec::new(),
-        });
-    setup
-        .commit_active_plan_configuration_change("The test stops reading one.")
-        .expect("the test turns the earlier file off");
-    run_the_active_plan(&mut app);
-    let own = v1_current(&app);
-
-    assert!(earlier > 1e-6, "the diode conducted: {earlier}");
-    let ratio = own / earlier;
-    assert!(
-        (ratio - 2.0).abs() < 1e-3,
-        "Is=2n against Is=1n at one voltage: {own} / {earlier} = {ratio}"
-    );
-
-    app.state
-        .model
-        .sim_setup
-        .activate_plan(first_plan)
-        .expect("the first drawing's plan is retained");
-    assert!(
-        app.state.model.sim_setup.model_file_choices.is_empty(),
-        "a choice belongs to the test that made it"
-    );
-    run_the_active_plan(&mut app);
-    let first = v1_current(&app);
-    assert!(
-        (first / earlier - 1.0).abs() < 1e-9,
-        "the first drawing's test reads its own, earlier, card: {first} against {earlier}"
-    );
+    for (source, expected) in [
+        ("v1", 1.0 / 10e3 + 1.0 / 1e3 + 1.0 / 3e3),
+        (
+            "v2",
+            (1e-9 + 2.0 * 2e-9) * ((0.3_f64 / 0.025_864_9).exp() - 1.0),
+        ),
+    ] {
+        let current = source_current(&app, source);
+        assert!(
+            (current / expected - 1.0).abs() < 1e-3,
+            "I({source}) = {current} against {expected}"
+        );
+    }
 }
 
 /// The project's model files, in the order a run reads them.
@@ -1179,20 +1212,23 @@ fn an_imported_initial_condition_starts_the_transient_where_it_says() {
 /// reported as not come across, never lost.
 #[test]
 fn a_carried_card_with_no_block_to_go_on_is_reported_not_lost() {
-    let mut plan = plan_cards(vec![card(ForeignCardRole::Other, ".nodeset V(out)=0")]);
+    let plan = plan_cards(vec![card(ForeignCardRole::Other, ".nodeset V(out)=0")]);
     assert_eq!(plan.directive_cards.len(), 1);
-    let mut tree = ImportedTree {
-        document: SchematicDocument::default(),
-        stated: StatedSheet::default(),
-        cells: Vec::new(),
-        cards: Vec::new(),
-        model_cards: Vec::new(),
-        notices: Vec::new(),
-        objects: Vec::new(),
-        directive_blocks: vec![(None, Point::new(500, 500), vec![".op".to_owned()])],
-    };
+    let mut document = SchematicDocument::default();
+    let blocks = [DirectiveBlock {
+        note: None,
+        position: Point::new(500, 500),
+        cards: vec![".op".to_owned()],
+    }];
     let mut notices = Vec::new();
-    draw_directive_notes(&mut tree, &mut plan, &mut notices);
+    draw_directive_notes(
+        &mut document,
+        &blocks,
+        plan.directive_cards,
+        &[],
+        "the sheet",
+        &mut notices,
+    );
     assert_eq!(
         notices,
         [(
@@ -1201,8 +1237,7 @@ fn a_carried_card_with_no_block_to_go_on_is_reported_not_lost() {
                 .to_owned()
         )]
     );
-    assert!(plan.directive_cards.is_empty());
-    assert!(tree.document.design_notes.is_empty());
+    assert!(document.design_notes.is_empty());
 }
 
 /// The notes and log lines of a drawing imported into an empty project.
@@ -2282,6 +2317,7 @@ fn a_kicad_sheet_used_twice_is_one_cell_placed_per_sheet() {
 			(path "/root/two" (reference "R201") (unit 1)))))
 	(hierarchical_label "in" (shape input) (at 50.8 46.99 180) (effects (font (size 1.27 1.27)) (justify right)))
 	(hierarchical_label "out" (shape output) (at 50.8 54.61 0) (effects (font (size 1.27 1.27)) (justify left)))
+	(text ".param rx=1k\n.model DX D(Is=1n)" (at 20.32 20.32 0) (effects (font (size 1.27 1.27)) (justify left bottom)))
 )"##
         ),
     )
@@ -2319,6 +2355,30 @@ fn a_kicad_sheet_used_twice_is_one_cell_placed_per_sheet() {
         .workspace
         .schematic_editor(&CellViewRef::new(&library, "amp", "schematic").key())
         .expect("the sheet's schematic");
+    // KiCad reads the text of every sheet for the whole design, so the
+    // child's model runs from a note on the top sheet.
+    let notes = |document: &SchematicDocument| {
+        document
+            .design_notes
+            .iter()
+            .map(|note| (note.kind, note.text.clone()))
+            .collect::<Vec<_>>()
+    };
+    use rspice_app_state::state::DesignNoteKind;
+    assert_eq!(
+        notes(model.schematic.document()),
+        [(
+            DesignNoteKind::SpiceDirective,
+            ".model DX D(Is=1n)".to_owned()
+        )]
+    );
+    assert_eq!(
+        notes(child.document()),
+        [(
+            DesignNoteKind::PlainText,
+            ".param rx=1k\n.model DX D(Is=1n)".to_owned()
+        )]
+    );
     let mut parts = child
         .document()
         .components

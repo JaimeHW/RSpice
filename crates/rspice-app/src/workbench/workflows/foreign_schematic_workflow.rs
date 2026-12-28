@@ -6,12 +6,14 @@
 //! A symbol RSpice draws no part for becomes a cell of its own, and a block's
 //! schematic becomes its cell's schematic view. The directives become project
 //! content: the analyses, options and temperature a simulation plan named
-//! after the cell, constant parameters its design variables, the drawing's
-//! model text and the source program's own cards for the models its parts
-//! name a model library of the project, and every file the drawing includes
-//! a model library bound in place. Any other card the netlist can carry is a
-//! SPICE directive note where its block stood. A card with no project place
-//! stays on the sheet as text. Every notice is written to the log.
+//! after the cell, constant parameters its design variables, the source
+//! program's own cards for the models its parts name a model library of the
+//! project, and every file the drawing includes a model library bound in
+//! place. Any other card the netlist can carry, the drawing's own models
+//! among them, is a SPICE directive note where its block stood, so it serves
+//! that drawing alone. A block's own cards stay on the block's sheet. A card
+//! with no project place stays on the sheet as text. Every notice is written
+//! to the log.
 
 use rspice_app_state::diagnostics::display_source_path;
 mod plan;
@@ -19,7 +21,7 @@ mod sheet;
 #[cfg(test)]
 mod tests;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use rspice_design::foreign_schematic::ForeignTitleBlock;
@@ -29,25 +31,30 @@ use rspice_design::foreign_schematic::{
     foreign_directive_cards, import_foreign_schematic, parse_asc, parse_kicad_sch,
     parse_kicad_sch_at, parse_qsch,
 };
+use rspice_design::parameters::set_parameter_value;
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design_model::design_management::{DesignManagementCatalog, DrawingSheetTitleFieldId};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 use rspice_simulation_contract::run_set::RunSetState;
+use rspice_vocabulary::product::ModelSections;
 
 use crate::workbench::RSpiceApp;
 use crate::workbench::app_state::AppState;
-use rspice_app_project::workbench::workflows::file_workflow::SchematicLoadOrigin;
+use rspice_app_project::workbench::workflows::file_workflow::{
+    SchematicLoadOrigin, cell_name_from_file,
+};
 use rspice_app_services::io::native_window::{
     FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel,
 };
 use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
-use rspice_app_state::state::model_library::ModelFileChoice;
+use rspice_app_state::state::model_library::{ModelFileChoice, ModelLibraryManager, ModelSource};
 use rspice_app_state::state::{Cell, CellViewRef, SchematicState, View, ViewType};
+use rspice_app_state::workbench::app_state::model::definitions_on_sheet;
 use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
 
-use plan::{ForeignPlan, plan_from_cards};
+use plan::{ForeignPlan, block_directive_cards, plan_from_cards};
 use sheet::{OwnSheet, StatedSheet, drawing_centre, sheet_for};
 
 /// The file-picker filter and the gesture's name, per source program.
@@ -152,10 +159,21 @@ struct ImportedTree {
     /// What each of the top drawing's own notices, the first of `notices`,
     /// is about in `document`.
     objects: Vec<Option<u64>>,
-    /// The top drawing's directive blocks: the note each is drawn as, when
-    /// it was drawn, where the block stands, and the text of each of its
-    /// cards.
-    directive_blocks: Vec<(Option<u64>, rspice_design_model::Point, Vec<String>)>,
+    /// The top drawing's directive blocks.
+    directive_blocks: Vec<DirectiveBlock>,
+    /// The cards of the KiCad sheets under this one: KiCad reads the text of
+    /// every sheet for the whole design, so they go on the top sheet.
+    sheet_cards: Vec<Vec<ForeignCard>>,
+}
+
+/// A directive block of a drawing.
+struct DirectiveBlock {
+    /// The note it is drawn as, when it was drawn.
+    note: Option<u64>,
+    /// Where it stands.
+    position: rspice_design_model::Point,
+    /// The text of each of its cards.
+    cards: Vec<String>,
 }
 
 /// Imports the schematic at `path` into the open project, or into a new one
@@ -200,6 +218,7 @@ pub(crate) fn import_foreign_schematic_file(
     let mut within = HashSet::from([path.to_path_buf()]);
     let mut tree = import_tree(tool, path, None, &access, &library, &mut within, true)?;
     rename_taken_cells(&app.state, &library, &mut tree);
+    place_sheet_cards(&app.state.model, &mut tree);
     let mut plan = plan_from_cards(
         std::mem::take(&mut tree.cards),
         tool,
@@ -237,8 +256,23 @@ pub(crate) fn import_foreign_schematic_file(
 
     let mut includes = resolve_includes(&access, &mut plan, &mut notices);
     bind_model_files(&mut tree, &library, &mut includes);
-    draw_directive_notes(&mut tree, &mut plan, &mut notices);
+    draw_directive_notes(
+        &mut tree.document,
+        &tree.directive_blocks,
+        std::mem::take(&mut plan.directive_cards),
+        &plan.kept.iter().map(|(card, _)| card).collect::<Vec<_>>(),
+        "the sheet",
+        &mut notices,
+    );
     note_cards_with_no_place(&plan, &mut notices);
+    let models = read_model_libraries(
+        &app.state,
+        &cell_name_from_file(&path.file_stem().unwrap_or_default().to_string_lossy()),
+        std::mem::take(&mut tree.model_cards),
+        &includes,
+        &mut notices,
+    );
+    read_own_definitions(&models, &mut tree, &mut notices);
 
     let mut own_sheets = add_symbol_cells(&mut app.state, &library, &mut tree.cells)?;
     let top_sheet = sheet_for(&app.state.model, &mut tree.document, &tree.stated);
@@ -267,13 +301,7 @@ pub(crate) fn import_foreign_schematic_file(
         &mut notices,
     );
     let adopted = adopt_as_top_cell(&mut app.state, &reference);
-    let model_files = add_model_libraries(
-        &mut app.state,
-        &reference.cell,
-        model_cards(&plan, &tree.model_cards),
-        &includes,
-        &mut notices,
-    );
+    let model_files = models.add_to(&mut app.state, &mut notices);
     let asking = (!adopted).then(|| Asking {
         title: format!("Import {} Schematic", tool.label()),
         source: &source,
@@ -398,8 +426,9 @@ fn read_drawing(
 /// Imports a drawing and, depth first, the schematic of every block it
 /// places, `within` holding the drawings it is inside, which it does not
 /// place again. A block's own model text, parameters and includes come with
-/// it; its analyses do not, as the source program ignores them too. A
-/// KiCad sheet is read as its first copy, at `sheet_path`, shows it.
+/// it; its analyses do not, as the source program ignores them too. They stay
+/// on the block's sheet, inside its subcircuit; KiCad's serve the whole
+/// design. A KiCad sheet is read as its first copy, at `sheet_path`, shows it.
 fn import_tree(
     tool: ForeignTool,
     path: &Path,
@@ -415,47 +444,79 @@ fn import_tree(
         paper: drawing.paper,
         title_block: drawing.title_block,
     };
+    let mut document = imported.document;
     let mut cards = foreign_directive_cards(&imported.directives);
+    let mut directive_blocks = imported
+        .directives
+        .iter()
+        .map(|directive| DirectiveBlock {
+            note: directive.note,
+            position: directive.position,
+            cards: foreign_directive_cards(std::slice::from_ref(directive))
+                .into_iter()
+                .map(|card| card.text)
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let mut notices = imported
+        .notices
+        .into_iter()
+        .map(|notice| (notice.severity, notice.message, notice.object))
+        .collect::<Vec<_>>();
     if !top {
-        cards.retain(|card| {
-            matches!(
-                card.role,
-                ForeignCardRole::ModelText | ForeignCardRole::Parameter | ForeignCardRole::Include
-            )
+        if tool != ForeignTool::Kicad {
+            let carried = block_directive_cards(&cards);
+            let kept = cards
+                .iter()
+                .filter(|card| match card.role {
+                    ForeignCardRole::SourceOnly => false,
+                    ForeignCardRole::Include => card
+                        .tokens
+                        .get(1)
+                        .and_then(|file| access.model_file(file))
+                        .is_none_or(|model| model.encrypted),
+                    _ => block_directive_cards(std::slice::from_ref(card)).is_empty(),
+                })
+                .collect::<Vec<_>>();
+            if !carried.is_empty() {
+                let mut said = Vec::new();
+                draw_directive_notes(
+                    &mut document,
+                    &directive_blocks,
+                    carried,
+                    &kept,
+                    &format!(
+                        "the sheet of \u{201c}{}\u{201d}",
+                        path.file_stem()
+                            .map_or_else(String::new, |name| name.to_string_lossy().into_owned())
+                    ),
+                    &mut said,
+                );
+                notices.extend(
+                    said.into_iter()
+                        .map(|(severity, message)| (severity, message, None)),
+                );
+            }
+        }
+        directive_blocks.clear();
+        cards.retain(|card| match card.role {
+            ForeignCardRole::Include => true,
+            ForeignCardRole::ModelText | ForeignCardRole::Parameter => tool == ForeignTool::Kicad,
+            _ => false,
         });
     }
-    let directive_blocks = if top {
-        imported
-            .directives
-            .iter()
-            .map(|directive| {
-                let cards = foreign_directive_cards(std::slice::from_ref(directive));
-                (
-                    directive.note,
-                    directive.position,
-                    cards.into_iter().map(|card| card.text).collect(),
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
     let mut tree = ImportedTree {
-        document: imported.document,
+        document,
         stated,
         cells: Vec::new(),
         cards,
         directive_blocks,
+        sheet_cards: Vec::new(),
         model_cards: imported.model_cards,
-        objects: imported
-            .notices
-            .iter()
-            .map(|notice| notice.object)
-            .collect(),
-        notices: imported
-            .notices
+        objects: notices.iter().map(|(_, _, object)| *object).collect(),
+        notices: notices
             .into_iter()
-            .map(|notice| (notice.severity, notice.message))
+            .map(|(severity, message, _)| (severity, message))
             .collect(),
     };
     for cell in imported.cells {
@@ -474,7 +535,12 @@ fn import_tree(
                 let child = child?;
                 tree.notices
                     .extend(copies_named_by_path(tool, block, &cell));
-                tree.cards.extend(child.cards);
+                if tool == ForeignTool::Kicad {
+                    tree.sheet_cards.push(child.cards);
+                    tree.sheet_cards.extend(child.sheet_cards);
+                } else {
+                    tree.cards.extend(child.cards);
+                }
                 tree.model_cards.extend(child.model_cards);
                 tree.notices.extend(child.notices);
                 tree.cells.extend(child.cells);
@@ -487,6 +553,35 @@ fn import_tree(
         tree.cells.push((cell, schematic));
     }
     Ok(tree)
+}
+
+/// Gives the cards of the sheets under a KiCad drawing a place on its own
+/// sheet, below what is drawn there: a directive block for each sheet.
+fn place_sheet_cards(
+    model: &rspice_app_state::workbench::app_state::model::Model,
+    tree: &mut ImportedTree,
+) {
+    let sheets = std::mem::take(&mut tree.sheet_cards);
+    if sheets.iter().all(Vec::is_empty) {
+        return;
+    }
+    let mut position = sheet::below_drawing(model, &tree.document);
+    for mut cards in sheets.into_iter().filter(|cards| !cards.is_empty()) {
+        let lines = cards
+            .iter()
+            .map(|card| card.text.lines().count())
+            .sum::<usize>();
+        for card in &mut cards {
+            card.position = position;
+        }
+        tree.directive_blocks.push(DirectiveBlock {
+            note: None,
+            position,
+            cards: cards.iter().map(|card| card.text.clone()).collect(),
+        });
+        tree.cards.extend(cards);
+        position.y += sheet::note_line() * (lines as i32 + 1);
+    }
 }
 
 /// What RSpice calls the parts of each further copy of a KiCad sheet that
@@ -694,20 +789,23 @@ fn resolve_includes(
     found
 }
 
-/// Makes each directive block of the drawing a SPICE directive note of the
+/// Makes each directive block of a drawing a SPICE directive note of the
 /// cards the netlist carries that no project place took, so editing the
 /// note on the sheet edits what runs, as editing the block did in the source
 /// program. A carried card belongs to the block standing where it was drawn,
 /// so a card the plan rewrote, as a steady-state option with no transient to
 /// hold it, stays with its block; a block the drawing could not draw gets a
-/// note of its own there. Cards the plan or the model libraries took leave
-/// the sheet, which would otherwise show a second, inert copy of them. Cards
-/// nothing runs stay as plain text, below the directive's lines. A card no
-/// note can hold, or no block stands for, did not come across, and the log
-/// says why.
+/// note of its own there. Cards the plan or the model files took leave the
+/// sheet, which would otherwise show a second, inert copy of them. The `kept`
+/// cards, which nothing runs, stay as plain text, below the directive's
+/// lines. A card no note can hold, or no block stands for, did not come
+/// across, and the log says why. `sheet` is what the log calls the sheet.
 fn draw_directive_notes(
-    tree: &mut ImportedTree,
-    plan: &mut ForeignPlan,
+    document: &mut SchematicDocument,
+    blocks: &[DirectiveBlock],
+    mut directive_cards: Vec<ForeignCard>,
+    kept: &[&ForeignCard],
+    sheet: &str,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) {
     use rspice_design::schematic::design_note::{
@@ -724,7 +822,7 @@ fn draw_directive_notes(
         )
     };
     let mut identity = SchematicIdentity::with_cursor(
-        tree.document
+        document
             .design_notes
             .iter()
             .map(|note| note.id)
@@ -732,16 +830,20 @@ fn draw_directive_notes(
             .unwrap_or(0)
             + 1,
     );
-    for (drawn, position, texts) in &tree.directive_blocks {
-        let (carried, others): (Vec<_>, Vec<_>) = std::mem::take(&mut plan.directive_cards)
+    for DirectiveBlock {
+        note: drawn,
+        position,
+        cards: texts,
+    } in blocks
+    {
+        let (carried, others): (Vec<_>, Vec<_>) = directive_cards
             .into_iter()
             .partition(|card| card.position == *position);
-        plan.directive_cards = others;
-        let kept = plan
-            .kept
+        directive_cards = others;
+        let kept = kept
             .iter()
-            .filter(|(card, _)| card.position == *position && texts.contains(&card.text))
-            .map(|(card, _)| card.text.as_str())
+            .filter(|card| card.position == *position && texts.contains(&card.text))
+            .map(|card| card.text.as_str())
             .collect::<Vec<_>>()
             .join("\n");
         let mut carried_cards = Vec::new();
@@ -753,7 +855,7 @@ fn draw_directive_notes(
                 Err(error) => notices.push(did_not_come_across(&card, &error)),
             }
         }
-        let notes = &mut tree.document.design_notes;
+        let notes = &mut document.design_notes;
         let index = drawn.and_then(|id| notes.iter().position(|note| note.id == id));
         if carried_cards.is_empty() {
             match index {
@@ -777,7 +879,7 @@ fn draw_directive_notes(
                 .update(DesignNoteKind::SpiceDirective, directive.clone())
                 .map(|()| index),
             None => {
-                let id = identity.allocate(&tree.document);
+                let id = identity.allocate(&*document);
                 DesignNote::new(
                     id,
                     *position,
@@ -785,8 +887,8 @@ fn draw_directive_notes(
                     directive.clone(),
                 )
                 .map(|note| {
-                    tree.document.design_notes.push(note);
-                    tree.document.design_notes.len() - 1
+                    document.design_notes.push(note);
+                    document.design_notes.len() - 1
                 })
             }
         };
@@ -805,7 +907,7 @@ fn draw_directive_notes(
             notices.push((
                 ForeignNoticeSeverity::Notice,
                 format!(
-                    "`{}` runs from the SPICE directive on the sheet.",
+                    "`{}` runs from the SPICE directive on {sheet}.",
                     first_line(card)
                 ),
             ));
@@ -813,18 +915,18 @@ fn draw_directive_notes(
         if kept.is_empty() {
             continue;
         }
-        let mut plain = tree.document.design_notes[index].clone();
+        let mut plain = document.design_notes[index].clone();
         let advance = lettered_note_line_advance(plain.text_size_percent);
         let lines = directive.lines().count() as f32;
         plain.pos.y += (advance * lines).round() as i32;
-        plain.id = identity.allocate(&tree.document);
+        plain.id = identity.allocate(&*document);
         if plain.update(DesignNoteKind::PlainText, kept).is_ok() {
-            tree.document.design_notes.push(plain);
+            document.design_notes.push(plain);
         }
     }
     // A carried card stands with a block of the drawing; one that does not
     // is said not to have come across rather than lost.
-    for card in std::mem::take(&mut plan.directive_cards) {
+    for card in directive_cards {
         notices.push(did_not_come_across(
             &card,
             &"it has no directive block on the sheet to go on.",
@@ -1212,19 +1314,6 @@ fn simulate_on_replace(
     }
 }
 
-/// The model-library text: the drawing's own model cards and parameter
-/// expressions, then the source program's cards for the models its parts
-/// name.
-fn model_cards(plan: &ForeignPlan, library_cards: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    plan.model_text
-        .iter()
-        .chain(library_cards)
-        .filter(|card| seen.insert(card.to_ascii_lowercase()))
-        .cloned()
-        .collect()
-}
-
 /// The model library whose text holds `card` word for word, on lines of its
 /// own.
 fn library_holding(state: &AppState, card: &str) -> Option<String> {
@@ -1242,26 +1331,72 @@ fn library_holding(state: &AppState, card: &str) -> Option<String> {
         .map(|library| library.name.clone())
 }
 
-/// Adds the drawing's model text as a model file of the project and each
-/// included file as a model file read in place, and returns what a test
-/// running the drawing reads of each: the file, with the section the drawing
-/// names of it where it names one. Every test reads every model file of the
-/// project unless it has turned the file off. A card a file already holds is
-/// read from that file rather than written a second time.
-fn add_model_libraries(
-    state: &mut AppState,
+/// The model files a drawing brings, read before its sheets join the project,
+/// so a part can name the one it reads.
+struct DrawingModels {
+    /// The project's model files with the drawing's among them.
+    files: ModelLibraryManager,
+    /// Each file as it joins the project: its name, and what the step is
+    /// called in the history.
+    added: Vec<(String, String)>,
+    /// What a test running the drawing reads of each file, in the order the
+    /// drawing names them.
+    choices: Vec<ModelFileChoice>,
+}
+
+impl DrawingModels {
+    /// Adds the files to the project, a step of the history each, and returns
+    /// what a test running the drawing reads of them.
+    fn add_to(
+        self,
+        state: &mut AppState,
+        notices: &mut Vec<(ForeignNoticeSeverity, String)>,
+    ) -> Vec<ModelFileChoice> {
+        use rspice_app_state::workbench::app_state::design_history::publish_model_library_candidate;
+        for (name, step) in self.added {
+            let Some(library) = self.files.get_library(&name) else {
+                continue;
+            };
+            let mut candidate = state.model.model_library_manager.clone();
+            candidate.add_library(library.clone());
+            if let Err(error) =
+                publish_model_library_candidate(&mut state.model, candidate, &name, step)
+            {
+                notices.push((
+                    ForeignNoticeSeverity::Refusal,
+                    format!("The model file \u{201c}{name}\u{201d} could not be added: {error}"),
+                ));
+            }
+        }
+        self.choices
+    }
+}
+
+/// Reads the source program's own cards for the models the drawing's parts
+/// name as a model file of the project, and each included file as a model
+/// file read in place. A test running the drawing reads of each the section
+/// the drawing names, where it names one. Every test reads every model file of
+/// the project unless it has turned the file off. A card a file already holds
+/// is read from that file rather than written a second time, and a file the
+/// project already reads joins it once.
+fn read_model_libraries(
+    state: &AppState,
     cell: &str,
     cards: Vec<String>,
     includes: &[(PathBuf, Option<String>)],
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) -> Vec<ModelFileChoice> {
-    use rspice_app_state::workbench::app_state::design_history::publish_model_library_candidate;
-
-    let mut libraries = Vec::new();
+) -> DrawingModels {
+    let mut files = state.model.model_library_manager.clone();
+    let mut added = Vec::new();
+    let mut read = Vec::<(String, Option<String>)>::new();
     let mut text = String::new();
-    for card in &cards {
+    let mut seen = HashSet::new();
+    for card in cards
+        .iter()
+        .filter(|card| seen.insert(card.to_ascii_lowercase()))
+    {
         match library_holding(state, card) {
-            Some(library) => libraries.push(library),
+            Some(library) => read.push((library, None)),
             None => {
                 text.push_str(card);
                 text.push('\n');
@@ -1269,69 +1404,53 @@ fn add_model_libraries(
         }
     }
     if !text.is_empty() {
-        let file = format!("{cell}.lib");
-        let mut candidate = state.model.model_library_manager.clone();
-        let loaded = candidate
-            .load_library_bundle_from_root(
-                &file,
-                &file,
-                vec![(file.clone(), text.into_bytes())],
-                None,
-            )
-            .and_then(|name| {
-                publish_model_library_candidate(
-                    &mut state.model,
-                    candidate,
-                    &name,
-                    format!("import the model text of schematic {cell}"),
-                )
-                .map(|_| name)
-            });
-        match loaded {
+        let name = free_model_file_name(&files, cell);
+        let file = format!("{name}.lib");
+        match files.load_library_bundle_from_root(
+            &file,
+            &file,
+            vec![(file.clone(), text.into_bytes())],
+            None,
+        ) {
             Ok(name) => {
                 notices.push((
                     ForeignNoticeSeverity::Notice,
-                    format!("The schematic's model text is the project's model file \u{201c}{name}\u{201d}."),
+                    format!("The models the schematic's parts name in the source program's library are the project's model file \u{201c}{name}\u{201d}."),
                 ));
-                libraries.push(name);
+                added.push((
+                    name.clone(),
+                    format!("import the models of schematic {cell}'s parts"),
+                ));
+                read.push((name, None));
             }
             Err(error) => notices.push((
                 ForeignNoticeSeverity::Refusal,
-                format!("The schematic's model text could not be added as a model file: {error}"),
+                format!("The models the schematic's parts name could not be added as a model file: {error}"),
             )),
         }
     }
-    let mut sections = BTreeMap::<String, String>::new();
     for (path, section) in includes {
-        let mut candidate = state.model.model_library_manager.clone();
-        let loaded = candidate
-            .load_library_file(path, section.as_deref())
-            .and_then(|name| {
-                publish_model_library_candidate(
-                    &mut state.model,
-                    candidate,
-                    &name,
-                    format!("bind {} for schematic {cell}", path.display()),
-                )
-                .map(|_| name)
-            });
-        match loaded {
-            Ok(name) => {
-                if let Some(section) = section {
-                    sections.insert(name.to_ascii_lowercase(), section.clone());
+        let held = files
+            .libraries_sorted()
+            .into_iter()
+            .find(|library| library.root_path.as_deref() == Some(path.as_path()))
+            .cloned();
+        let name = held.as_ref().map_or_else(
+            || {
+                let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+                free_model_file_name(&files, &stem)
+            },
+            |held| held.name.clone(),
+        );
+        match files.read_library_file_as(&name, path, section.as_deref()) {
+            Ok(()) => {
+                if files.get_library(&name) != held.as_ref() {
+                    added.push((
+                        name.clone(),
+                        format!("bind {} for schematic {cell}", path.display()),
+                    ));
                 }
-                libraries.push(name);
-            }
-            Err(error) if error.contains("already exists") => {
-                libraries.extend(
-                    state
-                        .model
-                        .model_library_manager
-                        .libraries_sorted()
-                        .into_iter()
-                        .find(|library| library.root_path.as_deref() == Some(path.as_path()))
-                        .map(|library| library.name.clone()),
-                );
+                read.push((name, section.clone()));
             }
             Err(error) => notices.push((
                 ForeignNoticeSeverity::Refusal,
@@ -1342,20 +1461,129 @@ fn add_model_libraries(
             )),
         }
     }
-    let mut seen = HashSet::new();
-    libraries
-        .into_iter()
-        .filter(|name| seen.insert(name.to_ascii_lowercase()))
-        .map(|name| ModelFileChoice {
-            sections: sections
-                .get(&name.to_ascii_lowercase())
-                .cloned()
-                .into_iter()
-                .collect(),
-            file: name,
-            enabled: true,
-        })
-        .collect()
+    let mut choices = Vec::<ModelFileChoice>::new();
+    for (file, section) in read {
+        match choices
+            .iter_mut()
+            .find(|choice| choice.file.eq_ignore_ascii_case(&file))
+        {
+            Some(choice) => {
+                if let Some(section) = section {
+                    choice.sections = vec![section];
+                }
+            }
+            None => choices.push(ModelFileChoice {
+                file,
+                sections: section.into_iter().collect(),
+                enabled: true,
+            }),
+        }
+    }
+    DrawingModels {
+        files,
+        added,
+        choices,
+    }
+}
+
+/// `wanted`, or the first of `wanted_2`, `wanted_3`, … no model file of the
+/// project is called.
+fn free_model_file_name(files: &ModelLibraryManager, wanted: &str) -> String {
+    std::iter::once(wanted.to_owned())
+        .chain((2..).map(|suffix| format!("{wanted}_{suffix}")))
+        .find(|name| files.get_library(name).is_none())
+        .expect("an unbounded suffix range finds a free name")
+}
+
+/// Has each part of the drawing name the drawing's own model file, where a
+/// file the project looks in before it defines the same name otherwise: the
+/// part runs as its drawing says, and every other part as it did. A part whose
+/// definition stands on its sheet or on the top one, or that reads its file
+/// through its cell, needs no name.
+fn read_own_definitions(
+    models: &DrawingModels,
+    tree: &mut ImportedTree,
+    notices: &mut Vec<(ForeignNoticeSeverity, String)>,
+) {
+    let files = &models.files;
+    let lookup = files.model_lookup(&models.choices, &ModelSections::chosen());
+    let alike = |kind, name: &str, one: &ModelSource, other: &ModelSource| {
+        let text = |source: &ModelSource| {
+            files
+                .get_library(source.name())?
+                .definition_text(kind, name, lookup.sections_read(source))
+        };
+        let own = text(one);
+        own.is_some() && own == text(other)
+    };
+    let on_top = definitions_on_sheet(&tree.document);
+    // The names defined twice, by the drawing's file and the project's.
+    let mut clashes = BTreeMap::<(String, String), BTreeSet<String>>::new();
+    let blocks = tree
+        .cells
+        .iter_mut()
+        .filter_map(|(_, schematic)| schematic.as_mut())
+        .map(|(document, _)| document);
+    for document in std::iter::once(&mut tree.document).chain(blocks) {
+        let on_sheet = definitions_on_sheet(document);
+        for component in &mut document.components {
+            let through_its_cell = component
+                .library_cell
+                .as_ref()
+                .is_some_and(|binding| binding.source_path.is_some());
+            let Some(definition) = component.named_definition().filter(|_| !through_its_cell)
+            else {
+                continue;
+            };
+            let upper = definition.name.to_ascii_uppercase();
+            if on_top.contains(&upper) || on_sheet.contains(&upper) {
+                continue;
+            }
+            let own = models.choices.iter().find_map(|choice| {
+                let (kind, own) =
+                    lookup.find_as(definition.named_as, &definition.name, Some(&choice.file));
+                let own = own.found?;
+                (own.name().eq_ignore_ascii_case(&choice.file)).then_some((kind, own))
+            });
+            let run = lookup
+                .find_as(definition.named_as, &definition.name, None)
+                .1
+                .found;
+            let (Some((kind, own)), Some(run)) = (own, run) else {
+                continue;
+            };
+            if own == run || alike(kind, &definition.name, &own, &run) {
+                continue;
+            }
+            match set_parameter_value(&component.params, "model_library", own.name()) {
+                Ok(params) => component.params = params,
+                Err(error) => {
+                    notices.push((
+                        ForeignNoticeSeverity::Refusal,
+                        format!(
+                            "{} cannot name the model file \u{201c}{}\u{201d}: {error}",
+                            component.name,
+                            own.name()
+                        ),
+                    ));
+                    continue;
+                }
+            }
+            clashes
+                .entry((own.name().to_owned(), run.name().to_owned()))
+                .or_default()
+                .insert(definition.name);
+        }
+    }
+    for ((own, run), names) in clashes {
+        let names = names.into_iter().collect::<Vec<_>>().join(", ");
+        notices.push((
+            ForeignNoticeSeverity::Notice,
+            format!(
+                "The project's model file \u{201c}{run}\u{201d} defines {names} otherwise than the schematic's \u{201c}{own}\u{201d}. The schematic's parts name \u{201c}{own}\u{201d}; every other part runs as before."
+            ),
+        ));
+    }
 }
 
 /// A drawing with no analysis leaves the active test's analyses as they are,
