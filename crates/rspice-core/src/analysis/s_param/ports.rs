@@ -395,6 +395,75 @@ fn reference_impedance_helper<'a>(
     Ok(found)
 }
 
+/// The source current also flows through Z0 only at a private, unshunted
+/// generator node. Check the actual annotation and owned resistor even when
+/// the caller supplied the port list.
+pub(super) fn isolated_generator<'a>(
+    netlist: &'a Netlist,
+    port: &SParameterPort,
+    abort: &dyn AbortSignal,
+) -> Result<Option<&'a str>, PortError> {
+    let opts = &netlist.options;
+    if [opts.rshunt, opts.gshunt, opts.cshunt]
+        .into_iter()
+        .flatten()
+        .any(|v| v != 0.)
+        || opts.topology_supernode.unwrap_or(false)
+    {
+        return Ok(None);
+    }
+    let elements = &netlist.elements;
+    let Some(source) = elements
+        .iter()
+        .find(|e| e.name.eq_ignore_ascii_case(&port.source_name))
+    else {
+        return Ok(None);
+    };
+    let ElementKind::VoltageSource(spec) = &source.kind else {
+        return Ok(None);
+    };
+    if !spec.rf_port().is_some_and(|p| {
+        p.portnum == port.number
+            && p.z0 == port.z0
+            && p.reference_plane
+                .as_ref()
+                .is_none_or(|n| n.eq_ignore_ascii_case(&port.node_pos))
+    }) || source.nodes.len() != 2
+        || !source.nodes[1].eq_ignore_ascii_case(&port.node_neg)
+    {
+        return Ok(None);
+    }
+    let (helper, plane) = match reference_impedance_helper(elements, source, port.z0, abort) {
+        Ok(Some(pair)) => pair,
+        Err(PortError::Aborted) => return Err(PortError::Aborted),
+        _ => return Ok(None),
+    };
+    let node = netlist.ground_policy().canonical_node(&source.nodes[0]);
+    if !plane.eq_ignore_ascii_case(&port.node_pos)
+        || node == "0"
+        || node.eq_ignore_ascii_case(plane)
+        || node.eq_ignore_ascii_case(&port.node_neg)
+        || !matches!(&helper.kind, ElementKind::Resistor {
+            value_expr: None, model: None, instance_params, deferred_params, ..
+        } if deferred_params.is_empty() && instance_params.iter().all(|(k, _)|
+            k.eq_ignore_ascii_case("NOISY") || k.eq_ignore_ascii_case("NOISETEMP")))
+    {
+        return Ok(None);
+    }
+    for element in elements {
+        if abort.is_aborted() {
+            return Err(PortError::Aborted);
+        }
+        if !std::ptr::eq(element, source)
+            && !std::ptr::eq(element, helper)
+            && element.nodes.iter().any(|n| n.eq_ignore_ascii_case(node))
+        {
+            return Ok(None);
+        }
+    }
+    Ok(Some(node))
+}
+
 fn collect_element_ports(
     elements: &[Element],
     abort: &dyn AbortSignal,

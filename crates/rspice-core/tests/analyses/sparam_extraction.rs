@@ -480,17 +480,23 @@ fn differential_ports_keep_reciprocity_below_the_common_mode_roundoff() {
         ("V", 1e18, 50., 75., "c d", 1.),
         ("P", 1e22, 50., 75., "d c", -1.),
     ] {
-        let netlist = Netlist::parse(&format!(
+        let deck = format!(
             "Differential bridge\n{kind}1 a b 0 portnum=1 z0={z1}\n{kind}2 {other} 0 portnum=2 z0={z2}\n\
              R2 a c {h:e}\nR3 b d {h:e}\nR5 a 0 {h:e}\nR6 c 0 {h:e}\n.end\n"
-        ))
-        .unwrap();
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
         let run = Engine::default()
             .run_sp_over_grid_with_abort(&netlist, &[1.], false, &NoAbort)
             .unwrap();
         let expected = sign * 2. * (z1 * z2).sqrt() / (z1 + z2 + 5. * h / 3.);
         let point = &run.scattering.data[0];
-        for gain in [point.get(1, 2), point.get(2, 1)] {
+        let callback = s_at_dc(&deck);
+        for gain in [
+            point.get(1, 2),
+            point.get(2, 1),
+            callback[0][1],
+            callback[1][0],
+        ] {
             assert!((gain / expected - 1.).norm() < 1e-9, "{gain} vs {expected}");
         }
     }
@@ -498,14 +504,46 @@ fn differential_ports_keep_reciprocity_below_the_common_mode_roundoff() {
 
 #[test]
 fn a_matched_floating_port_retains_the_applied_drive() {
-    let netlist = Netlist::parse(
-        "Matched port\nV1 a b 0 portnum=1 z0=1\nVS a m 0\nR1 m b 1\nH1 b 0 VS 1e18\n.end\n",
-    )
-    .unwrap();
+    let deck = "Matched port\nV1 a b 0 portnum=1 z0=1\nVS a m 0\nR1 m b 1\nH1 b 0 VS 1e18\n.end\n";
+    let netlist = Netlist::parse(deck).unwrap();
     let run = Engine::default()
         .run_sp_over_grid_with_abort(&netlist, &[1.], false, &NoAbort)
         .unwrap();
     assert!(run.scattering.data[0].s11().norm() < 1e-12);
+    assert!(s_at_dc(deck)[0][0].norm() < 1e-12);
+}
+
+#[test]
+fn callback_preserves_measured_drop_without_a_reliable_series_current() {
+    let mut deck = Netlist::parse("Port\nV1 a b 0 portnum=1 z0=1\n.end\n").unwrap();
+    let ports = collect_ports(&deck).unwrap();
+    let measured = 1e9 + 0.12345678;
+    for (branch, current, shunt) in [
+        ("Vother", -0.87654322, None),
+        ("V1", 1., None),
+        ("V1", -0.87654322, Some(1e9)),
+    ] {
+        deck.options.rshunt = shunt;
+        let s = extract_s_matrix_with_abort(
+            &deck,
+            &ports,
+            &[1.],
+            |driven| {
+                let q = driven.elements[0].nodes[0].clone();
+                Ok::<_, String>(vec![AcResult {
+                    frequency: 1.,
+                    node_names: vec!["a".into(), "b".into(), q].into(),
+                    voltages: vec![measured.into(), 1e9.into(), (1e9 + 1.).into()],
+                    branch_names: vec![branch.into()].into(),
+                    currents: vec![current.into()],
+                    unlisted_labels: Default::default(),
+                }])
+            },
+            &NoAbort,
+        )
+        .unwrap();
+        assert_eq!(s[0][0][0].re, 2. * (measured - 1e9) - 1.);
+    }
 }
 
 #[test]

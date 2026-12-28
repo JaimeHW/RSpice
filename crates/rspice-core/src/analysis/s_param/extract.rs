@@ -17,7 +17,9 @@ use crate::netlist::Netlist;
 use crate::{Complex64, Value};
 
 use super::network::{NetworkError, s_column_from_port_voltages};
-use super::ports::{PortError, SParameterPort, normalize_ports, set_excitations};
+use super::ports::{
+    PortError, SParameterPort, isolated_generator, normalize_ports, set_excitations,
+};
 
 /// Ports whose per-frequency projection runs between two abort polls.
 ///
@@ -92,7 +94,10 @@ impl<E: std::fmt::Debug + std::fmt::Display> std::error::Error for ExtractError<
 
 impl<E> From<PortError> for ExtractError<E> {
     fn from(error: PortError) -> Self {
-        Self::Port(error)
+        match error {
+            PortError::Aborted => Self::Aborted,
+            error => Self::Port(error),
+        }
     }
 }
 
@@ -123,6 +128,45 @@ fn node_voltage<E>(point: &AcResult, node: &str) -> Result<Complex64, ExtractErr
             voltages: point.voltages.len(),
         })?;
     Ok(value)
+}
+
+/// An AC callback need not export currents. When it does, the voltage source
+/// and its reference resistor give V(port) = drive + Z0 * I(source). Use this
+/// only if the drive and the recovered drop agree with the published node
+/// voltages to common-mode roundoff.
+fn current_drop(
+    point: &AcResult,
+    port: &SParameterPort,
+    internal: &str,
+    negative: Complex64,
+    measured: Complex64,
+    drive: Value,
+) -> Option<Complex64> {
+    let size = |v: Complex64| v.re.abs().max(v.im.abs());
+    let scale = size(negative);
+    if !measured.is_finite()
+        || size(measured) >= 1e-7 * scale
+        || drive >= scale
+        || point.currents.len() != point.branch_names.len()
+    {
+        return None;
+    }
+    let mut matches =
+        point.branch_names.iter().enumerate().filter(|(i, name)| {
+            point.lists_branch(*i) && name.eq_ignore_ascii_case(&port.source_name)
+        });
+    let current = point.currents[matches.next()?.0];
+    if matches.next().is_some() {
+        return None;
+    }
+    let generator = node_voltage::<()>(point, internal).ok()?;
+    let recovered = drive + current * port.z0;
+    let tolerance = 8. * Value::EPSILON * scale;
+    (generator.is_finite()
+        && recovered.is_finite()
+        && size(generator - negative - drive) <= tolerance
+        && size(measured - recovered) <= tolerance)
+        .then_some(recovered)
 }
 
 /// Extract the full scattering matrix, indexed `[row][column][frequency]`,
@@ -166,12 +210,16 @@ where
     let port_nodes = ports
         .iter()
         .map(|port| {
-            (
-                ground_policy.canonical_node(&port.node_pos),
-                ground_policy.canonical_node(&port.node_neg),
-            )
+            let p = ground_policy.canonical_node(&port.node_pos);
+            let n = ground_policy.canonical_node(&port.node_neg);
+            let generator = if p != "0" && n != "0" && !p.eq_ignore_ascii_case(n) {
+                isolated_generator(&base, port, abort)?
+            } else {
+                None
+            };
+            Ok((p, n, generator))
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, ExtractError<E>>>()?;
 
     let zero = Complex64::new(0.0, 0.0);
     let mut s = vec![vec![vec![zero; points]; count]; count];
@@ -198,8 +246,15 @@ where
             }
             let voltages = port_nodes
                 .iter()
-                .map(|(positive, negative)| {
-                    Ok(node_voltage(point, positive)? - node_voltage(point, negative)?)
+                .enumerate()
+                .map(|(row, &(positive, negative, generator))| {
+                    let p = node_voltage(point, positive)?;
+                    let n = node_voltage(point, negative)?;
+                    let measured = p - n;
+                    let drive = if row == excited { 1. } else { 0. };
+                    Ok(generator
+                        .and_then(|q| current_drop(point, &ports[row], q, n, measured, drive))
+                        .unwrap_or(measured))
                 })
                 .collect::<Result<Vec<_>, ExtractError<E>>>()?;
             let column = s_column_from_port_voltages(&voltages, excited, &reference_impedances)?;
