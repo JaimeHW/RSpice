@@ -1,8 +1,11 @@
 //! The values parts store, on the lines the deck writes for them and in what
 //! those lines solve to.
 
-use rspice_core::engine::Engine;
+use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
+use rspice_design::properties::PropertyCatalog;
+use rspice_design::properties::component::missing_value;
+use rspice_design::properties::field_edit::{FieldEdit, NumberInput, field_text, part_with_fields};
 use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::net_label::NetLabel;
@@ -212,6 +215,182 @@ fn a_formula_is_solved_as_the_value_it_comes_to() {
         .place(K::Resistor, ["R2", "1k", ""], &["s", "0"]);
     let primary = transformer.voltage("lp=1m n=4", "p");
     assert!(primary.abs() < 1e-6, "{primary} V across an ideal winding");
+}
+
+/// What `part` does to four driven nets at a temperature that is not nominal:
+/// the operating point, a microsecond of a sine and, but for a memristor,
+/// which has none, the response at 1 MHz.
+fn response(part: &Component, model: &str) -> Vec<f64> {
+    const NETS: [&str; 5] = ["n0", "n1", "n2", "n3", "n4"];
+    let nets = &NETS[..part.terminal_positions().len()];
+    let deck = Bench::default().add(part.clone(), nets).deck();
+    let (title, body) = deck.split_once('\n').expect("a title line");
+    let mut results = Vec::new();
+    // Once with rising and once with falling voltages across the terminals,
+    // so a device conducts one way or the other.
+    for step in [0.7, -0.7] {
+        let drives = (0..nets.len())
+            .map(|net| {
+                let level = step * net as f64;
+                format!(
+                    "V_n{net} s{net} 0 DC {level} AC {ac} SIN({level} 0.3 1meg)\nR_n{net} s{net} n{net} 1k\n",
+                    ac = net + 1
+                )
+            })
+            .collect::<String>();
+        let deck = format!("{title}\n{model}\n{drives}{body}");
+        let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{error}\n{deck}"));
+        let engine = Engine::new(SimulationConfig {
+            temperature: 350.0,
+            ..SimulationConfig::default()
+        });
+        let point = engine
+            .run_dc_op(&netlist)
+            .unwrap_or_else(|error| panic!("{error}\n{deck}"));
+        let ac = (part.kind != ComponentType::Memristor).then(|| {
+            engine
+                .run_ac(&netlist, &[1e6])
+                .unwrap_or_else(|error| panic!("{error}\n{deck}"))
+                .remove(0)
+        });
+        let sine = engine
+            .run_tran(&netlist, 1e-6, 5e-8)
+            .unwrap_or_else(|error| panic!("{error}\n{deck}"));
+        for net in nets {
+            results.push(point.try_voltage_named(net).expect("a driven net"));
+            if let Some(ac) = &ac {
+                let index = ac
+                    .node_names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(net))
+                    .expect("a driven net");
+                results.extend([ac.voltages[index].re, ac.voltages[index].im]);
+            }
+            let wave = sine.try_voltage_waveform_named(net).expect("a driven net");
+            results.push(*wave.last().expect("a sample"));
+        }
+    }
+    results
+}
+
+/// A field left empty runs as the number it shows: typing that number into it
+/// changes nothing that is solved. A new transistor once showed 1 um by 180 nm
+/// and ran 100 um by 100 um.
+#[test]
+fn an_empty_field_runs_as_the_number_it_shows() {
+    use ComponentType as K;
+    let berkeley = ".model m1 nmos level=1 vto=0.4 kp=1m rsh=10 cj=1m cjsw=1n cgso=1n";
+    let bsim3 = ".model m1 nmos level=8 version=3.3.0 rsh=10 cj=1m cjsw=1n";
+    let bsim4 = ".model m1 nmos level=14 version=4.8.0 rsh=10 geomod=1 rgeomod=1";
+    let power = ".model m1 vdmos vto=0.4 kp=1 rd=1 cgdmax=1n cgdmin=100p cjo=1n";
+    let mut wrong = Vec::new();
+    for (kind, value, params, model) in [
+        (K::Resistor, "1k", "tc1=1m tc2=1u", ""),
+        (K::Capacitor, "100p", "tc1=1m tc2=1u", ""),
+        (K::Inductor, "100u", "tc1=1m tc2=1u", ""),
+        (K::SaturableInductor, "100u", "", ""),
+        (K::Transformer, "100u", "", ""),
+        (K::Vcvs, "2", "", ""),
+        (K::Vccs, "1m", "", ""),
+        (K::Ccvs, "1k", "", ""),
+        (K::Cccs, "2", "", ""),
+        (K::BehavioralSource, "V=1", "tc1=1m tc2=1u", ""),
+        (K::VSwitch, "", "", ""),
+        (K::VSwitch, "", "vh=0.1", ""),
+        (K::ISwitch, "", "", ""),
+        (K::GenericSwitch, "0.5", "", ""),
+        (K::TransmissionLine, "", "", ""),
+        (K::LossyTransmissionLine, "", "", ""),
+        (K::Memristor, "", "", ""),
+        (K::Diode, "", "", ""),
+        (K::NpnBjt, "", "", ""),
+        (K::Njfet, "", "", ""),
+        (K::Nmesfet, "", "", ""),
+        (K::Nmos, "", "model=m1 w=1u l=180n", berkeley),
+        (K::Nmos, "", "model=m1 w=1u l=180n", bsim3),
+        (K::Nmos, "", "model=m1 w=1u l=180n", bsim4),
+        (K::Nmos, "", "model=m1 w=1u l=180n sa=1u sb=1u", bsim4),
+        (K::NmosSoi, "", "", ""),
+        (K::NVdmos, "", "model=m1", power),
+    ] {
+        let sheet = PropertyCatalog::shared().get(kind).expect("a sheet");
+        let mut empty = Component::new(1, kind, Point::new(0, 0))
+            .with_name_value(format!("{}1", kind.spice_prefix()), value);
+        empty.params = params.to_owned();
+        let runs = response(&empty, model);
+        let mut checked = 0;
+        for definition in sheet.iter() {
+            let shown = definition.empty_reading();
+            if !field_text(&empty, &definition.name).is_empty()
+                || shown.is_empty()
+                || shown.parse::<f64>().is_err() && !shown.starts_with(char::is_numeric)
+            {
+                continue;
+            }
+            let edit = [FieldEdit::new(&definition.name, &shown)];
+            let typed = part_with_fields(&empty, Some(sheet), &edit, NumberInput::default())
+                .unwrap_or_else(|error| panic!("{kind:?} {}: {error}", definition.name));
+            if typed == empty || missing_value(&typed).is_some() {
+                continue;
+            }
+            checked += 1;
+            let asked = response(&typed, model);
+            let same = runs
+                .iter()
+                .zip(&asked)
+                .all(|(empty, typed)| (empty - typed).abs() <= 1e-9 * empty.abs().max(1e-3));
+            if !same {
+                wrong.push(format!(
+                    "{kind:?} ({params}) {}: shows {shown}",
+                    definition.name
+                ));
+            }
+        }
+        if checked == 0 {
+            wrong.push(format!("{kind:?} ({params}): no field was checked"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A part without a value of its own stops the run and is named, unless
+/// something else it holds gives the value.
+#[test]
+fn a_part_without_a_value_is_refused_by_name() {
+    use ComponentType as K;
+    let place = |kind, name: &str, params: &str| {
+        let nets = ["a", "0", "c", "0"];
+        let count = Component::new(1, kind, Point::new(0, 0))
+            .terminal_positions()
+            .len();
+        Bench::default().place(kind, [name, "", params], &nets[..count])
+    };
+    for (kind, name, value) in [
+        (K::Resistor, "R1", "resistance"),
+        (K::Capacitor, "C1", "capacitance"),
+        (K::Inductor, "L1", "inductance"),
+        (K::SaturableInductor, "L1", "inductance"),
+        (K::Vcvs, "E1", "voltage gain"),
+        (K::Cccs, "F1", "current gain"),
+    ] {
+        let generated = generate_netlist(&place(kind, name, "").schematic);
+        let said = format!("{name} has no {value}. Type one in its properties.");
+        assert!(
+            generated.errors.iter().any(|error| **error == *said),
+            "{said}: {:?}",
+            generated.errors
+        );
+    }
+    // A model works the value out from the size.
+    let film = place(K::Resistor, "R1", "model=film l=20u w=1u");
+    assert_eq!(film.line("R1"), "R1 a 0 model=film l=20u w=1u");
+    let deck = film.deck();
+    let (title, body) = deck.split_once('\n').expect("a title line");
+    let deck = format!("{title}\nI1 0 a 1m\n.model film r rsh=50\n{body}");
+    let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{error}\n{deck}"));
+    let point = Engine::default().run_dc_op(&netlist).expect("solves");
+    let level = point.try_voltage_named("a").expect("a net");
+    assert!((level - 1.0).abs() < 1e-9, "{level} V across 20 squares");
 }
 
 /// A new saturable inductor has the inductance written on it for small

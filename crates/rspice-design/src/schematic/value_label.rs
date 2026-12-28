@@ -172,7 +172,7 @@ fn format_source_label(component: &Component) -> String {
         ComponentType::VoltageSourceMultiTone => format_multi_tone_label(params, primary, true),
         ComponentType::CurrentSourceMultiTone => format_multi_tone_label(params, primary, false),
         ComponentType::ElectronicLoad => format_load_label(component),
-        _ => primary_or_default(component.value.as_str(), "0").to_string(),
+        _ => component.value.trim().to_owned(),
     }
 }
 

@@ -215,8 +215,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("ic")
                 .with_display_name("Initial voltage")
                 .with_description("Initial voltage across capacitor for transient")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("none")
                 .with_unit("V")
                 .with_order(40)
                 .with_category("Initial conditions"),

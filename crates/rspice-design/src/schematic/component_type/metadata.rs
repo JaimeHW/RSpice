@@ -225,10 +225,24 @@ impl ComponentType {
             ComponentType::CurrentSource => "1m",
             // Open-loop gain of the ideal stage.
             ComponentType::OpAmp => "100k",
+            ComponentType::Vcvs | ComponentType::Cccs => "1",
+            ComponentType::Vccs => "1m",
+            ComponentType::Ccvs => "1k",
             // The whole V=<expr> / I=<expr> expression is the value.
             ComponentType::BehavioralSource => "V=0",
             ComponentType::GenericSwitch => "0",
             ComponentType::CellInstance => "",
+            _ => "",
+        }
+    }
+
+    /// The parameters a new part of this type is placed with, beside the
+    /// waveform a source is created with. A transistor on a model of its own
+    /// is placed without: the width and length its model takes, and in which
+    /// unit, are the model's to say.
+    pub fn default_params(&self) -> &'static str {
+        match self {
+            ComponentType::Nmos | ComponentType::Pmos => "w=1u l=180n",
             _ => "",
         }
     }

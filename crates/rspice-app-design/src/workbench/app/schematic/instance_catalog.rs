@@ -341,6 +341,9 @@ fn primitive_entries(registry: &PropertyEditorSchema) -> Vec<InstanceCatalogEntr
                 .unwrap_or_default();
             let mut template = Component::new(0, entry.kind, Point::origin());
             template.value = entry.kind.default_value().to_owned();
+            if !entry.kind.default_params().is_empty() {
+                template.params = entry.kind.default_params().to_owned();
+            }
             let identity = format!("primitive/{}", enum_key(entry.kind));
             InstanceCatalogEntry {
                 identity,

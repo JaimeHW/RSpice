@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// What an empty field shows where the model card, its level or the geometry
+/// it works out decides.
+const FROM_THE_MODEL: &str = "from the model";
+
 /// Which substrate the sheet is being built for. SOI instances carry body
 /// and self-heating parameters that no bulk builder reads.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -85,7 +89,8 @@ impl PropertyCatalog {
                     .with_display_name("Length scale")
                     .with_description("Channel length scale factor")
                     .with_type(PropertyType::Expression)
-                    .with_default(PropertyValue::expression("1u"))
+                    .with_default(PropertyValue::expression(""))
+                    .with_default_hint(FROM_THE_MODEL)
                     .with_order(21)
                     .with_category("Geometry"),
             );
@@ -197,30 +202,29 @@ impl PropertyCatalog {
         // =========================================================================
         // Geometry Category (order 20-39)
         // =========================================================================
-        sheet.add(
-            PropertyDefinition::new("w")
-                .with_display_name("Width")
-                .with_description("Channel width (drawn)")
+        for (name, display, description, placed, order) in [
+            ("w", "Width", "Channel width (drawn)", "1u", 20),
+            ("l", "Length", "Channel length (drawn)", "180n", 21),
+        ] {
+            let size = PropertyDefinition::new(name)
+                .with_display_name(display)
+                .with_description(description)
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("1u"))
                 .with_unit("m")
                 .with_range(1e-9, 1e-3)
-                .with_order(20)
-                .with_category("Geometry")
-                .required(),
-        );
-        sheet.add(
-            PropertyDefinition::new("l")
-                .with_display_name("Length")
-                .with_description("Channel length (drawn)")
-                .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("180n"))
-                .with_unit("m")
-                .with_range(1e-9, 1e-3)
-                .with_order(21)
-                .with_category("Geometry")
-                .required(),
-        );
+                .with_order(order)
+                .with_category("Geometry");
+            // An SOI line always states its size, since the size its model
+            // takes without one does not converge. A bulk transistor without
+            // a size has its model's.
+            sheet.add(if bulk == Bulk::Soi {
+                size.with_default(PropertyValue::expression(placed))
+                    .required()
+            } else {
+                size.with_default(PropertyValue::expression(""))
+                    .with_default_hint(FROM_THE_MODEL)
+            });
+        }
         sheet.add(
             PropertyDefinition::new("m")
                 .with_display_name("Multiplier")
@@ -250,8 +254,9 @@ impl PropertyCatalog {
                 .with_description(
                     "BSIM4 GEOMOD source/drain end-contact selector (0-10); overrides the model card",
                 )
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_range(0.0, 10.0)
                 .with_order(24)
                 .with_category("Geometry")
@@ -263,8 +268,9 @@ impl PropertyCatalog {
                 .with_description(
                     "BSIM4 RGEOMOD source/drain contact-resistance selector (0-8); overrides the model card",
                 )
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_range(0.0, 8.0)
                 .with_order(25)
                 .with_category("Geometry")
@@ -293,7 +299,8 @@ impl PropertyCatalog {
                 .with_display_name("Source area")
                 .with_description("Source diffusion area for junction capacitance")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("0"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("m²")
                 .with_order(40)
                 .with_category("Parasitics"),
@@ -303,7 +310,8 @@ impl PropertyCatalog {
                 .with_display_name("Drain area")
                 .with_description("Drain diffusion area for junction capacitance")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("0"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("m²")
                 .with_order(41)
                 .with_category("Parasitics"),
@@ -313,7 +321,8 @@ impl PropertyCatalog {
                 .with_display_name("Source perimeter")
                 .with_description("Source diffusion perimeter for sidewall capacitance")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("0"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("m")
                 .with_order(42)
                 .with_category("Parasitics"),
@@ -323,7 +332,8 @@ impl PropertyCatalog {
                 .with_display_name("Drain perimeter")
                 .with_description("Drain diffusion perimeter for sidewall capacitance")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("0"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("m")
                 .with_order(43)
                 .with_category("Parasitics"),
@@ -332,8 +342,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("nrd")
                 .with_display_name("Drain squares")
                 .with_description("Number of squares for drain series resistance")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(1.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_order(44)
                 .with_category("Parasitics"),
         );
@@ -341,8 +352,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("nrs")
                 .with_display_name("Source squares")
                 .with_description("Number of squares for source series resistance")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(1.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_order(45)
                 .with_category("Parasitics"),
         );
@@ -407,8 +419,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("sca")
                 .with_display_name("SCA")
                 .with_description("Integral of first distribution function for STI stress")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("from the SC distance")
                 .with_order(64)
                 .with_category("Stress"),
         );
@@ -416,8 +429,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("scb")
                 .with_display_name("SCB")
                 .with_description("Integral of second distribution function for STI stress")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("from the SC distance")
                 .with_order(65)
                 .with_category("Stress"),
         );
@@ -425,8 +439,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("scc")
                 .with_display_name("SCC")
                 .with_description("Integral of third distribution function for STI stress")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("from the SC distance")
                 .with_order(66)
                 .with_category("Stress"),
         );
@@ -540,8 +555,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("ic_vds")
                 .with_display_name("IC VDS")
                 .with_description("Initial drain-source voltage for transient analysis")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("none")
                 .with_unit("V")
                 .with_order(92)
                 .with_category("Initial conditions"),
@@ -550,8 +566,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("ic_vgs")
                 .with_display_name("IC VGS")
                 .with_description("Initial gate-source voltage for transient analysis")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("none")
                 .with_unit("V")
                 .with_order(93)
                 .with_category("Initial conditions"),
@@ -560,8 +577,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("ic_vbs")
                 .with_display_name("IC VBS")
                 .with_description("Initial bulk-source voltage for transient analysis")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("none")
                 .with_unit("V")
                 .with_order(94)
                 .with_category("Initial conditions"),
@@ -574,8 +592,9 @@ impl PropertyCatalog {
                 PropertyDefinition::new("ic_ves")
                     .with_display_name("IC VES")
                     .with_description("Initial substrate-source voltage for transient analysis")
-                    .with_type(PropertyType::Number)
-                    .with_default(PropertyValue::number(0.0))
+                    .with_type(PropertyType::Expression)
+                    .with_default(PropertyValue::expression(""))
+                    .with_default_hint("none")
                     .with_unit("V")
                     .with_order(95)
                     .with_category("Initial conditions"),
@@ -584,8 +603,9 @@ impl PropertyCatalog {
                 PropertyDefinition::new("ic_vps")
                     .with_display_name("IC VPS")
                     .with_description("Initial body-contact-source voltage for transient analysis")
-                    .with_type(PropertyType::Number)
-                    .with_default(PropertyValue::number(0.0))
+                    .with_type(PropertyType::Expression)
+                    .with_default(PropertyValue::expression(""))
+                    .with_default_hint("none")
                     .with_unit("V")
                     .with_order(96)
                     .with_category("Initial conditions"),

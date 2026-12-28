@@ -2,10 +2,12 @@
 
 use std::collections::HashMap;
 
-use super::{PropertySheet, PropertyValue};
+use super::{PropertyCatalog, PropertySheet, PropertyValue};
 use crate::parameters::parse_params_string;
 use crate::schematic::component::{Component, InstanceMultiplicity};
 use crate::schematic::component_type::ComponentType;
+use crate::schematic::tolerance::TOLERANCE_KEY;
+use crate::schematic::transfer;
 
 /// Returns the primary property name for a given component type.
 ///
@@ -104,6 +106,36 @@ pub fn parameter_key(kind: ComponentType, field: &str) -> &str {
     } else {
         field
     }
+}
+
+/// What the value of `part` is called, when it holds none and nothing it
+/// holds stands for one: a model gives a resistor, a capacitor or an inductor
+/// its value, a polynomial or a transfer function a controlled source its
+/// gain. Such a part is written on no line, so nothing is solved for it.
+pub fn missing_value(part: &Component) -> Option<String> {
+    use ComponentType as Kind;
+    if !part.value.trim().is_empty() {
+        return None;
+    }
+    let params = parse_params_string(&part.params);
+    let states = |name: &str| {
+        params
+            .get(name)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    let stands_in = match part.kind {
+        // A tolerance spreads the value the part itself states.
+        Kind::Resistor | Kind::Capacitor | Kind::Inductor => {
+            states("model") && !states(TOLERANCE_KEY)
+        }
+        Kind::Vcvs | Kind::Vccs => states("poly") || transfer::value_label(part).is_some(),
+        Kind::Ccvs | Kind::Cccs => states("poly"),
+        Kind::SaturableInductor | Kind::Transformer | Kind::CoupledInductor | Kind::OpAmp => false,
+        _ => return None,
+    };
+    let sheet = PropertyCatalog::shared().get(part.kind)?;
+    let value = sheet.get(get_primary_property_name(part.kind))?;
+    (!stands_in).then(|| value.display_name.clone())
 }
 
 pub fn collect_properties_with_sheet(

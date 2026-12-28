@@ -1186,8 +1186,8 @@ mod tests {
         assert_eq!(state.numeric_text_draft("acphase"), Some(expected.as_str()));
     }
 
-    /// A bare transistor's form opens with its unset fields empty, what it
-    /// runs without a model and its defaults standing in for them; a field typed and
+    /// A bare transistor's form opens with its unset fields empty, what each
+    /// runs as standing in for it; a field typed and
     /// emptied again is unset, not an edit, and an authored value emptied is
     /// an edit that unsets it.
     #[test]
@@ -1214,7 +1214,7 @@ mod tests {
             "what the host says the part runs stands in for its empty Model field"
         );
         let width = sheet.get("w").expect("a Width field");
-        assert_eq!(draft.empty_reading(width), "1u");
+        assert_eq!(draft.empty_reading(width), "from the model");
         assert_eq!(draft.numeric_text_draft("w"), Some(""));
         assert_eq!(draft.numeric_text_draft("m"), Some(""));
 

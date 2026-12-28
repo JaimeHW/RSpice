@@ -5,6 +5,7 @@
 
 use super::*;
 use rspice_design::properties::card_value::card_word;
+use rspice_design::properties::component::missing_value;
 
 impl<'a> NetlistGenerator<'a> {
     pub(super) fn get_node_name(&self, point: Point) -> String {
@@ -48,13 +49,21 @@ impl<'a> NetlistGenerator<'a> {
         }
     }
 
-    /// Format component value with SI prefixes
-    pub(super) fn format_value(&self, value: &str) -> String {
-        if value.is_empty() {
-            return "1".to_string();
+    /// The value `component` is written with, empty where something else it
+    /// holds stands for one; `None` once the part is refused for having none.
+    pub(super) fn stated_value(&mut self, component: &Component) -> Option<String> {
+        if let Some(value) = missing_value(component) {
+            self.refuse(
+                component,
+                format!(
+                    "{} has no {}. Type one in its properties.",
+                    component.name,
+                    value.to_lowercase()
+                ),
+            );
+            return None;
         }
-        // Already has SPICE-compatible format
-        value.to_string()
+        Some(component.value.trim().to_owned())
     }
 
     /// Format component parameters for SPICE netlist
@@ -937,7 +946,9 @@ mod tests {
         let mut generator =
             NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
         let mut sweep = |part: &Component| {
-            let line = generator.passive_line(part, &["out".into(), "0".into()], &part.name);
+            let line = generator
+                .passive_line(part, &["out".into(), "0".into()], &part.name)
+                .expect("a part with a value");
             let deck =
                 format!("TC1 sweep\nI1 0 out 1m\n{line}\n.model RM R (TC1=0.01 TNOM=27)\n.end\n");
             let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{deck}\n{error}"));

@@ -1303,6 +1303,7 @@ fn missing_parameters(component: &Component, registry: &PropertyCatalog) -> Vec<
                 .unwrap_or(&definition.default_value);
             property_value_is_missing(definition, value).then(|| definition.display_name.clone())
         })
+        .chain(crate::properties::component::missing_value(component))
         .collect::<Vec<_>>();
     missing.sort();
     missing.dedup();

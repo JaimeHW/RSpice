@@ -127,7 +127,7 @@ impl NetlistGenerator<'_> {
         component: &Component,
         node_names: &[String],
         instance_name: &str,
-    ) -> String {
+    ) -> Option<String> {
         let mut params = rspice_design::parameters::parse_params_string(&component.params);
         if component.kind == ComponentType::Inductor {
             params.remove("coupled_to");
@@ -148,7 +148,6 @@ impl NetlistGenerator<'_> {
         params.remove(DISTRIBUTION_KEY);
         params.remove("lser");
 
-        let mut value = self.format_value(component.value.trim());
         // A winding on a core is written with its turns on the core, which
         // the core's card reads in place of an inductance; a tolerance on the
         // inductance has nothing to scale.
@@ -157,13 +156,11 @@ impl NetlistGenerator<'_> {
                 self.core_windings
                     .get(&component.written_element_name().to_ascii_uppercase())
             })
-            .flatten();
-        let tolerance = match turns {
-            Some(turns) => {
-                value.clone_from(turns);
-                None
-            }
-            None => tolerance,
+            .flatten()
+            .cloned();
+        let (mut value, tolerance) = match turns {
+            Some(turns) => (turns, None),
+            None => (self.stated_value(component)?, tolerance),
         };
         // Only the root makes a draw. Each copy of a master receives a
         // different argument, even when its nominal is a shared variable.
@@ -214,7 +211,11 @@ impl NetlistGenerator<'_> {
             self.format_params(&component.params)
         };
         let nodes = self.format_nodes(node_names, 2);
-        match component.series_inductance() {
+        // A model that gives the value has the line to itself.
+        if !value.is_empty() {
+            value.insert(0, ' ');
+        }
+        Some(match component.series_inductance() {
             Some(inductor) => {
                 let internal = format!("__rspice_part_{}_lser", component.id);
                 let negative = nodes.split_once(' ').map_or("0", |(_, negative)| negative);
@@ -223,10 +224,10 @@ impl NetlistGenerator<'_> {
                     "{} {positive} {internal} {}",
                     inductor.name, inductor.value
                 ));
-                format!("{instance_name} {internal} {negative} {value}{params_text}")
+                format!("{instance_name} {internal} {negative}{value}{params_text}")
             }
-            None => format!("{instance_name} {nodes} {value}{params_text}"),
-        }
+            None => format!("{instance_name} {nodes}{value}{params_text}"),
+        })
     }
 }
 

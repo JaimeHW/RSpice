@@ -200,9 +200,12 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("tce")
                 .with_display_name("Temp exp coeff")
-                .with_description("Exponential temperature coefficient")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_description(
+                    "Exponential temperature coefficient; a value here takes the place of TC1 and TC2",
+                )
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("none")
                 .with_unit("%/°C")
                 .with_order(26)
                 .with_category("Temperature"),

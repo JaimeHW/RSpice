@@ -211,7 +211,7 @@ impl<'a> NetlistGenerator<'a> {
             // Two-terminal passive components: X name node+ node- value [params]
             // Spectre format: R1 net1 net2 1k m=2 tc1=0.01
             ComponentType::Resistor | ComponentType::Capacitor | ComponentType::Inductor => {
-                Some(self.passive_line(component, &node_names, &instance_name))
+                self.passive_line(component, &node_names, &instance_name)
             }
 
             // Diode: D name A K model [params], naming the generic junction
@@ -230,11 +230,7 @@ impl<'a> NetlistGenerator<'a> {
             // The inductance value is mandatory on the core-model path.
             ComponentType::SaturableInductor => {
                 let nodes = self.format_nodes(&node_names, 2);
-                let value = if component.value.trim().is_empty() {
-                    "1m"
-                } else {
-                    component.value.trim()
-                };
+                let value = self.stated_value(component)?;
                 let model = self.get_saturable_core_model(component);
                 Some(format!("{} {} {} {}", instance_name, nodes, value, model))
             }
@@ -469,7 +465,7 @@ impl<'a> NetlistGenerator<'a> {
                         }
                     }
                 };
-                let gain = self.format_value(&component.value);
+                let gain = self.stated_value(component)?;
                 let multiplier = params
                     .get("m")
                     .map(|value| value.trim())
@@ -1192,7 +1188,7 @@ impl<'a> NetlistGenerator<'a> {
             return None;
         }
 
-        let gain = self.format_value(&component.value);
+        let gain = self.stated_value(component)?;
         let Some(lowering) = component.behavioral_lowering() else {
             let mut params = rspice_design::parameters::parse_params_string(&component.params);
             params.remove("vmax");
@@ -1274,7 +1270,7 @@ impl<'a> NetlistGenerator<'a> {
             return None;
         }
 
-        let gain = self.format_value(&component.value);
+        let gain = self.stated_value(component)?;
 
         if let Some(lowering) = component.behavioral_lowering() {
             let control = format!("v({},{})", node_names[2], node_names[3]);
@@ -3443,9 +3439,13 @@ mod independent_source_lowering_tests {
                 .generate_independent_source(&source, &nodes("in", "0"), "V1")
                 .expect("a source line");
             let upper = typed(ComponentType::Resistor, "R1", "r", upper);
-            let upper = generator.passive_line(&upper, &nodes("in", "out"), "R1");
+            let upper = generator
+                .passive_line(&upper, &nodes("in", "out"), "R1")
+                .expect("a resistor line");
             let lower = typed(ComponentType::Resistor, "R2", "r", lower);
-            let lower = generator.passive_line(&lower, &nodes("out", "0"), "R2");
+            let lower = generator
+                .passive_line(&lower, &nodes("out", "0"), "R2")
+                .expect("a resistor line");
             let deck = format!("divider\n{source}\n{upper}\n{lower}\n.end\n");
             let netlist = rspice_core::netlist::parse_netlist(&deck)
                 .unwrap_or_else(|error| panic!("{error}\n{deck}"));

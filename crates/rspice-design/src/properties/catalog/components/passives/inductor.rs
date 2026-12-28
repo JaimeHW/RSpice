@@ -152,8 +152,9 @@ impl PropertyCatalog {
             PropertyDefinition::new("ic")
                 .with_display_name("Initial current")
                 .with_description("Initial current through inductor for transient")
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(0.0))
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("none")
                 .with_unit("A")
                 .with_order(30)
                 .with_category("Initial conditions"),

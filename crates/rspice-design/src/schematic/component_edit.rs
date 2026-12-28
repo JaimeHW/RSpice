@@ -69,6 +69,10 @@ pub fn add_component(
         component.value = model.model.to_owned();
         component.symbol_variant = model.symbol_variant.map(str::to_owned);
     }
+    let params = kind.default_params();
+    if !params.is_empty() && component.value == kind.default_value() {
+        component.params = params.to_owned();
+    }
 
     document.components.push(component);
     id
