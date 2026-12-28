@@ -139,6 +139,7 @@ impl CircuitData {
         &self,
         report: &mut DeviceOpReport,
         solution: &[Value],
+        dc_drops: Option<&DcVoltageDrops>,
     ) -> Result<(), String> {
         let mut entries = report
             .entries
@@ -159,7 +160,19 @@ impl CircuitData {
                 entries.get_mut(name),
                 value.filter(|value| value.is_finite()),
             ) {
-                (Some(entry), Some(value)) => entry.params.push((label.as_str(), value)),
+                (Some(entry), Some(value)) => {
+                    // Only use a branch voltage that spans these intrinsic
+                    // terminals and agrees with the accepted junction bias.
+                    let value = if label == OpLabel::INTRINSIC_VAK
+                        && let Some(drop) = dc_drops.and_then(|drops| drops.get(positive, negative))
+                        && entry.params.contains(&(OpLabel::VD.as_str(), drop))
+                    {
+                        drop
+                    } else {
+                        value
+                    };
+                    entry.params.push((label.as_str(), value));
+                }
                 _ => {
                     error = Some(format!(
                         "device '{name}' has no finite {} observation at its intrinsic nodes",

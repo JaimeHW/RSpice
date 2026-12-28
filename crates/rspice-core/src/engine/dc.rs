@@ -1368,7 +1368,7 @@ impl Engine {
         // A module's quantities whose names differ only in case (`gm`, `GM`)
         // are each published.
         let report = circuit
-            .device_op_report_for_solution(solution, &|instance| {
+            .device_op_report_for_solution(solution, drops, &|instance| {
                 saved.is_none_or(|layout| layout.reads_module(instance))
             })
             .map_err(SimulationError::Circuit)?;
@@ -4920,6 +4920,30 @@ R1 in 0 1k
             let (floating, actual) = sample(common);
             assert_eq!(floating, ground);
             assert!((actual / expected - 1.).norm() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn diode_junction_voltage_excludes_series_loss_while_power_includes_it() {
+        for bias in [-0.2, 0.2] {
+            let netlist = Netlist::parse(&format!(
+                "Series loss\nV1 c 0 {bias}\nD1 c 0 DM\n.model DM D(IS=1n RS=1k)\n.end\n"
+            ))
+            .unwrap();
+            let (op, report) = Engine::default().run_dc_op_with_report(&netlist).unwrap();
+            let current = op.try_dc_observable_named("I(D1)").unwrap();
+            let diode = report
+                .entries
+                .iter()
+                .find(|d| d.name.eq_ignore_ascii_case("D1"))
+                .unwrap();
+            let params = diode
+                .params
+                .iter()
+                .copied()
+                .collect::<std::collections::HashMap<_, _>>();
+            assert!((params["vak_intrinsic"] - (bias - 1e3 * current)).abs() < 1e-12);
+            assert!((params["power"] / (bias * current) - 1.).abs() < 1e-9);
         }
     }
 

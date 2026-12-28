@@ -1187,6 +1187,7 @@ impl CircuitData {
     pub(crate) fn device_op_report_for_solution(
         &self,
         solution: &[Value],
+        drops: &DcVoltageDrops,
         #[cfg_attr(not(feature = "veriloga"), allow(unused_variables))]
         reads_module: &dyn Fn(&str) -> bool,
     ) -> Result<DeviceOpReport, String> {
@@ -1196,8 +1197,8 @@ impl CircuitData {
         self.replace_jfet_report_currents(&mut report, solution, None)?;
         self.replace_mosfet_report_currents(&mut report, solution, None)?;
         self.apply_veriloga_terminal_meters(&mut report, solution)?;
-        self.add_conductive_power_observations(&mut report, solution)?;
-        self.add_intrinsic_voltage_observations(&mut report, solution)?;
+        self.add_conductive_power_observations(&mut report, solution, true)?;
+        self.add_intrinsic_voltage_observations(&mut report, solution, Some(drops))?;
         #[cfg(feature = "veriloga-builtins-base")]
         self.add_generated_veriloga_outputs(&mut report, solution);
         #[cfg(feature = "veriloga")]
@@ -1351,8 +1352,8 @@ impl CircuitData {
         let mut report = self.device_op_report_at(Some(solution));
         self.add_electronic_load_entries(&mut report, solution)?;
         self.add_nport_entries(&mut report, solution)?;
-        self.add_conductive_power_observations(&mut report, solution)?;
-        self.add_intrinsic_voltage_observations(&mut report, solution)?;
+        self.add_conductive_power_observations(&mut report, solution, false)?;
+        self.add_intrinsic_voltage_observations(&mut report, solution, None)?;
         #[cfg(feature = "veriloga-builtins-base")]
         self.add_generated_veriloga_outputs(&mut report, solution);
         self.replace_mosfet_report_currents(

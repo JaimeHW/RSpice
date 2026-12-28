@@ -345,6 +345,7 @@ impl CircuitData {
         &self,
         report: &mut DeviceOpReport,
         solution: &[Value],
+        dc_bias: bool,
     ) -> Result<(), String> {
         let mut powers = HashMap::<&str, Value>::new();
         // Static F stamps include built-in nonlinear resistors and omit charge
@@ -382,8 +383,16 @@ impl CircuitData {
         sample!(&self.jfets, d, []);
         // A split RSW sidewall dissipates inside the diode it belongs to.
         for diode in &self.diodes.devices {
-            let value = conductive_power(diode, solution, self.num_nodes(), &[])
-                .map_err(|error| format!("device '{}': {error}", diode.reported_label()))?;
+            let value = if dc_bias {
+                // At the accepted DC point this is the junction's F current,
+                // including GMIN. Subtracting terminal powers can lose the
+                // entire loss when the junction rides on a large common bias.
+                let (vd, id, ..) = diode.op_values();
+                vd * id
+            } else {
+                conductive_power(diode, solution, self.num_nodes(), &[])
+                    .map_err(|error| format!("device '{}': {error}", diode.reported_label()))?
+            };
             *powers
                 .entry(diode.split_sidewall_owner().unwrap_or(&diode.name))
                 .or_insert(0.0) += value;
