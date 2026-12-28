@@ -4053,6 +4053,20 @@ mod tests {
     /// instant is read.
     #[test]
     fn a_prepared_file_source_plays_the_table_it_loaded() {
+        // A background reader on Windows may briefly deny a rename.
+        // The test still requires the file to be absent during playback.
+        fn move_fixture(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+            #[cfg(windows)]
+            for delay in [1, 4, 16, 64, 128] {
+                match std::fs::rename(from, to) {
+                    Err(e) if e.raw_os_error() == Some(32) => {
+                        std::thread::sleep(std::time::Duration::from_millis(delay));
+                    }
+                    result => return result,
+                }
+            }
+            std::fs::rename(from, to)
+        }
         let path = pwl_fixture("pwl-prepared", "0 0\n1 2\n2 -1\n");
         let file = SourceSpec::PwlFile {
             path: path.to_string_lossy().into_owned(),
@@ -4082,12 +4096,12 @@ mod tests {
             );
             let prepared = VoltageSources::prepare_source_spec_with_dialect(spec, 1e-3, 6.0, rules);
             let moved = path.with_extension("gone");
-            std::fs::rename(&path, &moved).expect("move the fixture away");
+            move_fixture(&path, &moved).expect("move the fixture away");
             assert_eq!(
                 times.map(|time| prepared.value_at(time).to_bits()),
                 each.map(f64::to_bits)
             );
-            std::fs::rename(&moved, &path).expect("put the fixture back");
+            move_fixture(&moved, &path).expect("put the fixture back");
         }
         let _ = std::fs::remove_file(path);
     }
