@@ -189,6 +189,108 @@ endmodule"#,
 }
 
 #[test]
+fn ascending_signed_clockvars_preserve_indices_and_state_domains() {
+    sample(
+        r#"module top;
+    bit clk;
+    logic signed [0:3] data;
+    bit [3:0] flags;
+    clocking cb @(posedge clk);
+        input data, flags;
+        input #0 now=data, live=flags;
+    endclocking
+    always @(cb) $display("%b %b %b %b %b %b", cb.data,cb.data[0:1],cb.data < 0,cb.now,cb.flags,cb.live);
+    initial begin
+        data=4'b1001; flags=1;
+        #1 clk=1; data<=4'b00xz; flags<=4'b1x1z;
+        #1 clk=0;
+        #1 clk=1; data=4'b1100; data<=4'b0011; flags=0;
+        #1 $finish;
+    end
+endmodule"#,
+        "1001 10 1 00xz 0001 1010\n00xz 00 x 0011 1010 0000\n",
+    );
+}
+
+#[test]
+fn clockvars_inherit_each_specialization_across_word_boundaries() {
+    sample(
+        r#"module watch #(parameter W=4) (input bit clk,input logic [W-1:0] payload);
+    clocking cb @(posedge clk);
+        input payload;
+        input #0 now=payload;
+    endclocking
+    always @(cb) $display("%m %0d %b %b",$bits(cb.payload),cb.payload,cb.now);
+endmodule
+module top;
+    bit a,b;
+    logic [3:0] x;
+    logic [68:0] y;
+    watch small_watch(a,x);
+    watch #(.W(69)) big_watch(b,y);
+    initial begin
+        x=4'b1x0z;
+        y={4'b01xz,65'd1};
+        #1 a=1; x<=3;
+        #1 b=1; y<={69{1'b1}};
+        #1 $finish;
+    end
+endmodule"#,
+        &format!(
+            "top.small_watch 4 1x0z 0011\ntop.big_watch 69 01xz{}1 {}\n",
+            "0".repeat(64),
+            "1".repeat(69)
+        ),
+    );
+}
+
+#[test]
+fn vector_sampling_starts_from_declared_defaults() {
+    sample(
+        r#"module top;
+    bit clk;
+    logic [4:0] a=5'b10z01;
+    bit [3:0] b;
+    logic [3:0] c;
+    clocking cb @(posedge clk);
+        input a,b,c;
+        input #0 post=c;
+    endclocking
+    always @(cb) $display("%b %b %b %b",cb.a,cb.b,cb.c,cb.post);
+    initial begin
+        a=0;b=1;c=5;clk=1;
+        #1 clk=0;
+        #1 clk=1;
+        #1 $finish;
+    end
+endmodule"#,
+        "10z01 0000 xxxx 0101\n00000 0001 0101 0101\n",
+    );
+}
+
+#[test]
+fn packed_rows_preserve_each_axis_and_ascending_column_order() {
+    sample(
+        r#"module top;
+    bit clk;
+    logic [1:0][0:3] bus;
+    clocking cb @(posedge clk); input old_bus = bus; input #0 bus; endclocking
+    always @(cb) $display("%0d %0d %0d %0d %b %b %b %b",
+        $bits(cb.bus),$dimensions(cb.bus),$left(cb.bus,2),$right(cb.bus,2),
+        cb.old_bus[1],cb.bus[0],cb.old_bus[0][2],cb.bus[1][1]);
+    initial begin
+        bus=8'b1zx00101;
+        #1 clk=1;bus<=8'b101001zx;
+        #1 clk=0;
+        #1 clk=1;bus<=8'b00110011;
+        #1 $finish;
+    end
+endmodule"#,
+        "8 2 0 3 1zx0 01zx 0 0\n8 2 0 3 1010 0011 z 0\n",
+    );
+}
+
+#[test]
 fn illegal_writes_and_unsupported_sampling_are_diagnosed() {
     for body in [
         r#"clocking cb @(posedge c); input d; endclocking initial begin logic cb; cb=1; $display("%b",cb.d); end"#,
@@ -205,10 +307,15 @@ fn illegal_writes_and_unsupported_sampling_are_diagnosed() {
         "clocking cb @(posedge c); input #1ns d; endclocking",
         "clocking cb @(c); input d; endclocking",
         "clocking cb @(posedge c); input missing; endclocking",
-        "clocking cb @(posedge c); input bus; endclocking",
+        "logic [2:0] mem[0:1]; clocking cb @(posedge c); input mem; endclocking",
+        "real analog_data; clocking cb @(posedge c); input analog_data; endclocking",
+        "logic [1:0] w; clocking cb @(posedge w); input d; endclocking",
+        "logic [7:0] w; clocking cb @(posedge c); input w; endclocking initial cb.w[2]=1;",
+        "logic [7:0] w; clocking cb @(posedge c); input w; endclocking always @(cb) cb.w[3:1]<=0;",
+        "event sig; clocking cb @(posedge c); input sig; endclocking",
         "clocking cb @(posedge c); input d; endclocking : bad",
     ] {
-        let src = format!("module top; logic c,d; logic [2:0] bus;\n{body}\nendmodule");
+        let src = format!("module top; logic c,d;\n{body}\nendmodule");
         assert!(
             run_digital_testbench(&[("bad.sv".into(), src)], &Default::default()).is_err(),
             "{body}"

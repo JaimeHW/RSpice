@@ -7,7 +7,7 @@ use std::{collections::HashMap, sync::Arc};
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ObjectTypes(Option<Arc<HashMap<SmolStr, Object>>>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Object {
     pub named: Option<SvIntegralType>,
     pub width: u32,
@@ -170,6 +170,13 @@ impl ObjectTypes {
                         item.span,
                     );
                 }
+            }
+        }
+        // Type queries are folded before storage is sized. Use the
+        // declaration so parameterized dimensions survive specialization.
+        for input in module.clocking.iter().flat_map(|block| &block.inputs) {
+            if let Some(object) = types.get(&input.source.name).cloned() {
+                types.insert(input.storage.clone(), object);
             }
         }
         Self(Some(Arc::new(types)))

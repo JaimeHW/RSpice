@@ -1032,6 +1032,41 @@ impl SemanticAnalyzer {
             .map(|(position, signal)| (signal.name.clone(), position))
             .collect();
 
+        // Clockvars have the type of the instance's sampled expression.
+        // Shape them before checking selections and expression sizing.
+        for input in module.clocking.iter().flat_map(|block| &block.inputs) {
+            let (Some(&source), Some(&storage)) =
+                (index.get(&input.source.name), index.get(&input.storage))
+            else {
+                continue; // The clocking lowerer reports an unresolved signal.
+            };
+            let value = &signals[source];
+            if value.unpacked.is_some()
+                || value.class.is_real()
+                || value.sv_layout.is_some()
+                || value.class == DigitalSignalClass::Variable(DigitalVariableKind::Event)
+            {
+                self.record_error_at(
+                    SemanticErrorKind::UnsupportedFeature(format!(
+                        "clocking input `{}` must be a simple packed integral signal",
+                        input.source.name
+                    )),
+                    input.source.span,
+                );
+                continue;
+            }
+            let kind = match value.class {
+                DigitalSignalClass::Variable(kind) => kind,
+                class if class.is_two_state() => DigitalVariableKind::Integral(SvIntegralType::Bit),
+                _ => DigitalVariableKind::Reg,
+            };
+            let (width, range, signedness) = (value.width, value.range, value.signedness);
+            let sampled = &mut signals[storage];
+            sampled.class = DigitalSignalClass::Variable(kind);
+            sampled.width = width;
+            sampled.range = range;
+            sampled.signedness = signedness;
+        }
         self.register_digital_routines(module);
         let mut processes = Vec::new();
         for process in &module.digital_processes {

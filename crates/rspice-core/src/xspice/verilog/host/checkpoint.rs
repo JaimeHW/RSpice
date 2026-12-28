@@ -403,7 +403,7 @@ impl DigitalHost {
                 .chain([
                     self.event_updates.len(),
                     self.expression_updates.len(),
-                    self.properties.as_ref().map_or(0, |p| p.image().cells()),
+                    self.properties.as_ref().map_or(0, |p| p.cells()),
                     self.charge
                         .as_ref()
                         .map_or(0, charge::ChargeTimers::decay_count),
@@ -494,7 +494,7 @@ impl DigitalHost {
                     .as_ref()
                     .map_or_else(Vec::new, |state| state.requests.clone()),
             }),
-            properties: self.properties.as_ref().map(|p| p.image().clone()),
+            properties: self.properties.as_ref().map(|p| p.checkpoint()),
             specify: {
                 let path_changes = self
                     .pending
@@ -715,7 +715,12 @@ impl DigitalHost {
         match (&image.properties, &mut restored.properties) {
             (None, None) => {}
             (Some(image), Some(properties)) => {
-                properties.restore(image, &restored.plan, restored.store.read_clock())?;
+                properties.restore(
+                    image,
+                    &mut reader,
+                    &restored.plan,
+                    restored.store.read_clock(),
+                )?;
                 properties.watch(&mut restored.store);
             }
             _ => return Err("host assertion section and design disagree".into()),
@@ -1346,6 +1351,55 @@ endmodule
         );
         let changed = sv_host(&source.replace("#1step old_d", "#0     old_d"));
         assert_ne!(host.plan.content_identity, changed.plan.content_identity);
+    }
+
+    #[test]
+    fn a_clocking_bus_can_be_the_only_change_in_a_checkpoint_slot() {
+        let mut host = sv_host(
+            r#"`timescale 1ns/1ns
+            module tb;
+                bit clk;
+                logic [4:0] data;
+                clocking cb @(posedge clk); input data; input #0 now=data; endclocking
+                always @(cb) $display("%b %b",cb.data,cb.now);
+                initial begin
+                    data=5;
+                    #1 data=5'b1zx00;
+                    #1 clk=1; data<=3;
+                    #1 clk=0;
+                    #1 clk=1;
+                end
+            endmodule"#,
+        );
+        host.start().unwrap();
+        host.advance_to(1).unwrap();
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for run in [&mut host, &mut restored] {
+            run.advance_to(4).unwrap();
+            let rows = run.drain_hdl_output();
+            let trace = rows
+                .iter()
+                .map(|r| (r.tick, r.text.trim_end()))
+                .collect::<Vec<_>>();
+            assert_eq!(trace, [(2, "1zx00 00011"), (4, "00011 00011")]);
+        }
+        let mut corrupt = serde_json::to_value(&saved).unwrap();
+        let vectors = corrupt["properties"]["vectors"].as_object_mut().unwrap();
+        assert_eq!(vectors.len(), 1);
+        let value = &mut vectors.values_mut().next().unwrap()["FourState"];
+        assert_eq!(value["width"], 5);
+        value["width"] = serde_json::json!(6);
+        let invalid = serde_json::from_value(corrupt).unwrap();
+        assert!(
+            host.fresh()
+                .restored_checkpoint(&invalid, Default::default())
+                .is_err()
+        );
     }
 
     #[test]

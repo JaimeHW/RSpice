@@ -154,6 +154,11 @@ pub(super) fn flatten(
             range.lsb = integer(0, range.span);
         }
     }
+    for input in module.clocking.iter().flat_map(|block| &block.inputs) {
+        if let Some(shape) = shapes.get(&input.source.name).cloned() {
+            shapes.insert(input.storage.clone(), shape);
+        }
+    }
     Ok(shapes)
 }
 

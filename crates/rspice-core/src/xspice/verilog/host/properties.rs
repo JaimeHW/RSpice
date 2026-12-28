@@ -3,12 +3,17 @@
 //! A physical crossing can share its rounded tick with a later timer.
 use super::*;
 use rspice_veriloga::canonical_ir::DigitalClock;
+use rspice_veriloga::canonical_ir::digital_clocking::DigitalClockingInput;
+use rspice_veriloga::canonical_ir::digital_eval::checkpoint::{
+    DigitalCheckpointReader, DigitalScalarCheckpoint,
+};
 use rspice_veriloga::canonical_ir::digital_eval::classify_edge;
 use rspice_veriloga::canonical_ir::digital_properties::{
     MAX_OPERATIONS, PropertyFailure, PropertyOp as Op, Sample,
 };
 use rspice_veriloga::four_state::FourStateBit as Bit;
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Slot {
@@ -47,20 +52,35 @@ struct State {
     history: Vec<VecDeque<Bit>>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Image {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound(deserialize = "V: Deserialize<'de>"))]
+pub(super) struct Image<V = DigitalScalarCheckpoint> {
     slot: Option<Slot>,
     previous: BTreeMap<DigitalSignalId, Bit>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    vectors: BTreeMap<DigitalSignalId, V>,
     states: Vec<State>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clocking: Vec<Option<Slot>>,
 }
 
-impl Image {
+impl<V> Image<V> {
+    fn with_vectors<W>(&self, vectors: BTreeMap<DigitalSignalId, W>) -> Image<W> {
+        Image {
+            slot: self.slot,
+            previous: self.previous.clone(),
+            vectors,
+            states: self.states.clone(),
+            clocking: self.clocking.clone(),
+        }
+    }
+
     pub(super) fn cells(&self) -> usize {
         self.states.iter().fold(
-            self.previous.len().saturating_add(self.clocking.len()),
+            self.previous
+                .len()
+                .saturating_add(self.vectors.len())
+                .saturating_add(self.clocking.len()),
             |total, state| {
                 state.history.iter().fold(
                     total.saturating_add(state.pending.len()),
@@ -87,7 +107,7 @@ struct Index {
 #[derive(Debug, Clone)]
 pub(super) struct Properties {
     index: Arc<Index>,
-    image: Image,
+    image: Image<FourStateValue>,
     ready: Vec<usize>,
     clocked: Vec<usize>,
     failures: Vec<Failure>,
@@ -110,17 +130,44 @@ fn read(store: &DigitalSignalStore, id: DigitalSignalId) -> Bit {
 
 // IEEE 1800-2017 16.5.1. A net can be undriven (Z), but its default
 // sample comes from its data type. Static variables include the initializer.
-fn default_sample(plan: &CanonicalDigitalPlan, id: DigitalSignalId) -> Bit {
+fn initial_value(plan: &CanonicalDigitalPlan, id: DigitalSignalId) -> Cow<'_, FourStateValue> {
     use rspice_veriloga::canonical_ir::digital::DigitalInitialValue;
     let signal = &plan.signals[usize::from(id)];
     if signal.procedurally_assignable
         && let Some(DigitalInitialValue::FourState(value)) = &signal.initial_value
     {
-        value.bit(0)
-    } else if signal.kind.is_two_state() {
+        return Cow::Borrowed(value);
+    }
+    let default = if signal.kind.is_two_state() {
         Bit::Zero
     } else {
         Bit::Unknown
+    };
+    Cow::Owned(FourStateValue::splat(signal.width, default))
+}
+
+impl Image<FourStateValue> {
+    fn clock_input<'a>(
+        &'a self,
+        plan: &'a CanonicalDigitalPlan,
+        store: &'a DigitalSignalStore,
+        input: &DigitalClockingInput,
+        at_zero: bool,
+    ) -> Cow<'a, FourStateValue> {
+        let id = input.source;
+        if !input.observed {
+            if at_zero {
+                return initial_value(plan, id);
+            }
+            if plan.signals[usize::from(id)].width == 1 {
+                if let Some(&bit) = self.previous.get(&id) {
+                    return Cow::Owned(FourStateValue::splat(1, bit));
+                }
+            } else if let Some(value) = self.vectors.get(&id) {
+                return Cow::Borrowed(value);
+            }
+        }
+        Cow::Borrowed(store.value(id).expect("validated clocking input"))
     }
 }
 
@@ -130,7 +177,13 @@ impl Properties {
             return None;
         }
         let mut index = Index::default();
-        let mut image = Image::default();
+        let mut image = Image {
+            slot: None,
+            previous: BTreeMap::new(),
+            vectors: BTreeMap::new(),
+            states: Vec::with_capacity(plan.properties.len()),
+            clocking: vec![None; plan.clocking.len()],
+        };
         for (n, property) in plan.properties.iter().enumerate() {
             index
                 .watched
@@ -164,11 +217,10 @@ impl Properties {
             index.histories.push(
                 depths
                     .into_iter()
-                    .map(|(id, depth)| (id, depth, default_sample(plan, id)))
+                    .map(|(id, depth)| (id, depth, initial_value(plan, id).bit(0)))
                     .collect(),
             );
         }
-        image.clocking.resize(plan.clocking.len(), None);
         for (n, block) in plan.clocking.iter().enumerate() {
             index.watched.entry(block.clock).or_default().blocks.push(n);
             for input in &block.inputs {
@@ -215,7 +267,17 @@ impl Properties {
                     });
                 }
                 self.image.previous.clear();
+                self.image.vectors.clear();
                 self.image.slot = Some(slot);
+            }
+            // Only #1step bus inputs require a prior vector. Share one
+            // copy across all aliases and later updates of this slot.
+            if previous.width() != 1 {
+                self.image
+                    .vectors
+                    .entry(change.signal)
+                    .or_insert_with(|| previous.clone());
+                continue;
             }
             let (before, after) = (previous.bit(0), next.bit(0));
             self.image.previous.entry(change.signal).or_insert(before);
@@ -284,9 +346,9 @@ impl Properties {
             tick: slot.tick,
             absolute_seconds: slot.time(),
         };
-        let sample = |id, store: &DigitalSignalStore| {
+        let sample = |id| {
             if clock.absolute_seconds == 0.0 {
-                return default_sample(plan, id);
+                return initial_value(plan, id).bit(0);
             }
             self.image
                 .previous
@@ -303,7 +365,7 @@ impl Properties {
                 .ok_or(DigitalRunError::EventSequenceOverflow)?;
             let inputs = &self.index.histories[index];
             let operand = |id, kind: Sample| {
-                let current = sample(id, store);
+                let current = sample(id);
                 let depth = kind.history();
                 if depth == 0 {
                     return current;
@@ -374,7 +436,7 @@ impl Properties {
                 if history.len() == limit {
                     history.pop_back();
                 }
-                history.push_front(sample(id, store));
+                history.push_front(sample(id));
             }
         }
         let mut wrote = false;
@@ -384,13 +446,11 @@ impl Properties {
         for index in self.clocked.drain(..) {
             let block = &plan.clocking[index];
             for input in &block.inputs {
-                let value = if input.observed {
-                    read(store, input.source)
-                } else {
-                    sample(input.source, store)
-                };
-                if read(store, input.storage) != value {
-                    store.write_signal(input.storage, FourStateValue::splat(1, value));
+                let value =
+                    self.image
+                        .clock_input(plan, store, input, clock.absolute_seconds == 0.0);
+                if store.value(input.storage) != Some(value.as_ref()) {
+                    store.write_signal(input.storage, value.into_owned());
                 }
             }
             let next = u64::from(read(store, block.event) != Bit::One);
@@ -448,13 +508,28 @@ impl Properties {
     pub(super) fn idle(&self) -> bool {
         self.ready.is_empty() && self.clocked.is_empty() && self.failures.is_empty()
     }
-    pub(super) fn image(&self) -> &Image {
-        &self.image
+    pub(super) fn cells(&self) -> usize {
+        self.image.cells()
+    }
+    pub(super) fn checkpoint(&self) -> Image {
+        self.image.with_vectors(
+            self.image
+                .vectors
+                .iter()
+                .map(|(&id, value)| {
+                    (
+                        id,
+                        DigitalScalarCheckpoint::capture(&DigitalScalar::FourState(value.clone())),
+                    )
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn restore(
         &mut self,
         image: &Image,
+        reader: &mut DigitalCheckpointReader<'_>,
         plan: &CanonicalDigitalPlan,
         clock: Option<DigitalClock>,
     ) -> Result<(), String> {
@@ -471,11 +546,14 @@ impl Properties {
                 !s.valid()
                     || clock.is_none_or(|now| s.tick > now.tick || s.time() > now.absolute_seconds)
             })
-            || image.slot.is_some() == image.previous.is_empty()
-            || image
-                .previous
-                .keys()
-                .any(|id| !self.index.watched.contains_key(id))
+            || image.slot.is_some() == (image.previous.is_empty() && image.vectors.is_empty())
+            || image.previous.iter().any(|(id, value)| {
+                !self.index.watched.contains_key(id)
+                    || plan.signal(*id).is_none_or(|s| {
+                        s.width != 1
+                            || s.kind.is_two_state() && !matches!(value, Bit::One | Bit::Zero)
+                    })
+            })
         {
             return Err("assertion snapshot differs from the design or host time".into());
         }
@@ -521,7 +599,25 @@ impl Properties {
                 previous = Some(attempt);
             }
         }
-        self.image.clone_from(image);
+        let mut vectors = BTreeMap::new();
+        for (&id, value) in &image.vectors {
+            let DigitalScalar::FourState(word) =
+                reader.restore_scalar(value).map_err(|e| e.to_string())?
+            else {
+                return Err("clocking snapshot expects a packed value".into());
+            };
+            if !self.index.watched.contains_key(&id)
+                || plan.signal(id).is_none_or(|s| {
+                    s.width <= 1
+                        || s.width != word.width()
+                        || s.kind.is_two_state() && word.has_unknown()
+                })
+            {
+                return Err("clocking snapshot differs from the sampled input type".into());
+            }
+            vectors.insert(id, word);
+        }
+        self.image = image.with_vectors(vectors);
         Ok(())
     }
 }

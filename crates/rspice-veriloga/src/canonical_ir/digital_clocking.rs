@@ -49,12 +49,12 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
                 return Err("undeclared clocking storage");
             };
             if !storage.insert(id)
-                || s.width != 1
                 || !s.procedurally_assignable
                 || s.input_variable
                 || s.local.is_some()
                 || s.kind.is_real()
-                || s.kind.is_two_state()
+                || s.sv_layout.is_some()
+                || s.event && (s.width != 1 || s.kind.is_two_state())
                 || s.event != (id == block.event)
                 || (id != block.event && !s.synthetic)
             {
@@ -62,19 +62,29 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
             }
         }
     }
+    let source = |id| {
+        plan.signal(id).filter(|s| {
+            !storage.contains(&id)
+                && !s.kind.is_real()
+                && !s.event
+                && s.local.is_none()
+                && s.sv_layout.is_none()
+        })
+    };
     for block in &plan.clocking {
-        for id in std::iter::once(block.clock).chain(block.inputs.iter().map(|input| input.source))
-        {
-            if storage.contains(&id)
-                || plan.signal(id).is_none_or(|s| {
-                    s.width != 1
-                        || s.kind.is_real()
-                        || s.event
-                        || s.local.is_some()
-                        || s.sv_layout.is_some()
-                })
+        if source(block.clock).is_none_or(|s| s.width != 1) {
+            return Err("clocking requires a static one-bit clock");
+        }
+        for input in &block.inputs {
+            let value = source(input.source).ok_or("invalid clocking input")?;
+            let sample = &plan.signals[usize::from(input.storage)];
+            if sample.width != value.width
+                || sample.signed != value.signed
+                || sample.bounds != value.bounds
+                || sample.integer != value.integer
+                || sample.kind.is_two_state() != value.kind.is_two_state()
             {
-                return Err("clocking requires a static one-bit signal");
+                return Err("clocking input and sampled storage types differ");
             }
         }
     }
