@@ -373,10 +373,15 @@ struct TableEvalScratch {
     yz_y_scratch: Vec<Value>,
 }
 
+// The loader charges both the tokenizer's lines and tokens and the final
+// grid, which can include implicit zero rows. Retain the larger count so
+// a shared hit obeys the same limit as a cold load.
+type TableCacheEntry<T> = (Arc<T>, usize);
+
 #[derive(Debug)]
 struct TableDataCache<T> {
     virtual_epoch: u64,
-    entries: crate::resource::BoundedCache<TableCacheKey, Arc<T>>,
+    entries: crate::resource::BoundedCache<TableCacheKey, TableCacheEntry<T>>,
 }
 
 impl<T> Default for TableDataCache<T> {
@@ -392,7 +397,7 @@ impl<T> TableDataCache<T> {
     fn with_entries<R>(
         &mut self,
         operation: impl FnOnce(
-            &mut crate::resource::BoundedCache<TableCacheKey, Arc<T>>,
+            &mut crate::resource::BoundedCache<TableCacheKey, TableCacheEntry<T>>,
             &data_file::VirtualDataFileSnapshot<'_>,
         ) -> R,
     ) -> R {
@@ -538,7 +543,7 @@ fn with_table3d_cache<R>(operation: impl FnOnce(&mut TableDataCache<Table3DData>
 }
 
 fn table_cache_entry_bytes<T>(key: &TableCacheKey, retained_value_bytes: usize) -> usize {
-    crate::resource::estimated_cache_entry_bytes::<TableCacheKey, Arc<T>>(
+    crate::resource::estimated_cache_entry_bytes::<TableCacheKey, TableCacheEntry<T>>(
         key.file.len(),
         retained_value_bytes,
     )
@@ -607,7 +612,7 @@ fn tokenize_table_contents_limited<'a>(
     file: &str,
     contents: &'a str,
     item_limit: usize,
-) -> CmResult<Vec<TableLine<'a>>> {
+) -> CmResult<(Vec<TableLine<'a>>, usize)> {
     let mut lines = Vec::new();
     let mut parsed_items = 0usize;
 
@@ -665,7 +670,7 @@ fn tokenize_table_contents_limited<'a>(
         return Err(table_file_error(model, file, "contains no table data"));
     }
 
-    Ok(lines)
+    Ok((lines, parsed_items))
 }
 
 fn parse_axis(
@@ -878,29 +883,18 @@ fn parse_table2d_contents(file: &str, contents: &str) -> CmResult<Table2DData> {
         contents,
         crate::resource::ResourceLimits::default().max_external_data_values,
     )
+    .map(|(table, _)| table)
 }
 
 fn parse_table2d_contents_limited(
     file: &str,
     contents: &str,
     value_limit: usize,
-) -> CmResult<Table2DData> {
+) -> CmResult<(Table2DData, usize)> {
     let model = TableKind::Table2D.model_name();
-    let mut cursor = TokenCursor::new(tokenize_table_contents_limited(
-        model,
-        file,
-        contents,
-        value_limit,
-    )?);
-    parse_table2d_cursor(file, model, &mut cursor, value_limit)
-}
-
-fn parse_table2d_cursor(
-    file: &str,
-    model: &str,
-    cursor: &mut TokenCursor<'_>,
-    value_limit: usize,
-) -> CmResult<Table2DData> {
+    let (lines, parsed_items) =
+        tokenize_table_contents_limited(model, file, contents, value_limit)?;
+    let mut cursor = TokenCursor::new(lines);
     let x_len = cursor.next_dimension(file, model, "x dimension")?;
     let y_len = cursor.next_dimension(file, model, "y dimension")?;
     let retained_values = checked_table_value_count(model, file, &[x_len, y_len])?
@@ -912,11 +906,14 @@ fn parse_table2d_cursor(
         value_limit,
     )
     .map_err(|error| table_file_error(model, file, error.to_string()))?;
-    let x = parse_axis(cursor, file, model, "x", x_len)?;
-    let y = parse_axis(cursor, file, model, "y", y_len)?;
-    let values = parse_table2d_values(cursor, file, model, x_len, y_len)?;
+    let x = parse_axis(&mut cursor, file, model, "x", x_len)?;
+    let y = parse_axis(&mut cursor, file, model, "y", y_len)?;
+    let values = parse_table2d_values(&mut cursor, file, model, x_len, y_len)?;
     cursor.reject_extra_tokens(file, model)?;
-    Ok(Table2DData { x, y, values })
+    Ok((
+        Table2DData { x, y, values },
+        parsed_items.max(retained_values),
+    ))
 }
 
 /// Test-only unlimited variant; production parses through
@@ -928,29 +925,18 @@ fn parse_table3d_contents(file: &str, contents: &str) -> CmResult<Table3DData> {
         contents,
         crate::resource::ResourceLimits::default().max_external_data_values,
     )
+    .map(|(table, _)| table)
 }
 
 fn parse_table3d_contents_limited(
     file: &str,
     contents: &str,
     value_limit: usize,
-) -> CmResult<Table3DData> {
+) -> CmResult<(Table3DData, usize)> {
     let model = TableKind::Table3D.model_name();
-    let mut cursor = TokenCursor::new(tokenize_table_contents_limited(
-        model,
-        file,
-        contents,
-        value_limit,
-    )?);
-    parse_table3d_cursor(file, model, &mut cursor, value_limit)
-}
-
-fn parse_table3d_cursor(
-    file: &str,
-    model: &str,
-    cursor: &mut TokenCursor<'_>,
-    value_limit: usize,
-) -> CmResult<Table3DData> {
+    let (lines, parsed_items) =
+        tokenize_table_contents_limited(model, file, contents, value_limit)?;
+    let mut cursor = TokenCursor::new(lines);
     let x_len = cursor.next_dimension(file, model, "x dimension")?;
     let y_len = cursor.next_dimension(file, model, "y dimension")?;
     let z_len = cursor.next_dimension(file, model, "z dimension")?;
@@ -964,11 +950,14 @@ fn parse_table3d_cursor(
         value_limit,
     )
     .map_err(|error| table_file_error(model, file, error.to_string()))?;
-    let x = parse_axis(cursor, file, model, "x", x_len)?;
-    let y = parse_axis(cursor, file, model, "y", y_len)?;
-    let z = parse_axis(cursor, file, model, "z", z_len)?;
-    let values = parse_table3d_values(cursor, file, model, x_len, y_len, z_len)?;
-    Ok(Table3DData { x, y, z, values })
+    let x = parse_axis(&mut cursor, file, model, "x", x_len)?;
+    let y = parse_axis(&mut cursor, file, model, "y", y_len)?;
+    let z = parse_axis(&mut cursor, file, model, "z", z_len)?;
+    let values = parse_table3d_values(&mut cursor, file, model, x_len, y_len, z_len)?;
+    Ok((
+        Table3DData { x, y, z, values },
+        parsed_items.max(retained_values),
+    ))
 }
 
 fn table_order(ctx: &CmContext) -> CmResult<usize> {
@@ -1062,35 +1051,28 @@ fn load_table2d_limited(
                 .flatten()
         })
     });
-    if let Some(table) = cached {
-        let retained_values = table
-            .x
-            .len()
-            .saturating_add(table.y.len())
-            .saturating_add(table.values.len());
+    if let Some((table, required_values)) = cached {
         crate::resource::ResourceLimitError::ensure(
             crate::resource::ResourceKind::ExternalDataValues,
-            retained_values,
+            required_values,
             resource_limits.max_external_data_values,
         )
         .map_err(|error| table_file_error(model, file, error.to_string()))?;
         return Ok((table, virtual_stamp));
     }
 
-    let table = Arc::new(parse_table2d_contents_limited(
-        file,
-        &contents,
-        resource_limits.max_external_data_values,
-    )?);
+    let (table, required_values) =
+        parse_table2d_contents_limited(file, &contents, resource_limits.max_external_data_values)?;
     let retained_bytes = table_cache_entry_bytes::<Table2DData>(&key, table.retained_bytes());
-    let table = with_table2d_cache(|cache| {
+    let entry = (Arc::new(table), required_values);
+    let (table, _) = with_table2d_cache(|cache| {
         cache.with_entries(|entries, snapshot| {
             if key.virtual_file && !snapshot.contains(&key.file, key.stamp()) {
-                table
+                entry
             } else {
                 entries.insert_or_get(
                     key,
-                    table,
+                    entry,
                     retained_bytes,
                     resource_limits.max_shared_cache_bytes,
                 )
@@ -1125,36 +1107,28 @@ fn load_table3d_limited(
                 .flatten()
         })
     });
-    if let Some(table) = cached {
-        let retained_values = table
-            .x
-            .len()
-            .saturating_add(table.y.len())
-            .saturating_add(table.z.len())
-            .saturating_add(table.values.len());
+    if let Some((table, required_values)) = cached {
         crate::resource::ResourceLimitError::ensure(
             crate::resource::ResourceKind::ExternalDataValues,
-            retained_values,
+            required_values,
             resource_limits.max_external_data_values,
         )
         .map_err(|error| table_file_error(model, file, error.to_string()))?;
         return Ok((table, virtual_stamp));
     }
 
-    let table = Arc::new(parse_table3d_contents_limited(
-        file,
-        &contents,
-        resource_limits.max_external_data_values,
-    )?);
+    let (table, required_values) =
+        parse_table3d_contents_limited(file, &contents, resource_limits.max_external_data_values)?;
     let retained_bytes = table_cache_entry_bytes::<Table3DData>(&key, table.retained_bytes());
-    let table = with_table3d_cache(|cache| {
+    let entry = (Arc::new(table), required_values);
+    let (table, _) = with_table3d_cache(|cache| {
         cache.with_entries(|entries, snapshot| {
             if key.virtual_file && !snapshot.contains(&key.file, key.stamp()) {
-                table
+                entry
             } else {
                 entries.insert_or_get(
                     key,
-                    table,
+                    entry,
                     retained_bytes,
                     resource_limits.max_shared_cache_bytes,
                 )
@@ -2710,19 +2684,26 @@ mod tests {
     #[test]
     fn table_models_recheck_inputs_before_using_cached_results() {
         let _guard = data_file_test_guard();
+        let _cache_scope = TableCacheScope::install();
         let file = "virtual://table/recheck";
         for (model, mut ctx, contents, count) in [
             (
                 &Table2D as &dyn CodeModel,
                 table2d_context(file),
                 "2\n2\n0 1\n0 1\n1 2\n3 4\n",
-                8,
+                16,
             ),
             (
                 &Table3D,
                 table3d_context(file),
                 "2\n2\n2\n0 1\n0 1\n0 1\n1 2\n3 4\n5 6\n7 8\n",
-                14,
+                27,
+            ),
+            (
+                &Table2D,
+                table2d_context(file),
+                "5\n6\n0 1 2 3 4\n0 1 2 3 4 5\n",
+                41,
             ),
         ] {
             data_file::register_data_file(file, contents).unwrap();
@@ -2742,6 +2723,10 @@ mod tests {
                 assert!(error.to_string().contains(message), "{error}");
             }
             assert!(!model.output_input_partials(&ctx, "out").is_empty());
+            ctx.set_resource_limits(ctx.resource_limits().with(|limits| {
+                limits.max_external_data_values = count;
+            }));
+            model.evaluate(&mut ctx).unwrap();
             ctx.set_string_param("file", file);
             assert!(table2d_resource(&ctx, file).is_none());
             assert!(table3d_resource(&ctx, file).is_none());
