@@ -164,9 +164,13 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
 
     let path = "rspice-advanced-pwl-source-events.csv";
     register_table(path, std::sync::Arc::from(&b"0 0\n1 1\n2 0\n"[..]));
-    // Both offsets advance an integral number of periods. In the decimal
+    // These offsets advance an integral number of periods. In the decimal
     // case the quotient for the first seam rounds below the integer.
-    for (scale, offset) in [(2.0_f64.powi(-28), -1.), (3e-9, -0.75)] {
+    for (scale, offset) in [
+        (2.0_f64.powi(-28), -1.),
+        (3e-9, -0.75),
+        (2.0_f64.powi(-39), -3600.),
+    ] {
         let stop = 8.5 * scale;
         let step = scale / 2.;
         let netlist = Netlist::parse(&format!(

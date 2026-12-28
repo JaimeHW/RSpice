@@ -533,22 +533,68 @@ pub fn pwl_repeated_time(
     last: Value,
     repeat_from: Option<Value>,
 ) -> Value {
+    pwl_repeated_time_with_delay(time, first, last, repeat_from, 0.0)
+}
+
+#[doc(hidden)]
+pub fn pwl_repeated_time_with_delay(
+    time: Value,
+    first: Value,
+    last: Value,
+    repeat_from: Option<Value>,
+    delay: Value,
+) -> Value {
     let Some((start, period)) = pwl_repeat_geometry(first, last, repeat_from) else {
-        return time;
+        return time - delay;
     };
-    if !time.is_finite() || time <= last {
-        return time;
-    }
-    let elapsed = time - last;
-    let remainder = elapsed.rem_euclid(period);
-    // Multiplication can round an authored boundary differently from modulo.
-    // Authenticate its represented clock instead of widening the seam into
-    // an interval, which would include an actual point after the boundary.
-    let cycle = (elapsed / period).round();
-    if remainder == 0.0 || (cycle.is_finite() && time == last + cycle * period) {
-        last
+    let Some(phase) = pwl_repeat_displacement(time, last + delay, period) else {
+        return time - delay;
+    };
+    if phase > 0.0 {
+        start + phase
     } else {
-        start + remainder
+        last + phase
+    }
+}
+
+/// Distance in seconds from the nearest represented repeat seam, positive
+/// toward the next raw cycle even when time scaling reverses the waveform.
+/// Subtract the same absolute clock the scheduler emits. Removing a large
+/// offset before reducing the time can round an entire ramp onto its seam.
+#[doc(hidden)]
+pub fn pwl_repeat_displacement(time: Value, end: Value, period: Value) -> Option<Value> {
+    if !time.is_finite()
+        || !end.is_finite()
+        || !period.is_finite()
+        || period == 0.0
+        || (if period > 0.0 { time < end } else { time > end })
+    {
+        return None;
+    }
+    let elapsed = time - end;
+    let cycle = (elapsed / period).round();
+    let mut distance = time - (end + period * cycle);
+    // At large indices the rounded quotient can select the seam next to
+    // the one the scheduler emitted. Resolve it without a time tolerance.
+    if cycle >= 0.125 / Value::EPSILON && distance != 0.0 {
+        let next = cycle
+            + if (distance > 0.0) == (period > 0.0) {
+                1.0
+            } else {
+                -1.0
+            };
+        let adjacent = time - (end + period * next);
+        if adjacent.abs() < distance.abs() {
+            distance = adjacent;
+        }
+    }
+    if distance.abs() < period.abs() {
+        Some(if period > 0.0 { distance } else { -distance })
+    } else {
+        // A direct lookup can reach a quotient beyond the represented
+        // event train, including one that overflows to infinity.
+        let phase = (elapsed % period).abs();
+        phase.is_finite().then_some(phase)
     }
 }
 

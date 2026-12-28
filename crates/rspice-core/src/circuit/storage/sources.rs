@@ -869,7 +869,8 @@ impl VoltageSources {
         let first = points.first()?.0;
         let last = points.last()?.0;
         let shifted = at - delay;
-        let local = crate::numerics::pwl_repeated_time(shifted, first, last, *repeat_from);
+        let local =
+            crate::numerics::pwl_repeated_time_with_delay(at, first, last, *repeat_from, *delay);
         let i = pwl_segment(points, local, true)?;
         let (t0, v0) = points[i];
         let (t1, v1) = points[i + 1];
@@ -2779,11 +2780,13 @@ impl VoltageSources {
         if shifted_time < points[0].0 || (!DERIVATIVE && shifted_time == points[0].0) {
             return if DERIVATIVE { 0.0 } else { points[0].1 };
         }
-        let mut time = crate::numerics::pwl_repeated_time(
-            shifted_time,
+        let clock = time;
+        let mut time = crate::numerics::pwl_repeated_time_with_delay(
+            clock,
             points[0].0,
             points[points.len() - 1].0,
             repeat_from,
+            delay,
         );
         if DERIVATIVE
             && time == points[points.len() - 1].0
@@ -2810,6 +2813,35 @@ impl VoltageSources {
         if let Some(segment) = pwl_segment(points, time, sorted) {
             let (t1, v1) = points[segment];
             let (t2, v2) = points[segment + 1];
+            // The inverse shift can land either side of a duplicate knot.
+            // Authenticate the segment against the actual event clocks and
+            // use the outgoing physical value at an interior vertical step.
+            if (delay != 0.0 || shifted_time != time)
+                && !(DERIVATIVE && shifted_time == points[0].0)
+                && ((segment > 0 && points[segment - 1].0 == t1)
+                    || points.get(segment + 2).is_some_and(|point| point.0 == t2))
+            {
+                let offset = crate::numerics::pwl_repeat_geometry(
+                    points[0].0,
+                    points[points.len() - 1].0,
+                    repeat_from,
+                )
+                .map_or(0.0, |(_, period)| {
+                    period * ((shifted_time - time) / period).round()
+                });
+                if (clock <= (t1 + delay) + offset || clock >= (t2 + delay) + offset)
+                    && (sorted || sorted_pwl_times(points))
+                {
+                    return Self::pwl_limit::<DERIVATIVE>(
+                        points,
+                        clock,
+                        delay,
+                        repeat_from,
+                        SourceTimeSide::RightLimit,
+                        zero_before_delay,
+                    );
+                }
+            }
             let dt = t2 - t1;
             if !dt.is_finite() || dt == 0.0 {
                 return if DERIVATIVE { 0.0 } else { v1 };
@@ -4886,6 +4918,38 @@ mod tests {
         sources.stamp_transient_rhs(&mut rhs, 0.5e-6);
         assert_close(rhs[0], -0.5e-3);
         assert_close(sources.max_dc_to_transient_delta(0.5e-6), 0.5e-3);
+    }
+
+    #[test]
+    fn published_pwl_steps_and_seams_use_the_scheduled_clock() {
+        let delay = 0.13;
+        let period = 0.1;
+        let jump = 0.037;
+        let points = [(0.0, 0.0), (jump, 0.0), (jump, 1.0), (period, 1.0)];
+        for sorted in [false, true] {
+            let value = |time| {
+                VoltageSources::pwl_time_component::<false>(
+                    &points,
+                    time,
+                    delay,
+                    Some(0.0),
+                    sorted,
+                    false,
+                )
+            };
+            for cycle in [0., 2., 3., 10., 18., 1e9] {
+                let step = (jump + delay) + period * cycle;
+                let seam = (period + delay) + period * cycle;
+                assert_eq!(
+                    [step.next_down(), step, step.next_up()].map(value),
+                    [0., 1., 1.]
+                );
+                assert_eq!(
+                    [seam.next_down(), seam, seam.next_up()].map(value),
+                    [1., 1., 0.]
+                );
+            }
+        }
     }
 
     /// A table whose times never decrease is looked up by binary search. It

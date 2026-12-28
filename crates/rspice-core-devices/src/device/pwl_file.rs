@@ -155,8 +155,19 @@ impl PwlWaveform {
     /// Get value at specified time, repeating from `repeat_from` after the
     /// final source-time knot when requested.
     pub fn value_at_repeating(&self, time: Value, repeat_from: Option<Value>) -> Value {
-        let time = self.repeated_time(time, repeat_from);
-        self.time_component::<false>(time)
+        self.published_at_repeating::<false>(time, repeat_from, 0.0)
+    }
+
+    /// Keep the source delay on the physical event clock until after
+    /// reducing the time into the repeated part of the table.
+    #[doc(hidden)]
+    pub fn published_at_repeating<const DERIVATIVE: bool>(
+        &self,
+        time: Value,
+        repeat_from: Option<Value>,
+        source_delay: Value,
+    ) -> Value {
+        self.repeating_component::<DERIVATIVE>(time, repeat_from, source_delay, None)
     }
 
     /// Physical one-sided value at a repeat seam. Negative time scaling
@@ -169,29 +180,7 @@ impl PwlWaveform {
         right: bool,
         source_delay: Value,
     ) -> Value {
-        if let Some((start, raw_period)) = crate::numerics::pwl_repeat_geometry(
-            self.times[0],
-            self.times[self.times.len() - 1],
-            repeat_from,
-        ) {
-            let period = raw_period * self.time_scale;
-            let end = self.time_range().1;
-            let end_clock = end + source_delay;
-            let cycle = ((time - end_clock) / period).round();
-            if period.is_finite()
-                && period != 0.0
-                && cycle.is_finite()
-                && cycle >= 0.0
-                && time == end_clock + period * cycle
-            {
-                return self.scaled_raw_value(if right == (period > 0.0) {
-                    start
-                } else {
-                    self.times[self.times.len() - 1]
-                });
-            }
-        }
-        self.value_at_repeating(time - source_delay, repeat_from)
+        self.repeating_component::<false>(time, repeat_from, source_delay, Some(right))
     }
 
     #[doc(hidden)]
@@ -309,66 +298,64 @@ impl PwlWaveform {
     /// with a value jump has no finite slope at its published value.
     #[doc(hidden)]
     pub fn right_derivative_at_repeating(&self, time: Value, repeat_from: Option<Value>) -> Value {
-        let mut mapped = self.repeated_time(time, repeat_from);
-        if self.time_scale.is_finite()
-            && self.time_scale > 0.0
-            && let Some(start) = repeat_from.filter(|start| start.is_finite())
-        {
-            let last = self.times[self.times.len() - 1];
-            let start = start.max(self.times[0]);
-            let period = last - start;
-            if period.is_finite()
-                && period > 0.0
-                && (mapped - self.time_offset) / self.time_scale == last
-            {
-                let next = self.time_offset + start * self.time_scale;
-                if self.time_component::<false>(mapped) != self.time_component::<false>(next) {
-                    return Value::NAN;
-                }
-                mapped = next;
-            }
-        }
-        self.time_component::<true>(mapped)
+        self.published_at_repeating::<true>(time, repeat_from, 0.0)
     }
 
-    fn repeated_time(&self, time: Value, repeat_from: Option<Value>) -> Value {
-        if repeat_from.is_none() || !self.time_scale.is_finite() || self.time_scale == 0.0 {
-            return time;
+    fn repeating_component<const DERIVATIVE: bool>(
+        &self,
+        time: Value,
+        repeat_from: Option<Value>,
+        source_delay: Value,
+        right: Option<bool>,
+    ) -> Value {
+        if repeat_from.is_none() {
+            return self.time_component::<DERIVATIVE>(time - source_delay);
         }
-        let t = (time - self.time_offset) / self.time_scale;
-        let repeated = crate::numerics::pwl_repeated_time(
-            t,
-            self.times[0],
-            self.times[self.times.len() - 1],
-            repeat_from,
-        );
-        if repeated == t {
-            time
-        } else {
-            self.time_offset + repeated * self.time_scale
+        let last = self.times[self.times.len() - 1];
+        if let Some((start, period)) =
+            crate::numerics::pwl_repeat_geometry(self.times[0], last, repeat_from)
+            && let Some(phase) = crate::numerics::pwl_repeat_displacement(
+                time,
+                (last * self.time_scale + self.time_offset) + source_delay,
+                period * self.time_scale,
+            )
+        {
+            // Evaluate directly in raw table time. Adding the offset back
+            // before interpolating would round away the recovered phase.
+            let t = if phase > 0.0 {
+                start + phase / self.time_scale.abs()
+            } else if phase < 0.0 {
+                last + phase / self.time_scale.abs()
+            } else if DERIVATIVE && self.time_scale > 0.0 {
+                if self.scaled_raw_value(last) != self.scaled_raw_value(start) {
+                    return Value::NAN;
+                }
+                start
+            } else if right == Some(self.time_scale > 0.0) {
+                start
+            } else {
+                last
+            };
+            return self.raw_component::<DERIVATIVE>(t);
         }
+        self.time_component::<DERIVATIVE>(time - source_delay)
     }
 
     fn time_component<const DERIVATIVE: bool>(&self, time: Value) -> Value {
+        if !time.is_finite() {
+            return self.raw_component::<DERIVATIVE>(time);
+        }
+        if !self.time_scale.is_finite() || self.time_scale == 0.0 {
+            return self.raw_component::<DERIVATIVE>(Value::NEG_INFINITY);
+        }
+
+        self.raw_component::<DERIVATIVE>((time - self.time_offset) / self.time_scale)
+    }
+
+    fn raw_component<const DERIVATIVE: bool>(&self, t: Value) -> Value {
         let scaled_start = self.values[0] * self.value_scale + self.value_offset;
         let scaled_end = self.values.last().copied().unwrap_or(self.values[0]) * self.value_scale
             + self.value_offset;
-
-        if !time.is_finite() {
-            return if DERIVATIVE {
-                0.0
-            } else if time.is_sign_positive() {
-                scaled_end
-            } else {
-                scaled_start
-            };
-        }
-        if !self.time_scale.is_finite() || self.time_scale == 0.0 {
-            return if DERIVATIVE { 0.0 } else { scaled_start };
-        }
-
-        // Apply time scaling and offset
-        let t = (time - self.time_offset) / self.time_scale;
         if !t.is_finite() {
             return if DERIVATIVE {
                 0.0
@@ -904,6 +891,41 @@ mod tests {
                 (reversed.right_derivative_at_repeating(-0.5 * scale, None) * scale + 1.0).abs()
                     < 1e-14
             );
+        }
+    }
+
+    #[test]
+    fn a_large_whole_period_offset_preserves_the_ramp_and_both_sides_of_zero() {
+        for scale in [2.0_f64.powi(-39), -2.0_f64.powi(-39)] {
+            let waveform = |offset| {
+                PwlWaveform::new(vec![(0.0, 0.0), (2.0, 1.0)])
+                    .unwrap()
+                    .with_scaling(scale, 1.0, offset, 0.0)
+            };
+            let original = waveform(0.0);
+            let advanced = waveform(-3600.0 * scale.signum());
+            for i in 0..=130 {
+                let time = f64::from(i) * scale / 16.0;
+                assert_eq!(
+                    advanced.value_at_repeating(time, Some(0.0)),
+                    original.value_at_repeating(time + 2.0 * scale, Some(0.0)),
+                );
+            }
+            for seam in [0.0_f64, 8.0 * scale] {
+                for right in [false, true] {
+                    let limit = if right == (scale > 0.0) { 0.0 } else { 1.0 };
+                    assert_eq!(
+                        advanced.limit_at_repeating(seam, Some(0.0), right, 0.0),
+                        limit
+                    );
+                    let time = if right {
+                        seam.next_up()
+                    } else {
+                        seam.next_down()
+                    };
+                    assert!((advanced.value_at_repeating(time, Some(0.0)) - limit).abs() < 1e-14);
+                }
+            }
         }
     }
 

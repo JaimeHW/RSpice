@@ -762,10 +762,8 @@ impl VoltageSources {
                         )
                     } else if zero_before_delay && time < *delay {
                         0.0
-                    } else if DERIVATIVE {
-                        waveform.right_derivative_at_repeating(time - *delay, *repeat_from)
                     } else {
-                        waveform.value_at_repeating(time - *delay, *repeat_from)
+                        waveform.published_at_repeating::<DERIVATIVE>(time, *repeat_from, *delay)
                     }
                 };
                 if let Some(waveform) = pwl_waveform.file {
