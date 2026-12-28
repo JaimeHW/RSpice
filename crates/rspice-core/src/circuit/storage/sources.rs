@@ -2133,6 +2133,22 @@ impl VoltageSources {
         }
     }
 
+    /// First active cycle and final cutoff for an independent PULSE.
+    /// A preview may enter far into an advanced train, including a short
+    /// final cycle when the authored count is fractional.
+    #[doc(hidden)]
+    pub fn pulse_event_bounds(
+        delay: Value,
+        period: Value,
+        maximum_offset: Value,
+        pulse_count: Value,
+    ) -> (Value, Value) {
+        (
+            Self::first_pulse_event_cycle(delay, period, maximum_offset),
+            Self::pulse_train_end(delay, period, pulse_count),
+        )
+    }
+
     /// The last clock of a bounded train. Retain the small residual if
     /// the authored count almost cancels a large negative delay.
     #[inline]

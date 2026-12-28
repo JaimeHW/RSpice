@@ -939,21 +939,30 @@ pub(super) fn breakpoints_between(
                         collector.corner(delay + rise + width + fall);
                     }
                 } else if period.is_finite() && period > 0.0 {
-                    let ends = if *pulse_count > 0.0 {
-                        delay + pulse_count * period
-                    } else {
-                        f64::INFINITY
-                    };
-                    let mut cycle = ((from - delay) / period).floor().max(0.0);
+                    let offsets = [0.0, rise, rise + width, rise + width + fall];
+                    let (origin, ends) = VoltageSources::pulse_event_bounds(
+                        delay,
+                        period,
+                        offsets.into_iter().fold(0.0, f64::max),
+                        *pulse_count,
+                    );
+                    let mut cycle = ((from - origin) / period).floor().max(0.0);
                     while !collector.full() {
-                        let base = delay + cycle * period;
-                        if base > to || base > ends {
+                        let base = period.mul_add(cycle, origin);
+                        if !base.is_finite() || base > to || base > ends {
                             break;
                         }
-                        collector.corner(base);
-                        collector.corner(base + rise);
-                        collector.corner(base + rise + width);
-                        collector.corner(base + rise + width + fall);
+                        for offset in offsets {
+                            if offset <= period && base + offset <= ends {
+                                collector.corner(base + offset);
+                            }
+                        }
+                        // A late zoom window can still exceed the range
+                        // where adding one advances a binary64 index.
+                        if cycle + 1.0 <= cycle {
+                            collector.saturated = true;
+                            break;
+                        }
                         cycle += 1.0;
                     }
                     if *pulse_count > 0.0 {
@@ -1656,6 +1665,27 @@ mod tests {
             .iter()
             .find(|guide| guide.label == label)
             .map(|guide| guide.time)
+    }
+
+    #[test]
+    fn pulse_preview_skips_expired_periods_before_the_window() {
+        let spec = rspice_core::netlist::parse_source_spec_text(
+            "PULSE(0 1 -18014398509481984 .125 .125 .375 1)",
+            0,
+            &rspice_core::netlist::ParamContext::new(),
+        )
+        .unwrap();
+        let points = breakpoints_between(&spec, timing(3.0), 0.99, 2.125, 6);
+        assert_eq!(points.times, [1., 1.125, 1.5, 1.625, 2., 2.125]);
+        assert!(!points.saturated);
+
+        let tiny = rspice_core::netlist::parse_source_spec_text(
+            "PULSE(0 1 0 1e-18 1e-18 1e-18 5e-18)",
+            0,
+            &rspice_core::netlist::ParamContext::new(),
+        )
+        .unwrap();
+        assert!(breakpoints_between(&tiny, timing(3.), 1., 2., 8).saturated);
     }
 
     /// `PULSE(V1 V2 TD TR TF 0)` resolves to PER = TSTOP, one zero-width

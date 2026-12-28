@@ -650,16 +650,16 @@ impl Engine {
                     .iter()
                     .copied()
                     .fold(Value::NEG_INFINITY, Value::max);
-                let first_cycle_start = crate::circuit::VoltageSources::first_pulse_event_cycle(
-                    td,
-                    per,
-                    maximum_offset,
-                );
                 // A bounded train produces no edges past its final period, so
                 // scheduling them would force timesteps at times where the
                 // waveform is flat.
-                let train_end =
-                    crate::circuit::VoltageSources::pulse_train_end(td, per, *pulse_count);
+                let (first_cycle_start, train_end) =
+                    crate::circuit::VoltageSources::pulse_event_bounds(
+                        td,
+                        per,
+                        maximum_offset,
+                        *pulse_count,
+                    );
                 let last_relevant_start = (tstop - minimum_offset).min(train_end);
                 let mut previous_cycle_start = None;
                 if per_valid && last_relevant_start.is_finite() {
