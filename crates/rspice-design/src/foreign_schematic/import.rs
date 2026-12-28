@@ -335,41 +335,7 @@ pub fn import_foreign_schematic(
     library: &str,
     access: &dyn ForeignLibrary,
 ) -> ForeignImport {
-    let mut builder = Builder {
-        drawing,
-        library,
-        access,
-        // Both programs name nets as SPICE does: case-blind, with any
-        // printable character (`V+`, `+5V`).
-        document: SchematicDocument {
-            document_policy: SchematicDocumentPolicy {
-                net_naming: NetNamingPolicy::SpiceCompatibleRelaxed,
-                ..SchematicDocumentPolicy::default()
-            },
-            ..SchematicDocument::default()
-        },
-        next_id: 1,
-        cells: Vec::new(),
-        cell_index: HashMap::new(),
-        notices: Vec::new(),
-        directives: Vec::new(),
-        leads: Vec::new(),
-        bridges: BTreeMap::new(),
-        source_points: HashSet::new(),
-        source_segments: Vec::new(),
-        source_nets: SourceNets::default(),
-        anchors: HashSet::new(),
-        terminals: Vec::new(),
-        names: BTreeSet::new(),
-        models: BTreeSet::new(),
-        embedded_libraries: Vec::new(),
-        pin_points: HashMap::new(),
-        pin_leads: HashMap::new(),
-        markers: Vec::new(),
-        device_ties: Vec::new(),
-        behaviours: Vec::new(),
-        bus_labels: HashSet::new(),
-    };
+    let mut builder = Builder::new(drawing, library, access);
     for notice in &drawing.notices {
         builder.notice(notice.clone());
     }
@@ -462,6 +428,42 @@ pub fn import_foreign_schematic(
     builder.finish()
 }
 
+/// The symbol an LTspice symbol file draws, as an imported schematic draws
+/// it, and a name for each of its pins in the order of the instance line. A
+/// place of that line the file gives no pin has one that joins nothing. The
+/// reference and the value are lettered where the file has a window for
+/// them, and hidden where it has none, as LTspice does.
+pub fn ltspice_symbol(definition: &ForeignSymbolDefinition) -> (SymbolDocument, Vec<String>) {
+    struct Nothing;
+    impl ForeignLibrary for Nothing {
+        fn symbol(&self, _name: &str) -> Option<ForeignSymbolSource> {
+            None
+        }
+        fn model_file(&self, _name: &str) -> Option<ForeignModelFile> {
+            None
+        }
+        fn model_card(&self, _name: &str) -> Option<String> {
+            None
+        }
+    }
+    let drawing = ForeignSchematic::new(ForeignTool::Ltspice);
+    let (mut symbol, ports, _) = Builder::new(&drawing, "", &Nothing).cell_symbol(
+        &ForeignSymbol::default(),
+        definition,
+        false,
+        false,
+    );
+    let unlettered = |attribute: u32| {
+        (definition.windows.iter())
+            .find(|window| window.attribute == attribute)
+            .is_none_or(|window| window.hidden)
+    };
+    symbol.name_hidden = unlettered(0);
+    symbol.value_hidden = unlettered(3);
+    let names = ports.into_iter().map(|port| port.name).collect();
+    (symbol, names)
+}
+
 struct Builder<'a> {
     drawing: &'a ForeignSchematic,
     library: &'a str,
@@ -522,7 +524,49 @@ struct DeviceTie {
     net: Option<String>,
 }
 
-impl Builder<'_> {
+impl<'a> Builder<'a> {
+    fn new(
+        drawing: &'a ForeignSchematic,
+        library: &'a str,
+        access: &'a dyn ForeignLibrary,
+    ) -> Self {
+        Self {
+            drawing,
+            library,
+            access,
+            // Both programs name nets as SPICE does: case-blind, with any
+            // printable character (`V+`, `+5V`).
+            document: SchematicDocument {
+                document_policy: SchematicDocumentPolicy {
+                    net_naming: NetNamingPolicy::SpiceCompatibleRelaxed,
+                    ..SchematicDocumentPolicy::default()
+                },
+                ..SchematicDocument::default()
+            },
+            next_id: 1,
+            cells: Vec::new(),
+            cell_index: HashMap::new(),
+            notices: Vec::new(),
+            directives: Vec::new(),
+            leads: Vec::new(),
+            bridges: BTreeMap::new(),
+            source_points: HashSet::new(),
+            source_segments: Vec::new(),
+            source_nets: SourceNets::default(),
+            anchors: HashSet::new(),
+            terminals: Vec::new(),
+            names: BTreeSet::new(),
+            models: BTreeSet::new(),
+            embedded_libraries: Vec::new(),
+            pin_points: HashMap::new(),
+            pin_leads: HashMap::new(),
+            markers: Vec::new(),
+            device_ties: Vec::new(),
+            behaviours: Vec::new(),
+            bus_labels: HashSet::new(),
+        }
+    }
+
     fn id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
@@ -3145,13 +3189,7 @@ impl Builder<'_> {
 /// The middle of a symbol's drawn body in its own frame, or of its pins when
 /// it draws nothing.
 fn body_centre(definition: &ForeignSymbolDefinition) -> ForeignPoint {
-    let drawn = definition.shapes.iter().flat_map(|shape| match shape {
-        ForeignShape::Line(a, b)
-        | ForeignShape::Rectangle(a, b, _)
-        | ForeignShape::Ellipse(a, b, _)
-        | ForeignShape::Arc([a, b, ..], _) => vec![*a, *b],
-        ForeignShape::Polyline(points, _) => points.clone(),
-    });
+    let drawn = definition.shapes.iter().flat_map(ForeignShape::points);
     let points = drawn.collect::<Vec<_>>();
     let points = if points.is_empty() {
         definition.pins.iter().map(|pin| pin.position).collect()

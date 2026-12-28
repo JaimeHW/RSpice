@@ -2,14 +2,10 @@
 //!
 //! Design documents and publication transactions consume these contracts in the application.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::{fmt, path::Path};
 
-use rspice_design_model::{
-    Point,
-    port::{PinRole, PortDirection, PortSpec},
-    symbol_geometry::SymbolShape,
-};
+use rspice_design_model::port::{PinRole, PortDirection, PortSpec};
 use rspice_vocabulary::property::{
     DisplayMode, PropertyDefinition, PropertySheet, PropertyType, PropertyValue,
 };
@@ -33,8 +29,7 @@ pub use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinSide};
 pub use contracts::*;
 pub use definition::*;
 pub use form::*;
-use graphics::validate_imported_graphic;
-pub use graphics::{portable_terminal_name, validate_import_pin_anchors};
+pub use graphics::portable_terminal_name;
 pub use template::validate_library_netlist_template;
 pub use validation::SymbolDefinitionError;
 use validation::{

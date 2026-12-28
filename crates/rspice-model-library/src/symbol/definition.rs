@@ -21,26 +21,13 @@ pub enum ImportedGraphicFormat {
     LtspiceAsy,
 }
 
+/// The file a symbol's drawing and pins come from, as it was read. What it
+/// draws is read from `source` where the symbol is made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ImportedPinAnchor {
-    pub name: String,
-    pub spice_order: usize,
-    pub position: Point,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct ImportedGraphicSource {
     pub format: ImportedGraphicFormat,
     pub source_name: String,
     pub source: String,
-    pub primitive_count: usize,
-    /// Validated, renderer-native geometry. Electrical pins are intentionally
-    /// not derived from these shapes.
-    pub shapes: Vec<SymbolShape>,
-    pub pin_anchors: Vec<ImportedPinAnchor>,
-    pub attributes: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,8 +77,7 @@ impl ModelBoundSymbolDefinition {
         validate_source(&self.source, &self.pins)?;
         validate_netlist(&self.netlist, &self.source, &self.parameter_form)?;
         if let Some(imported) = &self.imported_graphic {
-            validate_imported_graphic(imported)?;
-            validate_import_pin_anchors(self)?;
+            imported.validate()?;
         }
         Ok(())
     }

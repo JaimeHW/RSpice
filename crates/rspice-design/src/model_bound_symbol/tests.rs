@@ -1,7 +1,8 @@
 //! Model-bound symbol tests.
 
 use super::*;
-use rspice_design_model::port::PinRole;
+use rspice_design_model::port::{PinRole, PortDirection};
+use rspice_design_model::symbol_geometry::SymbolDash;
 use rspice_vocabulary::property::{DisplayMode, PropertyType};
 
 fn definition(revision: u64) -> ModelBoundSymbolDefinition {
@@ -378,28 +379,62 @@ fn a_block_letters_every_pin_name() {
     }
 }
 
-/// An LTspice symbol draws the definition it binds: its shapes, and its
-/// pins where it stands them; a symbol whose pins are not the definition's
-/// is refused.
+/// An LTspice symbol draws the definition it binds as an imported schematic
+/// draws it: its pins on the grid, its lettering where its windows put it, a
+/// name it hides hidden, and any corner of a box first. It may hold what
+/// LTspice writes besides: a text, an oval, a dotted line, a pin attribute of
+/// its own, an attribute with no value. A symbol whose pins are not the
+/// definition's is refused.
 #[test]
 fn an_ltspice_symbol_draws_the_definition_it_binds() {
-    let asy = b"Version 4\nSymbolType CELL\nRECTANGLE Normal -32 -48 32 48\n\
-PIN -32 -16 LEFT 8\nPINATTR PinName INP\nPINATTR SpiceOrder 1\n\
+    let asy = "Version 4.1\nSymbolType CELL\nRECTANGLE Normal 32 48 -32 -48 2\n\
+CIRCLE Normal -16 -8 16 8\nTEXT 0 24 Center 2 AMP\n\
+WINDOW 0 16 -64 Left 2\nWINDOW 3 16 64 Invisible 2\n\
+PIN -32 -16 NONE 8\nPINATTR PinName INP\nPINATTR SpiceOrder 1\nPINATTR Note bias\n\
 PIN -32 16 LEFT 8\nPINATTR PinName INN\nPINATTR SpiceOrder 2\n\
 PIN 0 48 BOTTOM 8\nPINATTR PinName VSS\nPINATTR SpiceOrder 3\n\
 PIN 32 0 RIGHT 8\nPINATTR PinName OUT\nPINATTR SpiceOrder 4\n\
-PIN 0 -48 TOP 8\nPINATTR PinName VDD\nPINATTR SpiceOrder 5\n\
-SYMATTR Prefix X\n";
+PIN 0 -48 TOP 8\nPINATTR PinName VDD\n\
+SYMATTR Prefix X\nSYMATTR Description\n";
     let drawn = with_ltspice_drawing(asy, "opamp.asy", definition(1)).unwrap();
     let document = materialize_symbol_document(&drawn);
-    assert_eq!(document.pins.len(), 5);
-    assert_eq!(document.pins[3].name, "OUT");
-    assert_eq!(document.pins[3].position, Some(Point::new(32, 0)));
+    let pins = (document.pins.iter())
+        .map(|pin| {
+            (
+                pin.name.as_str(),
+                pin.position.expect("a drawn pin"),
+                pin.name_hidden,
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        pins,
+        [
+            ("INP", Point::new(-20, -10), true),
+            ("INN", Point::new(-20, 10), false),
+            ("VSS", Point::new(0, 30), false),
+            ("OUT", Point::new(20, 0), false),
+            ("VDD", Point::new(0, -30), false),
+        ]
+    );
+    assert_eq!(document.name_anchor, Point::new(10, -40));
+    assert!(!document.name_hidden && document.value_hidden);
+    let [
+        SymbolShape::Polyline { points, style, .. },
+        _,
+        SymbolShape::Text { text, .. },
+    ] = document.body.as_slice()
+    else {
+        panic!("a box, an oval and a text: {:?}", document.body);
+    };
+    assert_eq!(points[0], Point::new(20, 30));
+    assert_eq!(style.dash, SymbolDash::Dotted);
+    assert_eq!(text, "AMP");
 
     let one_pin =
-        b"Version 4\nSymbolType CELL\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\n";
+        "Version 4\nSymbolType CELL\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\n";
     assert!(with_ltspice_drawing(one_pin, "buffer.asy", definition(1)).is_err());
-    assert!(with_ltspice_drawing(b"<svg/>", "drawing.svg", definition(1)).is_err());
+    assert!(with_ltspice_drawing("<svg/>", "drawing.svg", definition(1)).is_err());
 }
 
 fn to_json_pretty(

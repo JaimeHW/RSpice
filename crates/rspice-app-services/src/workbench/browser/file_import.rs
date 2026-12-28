@@ -174,10 +174,14 @@ fn decode_picked_file(
             })
             .map_err(|error| format!("Selected SPICE deck could not be decoded: {error}"));
     }
-    if import_kind == Some(BrowserTextImportKind::ResultDataset) {
-        // Result formats include binary containers. Preserve exact bytes and
-        // provide text only as a convenience for the implemented text
-        // adapters; format identification always consumes `original_bytes`.
+    if matches!(
+        import_kind,
+        Some(BrowserTextImportKind::ResultDataset | BrowserTextImportKind::SymbolDefinition)
+    ) {
+        // Result formats include binary containers, and LTspice writes a
+        // symbol in more than one encoding. Preserve exact bytes and provide
+        // text only as a convenience for the implemented text adapters; the
+        // reader of either consumes `original_bytes`.
         let contents = String::from_utf8(bytes.clone()).unwrap_or_default();
         return Ok(PickedTextFile {
             name,

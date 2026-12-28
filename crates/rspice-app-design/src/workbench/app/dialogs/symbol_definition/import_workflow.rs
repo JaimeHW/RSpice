@@ -3,6 +3,7 @@
 //! symbol as it will be placed; Import makes the cell and opens its symbol.
 
 use egui::Context;
+use rspice_design::foreign_schematic::{ForeignSymbolDefinition, ltspice_symbol, parse_asy};
 
 use super::SymbolImportDialogState;
 use super::source_picker;
@@ -235,20 +236,13 @@ pub fn import_candidate(
             draft.library
         ));
     }
-    let graphic = rspice_model_library::symbol::ImportedGraphicSource::from_bytes(
-        rspice_model_library::symbol::ImportedGraphicFormat::LtspiceAsy,
-        &draft.source_name,
-        draft.source_text.as_bytes(),
-    )
-    .map_err(|error| error.to_string())?;
+    let symbol =
+        parse_asy(&draft.source_text).map_err(|error| format!("{}: {error}", draft.source_name))?;
     let (definition, subcircuit) =
-        symbol_attribute_definition(model, &graphic, &draft.library, cell)?;
-    let imported = crate::state::with_ltspice_drawing(
-        draft.source_text.as_bytes(),
-        &draft.source_name,
-        definition,
-    )
-    .map_err(|error| error.to_string())?;
+        symbol_attribute_definition(model, &symbol, &draft.source_name, &draft.library, cell)?;
+    let imported =
+        crate::state::with_ltspice_drawing(&draft.source_text, &draft.source_name, definition)
+            .map_err(|error| error.to_string())?;
     Ok(ImportPreview {
         definition: imported,
         subcircuit,
@@ -272,19 +266,17 @@ fn valid_cell_name(name: &str) -> bool {
 /// family's own device.
 fn symbol_attribute_definition(
     model: &Model,
-    graphic: &rspice_model_library::symbol::ImportedGraphicSource,
+    symbol: &ForeignSymbolDefinition,
+    source_name: &str,
     target_library: &str,
     cell: &str,
 ) -> Result<(ModelBoundSymbolDefinition, SubcircuitChoice), String> {
     let attribute = |key: &str| {
-        graphic
-            .attributes
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(key))
-            .map(|(_, value)| value.trim().trim_matches('"'))
+        symbol
+            .attribute(key)
+            .map(|value| value.trim().trim_matches('"'))
             .filter(|value| !value.is_empty())
     };
-    let source_name = &graphic.source_name;
     let model_name = attribute("SpiceModel")
         .or_else(|| attribute("Value"))
         .ok_or_else(|| format!("{source_name} names no subcircuit to bind."))?;
@@ -332,12 +324,7 @@ fn symbol_attribute_definition(
             "{source_name} binds {model_name}, which is not loaded; add its model file on the Models page."
         ),
     })?;
-    let mut anchors = graphic.pin_anchors.iter().collect::<Vec<_>>();
-    anchors.sort_by_key(|anchor| anchor.spice_order);
-    let names = anchors
-        .iter()
-        .map(|anchor| anchor.name.clone())
-        .collect::<Vec<_>>();
+    let (_, names) = ltspice_symbol(symbol);
     // Roles read the symbol's own names (`In+`, `V-`); the terminals carry
     // their portable spelling (`In_p`, `V_n`).
     let roles = rspice_design::pin_roles::infer_pin_roles(&names, choice.description.as_deref());

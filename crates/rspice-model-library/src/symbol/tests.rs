@@ -2,9 +2,8 @@
 
 use super::*;
 
-/// An LTspice symbol with one pin, IN, beside a box.
-const BUFFER_ASY: &[u8] = b"Version 4\nSymbolType CELL\nLINE Normal 0 0 32 0\nRECTANGLE Normal 0 0 32 32\nPIN 0 16 LEFT 8\nPINATTR PinName IN\nPINATTR SpiceOrder 1\nSYMATTR Prefix X\n";
-
+/// A definition keeps the file its symbol was drawn from through JSON, no
+/// larger than its limit, and its pins stay those of its source.
 #[test]
 fn retained_graphics_and_electrical_contracts_survive_json_without_losing_validation() {
     let pins = vec![SymbolPinDefinition::new(
@@ -35,14 +34,11 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
             parameter_order: Vec::new(),
         },
     );
-    definition.imported_graphic = Some(
-        ImportedGraphicSource::from_bytes(
-            ImportedGraphicFormat::LtspiceAsy,
-            "buffer.asy",
-            BUFFER_ASY,
-        )
-        .unwrap(),
-    );
+    definition.imported_graphic = Some(ImportedGraphicSource {
+        format: ImportedGraphicFormat::LtspiceAsy,
+        source_name: "buffer.asy".to_owned(),
+        source: "Version 4\nPIN 0 16 LEFT 8\nPINATTR PinName IN\n".to_owned(),
+    });
     definition.validate().unwrap();
     let restored = ModelBoundSymbolDefinition::from_json_bytes(
         &serde_json::to_vec(&definition).unwrap(),
@@ -56,11 +52,11 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
     );
 
     let mut changed = restored.clone();
-    changed.imported_graphic.as_mut().unwrap().shapes.clear();
+    changed.imported_graphic.as_mut().unwrap().source = " ".repeat(MAX_IMPORTED_GRAPHIC_BYTES + 1);
     assert_eq!(
         changed.validate(),
         Err(SymbolDefinitionError::Import(
-            "the symbol's drawing does not match the file it was imported from".to_owned(),
+            "buffer.asy is larger than the 1048576 bytes a symbol's file may have".to_owned(),
         ))
     );
     let mut changed = restored;
@@ -69,39 +65,6 @@ fn retained_graphics_and_electrical_contracts_survive_json_without_losing_valida
         changed.validate(),
         Err(SymbolDefinitionError::SourcePinMismatch(_))
     ));
-}
-
-#[test]
-fn an_ltspice_symbol_is_read_within_its_limit_and_nothing_else_is() {
-    let oversized = vec![b' '; MAX_IMPORTED_GRAPHIC_BYTES + 1];
-    assert_eq!(
-        ImportedGraphicSource::from_bytes(
-            ImportedGraphicFormat::LtspiceAsy,
-            "large.asy",
-            &oversized
-        ),
-        Err(SymbolDefinitionError::Import(
-            "large.asy: graphic source exceeds the 1048576-byte limit".to_owned(),
-        )),
-    );
-    assert_eq!(
-        ImportedGraphicSource::from_bytes(
-            ImportedGraphicFormat::LtspiceAsy,
-            "drawing.asy",
-            b"<svg><rect/></svg>",
-        ),
-        Err(SymbolDefinitionError::Import(
-            "drawing.asy is not an LTspice symbol".to_owned(),
-        )),
-    );
-    let read = ImportedGraphicSource::from_bytes(
-        ImportedGraphicFormat::LtspiceAsy,
-        "buffer.asy",
-        BUFFER_ASY,
-    )
-    .unwrap();
-    assert_eq!(read.primitive_count, 2);
-    assert_eq!(read.pin_anchors.len(), 1);
 }
 
 /// An imported symbol's terminal names keep their meaning in portable form,

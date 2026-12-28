@@ -29,7 +29,7 @@ pub use import::with_rspice_symbol;
 pub use import::{
     ForeignDirective, ForeignImport, ForeignImportNotice, ForeignLibrary, ForeignModelFile,
     ForeignModelSource, ForeignNoticeSeverity, ForeignSymbolCell, ForeignSymbolSource,
-    bind_instances_to_sources, import_foreign_schematic,
+    bind_instances_to_sources, import_foreign_schematic, ltspice_symbol,
 };
 pub use installed::{InstalledForeignLibrary, is_encrypted};
 pub use kicad::{parse_kicad_sch, parse_kicad_sch_at};
@@ -229,8 +229,8 @@ pub struct ForeignPin {
     pub electrical: Option<SymbolElectricalType>,
 }
 
-/// How a drawn shape is inked, where the drawing says (KiCad); LTspice and
-/// QSPICE draw every shape in the one plain style.
+/// How a drawn shape is inked, where the drawing says: LTspice states a
+/// line's pattern, KiCad its width and its fill too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ForeignStyle {
     /// The outline's width in the drawing's units; 0 draws the source tool's
@@ -268,8 +268,7 @@ pub struct ForeignSymbolDefinition {
     /// Default attributes: `Prefix`, `Value`, `SpiceModel`, `ModelFile`, …
     pub attributes: Vec<ForeignAttribute>,
     pub windows: Vec<ForeignWindow>,
-    /// Texts the symbol draws as artwork (KiCad), each where and as it
-    /// letters it.
+    /// Texts the symbol draws as artwork, each where and as it letters it.
     pub texts: Vec<ForeignText>,
 }
 
@@ -287,7 +286,7 @@ impl ForeignSymbolDefinition {
 }
 
 /// A placed symbol.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ForeignSymbol {
     /// The symbol's name as the drawing writes it, library folders included
     /// (`res`, `Digital\and`, `OpAmps\LT1001`).
@@ -328,26 +327,43 @@ impl ForeignSymbol {
         definition
             .shapes
             .iter()
-            .map(|shape| match shape {
-                ForeignShape::Line(a, b) => ForeignShape::Line(at(*a), at(*b)),
-                ForeignShape::Polyline(points, style) => {
-                    ForeignShape::Polyline(points.iter().map(|point| at(*point)).collect(), *style)
-                }
-                ForeignShape::Rectangle(a, b, style) => {
-                    ForeignShape::Rectangle(at(*a), at(*b), *style)
-                }
-                ForeignShape::Ellipse(a, b, style) => ForeignShape::Ellipse(at(*a), at(*b), *style),
-                // A mirror turns the sweep the other way round.
-                ForeignShape::Arc([a, b, start, end], style) => {
-                    let (start, end) = if self.orientation.mirrored {
-                        (*end, *start)
-                    } else {
-                        (*start, *end)
-                    };
-                    ForeignShape::Arc([at(*a), at(*b), at(start), at(end)], *style)
-                }
-            })
+            .map(|shape| shape.placed(at, self.orientation.mirrored))
             .collect()
+    }
+}
+
+impl ForeignShape {
+    /// The shape with each of its points where `at` puts it; `mirrored` when
+    /// that turns it over.
+    pub(crate) fn placed(&self, at: impl Fn(ForeignPoint) -> ForeignPoint, mirrored: bool) -> Self {
+        match self {
+            Self::Line(a, b) => Self::Line(at(*a), at(*b)),
+            Self::Polyline(points, style) => {
+                Self::Polyline(points.iter().map(|point| at(*point)).collect(), *style)
+            }
+            Self::Rectangle(a, b, style) => Self::Rectangle(at(*a), at(*b), *style),
+            Self::Ellipse(a, b, style) => Self::Ellipse(at(*a), at(*b), *style),
+            // A mirror turns the sweep the other way round.
+            Self::Arc([a, b, start, end], style) => {
+                let (start, end) = if mirrored {
+                    (*end, *start)
+                } else {
+                    (*start, *end)
+                };
+                Self::Arc([at(*a), at(*b), at(start), at(end)], *style)
+            }
+        }
+    }
+
+    /// The points that bound the shape: an arc's whole ellipse for an arc.
+    pub(crate) fn points(&self) -> Vec<ForeignPoint> {
+        match self {
+            Self::Line(a, b)
+            | Self::Rectangle(a, b, _)
+            | Self::Ellipse(a, b, _)
+            | Self::Arc([a, b, ..], _) => vec![*a, *b],
+            Self::Polyline(points, _) => points.clone(),
+        }
     }
 }
 

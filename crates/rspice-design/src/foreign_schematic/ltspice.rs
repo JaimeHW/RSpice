@@ -11,6 +11,7 @@ use super::{
     ForeignTextKind, ForeignTool, ForeignWindow,
 };
 use crate::schematic::label_layout::TextEdge;
+use rspice_design_model::symbol_geometry::SymbolDash;
 
 /// Reads an `.asc` schematic.
 pub fn parse_asc(source: &str) -> Result<ForeignSchematic, ForeignParseError> {
@@ -114,29 +115,7 @@ pub fn parse_asc(source: &str) -> Result<ForeignSchematic, ForeignParseError> {
                     .ok_or_else(|| ForeignParseError::new(line, "WINDOW before any SYMBOL"))?;
                 set_window(&mut symbol.windows, window(&words, line)?);
             }
-            "TEXT" => {
-                let position = point(&words, 1, line)?;
-                let body = rest_after(trimmed, 5);
-                let (kind, text) = match body.chars().next() {
-                    Some('!') => (ForeignTextKind::Directive, &body[1..]),
-                    Some(';') => (ForeignTextKind::Comment, &body[1..]),
-                    _ => (ForeignTextKind::Comment, body),
-                };
-                schematic.texts.push(ForeignText {
-                    position,
-                    kind,
-                    text: unescape_text(text),
-                    line,
-                    lettering: ForeignLettering {
-                        size_percent: text_size_percent(words.get(4).copied()),
-                        justification: text_justification(words.get(3).copied()),
-                        by_first_line: true,
-                        upward: words
-                            .get(3)
-                            .is_some_and(|word| word.to_ascii_lowercase().starts_with('v')),
-                    },
-                });
-            }
+            "TEXT" => schematic.texts.push(text(trimmed, &words, line)?),
             "LINE" | "RECTANGLE" | "CIRCLE" | "ARC" => {
                 schematic.shapes.push(shape(&keyword, &words, line)?);
             }
@@ -239,8 +218,7 @@ pub fn parse_asy(source: &str) -> Result<ForeignSymbolDefinition, ForeignParseEr
             "LINE" | "RECTANGLE" | "CIRCLE" | "ARC" => {
                 definition.shapes.push(shape(&keyword, &words, line)?);
             }
-            // Free text drawn on the symbol carries no electrical meaning.
-            "TEXT" => {}
+            "TEXT" => definition.texts.push(text(trimmed, &words, line)?),
             _ => {
                 return Err(ForeignParseError::new(
                     line,
@@ -324,22 +302,58 @@ fn window_reach(alignment: &str) -> ForeignPoint {
     }
 }
 
+/// A `TEXT` record. A schematic opens a directive with `!` and a comment
+/// with `;`; a symbol's text has neither.
+fn text(record: &str, words: &[&str], line: usize) -> Result<ForeignText, ForeignParseError> {
+    let body = rest_after(record, 5);
+    let (kind, text) = match body.chars().next() {
+        Some('!') => (ForeignTextKind::Directive, &body[1..]),
+        Some(';') => (ForeignTextKind::Comment, &body[1..]),
+        _ => (ForeignTextKind::Comment, body),
+    };
+    Ok(ForeignText {
+        position: point(words, 1, line)?,
+        kind,
+        text: unescape_text(text),
+        line,
+        lettering: ForeignLettering {
+            size_percent: text_size_percent(words.get(4).copied()),
+            justification: text_justification(words.get(3).copied()),
+            by_first_line: true,
+            upward: words
+                .get(3)
+                .is_some_and(|word| word.to_ascii_lowercase().starts_with('v')),
+        },
+    })
+}
+
 fn shape(keyword: &str, words: &[&str], line: usize) -> Result<ForeignShape, ForeignParseError> {
-    // The second field is the line weight (`Normal`, `Wide`); points follow.
-    match keyword {
-        "ARC" => {
-            let [a, b] = two_points(words, 2, line)?;
-            let [c, d] = two_points(words, 6, line)?;
-            Ok(ForeignShape::Arc([a, b, c, d], ForeignStyle::default()))
-        }
-        _ => {
-            let [a, b] = two_points(words, 2, line)?;
-            Ok(match keyword {
-                "LINE" => ForeignShape::Line(a, b),
-                "RECTANGLE" => ForeignShape::Rectangle(a, b, ForeignStyle::default()),
-                _ => ForeignShape::Ellipse(a, b, ForeignStyle::default()),
-            })
-        }
+    // The second field is the line weight (`Normal`, `Wide`); points follow,
+    // then the line's pattern where it is not solid.
+    let [a, b] = two_points(words, 2, line)?;
+    if keyword == "ARC" {
+        let [c, d] = two_points(words, 6, line)?;
+        return Ok(ForeignShape::Arc([a, b, c, d], line_style(words.get(10))));
+    }
+    let style = line_style(words.get(6));
+    Ok(match keyword {
+        "LINE" if style == ForeignStyle::default() => ForeignShape::Line(a, b),
+        "LINE" => ForeignShape::Polyline(vec![a, b], style),
+        "RECTANGLE" => ForeignShape::Rectangle(a, b, style),
+        _ => ForeignShape::Ellipse(a, b, style),
+    })
+}
+
+/// LTspice's line patterns: solid, dash, dot, dash dot and dash dot dot, by
+/// number. The last two are drawn dashed.
+fn line_style(pattern: Option<&&str>) -> ForeignStyle {
+    ForeignStyle {
+        dash: match pattern.copied() {
+            Some("1" | "3" | "4") => SymbolDash::Dashed,
+            Some("2") => SymbolDash::Dotted,
+            _ => SymbolDash::Solid,
+        },
+        ..ForeignStyle::default()
     }
 }
 

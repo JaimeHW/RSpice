@@ -1,5 +1,6 @@
 //! Materialization and atomic view/library publication of model-bound definitions.
 
+use super::import::{check_drawn_pins, drawn_symbol};
 use super::*;
 
 pub fn materialize_symbol_document(definition: &ModelBoundSymbolDefinition) -> SymbolDocument {
@@ -11,59 +12,25 @@ pub fn materialize_symbol_document(definition: &ModelBoundSymbolDefinition) -> S
     {
         return drawn;
     }
-    let half_width = 40;
-    let half_height = 40.max(((definition.pins.len() as i32 + 1) / 2) * 10);
-    // Any other template, and an amplifier's whose pins are not an
-    // amplifier's, is a block.
-    let body = if let Some(imported) = &definition.imported_graphic {
-        imported.shapes.clone()
-    } else {
-        vec![SymbolShape::Rectangle {
-            min: Point::new(-half_width, -half_height),
-            max: Point::new(half_width, half_height),
-            style: Default::default(),
-        }]
-    };
-    if let Some(imported) = &definition.imported_graphic
-        && !imported.pin_anchors.is_empty()
-    {
-        let pins = if definition.pins.is_empty() {
-            imported
-                .pin_anchors
-                .iter()
-                .map(|anchor| {
-                    SymbolPin::new(&anchor.name, PortDirection::InOut, Some(anchor.position))
-                })
-                .collect()
-        } else {
-            let mut ordered = definition.pins.iter().collect::<Vec<_>>();
-            ordered.sort_by_key(|pin| pin.order);
-            ordered
-                .into_iter()
-                .zip(&imported.pin_anchors)
-                .map(|(pin, anchor)| {
-                    SymbolPin::new(&pin.name, pin.direction, Some(anchor.position))
-                        .with_contract(pin.electrical_type, pin.side)
-                })
-                .collect()
-        };
-        // The imported drawing draws its own leads: each pin is the bare
-        // connection point the drawing marks.
-        let mut document = SymbolDocument {
-            pins,
-            body,
-            origin: Point::origin(),
-            name_anchor: Point::new(-half_width, -half_height - 30),
-            value_anchor: Point::new(-half_width, half_height + 30),
-            pin_name_size: None,
-            waivers: crate::drc::DrcWaivers::default(),
-            name_hidden: false,
-            value_hidden: false,
-            model_anchor: None,
-        };
-        document.settle_drawn_pins();
+    if let Some(Ok((mut document, _))) = definition.imported_graphic.as_ref().map(drawn_symbol) {
+        let mut ordered = definition.pins.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|pin| pin.order);
+        for (drawn, pin) in document.pins.iter_mut().zip(ordered) {
+            drawn.name.clone_from(&pin.name);
+            drawn.direction = pin.direction;
+            drawn.electrical_type = Some(pin.electrical_type);
+        }
         return document;
     }
+    // Any other template, and an amplifier's whose pins are not an
+    // amplifier's, is a block.
+    let half_width = 40;
+    let half_height = 40.max(((definition.pins.len() as i32 + 1) / 2) * 10);
+    let body = vec![SymbolShape::Rectangle {
+        min: Point::new(-half_width, -half_height),
+        max: Point::new(half_width, half_height),
+        style: Default::default(),
+    }];
     let mut side_counts = HashMap::<SymbolPinSide, usize>::new();
     for pin in &definition.pins {
         *side_counts.entry(pin.side).or_default() += 1;
@@ -394,6 +361,7 @@ pub fn store_model_bound_symbol(
     view: &mut View,
 ) -> Result<(), SymbolDefinitionError> {
     definition.validate()?;
+    check_drawn_pins(definition)?;
     let keeps_drawing = view
         .metadata
         .contains_key(crate::symbol::SYMBOL_DOCUMENT_METADATA_KEY)

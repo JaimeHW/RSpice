@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::library::{Cell, Library, View, ViewType};
 use crate::symbol::{SymbolDocument, SymbolPin, SymbolShape};
-use rspice_design_model::{Point, port::PortDirection};
+use rspice_design_model::Point;
 use rspice_model_library::symbol::*;
 
 const SYMBOL_VIEW_NAME: &str = "symbol";

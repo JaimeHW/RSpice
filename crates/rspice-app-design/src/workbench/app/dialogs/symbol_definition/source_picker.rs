@@ -3,22 +3,14 @@
 //! Native and browser variants: a file dialog on the desktop, a file input
 //! in the browser.
 
+use rspice_design::foreign_schematic::decode_foreign_text;
+
 use super::state::SymbolImportDialogState;
-#[cfg(any(not(target_arch = "wasm32"), test))]
+#[cfg(not(target_arch = "wasm32"))]
 use crate::io::file_exchange::MAX_SYMBOL_DEFINITION_IMPORT_BYTES;
 
 const SYMBOL_SOURCE_FILTER_NAME: &str = "LTspice symbol";
 const SYMBOL_SOURCE_EXTENSIONS: &[&str] = &["asy"];
-
-#[cfg(any(not(target_arch = "wasm32"), test))]
-fn validate_source_bytes(name: &str, bytes: Vec<u8>) -> Result<String, String> {
-    if bytes.len() as u64 > MAX_SYMBOL_DEFINITION_IMPORT_BYTES {
-        return Err(format!(
-            "Selected {name} exceeds the supported {MAX_SYMBOL_DEFINITION_IMPORT_BYTES}-byte size limit"
-        ));
-    }
-    String::from_utf8(bytes).map_err(|error| format!("Selected {name} is not valid UTF-8: {error}"))
-}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn pick_symbol_source(state: &mut SymbolImportDialogState) {
@@ -41,8 +33,8 @@ pub(super) fn pick_symbol_source(state: &mut SymbolImportDialogState) {
                 ))
             } else {
                 std::fs::read(&path)
+                    .map(|bytes| decode_foreign_text(&bytes))
                     .map_err(|error| format!("Could not read {name}: {error}"))
-                    .and_then(|bytes| validate_source_bytes(&name, bytes))
             }
         });
     match result {
@@ -124,30 +116,8 @@ pub(super) fn consume_symbol_source_result(state: &mut SymbolImportDialogState) 
         BrowserSymbolImportResult::Cancelled => {}
         BrowserSymbolImportResult::Failed(error) => state.source_error = Some(error),
         BrowserSymbolImportResult::Loaded(file) => {
-            state.accept_source(file.name, file.contents);
+            let text = decode_foreign_text(&file.original_bytes.unwrap_or_default());
+            state.accept_source(file.name, text);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn source_limit_and_utf8_are_enforced_before_parsing() {
-        assert!(validate_source_bytes("valid.asy", b"Version 4\n".to_vec()).is_ok());
-        assert!(
-            validate_source_bytes("bad.asy", vec![0xff])
-                .unwrap_err()
-                .contains("UTF-8")
-        );
-        assert!(
-            validate_source_bytes(
-                "huge.asy",
-                vec![0; MAX_SYMBOL_DEFINITION_IMPORT_BYTES as usize + 1]
-            )
-            .unwrap_err()
-            .contains("size limit")
-        );
     }
 }
