@@ -90,6 +90,7 @@ pub mod table;
 mod toast;
 mod toggle_group;
 mod tree;
+mod type_ahead;
 mod value_list;
 mod view_switch;
 

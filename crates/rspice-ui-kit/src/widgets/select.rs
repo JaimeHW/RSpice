@@ -5,6 +5,7 @@ use egui::{Id, Sense, Shape, Stroke, Ui, WidgetInfo, WidgetType, vec2};
 
 use crate::theme;
 use crate::tokens::{MENU_SEPARATOR_HEIGHT, Tokens};
+use crate::widgets::type_ahead::TypeAhead;
 
 /// Where a value starts inside the well and inside a drop-down row.
 const VALUE_INSET: f32 = 8.0;
@@ -1334,46 +1335,21 @@ fn keyboard_selection(
     if !response.has_focus() || options.is_empty() {
         return None;
     }
-    let current = options
-        .iter()
-        .position(|option| option == selected)
-        .unwrap_or_default();
-    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)) {
-        clear_typeahead(ui, state_id);
-        return next_available_index(options.len(), current, true, disabled);
-    }
-    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp)) {
-        clear_typeahead(ui, state_id);
-        return next_available_index(options.len(), current, false, disabled);
-    }
-    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Home)) {
-        clear_typeahead(ui, state_id);
-        return (0..options.len()).find(|index| option_is_available(*index, disabled));
-    }
-    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::End)) {
-        clear_typeahead(ui, state_id);
-        return (0..options.len())
-            .rev()
-            .find(|index| option_is_available(*index, disabled));
-    }
-    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::PageDown)) {
-        clear_typeahead(ui, state_id);
-        let target = (current + 10).min(options.len() - 1);
-        return (target..options.len())
-            .find(|index| option_is_available(*index, disabled))
-            .or_else(|| {
-                (current + 1..target)
-                    .rev()
-                    .find(|index| option_is_available(*index, disabled))
-            });
-    }
-    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::PageUp)) {
-        clear_typeahead(ui, state_id);
-        let target = current.saturating_sub(10);
-        return (0..=target)
-            .rev()
-            .find(|index| option_is_available(*index, disabled))
-            .or_else(|| (target + 1..current).find(|index| option_is_available(*index, disabled)));
+    let current = options.iter().position(|option| option == selected);
+    let steps = [
+        (egui::Key::ArrowDown, OptionStep::Down),
+        (egui::Key::ArrowUp, OptionStep::Up),
+        (egui::Key::Home, OptionStep::Home),
+        (egui::Key::End, OptionStep::End),
+        (egui::Key::PageDown, OptionStep::PageDown),
+        (egui::Key::PageUp, OptionStep::PageUp),
+    ];
+    if let Some((_, step)) = steps
+        .into_iter()
+        .find(|(key, _)| ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, *key)))
+    {
+        ui.data_mut(|data| data.remove::<TypeAhead>(state_id));
+        return stepped_option(options.len(), current, step, disabled);
     }
 
     let (typed, now) = ui.input(|input| {
@@ -1392,70 +1368,64 @@ fn keyboard_selection(
         return None;
     }
 
-    let query = ui.data_mut(|data| {
-        let state = data.get_temp_mut_or_default::<SelectTypeahead>(state_id);
-        if now - state.last_input_time > TYPEAHEAD_RESET_SECONDS {
-            state.query.clear();
-        }
-        state.last_input_time = now;
-        state.query.push_str(&typed.to_lowercase());
-        if state.query.len() > 1
-            && state
-                .query
-                .chars()
-                .all(|character| character == state.query.chars().next().unwrap_or_default())
-        {
-            state.query.truncate(1);
-        }
-        state.query.clone()
-    });
-    matching_option(options, current, &query, disabled)
-}
-
-const TYPEAHEAD_RESET_SECONDS: f64 = 0.75;
-
-#[derive(Clone, Debug, Default)]
-struct SelectTypeahead {
-    query: String,
-    last_input_time: f64,
-}
-
-fn clear_typeahead(ui: &Ui, state_id: Id) {
-    ui.data_mut(|data| data.remove::<SelectTypeahead>(state_id));
+    let available = (0..options.len())
+        .filter(|index| option_is_available(*index, disabled))
+        .collect::<Vec<_>>();
+    ui.data_mut(|data| {
+        data.get_temp_mut_or_default::<TypeAhead>(state_id).find(
+            typed,
+            now,
+            &available,
+            current,
+            |index| options[index].to_lowercase(),
+        )
+    })
+    .filter(|index| Some(*index) != current)
 }
 
 fn option_is_available(index: usize, disabled: &[(usize, &'static str)]) -> bool {
     !disabled.iter().any(|(candidate, _)| *candidate == index)
 }
 
-fn next_available_index(
-    len: usize,
-    current: usize,
-    forward: bool,
-    disabled: &[(usize, &'static str)],
-) -> Option<usize> {
-    if forward {
-        (current.saturating_add(1)..len).find(|index| option_is_available(*index, disabled))
-    } else {
-        (0..current)
-            .rev()
-            .find(|index| option_is_available(*index, disabled))
-    }
+/// A key that moves the choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OptionStep {
+    Up,
+    Down,
+    PageUp,
+    PageDown,
+    Home,
+    End,
 }
 
-fn matching_option(
-    options: &[String],
-    current: usize,
-    query: &str,
+/// The available choice a step from `current` lands on. With nothing chosen
+/// every step but End lands on the first.
+fn stepped_option(
+    len: usize,
+    current: Option<usize>,
+    step: OptionStep,
     disabled: &[(usize, &'static str)],
 ) -> Option<usize> {
-    let query = query.to_lowercase();
-    (1..=options.len())
-        .map(|offset| (current + offset) % options.len())
-        .find(|index| {
-            option_is_available(*index, disabled)
-                && options[*index].to_lowercase().starts_with(&query)
-        })
+    let available = |index: &usize| option_is_available(*index, disabled);
+    match (step, current) {
+        (OptionStep::End, _) => (0..len).rev().find(available),
+        (OptionStep::Home, _) | (_, None) => (0..len).find(available),
+        (OptionStep::Down, Some(current)) => (current + 1..len).find(available),
+        (OptionStep::Up, Some(current)) => (0..current).rev().find(available),
+        (OptionStep::PageDown, Some(current)) => {
+            let target = (current + 10).min(len.saturating_sub(1));
+            (target..len)
+                .find(available)
+                .or_else(|| (current + 1..target).rev().find(available))
+        }
+        (OptionStep::PageUp, Some(current)) => {
+            let target = current.saturating_sub(10);
+            (0..=target)
+                .rev()
+                .find(available)
+                .or_else(|| (target + 1..current).find(available))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1509,31 +1479,97 @@ mod tests {
         );
     }
 
-    #[test]
-    fn typeahead_search_wraps_after_the_current_option() {
-        assert_eq!(matching_option(&options(), 3, "c", &[]), Some(1));
-        assert_eq!(matching_option(&options(), 1, "c", &[]), Some(2));
+    /// A focused drop-down that shows `selected`, and what each of `keys`
+    /// picks from it, one a pass; a pick is what it shows from then on.
+    fn picked(
+        selected: &str,
+        disabled: &[(usize, &'static str)],
+        keys: Vec<egui::Event>,
+    ) -> Vec<Option<usize>> {
+        let ctx = egui::Context::default();
+        crate::Theme::default().apply(&ctx);
+        let options = options();
+        let mut selected = selected.to_owned();
+        let mut picks = Vec::new();
+        for (pass, events) in std::iter::once(Vec::new())
+            .chain(keys.into_iter().map(|key| vec![key]))
+            .enumerate()
+        {
+            let mut pick = None;
+            let _ = ctx.run_headless(
+                egui::RawInput {
+                    time: Some(pass as f64 * 0.1),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = select_with_disabled_response(
+                        ui, "short", "Short", &selected, &options, disabled, 200.0,
+                    );
+                    response.response.request_focus();
+                    pick = pick.or(response.picked);
+                },
+            );
+            if let Some(index) = pick {
+                selected.clone_from(&options[index]);
+            }
+            if pass > 0 {
+                picks.push(pick);
+            }
+        }
+        picks
+    }
+
+    fn letter(text: &str) -> egui::Event {
+        egui::Event::Text(text.to_owned())
+    }
+
+    fn key(key: egui::Key) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }
     }
 
     #[test]
-    fn typeahead_search_is_case_insensitive_and_fail_closed() {
-        assert_eq!(matching_option(&options(), 0, "SyS", &[]), Some(3));
-        assert_eq!(matching_option(&options(), 0, "missing", &[]), None);
-    }
-
-    #[test]
-    fn keyboard_and_typeahead_navigation_skip_unavailable_choices() {
-        let disabled = [(1, "requires retained evidence")];
-        assert_eq!(next_available_index(4, 0, true, &disabled), Some(2));
-        assert_eq!(next_available_index(4, 2, false, &disabled), Some(0));
-        assert_eq!(matching_option(&options(), 0, "c", &disabled), Some(2));
-        let all_c_choices_disabled = [
-            (1, "requires retained evidence"),
-            (2, "requires retained evidence"),
-        ];
+    fn a_letter_outside_ascii_typed_on_a_drop_down_picks_nothing_it_does_not_start() {
         assert_eq!(
-            matching_option(&options(), 0, "c", &all_c_choices_disabled),
-            None
+            picked("Browser", &[], vec![letter("é"), letter("é"), letter("ж")]),
+            [None, None, None]
+        );
+    }
+
+    #[test]
+    fn letters_typed_on_a_drop_down_cycle_or_refine_the_choice() {
+        let c = || letter("c");
+        assert_eq!(
+            picked("System", &[], vec![c(), c(), c()]),
+            [Some(1), Some(2), Some(1)]
+        );
+        let refined = ["c", "o", "m", "p"].map(letter).to_vec();
+        assert_eq!(
+            picked("Mixed", &[], refined),
+            [Some(1), None, None, Some(2)]
+        );
+        assert_eq!(picked("Mixed", &[(1, "off")], vec![c()]), [Some(2)]);
+    }
+
+    #[test]
+    fn steps_start_at_the_first_choice_when_none_is_chosen() {
+        for start in [egui::Key::ArrowDown, egui::Key::ArrowUp] {
+            assert_eq!(picked("Mixed", &[], vec![key(start)]), [Some(0)]);
+        }
+        let disabled = [(1, "requires retained evidence")];
+        assert_eq!(
+            picked(
+                "Browser",
+                &disabled,
+                vec![key(egui::Key::ArrowDown), key(egui::Key::ArrowUp)]
+            ),
+            [Some(2), Some(0)]
         );
     }
 }

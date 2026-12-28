@@ -481,33 +481,6 @@ pub(super) fn arrange(
     lines
 }
 
-/// How long a pause between typed letters starts a new type-ahead search.
-pub(super) const TYPE_AHEAD_PAUSE: f64 = 1.0;
-
-/// The row type-ahead moves to, among the rows `shown` in their shown order:
-/// the next whose words, `words(row)` in lower case, start with what was
-/// `typed` (lower case too). One letter, or one letter typed again and
-/// again, moves on past the current row and cycles among the rows it
-/// starts; more letters refine from the current row, so it stays while it
-/// still matches.
-pub(super) fn type_ahead(
-    shown: &[usize],
-    current: Option<usize>,
-    typed: &str,
-    mut words: impl FnMut(usize) -> String,
-) -> Option<usize> {
-    let first = typed.chars().next()?;
-    let at = current.and_then(|row| shown.iter().position(|shown| *shown == row));
-    let (needle, start) = if typed.chars().all(|letter| letter == first) {
-        (first.to_string(), at.map_or(0, |at| at + 1))
-    } else {
-        (typed.to_owned(), at.unwrap_or(0))
-    };
-    (0..shown.len())
-        .map(|step| shown[(start + step) % shown.len()])
-        .find(|row| words(*row).starts_with(&needle))
-}
-
 /// A key that moves the selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Step {

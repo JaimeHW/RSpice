@@ -5,7 +5,6 @@
 
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 
-use super::state::type_ahead;
 use super::*;
 use crate::probe::{Geometry, pass};
 
@@ -462,17 +461,6 @@ fn typed_letters_move_to_the_next_row_whose_name_starts_with_them() {
             "{metric}: a pause starts over"
         );
     }
-}
-
-#[test]
-fn type_ahead_reads_the_rows_in_the_order_they_show() {
-    let words = |row: usize| NAMES[row].to_lowercase();
-    assert_eq!(type_ahead(&[3, 1, 2], None, "b", words), Some(1));
-    assert_eq!(type_ahead(&[3, 1, 2], Some(1), "b", words), Some(2));
-    assert_eq!(type_ahead(&[3, 1, 2], Some(2), "b", words), Some(1));
-    assert_eq!(type_ahead(&[3, 1, 2], Some(3), "z", words), None);
-    assert_eq!(type_ahead(&[], None, "b", words), None);
-    assert_eq!(type_ahead(&[3], None, "", words), None);
 }
 
 #[test]

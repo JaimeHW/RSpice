@@ -61,6 +61,7 @@ use crate::icons::Icon;
 use crate::panels::{elide_at_words, elide_middle, elide_path_front};
 use crate::theme;
 use crate::tokens::Tokens;
+use crate::widgets::type_ahead::TypeAhead;
 use crate::widgets::{Problem, paint_problem_mark};
 
 pub use geometry::Span;
@@ -68,7 +69,7 @@ pub use head::{CHECK_HEAD_ROOM, SORT_MARK_ROOM};
 pub use state::{Group, RowKey, Selection, Sort, SortDirection, SortKey, TableState};
 
 use geometry::Columns;
-use state::{Line, Step, TYPE_AHEAD_PAUSE, TreeStep, arrange, step, tree_step, type_ahead};
+use state::{Line, Step, TreeStep, arrange, step, tree_step};
 
 /// Height of a table's head and of each band row over it at the compact
 /// density under a fine pointer, for a page that lines its own bands up with
@@ -1529,10 +1530,7 @@ struct ViewMemory {
     height: f32,
     /// The sort changed: bring the selection into view on the next frame.
     reveal: bool,
-    /// The letters typed since the last pause, in lower case.
-    typed: String,
-    /// When the last of them was typed, in the input's seconds.
-    typed_at: f64,
+    typed: TypeAhead,
     /// When the held press that last asked for a menu began, so one press
     /// asks once.
     held_press: Option<f64>,
@@ -2620,8 +2618,7 @@ impl<'a> DataTable<'a> {
             };
             // Space flips the selected row's check box, unless the reader is
             // part-way through typing a name, where it is one more letter.
-            let typing = !memory.typed.trim().is_empty()
-                && ui.input(|input| input.time) - memory.typed_at <= TYPE_AHEAD_PAUSE;
+            let typing = memory.typed.is_typing(ui.input(|input| input.time));
             // With a cell selected, it is that cell's box; else the row's
             // first.
             if keys.space
@@ -2682,17 +2679,12 @@ impl<'a> DataTable<'a> {
                 response.selection_changed |= state.extend(lead, every, false);
             }
             if !keys.typed.is_empty() {
-                let now = ui.input(|input| input.time);
-                if now - memory.typed_at > TYPE_AHEAD_PAUSE {
-                    memory.typed.clear();
-                }
-                memory.typed_at = now;
-                memory.typed.push_str(&keys.typed.to_lowercase());
                 let column = self.text_column();
-                let found = type_ahead(
+                let found = memory.typed.find(
+                    &keys.typed,
+                    ui.input(|input| input.time),
                     shown,
                     state.selected_row(),
-                    memory.typed.trim_start(),
                     |row| {
                         rows.get(row)
                             .get(column)
