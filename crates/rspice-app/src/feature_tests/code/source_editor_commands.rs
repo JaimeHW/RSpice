@@ -636,7 +636,7 @@ fn on_a_read_only_source_the_menu_disables_cut_and_paste() {
         },
         String::new(),
     );
-    let output = right_click_line(&ctx, &mut app, 2);
+    let output = right_click_line_of(&ctx, &mut app, "Verilog-A/AMS source viewer", 2);
     let enabled = |label| {
         menu_item(&output, label)
             .unwrap_or_else(|| panic!("the menu offers {label}"))

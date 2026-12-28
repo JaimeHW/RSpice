@@ -244,8 +244,10 @@ fn the_application_made_of_a_new_host_is_a_new_application() {
         renumber(&mut session, &mut Vec::new());
         session
     }
-    let made = app_state_of(DesignTestHost::default());
+    let mut made = app_state_of(DesignTestHost::default());
     let new = AppState::default();
+    // A start marks the project it opens on as the content it started from.
+    rspice_app_services::workbench::lifecycle::project_lifecycle::mark_pristine(&mut made);
 
     assert_eq!(lines(&made.design), lines(&new.design));
     assert_eq!(lines(&made.workbench), lines(&new.workbench));
