@@ -1607,6 +1607,7 @@ use crate::config::{HdlSeverity, HdlStream};
 mod assertions;
 mod bind;
 mod checks;
+mod clocking;
 mod defparam;
 mod delays;
 mod files;

@@ -1297,6 +1297,58 @@ endmodule
     }
 
     #[test]
+    fn clocking_inputs_keep_their_sample_and_subscription_when_restored() {
+        let source = r#"`timescale 1ns/1ns
+            module tb;
+                logic clk, d;
+                clocking cb @(posedge clk);
+                    input #1step old_d=d;
+                    input #0 current=d;
+                endclocking
+                initial begin
+                    clk=0; d=0;
+                    #1 clk=1; d<=1;
+                    #1 clk=0;
+                    $display("held %b %b",cb.old_d,cb.current);
+                    #1 clk=1; d<=0;
+                end
+                always @(cb) $display("edge %b %b",cb.old_d,cb.current);
+            endmodule"#;
+        let mut host = sv_host(source);
+        host.start().unwrap();
+        host.advance_to(1).unwrap();
+        let first = host.drain_hdl_output();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].text.trim_end(), "edge 0 1");
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for run in [&mut host, &mut restored] {
+            run.advance_to(3).unwrap();
+            let rows = run.drain_hdl_output();
+            let trace = rows
+                .iter()
+                .map(|r| (r.tick, r.text.trim_end()))
+                .collect::<Vec<_>>();
+            assert_eq!(trace, [(2, "held 0 1"), (3, "edge 1 0")]);
+        }
+
+        let mut corrupted = serde_json::to_value(&saved).unwrap();
+        corrupted["properties"]["clocking"][0]["tick"] = serde_json::json!(9);
+        let corrupted = serde_json::from_value(corrupted).unwrap();
+        assert!(
+            host.fresh()
+                .restored_checkpoint(&corrupted, Default::default())
+                .is_err()
+        );
+        let changed = sv_host(&source.replace("#1step old_d", "#0     old_d"));
+        assert_ne!(host.plan.content_identity, changed.plan.content_identity);
+    }
+
+    #[test]
     fn checkpoint_identity_includes_the_assertion_contract() {
         let source = r#"`timescale 1ns/1ns
             module tb;
