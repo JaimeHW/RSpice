@@ -387,9 +387,9 @@ pub struct StripModel {
     /// The analysis' complex signals, which a strip may show in any
     /// projection.
     pub complex_sources: Vec<ComplexSource>,
-    /// Whether the sample grid is finite and non-decreasing, which is what
-    /// lets a cursor be mapped to a retained sample by bisection.
-    pub grid_ascending: bool,
+    /// The analysis of each point of the family the strip draws, by the
+    /// ordinal its curves carry; empty for a strip of one analysis.
+    pub points: Vec<AnalysisPresentationKey>,
     /// The strip's shared X extent over its visible traces.
     ///
     /// Resolved while the model is built rather than on demand: the axis,
@@ -453,6 +453,8 @@ pub struct StripModel {
     /// What each unit's pane may plot its curves against, by the unit,
     /// found once a revision (see [`stack::abscissa_menu`]).
     pub(crate) abscissa_signals: std::sync::OnceLock<Vec<(String, Arc<[String]>)>>,
+    /// See [`Self::traces_by_x`].
+    pub(crate) traces_by_x: std::sync::OnceLock<Vec<usize>>,
 }
 
 /// Where one expression trace is drawn.
@@ -720,6 +722,7 @@ impl StripModel {
         self.trace_facts = std::sync::OnceLock::new();
         self.pane_names = std::sync::OnceLock::new();
         self.abscissa_signals = std::sync::OnceLock::new();
+        self.traces_by_x = std::sync::OnceLock::new();
         self.revision = next_revision();
     }
 
@@ -1126,19 +1129,44 @@ impl StripModel {
             .map(|(index, _)| index)
     }
 
-    /// The analysis' retained sample grid — the X array every trace on this
-    /// strip was solved against.
-    /// A stored grid is read off the frame and is `None` until it has arrived.
-    pub fn sample_grid(&self) -> Option<rspice_results::waveform::HeldColumn> {
-        self.traces
-            .first()
-            .and_then(|trace| trace.x.fetch_whole().ready())
-    }
-
-    /// Whether [`Self::sample_grid`] can be bisected; see
-    /// [`Self::grid_is_ascending`].
-    pub const fn grid_is_ascending(&self) -> bool {
-        self.grid_ascending
+    /// For each signal trace, the first one whose curve was solved at the
+    /// same X, sample for sample: every curve of one analysis, and those of
+    /// the points of a frequency or source sweep, but not two transients,
+    /// each of which chose its own time steps.
+    ///
+    /// Found once for a build of the strip, when a table first asks. While a
+    /// stored axis is on its way the answer is not kept, and that axis stands
+    /// for itself alone.
+    pub(crate) fn traces_by_x(&self) -> std::borrow::Cow<'_, [usize]> {
+        use std::borrow::Cow;
+        if let Some(found) = self.traces_by_x.get() {
+            return Cow::Borrowed(found);
+        }
+        let mut arrived = true;
+        let mut series: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
+        let mut firsts: Vec<usize> = Vec::new();
+        let found: Vec<usize> = self.traces[..self.signal_trace_count]
+            .iter()
+            .enumerate()
+            .map(|(index, trace)| {
+                *series.entry(trace.x.sharing_key()).or_insert_with(|| {
+                    let same = firsts.iter().copied().find(|&first| {
+                        let same = self.traces[first].x.holds_samples_of(&trace.x);
+                        arrived &= same.is_some();
+                        same == Some(true)
+                    });
+                    same.unwrap_or_else(|| {
+                        firsts.push(index);
+                        index
+                    })
+                })
+            })
+            .collect();
+        if arrived {
+            Cow::Borrowed(self.traces_by_x.get_or_init(|| found))
+        } else {
+            Cow::Owned(found)
+        }
     }
 
     /// Column heading for the X axis ("t · s").
@@ -1148,21 +1176,6 @@ impl StripModel {
         } else {
             format!("{} · {}", self.x_label, self.x_unit)
         }
-    }
-
-    /// The X value at one grid index, formatted.
-    pub fn format_x_at(
-        &self,
-        index: usize,
-        significant_digits: usize,
-        quantity_policy: rspice_vocabulary::quantity::QuantityPresentationPolicy,
-    ) -> String {
-        self.sample_grid()
-            .and_then(|grid| grid.get(index).copied())
-            .map_or_else(
-                || "—".to_owned(),
-                |x| self.format_x(x, significant_digits, quantity_policy),
-            )
     }
 
     /// One trace's retained value at a grid index, formatted in that
@@ -1428,31 +1441,6 @@ impl<'a> UnitPane<'a> {
     pub fn axis_units(&self) -> impl Iterator<Item = &'a str> + '_ {
         std::iter::once(self.axis).chain(self.secondary.iter().map(|axis| axis.unit))
     }
-}
-
-/// Whether a strip's sample grid is finite and non-decreasing.
-///
-/// Resolved with the model because it is the precondition for answering
-/// "which retained sample is this cursor on" by bisection instead of by
-/// reading every coordinate. A grid that fails it keeps the linear scan;
-/// a parametric sweep is under no obligation to be monotonic.
-pub(crate) fn grid_is_ascending(model: &StripModel) -> bool {
-    // A stored run's time axis ascends, as its run checked: no need to read it.
-    if model
-        .traces
-        .first()
-        .is_some_and(|trace| trace.x.is_ascending_axis())
-    {
-        return true;
-    }
-    model.sample_grid().is_some_and(|grid| {
-        let mut previous = f64::NEG_INFINITY;
-        grid.iter().all(|value| {
-            let ordered = value.is_finite() && *value >= previous;
-            previous = *value;
-            ordered
-        })
-    })
 }
 
 /// `trace`'s line at `x` between the two samples around it, straight in the

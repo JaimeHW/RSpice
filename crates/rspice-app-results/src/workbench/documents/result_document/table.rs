@@ -100,7 +100,7 @@ pub(super) fn printed(state: ResultsReads<'_>) -> viewer::SheetPrint {
     ) else {
         return viewer::SheetPrint::default();
     };
-    let Some(model) = selected_model(models, simulation) else {
+    let Some((key, samples)) = selected_samples(models, simulation) else {
         return viewer::SheetPrint::default();
     };
     let presentation = state.presentation_policy();
@@ -108,16 +108,17 @@ pub(super) fn printed(state: ResultsReads<'_>) -> viewer::SheetPrint {
     // Chosen columns belong to the analysis they were chosen in, as on the
     // sheet; another analysis prints its own signals.
     let fresh = viewer::TableView::default();
-    let view = if session.table.analysis == Some(model.analysis_key()) {
+    let view = if session.table.analysis == Some(key) {
         &session.table
     } else {
         &fresh
     };
-    let on_strip = session.cursor_strip == Some(model.analysis_index());
+    let on_strip = session.cursor_strip == Some(samples.model().analysis_index());
     let notations = OnceCell::new();
     viewer::printed_samples(
         viewer::SampleTable {
-            model,
+            samples,
+            result: ResultIdentity::new(key, state.results.samples_generation),
             cursor_a: on_strip.then_some(session.cursors.a).flatten(),
             cursor_b: on_strip.then_some(session.cursors.b).flatten(),
             significant_digits: usize::from(presentation.displayed_significant_digits().get()),
@@ -158,16 +159,8 @@ pub(super) fn is_printable(
     results
         .models
         .last_built()
-        .and_then(|models| selected_model(models, simulation))
-        .is_some_and(|model| {
-            let fresh = viewer::TableView::default();
-            let view = if results.session.table.analysis == Some(model.analysis_key()) {
-                &results.session.table
-            } else {
-                &fresh
-            };
-            viewer::shows_samples(model, view)
-        })
+        .and_then(|models| selected_samples(models, simulation))
+        .is_some_and(|(_, samples)| viewer::shows_samples(samples))
 }
 
 fn show_operating_point_table(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
@@ -219,15 +212,15 @@ fn place_table_cursor(results: &mut ResultsState, analysis_index: usize, x: f64)
     }
 }
 
-/// The strip model of the analysis the data browser shows, which is the one
-/// the table shows.
-fn selected_model<'m>(
+/// The analysis the data browser shows and its samples, which are the ones the
+/// table lists.
+fn selected_samples<'m>(
     models: &'m [rspice_results_ui::waves::StripModel],
     simulation: &crate::state::SimulationState,
-) -> Option<&'m rspice_results_ui::waves::StripModel> {
+) -> Option<(super::AnalysisPresentationKey, viewer::PointSamples<'m>)> {
     let analysis = super::shown_analysis(simulation)?;
     let key = super::AnalysisPresentationKey::new(simulation.active_run()?.dataset_id, analysis);
-    models.iter().find(|model| model.analysis_key() == key)
+    Some((key, viewer::PointSamples::of(models, key)?))
 }
 
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
@@ -252,13 +245,13 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         return;
     }
 
-    let Some(model) = selected_model(&models, &state.model.simulation) else {
+    let Some((key, samples)) = selected_samples(&models, &state.model.simulation) else {
         well_hint(ui, "The selected analysis has no signals to tabulate");
         return;
     };
     // Chosen columns belong to the analysis they were chosen in; another
     // analysis starts from its own signals.
-    let key = model.analysis_key();
+    let strip = samples.model().analysis_index();
     let view = &mut state.results.session.table;
     if view.analysis != Some(key) {
         view.columns.clear();
@@ -267,18 +260,19 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let view = &state.results.session.table;
 
     // Around-cursor mode follows cursor A only when it belongs to this
-    // analysis; a cursor on another strip is not a window into this one.
-    let cursor = (state.results.session.cursor_strip == Some(model.analysis_index()))
+    // strip; a cursor on another one is not a window into this one.
+    let cursor = (state.results.session.cursor_strip == Some(strip))
         .then_some(state.results.session.cursors.a)
         .flatten();
-    let cursor_b = (state.results.session.cursor_strip == Some(model.analysis_index()))
+    let cursor_b = (state.results.session.cursor_strip == Some(strip))
         .then_some(state.results.session.cursors.b)
         .flatten();
     let notations = OnceCell::new();
     let Some(response) = viewer::show_samples(
         ui,
         viewer::SampleTable {
-            model,
+            samples,
+            result: ResultIdentity::new(key, state.results.samples_generation),
             cursor_a: cursor,
             cursor_b,
             significant_digits,
@@ -295,7 +289,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         return;
     };
     if let Some(sample) = response.clicked_sample {
-        place_table_cursor(state.results, model.analysis_index(), sample);
+        place_table_cursor(state.results, strip, sample);
     }
     state.results.session.table_status = Some(response.status);
 }
@@ -325,7 +319,7 @@ pub fn inline_actions(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     viewer::inline_actions(
         ui,
         viewer::TableControls {
-            model: selected_model(&models, &state.model.simulation),
+            samples: selected_samples(&models, &state.model.simulation).map(|(_, samples)| samples),
             cursor_strip: state.results.session.cursor_strip,
             cursor_a: state.results.session.cursors.a,
             status: state.results.session.table_status.as_deref(),
@@ -500,5 +494,138 @@ mod tests {
         assert_eq!(state.results.results.session.cursor_strip, Some(2));
         assert_eq!(state.results.results.session.cursors.a, Some(9.0));
         assert_eq!(state.results.results.session.cursors.b, None);
+    }
+
+    /// The run the engine solves of `deck`, plotting `signal` alone, with
+    /// nothing drawn yet.
+    fn solved(deck: &str, signal: &str) -> ResultsTestHost {
+        let mut run =
+            rspice_app_runs::simulation::controller::test_execution::run_manual_batch(deck);
+        for analysis in &mut run.analyses {
+            for waveform in &mut analysis.waveforms {
+                waveform.visible = waveform.name.eq_ignore_ascii_case(signal);
+            }
+        }
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state
+    }
+
+    /// The table with the run's analysis `index` picked in the data browser:
+    /// its heads and rows, as a page prints them.
+    fn listed(state: &mut ResultsTestHost, index: usize) -> (Vec<String>, Vec<Vec<String>>) {
+        assert!(state.model.simulation.select_analysis(index));
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        state.quick_frame();
+        state.results.results.session.viewer = super::super::ResultViewer::Table;
+        let _ = ctx.run_headless(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| show(ui, &mut state.results_parts()));
+        });
+        assert!(is_printable(
+            &state.results.results,
+            &state.model.simulation
+        ));
+        let mut print = printed(state.results_reads());
+        assert_eq!(print.tables.len(), 1, "analysis {index}");
+        print.tables.remove(0).1
+    }
+
+    /// The analyses of kind `kind` the run shown holds.
+    fn of_kind(state: &ResultsTestHost, kind: AnalysisType) -> Vec<usize> {
+        let run = state.model.simulation.active_run().expect("the run");
+        (0..run.analyses.len())
+            .filter(|&index| run.analyses[index].analysis_type == kind)
+            .collect()
+    }
+
+    fn value(cell: &str) -> f64 {
+        rspice_vocabulary::quantity::parse_engineering_value(cell)
+            .unwrap_or_else(|error| panic!("{cell:?} is a value: {error:?}"))
+    }
+
+    /// Each point of a stepped transient takes its own time steps. An RC of
+    /// 1 µF charged to 1 V through 1k, 2k and 4k stands at 1 - e^(-t / RC) at
+    /// whatever time a row states, so a row that paired one point's voltage
+    /// with another's time would be far off it.
+    #[test]
+    fn each_point_of_a_stepped_transient_is_listed_at_its_own_times() {
+        let mut state = solved(
+            "* stepped rc\n.param r=1k\nV1 in 0 PWL(0 0 1u 1)\nR1 in out {r}\nC1 out 0 1u\n\
+             .options reltol=1e-5\n.tran 10u 5m\n.step param r list 1k 2k 4k\n.end\n",
+            "out",
+        );
+        let points = of_kind(&state, AnalysisType::Transient);
+        assert_eq!(points.len(), 3);
+        for (point, r) in points.into_iter().zip([1e3, 2e3, 4e3]) {
+            let samples = {
+                let run = state.model.simulation.active_run().expect("the run");
+                run.analyses[point].waveforms[0].x.len()
+            };
+            state.results.results.session.cursors.a = Some(2.0e-3);
+            state.results.results.session.cursor_strip = Some(0);
+            let (heads, rows) = listed(&mut state, point);
+            assert_eq!(heads.len(), 3, "the point's own voltage alone: {heads:?}");
+            assert!(heads[2].contains(&format!("r={}k", r / 1e3)), "{heads:?}");
+            assert_eq!(rows.len(), samples, "every sample of the point");
+            let times: Vec<f64> = rows.iter().map(|row| value(&row[1])).collect();
+            for (row, &t) in rows.iter().zip(&times).filter(|(_, t)| **t > 1.0e-6) {
+                // Four digits of the time move the voltage by 2e-4 at most,
+                // and its own four digits by 5e-4.
+                let charged = 1.0 - (-(t - 0.5e-6) / (r * 1.0e-6)).exp();
+                assert!((value(&row[2]) - charged).abs() < 1e-3, "r={r}: {row:?}");
+            }
+            // The A mark stands on the point's own sample nearest 2 ms.
+            let nearest = times
+                .iter()
+                .map(|t| (t - 2.0e-3).abs())
+                .fold(f64::INFINITY, f64::min);
+            let marked = rows
+                .iter()
+                .position(|row| row[0].starts_with('A'))
+                .expect("a row under the A mark");
+            assert!((times[marked] - 2.0e-3).abs() <= nearest + 1.0e-6);
+        }
+    }
+
+    /// The points of a stepped frequency sweep are solved at the same
+    /// frequencies, so they stand beside the one picked, which leads.
+    #[test]
+    fn the_points_of_a_stepped_frequency_sweep_stand_beside_the_one_picked() {
+        let mut state = solved(
+            "* stepped rc\n.param r=1k\nV1 in 0 DC 0 AC 1\nR1 in out {r}\nC1 out 0 1u\n\
+             .ac dec 5 1 10k\n.step param r list 1k 2k 4k\n.end\n",
+            "|V(out)|",
+        );
+        let points = of_kind(&state, AnalysisType::Ac);
+        assert_eq!(points.len(), 3);
+        for (point, first) in points.into_iter().zip(["r=1k", "r=2k", "r=4k"]) {
+            let (heads, rows) = listed(&mut state, point);
+            assert!(
+                heads[2].contains(first),
+                "the picked point leads: {heads:?}"
+            );
+            for r in [1e3_f64, 2e3, 4e3] {
+                let label = format!("r={}k", r / 1e3);
+                let column = heads
+                    .iter()
+                    .position(|head| head.contains(&label))
+                    .unwrap_or_else(|| panic!("a column for {label}: {heads:?}"));
+                for row in &rows {
+                    let wrc = std::f64::consts::TAU * value(&row[1]) * r * 1.0e-6;
+                    let decibels = -10.0 * (1.0 + wrc * wrc).log10();
+                    // Four digits of a level down to -48 dB, and of the
+                    // frequency, whose level falls 20 dB a decade.
+                    let read: f64 = row[column]
+                        .trim_end_matches("dB")
+                        .trim()
+                        .replace('\u{2212}', "-")
+                        .parse()
+                        .unwrap_or_else(|_| panic!("a level: {row:?}"));
+                    assert!((read - decibels).abs() < 1.0e-2, "{label}: {row:?}");
+                }
+            }
+        }
     }
 }

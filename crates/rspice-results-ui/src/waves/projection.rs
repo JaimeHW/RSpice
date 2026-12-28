@@ -1174,7 +1174,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             && sample_selection.is_none()
             && !displays_cartesian_complex
             && overlay_runs.is_empty();
-        let mut model = StripModel {
+        models.push(StripModel {
             analysis_index,
             analysis_key,
             analysis_type: analysis.analysis_type,
@@ -1189,11 +1189,22 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             phase_continuous,
             signal_trace_count,
             traces,
+            points: family.map_or_else(Vec::new, |family| {
+                family
+                    .members
+                    .iter()
+                    .map(|point| {
+                        AnalysisPresentationKey::new(
+                            run.dataset_id,
+                            run.analyses[point.analysis].as_ref(),
+                        )
+                    })
+                    .collect()
+            }),
             dataset_ranks,
             dataset_plotted: dataset_rank,
             signal_columns: analysis.waveforms.len(),
             complex_sources: strip_projection::complex_sources(analysis),
-            grid_ascending: false,
             x_range: None,
             x_bounds: None,
             live_frame: None,
@@ -1213,11 +1224,10 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             trace_facts: std::sync::OnceLock::new(),
             pane_names: std::sync::OnceLock::new(),
             abscissa_signals: std::sync::OnceLock::new(),
+            traces_by_x: std::sync::OnceLock::new(),
             revision: super::next_revision(),
             retickable,
-        };
-        model.grid_ascending = super::grid_is_ascending(&model);
-        models.push(model);
+        });
     }
     derived.forget_build_axes();
     models

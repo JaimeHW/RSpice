@@ -8,6 +8,7 @@
 use std::ops::Deref;
 use std::sync::{Arc, OnceLock};
 
+use super::values::{StoredWindow, WindowLead};
 use super::{ColumnTile, WaveformValues};
 use crate::sampling::SampleInterpolation;
 
@@ -532,6 +533,37 @@ impl WaveformValues {
             Some(ReadValue::Tile(_) | ReadValue::Point(_)) => {
                 Fetched::Refused("the reader answered a range with another read".to_owned())
             }
+        }
+    }
+
+    /// Whether `other` holds the same samples, row for row, as [`Self::samples_identity`] finds
+    /// them. Two columns whose stores state their digests are told apart without a row read; any
+    /// other stored column is read off the frame, and `None` says it has not arrived yet. One
+    /// that cannot be held whole is taken for no other's.
+    pub fn holds_samples_of(&self, other: &Self) -> Option<bool> {
+        if Self::ptr_eq(self, other) {
+            return Some(true);
+        }
+        if self.len() != other.len() {
+            return Some(false);
+        }
+        let stated = |values: &Self| {
+            let (source, window) = values.stored_window()?;
+            Some((source.column_digest()?, window))
+        };
+        let whole = |window: StoredWindow| window.first == 0 && window.lead == WindowLead::None;
+        if let (Some((left, left_window)), Some((right, right_window))) =
+            (stated(self), stated(other))
+            && (left == right || (whole(left_window) && whole(right_window)))
+        {
+            return Some(left == right && left_window == right_window);
+        }
+        match (self.fetch_whole(), other.fetch_whole()) {
+            (Fetched::Pending, _) | (_, Fetched::Pending) => None,
+            (Fetched::Ready(left), Fetched::Ready(right)) => {
+                Some(super::retained::samples_equal(&left, &right))
+            }
+            _ => Some(false),
         }
     }
 

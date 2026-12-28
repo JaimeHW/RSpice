@@ -147,7 +147,6 @@ pub fn retick<A: AsRef<AnalysisResult<RetainedTrace>>>(
         );
         model.forget_trace_panes();
         model.x_bounds = None;
-        model.grid_ascending = crate::waves::grid_is_ascending(model);
         touched.push(place);
     }
     touched.sort_unstable();

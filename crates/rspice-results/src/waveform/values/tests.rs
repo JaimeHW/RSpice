@@ -9,6 +9,8 @@ struct Column {
     values: Vec<f64>,
     reads: AtomicUsize,
     fail: bool,
+    /// What the store states of the rows, where it states anything.
+    digest: Option<[u8; 32]>,
 }
 
 impl Column {
@@ -18,6 +20,15 @@ impl Column {
             values,
             reads: AtomicUsize::new(0),
             fail: false,
+            digest: None,
+        })
+    }
+
+    /// The column in a finished store, which states what it holds.
+    fn digested(values: Vec<f64>, digest: u8) -> Arc<Self> {
+        Arc::new(Self {
+            digest: Some([digest; 32]),
+            ..Arc::into_inner(Self::new("time", values)).expect("the column is held once")
         })
     }
 }
@@ -33,6 +44,10 @@ impl ColumnSource for Column {
 
     fn rows(&self) -> u64 {
         self.values.len() as u64
+    }
+
+    fn column_digest(&self) -> Option<[u8; 32]> {
+        self.digest
     }
 
     fn read(&self, first: u64, out: &mut [f64]) -> Result<(), String> {
@@ -165,6 +180,7 @@ fn a_range_of_a_window_reads_only_its_rows_keeps_nothing_and_matches_the_whole_r
         values: vec![1.0; 3],
         reads: AtomicUsize::new(0),
         fail: true,
+        digest: None,
     });
     let values = WaveformValues::stored(unreadable, window(0, 3, WindowLead::None)).unwrap();
     let failure = values.read_range(0..2).unwrap_err();
@@ -190,6 +206,7 @@ fn an_unreadable_window_shows_a_gap_and_its_failure_is_kept_for_diagnostics() {
         values: vec![1.0; 3],
         reads: AtomicUsize::new(0),
         fail: true,
+        digest: None,
     });
     let values = WaveformValues::stored(column, window(0, 3, WindowLead::None)).unwrap();
     let failure = values.read_range(0..3).unwrap_err();
@@ -270,6 +287,33 @@ fn series_share_a_key_as_ptr_eq_finds_them_the_same() {
 /// A pulse's envelope draws each edge as one stroke: a pixel holding both levels is entered
 /// from the level the line arrives at, so neither edge doubles back on itself, and a pixel
 /// with no available value breaks the line once.
+/// Two sweeps of a run share their frequencies though each keeps a column of
+/// its own, and two transients of as many steps do not share their times. A
+/// finished store tells them apart by what it states of them, so a table of
+/// a stored run reads no row to know which curves stand on its axis.
+#[test]
+fn two_axes_are_told_apart_by_what_their_stores_state_of_them() {
+    let axis = |digest: u8, values: [f64; 3]| {
+        let column = Column::digested(values.to_vec(), digest);
+        let values = WaveformValues::stored(column.clone(), window(0, 3, WindowLead::None));
+        (column, values.unwrap())
+    };
+    let (first, of_first) = axis(1, [0.0, 1.0, 2.0]);
+    let (same, of_same) = axis(1, [0.0, 1.0, 2.0]);
+    let (other, of_other) = axis(2, [0.0, 1.5, 2.0]);
+    assert_eq!(of_first.holds_samples_of(&of_same), Some(true));
+    assert_eq!(of_first.holds_samples_of(&of_other), Some(false));
+    for column in [&first, &same, &other] {
+        assert_eq!(column.reads.load(Ordering::SeqCst), 0, "no row was read");
+    }
+
+    // One in memory, or in a store that states nothing, is read to be told.
+    let held = WaveformValues::from(vec![0.0, 1.0, 2.0]);
+    assert_eq!(of_first.holds_samples_of(&held), Some(true));
+    assert_eq!(of_other.holds_samples_of(&held), Some(false));
+    assert_eq!(held.holds_samples_of(&vec![0.0, 1.0].into()), Some(false));
+}
+
 #[test]
 fn an_envelope_draws_a_pulse_edge_without_doubling_back() {
     let min = [5.0, 0.0, 0.0, 0.0, 5.0, f64::NAN, 5.0];

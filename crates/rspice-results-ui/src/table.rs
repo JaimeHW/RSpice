@@ -22,7 +22,7 @@ use egui::Ui;
 use rspice_results::{
     analysis_payload::AnalysisResultPayload,
     result_presentation::{AnalysisPresentationKey, ResultIdentity, TracePresentationKey},
-    waveform::RetainedTrace,
+    waveform::{HeldColumn, RetainedTrace},
 };
 use rspice_ui_kit::{
     theme::{self, FontWeight},
@@ -36,8 +36,104 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::borrow::Cow;
 type AnalysisResult = rspice_results::analysis_result::AnalysisResult<RetainedTrace>;
 
+/// What the sample table lists of a strip: one point's samples, at the X that
+/// point was solved at, and the curves of other points solved at the same X
+/// beside them.
+///
+/// Each point of a stepped, corner or Monte Carlo transient chose its own time
+/// steps, so its tenth sample is not of the time of another's tenth. Every
+/// row, mark and printed page is read through this, so none of them can pair
+/// one point's values with another's times.
+#[derive(Clone, Copy)]
+pub struct PointSamples<'a> {
+    model: &'a StripModel,
+    /// The first curve of the point, whose X the rows are at; `None` when
+    /// none of its curves is on the strip.
+    lead: Option<usize>,
+}
+
+impl<'a> PointSamples<'a> {
+    /// The samples of `analysis`, on whichever of `models` draws it: a point
+    /// of a family is drawn on the strip of the family's first.
+    pub fn of(models: &'a [StripModel], analysis: AnalysisPresentationKey) -> Option<Self> {
+        models.iter().find_map(|model| {
+            let point = model.points.iter().position(|point| *point == analysis);
+            if point.is_none() && model.analysis_key() != analysis {
+                return None;
+            }
+            let lead = model.traces[..model.signal_trace_count]
+                .iter()
+                .position(|trace| point.is_none() || trace.family_group_ordinal == point);
+            Some(Self { model, lead })
+        })
+    }
+
+    pub const fn model(&self) -> &'a StripModel {
+        self.model
+    }
+
+    /// The X of each row. A stored one is read off the frame and is `None`
+    /// until it has arrived.
+    fn grid(&self) -> Option<HeldColumn> {
+        self.model.traces[self.lead?].x.fetch_whole().ready()
+    }
+
+    /// Whether the rows' X never turns back, so a value of it can be found by
+    /// bisection.
+    fn ascends(&self) -> bool {
+        self.lead.is_some_and(|lead| {
+            let trace = &self.model.traces[lead];
+            trace.shape.is_single_ascending()
+                && matches!(trace.shape.runs(), [run] if run.start == 0 && run.end == trace.x.len())
+        })
+    }
+
+    /// The curves the table can list, the point's own first: those shown on
+    /// the strip that were solved at the rows' X.
+    fn columns(&self) -> Vec<usize> {
+        let Some(lead) = self.lead else {
+            return Vec::new();
+        };
+        let by_x = self.model.traces_by_x();
+        let point = self.model.traces[lead].family_group_ordinal;
+        let mut columns: Vec<usize> = self
+            .model
+            .visible_signal_indices()
+            .filter(|&index| by_x[index] == by_x[lead])
+            .collect();
+        columns.sort_by_key(|&index| self.model.traces[index].family_group_ordinal != point);
+        columns
+    }
+
+    fn keys(&self, columns: &[usize]) -> Vec<TracePresentationKey> {
+        columns
+            .iter()
+            .filter_map(|&index| self.model.trace_presentation_key(index))
+            .collect()
+    }
+
+    /// The columns `view` shows: those it chose that are among [`Self::columns`],
+    /// or all of them where it chose none.
+    fn shown(&self, view: &TableView) -> Vec<usize> {
+        let mut listed = self.columns();
+        if !view.columns.is_empty() {
+            let chosen: Vec<usize> = view
+                .columns
+                .iter()
+                .filter_map(|key| self.model.trace_index_for_key(key))
+                .filter(|index| listed.contains(index))
+                .collect();
+            if !chosen.is_empty() {
+                listed = chosen;
+            }
+        }
+        listed
+    }
+}
+
 pub struct SampleTable<'a> {
-    pub model: &'a StripModel,
+    pub samples: PointSamples<'a>,
+    pub result: ResultIdentity,
     pub cursor_a: Option<f64>,
     pub cursor_b: Option<f64>,
     pub significant_digits: usize,
@@ -50,8 +146,8 @@ pub struct TableResponse {
 }
 
 pub struct TableControls<'a> {
-    /// The analysis the data browser selected, as the table draws it.
-    pub model: Option<&'a StripModel>,
+    /// The samples of the analysis the data browser selected.
+    pub samples: Option<PointSamples<'a>>,
     pub cursor_strip: Option<usize>,
     pub cursor_a: Option<f64>,
     pub status: Option<&'a str>,
@@ -542,15 +638,6 @@ impl TableView {
     }
 }
 
-/// Trace indices the table shows when the user has chosen none: every
-/// visible signal in the active run.
-fn automatic_columns(model: &StripModel) -> Vec<TracePresentationKey> {
-    model
-        .visible_signal_indices()
-        .filter_map(|index| model.trace_presentation_key(index))
-        .collect()
-}
-
 /// Constant-size description of the retained rows selected by the controls.
 /// Visible row ordinals are translated to retained sample indices lazily, so
 /// opening a multi-million-point dataset does not allocate a second index list.
@@ -598,12 +685,12 @@ impl RowSelection {
 }
 
 fn selected_rows(
-    model: &StripModel,
+    samples: PointSamples<'_>,
     view: &TableView,
     cursor: Option<f64>,
     on_scan: &mut impl FnMut(),
 ) -> RowSelection {
-    let Some(grid) = model.sample_grid() else {
+    let Some(grid) = samples.grid() else {
         return RowSelection::empty();
     };
     let retained = grid.len();
@@ -613,8 +700,7 @@ fn selected_rows(
     // run decimated and then cropped.
     let (start, end) = match cursor.filter(|_| view.around_cursor) {
         Some(x) => {
-            let centre =
-                nearest_sample_index(&grid, x, model.grid_is_ascending(), on_scan).unwrap_or(0);
+            let centre = nearest_sample_index(&grid, x, samples.ascends(), on_scan).unwrap_or(0);
             (
                 centre.saturating_sub(CURSOR_SPAN),
                 (centre + CURSOR_SPAN + 1).min(retained),
@@ -630,33 +716,13 @@ fn selected_rows(
     }
 }
 
-fn resolved_columns(
-    model: &StripModel,
-    saved: &[TracePresentationKey],
-    automatic: &[TracePresentationKey],
-) -> Vec<usize> {
-    let selected = if saved.is_empty() { automatic } else { saved };
-    let resolved = selected
-        .iter()
-        .filter_map(|key| model.trace_index_for_key(key))
-        .collect::<Vec<_>>();
-    if resolved.is_empty() && !saved.is_empty() {
-        automatic
-            .iter()
-            .filter_map(|key| model.trace_index_for_key(key))
-            .collect()
-    } else {
-        resolved
-    }
-}
-
 /// The retained sample a cursor sits on.
 ///
 /// A million-point transient makes this the difference between a bisection
 /// and a million comparisons, three times a frame, for a cursor that has not
-/// moved. `ascending` is the strip's own verdict on its grid, resolved when
-/// the model was built; a grid it cannot vouch for keeps the scan, because a
-/// parametric sweep is under no obligation to be monotonic.
+/// moved. `ascending` is [`PointSamples::ascends`]; a grid it cannot vouch for
+/// keeps the scan, because a parametric sweep is under no obligation to be
+/// monotonic.
 fn nearest_sample_index(
     grid: &[f64],
     x: f64,
@@ -788,7 +854,7 @@ fn value_head(
 /// value.
 fn sample_words(
     model: &StripModel,
-    sample: usize,
+    (sample, x): (usize, Option<f64>),
     columns: &[usize],
     (significant_digits, quantity_policy): (usize, QuantityPresentationPolicy),
     (at_a, at_b): (bool, bool),
@@ -801,7 +867,10 @@ fn sample_words(
     };
     (
         format!("{flag}{sample}"),
-        model.format_x_at(sample, significant_digits, quantity_policy),
+        x.map_or_else(
+            || "\u{2014}".to_owned(),
+            |x| model.format_x(x, significant_digits, quantity_policy),
+        ),
         columns
             .iter()
             .map(|&trace| model.format_sample(trace, sample, significant_digits, quantity_policy))
@@ -853,11 +922,10 @@ impl SheetPrint {
     }
 }
 
-/// Whether the sheet shows samples of `model` under `view`: a column to
-/// show and a retained sample to show it at.
-pub fn shows_samples(model: &StripModel, view: &TableView) -> bool {
-    !resolved_columns(model, &view.columns, &automatic_columns(model)).is_empty()
-        && model.sample_grid().is_some_and(|grid| !grid.is_empty())
+/// Whether the sheet shows `samples` at all: a column to show and a retained
+/// sample to show it at. Which columns `view` chose cannot leave it empty.
+pub fn shows_samples(samples: PointSamples<'_>) -> bool {
+    !samples.columns().is_empty() && samples.grid().is_some_and(|grid| !grid.is_empty())
 }
 
 /// The sample table as the sheet reads it, for a printed page: the line
@@ -871,17 +939,18 @@ pub fn printed_samples(
     display_name: impl for<'a> Fn(&'a str) -> Cow<'a, str>,
     mut on_scan: impl FnMut(),
 ) -> Option<(String, PrintedTable)> {
-    let model = source.model;
-    let columns = resolved_columns(model, &view.columns, &automatic_columns(model));
+    let samples = source.samples;
+    let model = samples.model;
+    let columns = samples.shown(view);
     if columns.is_empty() {
         return None;
     }
-    let rows = selected_rows(model, view, source.cursor_a, &mut on_scan);
+    let rows = selected_rows(samples, view, source.cursor_a, &mut on_scan);
     if rows.is_empty() {
         return None;
     }
-    let grid = model.sample_grid().unwrap_or_default();
-    let ascending = model.grid_is_ascending();
+    let grid = samples.grid().unwrap_or_default();
+    let ascending = samples.ascends();
     let mut cursor_row =
         |x: Option<f64>| x.and_then(|x| nearest_sample_index(&grid, x, ascending, &mut on_scan));
     let (cursor_a_row, cursor_b_row) = (cursor_row(source.cursor_a), cursor_row(source.cursor_b));
@@ -898,7 +967,7 @@ pub fn printed_samples(
         .map(|sample| {
             let (index, x, values) = sample_words(
                 model,
-                sample,
+                (sample, grid.get(sample).copied()),
                 &columns,
                 (source.significant_digits, source.quantity_policy),
                 (cursor_a_row == Some(sample), cursor_b_row == Some(sample)),
@@ -927,25 +996,25 @@ pub fn show_samples(
     mut on_scan: impl FnMut(),
 ) -> Option<TableResponse> {
     let c = Tokens::get(ui.ctx()).color;
-    let model = source.model;
+    let samples = source.samples;
+    let model = samples.model;
     let cursor = source.cursor_a;
     let significant_digits = source.significant_digits;
     let quantity_policy = source.quantity_policy;
-    let automatic = automatic_columns(model);
-    let columns = resolved_columns(model, &view.columns, &automatic);
+    let columns = samples.shown(view);
     if columns.is_empty() {
         well_hint(ui, "No columns — enable a signal from the Columns menu");
         return None;
     }
 
-    let rows = selected_rows(model, view, cursor, &mut on_scan);
+    let rows = selected_rows(samples, view, cursor, &mut on_scan);
     if rows.is_empty() {
         well_hint(ui, "This analysis kept no samples");
         return None;
     }
 
-    let grid = model.sample_grid().unwrap_or_default();
-    let ascending = model.grid_is_ascending();
+    let grid = samples.grid().unwrap_or_default();
+    let ascending = samples.ascends();
     let cursor_a_row = cursor.and_then(|x| nearest_sample_index(&grid, x, ascending, &mut on_scan));
     let cursor_b_row = source
         .cursor_b
@@ -962,9 +1031,10 @@ pub fn show_samples(
         };
         let at_a = cursor_a_row == Some(sample);
         let at_b = cursor_b_row == Some(sample);
+        let at = grid.get(sample).copied();
         let (index, x, values) = sample_words(
             model,
-            sample,
+            (sample, at),
             &columns,
             (significant_digits, quantity_policy),
             (at_a, at_b),
@@ -974,8 +1044,8 @@ pub fn show_samples(
             Cell::number(index).sort_by(SortKey::Number(sample as f64)),
             {
                 let x = Cell::quantity(x);
-                match grid.get(sample) {
-                    Some(&x_value) => x.sort_by(SortKey::Number(x_value)),
+                match at {
+                    Some(x_value) => x.sort_by(SortKey::Number(x_value)),
                     None => x,
                 }
             },
@@ -1004,16 +1074,17 @@ pub fn show_samples(
 
     // The rows' words change with the analysis, the row set, the columns,
     // the digits and the cursors.
-    let revision = egui::Id::new((
-        "rspice.results.table.rows",
-        model.analysis_key(),
-        (rows.start, rows.end, rows.stride),
-        &columns,
-        significant_digits,
-        cursor_a_row,
-        cursor_b_row,
-    ))
-    .value();
+    let revision = source
+        .result
+        .part((
+            "samples",
+            (rows.start, rows.end, rows.stride),
+            &columns,
+            significant_digits,
+            cursor_a_row,
+            cursor_b_row,
+        ))
+        .value();
     // Each column is as wide as its head, its widest values and the rows at
     // either end of the selection, and the columns share what the pane
     // leaves, so the table runs the pane's width.
@@ -1093,7 +1164,7 @@ pub fn inline_actions(
     display_name: impl for<'a> Fn(&'a str) -> Cow<'a, str>,
 ) {
     let t = Tokens::get(ui.ctx());
-    let model = source.model;
+    let samples = source.samples;
 
     let stride = view.stride;
     let response = rspice_ui_kit::widgets::Button::new(&format!("1/{stride}"))
@@ -1106,7 +1177,8 @@ pub fn inline_actions(
 
     // Around-cursor is offered only when there is a cursor to centre on,
     // so the control can never promise a window it cannot produce.
-    let has_cursor = model.is_some_and(|model| source.cursor_strip == Some(model.analysis_index()))
+    let has_cursor = samples
+        .is_some_and(|samples| source.cursor_strip == Some(samples.model.analysis_index()))
         && source.cursor_a.is_some();
     let around = view.around_cursor;
     let response = rspice_ui_kit::widgets::Button::new("around A")
@@ -1119,28 +1191,24 @@ pub fn inline_actions(
         view.around_cursor = !around;
     }
 
-    if let Some(active) = model {
-        let automatic = automatic_columns(active);
-        let chosen = view.columns.clone();
-        let effective = if chosen.is_empty() {
-            automatic.clone()
-        } else {
-            chosen
-        };
+    if let Some(samples) = samples {
+        let shown = samples.shown(view);
         // The menu offers the same headings the table paints, so a bus bit is
         // picked by the notation its bus was drawn in rather than by the deck
         // spelling it is toggled under.
-        rspice_ui_kit::widgets::menu_button(ui, format!("Columns ({})", effective.len()), |ui| {
-            for index in active.visible_signal_indices() {
-                let Some((name, _)) = active.trace_heading(index) else {
+        rspice_ui_kit::widgets::menu_button(ui, format!("Columns ({})", shown.len()), |ui| {
+            let listed = samples.columns();
+            for &index in &listed {
+                let model = samples.model;
+                let Some((name, _)) = model.trace_heading(index) else {
                     continue;
                 };
-                let Some(key) = active.trace_presentation_key(index) else {
+                let Some(key) = model.trace_presentation_key(index) else {
                     continue;
                 };
-                let on = effective.contains(&key);
+                let on = shown.contains(&index);
                 if ui.selectable_label(on, &*display_name(name)).clicked() {
-                    view.toggle_column(key, &automatic);
+                    view.toggle_column(key, &samples.keys(&listed));
                 }
             }
         });
@@ -1301,6 +1369,12 @@ mod tests {
         model: StripModel,
         view: TableView,
     }
+    impl Fixture {
+        fn samples(&self) -> PointSamples<'_> {
+            let models = std::slice::from_ref(&self.model);
+            PointSamples::of(models, self.model.analysis_key()).expect("the strip's analysis")
+        }
+    }
     fn fixture(samples: usize) -> Fixture {
         let x: Vec<f64> = (0..samples).map(|i| i as f64 * 1.0e-6).collect();
         let y: Vec<f64> = (0..samples).map(|i| i as f64).collect();
@@ -1335,7 +1409,7 @@ mod tests {
         }
     }
     fn rows_for(state: &mut Fixture, cursor: Option<f64>) -> (Vec<usize>, usize) {
-        let rows = selected_rows(&state.model, &state.view, cursor, &mut || {});
+        let rows = selected_rows(state.samples(), &state.view, cursor, &mut || {});
         (rows.indices().collect(), rows.retained)
     }
     fn mna_payload() -> AnalysisResultPayload {
@@ -1653,18 +1727,17 @@ mod tests {
     #[test]
     fn a_sixty_signal_table_sorts_finds_and_draws_every_column() {
         let mut fixture = wide_fixture(60, 500);
-        let automatic = automatic_columns(&fixture.model);
-        let columns = resolved_columns(&fixture.model, &[], &automatic);
+        let columns = fixture.samples().shown(&fixture.view);
         assert_eq!(columns.len(), 60, "every signal is a column");
         let last = *columns.last().expect("sixty columns");
         assert_eq!(fixture.model.sample_value(last, 123), Some(59_123.0));
 
-        let grid = fixture.model.sample_grid().expect("a retained grid");
+        let grid = fixture.samples().grid().expect("a retained grid");
         let sample = nearest_sample_index(&grid, 123.4e-6, true, &mut || {}).expect("in range");
-        let rows = selected_rows(&fixture.model, &fixture.view, None, &mut || {});
+        let rows = selected_rows(fixture.samples(), &fixture.view, None, &mut || {});
         assert_eq!(row_of_sample(rows, sample), Some(123));
         fixture.view.stride = 10;
-        let rows = selected_rows(&fixture.model, &fixture.view, None, &mut || {});
+        let rows = selected_rows(fixture.samples(), &fixture.view, None, &mut || {});
         assert_eq!(
             row_of_sample(rows, sample),
             Some(12),
@@ -1689,7 +1762,8 @@ mod tests {
                         show_samples(
                             ui,
                             SampleTable {
-                                model: &fixture.model,
+                                samples: fixture.samples(),
+                                result: ResultIdentity::fixture(),
                                 cursor_a: None,
                                 cursor_b: None,
                                 significant_digits: 4,
@@ -1751,16 +1825,13 @@ mod tests {
 
     #[test]
     fn stale_saved_columns_fall_back_to_current_automatic_columns() {
-        let state = fixture(4);
-        let automatic = automatic_columns(&state.model);
+        let mut state = fixture(4);
         let stale = TracePresentationKey {
             source_name: "V(renamed-away)".to_owned(),
             kind: 0,
             family_group: 0,
         };
-        assert_eq!(
-            resolved_columns(&state.model, &[stale], &automatic),
-            vec![0]
-        );
+        state.view.columns = vec![stale];
+        assert_eq!(state.samples().shown(&state.view), vec![0]);
     }
 }

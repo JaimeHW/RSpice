@@ -276,7 +276,7 @@ fn a_readout_and_a_table_cell_spell_a_value_alike() {
         "and a table cell"
     );
     assert_eq!(
-        model.format_x_at(1, digits, quantity_policy),
+        model.format_x(1.0, digits, quantity_policy),
         "1.000 s",
         "and the table's own X column"
     );
