@@ -2367,16 +2367,35 @@ fn parse_exp_spec(
     if let Some(period) =
         source_optional_value(stream, line_num, params, "EXP", "PERIOD", has_paren)?
     {
-        let pulses = source_optional_value(stream, line_num, params, "EXP", "N", has_paren)?
-            .map(|count| count.max(0.0) as u64);
+        use crate::netlist::ExpTrainDialect;
+        let count = source_optional_value(stream, line_num, params, "EXP", "N", has_paren)?;
         let burst = source_optional_value(stream, line_num, params, "EXP", "BURST", has_paren)?;
+        let dialect = params.exp_train_dialect();
+        // LTspice truncates. A negative integer repeats indefinitely only
+        // without a burst. QSPICE rounds halves away from zero and plays
+        // one pulse per train for a negative integer.
+        let pulses = match (dialect, count) {
+            (_, None) => None,
+            (_, Some(n)) if !n.is_finite() || n >= u64::MAX as Value => {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: "EXP: N must fit a finite 64-bit pulse count".to_owned(),
+                });
+            }
+            (ExpTrainDialect::Ltspice, Some(n)) if n <= -1.0 && burst.is_none() => None,
+            (ExpTrainDialect::Ltspice, Some(n)) => Some(n.max(0.0) as u64),
+            (ExpTrainDialect::Qspice, Some(n)) => {
+                let n = n.round();
+                Some(if n < 0.0 { 1 } else { n as u64 })
+            }
+        };
         // Both simulators read past these and do nothing with what they find.
         while source_optional_value(stream, line_num, params, "EXP", "extra", has_paren)?.is_some()
         {
         }
         close_source_args(stream, line_num, "EXP", has_paren)?;
         return crate::netlist::ExpTrain::new(
-            params.exp_train_dialect(),
+            dialect,
             [v1, v2],
             [td1, tau1, td2, tau2, period],
             pulses,
@@ -2763,6 +2782,42 @@ mod tests {
             matches!(no_parentheses, Ok(SourceSpec::ExpTrain(_))),
             "{no_parentheses:?}"
         );
+    }
+
+    #[test]
+    fn exp_train_counts_follow_the_selected_repeat_dialect() {
+        use crate::netlist::ExpTrainDialect::{Ltspice, Qspice};
+        let edges = |dialect, count| {
+            let mut params = ParamContext::new();
+            params.set_exp_train_dialect(dialect);
+            let card = format!("EXP(0 1 0 0.2 0.8 0.7 5 {count})");
+            let SourceSpec::ExpTrain(train) = parse_source_spec_text(&card, 4, &params).unwrap()
+            else {
+                panic!("expected a train");
+            };
+            train.edges_until(16.0).count()
+        };
+        // LTspice 26.1.1 and QSPICE64 Oct 27, 2026. Each pulse here
+        // has one rise and one fall within the 16 second window.
+        for (count, lt, q) in [
+            ("-1", 4, 1),
+            ("-0.5", 1, 1),
+            ("-0.49", 1, 4),
+            ("0", 1, 4),
+            ("0.5", 1, 1),
+            ("1.5", 1, 2),
+            ("2.5", 2, 3),
+            ("-1 13", 1, 2),
+            ("2", 2, 2),
+            ("1e12", 4, 4),
+        ] {
+            assert_eq!(edges(Ltspice, count), 2 * lt, "{count}");
+            assert_eq!(edges(Qspice, count), 2 * q, "{count}");
+        }
+        let error =
+            parse_source_spec_text("EXP(0 1 0 0.2 0.8 0.7 5 1e30)", 4, &ParamContext::new())
+                .unwrap_err();
+        assert!(error.to_string().contains("64-bit pulse count"), "{error}");
     }
 
     #[test]
