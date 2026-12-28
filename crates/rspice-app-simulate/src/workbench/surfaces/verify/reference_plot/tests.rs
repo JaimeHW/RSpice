@@ -3,7 +3,9 @@
 //! differ most.
 
 use super::*;
-use crate::state::{RegressionComparisonMethod, RegressionTargetKind, RetainedTrace};
+use crate::state::{
+    RegressionComparisonMethod, RegressionTargetKind, RegressionTargetSelector, RetainedTrace,
+};
 
 fn held(x: Vec<f64>, y: Vec<f64>) -> HeldWaveform {
     held_waveform(&RetainedTrace::new("V(out)", x, y, "#fff")).expect("samples in memory")
@@ -65,8 +67,8 @@ fn a_single_point_has_an_axis_either_side() {
     let drawn = picture(held(vec![2.0], vec![1.0]), held(vec![2.0], vec![1.5]));
     assert!(drawn.x.0 < 2.0 && drawn.x.1 > 2.0, "{:?}", drawn.x);
     assert!(drawn.y.0 < 1.0 && drawn.y.1 > 1.5, "{:?}", drawn.y);
-    let largest = drawn.largest.expect("the two differ");
-    assert_eq!((largest.row.x, largest.row.difference()), (2.0, 0.5));
+    let (difference, row) = drawn.largest.expect("the two differ");
+    assert_eq!((row.x, row.difference(), difference), (2.0, 0.5, 0.5));
 }
 
 /// Two decade sweeps are drawn over decades, and a transient beside either

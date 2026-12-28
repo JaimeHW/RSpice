@@ -12,7 +12,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::state::Workspace;
 use crate::workbench::surfaces::simulate::tests_list::{TestsAction, carry_out_asked};
 use crate::workbench::surfaces::simulate::{AskedPage, open_asked_page};
-use crate::workbench::surfaces::verify::set_reference_run;
+use crate::workbench::surfaces::verify::{reference, set_reference_run};
 
 use super::SimulateFeature;
 
@@ -23,7 +23,7 @@ use super::SimulateFeature;
 /// has let go and its page has taken what it held.
 pub(super) fn show_navigator(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui) {
     if cx.wb.workspace == Workspace::Verify {
-        refresh_verification(cx);
+        refresh_verification(cx, ui.ctx());
         let asked = verify_navigator(
             ui,
             &VerifyNavigator {
@@ -130,20 +130,24 @@ fn discrete_side(ui: &egui::Ui, model: &Model) -> bool {
 /// pages edits its selected row itself.
 pub(super) fn show_inspector(cx: &mut Cx<'_, SimulateFeature>, ui: &mut egui::Ui) {
     if cx.wb.workspace == Workspace::Verify {
-        refresh_verification(cx);
+        refresh_verification(cx, ui.ctx());
         verify_inspector(ui, cx);
     }
 }
 
 /// Judge the run Verify reads against the plan as it stands, before a dock
 /// states anything about it: the docks may draw before the view does, and
-/// the judgement is kept until the run, the plan or the project changes.
-fn refresh_verification(cx: &mut Cx<'_, SimulateFeature>) {
+/// the judgement is kept until the run, the plan or the project changes. A
+/// reference whose waveforms are still being compared is looked at again
+/// soon.
+fn refresh_verification(cx: &mut Cx<'_, SimulateFeature>, ctx: &egui::Context) {
     let model = &mut *cx.model;
     model
         .simulation
         .refresh_verification(&model.sim_setup, &model.workspace.content);
-    crate::workbench::surfaces::verify::reference::refresh(cx);
+    if reference::refresh(cx) {
+        ctx.request_repaint_after(reference::LOOK_AGAIN);
+    }
 }
 
 #[cfg(test)]

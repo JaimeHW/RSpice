@@ -8,73 +8,118 @@
 //! mark, deleted from its menu or with Delete. A selected waveform row opens
 //! its overlay under the table.
 //!
+//! A run of several points has a row for each check at each of them, grouped
+//! as Corners groups them, and a tolerance is the check's at all of them.
+//!
 //! The comparison is built again only when the run read, the reference or the
 //! plan's tolerances change, never on a frame that changed none of them. It
-//! renders what [`super::regression_contract`] decides and never re-derives a
-//! verdict.
+//! renders what [`super::reference_rows`] decides and never re-derives a
+//! verdict; the waveforms are compared off the frame, and their rows fill in
+//! as they are.
 
-use crate::product::{DatasetId, ObjectRevision, RunId, SimulationPlanId};
+use std::collections::HashMap;
+
+use crate::product::{DatasetId, RunId, SimulationPlanId};
 use crate::state::{
     RegressionSpecificationPolicy, RegressionTargetKind, RegressionTargetSelector,
-    RegressionToleranceRule,
+    RegressionToleranceRule, SimulationRun, SimulationRunLifecycle,
 };
-use crate::workbench::state::{ReferenceToleranceDraft, RegressionComparisonReceipt};
+use crate::workbench::state::ReferenceToleranceDraft;
 
 use super::checks::row_menu;
 use super::reference_plot::{self, ReferencePlot, Shown};
+use super::reference_rows::{
+    Comparing, ReferenceRow, ReferenceTally, RegressionVerdict, Runs, Section, Values,
+    coverage_words, reference_rows, section,
+};
 use super::toolbar::{PageToolbar, RunChoice, RunRole, Summary, ToolbarAction, empty_line};
 use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::ui::widgets::table::{
-    Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, SortKey,
+    Cell, CellEditor, Column, DataTable, EditOutcome, Group, LineHeights, RowKey, SortKey,
 };
 
 /// Least and greatest height of the overlay under the table.
 const DETAIL_MIN_H: f32 = 220.0;
 const DETAIL_MAX_H: f32 = 320.0;
-/// The column a reader edits.
-const TOLERANCE: usize = 5;
 /// The toolbar's one action.
 const EXPORT: &str = "Export JUnit / TAP";
+/// How soon a page looks again at a comparison that is still being made.
+pub(crate) const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The Reference view's comparison, kept between frames and built again only
 /// when what it compares changes.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 pub struct ReferenceComparison {
     /// The runs the reference may be, and what they were found for.
     references: Option<References>,
     /// What the comparison was built for.
     basis: Option<Basis>,
-    /// The comparison, when the run read and its reference make a pair.
-    compared: Option<Compared>,
+    /// The pair compared, or why there is none.
+    pair: Option<Result<Compared, NoPair>>,
+    /// The rows, in the order the table lists them, and the band over each
+    /// run of them; no band where the runs solved one point.
     rows: Vec<ReferenceRow>,
     keys: Vec<RowKey>,
+    groups: Vec<Group>,
+    tally: ReferenceTally,
+    /// The waveforms still being compared.
+    comparing: Option<Comparing>,
     /// How many times the comparison has been built.
     builds: u64,
-    /// Whether the reader service was still reading a waveform the comparison needs when it was
-    /// built: it is built again, on a later frame, until none is.
-    reading: bool,
+}
+
+/// Two are one while they state the same.
+impl PartialEq for ReferenceComparison {
+    fn eq(&self, other: &Self) -> bool {
+        self.references == other.references
+            && self.basis == other.basis
+            && self.pair == other.pair
+            && self.rows == other.rows
+    }
 }
 
 /// The runs a reference commit accepts against the run read now.
 #[derive(Debug, Clone, PartialEq)]
 struct References {
     plan: Option<SimulationPlanId>,
-    current: Option<(RunId, DatasetId)>,
-    retained: Vec<RunId>,
+    current: Option<Subject>,
+    retained: Vec<(RunId, SimulationRunLifecycle)>,
     /// Each run by its index in the retained runs, and its label; newest
     /// first.
     runs: Vec<(usize, String)>,
 }
 
+/// A run as a comparison knows it: one still under way takes on results, and
+/// is another subject with each.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Subject {
+    run: RunId,
+    dataset: DatasetId,
+    lifecycle: SimulationRunLifecycle,
+    analyses: usize,
+}
+
+impl Subject {
+    fn of(run: &SimulationRun) -> Self {
+        Self {
+            run: run.run_id,
+            dataset: run.dataset_id,
+            lifecycle: run.lifecycle,
+            analyses: run.analyses.len(),
+        }
+    }
+}
+
 /// What a comparison compares: when none of it changed, neither did the
-/// comparison.
+/// comparison. The plan's revision is not among it, for most edits of a test
+/// change nothing here.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Pairing {
-    plan: Option<(SimulationPlanId, ObjectRevision)>,
+    plan: Option<SimulationPlanId>,
     policy: RegressionSpecificationPolicy,
-    reference: Option<(RunId, Option<DatasetId>)>,
-    current: Option<(RunId, DatasetId)>,
+    reference: Option<(RunId, Option<Subject>)>,
+    current: Option<Subject>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -83,59 +128,12 @@ struct Basis {
     rules: Vec<RegressionToleranceRule>,
 }
 
-/// The comparison of a pair, as the toolbar and the export state it.
-#[derive(Debug, Clone, PartialEq)]
+/// The two runs of a comparison.
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Compared {
-    /// The reference's and the current run's numbers.
-    reference_run: u64,
-    current_run: u64,
-    changed: usize,
-    outside: usize,
-    receipt: RegressionComparisonReceipt,
-    cases: Vec<RegressionExportCase>,
-}
-
-/// What a row compares.
-#[derive(Debug, Clone, PartialEq)]
-enum Values {
-    Measurement {
-        reference: f64,
-        current: f64,
-    },
-    /// A waveform, by the number of points in each run.
-    Waveform {
-        reference: usize,
-        current: usize,
-    },
-    /// A target the two runs could not be compared on, or a rule whose target
-    /// neither run holds.
-    Gap {
-        detail: String,
-        orphan: bool,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct ReferenceRow {
-    target: Option<RegressionTargetSelector>,
-    name: String,
-    values: Values,
-    /// The unit the compared values are in, as their producer states it;
-    /// empty when it states none.
-    unit: String,
-    rule: Option<RegressionToleranceRule>,
-    verdict: Option<RegressionVerdict>,
-}
-
-impl ReferenceRow {
-    fn orphan(&self) -> bool {
-        matches!(self.values, Values::Gap { orphan: true, .. })
-    }
-
-    /// Whether the row's tolerance can be entered: it compares a target.
-    fn editable(&self) -> bool {
-        self.target.is_some() && !matches!(self.values, Values::Gap { .. })
-    }
+    runs: Runs,
+    reference: DatasetId,
+    current: DatasetId,
 }
 
 /// The tolerance rules the active plan holds.
@@ -160,63 +158,73 @@ pub(super) fn reference_runs(model: &Model) -> Vec<usize> {
     eligible
 }
 
-/// Build the comparison again if what it compares changed since it was built.
-pub(crate) fn refresh(cx: &mut Cx<'_, SimulateFeature>) {
+/// Build the comparison again if what it compares changed since it was built,
+/// and take in what has been compared since the last frame. Whether some of
+/// it is still being compared, so that the page looks again.
+pub(crate) fn refresh(cx: &mut Cx<'_, SimulateFeature>) -> bool {
     let mut comparison = std::mem::take(&mut cx.state.verification.reference);
     comparison.refresh(cx.model, cx.state);
+    let comparing = comparison.comparing.is_some();
     cx.state.verification.reference = comparison;
+    comparing
 }
 
 impl ReferenceComparison {
-    /// How many checks changed against the reference run, how many of them
-    /// broke their tolerance, and the reference run's number; `None` while
-    /// the run read and its reference make no pair.
-    pub(crate) fn tally(&self) -> Option<(usize, usize, u64)> {
-        self.compared
-            .as_ref()
-            .map(|compared| (compared.changed, compared.outside, compared.reference_run))
+    /// How the comparison stands, and the reference run's number; `None`
+    /// while the run read and its reference make no pair.
+    pub(crate) fn tally(&self) -> Option<(ReferenceTally, u64)> {
+        self.compared()
+            .map(|compared| (self.tally, compared.runs.reference))
+    }
+
+    fn compared(&self) -> Option<&Compared> {
+        self.pair.as_ref()?.as_ref().ok()
     }
 
     fn refresh(&mut self, model: &Model, simulate: &SimulateState) {
         self.find_references(model);
-        let current = model
-            .simulation
-            .active_run()
-            .map(|run| (run.run_id, run.dataset_id));
-        let reference = active_regression_baseline(model, simulate).map(|id| {
-            let run = model
-                .simulation
-                .retained
-                .runs
-                .iter()
-                .find(|run| run.run_id == id);
-            (id, run.map(|run| run.dataset_id))
-        });
         let pairing = Pairing {
             plan: model
                 .sim_setup
                 .analysis_plan
                 .as_ref()
-                .map(|plan| (plan.id(), plan.revision())),
+                .map(crate::simulation::plan::SimulationPlan::id),
             policy: active_regression_specification_policy(model),
-            reference,
-            current,
+            reference: active_regression_baseline(model, simulate).map(|id| {
+                (
+                    id,
+                    model
+                        .simulation
+                        .retained
+                        .run_by_stable_id(id)
+                        .map(Subject::of),
+                )
+            }),
+            current: model.simulation.active_run().map(Subject::of),
         };
         let rules = plan_rules(model);
-        if !self.reading
-            && self
-                .basis
-                .as_ref()
-                .is_some_and(|basis| basis.pairing == pairing && basis.rules == rules)
+        if self
+            .basis
+            .as_ref()
+            .is_none_or(|basis| basis.pairing != pairing || basis.rules != rules)
         {
-            return;
+            let same_runs = self.basis.as_ref().is_some_and(|basis| {
+                (basis.pairing.reference, basis.pairing.current)
+                    == (pairing.reference, pairing.current)
+            });
+            self.basis = Some(Basis {
+                pairing,
+                rules: rules.to_vec(),
+            });
+            self.builds += 1;
+            self.build(model, simulate, pairing.policy, same_runs);
         }
-        self.basis = Some(Basis {
-            pairing,
-            rules: rules.to_vec(),
-        });
-        self.builds += 1;
-        self.build(model, simulate, rules, pairing.policy);
+        if let (Some(comparing), Some(Ok(compared))) = (&mut self.comparing, &self.pair) {
+            if !comparing.advance(&mut self.rows, compared.runs) {
+                self.comparing = None;
+            }
+            self.tally = ReferenceTally::of(&self.rows);
+        }
     }
 
     fn find_references(&mut self, model: &Model) {
@@ -225,22 +233,20 @@ impl ReferenceComparison {
             .analysis_plan
             .as_ref()
             .map(crate::simulation::plan::SimulationPlan::id);
-        let current = model
-            .simulation
-            .active_run()
-            .map(|run| (run.run_id, run.dataset_id));
+        let current = model.simulation.active_run().map(Subject::of);
         let runs = &model.simulation.retained.runs;
+        let known = |run: &SimulationRun| (run.run_id, run.lifecycle);
         if self.references.as_ref().is_some_and(|found| {
             found.plan == plan
                 && found.current == current
-                && found.retained.iter().eq(runs.iter().map(|run| &run.run_id))
+                && found.retained.iter().copied().eq(runs.iter().map(known))
         }) {
             return;
         }
         self.references = Some(References {
             plan,
             current,
-            retained: runs.iter().map(|run| run.run_id).collect(),
+            retained: runs.iter().map(known).collect(),
             runs: reference_runs(model)
                 .into_iter()
                 .map(|index| (index, runs[index].label.clone()))
@@ -248,140 +254,156 @@ impl ReferenceComparison {
         });
     }
 
+    /// Make the rows, keeping from the last ones what was compared under the
+    /// same tolerance where `same_runs` are compared, and start on the rest.
     fn build(
         &mut self,
         model: &Model,
         simulate: &SimulateState,
-        rules: &[RegressionToleranceRule],
         policy: RegressionSpecificationPolicy,
+        same_runs: bool,
     ) {
-        self.rows.clear();
+        if let Some(comparing) = self.comparing.take() {
+            comparing.cancel();
+        }
+        let rows = std::mem::take(&mut self.rows);
+        let kept = if same_runs {
+            std::mem::take(&mut self.keys)
+                .into_iter()
+                .zip(rows)
+                .filter(|(_, row)| matches!(row.values, Values::Waveform { found: Some(_), .. }))
+                .collect::<HashMap<_, _>>()
+        } else {
+            HashMap::new()
+        };
         self.keys.clear();
-        self.compared = None;
-        self.reading = false;
-        let (Some((reference, current)), Some(plan)) = (
-            regression_run_pair(model, simulate),
-            model.sim_setup.analysis_plan.as_ref(),
-        ) else {
-            return;
-        };
-        let comparison = compare_regression_runs(reference, current, rules, policy);
-        self.reading = regression_reads_pending(reference, current);
-        let Ok(receipt) = comparison.receipt(plan.id(), plan.revision(), rules, reference, current)
-        else {
-            return;
-        };
-        let cases = comparison.export_cases(rules);
-        let orphans = orphaned_regression_targets(&comparison.coverage_issues);
-        let rule_of = |target: &RegressionTargetSelector| regression_rule(rules, target).cloned();
-        let mut changed = receipt.changed_checks;
-        for (check, verdict) in comparison.checks.iter().zip(&comparison.check_verdicts) {
-            self.rows.push(ReferenceRow {
-                target: Some(check.target.clone()),
-                name: check.name.clone(),
-                values: Values::Measurement {
-                    reference: check.baseline,
-                    current: check.current,
-                },
-                unit: check.unit.clone(),
-                rule: rule_of(&check.target),
-                verdict: Some(verdict.clone()),
-            });
-        }
-        for (pair, verdict) in comparison
-            .waveforms
-            .iter()
-            .zip(&comparison.waveform_verdicts)
-        {
-            if worst_delta(verdict).is_some_and(|delta| delta > 0.0) {
-                changed += 1;
+        self.groups.clear();
+        self.tally = ReferenceTally::default();
+        let (reference, current) = match regression_run_pair(model, simulate) {
+            Ok(pair) => pair,
+            Err(why) => {
+                self.pair = Some(Err(why));
+                return;
             }
-            self.rows.push(ReferenceRow {
-                target: Some(pair.target.clone()),
-                name: pair.current.name.clone(),
-                values: Values::Waveform {
-                    reference: pair.baseline.y.len(),
-                    current: pair.current.y.len(),
-                },
-                unit: pair
-                    .current
-                    .unit
-                    .clone()
-                    .or_else(|| pair.baseline.unit.clone())
-                    .unwrap_or_default(),
-                rule: rule_of(&pair.target),
-                verdict: Some(verdict.clone()),
-            });
+        };
+        self.rows = reference_rows(reference, current, plan_rules(model), policy);
+        self.keys = row_keys(&self.rows);
+        for (row, key) in self.rows.iter_mut().zip(&self.keys) {
+            if let Some(known) = kept.get(key)
+                && row.rule == known.rule
+            {
+                *row = known.clone();
+            }
         }
-        for gap in &comparison.coverage_issues {
-            self.rows.push(ReferenceRow {
-                target: gap.target.clone(),
-                name: gap.label.clone(),
-                values: Values::Gap {
-                    detail: gap.detail.clone(),
-                    orphan: gap
-                        .target
-                        .as_ref()
-                        .is_some_and(|target| orphans.contains(target)),
-                },
-                unit: String::new(),
-                rule: gap.target.as_ref().and_then(rule_of),
-                verdict: None,
-            });
+        self.groups = sections(&self.rows);
+        self.tally = ReferenceTally::of(&self.rows);
+        self.comparing = Comparing::start(&self.rows, reference, current);
+        self.pair = Some(Ok(Compared {
+            runs: Runs {
+                reference: reference.id,
+                current: current.id,
+            },
+            reference: reference.dataset_id,
+            current: current.dataset_id,
+        }));
+    }
+
+    /// Whether the runs solved more than one point, so a row names its own.
+    fn has_points(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    /// Wait until every waveform is compared, for a test that reads the rows.
+    #[cfg(test)]
+    pub(super) fn settle(&mut self, model: &Model, simulate: &SimulateState) {
+        let started = std::time::Instant::now();
+        self.refresh(model, simulate);
+        while self.comparing.is_some() {
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "the waveforms are compared"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            self.refresh(model, simulate);
         }
-        let mut seen = std::collections::BTreeMap::<String, usize>::new();
-        self.keys = self
-            .rows
-            .iter()
-            .map(|row| {
-                let kind = match row.values {
-                    Values::Measurement { .. } => "measurement",
-                    Values::Waveform { .. } => "waveform",
-                    Values::Gap { .. } => "gap",
-                };
-                let identity = row.target.as_ref().map_or_else(
-                    || format!("{kind} {}", row.name),
-                    |target| {
-                        format!(
-                            "{kind} {:?} {} {} {}",
-                            target.source_domain,
-                            target.source_instance_id,
-                            target.name,
-                            target.occurrence
-                        )
-                    },
-                );
-                let count = seen.entry(identity.clone()).or_default();
-                *count += 1;
-                RowKey::Text(if *count == 1 {
-                    identity
-                } else {
-                    format!("{identity} #{count}")
-                })
-            })
-            .collect();
-        self.compared = Some(Compared {
-            reference_run: reference.id,
-            current_run: current.id,
-            changed,
-            outside: receipt.failed_checks + receipt.failed_waveforms,
-            receipt,
-            cases,
-        });
     }
 }
 
-/// The largest change a verdict found, when it was judged.
-fn worst_delta(verdict: &RegressionVerdict) -> Option<f64> {
-    match verdict {
-        RegressionVerdict::Pass { worst_delta, .. }
-        | RegressionVerdict::Fail { worst_delta, .. } => Some(*worst_delta),
-        RegressionVerdict::NotConfigured | RegressionVerdict::NotEvaluated(_) => None,
+/// What each row is known by when the rows change: what it compares, and at
+/// which point.
+fn row_keys(rows: &[ReferenceRow]) -> Vec<RowKey> {
+    let mut seen = HashMap::<String, usize>::new();
+    rows.iter()
+        .map(|row| {
+            let kind = match row.values {
+                Values::Measurement { .. } => "measurement",
+                Values::Waveform { .. } => "waveform",
+                Values::Gap { .. } => "gap",
+            };
+            let mut identity = row.target.as_ref().map_or_else(
+                || format!("{kind} {}", row.name),
+                |target| {
+                    format!(
+                        "{kind} {:?} {} {} {}",
+                        target.source_domain,
+                        target.source_instance_id,
+                        target.name,
+                        target.occurrence
+                    )
+                },
+            );
+            if let Some(point) = row.point.as_ref().and_then(|point| point.name.as_deref()) {
+                identity.push_str(" @ ");
+                identity.push_str(point);
+            }
+            let count = seen.entry(identity.clone()).or_default();
+            *count += 1;
+            RowKey::Text(if *count == 1 {
+                identity
+            } else {
+                format!("{identity} #{count}")
+            })
+        })
+        .collect()
+}
+
+/// The band over each section's rows, as Corners groups its points; none
+/// where every row is of the nominal point.
+fn sections(rows: &[ReferenceRow]) -> Vec<Group> {
+    let mut groups = Vec::new();
+    let mut last = None;
+    for (index, row) in rows.iter().enumerate() {
+        let own = row.point.as_ref().map(|point| section(point.kind));
+        if index > 0 && last == Some(own) {
+            continue;
+        }
+        last = Some(own);
+        groups.push(Group::new(
+            match own {
+                Some(Section::Nominal) => "Nominal",
+                Some(Section::Corners) => "Corners",
+                Some(Section::SweepPoints) => "Sweep points",
+                Some(Section::Trials) => "Trials",
+                None => "No target",
+            },
+            index,
+        ));
+    }
+    if rows.iter().any(|row| {
+        row.point
+            .as_ref()
+            .is_some_and(|point| section(point.kind) != Section::Nominal)
+    }) {
+        groups
+    } else {
+        Vec::new()
     }
 }
 
 pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
-    refresh(cx);
+    if refresh(cx) {
+        ui.ctx().request_repaint_after(LOOK_AGAIN);
+    }
     let comparison = &cx.state.verification.reference;
     let reference = active_regression_baseline(cx.model, cx.state);
     let candidates = comparison
@@ -403,24 +425,26 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         candidates,
         role: RunRole::Reference,
     };
-    let summary = comparison.compared.as_ref().map(|compared| {
-        let text = format!(
-            "{} changed \u{00b7} against Run {}",
-            compared.changed, compared.reference_run
-        );
-        let summary = if compared.outside > 0 {
-            Summary::failing(format!(
-                "{} outside tolerance \u{00b7} {text}",
-                compared.outside
-            ))
-        } else {
-            Summary::plain(text)
+    let summary = comparison.tally().map(|(tally, reference)| {
+        let form = |text: String| {
+            if tally.outside > 0 {
+                Summary::failing(text)
+            } else {
+                Summary::plain(text)
+            }
         };
-        summary.of_run(cx.model.changed_since_shown_run())
+        let words = tally.words();
+        form(format!("{words} \u{00b7} against Run {reference}"))
+            .or_shorter(vec![form(words)])
+            .of_run(cx.model.changed_since_shown_run())
     });
     let actions = [ToolbarAction::new(EXPORT)
-        .enabled(comparison.compared.is_some())
-        .disabled_reason("Choose a reference run first.")];
+        .enabled(comparison.compared().is_some() && comparison.comparing.is_none())
+        .disabled_reason(if comparison.compared().is_some() {
+            "The waveforms are still being compared."
+        } else {
+            "There is no comparison to export."
+        })];
     let output = PageToolbar {
         title: VerificationPage::Reference.label(),
         runs: &runs,
@@ -444,8 +468,8 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 
     let session = &mut cx.state.verification;
     let comparison = &session.reference;
-    let Some(compared) = &comparison.compared else {
-        let _ = empty_line(ui, empty_text(cx.model, comparison), None);
+    let Some(compared) = comparison.compared().copied() else {
+        let _ = empty_line(ui, &empty_text(comparison), None);
         return;
     };
     let rows = &comparison.rows;
@@ -458,16 +482,20 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         return;
     }
 
+    let points = comparison.has_points();
+    let tolerance = tolerance_column(points);
+    // A check is a row at each point, so the row being edited is known by its
+    // key.
+    let row_of = |key: &RowKey| comparison.keys.iter().position(|own| own == key);
     let mut draft = session.reference_edit.take().filter(|draft| {
-        rows.iter()
-            .any(|row| row.editable() && row.target.as_ref() == Some(&draft.target))
+        row_of(&draft.row).is_some_and(|row| {
+            rows[row].editable() && rows[row].target.as_ref() == Some(&draft.target)
+        })
     });
     let editor = draft.as_mut().and_then(|draft| {
         Some(CellEditor {
-            row: rows
-                .iter()
-                .position(|row| row.target.as_ref() == Some(&draft.target))?,
-            column: TOLERANCE,
+            row: row_of(&draft.row)?,
+            column: tolerance,
             text: &mut draft.text,
             focus: std::mem::take(&mut draft.focus),
         })
@@ -483,18 +511,19 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     } else {
         0.0
     };
-    let columns = reference_columns();
+    let columns = reference_columns(points);
     let response = DataTable::new("verify.reference", &columns, rows.len())
         .state(&mut session.reference_table)
         .keys(&comparison.keys)
-        .freeze(1)
-        .pin_when_narrow(RESULT_COLUMN)
+        .groups(&comparison.groups)
+        .freeze(1 + usize::from(points))
+        .pin_when_narrow(tolerance + 1)
         .editing(editor)
         .max_height((body - detail - 1.0).max({
             let lines = LineHeights::grid(&Tokens::get(ui.ctx()));
             lines.head + lines.row
         }))
-        .show(ui, |index| row_cells(&rows[index]));
+        .show(ui, |index| row_cells(&rows[index], points, compared.runs));
     if response.selection_changed {
         ui.ctx().request_repaint();
     }
@@ -511,9 +540,9 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         }
         None => {}
     }
-    if let Some((row, column)) = response.edit
-        && column == TOLERANCE
-        && let Some(row) = rows.get(row).filter(|row| row.editable())
+    if let Some((index, column)) = response.edit
+        && column == tolerance
+        && let Some(row) = rows.get(index).filter(|row| row.editable())
         && let Some(target) = row.target.clone()
     {
         let seed = row
@@ -522,6 +551,7 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .map(format_tolerance_rule)
             .unwrap_or_default();
         draft = Some(ReferenceToleranceDraft {
+            row: comparison.keys[index].clone(),
             target,
             text: seed.clone(),
             seed,
@@ -553,17 +583,26 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         (open, name)
     });
 
-    if let Some(row) = selected.and_then(|row| rows.get(row))
-        && matches!(row.values, Values::Waveform { .. })
-        && let Some(pair) = row
-            .target
-            .as_ref()
-            .and_then(|target| waveform_pair(cx.model, comparison, target))
+    if let Some((index, row)) = selected.and_then(|index| Some((index, rows.get(index)?)))
+        && let Values::Waveform {
+            reference,
+            current,
+            x_unit,
+            ..
+        } = &row.values
+        && let Some((reference_run, current_run)) =
+            runs_of(cx.model, comparison).filter(|(reference_run, current_run)| {
+                reference_run.dataset_id == compared.reference
+                    && current_run.dataset_id == compared.current
+            })
     {
         let shown = Shown {
-            pair: &pair,
-            reference: compared.receipt.baseline_dataset,
-            current: compared.receipt.candidate_dataset,
+            row: &comparison.keys[index],
+            datasets: (compared.reference, compared.current),
+            reference: &reference_run.analyses[reference.analysis].waveforms[reference.waveform],
+            current: &current_run.analyses[current.analysis].waveforms[current.waveform],
+            point: row.point_name().filter(|_| points),
+            x_unit,
             unit: &row.unit,
             rule: row.rule.as_ref(),
         };
@@ -597,17 +636,23 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 }
 
 /// What the page says when there is no pair to compare.
-fn empty_text(model: &Model, comparison: &ReferenceComparison) -> &'static str {
-    if model.simulation.active_run().is_none() {
-        "No run yet. Run the test twice to compare one run against the other."
-    } else if comparison
-        .references
-        .as_ref()
-        .is_none_or(|found| found.runs.is_empty())
-    {
-        "Run the test again to compare against a reference."
-    } else {
-        "Choose a reference run to compare this run against."
+fn empty_text(comparison: &ReferenceComparison) -> String {
+    match &comparison.pair {
+        Some(Err(NoPair::NoRun)) => {
+            "No run yet. Run the test twice to compare one run against the other.".to_owned()
+        }
+        Some(Err(NoPair::NoReference))
+            if comparison
+                .references
+                .as_ref()
+                .is_none_or(|found| found.runs.is_empty()) =>
+        {
+            "Run the test again to compare against a reference.".to_owned()
+        }
+        Some(Err(NoPair::Because(why))) => why.clone(),
+        Some(Err(NoPair::NoReference) | Ok(_)) | None => {
+            "Choose a reference run to compare this run against.".to_owned()
+        }
     }
 }
 
@@ -622,7 +667,7 @@ fn choose_reference(cx: &mut Cx<'_, SimulateFeature>, index: usize) -> Result<()
         .map(|run| run.run_id)
         .ok_or("That run is no longer retained.")?;
     commit_regression_baseline(cx, run_id)
-        .map_err(|error| format!("The reference was not changed: {error}."))?;
+        .map_err(|why| format!("The reference was not changed. {why}"))?;
     refresh(cx);
     Ok(())
 }
@@ -655,45 +700,56 @@ fn delete_rule(
     Ok(())
 }
 
-/// Write the comparison's JUnit and TAP documents, once its receipt is found
-/// to still describe the runs and the tolerances in force.
+/// Write the comparison's JUnit and TAP documents, as it stands under the
+/// tolerances in force.
 fn export(cx: &mut Cx<'_, SimulateFeature>) -> Result<(), String> {
-    let compared = cx
-        .state
-        .verification
-        .reference
-        .compared
-        .as_ref()
-        .ok_or("There is no comparison to export.")?;
-    let current = regression_run_pair(cx.model, cx.state).and_then(|(reference, current)| {
-        let plan = cx.model.sim_setup.analysis_plan.as_ref()?;
-        regression_receipt_matches_contract(
-            &compared.receipt,
-            plan.id(),
-            plan.revision(),
-            regression_tolerance_digest(plan_rules(cx.model)),
-            reference,
-            current,
-        )
-        .then_some(())
-    });
-    if current.is_none() {
-        return Err(
-            "JUnit / TAP export failed: the runs or the tolerances changed since the comparison."
-                .to_owned(),
-        );
+    if refresh(cx) {
+        return Err("The waveforms are still being compared.".to_owned());
     }
-    let (junit, tap) = regression_ci_documents(&compared.receipt, &compared.cases)
-        .map_err(|error| format!("JUnit / TAP export failed: {error}."))?;
+    let (junit, tap) = documents(cx.model, &cx.state.verification.reference)?;
     export_regression_ci(cx, &junit, &tap);
     Ok(())
 }
 
-/// The Result column, the verdict of each row.
-const RESULT_COLUMN: usize = 6;
+/// The JUnit and the TAP document of `comparison`.
+fn documents(model: &Model, comparison: &ReferenceComparison) -> Result<(String, String), String> {
+    let (reference, current) =
+        runs_of(model, comparison).ok_or("There is no comparison to export.")?;
+    let plan = model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .ok_or("No test is open.")?;
+    RegressionReceipt::of(plan, plan_rules(model), reference, current)
+        .and_then(|receipt| {
+            regression_ci_documents(
+                &receipt,
+                &regression_export_cases(&comparison.rows, comparison.has_points()),
+            )
+        })
+        .map_err(|error| format!("JUnit / TAP export failed: {error}."))
+}
 
-fn reference_columns() -> [Column; 7] {
-    [
+/// The reference and the current run of `comparison`.
+fn runs_of<'m>(
+    model: &'m Model,
+    comparison: &ReferenceComparison,
+) -> Option<(&'m SimulationRun, &'m SimulationRun)> {
+    comparison.compared()?;
+    let (reference, _) = comparison.basis.as_ref()?.pairing.reference?;
+    Some((
+        model.simulation.retained.run_by_stable_id(reference)?,
+        model.simulation.active_run()?,
+    ))
+}
+
+/// The column a reader edits; the Result column stands after it.
+const fn tolerance_column(points: bool) -> usize {
+    5 + points as usize
+}
+
+fn reference_columns(points: bool) -> Vec<Column> {
+    let mut columns = vec![
         Column::name("Check", 132.0),
         Column::number("Reference", 88.0),
         Column::number("Current", 88.0),
@@ -703,7 +759,13 @@ fn reference_columns() -> [Column; 7] {
         // · 0 … 3u", and a column that elides it states nothing.
         Column::words("Tolerance", 240.0),
         Column::words("Result", 112.0),
-    ]
+    ];
+    if points {
+        columns.insert(1, Column::words("Point", 120.0));
+        columns[tolerance_column(points)] =
+            Column::words("Tolerance", 240.0).tooltip("A tolerance applies at every point");
+    }
+    columns
 }
 
 /// The change from `reference` to `current`, no finer than the coarser of
@@ -716,7 +778,7 @@ fn change_text(reference: f64, current: f64, unit: &str) -> String {
     )
 }
 
-fn row_cells(row: &ReferenceRow) -> Vec<Cell> {
+fn row_cells(row: &ReferenceRow, with_point: bool, runs: Runs) -> Vec<Cell> {
     let unit = row.unit.as_str();
     let number =
         |value: f64| Cell::number(format_value(value, unit)).sort_by(SortKey::Number(value));
@@ -741,15 +803,23 @@ fn row_cells(row: &ReferenceRow) -> Vec<Cell> {
                 tolerance.editable(),
             )
         }
-        Values::Waveform { reference, current } => (
-            points(*reference),
-            points(*current),
-            row.verdict
-                .as_ref()
-                .and_then(worst_delta)
-                .map_or_else(Cell::absent, |delta| {
-                    Cell::number(format!("max {}", format_value(delta, unit)))
-                        .sort_by(SortKey::Number(delta))
+        Values::Waveform {
+            reference,
+            current,
+            x_unit,
+            ..
+        } => (
+            points(reference.points),
+            points(current.points),
+            row.found()
+                .and_then(|found| found.envelope.largest)
+                .map_or_else(Cell::absent, |largest| {
+                    Cell::number(format!("max {}", format_value(largest.difference, unit)))
+                        .hint(format!(
+                            "The largest change, at {}",
+                            format_value(largest.x, x_unit)
+                        ))
+                        .sort_by(SortKey::Number(largest.difference))
                 }),
             Cell::absent(),
             tolerance.editable(),
@@ -762,31 +832,52 @@ fn row_cells(row: &ReferenceRow) -> Vec<Cell> {
             tolerance,
         ),
     };
-    vec![
+    let mut cells = vec![
         Cell::text(&row.name),
         reference,
         current,
         delta,
         percent,
         tolerance,
-        result_cell(row),
-    ]
+        result_cell(row, runs),
+    ];
+    if with_point {
+        cells.insert(1, row.point_name().map_or_else(Cell::absent, Cell::text));
+    }
+    cells
 }
 
 /// A row's result: a change outside its tolerance in the error colour, one
 /// inside neutral, a target with no tolerance plain, and a target that could
 /// not be compared, or a rule with no target, behind a warning mark.
-fn result_cell(row: &ReferenceRow) -> Cell {
+fn result_cell(row: &ReferenceRow, runs: Runs) -> Cell {
     match (&row.values, &row.verdict) {
-        (Values::Gap { orphan: true, .. }, _) => Cell::problem("No target", Problem::Warning)
-            .hint("Neither run holds this rule's target."),
+        (
+            Values::Gap {
+                orphan: true,
+                detail,
+            },
+            _,
+        ) => Cell::problem("No target", Problem::Warning).hint(detail),
         (Values::Gap { detail, .. }, _) | (_, Some(RegressionVerdict::NotEvaluated(detail))) => {
-            Cell::problem(format!("Blocked \u{00b7} {detail}"), Problem::Warning)
+            Cell::problem(
+                format!("Not compared \u{00b7} {}", detail.trim_end_matches('.')),
+                Problem::Warning,
+            )
         }
         (_, Some(RegressionVerdict::Pass { .. })) => Cell::verdict(Verdict::Pass),
-        (_, Some(RegressionVerdict::Fail { .. })) => Cell::verdict(Verdict::Fail),
+        (_, Some(RegressionVerdict::Fail { detail, .. })) => {
+            Cell::verdict(Verdict::Fail).hint(detail)
+        }
+        (Values::Waveform { x_unit, .. }, Some(RegressionVerdict::NotConfigured)) => {
+            let cell = Cell::text("No tolerance");
+            match row.found().filter(|found| !found.envelope.covered) {
+                Some(found) => cell.hint(coverage_words(found, x_unit, runs)),
+                None => cell,
+            }
+        }
         (_, Some(RegressionVerdict::NotConfigured)) => Cell::text("No tolerance"),
-        (_, None) => Cell::empty(),
+        (_, None) => Cell::text("Being compared"),
     }
 }
 
@@ -794,11 +885,11 @@ fn result_cell(row: &ReferenceRow) -> Cell {
 fn result_word(row: &ReferenceRow) -> &'static str {
     match (&row.values, &row.verdict) {
         (Values::Gap { orphan: true, .. }, _) => "No target",
-        (Values::Gap { .. }, _) | (_, Some(RegressionVerdict::NotEvaluated(_))) => "Blocked",
+        (Values::Gap { .. }, _) | (_, Some(RegressionVerdict::NotEvaluated(_))) => "Not compared",
         (_, Some(RegressionVerdict::Pass { .. })) => "Pass",
         (_, Some(RegressionVerdict::Fail { .. })) => "Fail",
         (_, Some(RegressionVerdict::NotConfigured)) => "No tolerance",
-        (_, None) => "",
+        (_, None) => "Being compared",
     }
 }
 
@@ -813,23 +904,26 @@ pub(crate) struct ReferenceFacts {
 /// state in full.
 pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<ReferenceFacts> {
     let comparison = &session.reference;
-    let compared = comparison.compared.as_ref()?;
+    let Runs {
+        reference: reference_run,
+        current: current_run,
+    } = comparison.compared()?.runs;
     let row = comparison
         .rows
         .get(session.reference_table.selected_row()?)?;
     let mut rows = Vec::new();
     let unit = row.unit.as_str();
     let of_run = |value: String, run: u64| format!("{value} \u{00b7} Run {run}");
+    if let Some(point) = row.point_name().filter(|_| comparison.has_points()) {
+        rows.push(("Point", point.to_owned()));
+    }
     match &row.values {
         Values::Measurement { reference, current } => {
             rows.push((
                 "Reference",
-                of_run(format_value(*reference, unit), compared.reference_run),
+                of_run(format_value(*reference, unit), reference_run),
             ));
-            rows.push((
-                "Current",
-                of_run(format_value(*current, unit), compared.current_run),
-            ));
+            rows.push(("Current", of_run(format_value(*current, unit), current_run)));
             let delta = current - reference;
             let change = if *reference == 0.0 {
                 change_text(*reference, *current, unit)
@@ -842,29 +936,47 @@ pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<R
             };
             rows.push(("Change", change));
         }
-        Values::Waveform { reference, current } => {
+        Values::Waveform {
+            reference,
+            current,
+            x_unit,
+            ..
+        } => {
             rows.push((
                 "Reference",
-                of_run(format!("{reference} points"), compared.reference_run),
+                of_run(format!("{} points", reference.points), reference_run),
             ));
             rows.push((
                 "Current",
-                of_run(format!("{current} points"), compared.current_run),
+                of_run(format!("{} points", current.points), current_run),
             ));
-            if let Some(delta) = row.verdict.as_ref().and_then(worst_delta) {
-                rows.push(("Largest change", format_value(delta, unit)));
+            if let Some(found) = row.found() {
+                if let Some(largest) = found.envelope.largest {
+                    rows.push((
+                        "Largest change",
+                        format!(
+                            "{} at {}",
+                            format_value(largest.difference, unit),
+                            format_value(largest.x, x_unit)
+                        ),
+                    ));
+                }
+                if !found.envelope.covered {
+                    rows.push((
+                        "Coverage",
+                        coverage_words(
+                            found,
+                            x_unit,
+                            Runs {
+                                reference: reference_run,
+                                current: current_run,
+                            },
+                        ),
+                    ));
+                }
             }
         }
-        Values::Gap { detail, orphan } => {
-            rows.push((
-                "Problem",
-                if *orphan {
-                    "Neither run holds this rule's target.".to_owned()
-                } else {
-                    detail.clone()
-                },
-            ));
-        }
+        Values::Gap { detail, .. } => rows.push(("Problem", detail.clone())),
     }
     match &row.rule {
         Some(rule) => {
@@ -886,59 +998,37 @@ pub(crate) fn selected_reference(session: &VerificationSessionState) -> Option<R
     match &row.verdict {
         Some(
             RegressionVerdict::Pass { allowed_delta, .. }
-            | RegressionVerdict::Fail { allowed_delta, .. },
+            | RegressionVerdict::Fail {
+                delta: Some((_, allowed_delta)),
+                ..
+            },
         ) => {
-            rows.push(("Allowed change", format_value(*allowed_delta, unit)));
+            // A tolerance that follows the value allows another change at
+            // each place, so a failing waveform names the place it is of.
+            let at = match (
+                &row.values,
+                row.found().and_then(|found| found.envelope.outside),
+            ) {
+                (Values::Waveform { x_unit, .. }, Some(outside)) => {
+                    format!(" at {}", format_value(outside.x, x_unit))
+                }
+                _ => String::new(),
+            };
+            rows.push((
+                "Allowed change",
+                format!("{}{at}", format_value(*allowed_delta, unit)),
+            ));
         }
         Some(RegressionVerdict::NotEvaluated(detail)) => {
-            rows.push(("Not evaluated", detail.clone()));
+            rows.push(("Not compared", detail.clone()));
         }
-        Some(RegressionVerdict::NotConfigured) | None => {}
+        Some(RegressionVerdict::Fail { delta: None, .. } | RegressionVerdict::NotConfigured)
+        | None => {}
     }
     Some(ReferenceFacts {
         title: row.name.clone(),
         result: result_word(row),
         rows,
-    })
-}
-
-/// The waveform the row compared on `target` names in each run of the pair
-/// the comparison was built for.
-fn waveform_pair<'m>(
-    model: &'m Model,
-    comparison: &ReferenceComparison,
-    target: &RegressionTargetSelector,
-) -> Option<RegressionWaveformPair<'m>> {
-    let (reference_id, _) = comparison.basis.as_ref()?.pairing.reference?;
-    let reference = model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .find(|run| run.run_id == reference_id)?;
-    let current = model.simulation.active_run()?;
-    let locate = |run: &'m crate::state::SimulationRun| {
-        let analysis = run.analyses.iter().find(|analysis| {
-            verified_analysis(analysis)
-                && analysis.provenance.as_ref().is_some_and(|provenance| {
-                    provenance.source_domain() == target.source_domain
-                        && provenance.source_instance_id() == target.source_instance_id
-                })
-        })?;
-        let trace = analysis
-            .waveforms
-            .iter()
-            .filter(|waveform| waveform.name.eq_ignore_ascii_case(&target.name))
-            .nth(usize::try_from(target.occurrence).ok()?)?;
-        Some((trace, analysis.waveform_coordinate_unit()))
-    };
-    let (baseline, _) = locate(reference)?;
-    let (current, coordinate_unit) = locate(current)?;
-    Some(RegressionWaveformPair {
-        target: target.clone(),
-        baseline,
-        current,
-        coordinate_unit,
     })
 }
 

@@ -58,42 +58,12 @@ impl DraftEdit {
     }
 }
 
-/// The receipt of comparing a run against its reference: kept with the
-/// Reference view's comparison and quoted by its CI export. The runs and
-/// their datasets remain the evidence it describes.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegressionComparisonReceipt {
-    pub plan_id: crate::product::SimulationPlanId,
-    pub plan_revision: crate::product::ObjectRevision,
-    pub tolerance_digest: crate::product::ContentDigest,
-    pub baseline_run: crate::product::RunId,
-    pub candidate_run: crate::product::RunId,
-    pub baseline_dataset: crate::product::DatasetId,
-    pub candidate_dataset: crate::product::DatasetId,
-    pub baseline_content_digest: crate::product::ContentDigest,
-    pub candidate_content_digest: crate::product::ContentDigest,
-    pub baseline_authority_digest: crate::product::ContentDigest,
-    pub candidate_authority_digest: crate::product::ContentDigest,
-    pub aligned_checks: usize,
-    pub aligned_waveforms: usize,
-    pub changed_checks: usize,
-    #[serde(default)]
-    pub passed_checks: usize,
-    #[serde(default)]
-    pub failed_checks: usize,
-    #[serde(default)]
-    pub passed_waveforms: usize,
-    #[serde(default)]
-    pub failed_waveforms: usize,
-    #[serde(default)]
-    pub unconfigured_targets: usize,
-    #[serde(default)]
-    pub unevaluated_targets: usize,
-}
-
 /// The Reference view's tolerance cell open for entry.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReferenceToleranceDraft {
+    /// The row it was opened in: a check has a row at each point of a run,
+    /// and one tolerance for them all.
+    pub row: crate::ui::widgets::table::RowKey,
     /// The target whose tolerance is being entered.
     pub target: crate::state::RegressionTargetSelector,
     /// What the reader has typed.

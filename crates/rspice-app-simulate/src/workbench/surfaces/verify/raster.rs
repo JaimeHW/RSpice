@@ -1130,25 +1130,128 @@ pub fn seed_reference(model: &mut Model) {
             }),
         }
     };
-    let mut rules = super::derive_regression_checks(&reference, &current)
-        .into_iter()
-        .filter_map(|check| match check.name.as_str() {
-            "gain" => Some(rule(check.target, 0.1, 0.005)),
-            "bw" => Some(rule(check.target, 0.0, 0.02)),
-            "tsettle" => Some(rule(check.target, 0.0, 0.05)),
+    let rules = super::reference_rows::reference_rows(
+        &reference,
+        &current,
+        &[],
+        RegressionSpecificationPolicy::LimitAndWaveform,
+    )
+    .into_iter()
+    .filter_map(|row| {
+        let target = row.target?;
+        match row.name.as_str() {
+            "gain" => Some(rule(target, 0.1, 0.005)),
+            "bw" => Some(rule(target, 0.0, 0.02)),
+            "tsettle" => Some(rule(target, 0.0, 0.05)),
+            "V(out)" => Some(rule(target, 0.02, 0.02)),
             _ => None,
-        })
-        .collect::<Vec<_>>();
-    let waveform = super::regression_waveform_pairs(&reference, &current)
-        .first()
-        .map(|pair| pair.target.clone())
-        .expect("both runs hold V(out)");
-    rules.push(rule(waveform, 0.02, 0.02));
+        }
+    })
+    .collect::<Vec<_>>();
     let reference_id = reference.run_id;
     let payload = model.workspace.content.ensure_active_plan_data(plan_id);
     payload.regression_tolerances = rules;
     payload.specification_policy.regression = RegressionSpecificationPolicy::LimitAndWaveform;
     payload.regression_baseline_run = Some(reference_id);
+    model.simulation.retained.runs = vec![reference, current].into();
+    assert!(
+        model
+            .simulation
+            .set_run_retention(reference_id, RunRetention::GoldenBaseline)
+    );
+    assert!(model.simulation.select_run(1));
+}
+
+/// One solve of a run the reference fixture makes: the corner's name where
+/// it has one, the temperature, and the gain measured there.
+#[cfg(test)]
+type Solved<'a> = (Option<&'a str>, f64, f64);
+
+/// Run 4 of the plan's transient read against its reference, Run 3, which was
+/// solved before a corner was put in before the others: each solve measures
+/// a gain and holds the output waveform. The plan has no tolerance.
+#[cfg(test)]
+pub(super) fn seed_reference_at_points(
+    model: &mut Model,
+    reference: &[Solved<'_>],
+    current: &[Solved<'_>],
+) {
+    use crate::state::RunRetention;
+
+    let plan = model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("default plan");
+    let (source, _) = plan
+        .insert(AnalysisKind::Transient)
+        .expect("the plan takes a transient");
+    let (plan_id, revision) = (plan.id(), plan.revision());
+    let tag = AnalysisKind::Transient.canonical_kind().tag();
+    let run = |number: u64, points: &[Solved<'_>]| {
+        // A solve is named by its point's place and conditions, as Run names
+        // it.
+        let derived = points
+            .iter()
+            .enumerate()
+            .map(|(index, (corner, celsius, _))| {
+                crate::product::DerivedAnalysisIdentity::new(
+                    source,
+                    format!("point/{index}/{celsius}/{}", corner.unwrap_or("none")),
+                )
+                .expect("a derivation role is a non-empty literal")
+            })
+            .collect::<Vec<_>>();
+        let tasks = derived
+            .iter()
+            .map(|solve| {
+                crate::state::PreparedRunTaskReceipt::new_derived(
+                    solve.clone(),
+                    revision,
+                    Vec::new(),
+                    tag,
+                    ContentDigest::from_bytes([tag; 32]),
+                )
+                .expect("fixture task receipt is internally valid")
+            })
+            .collect();
+        let mut run = sealed_run_of(number, plan_id, tasks);
+        for (index, ((corner, celsius, gain), solve)) in points.iter().zip(&derived).enumerate() {
+            let point = crate::state::AnalysisResultPvtPoint::new(
+                "",
+                None,
+                *celsius,
+                None,
+                corner.is_none() && *celsius == 27.0,
+            )
+            .and_then(|point| point.with_corner(corner.map(str::to_owned)))
+            .expect("a finite point");
+            run.add_analysis(
+                step_analysis(0.55, 4.49e6, &[("gain", *gain, "dB")]).with_provenance(
+                    crate::state::AnalysisResultProvenance::new_with_authored_source_domain(
+                        crate::state::AnalysisResultSourceDomain::SimulationPlan,
+                        solve.instance_id(),
+                        source,
+                        revision,
+                        ContentDigest::from_bytes([0x5a; 32]),
+                        Vec::new(),
+                    )
+                    .expect("fixture provenance is internally valid")
+                    .with_pvt_point(Some(point)),
+                ),
+            );
+            run.analyses[index].id = index as u64 + 1;
+        }
+        run.restore_lifecycle(SimulationRunLifecycle::Completed, 3.1)
+            .expect("a finite elapsed time");
+        run
+    };
+    let (reference, current) = (run(3, reference), run(4, current));
+    let reference_id = reference.run_id;
+    model
+        .workspace
+        .content
+        .ensure_active_plan_data(plan_id)
+        .regression_baseline_run = Some(reference_id);
     model.simulation.retained.runs = vec![reference, current].into();
     assert!(
         model

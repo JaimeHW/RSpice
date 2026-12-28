@@ -1,10 +1,14 @@
 //! Tests for regression export and tolerance contracts.
 //!
 //! The cases are fail-closed: an empty matrix still exports a blocked case,
-//! XML control characters are refused rather than escaped away, and a receipt
-//! whose tolerance digest does not match its contract is rejected.
+//! XML control characters are refused rather than escaped away, and a row that
+//! could not be compared is never a pass.
 
 use super::raster::{sealed_run, seed_corner};
+use super::reference_rows::{
+    Found, ReferenceRow, ReferenceTally, RegressionVerdict, Runs, Values, compare_waveforms,
+    measurement_verdict, reference_rows, waveform_verdict,
+};
 use super::*;
 use crate::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
 use crate::state::{AnalysisResult, AnalysisType, RetainedTrace, SimulationRun};
@@ -192,6 +196,44 @@ fn verification_requires_an_explicit_active_run_selection() {
     assert!(verification_run(&harness.model).is_none());
 }
 
+const RUNS: Runs = Runs {
+    reference: 38,
+    current: 41,
+};
+
+/// The rows of `current` against `reference`, with waveforms and no
+/// tolerance.
+fn rows(reference: &SimulationRun, current: &SimulationRun) -> Vec<ReferenceRow> {
+    reference_rows(
+        reference,
+        current,
+        &[],
+        crate::state::RegressionSpecificationPolicy::LimitAndWaveform,
+    )
+}
+
+/// The rows that compare measurements, by name and value.
+fn measured(rows: &[ReferenceRow]) -> Vec<(&str, f64, f64)> {
+    rows.iter()
+        .filter_map(|row| match row.values {
+            Values::Measurement { reference, current } => {
+                Some((row.name.as_str(), reference, current))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// What the rows that could not be compared say, by name.
+fn gaps(rows: &[ReferenceRow]) -> Vec<(&str, &str)> {
+    rows.iter()
+        .filter_map(|row| match &row.values {
+            Values::Gap { detail, .. } => Some((row.name.as_str(), detail.as_str())),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
 fn regression_evidence_uses_only_aligned_finite_measurements() {
     let source_instance_id = AnalysisInstanceId::new();
@@ -214,98 +256,91 @@ fn regression_evidence_uses_only_aligned_finite_measurements() {
         source_instance_id,
     ));
 
-    let checks = derive_regression_checks(&baseline, &current);
-    assert_eq!(checks.len(), 2);
-    assert_eq!(checks[0].name, "bandwidth");
-    assert!(checks[0].changed());
-    assert_eq!(checks[1].name, "gain");
-    assert!(checks[1].changed());
+    let rows = rows(&baseline, &current);
+    assert_eq!(
+        measured(&rows),
+        [("bandwidth", 100.0, 103.0), ("gain", 40.0, 40.4)]
+    );
+    assert_eq!(
+        gaps(&rows),
+        [
+            ("candidate_only", "Run 38 did not measure it."),
+            ("baseline_only", "Run 41 did not measure it."),
+        ]
+    );
+    assert_eq!(ReferenceTally::of(&rows).differ, 2);
 }
 
 #[test]
 fn regression_evidence_retains_finite_goal_misses() {
     let source_instance_id = AnalysisInstanceId::new();
-    let mut baseline_measurement = rspice_core::MeasureResult::success("gain", 40.0);
-    baseline_measurement.expected = Some(41.0);
-    baseline_measurement.tolerance = Some(0.1);
-    baseline_measurement.passed = false;
-    baseline_measurement.error = Some("value misses GOAL".to_owned());
-    let mut current_measurement = rspice_core::MeasureResult::success("gain", 40.2);
-    current_measurement.expected = Some(41.0);
-    current_measurement.tolerance = Some(0.1);
-    current_measurement.passed = false;
-    current_measurement.error = Some("value misses GOAL".to_owned());
-
-    let mut baseline = SimulationRun::new(38);
-    baseline.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Ac, "baseline")
-            .with_measurements(vec![baseline_measurement]),
-        source_instance_id,
-    ));
-    let mut current = SimulationRun::new(41);
-    current.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Ac, "candidate")
-            .with_measurements(vec![current_measurement]),
-        source_instance_id,
-    ));
-
-    let checks = derive_regression_checks(&baseline, &current);
-    assert_eq!(checks.len(), 1);
-    assert_eq!(checks[0].baseline, 40.0);
-    assert_eq!(checks[0].current, 40.2);
+    let missed = |value: f64| {
+        let mut measurement = rspice_core::MeasureResult::success("gain", value);
+        measurement.expected = Some(41.0);
+        measurement.tolerance = Some(0.1);
+        measurement.passed = false;
+        measurement.error = Some("value misses GOAL".to_owned());
+        measurement
+    };
+    let run = |number: u64, value: f64| {
+        let mut run = SimulationRun::new(number);
+        run.add_analysis(attributed_with_id(
+            AnalysisResult::new(1, AnalysisType::Ac, "AC").with_measurements(vec![missed(value)]),
+            source_instance_id,
+        ));
+        run
+    };
+    let rows = rows(&run(38, 40.0), &run(41, 40.2));
+    assert_eq!(measured(&rows), [("gain", 40.0, 40.2)]);
 }
 
 #[test]
 fn regression_waveforms_align_by_stable_source_and_signal_identity() {
     let source_instance_id = AnalysisInstanceId::new();
+    let trace = |name: &str| RetainedTrace::new(name, vec![0.0, 1.0], vec![0.0, 1.0], "#ffffff");
     let mut baseline = SimulationRun::new(38);
     baseline.add_analysis(attributed_with_id(
-        AnalysisResult::new(9, AnalysisType::Transient, "unrelated transient").with_waveforms(
-            vec![RetainedTrace::new(
-                "v(OUT)",
-                vec![0.0, 2.0, 4.0],
-                vec![0.0, 2.0, 4.0],
-                "#808080",
-            )],
-        ),
+        AnalysisResult::new(9, AnalysisType::Transient, "unrelated transient")
+            .with_waveforms(vec![trace("v(OUT)")]),
         AnalysisInstanceId::new(),
     ));
     baseline.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Transient, "baseline").with_waveforms(vec![
-            RetainedTrace::new(
-                "V(out)",
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 1.0, 2.0],
-                "#ffffff",
-            ),
-        ]),
+        AnalysisResult::new(1, AnalysisType::Transient, "baseline")
+            .with_waveforms(vec![trace("V(in)"), trace("V(out)")]),
         source_instance_id,
     ));
     let mut current = SimulationRun::new(41);
     current.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Transient, "candidate").with_waveforms(vec![
-            RetainedTrace::new(
-                "v(OUT)",
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 1.1, 2.1],
-                "#ffbf00",
-            ),
-            RetainedTrace::new(
-                "V(other)",
-                vec![0.0, 1.0, 2.0],
-                vec![0.0, 0.5, 1.0],
-                "#00ff00",
-            ),
-        ]),
+        AnalysisResult::new(1, AnalysisType::Transient, "candidate")
+            .with_waveforms(vec![trace("v(OUT)"), trace("V(other)")]),
         source_instance_id,
     ));
 
-    let aligned = regression_waveform_pairs(&baseline, &current);
-    assert_eq!(aligned.len(), 1);
-    assert_eq!(aligned[0].baseline.name, "V(out)");
-
-    current.analyses[0].waveforms[0].x = vec![0.0, 1.0, 2.5].into();
-    assert_eq!(regression_waveform_pairs(&baseline, &current).len(), 1);
+    let rows = rows(&baseline, &current);
+    let compared = rows
+        .iter()
+        .filter_map(|row| match row.values {
+            Values::Waveform {
+                reference, current, ..
+            } => Some((reference, current)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(compared.len(), 1);
+    let (reference, own) = compared[0];
+    assert_eq!((reference.analysis, reference.waveform), (1, 1));
+    assert_eq!((own.analysis, own.waveform), (0, 0));
+    assert_eq!(
+        gaps(&rows),
+        [
+            ("V(other)", "Run 38 has no such waveform."),
+            ("V(in)", "Run 41 has no such waveform."),
+            (
+                "unrelated transient",
+                "Run 41 has no result of this analysis."
+            ),
+        ]
+    );
 }
 
 fn tolerance_rule(
@@ -322,174 +357,190 @@ fn tolerance_rule(
     }
 }
 
+fn plan_target(
+    kind: crate::state::RegressionTargetKind,
+    name: &str,
+) -> crate::state::RegressionTargetSelector {
+    crate::state::RegressionTargetSelector {
+        source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
+        source_instance_id: AnalysisInstanceId::new(),
+        kind,
+        name: name.to_owned(),
+        occurrence: 0,
+    }
+}
+
 #[test]
 fn scalar_regression_verdict_uses_persisted_absolute_and_relative_contract() {
-    let source_instance_id = AnalysisInstanceId::new();
-    let mut baseline = SimulationRun::new(1);
-    baseline.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Ac, "baseline")
-            .with_measurements(vec![rspice_core::MeasureResult::success("gain", 100.0)]),
-        source_instance_id,
-    ));
-    let mut candidate = SimulationRun::new(2);
-    candidate.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Ac, "candidate")
-            .with_measurements(vec![rspice_core::MeasureResult::success("gain", 101.5)]),
-        source_instance_id,
-    ));
-    let check = derive_regression_checks(&baseline, &candidate)
-        .into_iter()
-        .next()
-        .unwrap();
+    let judged = |rule: &crate::state::RegressionToleranceRule| match measurement_verdict(
+        100.0,
+        101.5,
+        Some(rule),
+    ) {
+        RegressionVerdict::Pass { .. } => true,
+        RegressionVerdict::Fail { .. } => false,
+        other => panic!("{other:?}"),
+    };
     let mut rule = tolerance_rule(
-        check.target.clone(),
+        plan_target(crate::state::RegressionTargetKind::Measurement, "gain"),
         crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope,
     );
     rule.absolute_tolerance = 0.5;
     rule.relative_tolerance = 0.01;
-    assert!(evaluate_regression_check(&check, Some(&rule)).passed());
+    assert!(judged(&rule));
 
     rule.relative_tolerance = 0.005;
-    assert!(evaluate_regression_check(&check, Some(&rule)).failed());
+    assert!(!judged(&rule));
 
     rule.method = crate::state::RegressionComparisonMethod::PointwiseRelative;
     rule.absolute_tolerance = 2.0;
     rule.relative_tolerance = 0.01;
-    assert!(evaluate_regression_check(&check, Some(&rule)).passed());
+    assert!(judged(&rule));
 
     rule.absolute_tolerance = 0.4;
-    rule.relative_tolerance = 0.005;
-    assert!(evaluate_regression_check(&check, Some(&rule)).failed());
+    rule.relative_tolerance = 0.01;
+    assert!(!judged(&rule));
+
     assert_eq!(
-        evaluate_regression_check(&check, None),
+        measurement_verdict(100.0, 101.5, None),
         RegressionVerdict::NotConfigured
     );
 }
 
+/// How `current` is judged against `reference`, both over seconds.
+fn judged(
+    reference: (&[f64], &[f64]),
+    current: (&[f64], &[f64]),
+    rule: &crate::state::RegressionToleranceRule,
+) -> (Result<Found, String>, RegressionVerdict) {
+    let trace = |(x, y): (&[f64], &[f64])| RetainedTrace::new("V(out)", x.to_vec(), y.to_vec(), "");
+    let found = compare_waveforms(
+        &trace(reference),
+        &trace(current),
+        Some(rule),
+        ("V", "s"),
+        RUNS,
+    );
+    let verdict = waveform_verdict(&found, Some(rule), "s", RUNS);
+    (found, verdict)
+}
+
+fn waveform_rule() -> crate::state::RegressionToleranceRule {
+    tolerance_rule(
+        plan_target(crate::state::RegressionTargetKind::Waveform, "v(out)"),
+        crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope,
+    )
+}
+
 #[test]
 fn waveform_envelope_interpolates_within_skew_and_window() {
-    let source_instance_id = AnalysisInstanceId::new();
-    let mut baseline = SimulationRun::new(1);
-    baseline.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Transient, "baseline").with_waveforms(vec![
-            RetainedTrace::new("V(out)", vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 0.0], "#fff"),
-        ]),
-        source_instance_id,
-    ));
-    let mut candidate = SimulationRun::new(2);
-    candidate.add_analysis(attributed_with_id(
-        AnalysisResult::new(1, AnalysisType::Transient, "candidate").with_waveforms(vec![
-            RetainedTrace::new("V(out)", vec![0.1, 1.1, 2.1], vec![0.0, 1.0, 0.0], "#ff0"),
-        ]),
-        source_instance_id,
-    ));
-    let pairs = regression_waveform_pairs(&baseline, &candidate);
-    let pair = &pairs[0];
-    let mut rule = tolerance_rule(
-        pair.target.clone(),
-        crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope,
-    );
+    let baseline = (&[0.0, 1.0, 2.0][..], &[0.0, 1.0, 0.0][..]);
+    let candidate = (&[0.1, 1.1, 2.1][..], &[0.0, 1.0, 0.0][..]);
+    let mut rule = waveform_rule();
     rule.time_skew_allowance = 0.100_000_1;
     rule.comparison_window = Some(crate::state::RegressionComparisonWindow {
         start: 0.5,
         end: 1.5,
     });
-    assert!(evaluate_regression_waveform(pair, Some(&rule)).passed());
+    let (_, verdict) = judged(baseline, candidate, &rule);
+    assert!(
+        matches!(verdict, RegressionVerdict::Pass { .. }),
+        "{verdict:?}"
+    );
 
     rule.time_skew_allowance = 0.01;
-    assert!(evaluate_regression_waveform(pair, Some(&rule)).failed());
+    let (_, verdict) = judged(baseline, candidate, &rule);
+    assert!(
+        matches!(verdict, RegressionVerdict::Fail { .. }),
+        "{verdict:?}"
+    );
 }
 
 #[test]
 fn symmetric_waveform_envelope_rejects_candidate_only_spike_and_missing_coverage() {
-    let target = crate::state::RegressionTargetSelector {
-        source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
-        source_instance_id: AnalysisInstanceId::new(),
-        kind: crate::state::RegressionTargetKind::Waveform,
-        name: "v(out)".to_owned(),
-        occurrence: 0,
-    };
-    let baseline = RetainedTrace::new("V(out)", vec![0.0, 1.0, 2.0], vec![0.0, 0.0, 0.0], "#fff");
-    let spike = RetainedTrace::new(
-        "V(out)",
-        vec![0.0, 0.5, 1.0, 1.5, 2.0],
-        vec![0.0, 0.0, 10.0, 0.0, 0.0],
-        "#ff0",
-    );
-    let mut rule = tolerance_rule(
-        target.clone(),
-        crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope,
-    );
+    let baseline = (&[0.0, 1.0, 2.0][..], &[0.0, 0.0, 0.0][..]);
+    let mut rule = waveform_rule();
     rule.absolute_tolerance = 0.1;
     rule.time_skew_allowance = 0.6;
-    assert!(
-        evaluate_regression_waveform(
-            &RegressionWaveformPair {
-                target: target.clone(),
-                baseline: &baseline,
-                current: &spike,
-                coordinate_unit: Some("s"),
-            },
-            Some(&rule),
-        )
-        .failed()
+    let spike = (
+        &[0.0, 0.5, 1.0, 1.5, 2.0][..],
+        &[0.0, 0.0, 10.0, 0.0, 0.0][..],
+    );
+    let (_, verdict) = judged(baseline, spike, &rule);
+    assert_eq!(
+        verdict,
+        RegressionVerdict::Fail {
+            delta: Some((10.0, 0.1)),
+            detail: "It leaves the tolerance furthest at 1 s.".to_owned(),
+        }
     );
 
-    let truncated = RetainedTrace::new("V(out)", vec![0.5, 1.0, 1.5], vec![0.0, 0.0, 0.0], "#ff0");
+    // The current run stops short of the reference at both ends.
     rule.time_skew_allowance = 0.1;
-    assert!(
-        evaluate_regression_waveform(
-            &RegressionWaveformPair {
-                target,
-                baseline: &baseline,
-                current: &truncated,
-                coordinate_unit: Some("s"),
-            },
-            Some(&rule),
-        )
-        .failed()
+    let truncated = (&[0.5, 1.0, 1.5][..], &[0.0, 0.0, 0.0][..]);
+    let (_, verdict) = judged(baseline, truncated, &rule);
+    assert_eq!(
+        verdict,
+        RegressionVerdict::Fail {
+            delta: Some((0.0, 0.1)),
+            detail: "Run 41 covers 500 ms to 1.5 s of 0 s to 2 s.".to_owned(),
+        }
     );
 }
 
 #[test]
 fn waveform_window_evaluates_interpolated_inclusive_boundaries() {
-    let target = crate::state::RegressionTargetSelector {
-        source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
-        source_instance_id: AnalysisInstanceId::new(),
-        kind: crate::state::RegressionTargetKind::Waveform,
-        name: "v(out)".to_owned(),
-        occurrence: 0,
-    };
-    let baseline = RetainedTrace::new("V(out)", vec![0.0, 1.0, 2.0], vec![0.0, 0.0, 0.0], "#fff");
-    let candidate = RetainedTrace::new("V(out)", vec![0.0, 1.0, 2.0], vec![2.0, 0.0, 2.0], "#ff0");
-    let mut rule = tolerance_rule(
-        target.clone(),
-        crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope,
-    );
+    let baseline = (&[0.0, 1.0, 2.0][..], &[0.0, 0.0, 0.0][..]);
+    let candidate = (&[0.0, 1.0, 2.0][..], &[2.0, 0.0, 2.0][..]);
+    let mut rule = waveform_rule();
     rule.comparison_window = Some(crate::state::RegressionComparisonWindow {
         start: 0.5,
         end: 1.5,
     });
+    let (_, verdict) = judged(baseline, candidate, &rule);
     assert!(
-        evaluate_regression_waveform(
-            &RegressionWaveformPair {
-                target,
-                baseline: &baseline,
-                current: &candidate,
-                coordinate_unit: Some("s"),
-            },
-            Some(&rule),
-        )
-        .failed(),
+        matches!(verdict, RegressionVerdict::Fail { .. }),
         "equal stored interior knots must not hide different interpolated window boundaries"
+    );
+
+    // A window past the end of a run judges nothing.
+    rule.comparison_window = Some(crate::state::RegressionComparisonWindow {
+        start: 0.5,
+        end: 2.5,
+    });
+    let (_, verdict) = judged(baseline, candidate, &rule);
+    assert_eq!(
+        verdict,
+        RegressionVerdict::NotEvaluated(
+            "Run 38 has no value at 2.5 s, where the comparison window ends.".to_owned()
+        )
+    );
+}
+
+/// A waveform that drifts by a little early on and by far more later states
+/// the larger, and where it is.
+#[test]
+fn a_failing_waveform_states_its_largest_change() {
+    let mut rule = waveform_rule();
+    rule.absolute_tolerance = 1.0e-3;
+    let x = &[0.0, 1.0, 2.0, 3.0, 4.0][..];
+    let (found, verdict) = judged((x, &[0.0; 5]), (x, &[0.0, 1.1e-3, 0.0, 2.0, 0.0]), &rule);
+    let largest = found.expect("compared").envelope.largest.expect("a change");
+    assert_eq!((largest.x, largest.difference), (3.0, 2.0));
+    assert_eq!(
+        verdict,
+        RegressionVerdict::Fail {
+            delta: Some((2.0, 1.0e-3)),
+            detail: "It leaves the tolerance furthest at 3 s.".to_owned(),
+        }
     );
 }
 
 #[test]
 fn coverage_union_blocks_dropped_measurement_waveform_analysis_and_orphan_rule() {
+    use crate::state::RegressionSpecificationPolicy;
+
     let source_id = AnalysisInstanceId::new();
-    let dropped_analysis_id = AnalysisInstanceId::new();
-    let orphan_id = AnalysisInstanceId::new();
     let mut baseline = SimulationRun::new(1);
     baseline.add_analysis(attributed_with_id(
         AnalysisResult::new(1, AnalysisType::Transient, "baseline")
@@ -504,65 +555,46 @@ fn coverage_union_blocks_dropped_measurement_waveform_analysis_and_orphan_rule()
     ));
     baseline.add_analysis(attributed_with_id(
         AnalysisResult::new(2, AnalysisType::DcOp, "dropped empty analysis"),
-        dropped_analysis_id,
+        AnalysisInstanceId::new(),
     ));
     let mut candidate = SimulationRun::new(2);
     candidate.add_analysis(attributed_with_id(
         AnalysisResult::new(1, AnalysisType::Transient, "candidate"),
         source_id,
     ));
-    let orphan_target = crate::state::RegressionTargetSelector {
-        source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
-        source_instance_id: orphan_id,
-        kind: crate::state::RegressionTargetKind::Measurement,
-        name: "orphan".to_owned(),
-        occurrence: 0,
-    };
+    let orphan = plan_target(crate::state::RegressionTargetKind::Measurement, "orphan");
     let rules = vec![tolerance_rule(
-        orphan_target.clone(),
+        orphan.clone(),
         crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope,
     )];
 
-    let issues = regression_coverage_issues(&baseline, &candidate, &rules);
-    assert_eq!(issues.len(), 4);
-    assert!(
-        issues.iter().any(|issue| issue.label.contains("gain")
-            && issue.detail.contains("missing from the candidate"))
+    let rows = |policy| reference_rows(&baseline, &candidate, &rules, policy);
+    let all = rows(RegressionSpecificationPolicy::LimitAndWaveform);
+    assert_eq!(
+        gaps(&all),
+        [
+            ("gain", "Run 2 did not measure it."),
+            ("V(out)", "Run 2 has no such waveform."),
+            (
+                "dropped empty analysis",
+                "Run 2 has no result of this analysis."
+            ),
+            ("orphan", "Neither run holds this rule's target."),
+        ]
     );
-    assert!(issues.iter().any(|issue| issue.label.contains("v(out)")
-        && issue.detail.contains("missing from the candidate")));
-    assert!(
-        issues
-            .iter()
-            .any(|issue| issue.label.contains("dropped empty analysis")
-                && !issue.label.contains(&dropped_analysis_id.to_string())
-                && issue.detail.contains("analysis is missing"))
-    );
-    assert!(
-        issues.iter().any(
-            |issue| issue.label.contains("orphan") && issue.detail.contains("absent from both")
-        )
-    );
-    assert_eq!(orphaned_regression_targets(&issues), vec![orphan_target]);
+    let orphans = all
+        .iter()
+        .filter(|row| row.orphan())
+        .map(|row| row.target.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(orphans, [Some(orphan)]);
+    let tally = ReferenceTally::of(&all);
+    assert_eq!(tally.not_compared, 4);
+    assert!(!tally.holds());
 
-    let limit_only = regression_coverage_issues_for_policy(
-        &baseline,
-        &candidate,
-        &rules,
-        crate::state::RegressionSpecificationPolicy::LimitOnly,
-    );
-    assert_eq!(limit_only.len(), 3);
-    assert!(
-        limit_only
-            .iter()
-            .all(|issue| !issue.label.contains("v(out)"))
-    );
-    assert!(!regression_requires_waveforms(
-        crate::state::RegressionSpecificationPolicy::LimitOnly
-    ));
-    assert!(regression_requires_waveforms(
-        crate::state::RegressionSpecificationPolicy::LimitAndWaveform
-    ));
+    let limits = rows(RegressionSpecificationPolicy::LimitOnly);
+    assert_eq!(limits.len(), 3);
+    assert!(limits.iter().all(|row| row.name != "V(out)"));
 }
 
 #[test]
@@ -572,32 +604,23 @@ fn every_supported_waveform_method_rejects_nonfinite_and_nonmonotonic_samples() 
         serde_json::from_str::<crate::state::RegressionComparisonMethod>("\"feature_landmarks\"")
             .is_err()
     );
-    let target = crate::state::RegressionTargetSelector {
-        source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
-        source_instance_id: AnalysisInstanceId::new(),
-        kind: crate::state::RegressionTargetKind::Waveform,
-        name: "v(out)".to_owned(),
-        occurrence: 0,
-    };
-    let baseline = RetainedTrace::new("V(out)", vec![0.0, 1.0, 2.0], vec![0.0, 1.0, 0.0], "#fff");
-    let invalid = RetainedTrace::new(
-        "V(out)",
-        vec![0.0, 2.0, 1.0],
-        vec![0.0, f64::NAN, 0.0],
-        "#ff0",
-    );
-    let pair = RegressionWaveformPair {
-        target: target.clone(),
-        baseline: &baseline,
-        current: &invalid,
-        coordinate_unit: Some("s"),
-    };
+    let baseline = (&[0.0, 1.0, 2.0][..], &[0.0, 1.0, 0.0][..]);
     for method in crate::state::RegressionComparisonMethod::ALL {
-        let rule = tolerance_rule(target.clone(), method);
-        assert!(matches!(
-            evaluate_regression_waveform(&pair, Some(&rule)),
-            RegressionVerdict::NotEvaluated(_)
-        ));
+        let mut rule = waveform_rule();
+        rule.method = method;
+        for (invalid, why) in [
+            (
+                (&[0.0, 2.0, 1.0][..], &[0.0, 0.0, 0.0][..]),
+                "The waveform of Run 41 does not run forward along its axis.",
+            ),
+            (
+                (&[0.0, 1.0, 2.0][..], &[0.0, f64::NAN, 0.0][..]),
+                "The waveform of Run 41 holds a value that is not finite.",
+            ),
+        ] {
+            let (_, verdict) = judged(baseline, invalid, &rule);
+            assert_eq!(verdict, RegressionVerdict::NotEvaluated(why.to_owned()));
+        }
     }
 }
 
@@ -632,17 +655,22 @@ fn legacy_and_incomplete_runs_are_not_eligible_regression_datasets() {
     );
     let mut incomplete = complete.clone();
     incomplete.analyses.clear();
-    assert!(
-        regression_run_seal(&incomplete)
-            .unwrap_err()
-            .contains("incomplete")
+    assert_eq!(
+        regression_run_seal(&incomplete).unwrap_err(),
+        "Run 2 has not finished."
+    );
+    incomplete
+        .restore_lifecycle(crate::state::SimulationRunLifecycle::Aborted, 1.0)
+        .expect("a finite elapsed time");
+    assert_eq!(
+        regression_run_seal(&incomplete).unwrap_err(),
+        "Run 2 is incomplete: it has 0 of its 1 results."
     );
 }
 
-#[test]
-fn ci_documents_are_deterministic_receipt_bound_and_cover_the_full_matrix() {
+fn receipt() -> RegressionReceipt {
     let digest = |byte| ContentDigest::from_bytes([byte; 32]);
-    let receipt = super::super::super::state::RegressionComparisonReceipt {
+    RegressionReceipt {
         plan_id: crate::product::SimulationPlanId::new(),
         plan_revision: ObjectRevision::INITIAL,
         tolerance_digest: digest(1),
@@ -650,20 +678,20 @@ fn ci_documents_are_deterministic_receipt_bound_and_cover_the_full_matrix() {
         candidate_run: crate::product::RunId::new(),
         baseline_dataset: crate::product::DatasetId::new(),
         candidate_dataset: crate::product::DatasetId::new(),
-        baseline_content_digest: digest(2),
-        candidate_content_digest: digest(3),
-        baseline_authority_digest: digest(4),
-        candidate_authority_digest: digest(5),
-        aligned_checks: 1,
-        aligned_waveforms: 1,
-        changed_checks: 1,
-        passed_checks: 1,
-        failed_checks: 0,
-        passed_waveforms: 0,
-        failed_waveforms: 1,
-        unconfigured_targets: 0,
-        unevaluated_targets: 1,
-    };
+        baseline: RegressionRunSeal {
+            content_digest: digest(2),
+            authority_digest: digest(4),
+        },
+        candidate: RegressionRunSeal {
+            content_digest: digest(3),
+            authority_digest: digest(5),
+        },
+    }
+}
+
+#[test]
+fn ci_documents_are_deterministic_receipt_bound_and_cover_the_full_matrix() {
+    let receipt = receipt();
     let cases = vec![
         RegressionExportCase {
             name: "measurement::gain".to_owned(),
@@ -689,7 +717,7 @@ fn ci_documents_are_deterministic_receipt_bound_and_cover_the_full_matrix() {
     assert!(
         first
             .0
-            .contains(&receipt.candidate_content_digest.to_string())
+            .contains(&receipt.candidate.content_digest.to_string())
     );
     assert!(first.0.contains("envelope exceeded &lt;limit&gt;"));
     assert!(first.1.contains("1..3"));
@@ -697,74 +725,62 @@ fn ci_documents_are_deterministic_receipt_bound_and_cover_the_full_matrix() {
     assert!(
         first
             .1
-            .contains(&receipt.baseline_authority_digest.to_string())
+            .contains(&receipt.baseline.authority_digest.to_string())
     );
 }
 
 #[test]
 fn empty_regression_matrix_exports_one_blocked_case_and_xml_controls_fail_closed() {
-    let cases = regression_export_cases(&[], &[], &[], &[], &[], &[]);
+    let cases = regression_export_cases(&[], false);
     assert_eq!(cases.len(), 1);
     assert_eq!(cases[0].name, "coverage::no_comparable_targets");
     assert_eq!(cases[0].disposition, RegressionExportDisposition::Blocked);
-    let digest = |byte| ContentDigest::from_bytes([byte; 32]);
-    let receipt = super::super::super::state::RegressionComparisonReceipt {
-        plan_id: crate::product::SimulationPlanId::new(),
-        plan_revision: ObjectRevision::INITIAL,
-        tolerance_digest: digest(1),
-        baseline_run: crate::product::RunId::new(),
-        candidate_run: crate::product::RunId::new(),
-        baseline_dataset: crate::product::DatasetId::new(),
-        candidate_dataset: crate::product::DatasetId::new(),
-        baseline_content_digest: digest(2),
-        candidate_content_digest: digest(3),
-        baseline_authority_digest: digest(4),
-        candidate_authority_digest: digest(5),
-        aligned_checks: 0,
-        aligned_waveforms: 0,
-        changed_checks: 0,
-        passed_checks: 0,
-        failed_checks: 0,
-        passed_waveforms: 0,
-        failed_waveforms: 0,
-        unconfigured_targets: 0,
-        unevaluated_targets: 1,
-    };
+    let receipt = receipt();
     let (junit, tap) = regression_ci_documents(&receipt, &cases).unwrap();
     assert!(junit.contains("tests=\"1\" failures=\"0\" errors=\"1\""));
     assert!(tap.contains("not ok 1 - coverage::no_comparable_targets"));
     assert!(xml_escape("illegal\u{1}control").is_err());
     assert_eq!(xml_escape("safe < value").unwrap(), "safe &lt; value");
 
+    // A run of several points names the point of each case.
     let source = AnalysisInstanceId::new();
-    let checks = [RegressionCheck {
-        target: crate::state::RegressionTargetSelector {
-            source_domain: crate::state::AnalysisResultSourceDomain::ManualDeck,
-            source_instance_id: source,
-            kind: crate::state::RegressionTargetKind::Measurement,
-            name: "gain".to_owned(),
-            occurrence: 2,
-        },
+    let target = crate::state::RegressionTargetSelector {
+        source_domain: crate::state::AnalysisResultSourceDomain::ManualDeck,
+        source_instance_id: source,
+        kind: crate::state::RegressionTargetKind::Measurement,
         name: "gain".to_owned(),
-        source_identity: source.to_string(),
-        baseline: 1.0,
-        current: 1.0,
+        occurrence: 2,
+    };
+    let row = ReferenceRow {
+        target: Some(target),
+        point: Some(rspice_results::point_readings::PointPlace {
+            name: Some("SS_hot".to_owned()),
+            kind: rspice_results::point_readings::PointKind::Corner,
+        }),
+        name: "gain".to_owned(),
+        values: Values::Measurement {
+            reference: 1.0,
+            current: 1.0,
+        },
         unit: String::new(),
-    }];
-    let cases = regression_export_cases(
-        &checks,
-        &[RegressionVerdict::Pass {
+        rule: None,
+        verdict: Some(RegressionVerdict::Pass {
             worst_delta: 0.0,
             allowed_delta: 0.0,
-        }],
-        &[],
-        &[],
-        &[],
-        &[],
+        }),
+    };
+    let name = |points: bool| {
+        regression_export_cases(std::slice::from_ref(&row), points)[0]
+            .name
+            .clone()
+    };
+    assert_eq!(
+        name(false),
+        format!("measurement::manual_deck::{source}::gain[2]")
     );
     assert_eq!(
-        cases[0].name,
-        format!("measurement::manual_deck::{source}::gain[2]")
+        name(true),
+        format!("measurement::manual_deck::{source}::gain[2]::SS_hot")
     );
 }
 
@@ -783,7 +799,7 @@ fn comparison_window_parser_is_unit_safe_and_fail_closed() {
 }
 
 #[test]
-fn tolerance_digest_is_order_independent_and_receipts_fail_on_contract_mismatch() {
+fn tolerance_digest_is_order_independent_and_a_receipt_names_what_a_run_holds() {
     let target = |name: &str| crate::state::RegressionTargetSelector {
         source_domain: crate::state::AnalysisResultSourceDomain::SimulationPlan,
         source_instance_id: AnalysisInstanceId::from_namespace(
@@ -813,90 +829,20 @@ fn tolerance_digest_is_order_independent_and_receipts_fail_on_contract_mismatch(
     let changed_digest = regression_tolerance_digest(&[first, second]);
     assert_ne!(digest, changed_digest);
 
-    let plan_id = crate::product::SimulationPlanId::new();
-    let source_id = AnalysisInstanceId::new();
-    let baseline = sealed_run(
-        1,
-        plan_id,
-        source_id,
+    let mut run = sealed_run(
         2,
-        AnalysisResult::new(1, AnalysisType::Ac, "baseline")
-            .with_measurements(vec![rspice_core::MeasureResult::success("gain", 1.0)]),
-    );
-    let mut candidate = sealed_run(
-        2,
-        plan_id,
-        source_id,
+        crate::product::SimulationPlanId::new(),
+        AnalysisInstanceId::new(),
         2,
         AnalysisResult::new(1, AnalysisType::Ac, "candidate")
             .with_measurements(vec![rspice_core::MeasureResult::success("gain", 1.0)]),
     );
-    let baseline_seal = regression_run_seal(&baseline).unwrap();
-    let candidate_seal = regression_run_seal(&candidate).unwrap();
-    let receipt = super::super::super::state::RegressionComparisonReceipt {
-        plan_id,
-        plan_revision: ObjectRevision::INITIAL,
-        tolerance_digest: digest,
-        baseline_run: baseline.run_id,
-        candidate_run: candidate.run_id,
-        baseline_dataset: baseline.dataset_id,
-        candidate_dataset: candidate.dataset_id,
-        baseline_content_digest: baseline_seal.content_digest,
-        candidate_content_digest: candidate_seal.content_digest,
-        baseline_authority_digest: baseline_seal.authority_digest,
-        candidate_authority_digest: candidate_seal.authority_digest,
-        aligned_checks: 2,
-        aligned_waveforms: 0,
-        changed_checks: 1,
-        passed_checks: 2,
-        failed_checks: 0,
-        passed_waveforms: 0,
-        failed_waveforms: 0,
-        unconfigured_targets: 0,
-        unevaluated_targets: 0,
-    };
-    assert!(regression_receipt_matches_contract(
-        &receipt,
-        plan_id,
-        ObjectRevision::INITIAL,
-        digest,
-        &baseline,
-        &candidate,
-    ));
-    assert!(!regression_receipt_matches_contract(
-        &receipt,
-        crate::product::SimulationPlanId::new(),
-        ObjectRevision::INITIAL,
-        digest,
-        &baseline,
-        &candidate,
-    ));
-    assert!(!regression_receipt_matches_contract(
-        &receipt,
-        plan_id,
-        ObjectRevision::new(2).unwrap(),
-        digest,
-        &baseline,
-        &candidate,
-    ));
-    assert!(!regression_receipt_matches_contract(
-        &receipt,
-        plan_id,
-        ObjectRevision::INITIAL,
-        changed_digest,
-        &baseline,
-        &candidate,
-    ));
-
-    candidate.analyses[0].measurements[0].value = Some(1.25);
-    assert!(!regression_receipt_matches_contract(
-        &receipt,
-        plan_id,
-        ObjectRevision::INITIAL,
-        digest,
-        &baseline,
-        &candidate,
-    ));
+    let before = regression_run_seal(&run).unwrap();
+    assert_eq!(before, regression_run_seal(&run).unwrap());
+    run.analyses[0].measurements[0].value = Some(1.25);
+    let after = regression_run_seal(&run).unwrap();
+    assert_ne!(before.content_digest, after.content_digest);
+    assert_eq!(before.authority_digest, after.authority_digest);
 }
 
 /// Verify must not judge a dataset the studio refuses.

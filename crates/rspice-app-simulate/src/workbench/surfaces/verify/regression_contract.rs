@@ -1,14 +1,13 @@
-//! What a locked baseline promises, and how a run is judged against it.
+//! What a locked reference promises: which runs may be one, the tolerances a
+//! run is judged against it by, and the documents that record the outcome.
 //!
-//! A regression verdict is only meaningful if the baseline it cites cannot
-//! have moved underneath it, so every check is anchored to a content digest of
-//! the baseline run and the tolerance rule in force at comparison time.  A
-//! target whose rule has been deleted, whose waveform is unusable, or whose
-//! receipt no longer matches the contract is reported as a coverage gap — it
-//! is never quietly scored as a pass.
+//! An exported verdict is only meaningful if the reference it cites cannot
+//! have moved underneath it, so the documents name both runs by a digest of
+//! what they hold and of what they were made from, and the tolerances by a
+//! digest of theirs.
 
+use super::reference_rows::{ReferenceRow, RegressionVerdict, Values, share_a_target};
 use super::*;
-use rspice_results::waveform::{BEING_READ, HeldColumn};
 
 pub(super) fn active_regression_specification_policy(
     model: &Model,
@@ -31,427 +30,54 @@ pub(super) const fn regression_requires_waveforms(
     )
 }
 
-pub(super) fn regression_coverage_issues_for_policy(
-    baseline: &crate::state::SimulationRun,
-    current: &crate::state::SimulationRun,
-    rules: &[crate::state::RegressionToleranceRule],
-    policy: crate::state::RegressionSpecificationPolicy,
-) -> Vec<RegressionCoverageIssue> {
-    let mut issues = regression_coverage_issues(baseline, current, rules);
-    if !regression_requires_waveforms(policy) {
-        issues.retain(|issue| {
-            issue
-                .target
-                .as_ref()
-                .is_none_or(|target| target.kind == crate::state::RegressionTargetKind::Measurement)
-        });
-    }
-    issues
+/// Why the run read now is held against no reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NoPair {
+    /// No run is read.
+    NoRun,
+    /// The test names no reference.
+    NoReference,
+    /// One of the two cannot be compared: why, as a sentence that names it.
+    Because(String),
 }
 
-pub(super) fn orphaned_regression_targets(
-    issues: &[RegressionCoverageIssue],
-) -> Vec<crate::state::RegressionTargetSelector> {
-    issues
-        .iter()
-        .filter(|issue| issue.detail == "persisted tolerance target is absent from both datasets")
-        .filter_map(|issue| issue.target.clone())
-        .collect()
-}
-
-/// A waveform's columns as the reader service holds them: its axis and values, and its complex
-/// parts when it has them.
-#[derive(Debug)]
-pub(super) struct HeldWaveform {
-    pub(super) x: HeldColumn,
-    pub(super) y: HeldColumn,
-    pub(super) complex: Option<(HeldColumn, HeldColumn)>,
-}
-
-/// Every column of `waveform`, asked of the reader service whole: a stored waveform is read off
-/// the frame, and on the thread that draws the window says [`BEING_READ`] until it has arrived,
-/// in place of a verdict, until the comparison is built again with it.
-pub(super) fn held_waveform(
-    waveform: &crate::state::RetainedTrace,
-) -> Result<HeldWaveform, String> {
-    fn held(values: &rspice_results::waveform::WaveformValues) -> Result<HeldColumn, String> {
-        values.fetch_whole_or_wait().into_result()
-    }
-    Ok(HeldWaveform {
-        x: held(&waveform.x)?,
-        y: held(&waveform.y)?,
-        complex: match &waveform.complex {
-            Some(complex) => Some((held(&complex.real)?, held(&complex.imag)?)),
-            None => None,
-        },
-    })
-}
-
-/// Whether any column of either run's waveforms is still being read for the comparison.
-pub(super) fn regression_reads_pending(
-    baseline: &crate::state::SimulationRun,
-    current: &crate::state::SimulationRun,
-) -> bool {
-    [baseline, current]
-        .into_iter()
-        .flat_map(|run| run.analyses.iter())
-        .flat_map(|analysis| analysis.waveforms.iter())
-        .any(|waveform| held_waveform(waveform).is_err_and(|why| why == BEING_READ))
-}
-
-pub(super) fn validate_regression_waveform_data(
-    waveform: &crate::state::RetainedTrace,
-) -> Result<(), String> {
-    if waveform.x.len() != waveform.y.len() {
-        return Err(format!(
-            "axis/value length mismatch ({} x values, {} y values)",
-            waveform.x.len(),
-            waveform.y.len()
-        ));
-    }
-    if waveform.x.is_empty() {
-        return Err("waveform contains no samples".to_owned());
-    }
-    validate_held_waveform(&held_waveform(waveform)?)
-}
-
-/// The sample checks of [`validate_regression_waveform_data`], over the columns as held.
-pub(super) fn validate_held_waveform(waveform: &HeldWaveform) -> Result<(), String> {
-    if !strictly_increasing_finite_values(&waveform.x) {
-        return Err("waveform axis is not finite and strictly increasing".to_owned());
-    }
-    if waveform.y.iter().any(|value| !value.is_finite()) {
-        return Err("waveform contains a non-finite value".to_owned());
-    }
-    if let Some((real, imag)) = &waveform.complex
-        && (real.len() != waveform.x.len()
-            || imag.len() != waveform.x.len()
-            || real
-                .iter()
-                .chain(imag.iter())
-                .any(|value| !value.is_finite()))
-    {
-        return Err("complex waveform components are incomplete or non-finite".to_owned());
-    }
-    Ok(())
-}
-
-pub(super) fn regression_target_observations(
-    run: &crate::state::SimulationRun,
-) -> Vec<RegressionTargetObservation> {
-    let mut observations = Vec::new();
-    for analysis in &run.analyses {
-        let Some(provenance) = analysis.provenance.as_ref() else {
-            continue;
-        };
-        for (index, measurement) in analysis.measurements.iter().enumerate() {
-            let occurrence = analysis.measurements[..index]
-                .iter()
-                .filter(|prior| prior.name.eq_ignore_ascii_case(&measurement.name))
-                .count();
-            let Ok(occurrence) = u32::try_from(occurrence) else {
-                continue;
-            };
-            observations.push(RegressionTargetObservation {
-                target: crate::state::RegressionTargetSelector {
-                    source_domain: provenance.source_domain(),
-                    source_instance_id: provenance.source_instance_id(),
-                    kind: crate::state::RegressionTargetKind::Measurement,
-                    name: measurement.name.to_ascii_lowercase(),
-                    occurrence,
-                },
-                validation_error: match measurement.value {
-                    Some(value) if value.is_finite() => None,
-                    Some(_) => Some("measurement value is non-finite".to_owned()),
-                    None => Some(format!(
-                        "measurement has no numeric value{}",
-                        measurement
-                            .error
-                            .as_deref()
-                            .map_or_else(String::new, |error| format!(": {error}"))
-                    )),
-                },
-            });
-        }
-        for (index, waveform) in analysis.waveforms.iter().enumerate() {
-            let occurrence = analysis.waveforms[..index]
-                .iter()
-                .filter(|prior| prior.name.eq_ignore_ascii_case(&waveform.name))
-                .count();
-            let Ok(occurrence) = u32::try_from(occurrence) else {
-                continue;
-            };
-            observations.push(RegressionTargetObservation {
-                target: crate::state::RegressionTargetSelector {
-                    source_domain: provenance.source_domain(),
-                    source_instance_id: provenance.source_instance_id(),
-                    kind: crate::state::RegressionTargetKind::Waveform,
-                    name: waveform.name.to_ascii_lowercase(),
-                    occurrence,
-                },
-                validation_error: validate_regression_waveform_data(waveform).err(),
-            });
-        }
-    }
-    observations
-}
-
-pub(super) fn regression_coverage_issues(
-    baseline: &crate::state::SimulationRun,
-    current: &crate::state::SimulationRun,
-    rules: &[crate::state::RegressionToleranceRule],
-) -> Vec<RegressionCoverageIssue> {
-    let baseline_observations = regression_target_observations(baseline);
-    let current_observations = regression_target_observations(current);
-    let mut targets = baseline_observations
-        .iter()
-        .chain(&current_observations)
-        .map(|observation| observation.target.clone())
-        .chain(rules.iter().map(|rule| rule.target.clone()))
-        .collect::<Vec<_>>();
-    targets.sort_by(|left, right| {
-        let domain = |domain| match domain {
-            crate::state::AnalysisResultSourceDomain::SimulationPlan => 0,
-            crate::state::AnalysisResultSourceDomain::ManualDeck => 1,
-            crate::state::AnalysisResultSourceDomain::LegacyUnclassified => 2,
-        };
-        domain(left.source_domain)
-            .cmp(&domain(right.source_domain))
-            .then_with(|| {
-                left.source_instance_id
-                    .as_uuid()
-                    .as_bytes()
-                    .cmp(right.source_instance_id.as_uuid().as_bytes())
-            })
-            .then_with(|| left.name.cmp(&right.name))
-            .then_with(|| left.occurrence.cmp(&right.occurrence))
-            .then_with(|| {
-                let kind = |kind| match kind {
-                    crate::state::RegressionTargetKind::Measurement => 0,
-                    crate::state::RegressionTargetKind::Waveform => 1,
-                };
-                kind(left.kind).cmp(&kind(right.kind))
-            })
-    });
-    targets.dedup();
-
-    let mut issues = Vec::new();
-    for target in targets {
-        let baseline_observation = baseline_observations
-            .iter()
-            .find(|observation| observation.target == target);
-        let current_observation = current_observations
-            .iter()
-            .find(|observation| observation.target == target);
-        let kind = match target.kind {
-            crate::state::RegressionTargetKind::Measurement => "measurement",
-            crate::state::RegressionTargetKind::Waveform => "waveform",
-        };
-        let detail = match (baseline_observation, current_observation) {
-            (None, None) => {
-                Some("persisted tolerance target is absent from both datasets".to_owned())
-            }
-            (None, Some(_)) => Some("target is present only in the candidate dataset".to_owned()),
-            (Some(_), None) => Some("target is missing from the candidate dataset".to_owned()),
-            (Some(baseline), Some(current)) => baseline
-                .validation_error
-                .as_ref()
-                .map(|error| format!("baseline results are invalid: {error}"))
-                .or_else(|| {
-                    current
-                        .validation_error
-                        .as_ref()
-                        .map(|error| format!("candidate results are invalid: {error}"))
-                }),
-        };
-        if let Some(detail) = detail {
-            issues.push(RegressionCoverageIssue {
-                target: Some(target.clone()),
-                label: format!("{kind} · {} [{}]", target.name, target.occurrence),
-                detail,
-            });
-        }
-    }
-
-    let analysis_keys = |run: &crate::state::SimulationRun| {
-        run.analyses
-            .iter()
-            .filter_map(|analysis| analysis.provenance.as_ref())
-            .map(|provenance| (provenance.source_domain(), provenance.source_instance_id()))
-            .collect::<Vec<_>>()
-    };
-    let baseline_analyses = analysis_keys(baseline);
-    let current_analyses = analysis_keys(current);
-    for (domain, id) in baseline_analyses
-        .iter()
-        .chain(&current_analyses)
-        .copied()
-        .collect::<Vec<_>>()
-    {
-        let in_baseline = baseline_analyses.contains(&(domain, id));
-        let in_current = current_analyses.contains(&(domain, id));
-        if in_baseline != in_current
-            && !issues.iter().any(|issue| {
-                issue.target.as_ref().is_some_and(|target| {
-                    target.source_domain == domain && target.source_instance_id == id
-                })
-            })
-        {
-            let name = baseline
-                .analyses
-                .iter()
-                .chain(&current.analyses)
-                .find(|analysis| {
-                    analysis.provenance.as_ref().is_some_and(|provenance| {
-                        provenance.source_domain() == domain
-                            && provenance.source_instance_id() == id
-                    })
-                })
-                .map_or("an analysis", |analysis| analysis.label.as_str());
-            issues.push(RegressionCoverageIssue {
-                target: None,
-                label: format!("analysis · {name}"),
-                detail: if in_baseline {
-                    "analysis is missing from the candidate dataset".to_owned()
-                } else {
-                    "analysis is present only in the candidate dataset".to_owned()
-                },
-            });
-        }
-    }
-    issues
-}
-
-impl RegressionCheck {
-    pub(super) fn delta(&self) -> f64 {
-        self.current - self.baseline
-    }
-
-    pub(super) fn changed(&self) -> bool {
-        self.current.to_bits() != self.baseline.to_bits()
-    }
-}
-
-pub(super) fn derive_regression_checks(
-    baseline: &crate::state::SimulationRun,
-    current: &crate::state::SimulationRun,
-) -> Vec<RegressionCheck> {
-    let mut checks = Vec::new();
-    for baseline_analysis in baseline
-        .analyses
-        .iter()
-        .filter(|analysis| verified_analysis(analysis))
-    {
-        let baseline_provenance = baseline_analysis
-            .provenance
-            .as_ref()
-            .expect("verified analyses retain provenance");
-        let Some(current_analysis) = current.analyses.iter().find(|analysis| {
-            verified_analysis(analysis)
-                && analysis.provenance.as_ref().is_some_and(|provenance| {
-                    provenance.source_domain() == baseline_provenance.source_domain()
-                        && provenance.source_instance_id()
-                            == baseline_provenance.source_instance_id()
-                })
-        }) else {
-            continue;
-        };
-        let current_provenance = current_analysis
-            .provenance
-            .as_ref()
-            .expect("verified analyses retain provenance");
-        for (index, baseline_measurement) in baseline_analysis.measurements.iter().enumerate() {
-            let name = baseline_measurement.name.to_ascii_lowercase();
-            let occurrence = baseline_analysis.measurements[..index]
-                .iter()
-                .filter(|measurement| measurement.name.eq_ignore_ascii_case(&name))
-                .count();
-            let Some(current_measurement) = current_analysis
-                .measurements
-                .iter()
-                .filter(|measurement| measurement.name.eq_ignore_ascii_case(&name))
-                .nth(occurrence)
-            else {
-                continue;
-            };
-            let Some(baseline_value) = baseline_measurement.value.filter(|value| value.is_finite())
-            else {
-                continue;
-            };
-            let Some(current_value) = current_measurement.value.filter(|value| value.is_finite())
-            else {
-                continue;
-            };
-            let Ok(occurrence) = u32::try_from(occurrence) else {
-                continue;
-            };
-            // The unit the producer stated the value in, the current run's
-            // first; a measurement that states none is shown bare.
-            let unit = [current_measurement, baseline_measurement]
-                .into_iter()
-                .find_map(|measurement| {
-                    measurement
-                        .units
-                        .as_ref()
-                        .and_then(|units| units.value.symbol())
-                })
-                .unwrap_or_default()
-                .to_owned();
-            checks.push(RegressionCheck {
-                target: crate::state::RegressionTargetSelector {
-                    source_domain: baseline_provenance.source_domain(),
-                    source_instance_id: baseline_provenance.source_instance_id(),
-                    kind: crate::state::RegressionTargetKind::Measurement,
-                    name: name.clone(),
-                    occurrence,
-                },
-                name,
-                source_identity: format!(
-                    "{} · {} → {}",
-                    baseline_provenance.source_instance_id(),
-                    baseline_provenance.source_revision().get(),
-                    current_provenance.source_revision().get()
-                ),
-                baseline: baseline_value,
-                current: current_value,
-                unit,
-            });
-        }
-    }
-    checks.sort_by(|left, right| {
-        left.name
-            .cmp(&right.name)
-            .then_with(|| left.source_identity.cmp(&right.source_identity))
-    });
-    checks
-}
-
+/// The reference of the open test and the run read now, where the two can be
+/// compared.
 pub(super) fn regression_run_pair<'m>(
     model: &'m Model,
     simulate: &SimulateState,
-) -> Option<(
-    &'m crate::state::SimulationRun,
-    &'m crate::state::SimulationRun,
-)> {
+) -> Result<
+    (
+        &'m crate::state::SimulationRun,
+        &'m crate::state::SimulationRun,
+    ),
+    NoPair,
+> {
+    let current = model.simulation.active_run().ok_or(NoPair::NoRun)?;
     let plan_id = model
         .sim_setup
         .analysis_plan
         .as_ref()
-        .map(crate::simulation::plan::SimulationPlan::id)?;
-    let current = model.simulation.active_run()?;
-    validate_regression_run_for_plan(current, plan_id).ok()?;
-    let selected = active_regression_baseline(model, simulate).and_then(|id| {
-        model
-            .simulation
-            .retained
-            .runs
-            .iter()
-            .find(|run| run.run_id == id)
-    });
-    let baseline = selected?;
-    (baseline.run_id != current.run_id
-        && validate_regression_run_for_plan(baseline, plan_id).is_ok())
-    .then_some((baseline, current))
+        .map(crate::simulation::plan::SimulationPlan::id)
+        .ok_or_else(|| NoPair::Because("No test is open.".to_owned()))?;
+    validate_regression_run_for_plan(current, plan_id).map_err(NoPair::Because)?;
+    let chosen = active_regression_baseline(model, simulate).ok_or(NoPair::NoReference)?;
+    if chosen == current.run_id {
+        return Err(NoPair::Because(format!(
+            "Run {} is the reference. Select a later run to compare it with.",
+            current.id
+        )));
+    }
+    let reference = model
+        .simulation
+        .retained
+        .run_by_stable_id(chosen)
+        .ok_or_else(|| {
+            NoPair::Because("The reference run was deleted. Choose another.".to_owned())
+        })?;
+    validate_regression_run_for_plan(reference, plan_id)
+        .map_err(|why| NoPair::Because(format!("{why} It is the reference; choose another.")))?;
+    Ok((reference, current))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -593,35 +219,40 @@ fn digest_samples(digest: &mut Sha256, values: &rspice_results::waveform::Wavefo
     }
 }
 
+/// The receipt of a run that has every result it was to have, or why the
+/// run cannot be compared, as a sentence that names it.
 pub(super) fn validate_regression_run(
     run: &crate::state::SimulationRun,
 ) -> Result<&crate::state::PreparedRunReceipt, String> {
-    let receipt = run
-        .prepared_receipt()
-        .ok_or_else(|| "this run cannot be compared; run the test again".to_owned())?;
-    run.validate_provenance()?;
-    if run.analyses.len() != receipt.tasks().len() {
-        return Err(format!(
-            "dataset is incomplete: {} of {} tasks produced results",
-            run.analyses.len(),
-            receipt.tasks().len()
-        ));
-    }
-    if let Some((index, analysis)) = run
+    let number = run.id;
+    let receipt = run.prepared_receipt().ok_or_else(|| {
+        format!("Run {number} did not record what it was to solve, so it cannot be compared.")
+    })?;
+    let failed = run
         .analyses
         .iter()
-        .enumerate()
-        .find(|(_, analysis)| !analysis.success)
-    {
-        return Err(format!(
-            "dataset task {} did not complete successfully: {}",
-            index + 1,
-            analysis
-                .error_message
-                .as_deref()
-                .unwrap_or("no failure detail retained")
-        ));
+        .filter(|analysis| !analysis.success && !analysis.is_live_partial())
+        .count();
+    let planned = receipt.tasks().len();
+    if failed > 0 {
+        return Err(if failed == planned {
+            format!("Run {number} failed.")
+        } else {
+            format!("Run {number} failed at {failed} of its {planned} analyses.")
+        });
     }
+    if !run.unrun_solves().is_empty() {
+        return Err(if run.lifecycle.is_terminal() {
+            format!(
+                "Run {number} is incomplete: it has {} of its {planned} results.",
+                run.analyses.len(),
+            )
+        } else {
+            format!("Run {number} has not finished.")
+        });
+    }
+    run.validate_provenance()
+        .map_err(|why| format!("The record of Run {number} is damaged: {why}."))?;
     Ok(receipt)
 }
 
@@ -633,22 +264,23 @@ pub(super) fn validate_regression_run_for_plan(
     run: &crate::state::SimulationRun,
     plan_id: crate::product::SimulationPlanId,
 ) -> Result<&crate::state::PreparedRunReceipt, String> {
-    let receipt = validate_regression_run(run)?;
-    if receipt.source_domain() != crate::state::AnalysisResultSourceDomain::SimulationPlan
-        || receipt.simulation_plan_id() != Some(plan_id)
-    {
-        return Err(format!(
-            "this run comes from {}, not from the open test",
-            match receipt.source_domain() {
-                crate::state::AnalysisResultSourceDomain::SimulationPlan => "another test",
-                crate::state::AnalysisResultSourceDomain::ManualDeck => "a deck",
-                crate::state::AnalysisResultSourceDomain::LegacyUnclassified => {
-                    "an older project"
-                }
+    use crate::state::AnalysisResultSourceDomain;
+    if let Some(receipt) = run.prepared_receipt() {
+        let of = match receipt.source_domain() {
+            AnalysisResultSourceDomain::SimulationPlan
+                if receipt.simulation_plan_id() == Some(plan_id) =>
+            {
+                None
             }
-        ));
+            AnalysisResultSourceDomain::SimulationPlan => Some("belongs to another test"),
+            AnalysisResultSourceDomain::ManualDeck => Some("is of a deck, not of the open test"),
+            AnalysisResultSourceDomain::LegacyUnclassified => Some("comes from an older project"),
+        };
+        if let Some(of) = of {
+            return Err(format!("Run {} {of}.", run.id));
+        }
     }
-    Ok(receipt)
+    validate_regression_run(run)
 }
 
 pub(super) fn regression_run_seal(
@@ -681,9 +313,10 @@ pub(super) fn active_regression_baseline(
 /// Whether the active plan can take `run_id` as its regression baseline
 /// against the active run, and that plan when it can: the run is retained,
 /// it and the active run are complete runs of the plan, they are two runs,
-/// and they share a measurement or a waveform to compare. The baseline
+/// and they share a measurement or a waveform to compare. It is asked of what
+/// is in memory, for the samples of either may still be read. The baseline
 /// picker offers exactly the runs this accepts; a commit refuses the rest
-/// with its reason.
+/// with its reason, a sentence.
 pub(super) fn regression_baseline_eligibility(
     model: &Model,
     run_id: crate::product::RunId,
@@ -693,32 +326,26 @@ pub(super) fn regression_baseline_eligibility(
         .analysis_plan
         .as_ref()
         .map(crate::simulation::plan::SimulationPlan::id)
-        .ok_or_else(|| "no test is open".to_owned())?;
+        .ok_or("No test is open.")?;
     let selected = model
         .simulation
         .retained
-        .runs
-        .iter()
-        .find(|run| run.run_id == run_id)
-        .ok_or_else(|| format!("retained run {run_id} no longer exists"))?;
-    validate_regression_run_for_plan(selected, plan_id)
-        .map_err(|error| format!("retained run {run_id} is not an eligible baseline: {error}"))?;
+        .run_by_stable_id(run_id)
+        .ok_or("That run is no longer in the project.")?;
+    validate_regression_run_for_plan(selected, plan_id)?;
     let candidate = model
         .simulation
         .active_run()
-        .ok_or_else(|| "no active candidate dataset is selected".to_owned())?;
-    validate_regression_run_for_plan(candidate, plan_id)
-        .map_err(|error| format!("active candidate dataset is not complete: {error}"))?;
+        .ok_or("No run is selected to compare it with.")?;
+    validate_regression_run_for_plan(candidate, plan_id)?;
     if candidate.run_id == run_id {
-        return Err("the active candidate cannot also be its own baseline".to_owned());
+        return Err(format!("Run {} cannot be its own reference.", candidate.id));
     }
-    if derive_regression_checks(selected, candidate).is_empty()
-        && regression_waveform_pairs(selected, candidate).is_empty()
-    {
-        return Err(
-            "baseline and candidate contain no common valid measurement or waveform target"
-                .to_owned(),
-        );
+    if !share_a_target(selected, candidate) {
+        return Err(format!(
+            "Run {} and Run {} share no measurement or waveform.",
+            selected.id, candidate.id
+        ));
     }
     Ok(plan_id)
 }
@@ -737,13 +364,11 @@ pub(super) fn commit_regression_baseline(
         .ensure_active_plan_data(plan_id)
         .regression_baseline_run = Some(run_id);
     if !simulation.set_run_retention(run_id, crate::state::RunRetention::GoldenBaseline) {
-        return Err(format!(
-            "run {run_id} was removed before it became the reference; choose another run"
-        ));
+        return Err("That run is no longer in the project.".to_owned());
     }
     setup
         .commit_active_plan_configuration_change(format!("chose run {run_id} as the reference"))
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| format!("{error}."))?;
     cx.model.workspace = workspace;
     cx.model.sim_setup = setup;
     cx.model.simulation = simulation;
@@ -1054,196 +679,42 @@ pub(super) fn remove_orphaned_regression_rules(
     Ok(removed)
 }
 
-/// One run compared against its reference under the plan's tolerances: every
-/// measurement and waveform the two share, each one's verdict, and what could
-/// not be compared.
-pub(super) struct RegressionComparison<'a> {
-    pub(super) checks: Vec<RegressionCheck>,
-    pub(super) check_verdicts: Vec<RegressionVerdict>,
-    pub(super) waveforms: Vec<RegressionWaveformPair<'a>>,
-    pub(super) waveform_verdicts: Vec<RegressionVerdict>,
-    pub(super) coverage_issues: Vec<RegressionCoverageIssue>,
+/// What an exported comparison is of: the test's revision and tolerances, and
+/// both runs by what they hold and what they were made from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct RegressionReceipt {
+    pub(super) plan_id: crate::product::SimulationPlanId,
+    pub(super) plan_revision: crate::product::ObjectRevision,
+    pub(super) tolerance_digest: crate::product::ContentDigest,
+    pub(super) baseline_run: crate::product::RunId,
+    pub(super) candidate_run: crate::product::RunId,
+    pub(super) baseline_dataset: crate::product::DatasetId,
+    pub(super) candidate_dataset: crate::product::DatasetId,
+    pub(super) baseline: RegressionRunSeal,
+    pub(super) candidate: RegressionRunSeal,
 }
 
-/// Compare `current` against `baseline` under `rules`; the waveforms only
-/// when the plan's policy compares them.
-pub(super) fn compare_regression_runs<'a>(
-    baseline: &'a crate::state::SimulationRun,
-    current: &'a crate::state::SimulationRun,
-    rules: &[crate::state::RegressionToleranceRule],
-    policy: crate::state::RegressionSpecificationPolicy,
-) -> RegressionComparison<'a> {
-    let checks = derive_regression_checks(baseline, current);
-    let waveforms = if regression_requires_waveforms(policy) {
-        regression_waveform_pairs(baseline, current)
-    } else {
-        Vec::new()
-    };
-    let check_verdicts = checks
-        .iter()
-        .map(|check| evaluate_regression_check(check, regression_rule(rules, &check.target)))
-        .collect();
-    let waveform_verdicts = waveforms
-        .iter()
-        .map(|pair| evaluate_regression_waveform(pair, regression_rule(rules, &pair.target)))
-        .collect();
-    RegressionComparison {
-        checks,
-        check_verdicts,
-        waveform_verdicts,
-        waveforms,
-        coverage_issues: regression_coverage_issues_for_policy(baseline, current, rules, policy),
-    }
-}
-
-impl RegressionComparison<'_> {
-    /// The receipt of this comparison: the plan revision and tolerances it
-    /// was made under, both runs sealed by their content and authority, and
-    /// how it came out.
-    pub(super) fn receipt(
-        &self,
-        plan_id: crate::product::SimulationPlanId,
-        plan_revision: crate::product::ObjectRevision,
+impl RegressionReceipt {
+    /// The receipt of `current` held against `reference` under `rules`, the
+    /// tolerances of `plan`.
+    pub(super) fn of(
+        plan: &crate::simulation::plan::SimulationPlan,
         rules: &[crate::state::RegressionToleranceRule],
-        baseline: &crate::state::SimulationRun,
+        reference: &crate::state::SimulationRun,
         current: &crate::state::SimulationRun,
-    ) -> Result<super::super::super::state::RegressionComparisonReceipt, String> {
-        let baseline_seal = regression_run_seal(baseline)?;
-        let candidate_seal = regression_run_seal(current)?;
-        let count = |verdicts: &[RegressionVerdict], keep: fn(&RegressionVerdict) -> bool| {
-            verdicts.iter().filter(|verdict| keep(verdict)).count()
-        };
-        let both = |keep: fn(&RegressionVerdict) -> bool| {
-            count(&self.check_verdicts, keep) + count(&self.waveform_verdicts, keep)
-        };
-        Ok(super::super::super::state::RegressionComparisonReceipt {
-            plan_id,
-            plan_revision,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            plan_id: plan.id(),
+            plan_revision: plan.revision(),
             tolerance_digest: regression_tolerance_digest(rules),
-            baseline_run: baseline.run_id,
+            baseline_run: reference.run_id,
             candidate_run: current.run_id,
-            baseline_dataset: baseline.dataset_id,
+            baseline_dataset: reference.dataset_id,
             candidate_dataset: current.dataset_id,
-            baseline_content_digest: baseline_seal.content_digest,
-            candidate_content_digest: candidate_seal.content_digest,
-            baseline_authority_digest: baseline_seal.authority_digest,
-            candidate_authority_digest: candidate_seal.authority_digest,
-            aligned_checks: self.checks.len(),
-            aligned_waveforms: self.waveforms.len(),
-            changed_checks: self.checks.iter().filter(|check| check.changed()).count(),
-            passed_checks: count(&self.check_verdicts, RegressionVerdict::passed),
-            failed_checks: count(&self.check_verdicts, RegressionVerdict::failed),
-            passed_waveforms: count(&self.waveform_verdicts, RegressionVerdict::passed),
-            failed_waveforms: count(&self.waveform_verdicts, RegressionVerdict::failed),
-            unconfigured_targets: both(|verdict| {
-                matches!(verdict, RegressionVerdict::NotConfigured)
-            }),
-            unevaluated_targets: both(|verdict| {
-                matches!(verdict, RegressionVerdict::NotEvaluated(_))
-            }) + self.coverage_issues.len(),
+            baseline: regression_run_seal(reference)?,
+            candidate: regression_run_seal(current)?,
         })
     }
-
-    /// The comparison as the cases the CI documents list, each quoting the
-    /// tolerance it was judged by.
-    pub(super) fn export_cases(
-        &self,
-        rules: &[crate::state::RegressionToleranceRule],
-    ) -> Vec<RegressionExportCase> {
-        regression_export_cases(
-            &self.checks,
-            &self.check_verdicts,
-            &self.waveforms,
-            &self.waveform_verdicts,
-            &self.coverage_issues,
-            rules,
-        )
-    }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct RegressionWaveformPair<'a> {
-    pub(super) target: crate::state::RegressionTargetSelector,
-    pub(super) baseline: &'a crate::state::RetainedTrace,
-    pub(super) current: &'a crate::state::RetainedTrace,
-    /// The unit of the axis the current run was swept over, where it states
-    /// one.
-    pub(super) coordinate_unit: Option<&'a str>,
-}
-
-pub(super) fn regression_waveform_pairs<'a>(
-    baseline: &'a crate::state::SimulationRun,
-    current: &'a crate::state::SimulationRun,
-) -> Vec<RegressionWaveformPair<'a>> {
-    let mut aligned = Vec::new();
-    for baseline_analysis in baseline
-        .analyses
-        .iter()
-        .filter(|analysis| verified_analysis(analysis))
-    {
-        let baseline_provenance = baseline_analysis
-            .provenance
-            .as_ref()
-            .expect("verified analyses retain provenance");
-        let Some(current_analysis) = current.analyses.iter().find(|analysis| {
-            verified_analysis(analysis)
-                && analysis.provenance.as_ref().is_some_and(|provenance| {
-                    provenance.source_domain() == baseline_provenance.source_domain()
-                        && provenance.source_instance_id()
-                            == baseline_provenance.source_instance_id()
-                })
-        }) else {
-            continue;
-        };
-        for (index, baseline_waveform) in baseline_analysis.waveforms.iter().enumerate() {
-            let occurrence = baseline_analysis.waveforms[..index]
-                .iter()
-                .filter(|waveform| waveform.name.eq_ignore_ascii_case(&baseline_waveform.name))
-                .count();
-            if let Some(current_waveform) = current_analysis
-                .waveforms
-                .iter()
-                .filter(|waveform| waveform.name.eq_ignore_ascii_case(&baseline_waveform.name))
-                .nth(occurrence)
-                .filter(|waveform| {
-                    validate_regression_waveform_data(baseline_waveform).is_ok()
-                        && validate_regression_waveform_data(waveform).is_ok()
-                })
-            {
-                let Ok(occurrence) = u32::try_from(occurrence) else {
-                    continue;
-                };
-                aligned.push(RegressionWaveformPair {
-                    target: crate::state::RegressionTargetSelector {
-                        source_domain: baseline_provenance.source_domain(),
-                        source_instance_id: baseline_provenance.source_instance_id(),
-                        kind: crate::state::RegressionTargetKind::Waveform,
-                        name: baseline_waveform.name.to_ascii_lowercase(),
-                        occurrence,
-                    },
-                    baseline: baseline_waveform,
-                    current: current_waveform,
-                    coordinate_unit: current_analysis.waveform_coordinate_unit(),
-                });
-            }
-        }
-    }
-    aligned
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum RegressionVerdict {
-    Pass {
-        worst_delta: f64,
-        allowed_delta: f64,
-    },
-    Fail {
-        worst_delta: f64,
-        allowed_delta: f64,
-        detail: String,
-    },
-    NotConfigured,
-    NotEvaluated(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1260,107 +731,93 @@ pub(super) struct RegressionExportCase {
     pub(super) disposition: RegressionExportDisposition,
 }
 
+/// The comparison as the cases the CI documents list, each quoting the
+/// tolerance it was judged by, and the point it is of where the runs solved
+/// several.
 pub(super) fn regression_export_cases(
-    checks: &[RegressionCheck],
-    check_verdicts: &[RegressionVerdict],
-    waveforms: &[RegressionWaveformPair<'_>],
-    waveform_verdicts: &[RegressionVerdict],
-    coverage_issues: &[RegressionCoverageIssue],
-    rules: &[crate::state::RegressionToleranceRule],
+    rows: &[ReferenceRow],
+    points: bool,
 ) -> Vec<RegressionExportCase> {
     let source_domain = |domain| match domain {
         crate::state::AnalysisResultSourceDomain::SimulationPlan => "simulation_plan",
         crate::state::AnalysisResultSourceDomain::ManualDeck => "manual_deck",
         crate::state::AnalysisResultSourceDomain::LegacyUnclassified => "legacy_unclassified",
     };
-    let verdict_case = |name: String,
-                        target: &crate::state::RegressionTargetSelector,
-                        verdict: &RegressionVerdict| {
-        let (disposition, mut detail) = match verdict {
-            RegressionVerdict::Pass {
-                worst_delta,
-                allowed_delta,
-            } => (
-                RegressionExportDisposition::Pass,
-                format!("worst_delta={worst_delta:.17e}; allowed_delta={allowed_delta:.17e}"),
-            ),
-            RegressionVerdict::Fail {
-                worst_delta,
-                allowed_delta,
-                detail,
-            } => (
-                RegressionExportDisposition::Failure,
-                format!(
-                    "{detail}; worst_delta={worst_delta:.17e}; allowed_delta={allowed_delta:.17e}"
-                ),
-            ),
-            RegressionVerdict::NotConfigured => (
-                RegressionExportDisposition::Blocked,
-                "persisted tolerance is not configured".to_owned(),
-            ),
-            RegressionVerdict::NotEvaluated(detail) => {
-                (RegressionExportDisposition::Blocked, detail.clone())
-            }
-        };
-        if let Some(rule) = regression_rule(rules, target) {
-            detail.push_str(&format!("; tolerance={}", format_tolerance_rule(rule)));
-        }
-        RegressionExportCase {
-            name,
-            detail,
-            disposition,
-        }
-    };
-    let mut cases = checks
+    let mut cases = rows
         .iter()
-        .zip(check_verdicts)
-        .map(|(check, verdict)| {
-            verdict_case(
-                format!(
-                    "measurement::{}::{}::{}[{}]",
-                    source_domain(check.target.source_domain),
-                    check.target.source_instance_id,
-                    check.name,
-                    check.target.occurrence
+        .map(|row| {
+            let kind = match row.values {
+                Values::Measurement { .. } => "measurement",
+                Values::Waveform { .. } => "waveform",
+                Values::Gap { .. } => "coverage",
+            };
+            let mut name = match &row.target {
+                Some(target) => format!(
+                    "{kind}::{}::{}::{}[{}]",
+                    source_domain(target.source_domain),
+                    target.source_instance_id,
+                    target.name,
+                    target.occurrence
                 ),
-                &check.target,
-                verdict,
-            )
+                None => format!("{kind}::{}", row.name),
+            };
+            if let Some(point) = row.point_name().filter(|_| points) {
+                name.push_str("::");
+                name.push_str(point);
+            }
+            let deltas = |(worst, allowed): (f64, f64)| {
+                format!("worst_delta={worst:.17e}; allowed_delta={allowed:.17e}")
+            };
+            let (disposition, mut detail) = match (&row.values, &row.verdict) {
+                (Values::Gap { detail, .. }, _)
+                | (_, Some(RegressionVerdict::NotEvaluated(detail))) => {
+                    (RegressionExportDisposition::Blocked, detail.clone())
+                }
+                (
+                    _,
+                    Some(RegressionVerdict::Pass {
+                        worst_delta,
+                        allowed_delta,
+                    }),
+                ) => (
+                    RegressionExportDisposition::Pass,
+                    deltas((*worst_delta, *allowed_delta)),
+                ),
+                (_, Some(RegressionVerdict::Fail { delta, detail })) => (
+                    RegressionExportDisposition::Failure,
+                    match delta {
+                        Some(delta) => format!("{detail} {}", deltas(*delta)),
+                        None => detail.clone(),
+                    },
+                ),
+                (_, Some(RegressionVerdict::NotConfigured)) => (
+                    RegressionExportDisposition::Blocked,
+                    "It has no tolerance.".to_owned(),
+                ),
+                (_, None) => (
+                    RegressionExportDisposition::Blocked,
+                    "It was not compared.".to_owned(),
+                ),
+            };
+            if let Some(rule) = &row.rule {
+                detail.push_str(&format!("; tolerance={}", format_tolerance_rule(rule)));
+            }
+            RegressionExportCase {
+                name,
+                detail,
+                disposition,
+            }
         })
-        .chain(
-            waveforms
-                .iter()
-                .zip(waveform_verdicts)
-                .map(|(pair, verdict)| {
-                    verdict_case(
-                        format!(
-                            "waveform::{}::{}::{}[{}]",
-                            source_domain(pair.target.source_domain),
-                            pair.target.source_instance_id,
-                            pair.target.name,
-                            pair.target.occurrence
-                        ),
-                        &pair.target,
-                        verdict,
-                    )
-                }),
-        )
         .collect::<Vec<_>>();
-    cases.extend(coverage_issues.iter().map(|issue| RegressionExportCase {
-        name: format!("coverage::{}", issue.label),
-        detail: issue.detail.clone(),
-        disposition: RegressionExportDisposition::Blocked,
-    }));
     if cases.is_empty() {
         cases.push(RegressionExportCase {
             name: "coverage::no_comparable_targets".to_owned(),
-            detail: "no comparable governed measurement or waveform target".to_owned(),
+            detail: "The runs share no measurement or waveform.".to_owned(),
             disposition: RegressionExportDisposition::Blocked,
         });
     }
     cases
 }
-
 pub(super) fn xml_escape(value: &str) -> Result<String, String> {
     let mut escaped = String::with_capacity(value.len());
     for character in value.chars() {
@@ -1398,7 +855,7 @@ pub(super) fn tap_text(value: &str) -> String {
 }
 
 pub(super) fn regression_ci_documents(
-    receipt: &super::super::super::state::RegressionComparisonReceipt,
+    receipt: &RegressionReceipt,
     cases: &[RegressionExportCase],
 ) -> Result<(String, String), String> {
     if cases.is_empty() {
@@ -1424,19 +881,19 @@ pub(super) fn regression_ci_documents(
         ("candidate_dataset", receipt.candidate_dataset.to_string()),
         (
             "baseline_content_digest",
-            receipt.baseline_content_digest.to_string(),
+            receipt.baseline.content_digest.to_string(),
         ),
         (
             "candidate_content_digest",
-            receipt.candidate_content_digest.to_string(),
+            receipt.candidate.content_digest.to_string(),
         ),
         (
             "baseline_authority_digest",
-            receipt.baseline_authority_digest.to_string(),
+            receipt.baseline.authority_digest.to_string(),
         ),
         (
             "candidate_authority_digest",
-            receipt.candidate_authority_digest.to_string(),
+            receipt.candidate.authority_digest.to_string(),
         ),
     ];
     let mut junit = format!(
@@ -1486,12 +943,12 @@ pub(super) fn regression_ci_documents(
         receipt.tolerance_digest,
         receipt.baseline_run,
         receipt.baseline_dataset,
-        receipt.baseline_content_digest,
-        receipt.baseline_authority_digest,
+        receipt.baseline.content_digest,
+        receipt.baseline.authority_digest,
         receipt.candidate_run,
         receipt.candidate_dataset,
-        receipt.candidate_content_digest,
-        receipt.candidate_authority_digest,
+        receipt.candidate.content_digest,
+        receipt.candidate.authority_digest,
         cases.len()
     );
     for (index, case) in cases.iter().enumerate() {
@@ -1533,23 +990,6 @@ pub(super) fn export_regression_ci(cx: &mut Cx<'_, SimulateFeature>, junit: &str
     cx.state.verification.action_problem = result
         .err()
         .map(|error| format!("JUnit / TAP export failed: {error}"));
-}
-
-impl RegressionVerdict {
-    pub(super) fn passed(&self) -> bool {
-        matches!(self, Self::Pass { .. })
-    }
-
-    pub(super) fn failed(&self) -> bool {
-        matches!(self, Self::Fail { .. })
-    }
-}
-
-pub(super) fn regression_rule<'a>(
-    rules: &'a [crate::state::RegressionToleranceRule],
-    target: &crate::state::RegressionTargetSelector,
-) -> Option<&'a crate::state::RegressionToleranceRule> {
-    rules.iter().find(|rule| rule.target == *target)
 }
 
 pub(super) fn regression_tolerance_digest(
@@ -1614,271 +1054,4 @@ pub(super) fn regression_tolerance_digest(
         }
     }
     crate::product::ContentDigest::from_bytes(digest.finalize().into())
-}
-
-pub(super) fn regression_receipt_matches_contract(
-    receipt: &super::super::super::state::RegressionComparisonReceipt,
-    plan_id: crate::product::SimulationPlanId,
-    plan_revision: crate::product::ObjectRevision,
-    tolerance_digest: crate::product::ContentDigest,
-    baseline: &crate::state::SimulationRun,
-    candidate: &crate::state::SimulationRun,
-) -> bool {
-    let Ok(baseline_seal) = regression_run_seal(baseline) else {
-        return false;
-    };
-    let Ok(candidate_seal) = regression_run_seal(candidate) else {
-        return false;
-    };
-    receipt.plan_id == plan_id
-        && receipt.plan_revision == plan_revision
-        && receipt.tolerance_digest == tolerance_digest
-        && receipt.baseline_run == baseline.run_id
-        && receipt.candidate_run == candidate.run_id
-        && receipt.baseline_dataset == baseline.dataset_id
-        && receipt.candidate_dataset == candidate.dataset_id
-        && receipt.baseline_content_digest == baseline_seal.content_digest
-        && receipt.candidate_content_digest == candidate_seal.content_digest
-        && receipt.baseline_authority_digest == baseline_seal.authority_digest
-        && receipt.candidate_authority_digest == candidate_seal.authority_digest
-}
-
-pub(super) fn permitted_delta(baseline: f64, rule: &crate::state::RegressionToleranceRule) -> f64 {
-    let relative = rule.relative_tolerance * baseline.abs();
-    match rule.method {
-        crate::state::RegressionComparisonMethod::AbsoluteRelativeEnvelope => {
-            rule.absolute_tolerance + relative
-        }
-        crate::state::RegressionComparisonMethod::PointwiseRelative => {
-            rule.absolute_tolerance.max(relative)
-        }
-    }
-}
-
-pub(super) fn evaluate_regression_check(
-    check: &RegressionCheck,
-    rule: Option<&crate::state::RegressionToleranceRule>,
-) -> RegressionVerdict {
-    let Some(rule) = rule else {
-        return RegressionVerdict::NotConfigured;
-    };
-    if let Err(error) = rule.validate() {
-        return RegressionVerdict::NotEvaluated(error);
-    }
-    let delta = check.delta().abs();
-    let allowed = permitted_delta(check.baseline, rule);
-    if delta <= allowed {
-        RegressionVerdict::Pass {
-            worst_delta: delta,
-            allowed_delta: allowed,
-        }
-    } else {
-        RegressionVerdict::Fail {
-            worst_delta: delta,
-            allowed_delta: allowed,
-            detail: format!("absolute delta {delta:.6e} exceeds {allowed:.6e}"),
-        }
-    }
-}
-
-/// Whether a series is finite and strictly increasing.
-fn strictly_increasing_finite_values(values: &[f64]) -> bool {
-    !values.is_empty()
-        && values.iter().all(|value| value.is_finite())
-        && values.windows(2).all(|pair| pair[0] < pair[1])
-}
-
-pub(super) fn minimum_interpolated_delta(
-    x: &[f64],
-    y: &[f64],
-    baseline_x: f64,
-    baseline_y: f64,
-    skew: f64,
-    _window: Option<crate::state::RegressionComparisonWindow>,
-) -> Option<(f64, f64)> {
-    let left = baseline_x - skew;
-    let right = baseline_x + skew;
-    if left > right {
-        return None;
-    }
-    if x.len() == 1 {
-        return (x[0] >= left && x[0] <= right).then(|| ((y[0] - baseline_y).abs(), y[0]));
-    }
-    let mut best: Option<(f64, f64)> = None;
-    for index in 0..x.len() - 1 {
-        let segment_left = left.max(x[index]);
-        let segment_right = right.min(x[index + 1]);
-        if segment_left > segment_right {
-            continue;
-        }
-        let span = x[index + 1] - x[index];
-        let interpolate = |at: f64| y[index] + (y[index + 1] - y[index]) * ((at - x[index]) / span);
-        for candidate in [segment_left, segment_right] {
-            let matched = interpolate(candidate);
-            let delta = (matched - baseline_y).abs();
-            if best.is_none_or(|(current, _)| delta < current) {
-                best = Some((delta, matched));
-            }
-        }
-        let dy = y[index + 1] - y[index];
-        if dy != 0.0 {
-            let crossing = x[index] + (baseline_y - y[index]) * span / dy;
-            if crossing >= segment_left && crossing <= segment_right {
-                return Some((0.0, baseline_y));
-            }
-        }
-    }
-    best
-}
-
-pub(super) fn interpolate_waveform_at(x: &[f64], y: &[f64], at: f64) -> Option<f64> {
-    let first = *x.first()?;
-    let last = *x.last()?;
-    if !at.is_finite() || at < first || at > last {
-        return None;
-    }
-    match x.binary_search_by(|probe| probe.total_cmp(&at)) {
-        Ok(index) => y.get(index).copied(),
-        Err(upper) if upper > 0 && upper < x.len() => {
-            let lower = upper - 1;
-            let span = x[upper] - x[lower];
-            Some(y[lower] + (y[upper] - y[lower]) * ((at - x[lower]) / span))
-        }
-        Err(_) => None,
-    }
-}
-
-pub(super) fn waveform_evaluation_samples(
-    (x, y): (&[f64], &[f64]),
-    window: Option<crate::state::RegressionComparisonWindow>,
-) -> Result<Vec<(f64, f64)>, String> {
-    let Some(window) = window else {
-        return Ok(x.iter().copied().zip(y.iter().copied()).collect());
-    };
-    let mut samples = vec![window.start, window.end];
-    samples.extend(
-        x.iter()
-            .copied()
-            .filter(|sample| *sample > window.start && *sample < window.end),
-    );
-    samples.sort_by(f64::total_cmp);
-    samples.dedup_by(|left, right| left.to_bits() == right.to_bits());
-    samples
-        .into_iter()
-        .map(|sample| {
-            interpolate_waveform_at(x, y, sample)
-                .map(|value| (sample, value))
-                .ok_or_else(|| format!("comparison window boundary x={sample:.6e} is outside retained waveform coverage"))
-        })
-        .collect()
-}
-
-/// The envelope comparison matches every sample of each waveform against the other's samples
-/// within the skew allowance, on grids of their own, so it asks the reader service for both
-/// whole; a waveform still being read, or larger than the loaded-results budget, is not
-/// evaluated, and says why.
-pub(super) fn evaluate_regression_waveform(
-    pair: &RegressionWaveformPair<'_>,
-    rule: Option<&crate::state::RegressionToleranceRule>,
-) -> RegressionVerdict {
-    let Some(rule) = rule else {
-        return RegressionVerdict::NotConfigured;
-    };
-    if let Err(error) = rule.validate() {
-        return RegressionVerdict::NotEvaluated(error);
-    }
-    if let Err(error) = validate_regression_waveform_data(pair.baseline) {
-        return RegressionVerdict::NotEvaluated(format!("baseline {error}"));
-    }
-    if let Err(error) = validate_regression_waveform_data(pair.current) {
-        return RegressionVerdict::NotEvaluated(format!("candidate {error}"));
-    }
-    let HeldWaveform {
-        x: baseline_x,
-        y: baseline_y,
-        ..
-    } = match held_waveform(pair.baseline) {
-        Ok(columns) => columns,
-        Err(failure) => return RegressionVerdict::NotEvaluated(format!("baseline {failure}")),
-    };
-    let HeldWaveform {
-        x: current_x,
-        y: current_y,
-        ..
-    } = match held_waveform(pair.current) {
-        Ok(columns) => columns,
-        Err(failure) => return RegressionVerdict::NotEvaluated(format!("candidate {failure}")),
-    };
-    let baseline =
-        match waveform_evaluation_samples((&baseline_x, &baseline_y), rule.comparison_window) {
-            Ok(samples) => samples,
-            Err(error) => return RegressionVerdict::NotEvaluated(format!("baseline {error}")),
-        };
-    let mut worst_delta = 0.0_f64;
-    let mut allowed_at_worst = 0.0_f64;
-    for (baseline_x, baseline_y) in baseline {
-        let Some((delta, _)) = minimum_interpolated_delta(
-            &current_x,
-            &current_y,
-            baseline_x,
-            baseline_y,
-            rule.time_skew_allowance,
-            rule.comparison_window,
-        ) else {
-            return RegressionVerdict::Fail {
-                worst_delta: f64::INFINITY,
-                allowed_delta: permitted_delta(baseline_y, rule),
-                detail: format!("no candidate coverage near x={baseline_x:.6e}"),
-            };
-        };
-        let allowed = permitted_delta(baseline_y, rule);
-        if delta >= worst_delta {
-            worst_delta = delta;
-            allowed_at_worst = allowed;
-        }
-        if delta > allowed {
-            return RegressionVerdict::Fail {
-                worst_delta: delta,
-                allowed_delta: allowed,
-                detail: format!("waveform envelope exceeded near x={baseline_x:.6e}"),
-            };
-        }
-    }
-    let candidate =
-        match waveform_evaluation_samples((&current_x, &current_y), rule.comparison_window) {
-            Ok(samples) => samples,
-            Err(error) => return RegressionVerdict::NotEvaluated(format!("candidate {error}")),
-        };
-    for (candidate_x, candidate_y) in candidate {
-        let Some((delta, matched_baseline)) = minimum_interpolated_delta(
-            &baseline_x,
-            &baseline_y,
-            candidate_x,
-            candidate_y,
-            rule.time_skew_allowance,
-            rule.comparison_window,
-        ) else {
-            return RegressionVerdict::Fail {
-                worst_delta: f64::INFINITY,
-                allowed_delta: permitted_delta(candidate_y, rule),
-                detail: format!("no baseline coverage near x={candidate_x:.6e}"),
-            };
-        };
-        let allowed = permitted_delta(matched_baseline, rule);
-        if delta >= worst_delta {
-            worst_delta = delta;
-            allowed_at_worst = allowed;
-        }
-        if delta > allowed {
-            return RegressionVerdict::Fail {
-                worst_delta: delta,
-                allowed_delta: allowed,
-                detail: format!("candidate excursion outside envelope near x={candidate_x:.6e}"),
-            };
-        }
-    }
-    RegressionVerdict::Pass {
-        worst_delta,
-        allowed_delta: allowed_at_worst,
-    }
 }

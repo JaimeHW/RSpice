@@ -3,7 +3,7 @@
 //! with no target, and what the page says with nothing to compare.
 
 use super::*;
-use crate::product::AnalysisInstanceId;
+use crate::product::{AnalysisInstanceId, ObjectRevision};
 use crate::state::{AnalysisResult, AnalysisType, RegressionComparisonMethod};
 use crate::workbench::framework::feature::harness::FeatureHarness;
 use crate::workbench::simulate::test_host::SimulateTestHost;
@@ -27,6 +27,65 @@ fn draw(harness: &mut FeatureHarness<SimulateFeature>) {
     let _ = page_pass(&ctx, page_input(Vec::new()), |ui| {
         super::super::show(ui, &mut harness.cx());
     });
+    settle(harness);
+}
+
+/// Wait until the waveforms are compared.
+fn settle(harness: &mut FeatureHarness<SimulateFeature>) {
+    let mut comparison = std::mem::take(&mut harness.state.verification.reference);
+    comparison.settle(&harness.model, &harness.state);
+    harness.state.verification.reference = comparison;
+}
+
+const RUNS: Runs = Runs {
+    reference: 3,
+    current: 4,
+};
+
+/// The navigator's row of the comparison.
+fn navigator(
+    harness: &FeatureHarness<SimulateFeature>,
+) -> crate::workbench::docks::navigator::verify::VerificationFlowPresentation {
+    crate::workbench::docks::navigator::verify::verification_flow_presentation(
+        &harness.model,
+        &harness.state,
+        VerificationPage::Reference,
+    )
+}
+
+fn plan_reference(harness: &mut FeatureHarness<SimulateFeature>, run: Option<RunId>) {
+    let plan = harness
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .expect("the plan")
+        .id();
+    harness
+        .model
+        .workspace
+        .content
+        .ensure_active_plan_data(plan)
+        .regression_baseline_run = run;
+}
+
+/// The tolerances of the plan, for a test that sets them.
+fn plan_tolerances(
+    harness: &mut FeatureHarness<SimulateFeature>,
+) -> &mut Vec<RegressionToleranceRule> {
+    let plan = harness
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_ref()
+        .expect("the plan")
+        .id();
+    &mut harness
+        .model
+        .workspace
+        .content
+        .ensure_active_plan_data(plan)
+        .regression_tolerances
 }
 
 fn comparison(harness: &FeatureHarness<SimulateFeature>) -> &ReferenceComparison {
@@ -72,7 +131,7 @@ fn the_reference_view_compares_every_shared_check() {
         .collect::<Vec<_>>();
     assert_eq!(words, ["Fail", "Pass", "No tolerance", "Pass", "Pass"]);
 
-    let cells = row_cells(row(&harness, "bw"));
+    let cells = row_cells(row(&harness, "bw"), false, RUNS);
     let texts = cells
         .iter()
         .map(|cell| cell.text.clone())
@@ -91,7 +150,11 @@ fn the_reference_view_compares_every_shared_check() {
     );
     // Each value carries the unit its producer states, and one it states none
     // for is bare.
-    let text = |name: &str, column: usize| row_cells(row(&harness, name))[column].text.clone();
+    let text = |name: &str, column: usize| {
+        row_cells(row(&harness, name), false, RUNS)[column]
+            .text
+            .clone()
+    };
     assert_eq!(text("tsettle", 1), "1.62 \u{00b5}s");
     assert_eq!(text("overshoot", 1), "12.6");
     assert!(
@@ -99,9 +162,209 @@ fn the_reference_view_compares_every_shared_check() {
         "a waveform's change is in its trace's unit: {}",
         text("V(out)", 3)
     );
-    let compared = comparison(&harness).compared.as_ref().expect("a pair");
-    assert_eq!((compared.changed, compared.outside), (5, 1));
-    assert_eq!(compared.reference_run, 3);
+    let (tally, reference) = comparison(&harness).tally().expect("a pair");
+    assert_eq!(
+        tally,
+        ReferenceTally {
+            differ: 5,
+            passed: 3,
+            outside: 1,
+            no_tolerance: 1,
+            ..ReferenceTally::default()
+        }
+    );
+    assert_eq!(
+        tally.words(),
+        "1 outside tolerance \u{b7} 5 differ \u{b7} 1 without a tolerance"
+    );
+    assert_eq!(reference, 3);
+}
+
+/// The navigator ticks a reference only where a tolerance was met and nothing
+/// is left open: not where nothing has a tolerance, nor where a waveform is
+/// missing from the run.
+#[test]
+fn a_comparison_that_judged_nothing_is_not_ticked() {
+    use crate::workbench::docks::navigator::verify::FlowMark;
+
+    let mut harness = compared();
+    let rules = std::mem::take(plan_tolerances(&mut harness));
+    draw(&mut harness);
+    let flow = navigator(&harness);
+    assert_eq!(flow.mark, FlowMark::Nothing);
+    assert_eq!(flow.result, "5 differ \u{b7} Run 3");
+    assert_eq!(
+        flow.sentence,
+        "5 differ \u{b7} 5 without a tolerance \u{b7} against Run 3"
+    );
+    // A row without a tolerance states what was measured all the same.
+    assert!(
+        row_cells(row(&harness, "V(out)"), false, RUNS)[3]
+            .text
+            .starts_with("max ")
+    );
+
+    *plan_tolerances(&mut harness) = rules
+        .into_iter()
+        .filter(|rule| rule.target.name != "bw")
+        .collect();
+    draw(&mut harness);
+    assert_eq!(navigator(&harness).mark, FlowMark::Passed);
+
+    harness.model.simulation.retained.runs[1].analyses[0]
+        .waveforms
+        .clear();
+    harness.state.verification.reference = ReferenceComparison::default();
+    draw(&mut harness);
+    let flow = navigator(&harness);
+    assert_eq!(flow.mark, FlowMark::Nothing);
+    assert!(
+        flow.sentence.contains("1 could not be compared"),
+        "{}",
+        flow.sentence
+    );
+}
+
+/// A run of several points has a row for a check at each of them, grouped as
+/// Corners groups them, held against the reference's solve at the same
+/// conditions wherever it stood in the list; a tolerance entered on one of
+/// them is the check's at all.
+#[test]
+fn a_tolerance_holds_at_every_point_and_each_row_names_its_own() {
+    use super::super::raster::seed_reference_at_points;
+
+    let mut harness = SimulateTestHost::harness();
+    seed_reference_at_points(
+        &mut harness.model,
+        &[(None, 27.0, 42.0), (Some("SS_hot"), 125.0, 40.0)],
+        &[
+            (Some("FF_cold"), -40.0, 44.0),
+            (None, 27.0, 42.1),
+            (Some("SS_hot"), 125.0, 39.0),
+        ],
+    );
+    draw(&mut harness);
+    let stated = |harness: &FeatureHarness<SimulateFeature>| {
+        comparison(harness)
+            .rows
+            .iter()
+            .map(|row| {
+                (
+                    row.point_name().unwrap_or_default().to_owned(),
+                    row.name.clone(),
+                    result_word(row),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let said = |rows: &[(&str, &str, &'static str)]| {
+        rows.iter()
+            .map(|(point, name, word)| ((*point).to_owned(), (*name).to_owned(), *word))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        stated(&harness),
+        said(&[
+            ("Nominal", "gain", "No tolerance"),
+            ("Nominal", "V(out)", "No tolerance"),
+            ("SS_hot", "gain", "No tolerance"),
+            ("SS_hot", "V(out)", "No tolerance"),
+            ("FF_cold", "Step", "Not compared"),
+        ])
+    );
+    let shown = comparison(&harness);
+    assert_eq!(
+        shown
+            .groups
+            .iter()
+            .map(|group| (group.label.as_str(), group.first_row))
+            .collect::<Vec<_>>(),
+        [("Nominal", 0), ("Corners", 2)]
+    );
+    let missing = row_cells(&shown.rows[4], true, RUNS);
+    assert_eq!(missing[1].text, "FF_cold");
+    assert_eq!(
+        missing[7].text,
+        "Not compared \u{b7} Run 3 has no result at this point"
+    );
+
+    let target = shown.rows[2].target.clone().expect("a target");
+    set_tolerance(&mut harness.cx(), &target, "gain", "rel 1 %").expect("the tolerance is entered");
+    settle(&mut harness);
+    let gains = stated(&harness)
+        .into_iter()
+        .filter(|(_, name, _)| name == "gain")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        gains,
+        said(&[("Nominal", "gain", "Pass"), ("SS_hot", "gain", "Fail")])
+    );
+    let (junit, _) = documents(&harness.model, comparison(&harness)).expect("the documents");
+    assert!(junit.contains("::gain[0]::SS_hot"), "{junit}");
+}
+
+/// Which runs may be the reference is asked of what they hold by name, never
+/// of samples that may still have to be read: a run whose waveform turns out
+/// unreadable is offered, and the waveform's own row says what is wrong.
+#[test]
+fn a_reference_is_chosen_by_names_and_an_unreadable_waveform_says_so() {
+    let mut harness = compared();
+    for run in &mut harness.model.simulation.retained.runs {
+        run.analyses[0].measurements.clear();
+    }
+    let broken = &mut harness.model.simulation.retained.runs[0].analyses[0].waveforms[0];
+    let mut samples = vec![0.0; broken.x.len()];
+    samples[1] = f64::NAN;
+    broken.y = samples.into();
+    assert_eq!(reference_runs(&harness.model), [0]);
+
+    draw(&mut harness);
+    let row = row(&harness, "V(out)");
+    assert_eq!(result_word(row), "Not compared");
+    assert_eq!(
+        row.verdict,
+        Some(RegressionVerdict::NotEvaluated(
+            "The waveform of Run 3 holds a value that is not finite.".to_owned()
+        ))
+    );
+}
+
+/// With a reference chosen, the page says why the run read is compared with
+/// nothing, and never asks for a reference or for another run instead.
+#[test]
+fn the_page_says_why_a_run_is_not_compared() {
+    let mut harness = compared();
+    let said = |harness: &mut FeatureHarness<SimulateFeature>| {
+        draw(harness);
+        empty_text(comparison(harness))
+    };
+    assert!(harness.model.simulation.select_run(0));
+    assert_eq!(
+        said(&mut harness),
+        "Run 3 is the reference. Select a later run to compare it with."
+    );
+
+    let mut harness = compared();
+    harness.model.simulation.retained.runs[1].analyses[0].success = false;
+    assert_eq!(said(&mut harness), "Run 4 failed.");
+
+    let mut harness = compared();
+    harness.model.simulation.retained.runs[0].analyses[0].success = false;
+    assert_eq!(
+        said(&mut harness),
+        "Run 3 failed. It is the reference; choose another."
+    );
+
+    let mut harness = compared();
+    harness.model.simulation.retained.runs[1] = super::super::raster::sealed_run(
+        4,
+        crate::product::SimulationPlanId::new(),
+        AnalysisInstanceId::new(),
+        2,
+        AnalysisResult::new(1, AnalysisType::Ac, "another test's"),
+    );
+    assert!(harness.model.simulation.select_run(1));
+    assert_eq!(said(&mut harness), "Run 4 belongs to another test.");
 }
 
 /// Choosing a reference makes it the plan's, as a reference commit does: the
@@ -124,9 +387,9 @@ fn choosing_a_reference_commits_it() {
         .ensure_active_plan_data(plan_id)
         .regression_baseline_run = None;
     draw(&mut harness);
-    assert_eq!(comparison(&harness).compared, None);
+    assert_eq!(comparison(&harness).tally(), None);
     assert_eq!(
-        empty_text(&harness.model, comparison(&harness)),
+        empty_text(comparison(&harness)),
         "Choose a reference run to compare this run against."
     );
     let offered = comparison(&harness)
@@ -161,7 +424,7 @@ fn choosing_a_reference_commits_it() {
             .is_pinned()
     );
     assert_eq!(plan_revision(&harness).get(), before.get() + 1);
-    assert!(comparison(&harness).compared.is_some());
+    assert!(comparison(&harness).tally().is_some());
 }
 
 /// The select offers exactly the runs a reference commit accepts. A complete
@@ -228,9 +491,7 @@ fn entering_a_tolerance_judges_its_row_by_it_at_once() {
     draw(&mut harness);
     assert_eq!(result_word(row(&harness, "bw")), "Fail");
     let target = row(&harness, "bw").target.clone().expect("a target");
-    let compared = comparison(&harness).compared.as_ref().expect("a pair");
-    let (junit, _) =
-        regression_ci_documents(&compared.receipt, &compared.cases).expect("the documents");
+    let (junit, _) = documents(&harness.model, comparison(&harness)).expect("the documents");
     assert!(
         junit.contains("tolerance=rel 2 %"),
         "the failure quotes its rule"
@@ -241,12 +502,15 @@ fn entering_a_tolerance_judges_its_row_by_it_at_once() {
     set_tolerance(&mut harness.cx(), &target, "bw", "rel 10 %").expect("the tolerance is entered");
 
     assert_eq!(result_word(row(&harness, "bw")), "Pass");
+    // The waveform's own tolerance is as it was, so what it was found to be
+    // stands and is not worked out again.
+    assert_eq!(result_word(row(&harness, "V(out)")), "Pass");
     assert_eq!(plan_revision(&harness).get(), before.get() + 1);
     assert_eq!(comparison(&harness).builds, builds + 1);
-    let compared = comparison(&harness).compared.as_ref().expect("a pair");
-    assert_eq!(compared.outside, 0);
-    let case = compared
-        .cases
+    let compared = comparison(&harness);
+    assert_eq!(compared.tally().expect("a pair").0.outside, 0);
+    let cases = regression_export_cases(&compared.rows, false);
+    let case = cases
         .iter()
         .find(|case| case.name.ends_with("::bw[0]"))
         .expect("bw is a case");
@@ -255,8 +519,7 @@ fn entering_a_tolerance_judges_its_row_by_it_at_once() {
         "{}",
         case.detail
     );
-    let (_, tap) =
-        regression_ci_documents(&compared.receipt, &compared.cases).expect("the documents");
+    let (_, tap) = documents(&harness.model, compared).expect("the documents");
     assert!(tap.contains("tolerance=rel 10 %"));
 
     // Entering what the cell already says changes nothing.
@@ -341,17 +604,19 @@ fn each_empty_state_says_what_compares() {
     let current = harness.model.simulation.retained.runs[1].clone();
     harness.model.simulation.retained.runs = vec![current].into();
     assert!(harness.model.simulation.select_run(0));
+    // The reference is no longer there either.
+    plan_reference(&mut harness, None);
     draw(&mut harness);
-    assert_eq!(comparison(&harness).compared, None);
+    assert_eq!(comparison(&harness).tally(), None);
     assert_eq!(
-        empty_text(&harness.model, comparison(&harness)),
+        empty_text(comparison(&harness)),
         "Run the test again to compare against a reference."
     );
 
     let mut harness = SimulateTestHost::harness();
     draw(&mut harness);
     assert_eq!(
-        empty_text(&harness.model, comparison(&harness)),
+        empty_text(comparison(&harness)),
         "No run yet. Run the test twice to compare one run against the other."
     );
 }
@@ -497,7 +762,7 @@ fn the_reference_view_is_one_table_and_the_selected_waveform() {
 fn a_unitless_change_is_spelled_as_its_values_are() {
     let mut harness = compared();
     draw(&mut harness);
-    let texts = row_cells(row(&harness, "overshoot"))
+    let texts = row_cells(row(&harness, "overshoot"), false, RUNS)
         .iter()
         .take(4)
         .map(|cell| cell.text.clone())

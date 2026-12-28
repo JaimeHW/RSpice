@@ -14,23 +14,21 @@ use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJo
 use rspice_results::verification::format_value;
 use rspice_results::waveform::BEING_READ;
 use rspice_results::waveform_comparison::AxisWarp;
-use rspice_results::waveform_walk::{
-    Curve, LargestDifference, WalkRule, is_degrees, largest_difference, row_at, value_at,
-};
+use rspice_results::waveform_walk::{Curve, WalkRow, WalkRule, is_degrees, row_at, value_at};
 use rspice_ui_kit::plot::{
     self, Axis, BandMember, CursorId, CursorPair, DecimationCache, InteractionMode, Marker,
     PlotSpec, ReadoutRow, Trace, TraceView, XScale, fmt_reading, padded_fit,
 };
 use rspice_ui_kit::widgets::Button;
 
-use super::regression_contract::{
-    HeldWaveform, RegressionWaveformPair, held_waveform, permitted_delta, validate_held_waveform,
+use super::reference_rows::{
+    HeldWaveform, departure, held_waveform, permitted_delta, validate_held_waveform,
 };
 use crate::product::DatasetId;
-use crate::state::{RegressionTargetSelector, RegressionToleranceRule};
+use crate::state::{RegressionToleranceRule, RetainedTrace};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::table::TABLE_EDGE_INSET;
+use crate::ui::widgets::table::{RowKey, TABLE_EDGE_INSET};
 
 /// The row over the plot: the waveform's name and what each line is.
 const HEADER_H: f32 = 24.0;
@@ -43,7 +41,7 @@ const CURVE_WIDTH: f32 = 1.5;
 /// The two waveforms a plot is of.
 #[derive(Debug, Clone, PartialEq)]
 struct Subject {
-    target: RegressionTargetSelector,
+    row: RowKey,
     reference: DatasetId,
     current: DatasetId,
 }
@@ -83,7 +81,8 @@ pub(super) struct Picture {
     /// The spans that show both waveforms whole.
     x: (f64, f64),
     y: (f64, f64),
-    largest: Option<LargestDifference>,
+    /// The largest change the row states, and both waveforms at its place.
+    largest: Option<(f64, WalkRow)>,
 }
 
 /// The span of `values`, where there are any.
@@ -128,8 +127,8 @@ impl Picture {
         rule: Option<&RegressionToleranceRule>,
         unit: &str,
     ) -> Result<Self, String> {
-        validate_held_waveform(&reference).map_err(|why| format!("reference {why}"))?;
-        validate_held_waveform(&current).map_err(|why| format!("current {why}"))?;
+        validate_held_waveform(&reference).map_err(|why| format!("the reference {why}"))?;
+        validate_held_waveform(&current).map_err(|why| format!("the current one {why}"))?;
         let (reference, current) = (Drawn::new(reference), Drawn::new(current));
         let walk = WalkRule {
             degrees: is_degrees(Some(unit)),
@@ -169,8 +168,14 @@ impl Picture {
         } else {
             XScale::Linear
         };
-        let largest = largest_difference(current.curve(), reference.curve(), walk)
-            .filter(|largest| largest.row.difference() != 0.0);
+        let largest = departure(current.curve(), reference.curve(), rule, unit)
+            .ok()
+            .and_then(|found| found.largest)
+            .filter(|largest| largest.difference > 0.0)
+            .and_then(|largest| {
+                let row = row_at(current.curve(), reference.curve(), walk, largest.x)?;
+                Some((largest.difference, row))
+            });
         Ok(Self {
             allowed,
             walk,
@@ -264,9 +269,16 @@ impl PartialEq for ReferencePlot {
 
 /// The waveform a frame shows.
 pub(super) struct Shown<'a> {
-    pub(super) pair: &'a RegressionWaveformPair<'a>,
-    pub(super) reference: DatasetId,
-    pub(super) current: DatasetId,
+    /// The row it is of, and the runs it is in: the reference and the
+    /// current one.
+    pub(super) row: &'a RowKey,
+    pub(super) datasets: (DatasetId, DatasetId),
+    pub(super) reference: &'a RetainedTrace,
+    pub(super) current: &'a RetainedTrace,
+    /// The point it was solved at, where the runs solved several.
+    pub(super) point: Option<&'a str>,
+    /// The unit of what it was swept over.
+    pub(super) x_unit: &'a str,
     /// The unit the values are in.
     pub(super) unit: &'a str,
     pub(super) rule: Option<&'a RegressionToleranceRule>,
@@ -277,9 +289,9 @@ impl ReferencePlot {
     /// while its samples are being read or it is being worked out.
     fn picture(&mut self, shown: &Shown<'_>) -> Result<Option<Arc<Picture>>, String> {
         let subject = Subject {
-            target: shown.pair.target.clone(),
-            reference: shown.reference,
-            current: shown.current,
+            row: shown.row.clone(),
+            reference: shown.datasets.0,
+            current: shown.datasets.1,
         };
         if self.subject.as_ref() != Some(&subject) {
             *self = Self {
@@ -308,8 +320,8 @@ impl ReferencePlot {
 
     fn work_out(&mut self, shown: &Shown<'_>) {
         if self.job.is_none() {
-            let held = held_waveform(shown.pair.baseline)
-                .and_then(|reference| Ok((reference, held_waveform(shown.pair.current)?)));
+            let held = held_waveform(shown.reference)
+                .and_then(|reference| Ok((reference, held_waveform(shown.current)?)));
             let (reference, current) = match held {
                 Ok(held) => held,
                 Err(why) if why == BEING_READ => return,
@@ -358,7 +370,11 @@ impl ReferencePlot {
 pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
     let t = Tokens::get(ui.ctx());
     ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-    header(ui, &shown.pair.current.name, shown.rule.is_some());
+    let name = match shown.point {
+        Some(point) => format!("{} at {point}", shown.current.name),
+        None => shown.current.name.clone(),
+    };
+    header(ui, &name, shown.rule.is_some());
     let picture = match state.picture(shown) {
         Ok(Some(picture)) => picture,
         Ok(None) => {
@@ -377,7 +393,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
             return;
         }
     };
-    let units = (shown.pair.coordinate_unit.unwrap_or_default(), shown.unit);
+    let units = (shown.x_unit, shown.unit);
     cursor_readings(ui, state, &picture, units, shown.rule);
 
     let (x0, x1) = state.x.unwrap_or(picture.x);
@@ -387,8 +403,7 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
         XScale::Linear => Axis::linear(x0, x1, units.0),
     };
     let name = format!(
-        "Waveform {}: reference {} samples, current {} samples",
-        shown.pair.current.name,
+        "Waveform {name}: reference {} samples, current {} samples",
         picture.reference.held.y.len(),
         picture.current.held.y.len()
     );
@@ -455,16 +470,13 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
             plot::paint_min_max_band(painter, &shown, color, 1.0);
         }));
     }
-    if let Some(LargestDifference { row, .. }) = picture.largest {
+    if let Some((difference, row)) = picture.largest {
         spec.markers.push(Marker::span(
             row.x,
             row.baseline,
             row.candidate,
             t.color.text,
-            format!(
-                "Largest difference {}",
-                format_value(row.difference().abs(), units.1)
-            ),
+            format!("Largest change {}", format_value(difference, units.1)),
         ));
     }
     let readout = |x: f64| picture.readings(x, units, shown.rule);

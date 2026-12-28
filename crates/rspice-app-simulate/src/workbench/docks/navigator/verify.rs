@@ -607,14 +607,20 @@ fn reference_flow(
     };
     let named = format!("Run {}", run.id);
     match simulate.verification.reference.tally() {
-        Some((changed, outside, _)) => {
-            let result = format!("{changed} changed \u{b7} {named}");
-            let mark = if outside > 0 {
+        Some((tally, _)) => {
+            let mark = if tally.outside > 0 {
                 FlowMark::Problem(Problem::Failure)
-            } else {
+            } else if tally.holds() {
                 FlowMark::Passed
+            } else {
+                FlowMark::Nothing
             };
-            VerificationFlowPresentation::found(label, result.clone(), result, mark)
+            VerificationFlowPresentation::found(
+                label,
+                format!("{} \u{b7} {named}", tally.differ_words()),
+                format!("{} \u{b7} against {named}", tally.words()),
+                mark,
+            )
         }
         None => VerificationFlowPresentation::found(label, named.clone(), named, FlowMark::Nothing),
     }

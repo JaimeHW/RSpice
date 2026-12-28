@@ -12,6 +12,7 @@ mod histogram;
 mod monte_carlo;
 pub(crate) mod reference;
 pub(crate) mod reference_plot;
+mod reference_rows;
 mod regression_contract;
 pub(crate) mod specification_edit;
 pub(crate) mod specifications;
@@ -198,40 +199,11 @@ fn format_scalar(value: f64) -> String {
     format_value(value, "")
 }
 
-fn verified_analysis(analysis: &crate::state::AnalysisResult) -> bool {
-    analysis.success && analysis.provenance.is_some()
-}
-
 /// Invalidate both visible preflight evidence and the controller's retained
 /// one-use permit at the same boundary as an authoritative plan mutation.
 /// Historical results remain immutable and are intentionally unaffected.
 pub(super) fn invalidate_plan_bound_preflight(cx: &mut Cx<'_, SimulateFeature>) {
     invalidate_preflight(cx);
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct RegressionCheck {
-    target: crate::state::RegressionTargetSelector,
-    name: String,
-    source_identity: String,
-    baseline: f64,
-    current: f64,
-    /// The unit the producer states the measured value in; empty when it
-    /// states none.
-    unit: String,
-}
-
-#[derive(Debug, Clone)]
-struct RegressionTargetObservation {
-    target: crate::state::RegressionTargetSelector,
-    validation_error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-struct RegressionCoverageIssue {
-    target: Option<crate::state::RegressionTargetSelector>,
-    label: String,
-    detail: String,
 }
 
 #[cfg(any(test, feature = "test-support"))]
