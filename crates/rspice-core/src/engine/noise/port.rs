@@ -230,7 +230,7 @@ impl Engine {
             &dc_solution,
             self.config.mos_noise_model,
             &[],
-            true,
+            self.noise_sweep_bias(),
         )?;
         let mut branch_matrix_indices = Vec::with_capacity(port_sources.len());
         for source_name in port_sources {

@@ -19,11 +19,15 @@ struct Lead {
 pub(crate) struct DcVoltageDrops(HashMap<(usize, usize), Value>);
 
 impl DcVoltageDrops {
+    pub(crate) fn needs_resolution(a: Value, b: Value) -> bool {
+        (a - b).abs() < 1e-7 * a.abs().max(b.abs())
+    }
+
     pub(super) fn improves(a: Value, b: Value, value: Value) -> bool {
         let level = a.abs().max(b.abs());
         let raw = a - b;
         raw != value
-            && raw.abs() < 1e-7 * level
+            && Self::needs_resolution(a, b)
             && (raw - value).abs() <= 64. * Value::EPSILON * level
     }
 
@@ -259,7 +263,7 @@ impl CircuitData {
             if p != 0
                 && n != 0
                 && p != n
-                && (at(p) - at(n)).abs() < 1e-7 * at(p).abs().max(at(n).abs())
+                && DcVoltageDrops::needs_resolution(at(p), at(n))
                 && let Some(value) = source.observed_voltage_at(solution, 0.)
             {
                 record(p, n, value);

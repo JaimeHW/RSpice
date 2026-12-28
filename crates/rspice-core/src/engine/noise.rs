@@ -25,6 +25,13 @@ enum NoiseRetention<'a> {
     Spectra,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoiseBias {
+    Instantaneous,
+    HeldSweep,
+    DcSweep,
+}
+
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use super::transient::device_noise::processes::{
     CollectedNoiseProcess, NoiseProcessSpectrum, collect_noise_processes,
@@ -37,7 +44,7 @@ use crate::analysis::noise::{
 };
 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
 use crate::analysis::noise::{NoiseSourceType, T_NOMINAL};
-use crate::circuit::ConductanceReader;
+use crate::circuit::{ConductanceReader, DcVoltageDrops};
 use crate::{CircuitData, Complex64, Netlist, Value};
 #[cfg(any(test, feature = "veriloga", feature = "veriloga-builtins-base"))]
 use std::collections::BTreeMap;
@@ -2624,7 +2631,21 @@ impl Engine {
         mos_noise_model: crate::config::MosNoiseModel,
         bjt_snapshots: &[Option<crate::device::semiconductor::BjtChargeSnapshot>],
     ) -> Result<CollectedNoiseSources, SimulationError> {
-        Self::collect_noise_schedule(circuit, dc_solution, mos_noise_model, bjt_snapshots, false)
+        Self::collect_noise_schedule(
+            circuit,
+            dc_solution,
+            mos_noise_model,
+            bjt_snapshots,
+            NoiseBias::Instantaneous,
+        )
+    }
+
+    fn noise_sweep_bias(&self) -> NoiseBias {
+        if self.small_signal_state.is_some() {
+            NoiseBias::HeldSweep
+        } else {
+            NoiseBias::DcSweep
+        }
     }
 
     fn collect_noise_schedule(
@@ -2632,7 +2653,7 @@ impl Engine {
         dc_solution: &[Value],
         mos_noise_model: crate::config::MosNoiseModel,
         bjt_snapshots: &[Option<crate::device::semiconductor::BjtChargeSnapshot>],
-        frequency_sweep: bool,
+        bias: NoiseBias,
     ) -> Result<CollectedNoiseSources, SimulationError> {
         Self::validate_resistor_noise_storage(circuit)?;
         let mut noise_sources = Vec::new();
@@ -2972,6 +2993,21 @@ impl Engine {
             ]);
         }
 
+        // A transient snapshot owns its terminal voltages. Only a fresh
+        // DC bias may recover a lost difference from the DC source rows.
+        // Collect those rows once, on the first affected flicker law.
+        let mut drops = None;
+        let mut bias_voltage = |p, n| {
+            let a = Self::noise_node_voltage(dc_solution, p);
+            let b = Self::noise_node_voltage(dc_solution, n);
+            if bias == NoiseBias::DcSweep && p != n && DcVoltageDrops::needs_resolution(a, b) {
+                return drops
+                    .get_or_insert_with(|| circuit.dc_voltage_drops(dc_solution))
+                    .get(p, n)
+                    .unwrap_or(a - b);
+            }
+            a - b
+        };
         // Resistor thermal noise (4kT/R) and model-card flicker noise
         // (resnoise.c), both gated by the per-instance `noisy` switch.
         for (i, stamp) in circuit.resistors.stamps.iter().enumerate() {
@@ -3017,15 +3053,13 @@ impl Engine {
             })) = circuit.resistors.flicker.get(i)
                 && coefficient != 0.0
             {
-                let v_pos = Self::noise_node_voltage(dc_solution, stamp.pp.row);
-                let v_neg = Self::noise_node_voltage(dc_solution, stamp.nn.row);
                 let current = circuit
                     .resistors
                     .conductances
                     .get(i)
                     .copied()
                     .unwrap_or(0.0)
-                    * (v_pos - v_neg);
+                    * bias_voltage(stamp.pp.row, stamp.nn.row);
                 if current != 0.0 || af <= 0.0 {
                     // The flicker source belongs to whichever device owns the
                     // thermal stamp beside it, under the resistive family's FN.
@@ -3077,7 +3111,7 @@ impl Engine {
             let mut thermal = if let Some(ac) = resistor.ac_resistance {
                 NoiseSource::thermal(name.clone(), np, nn, ac)
             } else if control.is_frequency_dependent() {
-                if !frequency_sweep {
+                if bias == NoiseBias::Instantaneous {
                     return Err(SimulationError::Circuit(format!(
                         "Resistor '{name}' has a frequency-dependent resistance: specify AC= for thermal noise or NOISY=0"
                     )));
@@ -3102,9 +3136,7 @@ impl Engine {
             if let Some(flicker) = resistor.noise.flicker
                 && flicker.coefficient != 0.
             {
-                let current = bias_conductance()?
-                    * (Self::noise_node_voltage(dc_solution, np)
-                        - Self::noise_node_voltage(dc_solution, nn));
+                let current = bias_conductance()? * bias_voltage(np, nn);
                 if current != 0. || flicker.af <= 0. {
                     let mut source = NoiseSource::flicker_with_frequency_exponent(
                         name.clone(),
@@ -3854,7 +3886,7 @@ impl Engine {
             &dc_solution,
             engine.config.mos_noise_model,
             &[],
-            true,
+            engine.noise_sweep_bias(),
         )?;
         #[cfg(behavioral_kernels)]
         let noise_sources = {
@@ -4990,6 +5022,43 @@ mod tests {
         let cox = 3.9 * 8.854_214_871e-12 / 1e-7;
         let expected = 1e-53 / cox;
         assert!((flicker.spectral_density(1000.0, 300.15) - expected).abs() < expected * 1e-12);
+    }
+
+    #[test]
+    fn floating_resistor_flicker_uses_the_large_signal_current_for_both_noise_outputs() {
+        let engine = Engine::default();
+        for (value, dc_resistance) in [("", 1000.), ("{1k+V(x)}", 1001.)] {
+            let netlist = Netlist::parse(&format!(
+                "Floating flicker\nV1 c d 1 AC 1\nV2 d 0 1e18\nVx x 0 1\n\
+                 R1 d c {value} RM L=1 W=1 AC=2k\n.model RM R RSH=1k KF=1e-12 AF=1\n\
+                 F1 0 out V1 1\nRout out 0 1 noiseless\n.end\n"
+            ))
+            .unwrap();
+            let expected =
+                1e-12 / dc_resistance + 4. * crate::constants::K_BOLTZMANN * 300.15 / 2e3;
+            let voltage = engine
+                .run_noise_named_with_input_source_and_abort(
+                    &netlist,
+                    "out",
+                    None,
+                    "V1",
+                    &[1.],
+                    300.15,
+                    &crate::NoAbort,
+                )
+                .unwrap();
+            let port = engine
+                .run_port_noise_correlation_with_abort(
+                    &netlist,
+                    &["V1".into()],
+                    &[1.],
+                    300.15,
+                    &crate::NoAbort,
+                )
+                .unwrap();
+            assert!((voltage[0].output_noise_density / expected - 1.).abs() < 1e-10);
+            assert!((port[0].current_correlation[0][0].re / expected - 1.).abs() < 1e-10);
+        }
     }
 
     #[test]
