@@ -104,6 +104,21 @@ impl SchematicState {
         turned
     }
 
+    /// Reset selected net names and part fields together.
+    pub fn reset_label_positions<'s>(
+        &mut self,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
+    ) -> bool {
+        if self.session.read_only {
+            return false;
+        }
+        self.begin_operation("reset label position");
+        self.design
+            .reset_label_positions(&self.session.editor.selection, hidden, symbol);
+        self.end_operation()
+    }
+
     /// Arrange colliding names as one undoable edit, with no history entry
     /// or dirty flag if all names already stand clear.
     pub fn arrange_net_labels<'s>(

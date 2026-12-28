@@ -1749,6 +1749,43 @@ fn undo_and_redo_wait_for_the_edit_in_progress() {
 }
 
 #[test]
+fn reset_label_positions_releases_only_selected_net_names_in_one_undo() {
+    use rspice_app_state::state::Point;
+    use rspice_design::schematic::net_label::NetLabel;
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let schematic = &mut app.state.model.schematic;
+    let original = (1..=3)
+        .map(|id| {
+            let mut label = NetLabel::new(id, Point::new(0, id as i32 * 100), format!("CLK{id}"));
+            label.text_offset = Some(Point::new(40, -30));
+            label
+        })
+        .collect::<Vec<_>>();
+    let doc = schematic.document_mut_for_test();
+    doc.components.clear();
+    doc.wires.clear();
+    doc.net_labels = original.clone();
+    schematic.init_undo_history();
+    for id in [1, 2] {
+        schematic.session.editor.selection.select_net_label(id);
+    }
+    let command = DesignCommand::ResetLabelPosition.key();
+    assert!(app.command_key_enabled(command));
+    app.execute_command_key(command);
+    let labels = &app.state.model.schematic.document().net_labels;
+    for i in [0, 1] {
+        assert_eq!(labels[i].pos, original[i].pos);
+        assert_eq!(labels[i].text_offset, None);
+    }
+    assert_eq!(labels[2], original[2]);
+    assert!(!app.command_key_enabled(command));
+    assert!(app.state.model.schematic.undo());
+    assert_eq!(app.state.model.schematic.document().net_labels, original);
+    assert!(!app.state.model.schematic.can_undo());
+}
+
+#[test]
 fn arrange_net_labels_repairs_a_collision_once_and_undo_keeps_the_anchor() {
     use rspice_app_state::state::{Point, Wire};
     use rspice_design::schematic::net_label::{NetLabel, NetLabelSide};

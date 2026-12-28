@@ -134,6 +134,43 @@ impl Schematic {
         }
         id
     }
+    /// Restore automatic lettering inside one edit. Leave imported flags
+    /// and rails alone, keeping each electrical anchor fixed.
+    pub fn reset_label_positions<'s>(
+        &mut self,
+        selection: &Selection,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    ) {
+        use super::super::label_position::LabelPosition;
+        if !selection.components.is_empty() {
+            for part in &mut self.document.components {
+                if selection.components.contains(&part.id) && !hidden(part.id) {
+                    part.name_label_pos = LabelPosition::Auto;
+                    part.value_label_pos = LabelPosition::Auto;
+                    part.value_pieces.clear();
+                }
+            }
+        }
+        if selection.net_labels.is_empty() {
+            return;
+        }
+        let mut reset = Vec::new();
+        for label in &mut self.document.net_labels {
+            if selection.net_labels.contains(&label.id)
+                && label.kind == NetLabelKind::Local
+                && label.drawing.is_native()
+                && !hidden(label.id)
+                && label.text_offset.take().is_some()
+            {
+                reset.push(label.id);
+            }
+        }
+        if !reset.is_empty() && !self.turn_net_labels_to_attachment(&reset, hidden, symbol) {
+            self.invalidate_topology();
+        }
+    }
+
     /// Stand the name of each of `labels`, just put down, away from the pin
     /// or wire end it stands on and clear of everything drawn there
     /// ([`placed_label_sides`]). A rail's name follows its symbol and is left
