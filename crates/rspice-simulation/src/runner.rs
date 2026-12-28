@@ -988,18 +988,10 @@ pub(crate) fn prepared_request(
         environment,
         execution_limits,
     } = dispatch.into_runner_parts();
-    // A configuration-only request has no checkpoint policy, no member
-    // and no SOA limits. Preserve the sealed options even when this
-    // transient also has a basic config.
+    // A configuration carries none of the options, so a task that states one
+    // goes as its specification even where it also has a configuration.
     let request = match task.config {
-        Some(config)
-            if task.spec_options.tran_checkpoint.is_none()
-                && task.spec_options.member.is_none()
-                && task.spec_options.resume_at.is_none()
-                && task.spec_options.soa_checks.is_none() =>
-        {
-            SimulationRequest::Config(Box::new(config))
-        }
+        Some(config) if task.spec_options.is_empty() => SimulationRequest::Config(Box::new(config)),
         _ => SimulationRequest::Spec {
             spec: Box::new(task.spec),
             options: Box::new(task.spec_options),

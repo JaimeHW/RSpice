@@ -28,6 +28,32 @@ pub struct SpecExecutionOptions {
     pub compression: Option<WaveformCompression>,
 }
 
+impl SpecExecutionOptions {
+    /// Whether nothing is asked for beyond the analysis itself, which its
+    /// basic configuration then states in full. Every option is named here,
+    /// so a new one cannot be left out.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        let Self {
+            tran_checkpoint: None,
+            mc_histogram_bins: None,
+            temp: None,
+            parametric_base: None,
+            pac: None,
+            pxf: None,
+            pnoise: None,
+            member: None,
+            resume_at: None,
+            soa_checks: None,
+            compression: None,
+        } = self
+        else {
+            return false;
+        };
+        true
+    }
+}
+
 /// How far a point a transient's waveforms drop may lie from the line
 /// through the points kept around it: within `relative` of its value, a
 /// fraction, or within `absolute`, in its signal's own unit.

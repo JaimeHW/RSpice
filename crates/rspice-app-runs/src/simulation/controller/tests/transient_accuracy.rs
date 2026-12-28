@@ -134,6 +134,44 @@ fn tran_max_step(netlist: &rspice_core::Netlist) -> Option<f64> {
         })?
 }
 
+/// A test that keeps a transient's points within a tolerance keeps fewer of
+/// them, whether the transient runs once or at each point of a run set.
+#[test]
+fn points_kept_within_a_tolerance_thin_a_transient_and_each_of_its_points() {
+    use rspice_simulation_contract::output_policy::KeptPoints;
+    use rspice_simulation_contract::run_set::{RunSetDimension, RunSetDimensionKind};
+
+    let run = |kept: KeptPoints, temperatures: &[&str]| {
+        let mut state = stiff_ladder();
+        add(&mut state, transient(None, "1u"), None);
+        state.model.sim_setup.save_policy.kept_points = kept;
+        state.model.sim_setup.save_policy.absolute_tolerance = 1e-2;
+        if !temperatures.is_empty() {
+            state.model.sim_setup.run_set.dimensions = vec![RunSetDimension::new(
+                "fixture-temperature",
+                RunSetDimensionKind::Temperature,
+                temperatures,
+            )];
+        }
+        let run = run_generated_batch_in(&mut state, SimulationRunLifecycle::Completed);
+        let points = run
+            .analyses
+            .iter()
+            .filter(|analysis| !analysis.waveforms.is_empty())
+            .count();
+        assert_eq!(points, temperatures.len().max(1));
+        steps(&run)
+    };
+    for temperatures in [&[][..], &["27", "85"][..]] {
+        let whole = run(KeptPoints::EverySolved, temperatures);
+        let thinned = run(KeptPoints::WithinTolerance, temperatures);
+        assert!(
+            thinned < whole / 2,
+            "{thinned} of {whole} points at {temperatures:?}"
+        );
+    }
+}
+
 /// Run the ladder's transient under `accuracy` and read back its deck.
 fn run_and_read(
     accuracy: Option<TransientAccuracy>,
