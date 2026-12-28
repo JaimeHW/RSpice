@@ -12,6 +12,8 @@
 
 use crate::Value;
 
+mod derivatives;
+
 /// Past this many time constants an exponential has settled to within 1e-18.
 const SETTLED_TIME_CONSTANTS: Value = 41.5;
 
@@ -71,6 +73,20 @@ impl std::fmt::Debug for ExpTrain {
         }
         fields.finish()
     }
+}
+
+/// Mean log decays in a group of pulses, with the more accurate
+/// difference of the logs retained when their time constants are close.
+enum DecayGroup {
+    Both {
+        logs: [Value; 2],
+        delta: Value,
+        relative: Option<Value>,
+    },
+    One {
+        log: Value,
+        tau: Value,
+    },
 }
 
 /// A pulse at row j, column i has offset j * spacing + i * period.
@@ -400,11 +416,16 @@ impl ExpTrain {
     }
 
     fn qspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
-        if time < self.td1 || (left && time == self.td1) {
+        let Some((s, falling)) = self.qspice_elapsed(time, left) else {
             return (0.0, 0.0);
+        };
+        if falling {
+            let (weight, slope, tau) =
+                Self::exp_tail([s, self.tau1, (s - self.td2).max(0.0), self.tau2], self.td2);
+            return (weight, slope / tau);
         }
-        let (train, index, start) = self.qspice_pulse(time, left);
-        self.qspice_curve(time, start, self.repeat_shift(train, index), left)
+        let decay = -s / self.tau1;
+        (-decay.exp_m1(), decay.exp() / self.tau1)
     }
 
     fn qspice_pulse(&self, time: Value, left: bool) -> (u64, u64, Value) {
@@ -425,10 +446,15 @@ impl ExpTrain {
 
     /// The first pulse's curve. A repeat that picks up below `V1`, on a tail
     /// that undershot, holds `V1` until its shifted time reaches zero.
-    fn qspice_curve(&self, time: Value, start: Value, shift: Value, left: bool) -> (Value, Value) {
+    fn qspice_elapsed(&self, time: Value, left: bool) -> Option<(Value, bool)> {
+        if time < self.td1 || (left && time == self.td1) {
+            return None;
+        }
+        let (train, index, start) = self.qspice_pulse(time, left);
+        let shift = self.repeat_shift(train, index);
         let [rise, fall] = self.qspice_onsets(start, shift);
         if time < rise || (left && time == rise) {
-            return (0.0, 0.0);
+            return None;
         }
         // Choose the side on the same absolute clock used for breakpoints.
         // Reconstructing local time can put an exact corner on either side.
@@ -439,13 +465,7 @@ impl ExpTrain {
         } else {
             (time - start + shift).max(0.0)
         };
-        if time > fall || (!left && time == fall) {
-            let (weight, slope, tau) =
-                Self::exp_tail([s, self.tau1, (s - self.td2).max(0.0), self.tau2], self.td2);
-            return (weight, slope / tau);
-        }
-        let decay = -s / self.tau1;
-        (-decay.exp_m1(), decay.exp() / self.tau1)
+        Some((s, time > fall || (!left && time == fall)))
     }
 
     /// Unit response after both EXP onsets. Leave the derivative as a
@@ -615,7 +635,13 @@ impl ExpTrain {
     /// Group complete trains into rectangles. Only rows crossed by an onset
     /// need separate treatment. Each rectangle's decay separates into two
     /// geometric sums, one over pulses and one over bursts.
-    fn summed_ltspice_shape(&self, grid: PulseGrid, time: Value, left: bool) -> (Value, Value) {
+    fn visit_ltspice_groups(
+        &self,
+        grid: PulseGrid,
+        time: Value,
+        left: bool,
+        mut emit: impl FnMut(Value, DecayGroup),
+    ) {
         let tail = grid.offset(0, grid.columns - 1);
         let onsets = self.ltspice_clocks().map(|td| {
             let end = |offset| {
@@ -632,7 +658,6 @@ impl ExpTrain {
         });
         let trains = onsets[0].2.max(onsets[1].2);
         let mut row = 0;
-        let (mut shape, mut slope) = (0.0, 0.0);
         while row < trains {
             let mut end = trains;
             let [rises, falls] = onsets.map(|(td, complete, reached)| {
@@ -667,8 +692,6 @@ impl ExpTrain {
                 let size = rows * common as Value;
                 let a = log_decay(r, self.tau1, common);
                 let b = log_decay(f, self.tau2, common);
-                let rise = size * a.exp();
-                let fall = size * b.exp();
                 // A paired pulse has no constant term. Resolve close time
                 // constants before subtracting two potentially huge tails.
                 let close = self.tau1 > 0.0
@@ -690,22 +713,14 @@ impl ExpTrain {
                 } else {
                     a - b
                 };
-                let value = if delta > 0.0 {
-                    rise * (-delta).exp_m1()
-                } else {
-                    -fall * delta.exp_m1()
-                };
-                shape += value;
-                if close {
-                    slope += (relative * fall - value) / self.tau1;
-                } else {
-                    if self.tau1 > 0.0 {
-                        slope += rise / self.tau1;
-                    }
-                    if self.tau2 > 0.0 {
-                        slope -= fall / self.tau2;
-                    }
-                }
+                emit(
+                    size,
+                    DecayGroup::Both {
+                        logs: [a, b],
+                        delta,
+                        relative: close.then_some(relative),
+                    },
+                );
             }
             if extra != 0 {
                 let offset = grid.offset(end - 1, rises.max(falls) - 1);
@@ -716,31 +731,68 @@ impl ExpTrain {
                 };
                 let scale = sign * rows * extra as Value;
                 let decay = log_decay(Self::age(time, offset, td), tau, extra);
-                shape -= scale * decay.exp_m1();
-                if tau > 0.0 {
-                    slope += scale * decay.exp() / tau;
-                }
+                emit(scale, DecayGroup::One { log: decay, tau });
             }
             row = end;
         }
+    }
+
+    fn summed_ltspice_shape(&self, grid: PulseGrid, time: Value, left: bool) -> (Value, Value) {
+        let (mut shape, mut slope) = (0.0, 0.0);
+        self.visit_ltspice_groups(grid, time, left, |scale, group| match group {
+            DecayGroup::Both {
+                logs: [a, b],
+                delta,
+                relative,
+            } => {
+                let rise = scale * a.exp();
+                let fall = scale * b.exp();
+                let value = if delta > 0.0 {
+                    rise * (-delta).exp_m1()
+                } else {
+                    -fall * delta.exp_m1()
+                };
+                shape += value;
+                if let Some(relative) = relative {
+                    slope += (relative * fall - value) / self.tau1;
+                } else {
+                    if self.tau1 > 0.0 {
+                        slope += rise / self.tau1;
+                    }
+                    if self.tau2 > 0.0 {
+                        slope -= fall / self.tau2;
+                    }
+                }
+            }
+            DecayGroup::One { log, tau } => {
+                shape -= scale * log.exp_m1();
+                if tau > 0.0 {
+                    slope += scale * log.exp() / tau;
+                }
+            }
+        });
         (shape, slope)
     }
 
-    fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+    fn large_ltspice_clock(&self, time: Value) -> bool {
         // An age, or the difference of the two ages, can overflow even
         // when each ratio to its time constant is small. Keep headroom
         // for those differences by changing the time unit exactly.
-        if time > Value::MAX / 4.0
+        time > Value::MAX / 4.0
             || (time - self.td1).is_infinite()
             || (time - self.td2).is_infinite()
-        {
-            return self.scaled_ltspice_shape(time, left);
+    }
+
+    fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        if self.large_ltspice_clock(time) {
+            let (value, slope) = self.quarter_clock().ltspice_response(time * 0.25, left);
+            return (value, slope * 0.25);
         }
         self.ltspice_response(time, left)
     }
 
     #[cold]
-    fn scaled_ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+    fn quarter_clock(&self) -> Self {
         let mut scaled = self.clone();
         // Preserve positive time constants at an exact onset, even at
         // the opposite end of the exponent range from the clock.
@@ -757,8 +809,7 @@ impl ExpTrain {
         scaled.tau2 = quarter(self.tau2);
         scaled.period = quarter(self.period);
         scaled.burst = self.burst.map(quarter);
-        let (value, slope) = scaled.ltspice_response(time * 0.25, left);
-        (value, slope * 0.25)
+        scaled
     }
 
     fn ltspice_response(&self, time: Value, left: bool) -> (Value, Value) {
@@ -1127,6 +1178,68 @@ mod tests {
 
     fn ltspice(timing: [Value; 5], pulses: Option<u64>, burst: Option<Value>) -> ExpTrain {
         train(ExpTrainDialect::Ltspice, timing, pulses, burst).expect("LTspice runs this source")
+    }
+
+    #[test]
+    fn qspice_regular_derivatives_use_the_shifted_pulse_at_a_repeat() {
+        let train = ExpTrain::new(
+            ExpTrainDialect::Qspice,
+            [0.0, 1.0],
+            [1.0, 1.0, 0.5, 2.0, 2.0],
+            None,
+            None,
+        )
+        .unwrap();
+        let at = |t, left| train.higher_derivative(t, left, 2).unwrap();
+        let rise = (-2.0_f64).exp();
+        let fall = (-0.75_f64).exp();
+        let remaining = 1.0 - (fall - rise);
+        assert!((at(3.0, true) - (fall / 4.0 - rise)).abs() < 1e-14);
+        assert!((at(3.0, false) + remaining).abs() < 1e-14);
+        let corner = train.qspice_onsets(3.0, train.pulse_shift)[1];
+        assert!(corner > 3.0 && corner < 3.5);
+        assert!((at(corner, true) + (-0.5_f64).exp()).abs() < 1e-14);
+        assert!((at(corner, false) - at(corner, true) - 0.25).abs() < 1e-14);
+        let mut advanced = train.clone();
+        advanced.td1 = -24.0;
+        assert_eq!(
+            advanced.higher_derivative(0.0, false, 2),
+            Some(at(3.0, false))
+        );
+    }
+
+    #[test]
+    fn ltspice_regular_derivatives_sum_full_trains_and_discard_gap_copies() {
+        let period = 2.0_f64.powi(-30);
+        let dense = ExpTrain::new(
+            ExpTrainDialect::Ltspice,
+            [0.0, 1.0],
+            [0.0, 1.0, 2.0, 1.0, period],
+            None,
+            None,
+        )
+        .unwrap();
+        // The first 2^30 rises have started just before 1 s. No falls yet.
+        let sum = (-1.0_f64).exp_m1() / (-period).exp_m1() * (-period).exp();
+        for (left, expected) in [(true, sum), (false, sum + 1.0)] {
+            let actual = dense.higher_derivative(1.0, left, 3).unwrap();
+            assert!((actual - expected).abs() < 1e-14 * expected);
+        }
+        let burst = ExpTrain::new(
+            ExpTrainDialect::Ltspice,
+            [0.0, 1.0],
+            [0.0, 1.0, 10.0, 1.0, 2.0],
+            Some(3),
+            Some(4.5),
+        )
+        .unwrap();
+        // At 2 s the counted rise replaces the three short-gap copies.
+        let left = (1..=4)
+            .map(|i| (-0.5 * Value::from(i)).exp())
+            .sum::<Value>();
+        let right = 1.0 + (-2.0_f64).exp();
+        assert!((burst.higher_derivative(2.0, true, 2).unwrap() + left).abs() < 1e-14);
+        assert!((burst.higher_derivative(2.0, false, 2).unwrap() + right).abs() < 1e-14);
     }
 
     #[test]

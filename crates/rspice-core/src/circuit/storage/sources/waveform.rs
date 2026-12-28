@@ -284,14 +284,16 @@ impl VoltageSources {
                 ..
             } if side != SourceTimeSide::Published => {
                 let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
-                Self::exp_higher_derivative(
+                timing_rule.higher_derivative(
                     [*v1, *v2],
                     [td1, tau1, td2, tau2],
-                    *timing_rule,
                     time,
+                    side == SourceTimeSide::LeftLimit,
                     order,
-                    side,
                 )
+            }
+            SourceSpec::ExpTrain(train) if side != SourceTimeSide::Published => {
+                train.higher_derivative(time, side == SourceTimeSide::LeftLimit, order)
             }
             // Discontinuous derivatives cannot be replaced by zero between
             // knots; doing so would lose an impulse in a constrained state.

@@ -595,6 +595,11 @@ fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents
     for (source, final_voltage, step) in [
         ("PAT(1 0 0 100p 100p 1n b10) R=0", 0.0, false),
         ("EXP(1 0 1n 100p 3n 1n)", (-10.0_f64).exp(), false),
+        (
+            "EXP(0 1 1n 100p 300p 300p 3n 2)",
+            (-7.0_f64 / 3.0).exp() - (-10.0_f64).exp(),
+            false,
+        ),
         ("EXP(1 0 1n 0 3n 1n)", 0.0, true),
     ] {
         let deck = Netlist::parse(&format!(
