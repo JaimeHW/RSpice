@@ -1764,7 +1764,7 @@ fn arrange_net_labels_repairs_a_collision_once_and_undo_keeps_the_anchor() {
     ];
     let original = NetLabel {
         side: NetLabelSide::Right,
-        ..NetLabel::new(3, Point::origin(), "SCLK".into())
+        ..NetLabel::new(3, Point::origin(), "SCLK")
     };
     document.net_labels = vec![original.clone()];
     app.state.model.schematic.init_undo_history();
