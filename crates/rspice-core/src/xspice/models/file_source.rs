@@ -983,20 +983,17 @@ fn evaluate_rows_into_output(
         return Ok(());
     }
 
-    let span = upper_row.time - lower_row.time;
-    let alpha = if span > 0.0 {
-        (ctx.time - lower_row.time) / span
-    } else {
-        1.0
-    };
+    if upper_row.time <= lower_row.time || ctx.time == upper_row.time {
+        return set_filesource_output_from_row(ctx, data, lower + 1);
+    }
+    let interpolate =
+        crate::numerics::segment_interpolator(lower_row.time, upper_row.time, ctx.time);
     let lower_values = data.row_values(lower);
     let upper_values = data.row_values(lower + 1);
     debug_assert_eq!(lower_values.len(), data.width);
     debug_assert_eq!(upper_values.len(), data.width);
     ctx.set_output_vector_from_fn("out", data.width, |index| {
-        let lower = lower_values[index];
-        let upper = upper_values[index];
-        lower + alpha * (upper - lower)
+        interpolate(lower_values[index], upper_values[index])
     })?;
     Ok(())
 }
@@ -1372,6 +1369,24 @@ mod tests {
             .expect_err("nonfinite timerelative must fail during breakpoint generation");
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn filesource_keeps_small_endpoint_values_and_finite_ramps() {
+        let rows = single_value_rows(&[(0.0, 1e30), (1.0, 1.0), (2.0, -1e308), (3.0, 1e308)]);
+        let mut ctx = CmContext::new();
+        ctx.analysis = AnalysisType::Transient;
+        ctx.set_port_width("out", 1);
+        ctx.allocate_int_states(1);
+        let near = 1.0_f64.next_down();
+        for (time, expected) in [(near, 1.0 + (1.0 - near) * 1e30), (1.0, 1.0), (2.5, 0.0)] {
+            ctx.time = time;
+            evaluate_rows_into_output(&mut ctx, &rows, false).unwrap();
+            assert_eq!(ctx.output_vector("out"), [expected]);
+        }
+        ctx.time = 1.0;
+        evaluate_rows_into_output(&mut ctx, &rows, true).unwrap();
+        assert_eq!(ctx.output_vector("out"), [1e30]);
     }
 
     #[test]

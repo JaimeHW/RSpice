@@ -478,6 +478,66 @@ pub fn is_integral_cycle_count(cycles: Value) -> bool {
         && cycles.round() >= 1.0
 }
 
+/// Prepare one linear interpolation or extrapolation for all columns of a
+/// table. Work from the nearer knot so a small residual near the right end
+/// is not lost by rounding a weight close to one.
+#[doc(hidden)]
+#[inline]
+pub fn segment_interpolator(
+    x0: Value,
+    x1: Value,
+    x: Value,
+) -> impl Fn(Value, Value) -> Value + Copy {
+    let from_left = (x - x0).abs() <= (x - x1).abs();
+    let near = if from_left { x0 } else { x1 };
+    let fraction = (x - near) / (x1 - x0);
+    move |y0, y1| {
+        if x == x0 || x0 == x1 {
+            return y0;
+        }
+        if x == x1 || y0 == y1 {
+            return y1;
+        }
+        let base = if from_left { y0 } else { y1 };
+        let value = base + fraction * (y1 - y0);
+        if fraction.is_normal()
+            && value.is_finite()
+            && value.abs() > base.abs() * Value::EPSILON.sqrt()
+        {
+            return value;
+        }
+        exact_segment((x0, y0), (x1, y1), x)
+    }
+}
+
+#[cold]
+fn exact_segment((x0, y0): (Value, Value), (x1, y1): (Value, Value), x: Value) -> Value {
+    // Overflow, underflow or strong cancellation can lose even a finite
+    // answer. Expand both terms of (x1 - x) y0 + (x - x0) y1 before rounding.
+    use rspice_veriloga_runtime::arithmetic::{ArithmeticError, sum_products_ratio};
+    match sum_products_ratio(
+        [(x1, y0), (-x, y0), (x, y1), (-x0, y1)].into_iter(),
+        [(x1, 1.0), (-x0, 1.0)].into_iter(),
+    ) {
+        Ok(value) => value,
+        Err(ArithmeticError::Overflow { negative }) => {
+            if negative {
+                Value::NEG_INFINITY
+            } else {
+                Value::INFINITY
+            }
+        }
+        Err(_) => Value::NAN,
+    }
+}
+
+/// Interpolate or extrapolate a single finite segment.
+#[doc(hidden)]
+#[inline]
+pub fn interpolate_segment((x0, y0): (Value, Value), (x1, y1): (Value, Value), x: Value) -> Value {
+    segment_interpolator(x0, x1, x)(y0, y1)
+}
+
 /// Smallest PWL feature interval, discarding interior knots in constant runs.
 /// Keep both sides of ideal jumps and the complete width of a flat pulse;
 /// redundant flat knots must not force an arbitrarily fine integration grid.
@@ -794,6 +854,31 @@ mod tests {
                 values[lane] = invalid;
                 assert_eq!(infinity_norm(&values), Value::INFINITY);
             }
+        }
+    }
+
+    #[test]
+    fn segment_values_keep_small_residuals_and_extreme_finite_ranges() {
+        let near = 1.0_f64.next_down();
+        assert_eq!(
+            interpolate_segment((0., 1e30), (1., 1.), near),
+            1.0 + (1.0 - near) * 1e30
+        );
+        assert_eq!(interpolate_segment((0., 1e30), (1., 1.), 1.), 1.0);
+        assert_eq!(
+            interpolate_segment((0., 1e30), (1., 1.), 1.0_f64.next_up()),
+            1.0 - Value::EPSILON * 1e30
+        );
+        assert_eq!(interpolate_segment((0., -1e308), (1., 1e308), 0.5), 0.0);
+        assert_eq!(interpolate_segment((-1e308, 0.), (1e308, 1.), 0.), 0.5);
+        for (a, b, x) in [
+            (-1e308, 1e308, 1.0),
+            (-1.0, 1.0, 1e-18),
+            (0.0, 1e308, 1e-300),
+            (0.0, Value::from_bits(1), -1.0),
+        ] {
+            assert_eq!(interpolate_segment((a, a), (b, b), x), x);
+            assert_eq!(interpolate_segment((b, b), (a, a), x), x);
         }
     }
 

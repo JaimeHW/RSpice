@@ -605,7 +605,7 @@ fn xfer_interpolated_gain(lower: &XferPoint, upper: &XferPoint, frequency: Value
         return upper.gain;
     }
     let component =
-        |a, b| super::interpolate_segment((lower.frequency, a), (upper.frequency, b), frequency);
+        crate::numerics::segment_interpolator(lower.frequency, upper.frequency, frequency);
     Complex64::new(
         component(lower.gain.re, upper.gain.re),
         component(lower.gain.im, upper.gain.im),
@@ -1437,6 +1437,13 @@ mod tests {
 
     #[test]
     fn xfer_resolves_close_frequencies_and_large_complex_gain_changes() {
+        let steep = xfer_table_data(vec![xfer_point(0.0, 1e30), xfer_point(1.0, 1.0)]);
+        let frequency = 1.0_f64.next_down();
+        assert_eq!(
+            xfer_gain_at(&steep, frequency).re,
+            1.0 + (1.0 - frequency) * 1e30
+        );
+
         let lower = XferPoint {
             frequency: 0.0,
             gain: Complex64::new(-1e308, 3.0),

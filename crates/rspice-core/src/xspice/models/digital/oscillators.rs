@@ -427,8 +427,12 @@ fn interpolate_table(table: &ControlTableData, control: Value) -> Value {
     // A valid control spacing can be smaller than machine epsilon, or so
     // small that the slope itself is not representable.
     let slope = (right_value - left_value) / (right_control - left_control);
-    if slope.is_normal() && control != right_control {
-        let value = left_value + (control - left_control) * slope;
+    if slope.is_normal() {
+        let value = if (control - left_control).abs() <= (control - right_control).abs() {
+            left_value + (control - left_control) * slope
+        } else {
+            right_value + (control - right_control) * slope
+        };
         if value.is_finite() {
             return value;
         }
@@ -1101,6 +1105,16 @@ mod tests {
 
     #[test]
     fn digital_control_points_resolve_tiny_and_overflowing_intervals() {
+        let mut ctx = CmContext::new();
+        ctx.set_real_vector_param("cntl_array", vec![0.0, 1.0]);
+        ctx.set_real_vector_param("freq_array", vec![1e30, 1.0]);
+        let control = 1.0_f64.next_down();
+        ctx.set_input_analog("cntl_in", control);
+        assert_eq!(
+            d_osc_period(&mut ctx).unwrap(),
+            1.0 / (1.0 + (1.0 - control) * 1e30)
+        );
+
         for (low, mid, high) in [
             (0.0, 5e-19, 1e-18),
             (0.0, f64::from_bits(4), f64::from_bits(8)),
