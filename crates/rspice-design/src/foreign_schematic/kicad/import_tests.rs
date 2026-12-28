@@ -1573,3 +1573,27 @@ fn the_pin_numbers_of_a_turned_part_stand_over_or_left_of_its_leads() {
         }
     }
 }
+
+/// KiCad draws nothing at a hidden pin; the import keeps its terminal.
+#[test]
+fn a_hidden_pin_keeps_its_terminal_and_draws_no_lead() {
+    let library = format!(
+        r#"(symbol "Test:IC" (symbol "IC_0_1" (rectangle (start -5.08 -5.08) (end 5.08 5.08) (stroke (width 0.254) (type default)) (fill (type none)))) (symbol "IC_1_1" {} {}))"#,
+        library_pin("-7.62 0 0", "IN", "1"),
+        library_pin("-2.54 -2.54 0", "NC", "2").replacen(
+            "(length 2.54)",
+            "(length 2.54) (hide yes)",
+            1
+        ),
+    );
+    let imported = import(&schematic_with(
+        &library,
+        &[placed("Test:IC", "U1", "IC", "101.6 101.6 0")],
+    ));
+    let pins = imported.cells[0].symbol.pins.iter();
+    assert_eq!(
+        pins.map(|pin| (pin.name.as_str(), pin.length))
+            .collect::<Vec<_>>(),
+        [("IN", 10), ("NC", 0)]
+    );
+}

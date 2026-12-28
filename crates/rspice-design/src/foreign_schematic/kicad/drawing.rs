@@ -1103,6 +1103,12 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         let level = ForeignOrientation::default();
         (None, Some(beside_lead(lead, level, false)))
     };
+    // KiCad draws nothing at a hidden pin: only the way it points is kept.
+    let drawn = if pin.hidden {
+        ForeignPoint::new(lead.x.signum(), lead.y.signum())
+    } else {
+        lead
+    };
     let electrical = match pin.electrical {
         PinType::PowerIn | PinType::PowerOut => Some(SymbolElectricalType::Power),
         PinType::Passive => Some(SymbolElectricalType::Passive),
@@ -1124,7 +1130,7 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         name_upward: lead.y != 0,
         name_outside: offset <= 0,
         name_size_percent: Some(size_percent(pin.name_size.unwrap_or(STANDARD_TEXT))),
-        lead: Some(lead),
+        lead: Some(drawn),
         decoration: match pin.shape {
             PinShape::Inverted | PinShape::InputLow | PinShape::OutputLow => {
                 SymbolPinStyle::Inverted
