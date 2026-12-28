@@ -75,7 +75,7 @@ pub fn is_degrees(unit: Option<&str>) -> bool {
 
 /// `angle` as the turn of it between -180 and 180 degrees. One already there
 /// is returned as it is.
-fn short_way(angle: f64) -> f64 {
+pub(crate) fn short_way(angle: f64) -> f64 {
     if angle.abs() <= 180.0 {
         angle
     } else {
@@ -85,7 +85,7 @@ fn short_way(angle: f64) -> f64 {
 
 /// `curve` at `x` on its own axis, where `next` is its first sample at or
 /// after `x`.
-fn between(curve: Curve<'_>, next: usize, x: f64, degrees: bool) -> f64 {
+pub(crate) fn between(curve: Curve<'_>, next: usize, x: f64, degrees: bool) -> f64 {
     let (from, to) = (next - 1, next);
     let (x0, x1) = (curve.x[from], curve.x[to]);
     let y0 = curve.y[from];

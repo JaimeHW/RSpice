@@ -121,5 +121,6 @@ pub mod waveform;
 #[cfg(feature = "engine-evidence")]
 pub mod waveform_comparison;
 #[cfg(feature = "engine-evidence")]
+pub mod waveform_envelope;
 pub mod waveform_walk;
 pub mod yield_analysis;
