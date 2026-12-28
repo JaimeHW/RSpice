@@ -21,9 +21,7 @@ use crate::ui::widgets::{
     ActionPlace, Button, DockStrip, PageBar, Problem, StripTab, bar_actions, bar_button,
     compact_page_bar_height,
 };
-use crate::workbench::app_state::{
-    Model, UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner,
-};
+use crate::workbench::app_state::{UnsavedModelEdit, escape_owner_was_let_go, report_escape_owner};
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::StandardCommand;
 use crate::workbench::models::ModelsFeature;
@@ -126,23 +124,6 @@ impl ModelEdit {
     /// in no save, so it is never let go unasked.
     pub fn unsaved(&self) -> bool {
         self.has_changes() || !self.unread_points().is_empty()
-    }
-
-    /// Why the text cannot be saved into the file it was read from, when
-    /// that is one RSpice only reads. Its points are the project's to keep.
-    pub(crate) fn save_refusal(&self, model: &Model) -> Option<String> {
-        if self.new || self.read_only || self.text.equals_str(&self.saved) {
-            return None;
-        }
-        let library = model
-            .model_library_manager
-            .get_library(self.library.as_deref()?)?;
-        let path = self.path.as_ref().or(library.root_path.as_ref())?;
-        library
-            .source_contents
-            .iter()
-            .find(|content| content.path == *path)?
-            .unwritable(&self.source_name)
     }
 
     /// Whether a save would write anything.
@@ -567,7 +548,6 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     let kind_line = card_kind_line(edit, &read);
     let (said, problem) = report(edit, &read);
     let (undo, redo, unsaved) = (!edit.undo.is_empty(), !edit.redo.is_empty(), edit.unsaved());
-    let save_refusal = edit.save_refusal(cx.model);
     // A part of a model file can be copied into the project rather than
     // written where it is; a model the project owns is its own already.
     let copyable = edit.read_only
@@ -619,8 +599,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
                         EditorAction::Discard => {
                             ("Discard", (!unsaved).then_some("No changes to discard."))
                         }
-                        EditorAction::Save if !unsaved => ("Save", Some("No changes to save.")),
-                        EditorAction::Save => ("Save", save_refusal.as_deref()),
+                        EditorAction::Save => ("Save", (!unsaved).then_some("No changes to save.")),
                         EditorAction::Copy => ("Edit a copy in this project", None),
                     };
                     if bar_button(ui, place, label, refusal).clicked() {

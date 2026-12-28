@@ -60,7 +60,8 @@ struct Line {
 ///
 /// Refused, with a sentence, when the file no longer holds the part as it
 /// was read; when the text renames it to a name the file already declares;
-/// and when the file's encoding cannot hold the text.
+/// and when the file's encoding cannot hold the text. A UTF-16 file stays
+/// UTF-16, in its own byte order.
 pub fn splice_part_text(
     bytes: &[u8],
     file: &str,
@@ -77,9 +78,44 @@ pub fn splice_part_text_at(
     edit: PartTextEdit<'_>,
     site: Option<&ModelEditSite>,
 ) -> Result<Vec<u8>, String> {
-    if let Some(refusal) = unwritable(bytes, file) {
-        return Err(refusal);
+    let kind = if edit.subcircuit {
+        "subcircuit"
+    } else {
+        "model"
+    };
+    let changed = || {
+        format!(
+            "The text of {} in {file} is no longer as it was opened. Open the {kind} again to \
+             edit it as it is now.",
+            edit.card
+        )
+    };
+    if site.is_some_and(|site| digest_of(bytes) != site.member.digest) {
+        return Err(changed());
     }
+    let first_line = site.map(|site| site.first_line);
+    match Utf16::of(bytes) {
+        Some(wide) => {
+            let text = wide
+                .decode(bytes)
+                .ok_or_else(|| format!("{file} is not whole UTF-16 text."))?;
+            splice(text.as_bytes(), file, edit, first_line, kind, &changed)
+                .map(|written| wide.encode(&String::from_utf8_lossy(&written)))
+        }
+        None => splice(bytes, file, edit, first_line, kind, &changed),
+    }
+}
+
+/// [`splice_part_text_at`] in a file of UTF-8 or Latin-1 text, whose part
+/// starts at `first_line` where the parser said so.
+fn splice(
+    bytes: &[u8],
+    file: &str,
+    edit: PartTextEdit<'_>,
+    first_line: Option<usize>,
+    kind: &str,
+    changed: &dyn Fn() -> String,
+) -> Result<Vec<u8>, String> {
     let bom = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
         3
     } else {
@@ -96,18 +132,6 @@ pub fn splice_part_text_at(
             String::from_utf8_lossy(bytes)
         }
     };
-    let kind = if edit.subcircuit {
-        "subcircuit"
-    } else {
-        "model"
-    };
-    let changed = || {
-        format!(
-            "The text of {} in {file} is no longer as it was opened. Open the {kind} again to \
-             edit it as it is now.",
-            edit.card
-        )
-    };
     let was = edit
         .was
         .trim_end_matches(['\r', '\n'])
@@ -117,11 +141,8 @@ pub fn splice_part_text_at(
         .iter()
         .position(|line| opens(line, edit.subcircuit, edit.card))
         .ok_or_else(changed)?;
-    let start = if let Some(site) = site {
-        if digest_of(bytes) != site.member.digest {
-            return Err(changed());
-        }
-        site.first_line
+    let start = if let Some(first_line) = first_line {
+        first_line
     } else {
         let mut matching = lines
             .iter()
@@ -245,25 +266,85 @@ fn declared(line: &str, subcircuit: bool) -> Option<&str> {
     words.next()
 }
 
-/// Why text cannot be written into the file `file` of `bytes`: RSpice writes
-/// no UTF-16.
-pub(crate) fn unwritable(bytes: &[u8], file: &str) -> Option<String> {
-    utf16(bytes).then(|| {
-        format!("{file} is written as UTF-16 text, which RSpice reads but does not write.")
-    })
+/// How a file of UTF-16 text is written.
+#[derive(Debug, Clone, Copy)]
+struct Utf16 {
+    little_endian: bool,
+    marked: bool,
 }
 
-/// Whether `bytes` are UTF-16 text, as the library reader decides it.
-fn utf16(bytes: &[u8]) -> bool {
-    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
-        return true;
+impl Utf16 {
+    /// How `bytes` are written, when they are UTF-16 text as the library
+    /// reader decides it.
+    fn of(bytes: &[u8]) -> Option<Self> {
+        let marked = |little_endian| {
+            Some(Self {
+                little_endian,
+                marked: true,
+            })
+        };
+        if bytes.starts_with(&[0xFF, 0xFE]) {
+            return marked(true);
+        }
+        if bytes.starts_with(&[0xFE, 0xFF]) {
+            return marked(false);
+        }
+        let head = &bytes[..bytes.len().min(512)];
+        (head.len() >= 4
+            && bytes.len().is_multiple_of(2)
+            && head
+                .chunks_exact(2)
+                .all(|pair| pair[0] != 0 && pair[1] == 0))
+        .then_some(Self {
+            little_endian: true,
+            marked: false,
+        })
     }
-    let head = &bytes[..bytes.len().min(512)];
-    head.len() >= 4
-        && bytes.len().is_multiple_of(2)
-        && head
+
+    /// The text of `bytes`, or `None` where they are not whole UTF-16 text
+    /// and writing them back would lose some.
+    fn decode(self, bytes: &[u8]) -> Option<String> {
+        let body = &bytes[if self.marked { 2 } else { 0 }..];
+        if !body.len().is_multiple_of(2) {
+            return None;
+        }
+        let units = body
             .chunks_exact(2)
-            .all(|pair| pair[0] != 0 && pair[1] == 0)
+            .map(|pair| {
+                if self.little_endian {
+                    u16::from_le_bytes([pair[0], pair[1]])
+                } else {
+                    u16::from_be_bytes([pair[0], pair[1]])
+                }
+            })
+            .collect::<Vec<_>>();
+        String::from_utf16(&units).ok()
+    }
+
+    /// `text` as this file writes it. A file without a byte order mark takes
+    /// one where its text could no longer be told from bytes without it.
+    fn encode(self, text: &str) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(2 * text.len() + 2);
+        if self.marked {
+            let mark = [0xFF, 0xFE];
+            bytes.extend(if self.little_endian {
+                mark
+            } else {
+                [mark[1], mark[0]]
+            });
+        }
+        for unit in text.encode_utf16() {
+            bytes.extend(if self.little_endian {
+                unit.to_le_bytes()
+            } else {
+                unit.to_be_bytes()
+            });
+        }
+        if Self::of(&bytes).is_none() {
+            bytes.splice(0..0, [0xFF, 0xFE]);
+        }
+        bytes
+    }
 }
 
 fn digest_of(bytes: &[u8]) -> ContentDigest {
@@ -513,7 +594,8 @@ mod tests {
 
     /// A file that is not UTF-8 is written a byte for each character, every
     /// line around the part keeping its own, and takes no character it has no
-    /// byte for. A UTF-16 file is not written at all.
+    /// byte for. A UTF-16 file stays UTF-16, in its own byte order, with its
+    /// mark or without one.
     #[test]
     fn a_file_is_written_only_in_its_own_encoding() {
         let latin = b"* \xB5 25\xB0C\r\n.model a D(IS=1f) ; \xB5A\r\n.model b D(IS=1\xB5)\r\n";
@@ -536,11 +618,41 @@ mod tests {
             .expect_err("Latin-1 has no ohm sign"),
             "l.lib is written as Latin-1 text, which has no \u{201c}\u{3a9}\u{201d}."
         );
-        let wide = [0xFF, 0xFE, b'*', 0, b'\n', 0];
-        assert!(
-            splice_part_text(&wide, "w.lib", edit("a", ".model a D", ".model a D"))
-                .expect_err("UTF-16")
-                .contains("UTF-16")
+        let wide = |text: &str, mark: &[u8], unit: fn(u16) -> [u8; 2]| {
+            let units = text.encode_utf16().flat_map(unit);
+            mark.iter().copied().chain(units).collect::<Vec<_>>()
+        };
+        let forms: [(&[u8], fn(u16) -> [u8; 2]); 3] = [
+            (&[0xFF, 0xFE], u16::to_le_bytes),
+            (&[0xFE, 0xFF], u16::to_be_bytes),
+            (&[], u16::to_le_bytes),
+        ];
+        for (mark, unit) in forms {
+            assert_eq!(
+                splice_part_text(
+                    &wide("* w\r\n.model a D(IS=1f)\r\n* end\r\n", mark, unit),
+                    "w.lib",
+                    edit("a", ".model a D(IS=1f)", ".model a D(IS=2f)\n+ N=1"),
+                ),
+                Ok(wide(
+                    "* w\r\n.model a D(IS=2f)\r\n+ N=1\r\n* end\r\n",
+                    mark,
+                    unit
+                ))
+            );
+        }
+        // Without a mark, text the reader could not tell for UTF-16 takes one.
+        assert_eq!(
+            splice_part_text(
+                &wide(".model a D(IS=1f)\n", &[], u16::to_le_bytes),
+                "w.lib",
+                edit("a", ".model a D(IS=1f)", ".model a D(RS=1) ; 1 \u{3a9}"),
+            ),
+            Ok(wide(
+                ".model a D(RS=1) ; 1 \u{3a9}\n",
+                &[0xFF, 0xFE],
+                u16::to_le_bytes
+            ))
         );
     }
 

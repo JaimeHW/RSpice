@@ -320,11 +320,8 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             _ if read_only => Some("the project is open read-only"),
             _ if !reads.platform.project_lifecycle.is_open() => Some("no project is open"),
             None => Some("no model is being edited"),
-            Some(edit) if !edit.unsaved() => Some("the model being edited has no changes to save"),
             Some(edit) => {
-                return edit
-                    .save_refusal(reads.model)
-                    .map_or(CommandAvailability::Available, |why| refused(&why));
+                (!edit.unsaved()).then_some("the model being edited has no changes to save")
             }
         },
     };
