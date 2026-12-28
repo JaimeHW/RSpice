@@ -7,6 +7,7 @@
 use super::core::{DcOpStartup, StartupVoltageHints};
 use super::{Engine, SimulationError};
 use crate::abort_signal::{AbortSignal, NoAbort};
+use crate::circuit::DcVoltageDrops;
 use crate::netlist::OutputAnalysisKind;
 use crate::resource::{ResourceKind, ResourceLimitError};
 use crate::solver::{SimulationResult, StaticMatrix};
@@ -64,15 +65,24 @@ impl PreparedDcCircuit {
 const DC_SWEEP_CONTINUATION_MAX_SUBDIVISIONS: usize = 128;
 const DC_SWEEP_RESULT_PREALLOC_LIMIT: usize = 4096;
 
+/// One converged bias and the sub-ULP differences still visible to its
+/// branch equations. Both belong to this exact set of source values.
+#[derive(Clone, Copy)]
+pub(in crate::engine) struct DcObservation<'a> {
+    pub solution: &'a [Value],
+    pub drops: &'a DcVoltageDrops,
+}
+
 /// Work run against a converged operating point before it is accepted: the
 /// resolved engine, the circuit and matrix that solved it, and the complete
-/// solution. It must leave the circuit's operating-point state as it found it.
+/// solution with its resolved voltage drops. It must leave the circuit's
+/// operating-point state as it found it.
 pub(in crate::engine) type DcOperatingPointLinearization<'a> =
     &'a mut dyn FnMut(
         &Engine,
         &mut CircuitData,
         &mut StaticMatrix,
-        &[Value],
+        DcObservation<'_>,
     ) -> Result<(), SimulationError>;
 
 /// A converged DC sweep point as a [`DcSweepLinearization`] is shown it: the
@@ -88,6 +98,7 @@ pub(in crate::engine) type DcOperatingPointLinearization<'a> =
 pub(in crate::engine) struct DcSweepPoint<'a> {
     pub engine: &'a Engine,
     pub deck: &'a Netlist,
+    pub drops: &'a DcVoltageDrops,
     pub rebuilt: bool,
     /// The root sources this point's deck reads at its own value, where the
     /// last rebuilt deck read them at that deck's; empty for a rebuilt point.
@@ -112,6 +123,7 @@ pub(in crate::engine) type DcSweepLinearizer<'f> = dyn FnMut(
 /// it.
 pub(in crate::engine) struct DcOperatingPointState {
     pub result: SimulationResult,
+    pub drops: DcVoltageDrops,
     pub report: crate::circuit::DeviceOpReport,
     /// The complete MNA solution, including the device-internal unknowns past
     /// the public branch range, in the exact layout
@@ -525,7 +537,12 @@ fn rebuilt_point<'a>(
     deck: &'a Netlist,
     moved: Option<&'a [String]>,
 ) -> Option<
-    impl FnMut(&Engine, &mut CircuitData, &mut StaticMatrix, &[Value]) -> Result<(), SimulationError>
+    impl FnMut(
+        &Engine,
+        &mut CircuitData,
+        &mut StaticMatrix,
+        DcObservation<'_>,
+    ) -> Result<(), SimulationError>
     + 'a,
 > {
     let linearize = linearize.as_deref_mut()?;
@@ -533,11 +550,12 @@ fn rebuilt_point<'a>(
         move |engine: &Engine,
               circuit: &mut CircuitData,
               matrix: &mut StaticMatrix,
-              solution: &[Value]| {
+              DcObservation { solution, drops }: DcObservation<'_>| {
             linearize(
                 DcSweepPoint {
                     engine,
                     deck,
+                    drops,
                     rebuilt: moved.is_none(),
                     moved: moved.unwrap_or_default(),
                 },
@@ -1049,7 +1067,7 @@ impl Engine {
         netlist: &Netlist,
         circuit: &mut CircuitData,
         solution: &[Value],
-        drops: &crate::circuit::DcVoltageDrops,
+        drops: &DcVoltageDrops,
         result: &mut SimulationResult,
         saved: Option<&SavedLayout<'_>>,
     ) -> Result<crate::circuit::DeviceOpReport, SimulationError> {
@@ -1670,7 +1688,7 @@ impl Engine {
         netlist: &Netlist,
         linearize: DcOperatingPointLinearization<'_>,
         abort: &dyn AbortSignal,
-    ) -> Result<SimulationResult, SimulationError> {
+    ) -> Result<DcOperatingPointState, SimulationError> {
         self.solved_dc_op_with_startup_and_lifecycle_report_and_abort(
             netlist,
             DcOpStartup::Automatic { use_hints: true },
@@ -1679,7 +1697,6 @@ impl Engine {
             None,
             abort,
         )
-        .map(|state| state.result)
         .map_err(SimulationError::into_exhausted_circuit_error)
     }
 
@@ -1869,6 +1886,7 @@ impl Engine {
             }
             return Ok(DcOperatingPointState {
                 result,
+                drops: DcVoltageDrops::default(),
                 report,
                 // A circuit with no unknowns has no solution vector, which is
                 // the exact seed `DcOpStartup::PreviousSolution` accepts for
@@ -1965,7 +1983,15 @@ impl Engine {
         };
         let drops = circuit.dc_voltage_drops(&solution);
         if let Some(linearize) = linearize {
-            linearize(&engine, &mut circuit, &mut matrix, &solution)?;
+            linearize(
+                &engine,
+                &mut circuit,
+                &mut matrix,
+                DcObservation {
+                    solution: &solution,
+                    drops: &drops,
+                },
+            )?;
         }
         // The converged point is the held equilibrium (S1): kept, so a sweep's
         // next point starts from it, and checked for converter inputs sitting
@@ -2022,6 +2048,7 @@ impl Engine {
         solution.truncate(public_size);
         Ok(DcOperatingPointState {
             result,
+            drops,
             report: device_op_report,
             solution,
         })
@@ -3026,6 +3053,7 @@ impl Engine {
                         DcSweepPoint {
                             engine: &engine,
                             deck: netlist,
+                            drops: &drops,
                             rebuilt,
                             moved: &[],
                         },

@@ -332,6 +332,7 @@ impl Engine {
         let mut decks = Vec::new();
         let mut cache = ResidualProbeCache::default();
         let mut tangents = Vec::new();
+        let mut recovered = std::collections::HashMap::new();
         // For each point read from a deck its rows were not, the DC value of
         // every source the point moved.
         let mut moves = Vec::new();
@@ -376,6 +377,11 @@ impl Engine {
                 } else {
                     Vec::new()
                 };
+                for (objective, output) in outputs.iter().enumerate() {
+                    if let Some(drop) = output.resolved_dc_drop(point.drops) {
+                        recovered.insert((tangents.len(), objective), drop);
+                    }
+                }
                 tangents.push((index, point_tangents));
                 moves.push((!point.rebuilt).then(|| {
                     point
@@ -508,6 +514,7 @@ impl Engine {
                                 &mut point_deck,
                                 moved,
                                 &point.result,
+                                recovered.get(&(index, objective)).copied(),
                                 output,
                                 None,
                                 abort,
@@ -796,6 +803,21 @@ mod tests {
             // The swept supply is the source's own DC value at each point, so
             // Xyce's scaled column, dO/dp * p / 100, reads it there.
             assert_eq!(objective.sensitivities[1].nominal_value, sweep);
+        }
+    }
+
+    #[test]
+    fn xyce_sensitivity_reads_the_differential_bias_of_each_sweep_point() {
+        let netlist = xyce(
+            "Swept drop\nV1 c d 0\nV2 d 0 1e18\nR1 c d 1\n\
+             .dc V1 -1 1 1\n.sens objfunc={V(d,c)} param=V1:DCV0\n.end\n",
+        );
+        let points = study(&netlist).unwrap();
+        assert_eq!(points.len(), 3);
+        for point in points {
+            let objective = &point.objectives[0];
+            assert_eq!(objective.output_value, -point.sweep_value);
+            assert_eq!(objective.sensitivities[0].absolute, -1.);
         }
     }
 

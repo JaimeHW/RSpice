@@ -76,6 +76,26 @@ fn close(actual: f64, expected: f64) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn dcmatch_uses_each_displaced_source_voltage_below_one_ulp() {
+    let mut netlist = Netlist::parse(
+        "Differential mismatch\n.param r=1 s=0\nB1 c d V={r+s}\nV2 d 0 1e18\n\
+         R1 c d 1k\n.dcmatch OUT=V(d,c) MISMATCH=YES PROCESS=NO\n.end\n",
+    )
+    .unwrap();
+    netlist.spectre_statistics =
+        deck("OUT=V(out)", SpectreVariationScope::Mismatch).spectre_statistics;
+    let AnalysisCommand::DcMatch(card) = &netlist.analyses[0] else {
+        panic!("card")
+    };
+    let result = Engine::default()
+        .run_dc_match_with_abort(&netlist, card, &NoAbort)
+        .unwrap();
+    close(result.nominal_value, -1.);
+    close(result.sigma_total, 0.0005_f64.sqrt());
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn dcmatch_explicit_and_run_preserve_direct_results_and_physical_units() {
     for scope in [
         SpectreVariationScope::Mismatch,

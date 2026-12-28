@@ -172,7 +172,7 @@ impl Engine {
             DcOpStartup::Automatic { use_hints: true },
             abort,
         )?;
-        let nominal_value = Self::dc_sensitivity_output_value(&nominal.result, &output)?;
+        let nominal_value = output.dc_observation(&nominal)?;
 
         let mut warm_start_iterations = 0usize;
         let mut warm_start_solves = 0usize;
@@ -449,7 +449,7 @@ impl Engine {
             })?;
         *solves = solves.saturating_add(1);
         *iterations = iterations.saturating_add(self.convergence_quality().total_iterations);
-        Self::dc_sensitivity_output_value(&state.result, output)
+        output.dc_observation(&state)
     }
 }
 

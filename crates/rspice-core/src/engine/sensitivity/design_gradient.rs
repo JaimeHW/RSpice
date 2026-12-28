@@ -182,16 +182,18 @@ impl Engine {
     ) -> Result<DesignParameterTangents, SimulationError> {
         let limits = self.config.resource_limits;
         let mut solved: SolvedTangents = Err("the operating point has no unknowns".to_owned());
-        let operating_point = self.run_dc_op_with_linearization_and_abort(
-            netlist,
-            &mut |engine, circuit, matrix, solution| {
-                solved = Self::design_tangents_at(
-                    engine, limits, netlist, parameters, circuit, matrix, solution, abort,
-                )?;
-                Ok(())
-            },
-            abort,
-        )?;
+        let operating_point = self
+            .run_dc_op_with_linearization_and_abort(
+                netlist,
+                &mut |engine, circuit, matrix, point| {
+                    solved = Self::design_tangents_at(
+                        engine, limits, netlist, parameters, circuit, matrix, point, abort,
+                    )?;
+                    Ok(())
+                },
+                abort,
+            )?
+            .result;
         let node_count = operating_point.node_voltages.len().saturating_sub(1);
         let branch_count = operating_point.branch_currents.len();
         let publish = |tangent: Vec<Value>| -> Result<OperatingPointDirection, String> {
@@ -244,9 +246,10 @@ impl Engine {
         parameters: &[(String, Value)],
         circuit: &mut CircuitData,
         matrix: &mut crate::solver::StaticMatrix,
-        solution: &[Value],
+        point: super::super::dc::DcObservation<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<SolvedTangents, SimulationError> {
+        let solution = point.solution;
         let refuse_all = |reason: &str| -> Result<SolvedTangents, SimulationError> {
             Ok(Err(reason.to_owned()))
         };
@@ -280,7 +283,6 @@ impl Engine {
             _ => return refuse_all("replaying the deck does not reproduce the solved circuit"),
         }
 
-        let drops = circuit.dc_voltage_drops(solution);
         let mut excitations = Vec::new();
         let mut pending = Vec::with_capacity(parameters.len());
         for (name, value) in parameters {
@@ -288,7 +290,7 @@ impl Engine {
                 return Err(SimulationError::Aborted);
             }
             if let Ok(excitation) = Self::exact_design_excitation(
-                engine, limits, netlist, name, *value, &layout, solution, &drops, abort,
+                engine, limits, netlist, name, *value, &layout, point, abort,
             )? {
                 excitations.push(excitation);
                 pending.push(Ok(PendingTangent::Exact(excitations.len() - 1)));
@@ -380,10 +382,10 @@ impl Engine {
         parameter: &str,
         value: Value,
         layout: &UnknownLayout,
-        solution: &[Value],
-        drops: &crate::circuit::DcVoltageDrops,
+        point: super::super::dc::DcObservation<'_>,
         abort: &dyn AbortSignal,
     ) -> Result<Result<Vec<Value>, &'static str>, SimulationError> {
+        let super::super::dc::DcObservation { solution, drops } = point;
         if let Some(reason) = Self::linear_parameter_refusal(netlist, parameter, false) {
             return Ok(Err(reason));
         }

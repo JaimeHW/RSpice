@@ -16,6 +16,8 @@ pub use design_gradient::{
     DesignParameterTangent, DesignParameterTangents, DesignTangentMethod, OperatingPointDirection,
 };
 
+use super::core::DcOpStartup;
+use super::dc::DcOperatingPointState;
 use super::progress::StudyProgress;
 use super::{Engine, SimulationError};
 use crate::abort_signal::{AbortSignal, NoAbort};
@@ -32,6 +34,24 @@ use rspice_veriloga_runtime::arithmetic::{ArithmeticError, ScaledValue};
 use std::collections::{HashMap, HashSet};
 
 impl AcSensitivityOutput {
+    fn resolved_dc_drop(&self, drops: &crate::circuit::DcVoltageDrops) -> Option<Value> {
+        match self {
+            Self::Voltage {
+                positive,
+                negative: Some(negative),
+            } => drops.get(*positive, *negative),
+            _ => None,
+        }
+    }
+
+    pub(in crate::engine) fn dc_observation(
+        &self,
+        point: &DcOperatingPointState,
+    ) -> Result<Value, SimulationError> {
+        let value = Engine::dc_sensitivity_output_value(&point.result, self)?;
+        Ok(self.resolved_dc_drop(&point.drops).unwrap_or(value))
+    }
+
     // A projected lead has a parameter-dependent selector. Until the
     // tangent and adjoint paths include its direct derivative, differentiate
     // the public observation at each perturbed point.
@@ -1191,8 +1211,12 @@ impl Engine {
             }
             match frequencies {
                 None => {
-                    let result = self.run_dc_op_with_abort(&perturbed, abort)?;
-                    let value = Self::dc_sensitivity_output_value(&result, output)?;
+                    let point = self.run_dc_op_state_with_startup_and_abort(
+                        &perturbed,
+                        DcOpStartup::Automatic { use_hints: true },
+                        abort,
+                    )?;
+                    let value = output.dc_observation(&point)?;
                     Ok(vec![Complex64::new(value, 0.0)])
                 }
                 Some(frequencies) => self
@@ -3286,10 +3310,15 @@ impl Engine {
         let residual_progress = |count: usize| {
             progress.report(0.2 + 0.4 * count as f64 / deck.rows.len().max(1) as f64)
         };
-        let nominal_result = if deck.has_tangent_rows() {
+        let DcOperatingPointState {
+            result: nominal_result,
+            drops,
+            ..
+        } = if deck.has_tangent_rows() {
             self.run_dc_op_with_linearization_and_abort(
                 &deck.flat,
-                &mut |engine, circuit, matrix, solution| {
+                &mut |engine, circuit, matrix, point| {
+                    let solution = point.solution;
                     tangents = deck.point_tangents(
                         &mut cache,
                         engine,
@@ -3305,7 +3334,11 @@ impl Engine {
                 abort,
             )?
         } else {
-            self.run_dc_op_with_abort(&deck.flat, abort)?
+            self.run_dc_op_state_with_startup_and_abort(
+                &deck.flat,
+                DcOpStartup::Automatic { use_hints: true },
+                abort,
+            )?
         };
         let mut point = DcSensitivityPointDeck::Solved {
             engine: self,
@@ -3323,6 +3356,7 @@ impl Engine {
                     &mut point,
                     MovedNominals::default(),
                     &nominal_result,
+                    output.resolved_dc_drop(&drops),
                     output,
                     Some(&progress),
                     abort,
@@ -3412,11 +3446,13 @@ impl Engine {
         point: &mut DcSensitivityPointDeck<'_>,
         moved: MovedNominals<'_>,
         nominal_result: &SimulationResult,
+        resolved_drop: Option<Value>,
         output: &AcSensitivityOutput,
         progress: Option<&StudyProgress<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<SensitivityResult, SimulationError> {
-        let nominal_output = Self::dc_sensitivity_output_value(nominal_result, output)?;
+        let nominal_output =
+            resolved_drop.unwrap_or(Self::dc_sensitivity_output_value(nominal_result, output)?);
         let output_name = Self::sensitivity_output_name(output, |node| {
             nominal_result.node_names.get(node).map(String::as_str)
         })?;
@@ -3537,11 +3573,12 @@ impl Engine {
                         |candidate| {
                             let mut perturbed = flat.clone();
                             Self::apply_ac_sensitivity_target(&mut perturbed, &target, candidate)?;
-                            let result = engine.run_dc_op_with_abort(&perturbed, abort)?;
-                            Ok(vec![Complex64::new(
-                                Self::dc_sensitivity_output_value(&result, output)?,
-                                0.0,
-                            )])
+                            let point = engine.run_dc_op_state_with_startup_and_abort(
+                                &perturbed,
+                                DcOpStartup::Automatic { use_hints: true },
+                                abort,
+                            )?;
+                            Ok(vec![Complex64::new(output.dc_observation(&point)?, 0.0)])
                         },
                     )?[0]
                         .re
