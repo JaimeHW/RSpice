@@ -44,7 +44,7 @@ use crate::workbench::state::{
 
 use super::corners::{
     MARK_COLUMN_W, SelectedPoint, TRACKED_HINT, failure_wash, limit_runs, reading, reading_cell,
-    shown_points, shown_specifications, turned_selection, with_guard_band,
+    shown_points, shown_specifications, turned_selection, waiver_words, with_guard_band,
 };
 use super::specification_edit::{
     definition_index, edit_specifications, limit_spelling, limit_text, parse_limit, set_limit,
@@ -1114,7 +1114,7 @@ fn poll_export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
 }
 
 /// The sheet's roll-up in words: how many specifications, and how many of
-/// them fail, err or went unmeasured. The navigator, the toolbar and the table
+/// them fail, err, went unmeasured or are waived. The navigator, the toolbar and the table
 /// all count from the same sheet, so they cannot disagree.
 pub fn counts_line(sheet: &Sheet) -> String {
     let total = sheet.rows.len();
@@ -1143,6 +1143,9 @@ pub fn counts_line(sheet: &Sheet) -> String {
         }
         if counts.not_measured > 0 {
             parts.push(format!("{} not measured", counts.not_measured));
+        }
+        if counts.waived > 0 {
+            parts.push(format!("{} waived", counts.waived));
         }
     }
     parts.join(" \u{b7} ")
@@ -1379,10 +1382,7 @@ fn mark(row: &Row) -> Cell {
     let severity = SortKey::Status(status_severity(status));
     let cell = match status {
         RowStatus::Pass | RowStatus::Tracked => Cell::empty(),
-        RowStatus::Waived => match &row.waiver {
-            Some(waiver) => Cell::empty().hint(format!("Waived under {}", waiver.reference)),
-            None => Cell::empty().hint("Waived"),
-        },
+        RowStatus::Waived => Cell::empty().hint(waiver_words(row).unwrap_or_default()),
         RowStatus::Near => Cell::problem("", Problem::Warning).hint("Passes, near a limit"),
         RowStatus::NotMeasured => {
             Cell::empty()

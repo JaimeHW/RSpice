@@ -450,6 +450,63 @@ fn sorting_a_transposed_column_keeps_the_selected_point() {
     );
 }
 
+/// A limit that fails under a waiver is not one Corners calls failing, and a
+/// specification nothing measured is not one it leaves out: the page, its
+/// cells and the navigator's row state the counts Specifications states.
+#[test]
+fn a_waived_failure_and_a_specification_nothing_measured_are_both_counted() {
+    use crate::ui::widgets::Problem;
+    use crate::workbench::docks::navigator::verify::{FlowMark, verification_flow_presentation};
+
+    let mut harness = corner_app();
+    let plan_id = harness
+        .model
+        .sim_setup
+        .stable_analysis_plan()
+        .expect("default plan")
+        .id();
+    let content = &mut harness.model.workspace.content;
+    let mut definitions = content
+        .ensure_active_plan_data(plan_id)
+        .specification_definitions
+        .clone();
+    for definition in &mut definitions {
+        match definition.measurement.as_str() {
+            // 39.4 dB at one corner is under the 40 dB floor.
+            "gain" => {
+                definition.waiver = Some(rspice_results::specification::SpecificationWaiver {
+                    owner: "Analogue".to_owned(),
+                    reference: "ECO 12".to_owned(),
+                    rationale: "Accepted for this mask".to_owned(),
+                });
+            }
+            "pm" => definition.measurement = "phase_margin".to_owned(),
+            _ => {}
+        }
+    }
+    content.replace_active_specification_definitions(plan_id, definitions);
+    refresh_verification(&mut harness.model);
+
+    let line = corners_line(sheet(&harness));
+    assert!(line.starts_with("7 points"), "{line}");
+    assert!(
+        line.ends_with("1 not measured \u{b7} 1 waived") && !line.contains("fail"),
+        "{line}"
+    );
+    let gain = &sheet(&harness).rows[0];
+    let under = format!("{:?}", value_cell(gain, &gain.cells[1]));
+    assert!(
+        under.contains("39.4 dB") && under.contains("Waived under ECO 12\""),
+        "{under}"
+    );
+
+    let flow =
+        verification_flow_presentation(&harness.model, &harness.state, VerificationPage::Corners);
+    assert_eq!(flow.mark, FlowMark::Problem(Problem::Warning));
+    assert_eq!(flow.result, "7 points");
+    assert_eq!(flow.sentence, line);
+}
+
 /// The view inks a cell by the sheet's status for it and nothing else: with
 /// a guard band on gain, values above the bare 40 dB floor fail, which only
 /// the sheet can know.

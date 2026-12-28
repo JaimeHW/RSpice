@@ -143,9 +143,11 @@ pub(in super::super) fn reading_cell(row: &Row, cell: &SheetCell, wash: egui::Co
     if let Some(used) = used_fraction(row, value) {
         shown = shown.meter(used, tone_of(status));
     }
-    match reading_words(row, cell) {
-        Some(words) => shown.hint(words),
-        None => shown,
+    let waiver = waiver_words(row).filter(|_| is_failing(cell.status));
+    match (reading_words(row, cell), waiver) {
+        (Some(words), Some(waiver)) => shown.hint(format!("{words}. {waiver}")),
+        (Some(words), None) | (None, Some(words)) => shown.hint(words),
+        (None, None) => shown,
     }
 }
 

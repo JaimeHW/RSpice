@@ -16,7 +16,7 @@ use crate::product::RunId;
 use rspice_results::number_format::grouped_count;
 use rspice_results::number_format::yield_to_digits;
 use rspice_results::specification_verdict::SpecificationVerdictStatus;
-use rspice_results::verification::{CellStatus, CheckCounts, Checks, JointYield, Sheet};
+use rspice_results::verification::{CheckCounts, Checks, JointYield, Sheet};
 
 use crate::state::{SimulationRun, SimulationRunLifecycle};
 use crate::ui::panels::PANEL_SECTION_H;
@@ -26,7 +26,8 @@ use crate::workbench::app_state::Model;
 use crate::workbench::slots::SimulateState;
 use crate::workbench::surfaces::verify::specifications::{counts_line, counts_problem};
 use crate::workbench::surfaces::verify::{
-    monte_carlo_gate, reference_eligibility, reference_run, yields_below_gate,
+    corners_line, failing_points, monte_carlo_gate, reference_eligibility, reference_run,
+    yields_below_gate,
 };
 
 use super::super::super::design_system::section_header;
@@ -433,41 +434,24 @@ fn specifications_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPr
 }
 
 /// "1 of 7 fail" or "7 points": the points the run ran at, and how many of
-/// them some specification fails or errs at. A run of one point has none to
-/// compare.
+/// them some specification fails or errs at. It is ticked once every
+/// specification with a limit passes or is waived. A run of one point has
+/// none to compare.
 fn corners_flow(label: &str, sheet: Option<&Sheet>) -> VerificationFlowPresentation {
     let Some(sheet) = sheet.filter(|sheet| sheet.points.len() > 1) else {
         return VerificationFlowPresentation::nothing(label, "No corners");
     };
     let points = sheet.points.len();
-    let failing = (0..points)
-        .filter(|point| {
-            sheet.rows.iter().any(|row| {
-                row.cells
-                    .get(*point)
-                    .is_some_and(|cell| matches!(cell.status, CellStatus::Fail | CellStatus::Error))
-            })
-        })
-        .count();
-    let all = format!("{points} points");
-    if failing > 0 {
-        VerificationFlowPresentation::found(
-            label,
-            format!("{failing} of {points} fail"),
-            format!(
-                "{all} \u{b7} {failing} {}",
-                if failing == 1 { "fails" } else { "fail" }
-            ),
-            FlowMark::Problem(Problem::Failure),
-        )
-    } else {
-        let mark = if sheet.is_judged() {
-            FlowMark::Passed
-        } else {
-            FlowMark::Nothing
-        };
-        VerificationFlowPresentation::found(label, all.clone(), all, mark)
-    }
+    let result = match failing_points(sheet) {
+        0 => format!("{points} points"),
+        failing => format!("{failing} of {points} fail"),
+    };
+    let mark = match counts_problem(sheet) {
+        Some(problem) => FlowMark::Problem(problem),
+        None if sheet.summary.counts.judged() > 0 => FlowMark::Passed,
+        None => FlowMark::Nothing,
+    };
+    VerificationFlowPresentation::found(label, result, corners_line(sheet), mark)
 }
 
 /// How many trials the run was to draw.

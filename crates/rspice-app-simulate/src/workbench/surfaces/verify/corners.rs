@@ -277,6 +277,12 @@ const fn is_failing(status: CellStatus) -> bool {
     matches!(status, CellStatus::Fail | CellStatus::Error)
 }
 
+/// Whether `row` fails, or could not be judged, at the point `cell` is of: a
+/// waived specification fails nowhere.
+fn fails(row: &Row, cell: &SheetCell) -> bool {
+    judged_status(row, cell).is_some_and(is_failing)
+}
+
 /// The specifications the transposed arrangement lists, by their place in
 /// the sheet: every one, or only those with a failing cell.
 pub(super) fn shown_specifications(sheet: &Sheet, failing_only: bool) -> Vec<usize> {
@@ -286,7 +292,7 @@ pub(super) fn shown_specifications(sheet: &Sheet, failing_only: bool) -> Vec<usi
                 || sheet.rows[*row]
                     .cells
                     .iter()
-                    .any(|cell| is_failing(cell.status))
+                    .any(|cell| fails(&sheet.rows[*row], cell))
         })
         .collect()
 }
@@ -297,13 +303,17 @@ pub(super) fn shown_points(sheet: &Sheet, failing_only: bool) -> Vec<usize> {
     (0..sheet.points.len())
         .filter(|point| {
             !failing_only
-                || sheet.rows.iter().any(|row| {
-                    row.cells
-                        .get(*point)
-                        .is_some_and(|cell| is_failing(cell.status))
-                })
+                || sheet
+                    .rows
+                    .iter()
+                    .any(|row| row.cells.get(*point).is_some_and(|cell| fails(row, cell)))
         })
         .collect()
+}
+
+/// How many of the run's points some specification fails at.
+pub(crate) fn failing_points(sheet: &Sheet) -> usize {
+    shown_points(sheet, true).len()
 }
 
 /// How bad a cell's status is, worst highest; `None` for a cell that judged
@@ -436,6 +446,17 @@ pub(super) fn reading_words(row: &Row, cell: &SheetCell) -> Option<String> {
     ))
 }
 
+/// What settles a waived row's failures, as its hover says it; `None` for a
+/// row no waiver settles.
+pub(super) fn waiver_words(row: &Row) -> Option<String> {
+    (row.status == Some(RowStatus::Waived)).then(|| {
+        row.waiver.as_ref().map_or_else(
+            || "Waived".to_owned(),
+            |waiver| format!("Waived under {}", waiver.reference),
+        )
+    })
+}
+
 /// One sheet cell as the table shows it, inked by its status and nothing
 /// else, its value, limit and margin on hover.
 pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
@@ -446,6 +467,17 @@ pub(super) fn value_cell(row: &Row, cell: &SheetCell) -> Cell {
         Some(words) => shown.hint(words),
         None => shown,
     };
+    if let Some(waiver) = waiver_words(row)
+        && is_failing(cell.status)
+    {
+        let shown = match cell.value {
+            Some(value) => number(value),
+            None => Cell::text(status_word(cell.status)).sort_by(SortKey::Missing),
+        };
+        let found = cell.failure.clone().or_else(|| reading_words(row, cell));
+        return shown
+            .hint(found.map_or_else(|| waiver.clone(), |found| format!("{found}. {waiver}")));
+    }
     match (cell.status, cell.value) {
         (CellStatus::Pass, Some(value)) => margin(number(value)),
         (CellStatus::Near, Some(value)) => margin(number(value).judged(Verdict::Near)),
@@ -492,43 +524,45 @@ fn extremes(row: &Row) -> Option<(f64, f64)> {
 
 /// The toolbar's one line: how many points, and what fails where.
 pub(super) fn corners_summary(sheet: &Sheet) -> Summary {
-    let points = format!("{} points", sheet.points.len());
-    let failing_rows = shown_specifications(sheet, true).len();
-    if failing_rows > 0 {
-        let at = shown_points(sheet, true);
-        let place = match at.as_slice() {
-            [point] => point_name(&sheet.points[*point]),
-            several => format!("{} points", several.len()),
-        };
-        let verb = if failing_rows == 1 { "fails" } else { "fail" };
-        return Summary::failing(format!(
-            "{points} \u{00b7} {failing_rows} {verb} at {place}"
-        ));
-    }
-    let near = sheet
-        .rows
-        .iter()
-        .filter(|row| row.cells.iter().any(|cell| cell.status == CellStatus::Near))
-        .count();
-    if near > 0 {
-        return Summary::plain(format!("{points} \u{00b7} {near} near the limit"));
-    }
-    let judged = sheet
-        .rows
-        .iter()
-        .filter(|row| {
-            row.status
-                .is_some_and(|status| status != RowStatus::Tracked)
-        })
-        .count();
-    if judged > 0 {
-        Summary::plain(format!(
-            "{points} \u{00b7} {judged} specification{} pass",
-            if judged == 1 { "" } else { "s" }
-        ))
+    let words = corners_line(sheet);
+    if sheet.summary.counts.fail + sheet.summary.counts.error > 0 {
+        Summary::failing(words)
     } else {
-        Summary::plain(points)
+        Summary::plain(words)
     }
+}
+
+/// Corners in words: how many points, then how many specifications fail and
+/// where, or are near a limit or pass, and how many were not measured or are
+/// waived. The counts are those of Specifications.
+pub(crate) fn corners_line(sheet: &Sheet) -> String {
+    let counts = sheet.summary.counts;
+    let mut parts = vec![format!("{} points", sheet.points.len())];
+    let failing = counts.fail + counts.error;
+    if failing > 0 {
+        let verb = if failing == 1 { "fails" } else { "fail" };
+        parts.push(match shown_points(sheet, true).as_slice() {
+            // A yield under its limit is of no one point.
+            [] => format!("{failing} {verb}"),
+            [point] => format!("{failing} {verb} at {}", point_name(&sheet.points[*point])),
+            several => format!("{failing} {verb} at {} points", several.len()),
+        });
+    } else if counts.near > 0 {
+        parts.push(format!("{} near the limit", counts.near));
+    } else if counts.pass > 0 {
+        parts.push(if counts.pass == 1 {
+            "1 specification passes".to_owned()
+        } else {
+            format!("{} specifications pass", counts.pass)
+        });
+    }
+    if counts.not_measured > 0 {
+        parts.push(format!("{} not measured", counts.not_measured));
+    }
+    if counts.waived > 0 {
+        parts.push(format!("{} waived", counts.waived));
+    }
+    parts.join(" \u{00b7} ")
 }
 
 /// The axes the points arrangement heads a column with: every varying

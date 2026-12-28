@@ -168,6 +168,7 @@ impl RunPoints {
             analyses_at: Vec::new(),
             unrun,
         };
+        run.join_deck_to_nominal();
         run.order_nominal_first();
         run.name_points();
         run.index_analyses();
@@ -218,6 +219,34 @@ impl RunPoints {
     /// The coordinates that vary across these points, in heading order.
     pub(crate) fn varying_axes(&self) -> Vec<PointAxis> {
         varying_axes(&self.points)
+    }
+
+    /// Make one point of the run's nominal point and the point of the
+    /// analyses that state none: an analysis that was given no conditions was
+    /// solved under the test's own, which are the nominal ones. A run with no
+    /// nominal point, or several, keeps them apart.
+    fn join_deck_to_nominal(&mut self) {
+        let mut nominals = (0..self.points.len()).filter(|index| self.points[*index].nominal);
+        let (Some(nominal), None) = (nominals.next(), nominals.next()) else {
+            return;
+        };
+        let Some(deck) = self
+            .points
+            .iter()
+            .position(|point| point.source == PointSource::Deck)
+        else {
+            return;
+        };
+        self.points.remove(deck);
+        let own = self.own.iter_mut().flatten();
+        for slot in own.chain(self.members.values_mut()).chain(&mut self.unrun) {
+            if *slot == deck {
+                *slot = nominal;
+            }
+            if *slot > deck {
+                *slot -= 1;
+            }
+        }
     }
 
     fn order_nominal_first(&mut self) {

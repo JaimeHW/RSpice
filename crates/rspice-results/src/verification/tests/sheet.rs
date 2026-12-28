@@ -428,6 +428,41 @@ fn a_failed_measurement_is_an_error() {
     assert_eq!(sheet.rows[0].status, Some(RowStatus::Error));
 }
 
+/// An operating point states its temperature and the analyses beside it state
+/// no conditions, and all were solved under the test's own: one point.
+#[test]
+fn an_operating_point_and_the_analyses_beside_it_are_one_point() {
+    let specifications = vec![
+        limit("gain", Some(40.0), None, "dB"),
+        limit("idd", None, Some(1.2e-3), "A"),
+    ];
+    let policy = SpecificationPolicy::default();
+    let own = AnalysisResultPvtPoint::new("", None, 27.0, None, true).expect("a point");
+    let run = history(vec![
+        measured(AnalysisType::Ac, None, &[("gain", 44.0)]),
+        measured(AnalysisType::DcOp, Some(own), &[("idd", 1.0e-3)]),
+        measured(AnalysisType::Transient, None, &[]),
+    ]);
+    let sheet = build(&specifications, &policy, &run, None);
+    assert_rows_agree(&sheet, &specifications, &policy, &run);
+    assert_eq!(sheet.points.len(), 1);
+    assert_eq!(sheet.points[0].temperature_celsius, Some(27.0));
+    assert_eq!(cell_statuses(&sheet, 0), [CellStatus::Pass]);
+    assert_eq!(cell_statuses(&sheet, 1), [CellStatus::Pass]);
+    assert_eq!(
+        [0, 1, 2].map(|analysis| sheet.point_of_analysis(analysis)),
+        [Some(0); 3]
+    );
+
+    // Solved at another temperature it is a point of its own.
+    let hot = AnalysisResultPvtPoint::new("", None, 85.0, None, false).expect("a point");
+    let run = history(vec![
+        measured(AnalysisType::Ac, None, &[("gain", 44.0)]),
+        measured(AnalysisType::DcOp, Some(hot), &[("idd", 1.0e-3)]),
+    ]);
+    assert_eq!(build(&specifications, &policy, &run, None).points.len(), 2);
+}
+
 /// A waived failure is stated as waived and does not block; another row's
 /// failure still does, and the summary names that row.
 #[test]
