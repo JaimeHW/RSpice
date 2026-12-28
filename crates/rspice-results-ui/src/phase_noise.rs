@@ -4,9 +4,11 @@
 
 use crate::fft::view::columns::Fitting;
 use crate::presentation::{PlotView, frequency_readout, well_hint};
+use crate::quantity_field::{QuantityField, RowRefusal, ValuesField};
 use crate::strip::{self, LegendChip};
 use crate::waves::ReadoutPolicy;
 use egui::Ui;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::phase_noise::{
     CycleJitter, IntegratedPhaseNoise, cycle_jitter, integrate_phase_noise, spot_level_at,
     timing_density_from_phase_noise,
@@ -107,69 +109,106 @@ pub fn show_absent(ui: &mut Ui, selected_periodic_noise_without_phase_trace: boo
     );
 }
 
-/// The offsets written as a reader types them: "10k, 100k, 1M".
-fn offsets_text(offsets: &[f64], digits: usize) -> String {
-    offsets
-        .iter()
-        .map(|offset| {
-            fmt_si_significant(*offset, "Hz", digits)
-                .replace(' ', "")
-                .trim_end_matches("Hz")
-                .to_owned()
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
+/// Widths of the bar's fields: several spots, and one edge of the band.
+const SPOTS_WIDTH: f32 = 132.0;
+const EDGE_WIDTH: f32 = 72.0;
 
-/// A list of offsets as a reader types them, separated by commas or
-/// semicolons; `None` when any entry is not a positive frequency.
-fn parse_offsets(text: &str) -> Option<Vec<f64>> {
-    let mut offsets = Vec::new();
-    for entry in text.split([',', ';']).map(str::trim) {
-        if entry.is_empty() {
-            continue;
-        }
-        let offset = crate::network_matrix::parse_frequency(entry)?;
-        if offset <= 0.0 {
-            return None;
-        }
-        offsets.push(offset);
-    }
-    offsets.sort_by(f64::total_cmp);
-    offsets.dedup();
-    Some(offsets)
-}
-
-/// A frequency field in the bar, committed on Enter or focus loss; text
-/// `commit` refuses is let go and the field shows the setting again.
-fn frequency_field(
+/// The spot offsets the reader lists, which L(f) is read at.
+fn spots_field(
     ui: &mut Ui,
-    id: &str,
-    shown: String,
-    width: f32,
-    hint: &str,
-    tooltip: &str,
-    commit: &mut dyn FnMut(&str),
-) {
-    let id = egui::Id::new(id);
-    let draft = ui.data(|data| data.get_temp::<String>(id));
-    let drafting = draft.is_some();
-    let mut text = draft.unwrap_or(shown);
-    let field = ui
-        .add(
-            egui::TextEdit::singleline(&mut text)
-                .id(id.with("field"))
-                .desired_width(width)
-                .font(rspice_ui_kit::theme::field_mono())
-                .hint_text(hint),
-        )
-        .on_hover_text(tooltip);
-    if field.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-    } else if field.lost_focus() || drafting {
-        commit(&text);
-        ui.data_mut(|data| data.remove::<String>(id));
+    spots: &[f64],
+    unit: &FieldUnit,
+    refused: &mut RowRefusal,
+) -> Option<Vec<f64>> {
+    let output = ValuesField {
+        id: egui::Id::new("rspice.results.phase-noise.spots"),
+        label: "Spot offsets",
+        values: spots,
+        unit,
+        width: SPOTS_WIDTH,
+        hint: "10k, 1M",
     }
+    .show(ui, |offsets| {
+        if offsets.iter().all(|offset| *offset > 0.0) {
+            Ok(())
+        } else {
+            Err(format!("An offset has to be above 0 {}.", unit.symbol()))
+        }
+    });
+    let field = output.response.clone();
+    let typed = refused.note(output).map(|mut offsets| {
+        offsets.sort_by(f64::total_cmp);
+        offsets.dedup();
+        offsets
+    });
+    field.on_hover_text(format!(
+        "Offsets L(f) is read at, in {}, separated by commas (10k, 100k, 1M)",
+        unit.symbol()
+    ));
+    typed
+}
+
+/// The two edges of the band integrated on `sweep`, which empties to an
+/// edge of the sweep. The band when the reader changed it.
+fn band_fields(
+    ui: &mut Ui,
+    settings: &PhaseNoiseSettings,
+    sweep: (f64, f64),
+    unit: &FieldUnit,
+    refused: &mut RowRefusal,
+) -> Option<Option<(f64, f64)>> {
+    let band = settings.band_within(sweep).unwrap_or(sweep);
+    let mut changed = None;
+    for low_edge in [true, false] {
+        let (id, label, edge, means, hover) = if low_edge {
+            (
+                "rspice.results.phase-noise.band-low",
+                "Lowest offset integrated",
+                band.0,
+                "from",
+                "Lowest offset integrated into phase error and jitter",
+            )
+        } else {
+            crate::chrome::bars::bar_label(ui, "\u{2013}");
+            (
+                "rspice.results.phase-noise.band-high",
+                "Highest offset integrated",
+                band.1,
+                "to",
+                "Highest offset integrated into phase error and jitter",
+            )
+        };
+        let with = |typed: Option<f64>| {
+            if low_edge {
+                (typed.unwrap_or(sweep.0), band.1)
+            } else {
+                (band.0, typed.unwrap_or(sweep.1))
+            }
+        };
+        let output = QuantityField::new(egui::Id::new(id), label, Some(edge), unit, EDGE_WIDTH)
+            .may_be_empty(means)
+            .show(ui, |typed| {
+                let (low, high) = with(typed);
+                if low < sweep.0 || high > sweep.1 {
+                    Err(format!(
+                        "The band has to lie in the sweep, {} to {}.",
+                        unit.print(sweep.0),
+                        unit.print(sweep.1)
+                    ))
+                } else if low >= high {
+                    Err("The band has to start below its end.".to_owned())
+                } else {
+                    Ok(())
+                }
+            });
+        let field = output.response.clone();
+        if let Some(typed) = refused.note(output) {
+            // The whole sweep is what an unset band integrates.
+            changed = Some(Some(with(typed)).filter(|band| *band != sweep));
+        }
+        field.on_hover_text(hover);
+    }
+    changed
 }
 
 /// The sheet's bar: the spot offsets, the band it integrates, and the
@@ -178,77 +217,29 @@ pub fn domain_bar(
     ui: &mut Ui,
     settings: &PhaseNoiseSettings,
     sweep: Option<(f64, f64)>,
-    digits: usize,
+    quantities: QuantityPresentationPolicy,
 ) -> Option<PhaseNoiseSettings> {
     let mut changed: Option<PhaseNoiseSettings> = None;
     ui.add_enabled_ui(sweep.is_some(), |ui| {
         let sweep = sweep.unwrap_or((1.0, 10.0));
+        let unit = FieldUnit::shown("Hz", quantities);
+        let mut refused = RowRefusal::default();
         crate::chrome::bars::bar_label(ui, "Spots");
-        frequency_field(
-            ui,
-            "rspice.results.phase-noise.spots",
-            offsets_text(&settings.spots, digits),
-            132.0,
-            "10k, 1M",
-            "Offsets L(f) is read at, separated by commas (10k, 100k, 1M)",
-            &mut |text| {
-                if let Some(spots) = parse_offsets(text)
-                    && spots != settings.spots
-                {
-                    changed = Some(PhaseNoiseSettings {
-                        spots,
-                        ..settings.clone()
-                    });
-                }
-            },
-        );
+        if let Some(spots) = spots_field(ui, &settings.spots, &unit, &mut refused) {
+            changed = Some(PhaseNoiseSettings {
+                spots,
+                ..settings.clone()
+            });
+        }
         ui.add_space(8.0);
         crate::chrome::bars::bar_label(ui, "Band");
-        let band = settings.band_within(sweep).unwrap_or(sweep);
-        for index in 0..2 {
-            if index == 1 {
-                crate::chrome::bars::bar_label(ui, "\u{2013}");
-            }
-            let edge = if index == 0 { band.0 } else { band.1 };
-            frequency_field(
-                ui,
-                if index == 0 {
-                    "rspice.results.phase-noise.band-low"
-                } else {
-                    "rspice.results.phase-noise.band-high"
-                },
-                offsets_text(&[edge], digits),
-                56.0,
-                if index == 0 { "from" } else { "to" },
-                if index == 0 {
-                    "Lowest offset integrated into phase error and jitter"
-                } else {
-                    "Highest offset integrated into phase error and jitter"
-                },
-                &mut |text| {
-                    let Some(value) = crate::network_matrix::parse_frequency(text.trim()) else {
-                        return;
-                    };
-                    let (low, high) = if index == 0 {
-                        (value, band.1)
-                    } else {
-                        (band.0, value)
-                    };
-                    let (low, high) = (low.max(sweep.0), high.min(sweep.1));
-                    if low >= high {
-                        return;
-                    }
-                    // The whole sweep is what an unset band integrates.
-                    let band = (low > sweep.0 || high < sweep.1).then_some((low, high));
-                    if band != settings.band {
-                        changed = Some(PhaseNoiseSettings {
-                            band,
-                            ..settings.clone()
-                        });
-                    }
-                },
-            );
+        if let Some(band) = band_fields(ui, settings, sweep, &unit, &mut refused) {
+            changed = Some(PhaseNoiseSettings {
+                band,
+                ..settings.clone()
+            });
         }
+        refused.on_bar(ui);
         ui.add_space(8.0);
         let display = Button::new("Display")
             .menu()
@@ -811,19 +802,5 @@ mod tests {
         assert_eq!(settings.band_within((1.0e3, 1.0e7)), Some((1.0e3, 1.0e5)));
         settings.band = Some((2.0e7, 3.0e7));
         assert_eq!(settings.band_within((1.0e3, 1.0e7)), None);
-    }
-
-    /// Offsets read as typed, in SI as the readout prints them, sorted and
-    /// without repeats; one entry that is not a frequency refuses the list.
-    #[test]
-    fn spot_offsets_read_as_typed() {
-        assert_eq!(
-            parse_offsets("1M, 10k; 100 kHz, 10k"),
-            Some(vec![1.0e4, 1.0e5, 1.0e6])
-        );
-        assert_eq!(parse_offsets(""), Some(vec![]));
-        assert_eq!(parse_offsets("10k, fast"), None);
-        assert_eq!(parse_offsets("-10k"), None);
-        assert_eq!(offsets_text(&[1.0e4, 1.0e5, 2.5e6], 4), "10k, 100k, 2.5M");
     }
 }

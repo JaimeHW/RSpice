@@ -9,8 +9,10 @@
 //! one row per point, exactly its rows tall.
 
 use crate::presentation::{PlotView, table_row_menu, well_hint, with_table_state};
+use crate::quantity_field::{QuantityField, RowRefusal};
 use crate::strip::{LegendChip, LegendGlyph, StripHeader};
 use egui::Ui;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepTable};
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
@@ -139,51 +141,26 @@ pub fn domain_bar(ui: &mut Ui, table: Option<&SweepTable>, state: &mut SweepShee
     {
         ui.add_space(8.0);
         crate::chrome::bars::bar_label(ui, "at");
-        let shown = state
-            .at
-            .map_or_else(String::new, |at| fmt_si_significant(at, unit, 4));
-        at_field(
-            ui,
-            shown,
-            &format!(
-                "Where on each point's own {quantity} axis the signal is read; its end when empty"
-            ),
-            &mut |text| {
-                let text = text.trim().trim_end_matches(unit.as_str()).trim();
-                if text.is_empty() {
-                    state.at = None;
-                } else if let Ok(value) = rspice_vocabulary::quantity::parse_engineering_value(text)
-                    && value.is_finite()
-                {
-                    state.at = Some(value);
-                }
-            },
-        );
+        let mut refused = RowRefusal::default();
+        let output = QuantityField::new(
+            egui::Id::new("rspice.results.sweep-at"),
+            quantity,
+            state.at,
+            &FieldUnit::new(unit.as_str()),
+            AT_FIELD_WIDTH,
+        )
+        .may_be_empty("end")
+        .show(ui, |_| Ok(()));
+        let field = output.response.clone();
+        if let Some(at) = refused.note(output) {
+            state.at = at;
+        }
+        field.on_hover_text(format!(
+            "Where on each point's own {quantity} axis the signal is read; its end when empty"
+        ));
+        refused.on_bar(ui);
     }
     true
-}
-
-/// A field that commits what the reader typed when they leave it.
-fn at_field(ui: &mut Ui, shown: String, tooltip: &str, commit: &mut dyn FnMut(&str)) {
-    let id = egui::Id::new("rspice.results.sweep-at");
-    let draft = ui.data(|data| data.get_temp::<String>(id));
-    let drafting = draft.is_some();
-    let mut text = draft.unwrap_or(shown);
-    let field = ui
-        .add(
-            egui::TextEdit::singleline(&mut text)
-                .id(id.with("field"))
-                .desired_width(AT_FIELD_WIDTH)
-                .font(rspice_ui_kit::theme::field_mono())
-                .hint_text("end"),
-        )
-        .on_hover_text(tooltip);
-    if field.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-    } else if field.lost_focus() || drafting {
-        commit(&text);
-        ui.data_mut(|data| data.remove::<String>(id));
-    }
 }
 
 /// What the host resolved for the sheet to draw.

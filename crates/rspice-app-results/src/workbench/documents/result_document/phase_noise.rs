@@ -250,8 +250,8 @@ fn keep_settings(state: &mut ResultsParts<'_>, settings: view::PhaseNoiseSetting
 pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     let sweep = build_model(state.results_reads()).and_then(|model| model.sweep());
     let current = settings(state.results_reads(), sweep);
-    let digits = digits(state.results_reads());
-    if let Some(changed) = view::domain_bar(ui, &current, sweep, digits) {
+    let quantities = state.model.preferences.quantity_presentation_policy();
+    if let Some(changed) = view::domain_bar(ui, &current, sweep, quantities) {
         keep_settings(state, changed);
     }
     true
