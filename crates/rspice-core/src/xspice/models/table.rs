@@ -577,13 +577,17 @@ fn table_eval_error(message: impl Into<String>) -> CmError {
     CmError::EvaluationError(format!("table interpolation: {}", message.into()))
 }
 
-fn resize_table_scratch(context: &str, values: &mut Vec<Value>, len: usize) -> CmResult<()> {
+fn resize_table_scratch<T: Clone + From<Value>>(
+    context: &str,
+    values: &mut Vec<T>,
+    len: usize,
+) -> CmResult<()> {
     crate::xspice::context::try_reserve_to_len(values, len).map_err(|err| {
         table_eval_error(format!(
             "{context}: unable to reserve {len} value(s): {err}"
         ))
     })?;
-    values.resize(len, 0.0);
+    values.resize(len, T::from(0.0));
     Ok(())
 }
 
@@ -1415,6 +1419,22 @@ fn eno1d_eval(samples: &[Value], order: usize, index: usize, offset: Value) -> C
     eno1d_eval_with_scratch(samples, order, index, offset, &mut scratch)
 }
 
+fn eno_starts(len: usize, order: usize, index: usize) -> (usize, usize) {
+    let hi = index.min(len - order);
+    (hi.min(index.saturating_sub(order - 2)), hi)
+}
+
+fn eno_row_offset(degree: usize, width: usize) -> usize {
+    degree * width - degree.saturating_sub(1) * degree / 2
+}
+
+impl Eno1dEval {
+    const OVERFLOW: Self = Self {
+        value: Value::NAN,
+        derivative: Value::NAN,
+    };
+}
+
 // Order 3 uses either one or two neighboring quadratics. Keep the
 // forward differences in registers and average tied stencils in order.
 fn quadratic_eno(samples: &[Value], index: usize, offset: Value) -> Eno1dEval {
@@ -1426,10 +1446,13 @@ fn quadratic_eno(samples: &[Value], index: usize, offset: Value) -> Eno1dEval {
             (samples[start + 2] - samples[start + 1]) - first,
         )
     };
-    let hi = index.min(samples.len() - 3);
-    let lo = hi.min(index.saturating_sub(1));
+    let (lo, hi) = eno_starts(samples.len(), 3, index);
     let left = coefficients(lo);
     let right = coefficients(hi);
+    // An overflow can make a smoother stencil appear rougher.
+    if !left.2.is_finite() || !right.2.is_finite() {
+        return Eno1dEval::OVERFLOW;
+    }
     let smoothness = left.2.abs().min(right.2.abs());
     let mut value = 0.0;
     let mut derivative = 0.0;
@@ -1470,15 +1493,11 @@ fn eno1d_eval_with_scratch(
     if order == 3 {
         return Ok(quadratic_eno(samples, index, offset));
     }
-    let max_start = samples.len() - order;
-    let start_hi = index.min(max_start);
-    let start_lo = start_hi.min(index.saturating_sub(order - 2));
+    let (start_lo, start_hi) = eno_starts(samples.len(), order, index);
     let window_end = start_hi + order;
     let window_len = window_end - start_lo;
-    let row_offset =
-        |degree: usize| -> usize { degree * window_len - degree.saturating_sub(1) * degree / 2 };
-
-    let total_len = order * window_len - order.saturating_sub(1) * order / 2;
+    let row_offset = |degree| eno_row_offset(degree, window_len);
+    let total_len = row_offset(order);
     resize_table_scratch("1-D ENO scratch", scratch, total_len)?;
     scratch[..window_len].copy_from_slice(&samples[start_lo..window_end]);
     for degree in 1..order {
@@ -1491,9 +1510,13 @@ fn eno1d_eval_with_scratch(
     }
 
     let highest_order = row_offset(order - 1);
-    let smoothness = (start_lo..=start_hi)
-        .map(|start| scratch[highest_order + start - start_lo].abs())
-        .fold(Value::INFINITY, Value::min);
+    let mut smoothness = Value::INFINITY;
+    for &highest in &scratch[highest_order..] {
+        if !highest.is_finite() {
+            return Ok(Eno1dEval::OVERFLOW);
+        }
+        smoothness = smoothness.min(highest.abs());
+    }
 
     let mut value = 0.0;
     let mut derivative = 0.0;
@@ -1527,6 +1550,100 @@ fn eno1d_eval_with_scratch(
         value: value * scale,
         derivative: derivative * scale,
     })
+}
+
+// The usual ENO kernel only needs binary64. Retry an overflowing
+// stencil with retained exponents, taking one partial at a time. The
+// innermost axis is X, and each axis reuses one packed table of differences.
+#[cold]
+fn wide_eno_partials<const N: usize>(
+    order: usize,
+    axes: [(&TableAxis, AxisEval, Value); N],
+    sample: impl Fn([usize; 3]) -> Value,
+) -> CmResult<[Value; N]> {
+    use rspice_veriloga_runtime::arithmetic::ScaledValue as Wide;
+    fn evaluate(
+        axes: &[(usize, usize, Wide)],
+        order: usize,
+        mut indices: [usize; 3],
+        target: usize,
+        sample: &dyn Fn([usize; 3]) -> Value,
+        scratch: &mut [Vec<Wide>],
+    ) -> CmResult<Wide> {
+        let Some((rows, lower)) = scratch.split_last_mut() else {
+            return Ok(Wide::new(sample(indices)));
+        };
+        let dim = lower.len();
+        let (len, index, offset) = axes[dim];
+        let (lo, hi) = eno_starts(len, order, index);
+        let width = hi - lo + order;
+        // The validated table admits a window of at most 2*order-2 samples.
+        let size = order
+            .checked_mul(width)
+            .ok_or_else(|| table_eval_error("ENO window overflow"))?;
+        resize_table_scratch("scaled ENO scratch", rows, size - order * (order - 1) / 2)?;
+        for (slot, value) in rows[..width].iter_mut().enumerate() {
+            indices[dim] = lo + slot;
+            *value = evaluate(axes, order, indices, target, sample, lower)?;
+        }
+        for degree in 1..order {
+            let previous = eno_row_offset(degree - 1, width);
+            let current = eno_row_offset(degree, width);
+            for i in 0..width - degree {
+                rows[current + i] = rows[previous + i + 1].plus(rows[previous + i].negated());
+            }
+        }
+        let magnitude = |x: Wide| if x.parts()[0] < 0.0 { x.negated() } else { x };
+        let highest = &rows[eno_row_offset(order - 1, width)..];
+        let mut best = magnitude(highest[0]);
+        for &diff in highest {
+            let size = magnitude(diff);
+            if size.plus(best.negated()).parts()[0] < 0.0 {
+                best = size;
+            }
+        }
+        let mut total = Wide::new(0.0);
+        let mut count = 0_usize;
+        for (start, &diff) in highest.iter().enumerate() {
+            if !magnitude(diff).plus(best.negated()).is_zero() {
+                continue;
+            }
+            count += 1;
+            let relative = offset.plus(Wide::new((index - lo - start) as Value));
+            let mut basis = Wide::new(1.0);
+            let mut derivative = Wide::new(0.0);
+            for degree in 0..order {
+                let weight = if dim == target { derivative } else { basis };
+                total = total.plus(weight.multiply(rows[eno_row_offset(degree, width) + start]));
+                let step = relative.plus(Wide::new(-(degree as Value)));
+                let divisor = Wide::new((degree + 1) as Value);
+                derivative = basis.plus(derivative.multiply(step)).divide(divisor);
+                basis = basis.multiply(step.divide(divisor));
+            }
+        }
+        Ok(total.multiply(Wide::new(1.0 / count as Value)))
+    }
+
+    let grid = axes.map(|(axis, at, input)| {
+        let input = input.clamp(axis.values[at.lower], axis.values[at.upper]);
+        let offset = Wide::new(input).plus(Wide::new(-axis.values[at.eno_index]));
+        (axis.len(), at.eno_index, offset)
+    });
+    let mut scratch: [Vec<Wide>; N] = std::array::from_fn(|_| Vec::new());
+    let mut result = [0.0; N];
+    for (target, (axis, at, _)) in axes.into_iter().enumerate() {
+        if at.derivative_scale == 0.0 {
+            continue;
+        }
+        let (left, right, scale) = at.local_range(axis);
+        let span = Wide::new(axis.values[right])
+            .plus(Wide::new(-axis.values[left]))
+            .multiply(Wide::new(scale));
+        result[target] = evaluate(&grid, order, [0; 3], target, &sample, &mut scratch)?
+            .divide(span)
+            .multiply_binary64(at.derivative_scale);
+    }
+    Ok(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1683,6 +1800,13 @@ fn linear_eno_plane([[a, b], [c, d]]: [[Value; 2]; 2], x: Value, y: Value) -> En
 }
 
 impl AxisEval {
+    fn local_range(self, axis: &TableAxis) -> (usize, usize, Value) {
+        let first = self.eno_index.saturating_sub(1);
+        let last = (self.eno_index + 1).min(axis.len() - 1);
+        let scale = if last - first == 2 { 0.5 } else { 1.0 };
+        (first, last, scale)
+    }
+
     fn linear_offset(self) -> Value {
         if self.eno_index == self.upper {
             1.0
@@ -1719,9 +1843,7 @@ impl AxisEval {
         if self.derivative_scale == 0.0 {
             return 0.0;
         }
-        let first = self.eno_index.saturating_sub(1);
-        let last = (self.eno_index + 1).min(axis.len() - 1);
-        let scale = if last - first == 2 { 0.5 } else { 1.0 };
+        let (first, last, scale) = self.local_range(axis);
         let terms = u.iter().flat_map(|&(j, a)| {
             v.iter().flat_map(move |&(k, b)| {
                 [
@@ -1815,25 +1937,32 @@ fn evaluate_table2d_data_with_scratch(
     };
     let mut dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
     let mut dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
-    if order == 2
-        && !(dx.is_finite()
-            && dy.is_finite()
-            && x_axis.local_diff.is_finite()
-            && y_axis.local_diff.is_finite())
+    if !(dx.is_finite()
+        && dy.is_finite()
+        && x_axis.local_diff.is_finite()
+        && y_axis.local_diff.is_finite())
     {
-        let unit = [(0, 1.0)];
-        dx = x_axis.linear_partial(
-            &table.x,
-            &y_axis.linear_terms(&table.y, y),
-            &unit,
-            &|i, j, _| table2d_value(table, i, j),
-        );
-        dy = y_axis.linear_partial(
-            &table.y,
-            &x_axis.linear_terms(&table.x, x),
-            &unit,
-            &|j, i, _| table2d_value(table, i, j),
-        );
+        if order == 2 {
+            let unit = [(0, 1.0)];
+            dx = x_axis.linear_partial(
+                &table.x,
+                &y_axis.linear_terms(&table.y, y),
+                &unit,
+                &|i, j, _| table2d_value(table, i, j),
+            );
+            dy = y_axis.linear_partial(
+                &table.y,
+                &x_axis.linear_terms(&table.x, x),
+                &unit,
+                &|j, i, _| table2d_value(table, i, j),
+            );
+        } else {
+            [dx, dy] = wide_eno_partials(
+                order,
+                [(&table.x, x_axis, x), (&table.y, y_axis, y)],
+                |[i, j, _]| table2d_value(table, i, j),
+            )?;
+        }
     }
 
     Ok(TableEval2D { value, dx, dy })
@@ -1918,20 +2047,34 @@ fn evaluate_table3d_data_with_scratch(
     let mut dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
     let mut dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
     let mut dz = derivatives.dz / z_axis.local_diff * z_axis.derivative_scale;
-    if order == 2
-        && !(dx.is_finite()
-            && dy.is_finite()
-            && dz.is_finite()
-            && x_axis.local_diff.is_finite()
-            && y_axis.local_diff.is_finite()
-            && z_axis.local_diff.is_finite())
+    if !(dx.is_finite()
+        && dy.is_finite()
+        && dz.is_finite()
+        && x_axis.local_diff.is_finite()
+        && y_axis.local_diff.is_finite()
+        && z_axis.local_diff.is_finite())
     {
-        let xt = x_axis.linear_terms(&table.x, x);
-        let yt = y_axis.linear_terms(&table.y, y);
-        let zt = z_axis.linear_terms(&table.z, z);
-        dx = x_axis.linear_partial(&table.x, &yt, &zt, &|i, j, k| table3d_value(table, i, j, k));
-        dy = y_axis.linear_partial(&table.y, &xt, &zt, &|j, i, k| table3d_value(table, i, j, k));
-        dz = z_axis.linear_partial(&table.z, &xt, &yt, &|k, i, j| table3d_value(table, i, j, k));
+        if order == 2 {
+            let xt = x_axis.linear_terms(&table.x, x);
+            let yt = y_axis.linear_terms(&table.y, y);
+            let zt = z_axis.linear_terms(&table.z, z);
+            dx =
+                x_axis.linear_partial(&table.x, &yt, &zt, &|i, j, k| table3d_value(table, i, j, k));
+            dy =
+                y_axis.linear_partial(&table.y, &xt, &zt, &|j, i, k| table3d_value(table, i, j, k));
+            dz =
+                z_axis.linear_partial(&table.z, &xt, &yt, &|k, i, j| table3d_value(table, i, j, k));
+        } else {
+            [dx, dy, dz] = wide_eno_partials(
+                order,
+                [
+                    (&table.x, x_axis, x),
+                    (&table.y, y_axis, y),
+                    (&table.z, z_axis, z),
+                ],
+                |[i, j, k]| table3d_value(table, i, j, k),
+            )?;
+        }
     }
     Ok(TableEval3D { value, dx, dy, dz })
 }
@@ -2525,6 +2668,48 @@ mod tests {
             table.values,
             vec![10.0, 11.0, 12.0, 13.0, 20.0, 21.0, 22.0, 23.0]
         );
+    }
+
+    #[test]
+    fn higher_order_eno_preserves_finite_partials_when_differences_overflow() {
+        let axis = TableAxis::new(vec![0.0, 2.0, 4.0, 6.0]);
+        let row = [-1e308, 1e308, 1e308, -1e308];
+        for stride in [1, 4, 16] {
+            let table = Table3DData {
+                x: axis.clone(),
+                y: axis.clone(),
+                z: axis.clone(),
+                values: (0..64).map(|i| row[(i / stride) % 4]).collect(),
+            };
+            let point = evaluate_table3d_data(&table, 3, 0.0, 0.0, 0.0).unwrap();
+            let expected = [1, 4, 16].map(|d| if d == stride { 1.5e308 } else { 0.0 });
+            assert_eq!([point.dx, point.dy, point.dz], expected);
+        }
+        // Overflowing the first difference can hide the smoother stencil.
+        let table = Table2DData {
+            x: axis.clone(),
+            y: axis,
+            values: [-1.0, 0.125, 0.75, 0.75]
+                .repeat(4)
+                .into_iter()
+                .map(|v| v * Value::MAX)
+                .collect(),
+        };
+        let point = evaluate_table2d_data(&table, 3, 2.25, 1.0).unwrap();
+        assert_eq!(point.dx, 0.375 * Value::MAX);
+    }
+
+    #[test]
+    fn higher_order_eno_preserves_finite_partials_at_large_grid_offsets() {
+        let table = Table2DData {
+            x: TableAxis::new(vec![0.0, 1e155, 2e155, 3e155]),
+            y: TableAxis::new(vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]),
+            values: [0.0, 1.0, 4.0, 9.0].repeat(6),
+        };
+        for order in [3, 4] {
+            let point = evaluate_table2d_data(&table, order, 5e154, 1.0).unwrap();
+            assert_eq!([point.dx, point.dy], [1.0, 0.0]);
+        }
     }
 
     #[test]
