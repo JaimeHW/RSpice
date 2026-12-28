@@ -1140,6 +1140,15 @@ fn saved_detail(plan: Option<&str>, retained: usize, elapsed_seconds: f64) -> St
 fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layout: LayoutSpec) {
     let ctx = root.ctx().clone();
     let ctx = &ctx;
+    // Why the project is read-only stands at the top here too.
+    if rspice_app_project::workbench::project::ProjectFeature::show_read_only_notice(
+        &mut features::cx(app),
+        root,
+        layout,
+    ) {
+        app.after_contribution();
+    }
+    let page_top = root.available_rect_before_wrap().top() - ctx.content_rect().top();
     if layout.show_navigator_dock {
         docks::show_navigator(root, app, layout);
     }
@@ -1170,7 +1179,7 @@ fn show_full_screen_presentation(root: &mut egui::Ui, app: &mut RSpiceApp, layou
     let mut exit_requested = false;
     egui::Area::new(egui::Id::new("rspice-full-screen-exit"))
         .order(egui::Order::Foreground)
-        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, 12.0))
+        .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-12.0, page_top + 12.0))
         .show(ctx, |ui| {
             egui::Frame::new()
                 .fill(t.color.bg_panel)
