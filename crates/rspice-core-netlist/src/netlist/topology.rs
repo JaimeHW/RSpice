@@ -9,6 +9,9 @@ use super::{Element, ElementKind, XspiceDigitalNode, XspicePort};
 use crate::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+mod isolated_parts;
+pub use isolated_parts::{CardsAlone, CurrentLinks, CurrentReadings, IsolatedPart, isolated_parts};
+
 /// Xyce 7.10 `DeviceOptions::zeroResistanceTol` default.
 pub const XYCE_DEFAULT_ZERO_RESISTANCE_TOL: Value = 1.0e-100;
 
@@ -427,23 +430,7 @@ pub fn analyze_dc_ground_paths_with_ic_modes<'a>(
             // An X card still standing after flattening is a compiled module.
             module_terminal_nodes.extend_from_slice(node_indices);
         }
-        let synthesized = matches!(
-            element.provenance,
-            crate::netlist::ElementProvenance::GeneratedDynamicInternalNode { .. }
-                | crate::netlist::ElementProvenance::SynthesizedTransferState { .. }
-                | crate::netlist::ElementProvenance::GeneratedFrequencyResponseInput { .. }
-                | crate::netlist::ElementProvenance::GeneratedFrequencyResponseOutput { .. }
-                | crate::netlist::ElementProvenance::GeneratedVariableDelay { .. }
-        );
-        // A translated code model's own nodes are as private as a
-        // realization's: their operating point is set by the translation's
-        // equations, a held integrator state among them.
-        let translation_private = match &element.provenance {
-            crate::netlist::ElementProvenance::TranslatedCodeModel { owner, .. } => {
-                Some(format!("{owner}.__"))
-            }
-            _ => None,
-        };
+        let authorship = Authorship::of(element);
         let model_specific_leads = refuse_model_specific_leads(element).is_err();
         if model_specific_leads {
             analysis_complete = false;
@@ -452,12 +439,7 @@ pub fn analyze_dc_ground_paths_with_ic_modes<'a>(
             if authored.len() <= index {
                 authored.resize(index + 1, false);
             }
-            let private = translation_private.as_deref().is_some_and(|prefix| {
-                terminal.len() > prefix.len()
-                    && terminal.is_char_boundary(prefix.len())
-                    && terminal[..prefix.len()].eq_ignore_ascii_case(prefix)
-            });
-            authored[index] |= !synthesized && !private;
+            authored[index] |= authorship.covers(terminal);
             if model_specific_leads {
                 uncertain_nodes.push(index);
             }
@@ -598,6 +580,61 @@ pub fn analyze_dc_ground_paths_with_ic_modes<'a>(
         floating_component_has_module_terminal,
         one_device_terminal_nodes,
     })
+}
+
+/// Which nodes on an element's card the deck's author wrote.
+enum Authorship {
+    All,
+    /// A realization's own element: none of them.
+    None,
+    /// All but the nodes that start with this. A translated code model's own
+    /// nodes are as private as a realization's: their operating point is set
+    /// by the translation's equations, a held integrator state among them.
+    AllBut(String),
+}
+
+impl Authorship {
+    fn of(element: &Element) -> Self {
+        use crate::netlist::ElementProvenance;
+
+        match &element.provenance {
+            ElementProvenance::GeneratedDynamicInternalNode { .. }
+            | ElementProvenance::SynthesizedTransferState { .. }
+            | ElementProvenance::GeneratedFrequencyResponseInput { .. }
+            | ElementProvenance::GeneratedFrequencyResponseOutput { .. }
+            | ElementProvenance::GeneratedVariableDelay { .. } => Self::None,
+            ElementProvenance::TranslatedCodeModel { owner, .. } => {
+                Self::AllBut(format!("{owner}.__"))
+            }
+            _ => Self::All,
+        }
+    }
+
+    fn covers(&self, node: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::None => false,
+            Self::AllBut(prefix) => {
+                !(node.len() > prefix.len()
+                    && node.is_char_boundary(prefix.len())
+                    && node[..prefix.len()].eq_ignore_ascii_case(prefix))
+            }
+        }
+    }
+}
+
+/// The terminals of a special-function card that only sense, and those that
+/// drive against the last one, the common. A varistor drives terminal 7
+/// alone, and its card grounds the others whatever its common is on.
+fn special_function_terminals(
+    function: crate::netlist::SpecialFunction,
+    nodes: &[String],
+) -> (&[String], &[String]) {
+    let sensing = match function {
+        crate::netlist::SpecialFunction::Varistor => 6,
+        _ => 5,
+    };
+    nodes.split_at(nodes.len().min(sensing))
 }
 
 /// Output terminals whose DC equations prescribe current without constraining
@@ -924,8 +961,8 @@ fn dc_conduction_groups(
         }
         // A special function's inputs only sense; its outputs drive against
         // the common terminal.
-        ElementKind::SpecialFunction { .. } => {
-            let (inputs, outputs) = element.nodes.split_at(element.nodes.len().min(5));
+        ElementKind::SpecialFunction { function, .. } => {
+            let (inputs, outputs) = special_function_terminals(*function, &element.nodes);
             let mut groups: Vec<Vec<&str>> =
                 inputs.iter().map(|node| vec![node.as_str()]).collect();
             groups.push(outputs.iter().map(String::as_str).collect());
@@ -1044,8 +1081,8 @@ fn xyce_dc_lead_groups(element: &Element) -> Result<LeadGroups<'_>, Connectivity
             .collect(),
         // A special function's inputs only sense; its outputs drive against
         // the common terminal.
-        ElementKind::SpecialFunction { .. } => {
-            let (inputs, outputs) = element.nodes.split_at(element.nodes.len().min(5));
+        ElementKind::SpecialFunction { function, .. } => {
+            let (inputs, outputs) = special_function_terminals(*function, &element.nodes);
             let mut groups: Vec<Vec<&str>> =
                 inputs.iter().map(|node| vec![node.as_str()]).collect();
             groups.push(outputs.iter().map(String::as_str).collect());
