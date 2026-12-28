@@ -853,6 +853,7 @@ mod tests {
             tool: Tool::Place(ComponentType::Resistor),
             model: "pending".to_owned(),
             variant: None,
+            library: None,
         });
         schematic.session.is_dirty = false;
         let before = SchematicSnapshot::capture(schematic.design.document());

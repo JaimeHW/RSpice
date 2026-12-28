@@ -30,6 +30,9 @@ pub enum PartPlacement {
         variant: Option<String>,
         /// The model card's name.
         model: String,
+        /// The source the placed part names for the card, where more than
+        /// one source defines its name.
+        library: Option<String>,
     },
     /// A generic instance bound to the part's own ports.
     CellInstance(Box<LibraryCellInstance>),
@@ -87,6 +90,7 @@ pub fn plan_library_placement(library: &ModelLibrary, part: &str) -> Result<Part
         // wears the family's default artwork rather than a guess.
         variant: None,
         model: part.to_owned(),
+        library: None,
     })
 }
 

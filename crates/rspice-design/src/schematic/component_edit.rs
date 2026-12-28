@@ -29,11 +29,13 @@ pub struct ComponentPlacement {
     pub mirror_h: bool,
 }
 
-/// Model card and optional symbol skin for a matched native-device placement.
+/// Model card, its source where it names one, and optional symbol skin for a
+/// matched native-device placement.
 #[derive(Debug, Clone, Copy)]
 pub struct ComponentModelOverride<'a> {
     pub model: &'a str,
     pub symbol_variant: Option<&'a str>,
+    pub library: Option<&'a str>,
 }
 
 /// A turn or flip of the whole selection about one pivot.
@@ -75,6 +77,14 @@ pub fn add_component(
         // A row of the shelf that places another drawing names no model.
         if model.model != kind.default_value() {
             place_model(&mut component, model.model);
+            if let Some(library) = model.library {
+                component.params = crate::parameters::set_parameter_value(
+                    &component.params,
+                    "model_library",
+                    library,
+                )
+                .expect("the parameter's name is valid");
+            }
         }
     }
     if component.value == kind.default_value() && component.params.is_empty() {

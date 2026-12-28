@@ -596,8 +596,10 @@ impl PartRow {
     /// placed; `None` for a bare device of the RSpice library, which has no
     /// file. A family of size bins is placed as its first bin's device
     /// under the family's name, which a run reads as the bin the part's
-    /// size falls in. A functional part is placed as the Component shelf
-    /// places it.
+    /// size falls in. A device whose card another source defines too names
+    /// its own source, as a part placed from a model file always does, so
+    /// it runs the copy that was picked. A functional part is placed as the
+    /// Component shelf places it.
     pub fn placement(
         &self,
         manager: &ModelLibraryManager,
@@ -633,6 +635,7 @@ impl PartRow {
                     component_type,
                     variant,
                     model: self.name.clone(),
+                    library: (self.library.clone()).filter(|_| !self.also_in.is_empty()),
                 },
                 other => other,
             }),

@@ -25,6 +25,7 @@ impl SchematicState {
             .map(|armed| ComponentModelOverride {
                 model: &armed.model,
                 symbol_variant: armed.variant.as_deref(),
+                library: armed.library.as_deref(),
             });
         let id = self.design.add_component(
             kind,
@@ -45,8 +46,7 @@ impl SchematicState {
         &mut self,
         kind: ComponentType,
         pos: Point,
-        model: &str,
-        symbol_variant: Option<&str>,
+        model: ComponentModelOverride<'_>,
     ) -> u64 {
         let id = self.design.add_component(
             kind,
@@ -55,10 +55,7 @@ impl SchematicState {
                 rotation: self.session.editor.preview_rotation,
                 mirror_h: self.session.editor.preview_mirror_h,
             },
-            Some(ComponentModelOverride {
-                model,
-                symbol_variant,
-            }),
+            Some(model),
         );
         self.session.is_dirty = true;
         id

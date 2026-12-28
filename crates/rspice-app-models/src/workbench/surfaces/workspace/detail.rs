@@ -17,6 +17,8 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 use rspice_app_state::workbench::app_state::model::{ModelFileMark, ModelFileState};
 
+use rspice_model_library::shipped::RSPICE_LIBRARY;
+
 use super::DetailTab;
 use super::card;
 use super::catalog::{Catalog, DeviceClass, Kept, PartForm, PartRow, SourceKey, SourceRow};
@@ -33,7 +35,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         if part.is_undefined() {
             undefined_detail(ui, cx, &part);
         } else if let Some(model) = part.built_in_veriloga() {
-            super::veriloga::show(ui, cx, catalog, &part, model);
+            super::veriloga::show(ui, cx, &part, model);
         } else {
             part_detail(ui, cx, catalog, &part);
         }
@@ -294,7 +296,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
         SourceKey::File(name) if missing.is_some() => cx.model.model_file_locate_refusal(name),
         _ => None,
     };
-    let placement = super::in_hand::placement(part, catalog, cx.model);
+    let placement = super::in_hand::placement(part, cx.model);
     // What it is and its key ratings, then where it is written.
     let rest = match part.bins {
         1 => written_at(part),
@@ -394,19 +396,27 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     if let Some(not_yet) = not_yet.as_deref() {
         facts.push(Fact::new("In the project", not_yet));
     }
+    let instead = |held: &str| {
+        format!(
+            "A run uses the copy in {held}. A part placed from here names this copy, and a run \
+             then uses it for every {} that names no file.",
+            part.name
+        )
+    };
     let also = if part.in_folder.is_some() {
-        held.map(|held| format!("{held}, in this project, so a run uses that copy"))
+        held.map(|held| format!("{held}, in this project. {}", instead(held)))
     } else if part.also_in.is_empty() {
         None
     } else if part.runs {
         Some(format!(
-            "{}, read later, so a run uses this copy",
+            "{}. A run uses this copy.",
             part.also_in.join(", ")
         ))
     } else {
         Some(format!(
-            "{}, read first, so a run uses that copy and not this one",
-            held.unwrap_or("another file")
+            "{}. {}",
+            part.also_in.join(", "),
+            instead(held.unwrap_or(RSPICE_LIBRARY))
         ))
     };
     if let Some(also) = also.as_deref() {

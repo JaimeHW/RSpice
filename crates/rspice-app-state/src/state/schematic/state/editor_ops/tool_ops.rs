@@ -86,6 +86,7 @@ mod tests {
             tool: Tool::Place(ComponentType::Diode),
             model: "BZX84C5V1".to_owned(),
             variant: None,
+            library: None,
         });
         schematic.arm_tool(Tool::Place(ComponentType::Diode));
         assert!(

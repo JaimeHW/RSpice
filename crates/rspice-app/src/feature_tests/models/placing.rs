@@ -220,6 +220,42 @@ fn a_library_folders_part_is_found_placed_and_runs() {
     the_shared_diode_ran(&mut e, &pins);
 }
 
+/// Of two files that define a name, the copy picked on the Models page is
+/// the one the part placed runs, though a run reads the other file first.
+#[test]
+fn the_copy_picked_of_a_name_two_files_define_is_the_one_that_runs() {
+    let mut e = Engineer::new_project("twice");
+    for (file, is) in [("first.lib", 1e-9), ("second.lib", IS)] {
+        let card = format!(".model DBENCH D(Is={is:e} N=1)\n");
+        e.replay
+            .app
+            .state
+            .model
+            .model_library_manager
+            .load_library_bytes(file, card.into_bytes(), None)
+            .expect("the model file reads");
+    }
+    five_volts_through_a_kilohm(&mut e);
+    e.replay.app.state.workbench.activate(Workspace::Models);
+    e.press("Filter parts", Role::TextInput);
+    e.retype("dbench", false);
+    let shown = e.step(Vec::new()).iter();
+    let row = shown
+        .filter(|control| control.role == Role::Row)
+        .find(|control| control.label.contains("second.lib"))
+        .expect("the second file's diode is listed")
+        .label
+        .clone();
+    e.press(&row, Role::Row);
+    e.press("Place", Role::Button);
+    e.tap(Point::new(400, 100));
+    e.escape();
+    e.escape();
+    let placed = e.last_part();
+    let pins = e.pins_of(&placed);
+    the_shared_diode_ran(&mut e, &pins);
+}
+
 /// The Component shelf offers it too, and copies the file in as it arms the
 /// part.
 #[test]

@@ -37,4 +37,7 @@ pub struct PendingPartModel {
     /// A named symbol skin the device family ships, when the part asked for
     /// one.
     pub variant: Option<String>,
+    /// The source the placed instance names for the card, when more than
+    /// one source defines its name.
+    pub library: Option<String>,
 }

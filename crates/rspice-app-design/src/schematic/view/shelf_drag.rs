@@ -13,6 +13,7 @@ use crate::state::part_placement::PartPlacement;
 use crate::state::{
     ComponentType, LibraryCellInstance, NetLabel, NetLabelKind, PendingStimulusPlacement, Point,
 };
+use rspice_design::schematic::component_edit::ComponentModelOverride;
 
 use super::selection_transform::SelectionTransform;
 
@@ -33,6 +34,8 @@ pub enum SchematicShelfDragPayload {
         kind: ComponentType,
         variant: Option<String>,
         model: String,
+        /// The source the placed part names for the card.
+        library: Option<String>,
     },
     /// A supply rail: a net label named for the rail, attached to the pin or
     /// wire it lands on.
@@ -84,10 +87,12 @@ impl SchematicShelfDragPayload {
                 component_type,
                 variant,
                 model,
+                library,
             } => Self::NativeDevice {
                 kind: *component_type,
                 variant: variant.clone(),
                 model: model.clone(),
+                library: library.clone(),
             },
             PartPlacement::CellInstance(binding) => Self::LibraryCell(binding.clone()),
         }
@@ -130,6 +135,7 @@ impl SchematicShelfDragPayload {
                 kind,
                 variant,
                 model,
+                ..
             } => {
                 let name = rspice_design::schematic::component_palette::part_kind_name(
                     *kind,
@@ -252,12 +258,20 @@ pub(super) fn commit_shelf_drop(
             kind,
             variant,
             model,
+            library,
         } => state
             .model
             .schematic
             .with_undo(format!("drop {label}"), |schematic| {
-                let id =
-                    schematic.add_component_with_model(*kind, grid_pos, model, variant.as_deref());
+                let id = schematic.add_component_with_model(
+                    *kind,
+                    grid_pos,
+                    ComponentModelOverride {
+                        model,
+                        symbol_variant: variant.as_deref(),
+                        library: library.as_deref(),
+                    },
+                );
                 connect_pins_inside_wires(workspace, schematic, id, &symbols);
             }),
         // A rail lands as the Label tool places it: on the pin or wire
@@ -796,6 +810,7 @@ mod tests {
             kind: ComponentType::Diode,
             variant: Some("zener".to_owned()),
             model: ComponentType::Diode.default_value().to_owned(),
+            library: None,
         };
 
         assert_eq!(
@@ -814,7 +829,8 @@ mod tests {
     }
 
     /// A library part whose card a native device carries drops as that
-    /// device with the card as its value, not as a generic instance.
+    /// device with the card as its value, not as a generic instance, and
+    /// names the file it was picked from where another defines the card too.
     #[test]
     fn a_library_parts_card_dropped_places_the_device_it_names() {
         let mut state = DesignTestHost::default();
@@ -822,6 +838,7 @@ mod tests {
             component_type: ComponentType::Diode,
             variant: None,
             model: "1N4148".to_owned(),
+            library: Some("vendor diodes".to_owned()),
         });
 
         assert_eq!(
@@ -832,6 +849,12 @@ mod tests {
         let placed = &state.model.schematic.document().components[0];
         assert_eq!(placed.kind, ComponentType::Diode);
         assert_eq!(placed.value, "1N4148");
+        assert_eq!(
+            rspice_design::parameters::parse_params_string(&placed.params)
+                .get("model_library")
+                .map(String::as_str),
+            Some("vendor diodes")
+        );
         assert!(placed.library_cell.is_none());
         assert!(placed.symbol_variant.is_none());
         assert_eq!(state.prompt_text(), Some("Placed Diode 1N4148 at (20, 0)."));

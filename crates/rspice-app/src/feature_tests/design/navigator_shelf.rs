@@ -142,6 +142,7 @@ fn a_part_the_project_retained_arms_from_the_component_shelf() {
             component_type: ComponentType::Diode,
             variant: None,
             model: "BZX84C5V1".to_owned(),
+            library: None,
         }))
     );
 

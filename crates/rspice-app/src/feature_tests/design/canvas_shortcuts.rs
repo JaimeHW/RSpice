@@ -186,6 +186,7 @@ fn the_canvas_names_a_selected_and_an_armed_part_by_their_palette_names() {
             tool: diode,
             model: String::new(),
             variant: Some("zener".to_owned()),
+            library: None,
         },
     );
     let description = canvas::accessibility_description(

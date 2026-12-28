@@ -29,35 +29,18 @@ impl ModelsWorkspace {
         &self,
         model: &Model,
     ) -> Option<Result<PartPlacement, String>> {
-        Some(placement(
-            self.part_in_hand()?,
-            self.catalog.as_ref()?,
-            model,
-        ))
+        Some(placement(self.part_in_hand()?, model))
     }
 }
 
 /// How `part` is placed, or why the design cannot place it: what is wrong
 /// with the part first, then that the project has no schematic to take it, or
 /// that the one it would go on is read-only.
-pub(super) fn placement(
-    part: &PartRow,
-    catalog: &Catalog,
-    model: &Model,
-) -> Result<PartPlacement, String> {
+pub(super) fn placement(part: &PartRow, model: &Model) -> Result<PartPlacement, String> {
     if part.is_undefined() {
         return Err(format!(
             "No model file of the project defines {}.",
             part.name
-        ));
-    }
-    // A library folder's part is the project's once its file is copied in,
-    // after every file the project has.
-    let read_first = copy_read(part, catalog);
-    if !part.runs || (part.in_folder.is_some() && read_first.is_some()) {
-        return Err(format!(
-            "A run reads the copy in {}, so the design places that one.",
-            read_first.unwrap_or("a file read earlier")
         ));
     }
     if part.in_folder.is_some()
@@ -78,7 +61,7 @@ pub(super) fn placement(
     }
 }
 
-/// The name of the project's file whose copy of `part` a run reads.
+/// The name of the project's file whose copy of `part` a run reads now.
 pub(super) fn copy_read<'a>(part: &PartRow, catalog: &'a Catalog) -> Option<&'a str> {
     let read = catalog.part_read(&part.name)?;
     Some(read.source_name.as_str())

@@ -22,7 +22,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::framework::requests::CopyVerilogAModel;
 use crate::workbench::models::ModelsFeature;
 
-use super::catalog::{Catalog, PartRow};
+use super::catalog::PartRow;
 use super::{DetailTab, card, detail};
 
 /// A model's source as the page shows it, read once for the part in hand.
@@ -139,7 +139,6 @@ fn file_name(path: &str) -> &str {
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut Cx<'_, ModelsFeature>,
-    catalog: &Catalog,
     part: &PartRow,
     model: &'static BuiltinVerilogAModel,
 ) {
@@ -150,7 +149,7 @@ pub(super) fn show(
     };
     let declared = Declared::of(model);
 
-    let placement = super::in_hand::placement(part, catalog, cx.model);
+    let placement = super::in_hand::placement(part, cx.model);
     let (mut place, mut copy) = (false, false);
     let line = format!("{} \u{b7} Built into RSpice", part.kind);
     detail::head(ui, &part.name, false, &line, |ui| {

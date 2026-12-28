@@ -55,6 +55,7 @@ pub fn arm_part_placement(model: &mut Model, placement: PartPlacement) -> String
             component_type,
             variant,
             model: part_model,
+            library,
         } => {
             model.schematic.session.editor.pending_library_cell = None;
             model.schematic.arm_tool(Tool::Place(component_type));
@@ -62,6 +63,7 @@ pub fn arm_part_placement(model: &mut Model, placement: PartPlacement) -> String
                 tool: Tool::Place(component_type),
                 model: part_model,
                 variant,
+                library,
             });
         }
     }

@@ -69,6 +69,9 @@ pub struct LibraryPartRow {
     pub ratings: Vec<String>,
     /// The maker or the file `meta` ends with, where it names one.
     pub file: Option<String>,
+    /// A run reads another copy of the part until one placed from this row
+    /// names this one's source.
+    pub another_runs: bool,
     pub action: LibraryPartAction,
 }
 
@@ -227,18 +230,18 @@ impl EveryPart {
                         index
                             .in_scope(&SourceKey::RSpiceLibrary)
                             .filter(|(_, part)| part.is_library_device())
-                            .filter_map(|(place, part)| {
-                                Some((place, device_row(&index, manager, part)?))
-                            }),
+                            .filter_map(|(place, part)| Some((place, device_row(manager, part)?))),
                     )
                 },
                 |last| Arc::clone(&last.devices),
             ),
             folders: folders.map_or_else(
                 || {
-                    Rows::of(index.folder_parts().map(|(place, part, placement)| {
-                        (place, folder_part_row(&index, part, placement))
-                    }))
+                    Rows::of(
+                        index.folder_parts().map(|(place, part, placement)| {
+                            (place, folder_part_row(part, placement))
+                        }),
+                    )
                 },
                 |last| Arc::clone(&last.folders),
             ),
@@ -427,46 +430,26 @@ fn library_part_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<Lib
         meta: meta_of(&part.kind, &ratings, file.as_deref()),
         ratings,
         file,
+        another_runs: !part.runs,
         action,
     })
 }
 
-/// One row of a named device of the RSpice library. Where the project defines
-/// its name too, a part placed by that name would run the project's copy, so
-/// the row says to place that one.
-fn device_row(
-    index: &Catalog,
-    manager: &ModelLibraryManager,
-    part: &PartRow,
-) -> Option<LibraryPartRow> {
+/// One row of a named device of the RSpice library, which names its maker.
+fn device_row(manager: &ModelLibraryManager, part: &PartRow) -> Option<LibraryPartRow> {
     let mut row = library_part_row(manager, part)?;
     row.file = part.record.map(|record| record.maker.clone());
     row.meta = meta_of(&part.kind, &row.ratings, row.file.as_deref());
-    if let Some(read) = index.part_read(&part.name).filter(|_| !part.runs) {
-        row.action = LibraryPartAction::Refused(format!(
-            "A run reads the copy in {}, so place that one.",
-            read.source_name
-        ));
-    }
     Some(row)
 }
 
 /// One row of a library folder's part, which names its file: a click copies
-/// that into the project. Where a model file of the project defines the name,
-/// a run would read that copy, so the row says to place that one.
-fn folder_part_row(
-    index: &Catalog,
-    part: &PartRow,
-    placement: &Result<PartPlacement, String>,
-) -> LibraryPartRow {
+/// that into the project.
+fn folder_part_row(part: &PartRow, placement: &Result<PartPlacement, String>) -> LibraryPartRow {
     let file = &part.source_name;
-    let action = match (index.part_read(&part.name), placement) {
-        (Some(read), _) => LibraryPartAction::Refused(format!(
-            "A run reads the copy in {}, so place that one.",
-            read.source_name
-        )),
-        (None, Err(reason)) => LibraryPartAction::Refused(reason.clone()),
-        (None, Ok(placement)) => LibraryPartAction::CopyThenArm {
+    let action = match placement {
+        Err(reason) => LibraryPartAction::Refused(reason.clone()),
+        Ok(placement) => LibraryPartAction::CopyThenArm {
             key: part.key.clone(),
             file: file.clone(),
             placement: Box::new(placement.clone()),
@@ -479,6 +462,7 @@ fn folder_part_row(
         meta: meta_of(&part.kind, &ratings, Some(file.as_str())),
         ratings,
         file: Some(file.clone()),
+        another_runs: false,
         action,
     }
 }
@@ -514,6 +498,11 @@ pub(super) fn library_part_hover(row: &LibraryPartRow) -> String {
         LibraryPartAction::CopyThenArm { file, .. } => format!(
             "Click to copy {file} from its library folder into the project and arm {part}, or \
              drag it onto the sheet"
+        ),
+        _ if row.another_runs => format!(
+            "Click to arm {part} or drag it onto the sheet. A run uses another copy of {part} \
+             now. The part placed names this one, and a run then uses it for every {part} that \
+             names no file."
         ),
         _ => format!("Click to arm {part} or drag it onto the sheet"),
     }

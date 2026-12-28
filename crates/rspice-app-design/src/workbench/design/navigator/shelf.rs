@@ -790,9 +790,10 @@ fn dragged_shelf_entry(ctx: &egui::Context) -> Option<ShelfEntry> {
             kind,
             variant,
             model,
+            library,
         } => Some(variant_entry(*kind, variant.as_deref(), model).map_or_else(
             || ShelfEntry::LibraryPart {
-                library: String::new(),
+                library: library.clone().unwrap_or_default(),
                 part: model.clone(),
             },
             |entry| ShelfEntry::Variant(entry.label.to_owned()),
@@ -1170,6 +1171,7 @@ fn shelf_drag_payload(arm: &ShelfArm) -> Option<SchematicShelfDragPayload> {
             kind: entry.kind,
             variant: entry.variant.map(str::to_owned),
             model: variant_model(entry).to_owned(),
+            library: None,
         }),
         ShelfArm::Part(row) => library_part_drag(row),
         ShelfArm::Supply(entry) => Some(SchematicShelfDragPayload::Supply {
@@ -1631,6 +1633,7 @@ pub fn arm_variant(
             component_type: entry.kind,
             variant: entry.variant.map(str::to_owned),
             model: variant_model(entry).to_owned(),
+            library: None,
         },
     );
     finish_shelf_placement(wb, ctx);
