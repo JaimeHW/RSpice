@@ -6,8 +6,9 @@ use egui::Context;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
-use crate::ui::widgets::{Dialog, DialogChoice, DialogSize};
-use crate::workbench::lifecycle::project_lifecycle::SaveConflict;
+use crate::ui::widgets::table::{CELL_PAD, Cell, Column, DataTable, fitted_standard_width};
+use crate::ui::widgets::{DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize};
+use crate::workbench::lifecycle::project_lifecycle::{ConflictDifference, SaveConflict};
 
 /// What the reader chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,9 +24,12 @@ pub enum SaveConflictAnswer {
     Keep,
 }
 
-/// What the dialog's hint says each answer does to whose work.
-pub const SAVE_CONFLICT_HINT: &str =
-    "Save over it replaces the other window's save. Open the saved project drops the changes here.";
+/// What each answer but a copy costs, and whose work it is.
+pub const SAVE_CONFLICT_HINT: &str = "Saving over it loses what the other window saved. \
+     Opening the saved project loses the changes in this window.";
+
+/// The least width of a document's name in the table.
+const DOCUMENT_MIN_W: f32 = 200.0;
 
 /// Ask what to do with a save that met its file changed. Returns the answer
 /// once the reader gives one.
@@ -33,21 +37,26 @@ pub fn save_conflict_dialog(conflict: &SaveConflict, ctx: &Context) -> Option<Sa
     let sentence = conflict.sentence();
     let choice = Dialog::new("The saved project changed", "Save a copy\u{2026}")
         .description(&sentence)
-        .size(DialogSize::Transaction)
+        .size(DialogSize::Confirmation)
+        .flush_body()
         .secondary("Save over it")
         .ghost("Open the saved project")
         .hint(SAVE_CONFLICT_HINT)
         .show(ctx, |ui| {
-            let c = Tokens::get(ui.ctx()).color;
-            ui.label(
-                egui::RichText::new(&sentence)
-                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
-                    .color(c.text),
-            );
-            ui.add_space(tokens::SP_4);
-            for difference in &conflict.differences {
-                difference_row(ui, &difference.document.label(), difference.side.label());
-            }
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(
+                    DIALOG_BODY_INSET as i8,
+                    tokens::SP_4 as i8,
+                ))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(&sentence)
+                            .font(theme::sans(tokens::FS_2, FontWeight::Regular))
+                            .color(Tokens::get(ui.ctx()).color.text),
+                    );
+                });
+            differences_table(ui, &conflict.differences);
         });
     match choice {
         DialogChoice::None => None,
@@ -58,44 +67,31 @@ pub fn save_conflict_dialog(conflict: &SaveConflict, ctx: &Context) -> Option<Sa
     }
 }
 
-/// One document that differs: its name, and on which side it changed, set
-/// apart at the row's end as a table's last column is.
-fn difference_row(ui: &mut egui::Ui, document: &str, side: &str) {
-    let t = Tokens::get(ui.ctx());
-    let c = t.color;
-    let font = theme::sans(tokens::FS_1, FontWeight::Regular);
-    let (rect, response) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), t.metrics.row_h),
-        egui::Sense::hover(),
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Label, true, format!("{document}: {side}"))
-    });
-    let side_width = ui
-        .painter()
-        .layout_no_wrap(side.to_owned(), font.clone(), c.text_dim)
-        .size()
-        .x;
-    let shown = rspice_ui_kit::panels::elide_text(
-        ui,
-        document,
-        &font,
-        rect.width() - side_width - tokens::SP_5,
-    );
-    ui.painter()
-        .hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, c.border));
-    ui.painter().text(
-        egui::pos2(rect.left(), rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        shown,
-        font.clone(),
-        c.text,
-    );
-    ui.painter().text(
-        egui::pos2(rect.right(), rect.center().y),
-        egui::Align2::RIGHT_CENTER,
-        side,
-        font,
-        c.text_dim,
-    );
+/// Each document that differs and where it changed, edge to edge.
+fn differences_table(ui: &mut egui::Ui, differences: &[ConflictDifference]) {
+    const CHANGED_IN: &str = "Changed in";
+    let sides: Vec<Cell> = differences
+        .iter()
+        .map(|difference| Cell::text(difference.side.label()))
+        .collect();
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
+    let columns = [
+        Column::reading("Document", DOCUMENT_MIN_W + edge),
+        Column::words(
+            CHANGED_IN,
+            fitted_standard_width(ui, CHANGED_IN, sides.iter()) + edge,
+        ),
+    ];
+    DataTable::new("project.save_conflict", &columns, differences.len())
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
+        .show(ui, |row| {
+            let Some(difference) = differences.get(row) else {
+                return Vec::new();
+            };
+            vec![
+                Cell::text(difference.document.label()),
+                Cell::text(difference.side.label()).secondary(),
+            ]
+        });
 }

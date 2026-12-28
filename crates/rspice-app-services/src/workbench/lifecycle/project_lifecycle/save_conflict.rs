@@ -29,9 +29,9 @@ pub enum ConflictSide {
 impl ConflictSide {
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Here => "Changed here",
-            Self::Saved => "Changed in the saved file",
-            Self::Both => "Changed here and in the saved file",
+            Self::Here => "This window",
+            Self::Saved => "The saved file",
+            Self::Both => "Both",
         }
     }
 }
@@ -62,13 +62,8 @@ impl SaveConflict {
         let who = self.holder.as_ref().map_or_else(String::new, |holder| {
             format!(" {} has it open.", sentence_case(&holder.display_name()))
         });
-        let documents = match self.differences.len() {
-            1 => "1 document".to_owned(),
-            count => format!("{count} documents"),
-        };
         format!(
-            "\u{201c}{}\u{201d} was saved from another window after this one opened it.{who} \
-             The changes here and the saved file differ in {documents}.",
+            "\u{201c}{}\u{201d} was saved from another window after this one opened it.{who}",
             self.project_name
         )
     }

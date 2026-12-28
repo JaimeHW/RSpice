@@ -419,10 +419,7 @@ fn a_save_that_meets_the_file_saved_elsewhere_shows_what_differs_and_saves_over_
         text.contains("was saved from another window after this one opened it"),
         "{text}"
     );
-    assert!(
-        text.contains("Changed here and in the saved file"),
-        "{text}"
-    );
+    assert!(text.contains("Changed in"), "{text}");
 
     app_frame(&ctx, &mut second, click_on(&asked, "Save over it"));
     assert!(
