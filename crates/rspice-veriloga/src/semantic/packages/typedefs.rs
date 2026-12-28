@@ -333,6 +333,13 @@ impl SvTypes {
             let Some(data) = self.aliases.get(target.written().as_str()) else {
                 return true;
             };
+            if !data.inner.is_empty() {
+                for item in &net.items {
+                    module
+                        .packed_rows
+                        .insert(item.name.clone(), data.inner.clone());
+                }
+            }
             if net
                 .items
                 .first()
@@ -437,7 +444,7 @@ fn resolve_signature<'a>(
             return Ok(());
         };
         let data = lookup(&target)?;
-        if data.aggregate.is_some() || data.enumeration.is_some() {
+        if data.aggregate.is_some() || data.enumeration.is_some() || !data.inner.is_empty() {
             return Err(error(
                 "a routine typedef must denote a flat integral value".into(),
                 target.span,

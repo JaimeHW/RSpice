@@ -210,3 +210,56 @@ fn named_output_initializers_follow_the_resolved_type() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn packed_type_arguments_keep_each_axis_and_close_at_the_call_site() {
+    let plan = compile(
+        "module leaf #(type T=logic [0:1][3:0])();
+            T x=T'(8'h3d);
+            logic [7:0] width=$bits(T), dims=$dimensions(T), row_width=$bits(x[0]);
+         endmodule
+         module bank #(parameter int N=2);
+            for(genvar i=1;i<=2;i++) begin: g
+                leaf #(.T(bit [i:0][0:N-1])) lane();
+            end
+         endmodule
+         module top;
+            leaf a();
+            leaf #(logic [3:0][1:0]) b();
+            bank #(.N(5)) sub();
+         endmodule",
+    )
+    .unwrap();
+    for name in ["a", "b"] {
+        assert_eq!(initial(&plan, &format!("{name}.x")), "00111101");
+        assert_eq!(initial(&plan, &format!("{name}.width")), "00001000");
+        assert_eq!(initial(&plan, &format!("{name}.dims")), "00000010");
+    }
+    assert_eq!(initial(&plan, "a.row_width"), "00000100");
+    assert_eq!(initial(&plan, "b.row_width"), "00000010");
+    assert_eq!(signal(&plan, "sub.g[1].lane.x").width, 10);
+    assert_eq!(signal(&plan, "sub.g[2].lane.x").width, 15);
+    assert_eq!(initial(&plan, "sub.g[1].lane.row_width"), "00000101");
+}
+
+#[test]
+fn packed_type_arguments_reject_invalid_bounds_and_flat_only_uses() {
+    for (ty, body, expected) in [
+        ("logic[1:0][q:0]", "", "constant integer bounds"),
+        ("bit[999:0][999:0]", "", "vector width limit"),
+        ("int[2:0][3:0]", "", "integer atoms"),
+        ("bit[1:0][3:0]", "localparam T P='1;", "flat element type"),
+        (
+            "logic[1:0][3:0]",
+            "typedef struct packed {T x; logic tag;} pair;pair p;",
+            "flat element type",
+        ),
+    ] {
+        let source = format!(
+            "module leaf #(type T=logic)(); {body} endmodule
+             module top; logic q; leaf #({ty}) u(); endmodule"
+        );
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}

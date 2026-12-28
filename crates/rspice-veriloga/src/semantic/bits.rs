@@ -37,7 +37,7 @@ impl ObjectTypes {
                         width: 1,
                         signed: data.signedness.is_signed(),
                         real: false,
-                        packed: data.range.iter().cloned().collect(),
+                        packed: data.range.iter().chain(&data.inner).cloned().collect(),
                         unpacked: Vec::new(),
                         span: module.span,
                     },

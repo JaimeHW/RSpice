@@ -45,6 +45,7 @@ impl Parser<'_> {
                     self.parse_signedness()
                 };
                 return Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+                    inner: Vec::new(),
                     record: None,
                     aggregate: None,
                     enumeration: None,
@@ -64,6 +65,7 @@ impl Parser<'_> {
         self.advance();
         let (signedness, range) = self.sv_integral_shape(integral, span)?;
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            inner: Vec::new(),
             record: None,
             aggregate: None,
             enumeration: None,

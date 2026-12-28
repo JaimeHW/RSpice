@@ -240,6 +240,8 @@ pub enum SvTypeSpec {
 
 #[derive(Debug, Clone)]
 pub struct SvPackedType {
+    /// Packed axes following the outer range, in declaration order.
+    pub inner: Vec<VectorRange>,
     /// An unpacked record uses a single atomic backing word. Its field
     /// layout makes this storage opaque to integral expressions.
     pub record: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,

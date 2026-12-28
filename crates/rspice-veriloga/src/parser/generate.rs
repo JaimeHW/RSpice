@@ -1113,7 +1113,7 @@ impl Unroller<'_> {
 
     fn substitute_type(&self, spec: &mut crate::ast::SvTypeSpec) {
         if let crate::ast::SvTypeSpec::Integral(ty) = spec {
-            if let Some(range) = &mut ty.range {
+            for range in ty.range.iter_mut().chain(&mut ty.inner) {
                 self.substitute(&mut range.msb);
                 self.substitute(&mut range.lsb);
             }

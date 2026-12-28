@@ -128,6 +128,12 @@ impl SvTypes {
             let SvTypeSpec::Integral(data) = &field.ty else {
                 unreachable!()
             };
+            if !data.inner.is_empty() {
+                return Err(error(
+                    "a packed field requires a flat element type".into(),
+                    field.span,
+                ));
+            }
             bits &= data.integral.is_two_state();
         }
         ty.integral = if bits {
@@ -365,6 +371,12 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         };
         let key: SmolStr = target.written().into();
         let ty = types.aliases.get(&key).ok_or_else(|| unresolved(&target))?;
+        if !ty.inner.is_empty() {
+            return Err(error(
+                "a value parameter requires a flat element type".into(),
+                parameter.span,
+            ));
+        }
         let extra = parameter
             .packed_range
             .take()

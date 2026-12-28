@@ -213,6 +213,16 @@ pub(super) fn apply(module: &mut Module, types: Arc<SvTypes>) -> Result<(), Sema
         template.module.sv_types = Some(types.clone());
     }
     module.sv_types = Some(types);
+    // A type actual can introduce packed axes after parsing. Preserve the
+    // authored shape for indexing and queries, as for an explicit packed
+    // declaration. No new process IDs are needed without generate items.
+    if module.generate_template.is_none() && !module.packed_rows.is_empty() {
+        module.generate_template = Some(Box::new(GenerateTemplate {
+            defparams: Vec::new(),
+            module: module.clone(),
+            next_process_id: 0,
+        }));
+    }
     Ok(())
 }
 
@@ -296,18 +306,24 @@ impl Closing<'_> {
             };
             ty.range = None;
             key.push('}');
-        } else if let Some(range) = &mut ty.range {
-            let left = self.bound(&range.msb)?;
-            let right = self.bound(&range.lsb)?;
-            if left.abs_diff(right) >= u64::from(crate::semantic::MAX_DIGITAL_VECTOR_WIDTH) {
-                return Err(invalid(
-                    "type argument exceeds the vector width limit".into(),
-                    range.span,
-                ));
+        } else {
+            // Include every bound in specialization identity, even for
+            // different shapes with the same total bit count.
+            let mut width = 1_u64;
+            for range in ty.range.iter_mut().chain(&mut ty.inner) {
+                let left = self.bound(&range.msb)?;
+                let right = self.bound(&range.lsb)?;
+                width = width.saturating_mul(left.abs_diff(right).saturating_add(1));
+                if width > u64::from(crate::semantic::MAX_DIGITAL_VECTOR_WIDTH) {
+                    return Err(invalid(
+                        "type argument exceeds the vector width limit".into(),
+                        range.span,
+                    ));
+                }
+                write!(key, "[{left}:{right}]").unwrap();
+                range.msb = super::aggregates::number(left, range.msb.span());
+                range.lsb = super::aggregates::number(right, range.lsb.span());
             }
-            write!(key, "[{left}:{right}]").unwrap();
-            range.msb = super::aggregates::number(left, range.msb.span());
-            range.lsb = super::aggregates::number(right, range.lsb.span());
         }
         if let Some(enumeration) = &ty.enumeration {
             let origin = enumeration.span;
@@ -486,6 +502,12 @@ pub(crate) fn generated_objects(module: &mut Module) -> Result<(), SemanticError
         }
     }
     types.apply(module)?;
+    if let Some(axis) = module.packed_rows.values().find_map(|axes| axes.first()) {
+        return Err(invalid(
+            "a generated declaration cannot introduce a multidimensional parameter type".into(),
+            axis.span,
+        ));
+    }
     module.sv_types = Some(types);
     Ok(())
 }

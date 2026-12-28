@@ -18,6 +18,20 @@ impl Parser<'_> {
                 .is_some_and(Self::type_keyword)
     }
 
+    fn parse_parameter_data_type(&mut self) -> Result<SvTypeSpec, ParseError> {
+        let vector = self.check(TokenKind::Reg)
+            || self
+                .sv_integral()
+                .is_some_and(|ty| ty.atom_width().is_none());
+        let mut spec = self.parse_named_data_type()?;
+        if vector && let SvTypeSpec::Integral(ty) = &mut spec {
+            while let Some(axis) = self.parse_optional_vector_range()? {
+                ty.inner.push(axis);
+            }
+        }
+        Ok(spec)
+    }
+
     pub(super) fn parse_type_parameters(
         &mut self,
         module: &mut Module,
@@ -44,6 +58,7 @@ impl Parser<'_> {
                 // The declaration prototype needs a shape. Binding rejects
                 // an omitted argument before this placeholder can execute.
                 SvTypeSpec::Integral(Box::new(SvPackedType {
+                    inner: Vec::new(),
                     record: None,
                     integral: SvIntegralType::Logic,
                     signedness: Signedness::Unsigned,
@@ -54,7 +69,7 @@ impl Parser<'_> {
             } else if self.at_aggregate() {
                 self.parse_packed_aggregate()?
             } else {
-                self.parse_named_data_type()?
+                self.parse_parameter_data_type()?
             };
             let span = start.extend(self.previous_span());
             if !local {
@@ -116,7 +131,7 @@ impl Parser<'_> {
                 *data_type = Some(Box::new(if self.at_aggregate() {
                     self.parse_packed_aggregate()?
                 } else {
-                    self.parse_named_data_type()?
+                    self.parse_parameter_data_type()?
                 }));
                 return Ok(Expression::NullArgument(start.extend(self.previous_span())));
             }

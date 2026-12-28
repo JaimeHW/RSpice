@@ -207,3 +207,22 @@ endmodule"#,
         assert_eq!(stdout(&report), expected, "{src}");
     }
 }
+
+#[test]
+fn forwarded_packed_type_arguments_preserve_row_and_bit_order_for_nbas() {
+    let src = r#"module leaf #(parameter type T=logic [3:0][3:0], type U=T)(output U q='0);
+    initial #1 begin
+        q[2]=4'ha;
+        q[1][2] <= 1;
+    end
+endmodule
+module top;
+    wire [15:0] a,b,c;
+    leaf u(a);
+    leaf #(.T(bit[0:3][0:3])) v(b);
+    leaf #(.T(bit[3:0][3:0])) w(c);
+    initial #2 $display("%h %h %h",a,b,c);
+endmodule"#;
+    let report = testbench(&[("axes.sv", src)], &Default::default());
+    assert_eq!(stdout(&report), "0a40 02a0 0a40\n");
+}

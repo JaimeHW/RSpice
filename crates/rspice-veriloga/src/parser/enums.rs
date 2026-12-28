@@ -42,6 +42,7 @@ impl Parser<'_> {
         self.advance();
         let mut base = if self.check(TokenKind::LBrace) {
             Box::new(SvPackedType {
+                inner: Vec::new(),
                 record: None,
                 aggregate: None,
                 enumeration: None,
