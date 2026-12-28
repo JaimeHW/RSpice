@@ -36,12 +36,15 @@ struct FrameWork {
     open_sheet_objects: usize,
 }
 
-/// The press, each move and the drop of one part drag.
+/// The press, each move and the drop of one part drag, and the two frames
+/// that follow it with the pointer at rest.
 #[derive(Debug)]
 struct DragWork {
     press: FrameWork,
     moves: Vec<FrameWork>,
     drop: FrameWork,
+    numbering: FrameWork,
+    rest: FrameWork,
 }
 
 impl DragWork {
@@ -150,6 +153,8 @@ fn drag_work(columns: usize, rows: usize) -> DragWork {
         })
         .collect();
     let drop = frame(&mut state, button(pointer, false));
+    let numbering = frame(&mut state, egui::Event::PointerMoved(pointer));
+    let rest = frame(&mut state, egui::Event::PointerMoved(pointer));
 
     let steps = i32::try_from(MOVES).expect("a few moves");
     let dropped = state
@@ -169,12 +174,24 @@ fn drag_work(columns: usize, rows: usize) -> DragWork {
         !state.schematic_drag_in_progress(),
         "the drop ends the drag"
     );
-    DragWork { press, moves, drop }
+    DragWork {
+        press,
+        moves,
+        drop,
+        numbering,
+        rest,
+    }
 }
 
 /// Hold each frame of a drag on `sheet` to the work that frame needs.
 fn hold_each_frame_to_its_work(sheet: &str, drag: &DragWork) {
-    let DragWork { press, moves, drop } = drag;
+    let DragWork {
+        press,
+        moves,
+        drop,
+        numbering,
+        rest,
+    } = drag;
 
     // Undo copies the document twice a drag: at the press, as the baseline
     // the drag takes when it starts, and at the drop, as the step's
@@ -240,6 +257,25 @@ fn hold_each_frame_to_its_work(sheet: &str, drag: &DragWork) {
             .any(|frame| frame.tally.connectivity_passes == 1),
         "{sheet}: the moves re-judge the open pins, or this gate checks nothing: {moves:?}"
     );
+
+    // The nets nobody named are numbered once the edit is over, from every
+    // sheet, in the frame after the drop. The frame after that has nothing
+    // left to read.
+    assert_eq!(
+        numbering.projections, 1,
+        "{sheet}: the frame after the drop reads the nets once: {numbering:?}"
+    );
+    for (name, frame) in [("numbering", numbering), ("rest", rest)] {
+        assert_eq!(
+            frame.tally.document_snapshots, 0,
+            "{sheet}: the {name} frame is no edit: {frame:?}"
+        );
+    }
+    assert_eq!(
+        (rest.projections, rest.tally.connectivity_passes),
+        (0, 0),
+        "{sheet}: a frame at rest reads no nets: {rest:?}"
+    );
 }
 
 /// Hold the work that grows with the sheet to the sheet's own growth.
@@ -278,6 +314,16 @@ fn hold_growth_to_the_sheets(small: &DragWork, large: &DragWork) {
         "connectivity steps on the drop",
         small.drop.tally.connectivity_steps,
         large.drop.tally.connectivity_steps,
+    );
+    in_step(
+        "connectivity steps on the frame after the drop",
+        small.numbering.tally.connectivity_steps,
+        large.numbering.tally.connectivity_steps,
+    );
+    in_step(
+        "sheet catalog lookups on the frame after the drop",
+        small.numbering.tally.sheet_catalog_lookups,
+        large.numbering.tally.sheet_catalog_lookups,
     );
     in_step(
         "wires sorted onto lines by the drop's collinear merge",
