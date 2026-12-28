@@ -349,7 +349,7 @@ fn a_damaged_run_names_its_damage_and_leaves_the_others_readable() {
         .map(|run| run.label.clone())
         .collect();
     assert!(warning.contains(&labels[1]), "{warning}");
-    assert!(!warning.contains(&format!("{} (", labels[0])), "{warning}");
+    assert!(!warning.contains(&labels[0]), "{warning}");
     assert!(warning.contains("is damaged"), "{warning}");
     assert!(!warning.contains("deleted or moved"), "{warning}");
     let restored = crate::io::simulation_state_from_results(loaded.file.simulation_results)

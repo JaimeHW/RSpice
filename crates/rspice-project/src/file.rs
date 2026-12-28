@@ -1553,24 +1553,30 @@ pub(crate) fn keep_segments_beside(source_path: Option<&Path>) -> Option<Vec<Pat
     Some(vec![own])
 }
 
-/// What to say of the runs a project's file holds that were left out of its history.
+/// What to say of the runs a project's file holds that were left out of its
+/// history. What the check of a run found comes last, since a notice shows
+/// only the beginning and the Console all of it.
 pub fn left_out_runs_warning(left_out: &[LeftOutRun]) -> Option<String> {
-    let runs = left_out
-        .iter()
-        .map(|run| format!("{} ({})", run.label, run.reason))
-        .collect::<Vec<_>>();
-    match runs.as_slice() {
+    match left_out {
         [] => None,
         [run] => Some(format!(
-            "One run could not be read and is not in the run history: {run}. Its record and its \
-             results stay in the project file until the run history is cleared."
+            "{} could not be read, so it is not in the run history. Its record and its results \
+             stay in the project file until the run history is cleared. Cause: {}.",
+            run.label, run.reason
         )),
-        runs => Some(format!(
-            "{} runs could not be read and are not in the run history: {}. Their records and \
-             their results stay in the project file until the run history is cleared.",
-            runs.len(),
-            runs.join("; ")
-        )),
+        runs => {
+            let each = |said: fn(&LeftOutRun) -> String| {
+                runs.iter().map(said).collect::<Vec<_>>().join("; ")
+            };
+            Some(format!(
+                "{} runs could not be read, so they are not in the run history: {}. Their \
+                 records and their results stay in the project file until the run history is \
+                 cleared. Causes: {}.",
+                runs.len(),
+                each(|run| run.label.clone()),
+                each(|run| format!("{}: {}", run.label, run.reason)),
+            ))
+        }
     }
 }
 
@@ -1637,10 +1643,16 @@ pub(crate) fn finish_decoding(
     ));
     let unread = project.simulation_results.runs_without_results();
     if !unread.is_empty() {
-        let runs: Vec<_> = unread
+        let runs: Vec<_> = unread.iter().map(|(run, _)| run.to_string()).collect();
+        let causes: Vec<_> = unread
             .iter()
-            .map(|(run, reason)| format!("{run} ({reason})"))
+            .map(|(run, reason)| format!("{run}: {reason}"))
             .collect();
+        let shows = if let [_] = unread.as_slice() {
+            "That run shows"
+        } else {
+            "Those runs show"
+        };
         // A browser has no folder for Locate results to look in: a run it does not keep is
         // not here, and its reason says so.
         let until = if cfg!(target_arch = "wasm32") {
@@ -1649,8 +1661,9 @@ pub(crate) fn finish_decoding(
             " until Locate results finds their results store"
         };
         warnings.push(format!(
-            "The results of {} cannot be read. Those runs show no samples{until}; the other runs opened.",
-            runs.join("; ")
+            "The results of {} cannot be read. {shows} no samples{until}. Causes: {}.",
+            runs.join("; "),
+            causes.join("; ")
         ));
     }
     project.simulation_results_warning = (!warnings.is_empty()).then(|| warnings.join(" "));

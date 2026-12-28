@@ -125,8 +125,8 @@ pub(super) fn report_refused_runs(parts: &mut LifecycleParts<'_>, refused: Vec<R
         parts.model.report_warning(
             "Run not saved in full",
             format!(
-                "{label} will not be in the run history when the project opens again: {reason}. \
-                 {fate} The design and the other runs were saved."
+                "{label} will not be in the run history when the project opens again. {fate} \
+                 The design and the other runs were saved. Cause: {reason}."
             ),
         );
     }

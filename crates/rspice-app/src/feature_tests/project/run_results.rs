@@ -827,7 +827,7 @@ fn a_damaged_run_stays_in_the_file_and_the_others_open() {
                 .model
                 .log_buffer
                 .entries()
-                .any(|entry| entry.message.contains("One run could not be read")),
+                .any(|entry| entry.message.contains("so it is not in the run history")),
             "{damage}: the run is named"
         );
         run_and_delete_it(&mut user);
