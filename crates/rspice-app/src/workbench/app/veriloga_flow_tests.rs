@@ -66,6 +66,8 @@ pub(crate) struct User {
 impl User {
     pub(crate) fn new(app: RSpiceApp) -> Self {
         let ctx = egui::Context::default();
+        // The keys pressed are those of Windows and Linux.
+        ctx.set_os(egui::os::OperatingSystem::Nix);
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.enable_accesskit();
         let mut user = Self {

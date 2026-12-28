@@ -102,6 +102,8 @@ fn search_matches_context_and_binding_text() {
 #[test]
 fn ordered_same_frame_keydowns_produce_one_multi_stroke_sequence() {
     let ctx = Context::default();
+    // The keys pressed are those of Windows and Linux.
+    ctx.set_os(egui::os::OperatingSystem::Nix);
     let mut editor = ShortcutEditorState::default();
     editor.open(&ShortcutPreferences::default());
     editor.recording = Some(ShortcutCaptureTarget {

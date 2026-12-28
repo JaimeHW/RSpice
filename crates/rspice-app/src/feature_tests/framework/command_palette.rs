@@ -301,6 +301,8 @@ fn key_event(key: Key) -> egui::Event {
 #[test]
 fn opening_shortcut_and_repeated_letters_in_one_frame_preserve_the_search() {
     let ctx = Context::default();
+    // The keys pressed are those of Windows and Linux.
+    ctx.set_os(egui::os::OperatingSystem::Nix);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
     let mut app = test_app();
@@ -365,6 +367,8 @@ fn typing_straight_after_new_configuration_lands_in_its_name() {
     use egui::accesskit::{Node, Role, TreeUpdate};
 
     let ctx = Context::default();
+    // The keys pressed are those of Windows and Linux.
+    ctx.set_os(egui::os::OperatingSystem::Nix);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
     let mut app = RSpiceApp::test_instance();
@@ -474,6 +478,8 @@ fn primary_key_event(key: Key) -> egui::Event {
 #[test]
 fn opening_input_keeps_palette_editing_keys() {
     let ctx = Context::default();
+    // The keys pressed are those of Windows and Linux.
+    ctx.set_os(egui::os::OperatingSystem::Nix);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
     let mut app = test_app();
@@ -501,6 +507,8 @@ fn opening_input_respects_custom_palette_bindings() {
 
     for chord in [false, true] {
         let ctx = Context::default();
+        // The keys pressed are those of Windows and Linux.
+        ctx.set_os(egui::os::OperatingSystem::Nix);
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
         let mut app = test_app();
@@ -556,6 +564,8 @@ fn opening_input_respects_custom_palette_bindings() {
 fn opening_input_is_owned_before_background_text_edits() {
     for before in ["", " before"] {
         let ctx = Context::default();
+        // The keys pressed are those of Windows and Linux.
+        ctx.set_os(egui::os::OperatingSystem::Nix);
         rspice_app_workbench::ui::Theme::default().apply(&ctx);
         ctx.options_mut(|options| options.max_passes = std::num::NonZeroUsize::new(1).unwrap());
         let underlying_id = Id::new("palette-opening-background-editor");

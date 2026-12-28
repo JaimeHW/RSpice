@@ -95,6 +95,8 @@ fn open_stimulus(app: &RSpiceApp) -> Option<&str> {
 #[test]
 fn alt_4_opens_the_stimulus_library() {
     let ctx = Context::default();
+    // The keys pressed are those of Windows and Linux.
+    ctx.set_os(egui::os::OperatingSystem::Nix);
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     let mut app = drawn_source(false);
     assert_eq!(app.state.workbench.workspace, Workspace::Design);
