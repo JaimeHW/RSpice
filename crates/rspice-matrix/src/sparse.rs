@@ -1025,7 +1025,19 @@ impl VoltageDrop {
             return false;
         }
         let (p, n) = (solution[self.positive], solution[self.negative]);
-        let drop = self.diagonal * solution[self.row];
+        // An injected current can disappear almost entirely into the
+        // branch. The remainder sets the common voltage across much
+        // weaker shunts, even if the branch drop itself is accurate.
+        let current = solution[self.row];
+        if [rhs[self.positive], -rhs[self.negative]]
+            .into_iter()
+            .any(|drive| {
+                drive != 0. && (drive - current).abs() < 32. * Value::EPSILON.sqrt() * drive.abs()
+            })
+        {
+            return true;
+        }
+        let drop = self.diagonal * current;
         // A balanced bridge can lose both the current and its voltage
         // drop. Only the compensated terminal equations reveal the load.
         drop.abs() < Value::EPSILON.sqrt() * p.abs().min(n.abs())
@@ -7596,6 +7608,13 @@ impl ComplexLuWorkspace {
                     return false;
                 }
                 let scale = if scaled_weights { row[i] } else { 1.0 };
+                // Include the drive itself in the cancellation check.
+                // Two KCL entries suffice when one balances the RHS
+                // and the other is a much weaker return path.
+                if self.row_nnz[i] >= 2 && rhs[i] != Complex64::default() {
+                    weak |= complex_abs1(rhs[i] - x * value.re)
+                        < 32.0 * Value::EPSILON.sqrt() * complex_abs1(rhs[i]);
+                }
                 weak |= self.row_nnz[i] >= 3
                     && complex_abs1(x) * scale < Value::EPSILON.sqrt() * self.denominator[i];
             }
@@ -11355,6 +11374,47 @@ mod tests {
             ),
             Err(SolverError::InvalidCircuit(_))
         ));
+    }
+
+    #[test]
+    fn a_nearly_balanced_drive_preserves_the_common_voltage_and_return_current() {
+        // A 1 A drive across a 1 ohm link returns through two 1 PΩ
+        // shunts in series. A grounded ammeter measures the second.
+        let g = 1e-15;
+        let mut entries = vec![(0, 0, g), (1, 1, g), (2, 2, g), (4, 4, -1.)];
+        for (i, j, value) in [(0, 4, 1.), (1, 4, -1.), (1, 2, -g), (2, 3, 1.)] {
+            entries.extend([(i, j, value), (j, i, value)]);
+        }
+        let drive = [-1., 1., 0., 0., 0.];
+        let phase = Complex64::new(0.6, -0.8);
+        let excitation = drive.map(|x| phase * x);
+        let check = |a: Value, b: Value, i: Value| {
+            assert!(
+                (a + 0.5).abs() < 1e-12 && (b - 0.5).abs() < 1e-12,
+                "{a} {b}"
+            );
+            assert!((i / g - 0.5).abs() < 1e-12, "{i}");
+        };
+        for backend in [RealSolverBackend::Klu, RealSolverBackend::Faer] {
+            let mut real = real_matrix_with_equations(5, &entries, RealSolveOp::Normal, backend);
+            let mut ac = ComplexMatrix::from_real_structure(&real);
+            for &(i, j, x) in &entries {
+                ac.add(i, j, x.into());
+            }
+            for x in [
+                real.solve(&drive).unwrap(),
+                real.solve_transpose(&drive).unwrap(),
+            ] {
+                check(x[0], x[1], x[3]);
+            }
+            let mut transpose = Vec::new();
+            ac.solve_transpose_into(&excitation, &mut transpose)
+                .unwrap();
+            for x in [ac.solve(&excitation).unwrap(), transpose] {
+                check(x[0].re / phase.re, x[1].re / phase.re, x[3].re / phase.re);
+                check(x[0].im / phase.im, x[1].im / phase.im, x[3].im / phase.im);
+            }
+        }
     }
 
     #[test]
