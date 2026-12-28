@@ -4910,27 +4910,10 @@ impl ProcessLowerer<'_> {
             return;
         }
         match target {
-            DigitalLValue::Concat { elements, .. } => {
-                let widths: Vec<u32> = elements
-                    .iter()
-                    .map(|part| self.lvalue_width(part))
-                    .collect();
-                let total: u32 = widths.iter().sum();
-                let value = self.resize(block, value, total, false);
-                let mut offset = total;
-                for (element, width) in elements.iter().zip(widths) {
-                    offset -= width;
-                    let slice = self.builder.push(
-                        block,
-                        CfgValueType::FourState { width },
-                        CfgValueKind::DigitalPartSelect {
-                            input: value,
-                            msb: i64::from(offset + width - 1),
-                            lsb: i64::from(offset),
-                        },
-                    );
-                    self.write_with_wait(block, element, slice, nonblocking, wait.clone());
-                }
+            DigitalLValue::Concat { elements, span } => {
+                self.split_concat(block, elements, *span, value, |this, element, slice| {
+                    this.write_with_wait(block, element, slice, nonblocking, wait.clone());
+                });
             }
             DigitalLValue::IndexedPartSelect(select) => {
                 self.write_indexed_part(block, select, value, nonblocking, wait);
@@ -5420,27 +5403,10 @@ impl ProcessLowerer<'_> {
             return;
         }
         match target {
-            DigitalLValue::Concat { elements, .. } => {
-                let widths: Vec<u32> = elements
-                    .iter()
-                    .map(|part| self.lvalue_width(part))
-                    .collect();
-                let total: u32 = widths.iter().sum();
-                let value = self.resize(block, value, total, false);
-                let mut offset = total;
-                for (element, width) in elements.iter().zip(widths) {
-                    offset -= width;
-                    let slice = self.builder.push(
-                        block,
-                        CfgValueType::FourState { width },
-                        CfgValueKind::DigitalPartSelect {
-                            input: value,
-                            msb: i64::from(offset + width - 1),
-                            lsb: i64::from(offset),
-                        },
-                    );
-                    self.drive(block, element, (slice, enable), process, drivers);
-                }
+            DigitalLValue::Concat { elements, span } => {
+                self.split_concat(block, elements, *span, value, |this, element, slice| {
+                    this.drive(block, element, (slice, enable), process, drivers);
+                });
             }
             _ => {
                 let Some(resolved) = self.write_target(target) else {
@@ -5780,6 +5746,59 @@ impl ProcessLowerer<'_> {
         })
     }
 
+    /// Apply the same vector limit on either side of an assignment, before
+    /// sizing the RHS or splitting it into individual writes.
+    fn concat_width(
+        &mut self,
+        elements: &[DigitalLValue],
+        mut record: impl FnMut(u32),
+    ) -> Option<u32> {
+        let mut total = 0u32;
+        for part in elements {
+            let width = self.lvalue_width(part);
+            total = total.checked_add(width)?;
+            if width == 0 || total > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH {
+                return None;
+            }
+            record(width);
+        }
+        (total > 0).then_some(total)
+    }
+
+    fn split_concat(
+        &mut self,
+        block: BlockId,
+        elements: &[DigitalLValue],
+        span: Span,
+        value: ValueId,
+        mut emit: impl FnMut(&mut Self, &DigitalLValue, ValueId),
+    ) {
+        let limit = crate::semantic::MAX_DIGITAL_VECTOR_WIDTH;
+        let mut widths = Vec::with_capacity(elements.len().min(limit as usize));
+        let Some(total) = self.concat_width(elements, |width| widths.push(width)) else {
+            self.error(
+                format!("a concatenation target must be 1 through {limit} bits wide"),
+                span,
+            );
+            return;
+        };
+        let value = self.resize(block, value, total, false);
+        let mut offset = total;
+        for (element, width) in elements.iter().zip(widths) {
+            offset -= width;
+            let slice = self.builder.push(
+                block,
+                CfgValueType::FourState { width },
+                CfgValueKind::DigitalPartSelect {
+                    input: value,
+                    msb: i64::from(offset + width - 1),
+                    lsb: i64::from(offset),
+                },
+            );
+            emit(self, element, slice);
+        }
+    }
+
     fn lvalue_width(&mut self, target: &DigitalLValue) -> u32 {
         match target {
             DigitalLValue::ArraySelect(access) => {
@@ -5813,7 +5832,9 @@ impl ProcessLowerer<'_> {
             DigitalLValue::PartSelect { msb, lsb, .. } => self.part_select_width(msb, lsb),
             DigitalLValue::IndexedPartSelect(select) => self.indexed_select_width(select),
             DigitalLValue::Concat { elements, .. } => {
-                elements.iter().map(|part| self.lvalue_width(part)).sum()
+                // The splitter reports the error once, even if the context
+                // is requested more than once before the write.
+                self.concat_width(elements, |_| {}).unwrap_or(1)
             }
         }
     }

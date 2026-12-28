@@ -201,6 +201,32 @@ fn typed_ports_inherit_sign_shape_and_direction_without_changing_object_kind() {
 }
 
 #[test]
+fn concatenated_targets_obey_the_vector_limit_through_ports_and_copy_back() {
+    use rspice_veriloga::four_state::MAX_FOUR_STATE_WIDTH;
+    let limit = MAX_FOUR_STATE_WIDTH;
+    for source in [
+        "module top; logic [HI:0] a; logic b; initial {a,b}='1; endmodule",
+        "module top; logic [HI:0] a; logic b;
+            task automatic put(output logic v); v=1; endtask
+            initial put({{a},b}); endmodule",
+        "module child(output wire y); assign y=1; endmodule
+            module top; wire [HI:0] a; wire b; child u(.y({a,b})); endmodule",
+        "interface channel; wire [HI:0] a; wire b; modport tx(output a,b); endinterface
+            module writer(channel.tx p); assign {p.a,p.b}=1; endmodule
+            module top; channel ch(); writer u(ch); endmodule",
+    ] {
+        compile(&source.replace("HI", &(limit - 2).to_string())).unwrap();
+        let err = compile(&source.replace("HI", &(limit - 1).to_string())).unwrap_err();
+        assert!(
+            err.to_string().contains(&format!(
+                "concatenation target must be 1 through {limit} bits wide"
+            )),
+            "{source}: {err}"
+        );
+    }
+}
+
+#[test]
 fn single_continuous_variable_drivers_are_checked_per_static_prefix() {
     for assignments in [
         "assign a=4'hF;",
