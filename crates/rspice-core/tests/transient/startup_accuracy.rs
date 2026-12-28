@@ -81,6 +81,43 @@ C1 a 0 1p IC=0
 }
 
 #[test]
+fn matched_line_startup_resolves_initial_charge_and_flux() {
+    // The matched source absorbs every returning wave. Its loaded end
+    // follows the same 10 ps exponential as a local 50 ohm source, even
+    // after the first wave arrives. The original trial was one whole tau.
+    for line in [
+        "T1 near 0 far 0 Z0=50 TD=1n",
+        "O1 near 0 far 0 through\n.model through ltra r=0.05 c=20p len=0",
+    ] {
+        for (method, load, drive) in [
+            ("trap", "C1 far 0 0.2p\n.ic V(far)=0", 1.),
+            ("gear", "L1 far 0 0.5n IC=20m", 2.),
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "* matched line\nVin x 0 {drive}\nRs x near 50\n{line}\n{load}\n\
+                 .options method={method} reltol=1e-6 abstol=1e-14 vntol=1e-9\n.tran 0 100n\n.end"
+            ))
+            .unwrap();
+            let result = Engine::default().run_tran(&netlist, 1e-7, 1e-9).unwrap();
+            let (state, scale) = if load.starts_with('C') {
+                (result.try_voltage_waveform_named("far").unwrap(), 1.)
+            } else {
+                (result.try_branch_current_waveform_named("L1").unwrap(), 50.)
+            };
+            assert!(result.time[1] < 1e-11, "{line} {load}");
+            for (&t, &value) in result.time.iter().zip(state) {
+                let expected = drive - (-t / 1e-11).exp();
+                let actual = scale * value;
+                assert!(
+                    (actual - expected).abs() < 5e-4,
+                    "{line} {load} at {t:e}: {actual} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn rc_decay_values_charge_and_energy_follow_the_accepted_mesh() {
     use rspice_core::analysis::evaluate_tran_measurements;
     const MEAS: &str = ".meas tran charge INTEG I(R1)\n.meas tran dis INTEG I(C1)\n.meas tran first FIND V(a) AT=1n\n.meas tran power INTEG (V(a)*I(R1))";

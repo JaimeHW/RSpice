@@ -43,7 +43,13 @@ impl FirstInterval<'_> {
             && c.couplings.is_empty()
             && c.coupled_inductor_pairs.is_empty()
             && c.capacitors.ic_branch_indices.iter().all(Option::is_none)
-            && PreparedEventCircuit::has_linear_equations(c)
+            && PreparedEventCircuit::has_linear_equations_except_lines(c)
+            // Both probes see only the accepted prehistory before the
+            // first arrival. No midpoint wave needs to be launched.
+            && c.tlines.iter().all(|line| {
+                line.is_memoryless_two_port()
+                    || (line.supports_sided_history_events() && self.dt < line.delay())
+            })
             && c.voltage_sources
                 .source_specs
                 .iter()
@@ -77,6 +83,7 @@ impl FirstInterval<'_> {
                 .update_transient_rhs_on_side(rhs, time, |i| n + i, side);
             c.current_sources
                 .stamp_transient_rhs_on_side(rhs, time, side);
+            Engine::stamp_tline_companions(c, probe, rhs, time, &[]);
             c.inductors.stamp_transient_companion(probe, rhs, h, &be, n);
             let caps = &c.capacitors;
             caps.stamp_transient_norton_companions(probe, rhs, h, &be);
@@ -219,5 +226,39 @@ impl FirstInterval<'_> {
             )));
         }
         Ok(Some(retry))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn startup_probe_stops_before_the_earliest_line_arrival() {
+        let mut circuit = CircuitData::new();
+        let td = 1e-9_f64;
+        for (name, delay) in [("T1", 2. * td), ("T2", td)] {
+            circuit.tlines.push(crate::device::TransmissionLine::new(
+                name.into(),
+                1,
+                0,
+                2,
+                0,
+                50.,
+                delay,
+            ));
+        }
+        let probe = |dt| FirstInterval {
+            circuit: &circuit,
+            solution: &[],
+            dt,
+            side: SourceTimeSide::Published,
+            replay_allowed: true,
+            gmin: 0.,
+        };
+        assert!(probe(td.next_down()).can_replay());
+        assert!(!probe(td).can_replay());
+        assert!(!probe(td.next_up()).can_replay());
+        assert!(!PreparedEventCircuit::has_linear_equations(&circuit));
     }
 }

@@ -370,15 +370,26 @@ impl<'a> PreparedEventCircuit<'a> {
     /// A resistive solve can have two finite solutions at a source jump
     /// even though the integrator has no charge or flux to transfer.
     pub(in crate::engine::transient) fn has_linear_equations(circuit: &crate::CircuitData) -> bool {
+        circuit.tlines.is_empty() && Self::has_linear_equations_except_lines(circuit)
+    }
+
+    /// The startup probe checks its line history requirements separately.
+    pub(in crate::engine::transient) fn has_linear_equations_except_lines(
+        circuit: &crate::CircuitData,
+    ) -> bool {
         PeriodicDeviceFamily::MixedSignalHost.instance_count(circuit) == 0
             && circuit.diodes.is_empty()
-            && Self::linear_except_mixed_and_diodes(circuit)
+            && Self::linear_except_mixed_diodes_and_lines(circuit)
     }
 
     /// The mixed caller separately checks host drives and diode storage.
     pub(in crate::engine::transient) fn linear_except_mixed_and_diodes(
         circuit: &crate::CircuitData,
     ) -> bool {
+        circuit.tlines.is_empty() && Self::linear_except_mixed_diodes_and_lines(circuit)
+    }
+
+    fn linear_except_mixed_diodes_and_lines(circuit: &crate::CircuitData) -> bool {
         use PeriodicDeviceFamily::{
             Capacitor, Cccs, Ccvs, CoupledInductorPair, CurrentSource, Inductor, InductorCoupling,
             Resistor, ResistorBranch, Vccs, Vcvs, VoltageSource,
@@ -387,7 +398,9 @@ impl<'a> PreparedEventCircuit<'a> {
             family.instance_count(circuit) == 0
                 || matches!(
                     family,
-                    PeriodicDeviceFamily::MixedSignalHost | PeriodicDeviceFamily::Diode
+                    PeriodicDeviceFamily::MixedSignalHost
+                        | PeriodicDeviceFamily::Diode
+                        | PeriodicDeviceFamily::TransmissionLine
                 )
                 || matches!(
                     family,
