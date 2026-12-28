@@ -307,10 +307,9 @@ impl DrcViolationType {
             Self::MissingGround => &DrcRule {
                 code: "DRC-MISSING-GROUND",
                 title: "Missing ground",
-                explanation: "A design simulated on its own reaches no ground symbol anywhere in \
-                    its hierarchy, so no node has a DC path to the reference node and the engine \
-                    refuses the run. A cell placed by another takes its reference through its \
-                    ports and is not asked. Add a ground symbol.",
+                explanation: "Analog and mixed designs need a reference node. Add a ground \
+                    symbol anywhere in the connected hierarchy. For a purely digital design, \
+                    compile each HDL module to confirm that it uses only logic.",
                 default_severity: DrcSeverity::Critical,
                 floor: ENGINE_REFUSES,
                 max_severity: DrcSeverity::Critical,

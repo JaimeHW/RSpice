@@ -118,6 +118,37 @@ fn only(cell: &str) -> SchematicDocument {
     }
 }
 
+#[test]
+fn only_compiled_logic_leaves_can_omit_the_ground_reference() {
+    use crate::library::metadata::VERILOGA_LOGIC_ONLY_KEY;
+    let mut logic = View::new("veriloga", ViewType::VerilogA);
+    logic
+        .metadata
+        .insert(VERILOGA_LOGIC_ONLY_KEY.to_owned(), "true".to_owned());
+    let mut amp = Cell::new("amp");
+    amp.add_view(logic);
+    amp.add_view(View::new("mixed", ViewType::VerilogAms));
+    let mut library = Library::new("work");
+    library.add_cell(amp);
+    let mut libraries = LibraryCatalog::default();
+    libraries.add_library(library);
+    let missing = |sheet: SchematicDocument| {
+        let views = buffers([("nested", sheet)]);
+        let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+        let report = run_check_with_hierarchy(&only("nested"), &hierarchy, DrcConfig::default());
+        of_type(&report, DrcViolationType::MissingGround).len()
+    };
+    let module = |view| driving(&SchematicDocument::default(), view, "q", &["q"]);
+    assert_eq!(missing(module("veriloga")), 0);
+    assert_eq!(missing(module("mixed")), 1);
+    assert_eq!(missing(SchematicDocument::default()), 1);
+    let mut analog = module("veriloga");
+    analog
+        .components
+        .push(part(2, ComponentType::Resistor, "R1"));
+    assert_eq!(missing(analog), 1);
+}
+
 /// A design returned only through `GND!` is returned to node 0, so it has
 /// its ground and nothing says otherwise.
 #[test]

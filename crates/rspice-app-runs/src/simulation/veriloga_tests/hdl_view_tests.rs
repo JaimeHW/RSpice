@@ -273,6 +273,36 @@ fn transient(state: &mut RunTestHost, stop: &str) {
     .expect("the transient");
 }
 
+/// The same device editor used for analog models can compile a digital
+/// design. A pair of logic modules needs neither a load nor a ground symbol.
+#[test]
+fn two_logic_modules_run_without_a_dummy_ground_or_resistor() {
+    let mut state = RunTestHost::default();
+    let blink = add_source_cell(&mut state, "blink", ViewType::VerilogA, "blink.va", BLINK);
+    let sink = add_source_cell(
+        &mut state,
+        "sink",
+        ViewType::VerilogA,
+        "sink.va",
+        "module sink(input d); reg sampled; always @(d) sampled = d; endmodule\n",
+    );
+    place(&mut state, &blink, "XB", Point::new(300, 0), &[("q", "d")]);
+    place(&mut state, &sink, "XS", Point::new(700, 0), &[("d", "d")]);
+    transient(&mut state, "25n");
+    state.sync_active_schematic_to_workspace();
+    let run = run_generated_batch(state, SimulationRunLifecycle::Completed);
+    let Some(AnalysisResultPayload::TransientEvents { digital_traces, .. }) =
+        run.analyses[0].result_payload.as_ref()
+    else {
+        panic!("the transient kept no logic events");
+    };
+    assert!(
+        digital_traces
+            .iter()
+            .any(|trace| trace.node_name.eq_ignore_ascii_case("d") && trace.points.len() >= 5)
+    );
+}
+
 /// `blink` (a Verilog view) drives `level` (a Verilog-AMS view) on the
 /// logic net `d`; `level` drives `out`, loaded by 1 kΩ. A 50 ns transient.
 fn design() -> RunTestHost {

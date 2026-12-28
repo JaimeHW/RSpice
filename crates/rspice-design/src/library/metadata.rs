@@ -382,6 +382,10 @@ pub fn encode_parameter_contract(parameters: &[CellParameter]) -> Result<String,
 /// Metadata key under which a Verilog-A view states its interface.
 pub const VERILOGA_PORTS_KEY: &str = "veriloga.ports";
 
+/// The last clean compile found only discrete logic, including inside the
+/// module. Port names and file extensions alone cannot establish this.
+pub const VERILOGA_LOGIC_ONLY_KEY: &str = "veriloga.logic_only";
+
 /// What a port carries across the engine's mixed boundary, as the engine
 /// lays the module out.
 pub use rspice_core_base::event_net::PortCarrier;

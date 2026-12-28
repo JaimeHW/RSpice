@@ -599,8 +599,11 @@ fn check_subject(
     // it per cellview instead would fail nearly every correct subcircuit,
     // because a reusable cell takes its reference from the parent through a
     // port or a global and owns no node-0 symbol of its own — while a
-    // top-level design that reaches no reference anywhere cannot solve at all.
-    if config.check_missing_ground && !design_reaches_ground {
+    // top-level analog design that reaches no reference cannot solve.
+    if config.check_missing_ground
+        && !design_reaches_ground
+        && !logic_only_design(&graph, hierarchy)
+    {
         let (components, connectivity) = subject_inputs
             .as_ref()
             .expect("the subject is always the first cellview checked");
@@ -915,6 +918,72 @@ fn fold_missing_models(result: &mut DrcResult) {
     }
 }
 
+/// A digital design has no electrical reference to draw. Require a clean
+/// compile for every leaf, following the same configuration choices as the
+/// hierarchy walk. In particular, a .va extension or logic-looking pins do
+/// not establish that a module contains no analog equations.
+fn logic_only_design(graph: &InstanceGraph<'_>, hierarchy: &HierarchySource<'_>) -> bool {
+    let children: HashSet<_> = graph
+        .placements()
+        .map(|(parent, _, name)| (parent, name))
+        .collect();
+    let mut has_logic = false;
+    for (index, view) in graph.views.iter().enumerate() {
+        for part in &view.document.components {
+            if part.kind == ComponentType::Port {
+                continue;
+            }
+            if part.kind != ComponentType::CellInstance {
+                return false;
+            }
+            if children.contains(&(index, part.name.as_str())) {
+                continue;
+            }
+            let Some(binding) = &part.library_cell else {
+                return false;
+            };
+            let placed;
+            let reference = if let Some(parent) = &view.plan_path {
+                let Some(execution) = parent
+                    .child(&part.name)
+                    .ok()
+                    .and_then(|path| hierarchy.execution_binding(&path))
+                else {
+                    return false;
+                };
+                if execution.project_veriloga().is_none() {
+                    return false;
+                }
+                execution.resolved_reference()
+            } else {
+                if writes_its_own_text(binding) {
+                    return false;
+                }
+                placed = HierarchySource::placed_master(binding);
+                &placed
+            };
+            if !hierarchy
+                .cell_declaration(reference)
+                .and_then(|(_, view)| view)
+                .is_some_and(compiled_logic_view)
+            {
+                return false;
+            }
+            has_logic = true;
+        }
+    }
+    has_logic
+}
+
+fn compiled_logic_view(view: &crate::library::View) -> bool {
+    use crate::library::metadata::VERILOGA_LOGIC_ONLY_KEY;
+    view.view_type.is_hdl_source()
+        && view
+            .metadata
+            .get(VERILOGA_LOGIC_ONLY_KEY)
+            .is_some_and(|value| value == "true")
+}
+
 /// Whether this cellview binds the design's reference node to anything other
 /// than a ground symbol's own terminal.
 ///
@@ -1205,8 +1274,13 @@ fn logic_terminals(component: &Component, hierarchy: &HierarchySource<'_>) -> Lo
     let Some(binding) = component.library_cell.as_ref() else {
         return LogicTerminals::Named(HashSet::new());
     };
-    if hierarchy.resolved_view_type(&HierarchySource::placed_master(binding))
-        == crate::library::ViewType::Verilog
+    let master = HierarchySource::placed_master(binding);
+    if hierarchy
+        .cell_declaration(&master)
+        .and_then(|(_, view)| view)
+        .is_some_and(|view| {
+            view.view_type == crate::library::ViewType::Verilog || compiled_logic_view(view)
+        })
     {
         return LogicTerminals::All;
     }

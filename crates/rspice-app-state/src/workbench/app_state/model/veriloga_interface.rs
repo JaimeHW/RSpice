@@ -40,9 +40,9 @@ use crate::workbench::app::schematic::edit_authority::ReadOnlyCause;
 use rspice_core::PortCarrier;
 use rspice_design::library::metadata::{
     CellParameter, ParameterDeclaration, ParameterRange, ParameterScope, ParameterValueType,
-    RangeBound, RangeValue, SourceViewPort, VERILOGA_PARAMETER_CONTRACT_KEY, VERILOGA_PORTS_KEY,
-    decode_source_view_ports, encode_source_view_ports, encode_veriloga_parameter_contract,
-    parameter_number_text,
+    RangeBound, RangeValue, SourceViewPort, VERILOGA_LOGIC_ONLY_KEY,
+    VERILOGA_PARAMETER_CONTRACT_KEY, VERILOGA_PORTS_KEY, decode_source_view_ports,
+    encode_source_view_ports, encode_veriloga_parameter_contract, parameter_number_text,
 };
 use rspice_design::schematic::owned::Schematic;
 use rspice_design::symbol::SymbolDocument;
@@ -360,6 +360,7 @@ pub fn apply_compiled_interface(
         Ok(ports) => ports,
         Err(reason) => return refused(reason),
     };
+    let logic_only = compiled_logic_only(report, &ports);
     let contract = match encode_veriloga_parameter_contract(&compiled_parameters(&report.abi)) {
         Ok(contract) => contract,
         Err(reason) => return refused(reason),
@@ -391,7 +392,7 @@ pub fn apply_compiled_interface(
         let parameters = cell
             .get_view(&reference.view)
             .filter(|_| !library.read_only)
-            .and_then(|view| updated_view_metadata(view, None, &contract));
+            .and_then(|view| updated_view_metadata(view, None, &contract, logic_only));
         let wrote = parameters.is_some();
         if let Some(metadata) = parameters
             && let Some(mut edit) = libraries.edit_library(&reference.library)
@@ -459,7 +460,7 @@ pub fn apply_compiled_interface(
                 (existing.metadata != symbol.metadata).then_some((true, symbol))
             }
             Ok(Kept::Held { removed, instances }) => {
-                let parameters = updated_view_metadata(view, None, &contract);
+                let parameters = updated_view_metadata(view, None, &contract, false);
                 let wrote = parameters.is_some();
                 if let Some(metadata) = parameters
                     && let Some(mut edit) = libraries.edit_library(&reference.library)
@@ -495,7 +496,7 @@ pub fn apply_compiled_interface(
         }
     };
     let redraws = symbol.is_some() || view.metadata.get(VERILOGA_PORTS_KEY) != Some(&encoded);
-    let interface = updated_view_metadata(view, Some(encoded), &contract);
+    let interface = updated_view_metadata(view, Some(encoded), &contract, logic_only);
     let wrote = interface.is_some() || symbol.is_some();
     if wrote && let Some(mut edit) = libraries.edit_library(&reference.library) {
         if let Some(metadata) = interface {
@@ -521,6 +522,20 @@ pub fn apply_compiled_interface(
     }
 }
 
+/// A module with logic pins can still include analog equations. Only the
+/// compiler has enough information to waive the schematic ground check.
+fn compiled_logic_only(report: &RuntimeCompileReport, ports: &[SourceViewPort]) -> bool {
+    let digital = &report.canonical_ir.digital;
+    digital.has_executable_content()
+        && digital.analog_probes.is_empty()
+        && digital.analog_event_expressions.is_empty()
+        && digital.absdelta.is_empty()
+        && report.abi.internal_node_count == 0
+        && report.abi.branch_unknown_count == 0
+        && report.abi.equation_count == 0
+        && ports.iter().all(|port| port.carrier == PortCarrier::Logic)
+}
+
 /// The interface a clean compile of `report` declares, as the view's
 /// metadata states it: the ports with their directions, then the parameter
 /// contract, each under its key. These are the values a later compile of the
@@ -528,17 +543,19 @@ pub fn apply_compiled_interface(
 /// before its first compile as after it.
 pub fn compiled_interface_metadata(
     report: &RuntimeCompileReport,
-) -> Result<[(&'static str, String); 2], String> {
-    Ok([
-        (
-            VERILOGA_PORTS_KEY,
-            encode_source_view_ports(&compiled_interface(report)?)?,
-        ),
+) -> Result<Vec<(&'static str, String)>, String> {
+    let ports = compiled_interface(report)?;
+    let mut metadata = vec![
+        (VERILOGA_PORTS_KEY, encode_source_view_ports(&ports)?),
         (
             VERILOGA_PARAMETER_CONTRACT_KEY,
             encode_veriloga_parameter_contract(&compiled_parameters(&report.abi))?,
         ),
-    ])
+    ];
+    if compiled_logic_only(report, &ports) {
+        metadata.push((VERILOGA_LOGIC_ONLY_KEY, "true".to_owned()));
+    }
+    Ok(metadata)
 }
 
 /// What a recompile leaves of a generated symbol.
@@ -741,8 +758,14 @@ fn updated_view_metadata(
     view: &View,
     ports: Option<String>,
     contract: &str,
+    logic_only: bool,
 ) -> Option<HashMap<String, String>> {
     let mut metadata = view.metadata.clone();
+    if logic_only {
+        metadata.insert(VERILOGA_LOGIC_ONLY_KEY.to_owned(), "true".to_owned());
+    } else {
+        metadata.remove(VERILOGA_LOGIC_ONLY_KEY);
+    }
     if let Some(ports) = ports {
         metadata.insert(VERILOGA_PORTS_KEY.to_owned(), ports);
     }
