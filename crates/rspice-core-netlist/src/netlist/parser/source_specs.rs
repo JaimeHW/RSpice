@@ -1322,6 +1322,12 @@ fn parse_pulse_spec(
         }
     }
     if params.source_profile == Some(Ltspice) {
+        if rise.is_none() {
+            return Err(ParseError::Syntax {
+                line: line_num,
+                message: "LTspice PULSE requires at least four values: V1 V2 TD TR".to_owned(),
+            });
+        }
         delay = delay.max(0.0);
         ltspice_zero_pulse_edges(&mut rise, &mut fall, width, &mut period, &mut pulse_count);
         // LTspice always emits its first pulse, even for 0 < NP < 1.
@@ -2705,6 +2711,27 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn only_the_ltspice_profile_requires_a_pulse_rise() {
+        use crate::netlist::{SourceRules, SourceSimulator};
+        let mut params = ParamContext::new();
+        // The legacy source marker supplies defaults without changing arity.
+        params.source_rules = SourceRules::new(
+            crate::config::SpiceDialect::BestAvailable,
+            Some(SourceSimulator::Ltspice),
+        );
+        for card in ["PULSE(0 1)", "DC 0 PULSE(0 1 1n)"] {
+            for profile in [None, Some(SourceSimulator::Qspice)] {
+                params.source_profile = profile;
+                assert!(parse_source_spec_text(card, 4, &params).is_ok());
+            }
+            params.source_profile = Some(SourceSimulator::Ltspice);
+            let error = parse_source_spec_text(card, 4, &params).unwrap_err();
+            assert!(error.to_string().contains("V1 V2 TD TR"), "{error}");
+        }
+        assert!(parse_source_spec_text("PULSE(0 1 1n 0)", 4, &params).is_ok());
     }
 
     #[test]
