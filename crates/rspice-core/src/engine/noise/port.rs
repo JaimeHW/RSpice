@@ -448,30 +448,10 @@ impl PortNoiseLinearization {
         // One adjoint solve per observed port replaces one forward solve
         // per device-noise source. Port count is normally tiny while a
         // transistor-level circuit can contain thousands of sources.
-        match workspace.ac_matrix.solve_many_transpose_into(
-            &self.port_rhs,
-            self.num_ports,
-            &mut workspace.port_adjoint,
-        ) {
-            Ok(()) => {}
-            Err(crate::solver::SolverError::InaccurateSolution(_)) if self.bias.len() <= 64 => {
-                log::debug!(
-                    "sparse port-noise transpose solve failed strict backward-error certification; retrying the small complex systems with extended precision"
-                );
-                workspace.port_adjoint.clear();
-                for port in 0..self.num_ports {
-                    let start = port * self.bias.len();
-                    let extended = workspace
-                        .ac_matrix
-                        .solve_dense_extended_transpose(
-                            &self.port_rhs[start..start + self.bias.len()],
-                        )
-                        .map_err(SimulationError::Solver)?;
-                    workspace.port_adjoint.extend_from_slice(&extended);
-                }
-            }
-            Err(error) => return Err(SimulationError::Solver(error)),
-        }
+        workspace
+            .ac_matrix
+            .solve_many_transpose_into(&self.port_rhs, self.num_ports, &mut workspace.port_adjoint)
+            .map_err(SimulationError::Solver)?;
 
         self.refer_adjoint_to_dut(workspace, frequency, abort)?;
         let stride = self.bias.len()

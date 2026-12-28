@@ -281,13 +281,7 @@ impl HbSolver {
                     Ok(())
                 })?;
                 let rhs: Vec<_> = component.iter().map(|&(row, _)| rhs(row, k)).collect();
-                let result = matrix.solve(&rhs).or_else(|error| match error {
-                    SolverError::InaccurateSolution(_) if size <= 64 => {
-                        matrix.solve_dense_extended(&rhs)
-                    }
-                    other => Err(other),
-                });
-                match result {
+                match matrix.solve(&rhs) {
                     Ok(solution) => {
                         for (row, value) in values.iter_mut().zip(solution) {
                             if let Some(row) = row {

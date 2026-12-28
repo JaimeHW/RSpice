@@ -3951,20 +3951,9 @@ impl Engine {
             #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             let point_processes = collect_noise_processes(circuit, &dc_solution, freq)?;
 
-            match ac_matrix.solve_into(&ac_excitation_rhs, ac_solution) {
-                Ok(()) => {}
-                Err(crate::solver::SolverError::InaccurateSolution(_))
-                    if ac_excitation_rhs.len() <= 64 =>
-                {
-                    log::debug!(
-                        "sparse noise forward solve failed strict backward-error certification; retrying the small complex system with extended precision"
-                    );
-                    *ac_solution = ac_matrix
-                        .solve_dense_extended(&ac_excitation_rhs)
-                        .map_err(SimulationError::Solver)?;
-                }
-                Err(error) => return Err(SimulationError::Solver(error)),
-            }
+            ac_matrix
+                .solve_into(&ac_excitation_rhs, ac_solution)
+                .map_err(SimulationError::Solver)?;
 
             let mut total_noise_v2_hz = 0.0;
             let mut total_noise_compensation = 0.0;
@@ -3987,18 +3976,9 @@ impl Engine {
             {
                 rhs[node - 1] -= Complex64::new(1.0, 0.0);
             }
-            match ac_matrix.solve_transpose_into(rhs, transfer_solution) {
-                Ok(()) => {}
-                Err(crate::solver::SolverError::InaccurateSolution(_)) if rhs.len() <= 64 => {
-                    log::debug!(
-                        "sparse noise transpose solve failed strict backward-error certification; retrying the small complex system with extended precision"
-                    );
-                    *transfer_solution = ac_matrix
-                        .solve_dense_extended_transpose(rhs)
-                        .map_err(SimulationError::Solver)?;
-                }
-                Err(error) => return Err(SimulationError::Solver(error)),
-            }
+            ac_matrix
+                .solve_transpose_into(rhs, transfer_solution)
+                .map_err(SimulationError::Solver)?;
 
             let input_gain = if let Some(input) = &input_reference {
                 let gain = if noise_reference == crate::config::NoiseReference::AcOutput {

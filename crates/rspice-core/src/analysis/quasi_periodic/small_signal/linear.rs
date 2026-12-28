@@ -127,15 +127,7 @@ impl Blocks {
                             // This block is only a preconditioner. Its finite
                             // approximate inverse is qualified by the complete
                             // operator below, never published as a response.
-                            if self.unknowns <= 64 {
-                                let mut extended = Vec::new();
-                                match matrix.solve_dense_extended_into(&rhs, &mut extended) {
-                                    Ok(()) | Err(SolverError::InaccurateSolution(_)) => extended,
-                                    Err(error) => return Err(error.into()),
-                                }
-                            } else {
-                                candidate
-                            }
+                            candidate
                         }
                         Err(error) => return Err(error.into()),
                     }
@@ -285,24 +277,7 @@ impl Linearization {
     ) -> Result<Vec<Complex64>, Error> {
         match operator {
             Operator::Direct(matrix) => {
-                let size = rhs.len();
-                let solution = match matrix.solve(rhs) {
-                    Ok(solution) => solution,
-                    // Homogeneous constraints can lose accuracy during sparse
-                    // elimination. Account for the extended real-block workspace
-                    // and retain the same strict certificate on the rounded
-                    // solution.
-                    Err(SolverError::InaccurateSolution(_)) => {
-                        ResourceLimitError::ensure(
-                            ResourceKind::ResultValues,
-                            self.base_values
-                                .saturating_add(size.saturating_mul(size).saturating_mul(24)),
-                            self.value_limit,
-                        )?;
-                        matrix.solve_dense_extended(rhs)?
-                    }
-                    Err(error) => return Err(error.into()),
-                };
+                let solution = matrix.solve(rhs)?;
                 check_abort(abort)?;
                 Ok(solution)
             }

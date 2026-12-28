@@ -1249,8 +1249,8 @@ impl HbSolver {
             StaticMatrix::from_triplets(n, n, &triplets).map_err(Self::map_linear_solve_error)?;
         match matrix.solve(b) {
             Ok(solution) => Ok(solution),
-            Err(SolverError::InaccurateSolution(_)) if n <= 64 => matrix
-                .solve_dense_extended(b)
+            Err(SolverError::InaccurateSolution(_)) => matrix
+                .solve_extended(b)
                 .map_err(Self::map_linear_solve_error),
             Err(error) => Err(Self::map_linear_solve_error(error)),
         }

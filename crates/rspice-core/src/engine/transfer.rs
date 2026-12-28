@@ -424,15 +424,9 @@ impl Engine {
                 abort,
             )?;
             if size > 0 {
-                match workspace.solve_transpose_into(&selector, &mut adjoint) {
-                    Ok(()) => {}
-                    Err(crate::solver::SolverError::InaccurateSolution(_)) if size <= 64 => {
-                        adjoint = workspace
-                            .solve_dense_extended_transpose(&selector)
-                            .map_err(SimulationError::Solver)?;
-                    }
-                    Err(error) => return Err(SimulationError::Solver(error)),
-                }
+                workspace
+                    .solve_transpose_into(&selector, &mut adjoint)
+                    .map_err(SimulationError::Solver)?;
             }
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);

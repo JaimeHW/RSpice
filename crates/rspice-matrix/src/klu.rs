@@ -100,7 +100,7 @@ fn damaging_growth(reciprocal_pivot_growth: Value) -> bool {
 
 /// What a fill-reducing column order assumes about the pivot rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FillOrdering {
+pub(crate) enum FillOrdering {
     /// Each column pivots on its matched row: minimum degree on the pattern
     /// of `A + A^T`. The least fill, as long as the pivots stay there.
     MatchedPivots,
@@ -1738,7 +1738,7 @@ impl KluSolver {
     /// Depth-first reach over L's columns from an unvisited row, marking
     /// visited rows and recording the pivoted reach in postorder.
     #[allow(clippy::too_many_arguments)]
-    fn dfs_reach(
+    pub(crate) fn dfs_reach(
         start_row: u32,
         stamp: u32,
         flag: &mut [u32],
@@ -2517,8 +2517,8 @@ fn validate_csc_pattern(n: usize, col_ptr: &[usize], row_idx: &[usize]) -> Resul
     Ok(())
 }
 
-struct BtfOrder {
-    col_perm: Vec<usize>,
+pub(crate) struct BtfOrder {
+    pub(crate) col_perm: Vec<usize>,
     matched_row_for_col: Vec<u32>,
     row_block: Vec<u32>,
     col_block: Vec<u32>,
@@ -2722,7 +2722,7 @@ fn strongly_connected_components(adjacency: &FlatGraph) -> (Vec<usize>, usize) {
 }
 
 /// KLU symbolic ordering: maximum transversal, BTF, then AMD within blocks.
-fn btf_fill_order(
+pub(crate) fn btf_fill_order(
     n: usize,
     col_ptr: &[usize],
     row_idx: &[usize],
@@ -2840,7 +2840,7 @@ fn btf_fill_order(
     }))
 }
 
-fn fill_order(
+pub(crate) fn fill_order(
     n: usize,
     col_ptr: &[usize],
     row_idx: &[usize],

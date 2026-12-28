@@ -4863,8 +4863,8 @@ impl Engine {
         let rhs = b.iter().map(|value| -*value).collect::<Vec<_>>();
         match matrix.solve(&rhs) {
             Ok(solution) => Ok(solution),
-            Err(SolverError::InaccurateSolution(_)) if n <= 64 => {
-                matrix.solve_dense_extended(&rhs).map_err(Into::into)
+            Err(SolverError::InaccurateSolution(_)) => {
+                matrix.solve_extended(&rhs).map_err(Into::into)
             }
             Err(error) => Err(error.into()),
         }

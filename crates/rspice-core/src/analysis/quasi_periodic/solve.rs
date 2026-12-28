@@ -41,14 +41,8 @@ use std::sync::Arc;
 /// preconditioner or GMRES convergence, whose true residual stops at the
 /// matrix-vector rounding floor on an ill-conditioned operator (7e-9 against
 /// a 1e-10 tolerance on that mixer from a zero start), and it retries in
-/// extended precision up to `MAX_EXTENDED_UNKNOWNS`. A solve that names
-/// `Direct` takes it at any size.
+/// extended precision. A solve that names `Direct` takes it at any size.
 const MAX_DIRECT_UNKNOWNS: usize = 512;
-/// The largest direct system a sparse solve that fails its backward-error
-/// check retries with extended-precision dense elimination. The retry is
-/// O(n^3) and certified against the same matrix, so it is bounded while
-/// covering moderate QP lattices.
-const MAX_EXTENDED_UNKNOWNS: usize = 256;
 /// LU nonzeros per structural nonzero of a coupled QP Jacobian, with margin:
 /// the sparse factors of the Gilbert mixer's .QPSS Jacobians held 3.5 times
 /// their nonzeros at HARMS=(7,2) and (15,2), and 4.3 times at (31,3).
@@ -62,12 +56,6 @@ pub(crate) fn direct_values(nonzeros: usize, value_words: usize) -> usize {
     nonzeros
         .saturating_mul(value_words + 1)
         .saturating_mul(1 + DIRECT_FILL)
-}
-
-/// Working values of the extended-precision dense retry of a direct solve
-/// of `size` unknowns.
-pub(crate) fn extended_values(size: usize) -> usize {
-    size.saturating_mul(size).saturating_mul(24)
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]

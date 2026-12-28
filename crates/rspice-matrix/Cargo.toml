@@ -15,7 +15,6 @@ faer-parallel = ["faer/rayon"]
 faer.workspace = true
 log.workspace = true
 num-complex.workspace = true
-qd.workspace = true
 thiserror.workspace = true
 
 [lints]

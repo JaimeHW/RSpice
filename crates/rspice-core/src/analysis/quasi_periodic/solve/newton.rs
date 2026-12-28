@@ -112,11 +112,8 @@ impl Workspace<'_> {
             // The transformed Jacobian stores the transform's roundoff as
             // entries, and the sparse factorization of a 125-unknown
             // capacitor-clock lattice failed its certificate on a one-ulp
-            // change of one deck value while the dense retry certified.
-            Err(SolverError::InaccurateSolution(_)) if size <= MAX_EXTENDED_UNKNOWNS => {
-                self.budget(extended_values(size))?;
-                matrix.solve_dense_extended(&rhs)?
-            }
+            // change of one deck value while extended precision solved it.
+            Err(SolverError::InaccurateSolution(_)) => matrix.solve_extended(&rhs)?,
             result => result?,
         };
         check_abort(abort)?;

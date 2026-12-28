@@ -1573,7 +1573,6 @@ impl NetworkLoad {
         // reading. Only a known loss at a stiff capacitor step warrants
         // one repeat against the retained sums.
         if matrix.unsettled_correction().is_some()
-            && correction.len() <= Engine::largest_certified_transient_solve()
             && !matrix.extends_unsettled_solves()
             && self.checks_capacitor_currents()
         {

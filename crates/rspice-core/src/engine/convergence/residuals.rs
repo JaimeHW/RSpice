@@ -1,6 +1,6 @@
 //! Residual reconstruction, convergence checks, and nonlinear merit functions.
 
-use super::solve::{DcSolve, EXTENDED_PRECISION_RETRY_UNKNOWNS};
+use super::solve::DcSolve;
 use super::*;
 
 impl Engine {
@@ -1150,9 +1150,7 @@ impl Engine {
             log::debug!(
                 "Refused an iterate whose linear solve still moved by more than the node voltage tolerance"
             );
-            if solution.len() <= EXTENDED_PRECISION_RETRY_UNKNOWNS {
-                matrix.extend_unsettled_solves();
-            }
+            matrix.extend_unsettled_solves();
         }
         settled
     }

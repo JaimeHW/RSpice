@@ -6,6 +6,7 @@
 //! Key optimization: Static structure matrix that caches topology
 //! and allows updates to values only, avoiding O(N log N) rebuild.
 
+use crate::extended::{ExtendedLu, Side};
 use crate::{
     CircuitLuOrientation, CircuitLuRobustness, CircuitLuRowScaling, DivisionPolicy,
     FactorizationRequest, NumericFactorizationPolicy, PivotRepairs, RealSolverBackend, SolverError,
@@ -468,6 +469,8 @@ pub struct StaticMatrix {
     /// The factors of the Newton iterations whose Jacobian the pivots of
     /// `klu` do not suit; none until a first such iteration.
     partial_pivots: Option<Box<PartialPivotLu>>,
+    /// The factors of the solves in extended precision; none until a first.
+    extended: Option<Box<ExtendedLu>>,
     /// Exact matrix values represented by the current Circuit-LU factors.
     /// Comparing one compact CSC value array is far cheaper than replaying a
     /// numeric factorization for constant-coefficient timesteps.
@@ -3004,6 +3007,7 @@ impl StaticMatrix {
             klu: None,
             team: crate::SharedTeam::default(),
             partial_pivots: None,
+            extended: None,
             klu_factored_values: Vec::new(),
             klu_voltage_drops: Vec::new(),
             klu_oriented_values: Vec::new(),
@@ -3200,6 +3204,7 @@ impl StaticMatrix {
             klu: None,
             team: crate::SharedTeam::default(),
             partial_pivots: None,
+            extended: None,
             klu_factored_values: Vec::new(),
             klu_voltage_drops: Vec::new(),
             klu_oriented_values: Vec::new(),
@@ -4630,20 +4635,24 @@ impl StaticMatrix {
                 rhs.len()
             )));
         }
-        if self.solver_options.real_backend != RealSolverBackend::Faer {
-            match self.try_solve_klu_operation_into(
+        let circuit_lu = if self.solver_options.real_backend == RealSolverBackend::Faer {
+            Ok(false)
+        } else {
+            self.try_solve_klu_operation_into(
                 rhs,
                 solution,
                 RealSolveOp::Transpose,
                 factorization,
                 CertificateMiss::Refuse,
-            ) {
-                Ok(true) => return Ok(()),
-                Ok(false) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.solve_faer_operation_into(rhs, solution, RealSolveOp::Transpose)
+            )
+        };
+        let solved = match circuit_lu {
+            Ok(true) => Ok(()),
+            Ok(false) => self.solve_faer_operation_into(rhs, solution, RealSolveOp::Transpose),
+            Err(error) => Err(error),
+        };
+        self.holds_exact_sums &= self.tracks_remainders();
+        self.extend_solve(rhs, solution, RealSolveOp::Transpose, true, solved)
     }
 
     /// Solve multiple real systems in one factorization/triangular pass.
@@ -4737,7 +4746,33 @@ impl StaticMatrix {
             return Ok(());
         }
         end_first_assembly_remainders(&mut self.remainders, &mut self.values_lo);
+        self.holds_exact_sums &= self.tracks_remainders();
+        let solved =
+            self.solve_many_sparse_into(rhs, rhs_count, solution, operation, factorization);
+        if !self.extends_unsettled_solves() || !self.holds_exact_sums {
+            return solved;
+        }
+        let kept_digits = values_bitwise_equal(&self.klu_factored_values, &self.values)
+            && (self.klu.as_mut()).is_some_and(|klu| !klu.pivots_lost_digits(&self.values));
+        match solved {
+            Ok(()) if kept_digits => solved,
+            Ok(()) | Err(SolverError::SingularMatrix | SolverError::InaccurateSolution(_)) => {
+                solution.resize(required, 0.0);
+                self.solve_extended_columns(rhs, solution, operation)
+            }
+            Err(_) => solved,
+        }
+    }
 
+    fn solve_many_sparse_into(
+        &mut self,
+        rhs: &[Value],
+        rhs_count: usize,
+        solution: &mut Vec<Value>,
+        operation: RealSolveOp,
+        factorization: FactorizationRequest,
+    ) -> Result<(), SolverError> {
+        let n = self.nrows;
         if self.solver_options.real_backend != RealSolverBackend::Faer {
             match self.try_solve_many_klu_operation_into(
                 rhs,
@@ -5230,11 +5265,12 @@ impl StaticMatrix {
     /// From now on, answer a real solve whose refinement does not settle,
     /// whose answer fails its certificate, or whose factorization finds the
     /// system singular, by elimination in extended precision on the stamps'
-    /// exact sums.
+    /// exact sums. A solve of many right-hand sides that divides by a pivot
+    /// all rounding is answered so too, as it reports no such pivot.
     ///
-    /// The work is cubic in the order and the storage dense, so only a caller
-    /// that found such an answer short of its tolerance on a small system
-    /// asks for it. A system that is singular in the exact sums stays so.
+    /// Every stamp then keeps what its sum rounds away, so only a caller that
+    /// found an answer short of its tolerance asks for it. A system that is
+    /// singular in the exact sums stays so.
     pub fn extend_unsettled_solves(&mut self) {
         self.holds_exact_sums &= self.tracks_remainders();
         self.remainders = RemainderTracking::Extended;
@@ -5431,27 +5467,107 @@ impl StaticMatrix {
             }
             return Ok(());
         }
+        let misses = self.newton_certificate_misses.count;
         let solved = self.solve_sparse_real_into(rhs, solution, factorization, miss);
+        let certified = self.newton_certificate_misses.count == misses;
         // A solve that ended the first assembly's tracking zeroed what the
         // sums had rounded away.
         self.holds_exact_sums &= self.tracks_remainders();
         let singular = matches!(solved, Err(SolverError::SingularMatrix));
         self.found_singular_system |= singular;
-        let refused = singular || matches!(solved, Err(SolverError::InaccurateSolution(_)));
-        if self.extends_unsettled_solves()
-            && self.holds_exact_sums
-            && (refused || !self.unsettled_correction.is_empty())
-            && let Ok(extended) = self.solve_dense_from_exact_sums(rhs)
-        {
-            log::debug!(
-                "Solved a system of {} unknowns in extended precision after its pivots lost their digits to cancellation",
-                self.nrows
-            );
-            *solution = extended;
-            self.unsettled_correction.clear();
-            return Ok(());
+        self.extend_solve(rhs, solution, RealSolveOp::Normal, certified, solved)
+    }
+
+    /// Answer a solve that came to `solved` in extended precision, where
+    /// [`Self::extend_unsettled_solves`] asks for that and it helps.
+    fn extend_solve(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut Vec<Value>,
+        operation: RealSolveOp,
+        certified: bool,
+        solved: Result<(), SolverError>,
+    ) -> Result<(), SolverError> {
+        let settled = match solved {
+            Ok(()) => certified && self.unsettled_correction.is_empty(),
+            Err(SolverError::SingularMatrix | SolverError::InaccurateSolution(_)) => false,
+            Err(_) => return solved,
+        };
+        if settled || !self.extends_unsettled_solves() || !self.holds_exact_sums {
+            return solved;
         }
-        solved
+        solution.resize(self.nrows, 0.0);
+        if self
+            .solve_extended_columns(rhs, solution, operation)
+            .is_err()
+        {
+            return solved;
+        }
+        log::debug!(
+            "Solved a system of {} unknowns in extended precision after its pivots lost their digits to cancellation",
+            self.nrows
+        );
+        self.unsettled_correction.clear();
+        Ok(())
+    }
+
+    /// Solve for each column of `rhs` in extended precision, on the stamps'
+    /// exact sums where the matrix holds them. A column that fails leaves its
+    /// part of `solution` and what follows it as they were.
+    fn solve_extended_columns(
+        &mut self,
+        rhs: &[Value],
+        solution: &mut [Value],
+        operation: RealSolveOp,
+    ) -> Result<(), SolverError> {
+        let n = self.nrows;
+        let sums = (
+            self.values.as_slice(),
+            if self.holds_exact_sums {
+                self.values_lo.as_slice()
+            } else {
+                &[]
+            },
+        );
+        let side = match operation {
+            RealSolveOp::Normal => Side::Normal,
+            RealSolveOp::Transpose => Side::Transpose,
+        };
+        let factors = match &mut self.extended {
+            Some(factors) => factors,
+            none => none.insert(Box::new(ExtendedLu::new(
+                n,
+                self.csc.col_ptr(),
+                self.csc.row_idx(),
+            )?)),
+        };
+        for (rhs, solution) in rhs.chunks_exact(n).zip(solution.chunks_exact_mut(n)) {
+            factors.solve(sums, rhs, side, solution)?;
+        }
+        Ok(())
+    }
+
+    /// Solve `A x = b` in extended precision, each unknown to its last digit:
+    /// on the stamps' exact sums where the matrix holds them, on their rounded
+    /// values where it does not. For a caller whose ordinary solve reported an
+    /// inaccurate answer. A system that is singular to the precision its sums
+    /// are known in is refused.
+    pub fn solve_extended(&mut self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
+        self.check_stamping_error()?;
+        if self.nrows != rhs.len() || self.ncols != rhs.len() {
+            return Err(SolverError::InvalidCircuit(format!(
+                "Extended solve requires a square matrix matching RHS size, got {}x{} with RHS {}",
+                self.nrows,
+                self.ncols,
+                rhs.len()
+            )));
+        }
+        let mut solution = vec![0.0; rhs.len()];
+        self.solve_extended_columns(rhs, &mut solution, RealSolveOp::Normal)?;
+        if self.holds_exact_sums {
+            self.unsettled_correction.clear();
+        }
+        Ok(solution)
     }
 
     /// Solve as [`Self::solve_sparse_real_into`] does where nothing is out of
@@ -6922,137 +7038,6 @@ impl StaticMatrix {
             backward_error.componentwise,
         ))
     }
-
-    /// Solve a small, ill-conditioned real system with extended-precision
-    /// elimination, then certify the rounded binary64 result against the
-    /// original sparse matrix.
-    ///
-    /// This deliberately remains an explicit fallback rather than a regular
-    /// backend: the O(n^3) work and dense storage are appropriate only after
-    /// the production sparse solve reports that its result is inaccurate.
-    pub fn solve_dense_extended(&self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
-        self.solve_dense_extended_with(rhs, None)
-    }
-
-    /// [`Self::solve_dense_extended`] on the stamps' exact sums.
-    ///
-    /// A pair of doubles carries each sum to the square of the rounding unit,
-    /// so a pivot needs the margin over that which
-    /// [`crate::KluSolver::pivots_lost_digits`] asks of one over the rounding
-    /// unit itself. Below it the stamps no longer say what the pivot is, and
-    /// the system is refused as singular.
-    fn solve_dense_from_exact_sums(&self, rhs: &[Value]) -> Result<Vec<Value>, SolverError> {
-        self.solve_dense_extended_with(rhs, Some(&self.values_lo))
-    }
-
-    fn solve_dense_extended_with(
-        &self,
-        rhs: &[Value],
-        values_lo: Option<&[Value]>,
-    ) -> Result<Vec<Value>, SolverError> {
-        use qd::Quad;
-
-        self.check_stamping_error()?;
-        if self.nrows != rhs.len() || self.ncols != rhs.len() {
-            return Err(SolverError::InvalidCircuit(format!(
-                "Extended dense solve requires a square matrix matching RHS size, got {}x{} with RHS {}",
-                self.nrows,
-                self.ncols,
-                rhs.len()
-            )));
-        }
-        if rhs.iter().any(|value| !value.is_finite()) {
-            return Err(SolverError::Overflow);
-        }
-
-        let n = rhs.len();
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-
-        let mut scaled_values = Vec::new();
-        let mut row_scale = Vec::new();
-        let mut col_scale = Vec::new();
-        equilibrate_sparse_system(
-            &self.csc,
-            &self.values,
-            &mut scaled_values,
-            &mut row_scale,
-            &mut col_scale,
-        )?;
-
-        let mut dense = vec![Quad::ZERO; n * n];
-        let col_ptr = self.csc.col_ptr();
-        let row_idx = self.csc.row_idx();
-        for col in 0..n {
-            for index in col_ptr[col]..col_ptr[col + 1] {
-                let row = row_idx[index];
-                dense[row * n + col] = match values_lo {
-                    // Scaled in extended precision, so that the large terms
-                    // of a cluster still cancel to the last digit.
-                    Some(values_lo) => {
-                        Quad::from_f64(self.values[index])
-                            .add_accurate(Quad::from_f64(values_lo[index]))
-                            * Quad::from_f64(row_scale[row])
-                            * Quad::from_f64(col_scale[col])
-                    }
-                    None => Quad::from_f64(scaled_values[index]),
-                };
-            }
-        }
-        let least_pivot = match values_lo {
-            Some(_) => Value::EPSILON * crate::klu::CANCELLED_PIVOT_RATIO,
-            None => 0.0,
-        };
-        let scaled_rhs: Vec<Quad> = rhs
-            .iter()
-            .zip(&row_scale)
-            .map(|(&value, &scale)| match values_lo {
-                Some(_) => Quad::from_f64(value) * Quad::from_f64(scale),
-                None => Quad::from_f64(value * scale),
-            })
-            .collect();
-
-        let mut scaled_solution = solve_gauss_extended(&dense, &scaled_rhs, n, least_pivot)?;
-        for _ in 0..8 {
-            let mut extended_residual = vec![Quad::ZERO; n];
-            let mut any_nonzero = false;
-            for row in 0..n {
-                let mut remainder = scaled_rhs[row];
-                for col in 0..n {
-                    remainder = remainder.sub_accurate(dense[row * n + col] * scaled_solution[col]);
-                }
-                extended_residual[row] = remainder;
-                any_nonzero |= remainder != Quad::ZERO;
-            }
-            if !any_nonzero {
-                break;
-            }
-            let correction = solve_gauss_extended(&dense, &extended_residual, n, least_pivot)?;
-            let mut changed = false;
-            for (value, correction) in scaled_solution.iter_mut().zip(correction) {
-                let refined = value.add_accurate(correction);
-                changed |= refined != *value;
-                *value = refined;
-            }
-            if !changed {
-                break;
-            }
-        }
-
-        let solution: Vec<Value> = scaled_solution
-            .iter()
-            .zip(&col_scale)
-            .map(|(&value, &scale)| {
-                let unscaled = value * Quad::from_f64(scale);
-                unscaled.0 + unscaled.1
-            })
-            .collect();
-        if solution.iter().any(|value| !value.is_finite()) {
-            return Err(SolverError::Overflow);
-        }
-        self.certify_dense_solution(rhs, solution)
-    }
 }
 
 //=============================================================================
@@ -7171,39 +7156,81 @@ struct RealEquivalentFactors {
     pivots_reused: bool,
 }
 
+/// The CSC pattern of the real equivalent. Both of its halves carry a complex
+/// column's rows twice, once on the real equations and once on the imaginary
+/// ones.
+fn real_equivalent_pattern(
+    csc: &SymbolicSparseColMat<usize>,
+) -> Result<(Vec<usize>, Vec<usize>), SolverError> {
+    let n = csc.nrows();
+    let nnz = csc.row_idx().len();
+    let order = n.checked_mul(2).ok_or(SolverError::OutOfMemory)?;
+    let entries = nnz.checked_mul(4).ok_or(SolverError::OutOfMemory)?;
+    let mut col_ptr = Vec::new();
+    col_ptr
+        .try_reserve_exact(order + 1)
+        .map_err(|_| SolverError::OutOfMemory)?;
+    let mut row_idx = Vec::new();
+    row_idx
+        .try_reserve_exact(entries)
+        .map_err(|_| SolverError::OutOfMemory)?;
+    col_ptr.push(0);
+    for _ in 0..2 {
+        for col in 0..n {
+            let rows = &csc.row_idx()[csc.col_ptr()[col]..csc.col_ptr()[col + 1]];
+            row_idx.extend_from_slice(rows);
+            row_idx.extend(rows.iter().map(|&row| row + n));
+            col_ptr.push(row_idx.len());
+        }
+    }
+    Ok((col_ptr, row_idx))
+}
+
+/// Lay complex values out on the pattern of [`real_equivalent_pattern`].
+fn fill_real_equivalent(
+    csc: &SymbolicSparseColMat<usize>,
+    values: &[Complex64],
+    equivalent: &mut [Value],
+) {
+    let col_ptr = csc.col_ptr();
+    let (left, right) = equivalent.split_at_mut(2 * values.len());
+    let mut at = 0;
+    for col in 0..csc.ncols() {
+        let column = &values[col_ptr[col]..col_ptr[col + 1]];
+        let next = at + 2 * column.len();
+        let (left_re, left_im) = left[at..next].split_at_mut(column.len());
+        let (right_im, right_re) = right[at..next].split_at_mut(column.len());
+        for (entry, value) in column.iter().enumerate() {
+            left_re[entry] = value.re;
+            left_im[entry] = value.im;
+            right_im[entry] = -value.im;
+            right_re[entry] = value.re;
+        }
+        at = next;
+    }
+}
+
+/// The sign of the imaginary halves of an equivalent solve. `A^T x = b` is the
+/// transpose of the equivalent acting on `[x_r; -x_i]` with the right-hand side
+/// `[b_r; -b_i]`.
+fn imaginary_sign(operation: ComplexSolveOp) -> Value {
+    match operation {
+        ComplexSolveOp::Normal => 1.0,
+        ComplexSolveOp::Transpose => -1.0,
+    }
+}
+
 impl RealEquivalentFactors {
     fn new(csc: &SymbolicSparseColMat<usize>, options: SolverOptions) -> Result<Self, SolverError> {
-        let n = csc.nrows();
-        let nnz = csc.row_idx().len();
-        let order = n.checked_mul(2).ok_or(SolverError::OutOfMemory)?;
-        let entries = nnz.checked_mul(4).ok_or(SolverError::OutOfMemory)?;
-        let mut col_ptr = Vec::new();
-        col_ptr
-            .try_reserve_exact(order + 1)
-            .map_err(|_| SolverError::OutOfMemory)?;
-        let mut row_idx = Vec::new();
-        row_idx
-            .try_reserve_exact(entries)
-            .map_err(|_| SolverError::OutOfMemory)?;
-        // Both halves of the equivalent carry a complex column's rows twice,
-        // once on the real equations and once on the imaginary ones.
-        col_ptr.push(0);
-        for _ in 0..2 {
-            for col in 0..n {
-                let rows = &csc.row_idx()[csc.col_ptr()[col]..csc.col_ptr()[col + 1]];
-                row_idx.extend_from_slice(rows);
-                row_idx.extend(rows.iter().map(|&row| row + n));
-                col_ptr.push(row_idx.len());
-            }
-        }
+        let (col_ptr, row_idx) = real_equivalent_pattern(csc)?;
         let mut klu = crate::KluSolver::new();
         klu.set_pivot_tolerance(options.pivot_tolerance)?;
-        klu.analyze(order, &col_ptr, &row_idx)?;
+        klu.analyze(col_ptr.len() - 1, &col_ptr, &row_idx)?;
         let mut values = Vec::new();
         values
-            .try_reserve_exact(entries)
+            .try_reserve_exact(row_idx.len())
             .map_err(|_| SolverError::OutOfMemory)?;
-        values.resize(entries, 0.0);
+        values.resize(row_idx.len(), 0.0);
         Ok(Self {
             klu,
             values,
@@ -7218,22 +7245,7 @@ impl RealEquivalentFactors {
         csc: &SymbolicSparseColMat<usize>,
         scaled_values: &[Complex64],
     ) -> Result<(), SolverError> {
-        let col_ptr = csc.col_ptr();
-        let (left, right) = self.values.split_at_mut(2 * scaled_values.len());
-        let mut at = 0;
-        for col in 0..csc.ncols() {
-            let column = &scaled_values[col_ptr[col]..col_ptr[col + 1]];
-            let next = at + 2 * column.len();
-            let (left_re, left_im) = left[at..next].split_at_mut(column.len());
-            let (right_im, right_re) = right[at..next].split_at_mut(column.len());
-            for (entry, value) in column.iter().enumerate() {
-                left_re[entry] = value.re;
-                left_im[entry] = value.im;
-                right_im[entry] = -value.im;
-                right_re[entry] = value.re;
-            }
-            at = next;
-        }
+        fill_real_equivalent(csc, scaled_values, &mut self.values);
         // A frequency point differs from the last by its reactive terms, so
         // the pivots usually carry over. Values they do not suit re-pivot.
         let replays_pivots = self.klu.is_factored();
@@ -7270,12 +7282,7 @@ impl RealEquivalentFactors {
                 .map_err(|_| SolverError::OutOfMemory)?;
             self.rhs.resize(required, 0.0);
         }
-        // `A^T x = b` is the transpose of the equivalent acting on `[x_r; -x_i]`
-        // with the right-hand side `[b_r; -b_i]`.
-        let imag_sign = match operation {
-            ComplexSolveOp::Normal => 1.0,
-            ComplexSolveOp::Transpose => -1.0,
-        };
+        let imag_sign = imaginary_sign(operation);
         for (index, block_rhs) in self.rhs.chunks_exact_mut(block).enumerate() {
             let (re, im) = block_rhs.split_at_mut(n);
             for ((re, im), value) in re.iter_mut().zip(im).zip(rhs.col_as_slice(index)) {
@@ -7298,6 +7305,57 @@ impl RealEquivalentFactors {
             for ((value, &re), &im) in rhs.col_as_slice_mut(index).iter_mut().zip(re).zip(im) {
                 *value = Complex64::new(re, imag_sign * im);
             }
+        }
+        Ok(())
+    }
+}
+
+/// Extended-precision LU on the real equivalent of a complex system.
+struct ExtendedEquivalent {
+    factors: ExtendedLu,
+    values: Vec<Value>,
+    rhs: Vec<Value>,
+    solution: Vec<Value>,
+}
+
+impl ExtendedEquivalent {
+    fn new(csc: &SymbolicSparseColMat<usize>) -> Result<Self, SolverError> {
+        let (col_ptr, row_idx) = real_equivalent_pattern(csc)?;
+        let order = col_ptr.len() - 1;
+        Ok(Self {
+            factors: ExtendedLu::new(order, &col_ptr, &row_idx)?,
+            values: vec![0.0; row_idx.len()],
+            rhs: vec![0.0; order],
+            solution: vec![0.0; order],
+        })
+    }
+
+    fn solve(
+        &mut self,
+        csc: &SymbolicSparseColMat<usize>,
+        values: &[Complex64],
+        rhs: &[Complex64],
+        solution: &mut [Complex64],
+        operation: ComplexSolveOp,
+    ) -> Result<(), SolverError> {
+        fill_real_equivalent(csc, values, &mut self.values);
+        let sign = imaginary_sign(operation);
+        let (re, im) = self.rhs.split_at_mut(rhs.len());
+        for ((re, im), value) in re.iter_mut().zip(im).zip(rhs) {
+            (*re, *im) = (value.re, sign * value.im);
+        }
+        let side = match operation {
+            ComplexSolveOp::Normal => Side::Normal,
+            ComplexSolveOp::Transpose => Side::Transpose,
+        };
+        self.factors
+            .solve((&self.values, &[]), &self.rhs, side, &mut self.solution)?;
+        if self.factors.is_open_to_rounding(side) {
+            return Err(SolverError::SingularMatrix);
+        }
+        let (re, im) = self.solution.split_at(rhs.len());
+        for ((value, &re), &im) in solution.iter_mut().zip(re).zip(im) {
+            *value = Complex64::new(re, sign * im);
         }
         Ok(())
     }
@@ -8368,6 +8426,8 @@ pub struct ComplexMatrix {
     pattern_id: u64,
     /// Reusable LU workspace.
     lu: Option<ComplexLuWorkspace>,
+    /// The factors of the solves in extended precision; none until a first.
+    extended: Option<Box<ExtendedEquivalent>>,
     /// Faer symbolic analysis already paid for by the real matrix, when its
     /// solves went through faer; a faer complex solve reuses it.
     real_symbolic: Option<Arc<sparse_lu::SymbolicLu<usize>>>,
@@ -8393,6 +8453,7 @@ impl ComplexMatrix {
             values: vec![Complex64::new(0.0, 0.0); nnz],
             pattern_id: real_matrix.pattern_id,
             lu: None,
+            extended: None,
             // A successful default KLU-only DC solve deliberately does not
             // pay for an independent faer symbolic analysis.
             real_symbolic: real_matrix.lu.as_ref().map(|ws| ws.symbolic.clone()),
@@ -8921,248 +8982,6 @@ impl ComplexMatrix {
         Ok(solution)
     }
 
-    /// Solve a small complex system through an equivalent extended-precision
-    /// real block system, then certify the rounded complex result against the
-    /// original matrix.
-    ///
-    /// For `A = A_r + jA_i`, this solves
-    /// `[A_r -A_i; A_i A_r] [x_r; x_i] = [b_r; b_i]`. It is an explicit
-    /// fallback for ill-conditioned AC matrices after the sparse complex
-    /// backend reports an inaccurate result.
-    pub fn solve_dense_extended(&self, rhs: &[Complex64]) -> Result<Vec<Complex64>, SolverError> {
-        self.solve_dense_extended_operation(rhs, ComplexSolveOp::Normal, None)
-    }
-
-    /// The same certified extended solve, retaining its finite candidate on
-    /// `InaccurateSolution`, like `solve_into`. Such a candidate is not a
-    /// qualified circuit solution; it may be used as a preconditioner only
-    /// when the caller independently certifies the complete operator/result.
-    /// Other errors leave the output empty.
-    pub fn solve_dense_extended_into(
-        &self,
-        rhs: &[Complex64],
-        solution: &mut Vec<Complex64>,
-    ) -> Result<(), SolverError> {
-        solution.clear();
-        let solved =
-            self.solve_dense_extended_operation(rhs, ComplexSolveOp::Normal, Some(solution))?;
-        *solution = solved;
-        Ok(())
-    }
-
-    /// Solve `A^T x = b` through the extended-precision dense fallback and
-    /// certify the rounded result against the physical transposed operator.
-    ///
-    /// Transposed solves reverse the row/column equilibration roles: if
-    /// `B = D_r A D_c`, this solves `B^T y = D_c b` and returns `x = D_r y`.
-    /// No diagonal perturbation or denominator floor is introduced.
-    pub fn solve_dense_extended_transpose(
-        &self,
-        rhs: &[Complex64],
-    ) -> Result<Vec<Complex64>, SolverError> {
-        self.solve_dense_extended_operation(rhs, ComplexSolveOp::Transpose, None)
-    }
-
-    fn solve_dense_extended_operation(
-        &self,
-        rhs: &[Complex64],
-        operation: ComplexSolveOp,
-        uncertified: Option<&mut Vec<Complex64>>,
-    ) -> Result<Vec<Complex64>, SolverError> {
-        use qd::Quad;
-
-        self.check_stamping_error()?;
-        if self.nrows != rhs.len() || self.ncols != rhs.len() {
-            return Err(SolverError::InvalidCircuit(format!(
-                "Extended complex solve requires a square matrix matching RHS size, got {}x{} with RHS {}",
-                self.nrows,
-                self.ncols,
-                rhs.len()
-            )));
-        }
-        if rhs.iter().copied().any(|value| !complex_is_finite(value)) {
-            return Err(SolverError::Overflow);
-        }
-
-        let n = rhs.len();
-        if n == 0 {
-            return Ok(Vec::new());
-        }
-        let block_size = n.checked_mul(2).ok_or(SolverError::OutOfMemory)?;
-        let coefficient_count = block_size
-            .checked_mul(block_size)
-            .ok_or(SolverError::OutOfMemory)?;
-
-        let mut scaled_values = Vec::new();
-        let mut row_scale = Vec::new();
-        let mut col_scale = Vec::new();
-        equilibrate_complex_matrix(
-            &self.csc,
-            &self.values,
-            &mut scaled_values,
-            &mut row_scale,
-            &mut col_scale,
-        )?;
-        let rhs_scale = match operation {
-            ComplexSolveOp::Normal => &row_scale,
-            ComplexSolveOp::Transpose => &col_scale,
-        };
-        let mut scaled_rhs = Vec::new();
-        scale_complex_rhs(rhs, rhs_scale, &mut scaled_rhs)?;
-
-        let mut block = vec![Quad::ZERO; coefficient_count];
-        let col_ptr = self.csc.col_ptr();
-        let row_idx = self.csc.row_idx();
-        for col in 0..n {
-            for index in col_ptr[col]..col_ptr[col + 1] {
-                let original_row = row_idx[index];
-                let (equation, unknown, value) = match operation {
-                    ComplexSolveOp::Normal => (original_row, col, scaled_values[index]),
-                    ComplexSolveOp::Transpose => (col, original_row, scaled_values[index]),
-                };
-                block[equation * block_size + unknown] = Quad::from_f64(value.re);
-                block[equation * block_size + unknown + n] = Quad::from_f64(-value.im);
-                block[(equation + n) * block_size + unknown] = Quad::from_f64(value.im);
-                block[(equation + n) * block_size + unknown + n] = Quad::from_f64(value.re);
-            }
-        }
-        let mut block_rhs = vec![Quad::ZERO; block_size];
-        for row in 0..n {
-            block_rhs[row] = Quad::from_f64(scaled_rhs[row].re);
-            block_rhs[row + n] = Quad::from_f64(scaled_rhs[row].im);
-        }
-
-        let mut block_solution = solve_gauss_extended(&block, &block_rhs, block_size, 0.0)?;
-        for _ in 0..8 {
-            let mut extended_residual = vec![Quad::ZERO; block_size];
-            let mut any_nonzero = false;
-            for row in 0..block_size {
-                let mut remainder = block_rhs[row];
-                for col in 0..block_size {
-                    remainder =
-                        remainder.sub_accurate(block[row * block_size + col] * block_solution[col]);
-                }
-                extended_residual[row] = remainder;
-                any_nonzero |= remainder != Quad::ZERO;
-            }
-            if !any_nonzero {
-                break;
-            }
-            let correction = solve_gauss_extended(&block, &extended_residual, block_size, 0.0)?;
-            let mut changed = false;
-            for (value, correction) in block_solution.iter_mut().zip(correction) {
-                let refined = value.add_accurate(correction);
-                changed |= refined != *value;
-                *value = refined;
-            }
-            if !changed {
-                break;
-            }
-        }
-
-        let solution_scale = match operation {
-            ComplexSolveOp::Normal => &col_scale,
-            ComplexSolveOp::Transpose => &row_scale,
-        };
-        let mut solution = Vec::with_capacity(n);
-        for col in 0..n {
-            let scale = Quad::from_f64(solution_scale[col]);
-            let real = block_solution[col] * scale;
-            let imag = block_solution[col + n] * scale;
-            solution.push(Complex64::new(real.0 + real.1, imag.0 + imag.1));
-        }
-        if solution
-            .iter()
-            .copied()
-            .any(|value| !complex_is_finite(value))
-        {
-            return Err(SolverError::Overflow);
-        }
-
-        let mut residual = Vec::new();
-        let mut denominator = Vec::new();
-        let mut compensation = Vec::new();
-        let mut row_nnz = Vec::new();
-        let backward_error = complex_componentwise_backward_error(
-            &self.csc,
-            &self.values,
-            &solution,
-            rhs,
-            None,
-            &mut residual,
-            &mut denominator,
-            &mut compensation,
-            &mut row_nnz,
-            operation,
-        )?;
-        if backward_error.accepted() {
-            return Ok(solution);
-        }
-
-        // As in the real fallback, a mathematically zero auxiliary unknown
-        // can retain a tiny rounded coordinate. Explore zero projections only
-        // while they improve the strict certificate, and return only a fully
-        // certified candidate.
-        let solution_scale = solution
-            .iter()
-            .copied()
-            .fold(1.0_f64, |scale, value| scale.max(complex_abs1(value)));
-        let snap_threshold = solution_scale * 256.0 * Value::EPSILON;
-        let mut snap_candidates: Vec<usize> = solution
-            .iter()
-            .copied()
-            .enumerate()
-            .filter_map(|(index, value)| {
-                (value != Complex64::new(0.0, 0.0) && complex_abs1(value) <= snap_threshold)
-                    .then_some(index)
-            })
-            .collect();
-        let mut projected_solution = solution;
-        let mut projected_error = backward_error;
-        while !snap_candidates.is_empty() {
-            let mut best: Option<(usize, Vec<Complex64>, BackwardError)> = None;
-            for (candidate_position, &index) in snap_candidates.iter().enumerate() {
-                let mut trial = projected_solution.clone();
-                trial[index] = Complex64::new(0.0, 0.0);
-                let trial_error = complex_componentwise_backward_error(
-                    &self.csc,
-                    &self.values,
-                    &trial,
-                    rhs,
-                    None,
-                    &mut residual,
-                    &mut denominator,
-                    &mut compensation,
-                    &mut row_nnz,
-                    operation,
-                )?;
-                if trial_error.accepted() {
-                    return Ok(trial);
-                }
-                if best.as_ref().is_none_or(|(_, _, best_error)| {
-                    trial_error.acceptance_ratio < best_error.acceptance_ratio
-                }) {
-                    best = Some((candidate_position, trial, trial_error));
-                }
-            }
-            let Some((candidate_position, best_solution, best_error)) = best else {
-                break;
-            };
-            if best_error.acceptance_ratio >= projected_error.acceptance_ratio {
-                break;
-            }
-            snap_candidates.remove(candidate_position);
-            projected_solution = best_solution;
-            projected_error = best_error;
-        }
-        if let Some(candidate) = uncertified {
-            *candidate = projected_solution;
-        }
-        Err(SolverError::InaccurateSolution(
-            backward_error.componentwise,
-        ))
-    }
-
     /// Solve multiple complex systems with one cached factorization and one
     /// batched triangular solve. Inputs and outputs are column-major with `n`
     /// consecutive values per right-hand side.
@@ -9372,7 +9191,19 @@ impl ComplexMatrix {
             return Ok(());
         }
         *solution = candidate;
-        circuit_lu
+        // No factors in working precision solve this system. A solve that
+        // twice that precision refuses too leaves the candidate.
+        let extended = match &mut self.extended {
+            Some(extended) => extended,
+            none => none.insert(Box::new(ExtendedEquivalent::new(&self.csc)?)),
+        };
+        let solved = extended.solve(&self.csc, &self.values, rhs, solution, operation);
+        log::debug!(
+            "Solving a complex system of {} unknowns in extended precision {}",
+            self.nrows,
+            if solved.is_ok() { "helped" } else { "failed" }
+        );
+        solved.or(circuit_lu)
     }
 
     /// Refine the refused candidate `solution` with every unknown held in two
@@ -9934,86 +9765,6 @@ impl DenseFactors {
             self.rows[column][column].abs() < crate::klu::CANCELLED_PIVOT_RATIO * largest
         })
     }
-}
-
-/// Solve a dense system by elimination with partial pivoting. A pivot below
-/// `least_pivot` times the largest coefficient of its column makes the system
-/// singular, as a zero one does.
-fn solve_gauss_extended(
-    coefficients: &[qd::Quad],
-    rhs: &[qd::Quad],
-    n: usize,
-    least_pivot: Value,
-) -> Result<Vec<qd::Quad>, SolverError> {
-    use qd::Quad;
-
-    if coefficients.len() != n.saturating_mul(n) || rhs.len() != n {
-        return Err(SolverError::InvalidCircuit(format!(
-            "Extended dense solve requires {n}x{n} coefficients and an RHS of length {n}"
-        )));
-    }
-    if coefficients.iter().any(|value| !value.is_finite())
-        || rhs.iter().any(|value| !value.is_finite())
-    {
-        return Err(SolverError::Overflow);
-    }
-
-    let mut matrix = coefficients.to_vec();
-    let mut transformed_rhs = rhs.to_vec();
-    for pivot_col in 0..n {
-        let mut pivot_row = pivot_col;
-        let mut pivot_abs = matrix[pivot_col * n + pivot_col].abs();
-        for row in (pivot_col + 1)..n {
-            let candidate = matrix[row * n + pivot_col].abs();
-            if candidate > pivot_abs {
-                pivot_abs = candidate;
-                pivot_row = row;
-            }
-        }
-        let column_max = (0..n).fold(0.0, |max: Value, row| {
-            max.max(coefficients[row * n + pivot_col].0.abs())
-        });
-        if pivot_abs == Quad::ZERO
-            || !pivot_abs.is_finite()
-            || pivot_abs < Quad::from_f64(least_pivot * column_max)
-        {
-            return Err(SolverError::SingularMatrix);
-        }
-        if pivot_row != pivot_col {
-            for col in 0..n {
-                matrix.swap(pivot_col * n + col, pivot_row * n + col);
-            }
-            transformed_rhs.swap(pivot_col, pivot_row);
-        }
-
-        let pivot = matrix[pivot_col * n + pivot_col];
-        for row in (pivot_col + 1)..n {
-            let factor = matrix[row * n + pivot_col] / pivot;
-            if !factor.is_finite() {
-                return Err(SolverError::Overflow);
-            }
-            matrix[row * n + pivot_col] = Quad::ZERO;
-            for col in (pivot_col + 1)..n {
-                matrix[row * n + col] =
-                    matrix[row * n + col].sub_accurate(factor * matrix[pivot_col * n + col]);
-            }
-            transformed_rhs[row] =
-                transformed_rhs[row].sub_accurate(factor * transformed_rhs[pivot_col]);
-        }
-    }
-
-    let mut solution = vec![Quad::ZERO; n];
-    for row in (0..n).rev() {
-        let mut remainder = transformed_rhs[row];
-        for col in (row + 1)..n {
-            remainder = remainder.sub_accurate(matrix[row * n + col] * solution[col]);
-        }
-        solution[row] = remainder / matrix[row * n + row];
-        if !solution[row].is_finite() {
-            return Err(SolverError::Overflow);
-        }
-    }
-    Ok(solution)
 }
 
 #[cfg(test)]
@@ -11197,20 +10948,20 @@ mod tests {
             (1, 1, -0.001),
             (1, 0, -47.0),
         ];
-        let matrix =
+        let mut matrix =
             real_matrix_with_equations(4, &extended, RealSolveOp::Normal, RealSolverBackend::Auto);
         assert_relative_solution(
             &matrix
-                .solve_dense_extended(&[0.0, 0.0, 1.0, 0.0])
-                .expect("extended dense solve"),
+                .solve_extended(&[0.0, 0.0, 1.0, 0.0])
+                .expect("extended solve"),
             &[0.0, 0.0, 0.1, 0.0],
         );
     }
 
     #[test]
-    fn extended_dense_solve_certifies_an_ill_conditioned_cancellation_system() {
+    fn extended_solve_answers_an_ill_conditioned_cancellation_system() {
         let delta = 2.0_f64.powi(-40);
-        let matrix = StaticMatrix::from_triplets(
+        let mut matrix = StaticMatrix::from_triplets(
             3,
             3,
             &[
@@ -11231,9 +10982,7 @@ mod tests {
             expected[1] + expected[2],
         ];
 
-        let actual = matrix
-            .solve_dense_extended(&rhs)
-            .expect("extended solution must satisfy strict backward-error certification");
+        let actual = matrix.solve_extended(&rhs).unwrap();
         assert_relative_solution(&actual, &expected);
     }
 
@@ -13805,7 +13554,7 @@ mod tests {
     }
 
     #[test]
-    fn extended_complex_solve_certifies_the_equivalent_real_block_system() {
+    fn extended_complex_solve_answers_through_the_equivalent_real_system() {
         let real = StaticMatrix::from_triplets(
             3,
             3,
@@ -13858,21 +13607,17 @@ mod tests {
             }
         }
 
-        let actual = matrix
-            .solve_dense_extended(&rhs)
-            .expect("extended complex result must pass strict certification");
-        let mut into = Vec::new();
-        matrix.solve_dense_extended_into(&rhs, &mut into).unwrap();
-        assert_eq!(actual, into);
-        assert!(
-            matrix
-                .solve_dense_extended_into(&rhs[..2], &mut into)
-                .is_err()
-        );
-        assert!(
-            into.is_empty(),
-            "an invalid solve cannot retain a stale candidate"
-        );
+        let mut extended = ExtendedEquivalent::new(&matrix.csc).unwrap();
+        let mut actual = [Complex64::ZERO; 3];
+        extended
+            .solve(
+                &matrix.csc,
+                &matrix.values,
+                &rhs,
+                &mut actual,
+                ComplexSolveOp::Normal,
+            )
+            .unwrap();
         for (index, (&actual, &expected)) in actual.iter().zip(&expected).enumerate() {
             let relative_error = (actual - expected).norm() / expected.norm();
             assert!(
@@ -13893,9 +13638,16 @@ mod tests {
                     coefficients[unknown][equation] * transpose_expected[unknown];
             }
         }
-        let transpose_actual = matrix
-            .solve_dense_extended_transpose(&transpose_rhs)
-            .expect("extended transpose result must pass strict A^T certification");
+        let mut transpose_actual = [Complex64::ZERO; 3];
+        extended
+            .solve(
+                &matrix.csc,
+                &matrix.values,
+                &transpose_rhs,
+                &mut transpose_actual,
+                ComplexSolveOp::Transpose,
+            )
+            .unwrap();
         for (index, (&actual, &expected)) in
             transpose_actual.iter().zip(&transpose_expected).enumerate()
         {

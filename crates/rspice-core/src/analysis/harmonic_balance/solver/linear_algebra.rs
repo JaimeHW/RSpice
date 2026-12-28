@@ -77,13 +77,7 @@ impl HbSolver {
             }
         }
 
-        match matrix.solve(b) {
-            Ok(solution) => Ok(solution),
-            Err(SolverError::InaccurateSolution(_)) if n <= 64 => matrix
-                .solve_dense_extended(b)
-                .map_err(Self::map_linear_solve_error),
-            Err(error) => Err(Self::map_linear_solve_error(error)),
-        }
+        matrix.solve(b).map_err(Self::map_linear_solve_error)
     }
 
     /// Assemble, sparse, the matrix whose entries `visit` streams, or its
@@ -198,13 +192,7 @@ impl HbSolver {
                 "HB linear-system RHS contains a non-finite value".to_string(),
             ));
         }
-        match matrix.solve(b) {
-            Ok(solution) => Ok(solution),
-            Err(SolverError::InaccurateSolution(_)) if b.len() <= 64 => matrix
-                .solve_dense_extended(b)
-                .map_err(Self::map_linear_solve_error),
-            Err(error) => Err(Self::map_linear_solve_error(error)),
-        }
+        matrix.solve(b).map_err(Self::map_linear_solve_error)
     }
 
     pub(super) fn map_linear_solve_error(error: SolverError) -> HbError {

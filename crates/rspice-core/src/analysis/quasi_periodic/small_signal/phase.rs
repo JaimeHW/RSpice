@@ -8,7 +8,6 @@
 //! gives exactly the same transfer for arbitrary complex sources/observations.
 use super::*;
 use crate::numerics::krylov::{GmresError, GmresOutcome, try_gmres_with_abort};
-use crate::solver::SolverError;
 
 mod certificate;
 #[cfg(test)]
@@ -464,20 +463,7 @@ impl Linearization {
     ) -> Result<Vec<Complex64>, Error> {
         let scaled: Vec<_> = rhs.iter().zip(scales).map(|(v, s)| v / s).collect();
         let solution = match operator {
-            linear::Operator::Direct(matrix) => match matrix.solve(&scaled) {
-                Ok(solution) => solution,
-                Err(SolverError::InaccurateSolution(_)) => {
-                    ResourceLimitError::ensure(
-                        ResourceKind::ResultValues,
-                        self.base_values.saturating_add(
-                            scaled.len().saturating_mul(scaled.len()).saturating_mul(24),
-                        ),
-                        self.value_limit,
-                    )?;
-                    matrix.solve_dense_extended(&scaled)?
-                }
-                Err(error) => return Err(error.into()),
-            },
+            linear::Operator::Direct(matrix) => matrix.solve(&scaled)?,
             linear::Operator::Krylov(blocks) => {
                 self.phase_gmres(
                     frequencies,

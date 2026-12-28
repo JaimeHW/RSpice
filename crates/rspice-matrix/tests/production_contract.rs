@@ -629,6 +629,123 @@ fn extended_solves_leave_a_floating_cluster_singular() {
     );
 }
 
+/// A string of links of 2^43 S and resistors of 2^-30 S to ground, two nodes a
+/// link, with 2^-30 A driven into its far end. Each resistor drops 1 V and
+/// each link 2^-73 V, so both nodes of link `k` round to `links - k` volts.
+/// Without its `foot` nothing ties the string to ground.
+fn stamp_string_of_links(links: usize, foot: bool) -> (StaticMatrix, Vec<Value>) {
+    let (link, resistor) = (2_f64.powi(43), 2_f64.powi(-30));
+    let nodes = 2 * links;
+    let elements: Vec<_> = (1..nodes)
+        .map(|node| (node - 1, node, if node % 2 == 1 { link } else { resistor }))
+        .collect();
+    let pattern: Vec<_> = (0..nodes)
+        .map(|node| (node, node, 0.0))
+        .chain(
+            elements
+                .iter()
+                .flat_map(|&(p, n, _)| [(p, n, 0.0), (n, p, 0.0)]),
+        )
+        .collect();
+    let mut matrix = StaticMatrix::from_triplets(nodes, nodes, &pattern).unwrap();
+    matrix.extend_unsettled_solves();
+    matrix.clear_values();
+    for (p, n, g) in elements {
+        matrix.add(p, p, g);
+        matrix.add(n, n, g);
+        matrix.add(p, n, -g);
+        matrix.add(n, p, -g);
+    }
+    if foot {
+        matrix.add(nodes - 1, nodes - 1, resistor);
+    }
+    let mut rhs = vec![0.0; nodes];
+    rhs[0] = resistor;
+    (matrix, rhs)
+}
+
+#[test]
+fn extended_solves_settle_a_long_string_of_links_from_either_side() {
+    let links = 100;
+    let expected: Vec<Value> = (0..2 * links)
+        .map(|node| (links - node / 2) as Value)
+        .collect();
+    let (mut matrix, rhs) = stamp_string_of_links(links, true);
+    let mut solution = Vec::new();
+    matrix.solve_newton_into(&rhs, &mut solution).unwrap();
+    assert_eq!(solution, expected);
+    matrix.solve_into(&rhs, &mut solution).unwrap();
+    assert_eq!(solution, expected);
+    // The string is its own transpose.
+    matrix.solve_transpose_into(&rhs, &mut solution).unwrap();
+    assert_eq!(solution, expected);
+
+    let doubled = |values: &[Value]| -> Vec<Value> {
+        (values.iter().copied())
+            .chain(values.iter().map(|value| 2.0 * value))
+            .collect()
+    };
+    let (rhs, expected) = (doubled(&rhs), doubled(&expected));
+    matrix.solve_many_into(&rhs, 2, &mut solution).unwrap();
+    assert_eq!(solution, expected);
+    matrix
+        .solve_many_transpose_into(&rhs, 2, &mut solution)
+        .unwrap();
+    assert_eq!(solution, expected);
+}
+
+#[test]
+fn extended_solves_leave_a_long_string_without_a_foot_singular() {
+    let (mut matrix, rhs) = stamp_string_of_links(100, false);
+    assert!(matrix.solve_extended(&rhs).is_err());
+    let mut solution = Vec::new();
+    assert!(
+        matrix.solve_newton_into(&rhs, &mut solution).is_err()
+            || matrix.unsettled_correction().is_some(),
+        "{solution:?}"
+    );
+    assert!(matrix.solve_many_into(&rhs, 1, &mut solution).is_err());
+}
+
+/// Elimination by the largest pivots doubles the last column at every step,
+/// so 80 unknowns leave factors in one double without a right digit. The
+/// system itself is well conditioned. All of its positions are stored, so no
+/// column order avoids that growth by a shorter column.
+#[test]
+fn complex_solves_settle_a_system_whose_elimination_grows_past_a_double() {
+    let n = 80;
+    let pattern: Vec<_> = (0..n)
+        .flat_map(|row| (0..n).map(move |column| (row, column, 0.0)))
+        .collect();
+    let structure = StaticMatrix::from_triplets(n, n, &pattern).unwrap();
+    let mut matrix = ComplexMatrix::from_real_structure(&structure);
+    let expected: Vec<_> = (0..n)
+        .map(|k| Complex64::new((k % 7) as Value - 3.0, (k % 5) as Value - 2.0))
+        .collect();
+    let (mut rhs, mut transpose_rhs) = (vec![Complex64::ZERO; n], vec![Complex64::ZERO; n]);
+    for (row, column, _) in pattern {
+        let value = if row == column {
+            Complex64::ONE
+        } else if column == n - 1 {
+            Complex64::I
+        } else if column < row {
+            -Complex64::ONE
+        } else {
+            continue;
+        };
+        matrix.add(row, column, value);
+        rhs[row] += value * expected[column];
+        transpose_rhs[column] += value * expected[row];
+    }
+    let mut solution = Vec::new();
+    matrix.solve_into(&rhs, &mut solution).unwrap();
+    assert_eq!(solution, expected);
+    matrix
+        .solve_transpose_into(&transpose_rhs, &mut solution)
+        .unwrap();
+    assert_eq!(solution, expected);
+}
+
 #[test]
 fn a_milliohm_cluster_keeps_the_leg_conductance_its_diagonal_sum_rounds_away() {
     // Node y links to dp and dn through 1 mOhm; 1 TOhm legs tie dp to the

@@ -460,7 +460,7 @@ impl NonlinearForcing {
         poll(abort)?;
         let rhs = scaled_rhs.as_deref().unwrap_or(rhs);
         let solution = match matrix.solve(rhs) {
-            Err(SolverError::InaccurateSolution(_)) if n <= 64 => matrix.solve_dense_extended(rhs),
+            Err(SolverError::InaccurateSolution(_)) => matrix.solve_extended(rhs),
             result => result,
         }?;
         poll(abort)?;

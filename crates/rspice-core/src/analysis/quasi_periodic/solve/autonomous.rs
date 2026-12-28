@@ -203,13 +203,9 @@ impl Workspace<'_> {
             let mut matrix = StaticMatrix::from_triplets(size, size, &triplets)?;
             drop(triplets);
             let result = match matrix.solve(&rhs) {
-                // The sparse bordered factorization can lose accuracy for a
-                // near-neutral oscillator mode. Keep the extended-precision
-                // fallback bounded while covering moderate QP lattices.
-                Err(SolverError::InaccurateSolution(_)) if size <= MAX_EXTENDED_UNKNOWNS => {
-                    self.budget(extended_values(size))?;
-                    matrix.solve_dense_extended(&rhs)?
-                }
+                // The bordered factorization can lose accuracy for a
+                // near-neutral oscillator mode.
+                Err(SolverError::InaccurateSolution(_)) => matrix.solve_extended(&rhs)?,
                 other => other?,
             };
             check_abort(abort)?;

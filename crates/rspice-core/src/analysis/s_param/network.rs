@@ -172,15 +172,6 @@ pub fn invert_complex_matrix_with_abort(
         rhs[column] = Complex64::new(1.0, 0.0);
         let solution = match workspace.solve(&rhs) {
             Ok(solution) => solution,
-            Err(SolverError::InaccurateSolution(_)) if size <= 64 => {
-                match workspace.solve_dense_extended(&rhs) {
-                    Ok(solution) => solution,
-                    Err(SolverError::SingularMatrix | SolverError::PivotGrowth) => return Ok(None),
-                    Err(error) => {
-                        return Err(NetworkError::NumericalFailure(error.to_string()));
-                    }
-                }
-            }
             Err(SolverError::SingularMatrix | SolverError::PivotGrowth) => return Ok(None),
             Err(error) => return Err(NetworkError::NumericalFailure(error.to_string())),
         };

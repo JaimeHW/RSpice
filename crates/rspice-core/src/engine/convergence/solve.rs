@@ -10,15 +10,16 @@ use crate::engine::core::{StartupVoltageConstraint, StartupVoltageHints};
 /// How many deficient rows the prose names before it summarizes the rest.
 pub(in crate::engine::convergence) const SINGULAR_ROWS_SHOWN: usize = 8;
 
-/// The largest system whose Newton solve keeps the strict backward-error
-/// certificate; a DC solve that misses it is retried in extended precision.
-pub(in crate::engine::convergence) const EXTENDED_PRECISION_RETRY_UNKNOWNS: usize = 128;
+/// The largest system whose Newton solve is repeated in other factors until
+/// it meets the strict backward-error certificate. That repeat costs a large
+/// system many times the solve itself.
+const CERTIFIED_NEWTON_UNKNOWNS: usize = 128;
 
 /// Whether a DC linear solve keeps the strict backward-error certificate.
 ///
 /// A Newton iteration's convergence and residual tests judge its iterate, so
 /// its solve returns a finite candidate that misses only the certificate.
-/// Systems of at most [`EXTENDED_PRECISION_RETRY_UNKNOWNS`] unknowns keep the
+/// Systems of at most [`CERTIFIED_NEWTON_UNKNOWNS`] unknowns keep the
 /// certificate and the extended-precision retry behind it, as do probe,
 /// polish and tangent solves.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -320,7 +321,7 @@ impl Engine {
         rhs: &[Value],
         solution: &mut Vec<Value>,
     ) -> Result<(), SolverError> {
-        if rhs.len() > EXTENDED_PRECISION_RETRY_UNKNOWNS {
+        if rhs.len() > CERTIFIED_NEWTON_UNKNOWNS {
             matrix.solve_newton_into(rhs, solution)
         } else {
             matrix.solve_into(rhs, solution)
@@ -330,10 +331,14 @@ impl Engine {
     /// The most unknowns whose [`Self::solve_transient_newton_iteration`]
     /// answers only with a certified solution.
     pub(in crate::engine) const fn largest_certified_transient_solve() -> usize {
-        EXTENDED_PRECISION_RETRY_UNKNOWNS
+        CERTIFIED_NEWTON_UNKNOWNS
     }
 
     /// Solve the linear system of one Newton iteration of a transient step.
+    ///
+    /// An answer that misses its certificate is refused at any size until the
+    /// matrix extends such solves: the caller then assembles the exact sums
+    /// that settle it.
     ///
     /// A wave of an N-port that carries nothing, such as the reflection of a
     /// matched line or the odd mode of a pair driven alike, holds roundings of
@@ -348,10 +353,15 @@ impl Engine {
         with_nports: bool,
     ) -> Result<(), SolverError> {
         if with_nports {
-            matrix.solve_newton_into(rhs, solution)
-        } else {
-            Self::solve_dc_newton_iteration(matrix, rhs, solution)
+            return matrix.solve_newton_into(rhs, solution);
         }
+        let before = matrix.newton_certificate_misses();
+        Self::solve_dc_newton_iteration(matrix, rhs, solution)?;
+        let after = matrix.newton_certificate_misses();
+        if after.count > before.count && !matrix.extends_unsettled_solves() {
+            return Err(SolverError::InaccurateSolution(after.worst_componentwise));
+        }
+        Ok(())
     }
 
     /// Solve the linear system of one Newton iteration of a step of shooting,
@@ -390,14 +400,12 @@ impl Engine {
         match solved {
             Ok(()) => Ok(()),
             Err(crate::solver::SolverError::InaccurateSolution(original_error)) => {
-                if rhs.len() <= EXTENDED_PRECISION_RETRY_UNKNOWNS {
-                    log::debug!(
-                        "sparse DC solve failed strict backward-error certification; retrying the small system with extended precision"
-                    );
-                    if let Ok(extended_solution) = matrix.solve_dense_extended(rhs) {
-                        *solution = extended_solution;
-                        return Ok(());
-                    }
+                log::debug!(
+                    "sparse DC solve failed strict backward-error certification; retrying with extended precision"
+                );
+                if let Ok(extended_solution) = matrix.solve_extended(rhs) {
+                    *solution = extended_solution;
+                    return Ok(());
                 }
                 let Some(denominator_floors) = denominator_floors else {
                     return Err(SimulationError::Solver(
@@ -1630,9 +1638,9 @@ impl Engine {
         projection: NoGainProjection,
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Value>, SimulationError> {
-        let extendable = circuit.matrix_size() <= EXTENDED_PRECISION_RETRY_UNKNOWNS
-            && !matrix.extends_unsettled_solves();
-        let entry_state = extendable.then(|| circuit.nonlinear_state_snapshot());
+        let entry_state =
+            (!matrix.extends_unsettled_solves()).then(|| circuit.nonlinear_state_snapshot());
+        let misses = matrix.newton_certificate_misses().count;
         let mut stalled = false;
         let mut solved = self.solve_nonlinear_with_guess_unchecked(
             circuit,
@@ -1652,7 +1660,9 @@ impl Engine {
             && solved
                 .as_ref()
                 .is_err_and(Self::is_recoverable_startup_error)
-            && (stalled || matrix.found_singular_system())
+            && (stalled
+                || matrix.found_singular_system()
+                || matrix.newton_certificate_misses().count > misses)
         {
             log::info!(
                 "The operating point was not found in working precision. It is solved again in extended precision."

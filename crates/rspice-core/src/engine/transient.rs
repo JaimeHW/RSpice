@@ -12114,7 +12114,7 @@ impl Engine {
                         // no number of cuts can restore the missing pivot.
                         // Neither can it for an answer that misses its
                         // certificate: the capacitors' share of each row
-                        // only grows. Reassemble once with the same bounded
+                        // only grows. Reassemble once with the same
                         // exact-sum fallback used at bias. A true singularity
                         // stays singular and follows the usual rejection path.
                         let lost_digits = matches!(
@@ -12122,11 +12122,7 @@ impl Engine {
                             rspice_matrix::SolverError::SingularMatrix
                                 | rspice_matrix::SolverError::InaccurateSolution(_)
                         );
-                        if lost_digits
-                            && size <= Self::largest_certified_transient_solve()
-                            && !circuit.capacitors.is_empty()
-                            && !matrix.extends_unsettled_solves()
-                        {
+                        if lost_digits && !matrix.extends_unsettled_solves() {
                             matrix.extend_unsettled_solves();
                             continue;
                         }
