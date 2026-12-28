@@ -1415,6 +1415,47 @@ fn eno1d_eval(samples: &[Value], order: usize, index: usize, offset: Value) -> C
     eno1d_eval_with_scratch(samples, order, index, offset, &mut scratch)
 }
 
+// Order 3 uses either one or two neighboring quadratics. Keep the
+// forward differences in registers and average tied stencils in order.
+fn quadratic_eno(samples: &[Value], index: usize, offset: Value) -> Eno1dEval {
+    let coefficients = |start: usize| {
+        let first = samples[start + 1] - samples[start];
+        (
+            samples[start],
+            first,
+            (samples[start + 2] - samples[start + 1]) - first,
+        )
+    };
+    let hi = index.min(samples.len() - 3);
+    let lo = hi.min(index.saturating_sub(1));
+    let left = coefficients(lo);
+    let right = coefficients(hi);
+    let smoothness = left.2.abs().min(right.2.abs());
+    let mut value = 0.0;
+    let mut derivative = 0.0;
+    let mut count = 0;
+    for (start, (base, first, second)) in [(lo, left), (hi, right)] {
+        if second.abs() > smoothness {
+            continue;
+        }
+        let relative = offset + (index - start) as Value;
+        value += base;
+        value += relative * first;
+        value += relative * ((relative - 1.0) * 0.5) * second;
+        derivative += first;
+        derivative += (relative + (relative - 1.0)) * 0.5 * second;
+        count += 1;
+        if lo == hi {
+            break;
+        }
+    }
+    let scale = if count == 2 { 0.5 } else { 1.0 };
+    Eno1dEval {
+        value: value * scale,
+        derivative: derivative * scale,
+    }
+}
+
 fn eno1d_eval_with_scratch(
     samples: &[Value],
     order: usize,
@@ -1426,6 +1467,9 @@ fn eno1d_eval_with_scratch(
     debug_assert!(order <= samples.len());
     debug_assert!(index < samples.len());
 
+    if order == 3 {
+        return Ok(quadratic_eno(samples, index, offset));
+    }
     let max_start = samples.len() - order;
     let start_hi = index.min(max_start);
     let start_lo = start_hi.min(index.saturating_sub(order - 2));
@@ -2481,6 +2525,18 @@ mod tests {
             table.values,
             vec![10.0, 11.0, 12.0, 13.0, 20.0, 21.0, 22.0, 23.0]
         );
+    }
+
+    #[test]
+    fn quadratic_eno_selects_smoother_stencils_and_averages_ties() {
+        for (row, expected) in [
+            ([0.0, 0.0, 2.0, -2.0], [0.3125, 1.5]),
+            ([-6.0, 0.0, 2.0, 2.0], [0.6875, 2.5]),
+            ([0.0, 0.0, 2.0, 2.0], [0.5, 2.0]),
+        ] {
+            let result = eno1d_eval(&row, 3, 1, 0.25).unwrap();
+            assert_eq!([result.value, result.derivative], expected);
+        }
     }
 
     #[test]
