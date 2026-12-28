@@ -12,6 +12,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use super::encrypted::excise_encrypted;
+use super::extent::definition_lines;
 use super::lib_parser::LibParser;
 
 /// `content` with every definition its import skips blanked, line for line,
@@ -62,51 +63,11 @@ fn skipped_lines(path: &Path, text: &str) -> Vec<bool> {
                 .filter_map(|subcircuit| subcircuit.source_line)
         });
     for line in broken.chain(repeated) {
-        if let Some(start) = line.checked_sub(1) {
-            mark_definition(&lines, start, &mut skipped);
+        if let Some(start) = line.checked_sub(1).filter(|start| *start < lines.len()) {
+            skipped[definition_lines(&lines, start).lines].fill(true);
         }
     }
     skipped
-}
-
-/// Mark the definition whose first line is `start`. A `.subckt` runs through
-/// its `.ends`, or up to the section boundary or the end of the source when
-/// it has none; any other card runs through its last `+` continuation, past
-/// the comments between them.
-fn mark_definition(lines: &[&str], start: usize, skipped: &mut [bool]) {
-    let Some(first) = lines.get(start) else {
-        return;
-    };
-    let directive = |line: &str| {
-        line.split_whitespace()
-            .next()
-            .map(str::to_ascii_lowercase)
-            .unwrap_or_default()
-    };
-    let mut end = start;
-    if directive(first) == ".subckt" {
-        for (index, line) in lines.iter().enumerate().skip(start + 1) {
-            let directive = directive(line);
-            if directive.starts_with(".ends") {
-                end = index;
-                break;
-            }
-            if directive == ".lib" || directive.starts_with(".endl") {
-                break;
-            }
-            end = index;
-        }
-    } else {
-        for (index, line) in lines.iter().enumerate().skip(start + 1) {
-            let line = line.trim();
-            if line.starts_with('+') {
-                end = index;
-            } else if !(line.is_empty() || line.starts_with('*')) {
-                break;
-            }
-        }
-    }
-    skipped[start..=end].fill(true);
 }
 
 #[cfg(test)]
@@ -150,6 +111,16 @@ mod tests {
     }
 
     #[test]
+    fn a_subcircuit_never_closed_goes_up_to_the_next_one() {
+        let source = ".subckt LOST A B\nR1 A B 1k\n.subckt AMP A B\nR1 A B 1k\n.ends AMP\n\
+                      .model DZ D (IS=1n)\n";
+        assert_eq!(
+            importable(source),
+            "\n\n.subckt AMP A B\nR1 A B 1k\n.ends AMP\n.model DZ D (IS=1n)\n"
+        );
+    }
+
+    #[test]
     fn a_repeated_subcircuit_keeps_its_first_definition_in_each_section() {
         let source = ".lib TT\n.subckt AMP A B\nR1 A B 1k\n.ends AMP\n.subckt amp A B\n\
                       R1 A B 2k\n.ends amp\n.endl TT\n.lib FF\n.subckt AMP A B\nR1 A B 3k\n\
@@ -161,6 +132,21 @@ mod tests {
         );
         assert!(!kept.contains("R1 A B 2k"), "{kept}");
         assert!(kept.contains(".endl TT\n.lib FF\n"), "{kept}");
+    }
+
+    /// The reader keeps a repeated subcircuit's first definition, and what is
+    /// blanked of the second ends at its own `.ends`, not at the one of a
+    /// subcircuit defined inside it.
+    #[test]
+    fn a_repeated_subcircuit_goes_with_the_ones_defined_inside_it() {
+        let nested = |ohms: &str| {
+            format!(
+                ".subckt REG IN OUT\n.subckt REG_EN A B\nR1 A B {ohms}\n.ends REG_EN\n\
+                 X1 IN OUT REG_EN\n.ends REG\n"
+            )
+        };
+        let kept = importable(&format!("{}{}", nested("1k"), nested("2k")));
+        assert_eq!(kept, format!("{}\n\n\n\n\n\n", nested("1k")));
     }
 
     #[test]

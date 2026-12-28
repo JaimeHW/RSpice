@@ -236,8 +236,15 @@ impl ParsedSubcircuit {
     /// a value the body works out, not one an instance sets, so it is left
     /// out.
     fn adopt_body_parameter_defaults(&mut self, body: &[String]) {
+        // The parameters of a subcircuit defined inside are its own.
+        let mut depth = 0_usize;
         for card in body {
-            let Some(rest) = LibParser::directive_rest(card, ".param") else {
+            if LibParser::directive_rest(card, ".subckt").is_some() {
+                depth += 1;
+            } else if LibParser::directive_rest(card, ".ends").is_some() {
+                depth = depth.saturating_sub(1);
+            }
+            let Some(rest) = LibParser::directive_rest(card, ".param").filter(|_| depth < 2) else {
                 continue;
             };
             for (key, value) in LibParser::param_assignments(rest) {
@@ -1004,14 +1011,41 @@ struct CardReader {
     errors: Vec<ParseError>,
 }
 
+/// The subcircuit whose `.ends` is still to come. One defined inside it is
+/// part of its text and no part of the file's own.
+struct OpenSubcircuit {
+    subcircuit: ParsedSubcircuit,
+    content: Vec<String>,
+    /// How many `.subckt` cards are open, its own among them.
+    depth: usize,
+}
+
 impl CardReader {
+    /// Report `subcircuit` as one no `.ends` closes.
+    fn never_closed(&mut self, subcircuit: ParsedSubcircuit) {
+        let start_line = subcircuit.source_line.unwrap_or(0);
+        self.errors.push(ParseError {
+            message: format!(
+                ".subckt {} at line {} is not closed by .ends",
+                subcircuit.name, start_line
+            ),
+            file: subcircuit.source_file,
+            line: Some(start_line),
+            definition: Some(subcircuit.name),
+        });
+    }
+
     fn read(&mut self, cards: Vec<Card>) {
         let path_of = |file: &Option<Arc<Path>>| file.as_deref().map(Path::to_path_buf);
         let mut current_section: Option<(LibSection, Option<Arc<Path>>, usize)> = None;
-        let mut subckt_content: Option<(ParsedSubcircuit, Vec<String>)> = None;
-        // A `.subckt` whose header failed: its body is skipped through
-        // `.ends`, so none of its cards leak into the enclosing scope.
-        let mut skipping_subckt = false;
+        let mut open_subcircuit: Option<OpenSubcircuit> = None;
+        // The end of a `.subckt` that failed: its cards are skipped up to
+        // there, so none of them leak into the enclosing scope.
+        let mut skipped_to = 0_usize;
+        let texts = cards
+            .iter()
+            .map(|card| card.text.as_str())
+            .collect::<Vec<_>>();
         let mut last_comment = String::new();
         // Where the comment paragraph last grew. A card's description is the
         // whole paragraph above it, so a comment on the very next line joins
@@ -1020,9 +1054,9 @@ impl CardReader {
         // sentence that began two lines up.
         let mut comment_at: Option<(Option<Arc<Path>>, usize)> = None;
 
-        for card in cards {
+        for (index, card) in cards.iter().enumerate() {
             let line = card.text.as_str();
-            if line.is_empty() {
+            if line.is_empty() || index < skipped_to {
                 continue;
             }
 
@@ -1092,6 +1126,12 @@ impl CardReader {
 
             // Handle .subckt start
             if LibParser::directive_rest(line, ".subckt").is_some() {
+                if let Some(open) = open_subcircuit.as_mut() {
+                    open.content.push(line.to_string());
+                    open.depth += 1;
+                    continue;
+                }
+                let taken = super::extent::definition_lines(&texts, index);
                 match LibParser::parse_subckt_start(line, card.line) {
                     Ok(mut subckt) => {
                         subckt.description = if last_comment.is_empty() {
@@ -1100,7 +1140,16 @@ impl CardReader {
                             Some(last_comment.clone())
                         };
                         subckt.source_file = path_of(&card.file);
-                        subckt_content = Some((subckt, vec![line.to_string()]));
+                        if taken.closed {
+                            open_subcircuit = Some(OpenSubcircuit {
+                                subcircuit: subckt,
+                                content: vec![line.to_string()],
+                                depth: 1,
+                            });
+                        } else {
+                            self.never_closed(subckt);
+                            skipped_to = taken.lines.end;
+                        }
                     }
                     Err(message) => {
                         self.errors.push(ParseError {
@@ -1109,7 +1158,7 @@ impl CardReader {
                             line: Some(card.line),
                             definition: Some(LibParser::definition_name(line)),
                         });
-                        skipping_subckt = true;
+                        skipped_to = taken.lines.end;
                     }
                 }
                 last_comment.clear();
@@ -1117,13 +1166,20 @@ impl CardReader {
             }
 
             // Handle .ends
-            if upper.starts_with(".ENDS") {
-                skipping_subckt = false;
-                if let Some((mut subckt, mut content_lines)) = subckt_content.take() {
-                    content_lines.push(line.to_string());
-                    subckt.content = content_lines.join("\n");
+            if LibParser::directive_rest(line, ".ends").is_some() {
+                if let Some(open) = open_subcircuit.as_mut() {
+                    open.content.push(line.to_string());
+                    open.depth -= 1;
+                }
+                if let Some(OpenSubcircuit {
+                    subcircuit: mut subckt,
+                    content,
+                    ..
+                }) = open_subcircuit.take_if(|open| open.depth == 0)
+                {
+                    subckt.content = content.join("\n");
                     if subckt.parameter_defaults.is_empty() {
-                        subckt.adopt_body_parameter_defaults(&content_lines);
+                        subckt.adopt_body_parameter_defaults(&content);
                     }
 
                     let scope = match current_section.as_mut() {
@@ -1142,13 +1198,9 @@ impl CardReader {
                 continue;
             }
 
-            if skipping_subckt {
-                continue;
-            }
-
             // Inside subcircuit - collect content
-            if let Some((_, ref mut content_lines)) = subckt_content {
-                content_lines.push(line.to_string());
+            if let Some(open) = open_subcircuit.as_mut() {
+                open.content.push(line.to_string());
                 continue;
             }
 
@@ -1215,19 +1267,6 @@ impl CardReader {
                 }
                 last_comment.clear();
             }
-        }
-
-        if let Some((subckt, _)) = subckt_content {
-            let start_line = subckt.source_line.unwrap_or(0);
-            self.errors.push(ParseError {
-                message: format!(
-                    ".subckt {} at line {} is not closed by .ends",
-                    subckt.name, start_line
-                ),
-                file: subckt.source_file.clone(),
-                line: Some(start_line),
-                definition: Some(subckt.name.clone()),
-            });
         }
 
         if let Some((section, start_file, start_line)) = current_section {
@@ -2332,6 +2371,84 @@ c1 a b {local*1p}\n\
                     && error.message.to_ascii_lowercase().contains(".ends")),
             "errors should name the unterminated subcircuit: {:?}",
             result.errors
+        );
+    }
+
+    /// A subcircuit defined inside another is part of its text: the outer
+    /// one is what the file defines, with its own parameters alone. One a
+    /// section leaves open is named, and takes nothing of the next section.
+    #[test]
+    fn a_subcircuit_defined_inside_another_is_part_of_it() {
+        let mut parser = LibParser::new(".");
+        let regulator = ".SUBCKT REG IN OUT EN\n.param drop=0.2\n.SUBCKT REG_EN A B\n\
+                         .param gain=5\nR1 A B 1k\n.ENDS REG_EN\nX1 EN OUT REG_EN\n.ENDS REG";
+        let result = parser.parse_string(&format!("{regulator}\n.subckt HALF A B\n.ends HALF\n"));
+        assert!(result.is_ok(), "{:?}", result.errors);
+        let names = |subcircuits: &[ParsedSubcircuit]| {
+            subcircuits
+                .iter()
+                .map(|subcircuit| subcircuit.name.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&result.top_level_subcircuits), ["REG", "HALF"]);
+        let outer = &result.top_level_subcircuits[0];
+        assert_eq!(outer.content, regulator);
+        assert_eq!(outer.pins, ["IN", "OUT", "EN"]);
+        assert_eq!(
+            outer.parameter_defaults.keys().collect::<Vec<_>>(),
+            ["drop"]
+        );
+
+        let result = parser.parse_string(
+            ".lib tt\n.subckt LEFT A B\nR1 A B 1k\n.endl tt\n.lib ff\n.subckt AMP A B\n\
+             R1 A B 1k\n.ends AMP\n.endl ff\n",
+        );
+        assert_eq!(
+            result
+                .errors
+                .iter()
+                .map(|error| error.definition.as_deref())
+                .collect::<Vec<_>>(),
+            [Some("LEFT")],
+        );
+        assert_eq!(names(&result.sections[1].subcircuits), ["AMP"]);
+    }
+
+    /// A library in which one subcircuit has lost its `.ends` keeps every
+    /// other. Two that follow each other are each named, and their loose
+    /// cards define nothing for the file.
+    #[test]
+    fn a_subcircuit_never_closed_costs_the_library_no_other() {
+        let mut parser = LibParser::new(".");
+        let result = parser.parse_string(
+            ".subckt FIRST A B\nR1 A B 1k\n.ends FIRST\n.subckt LOST A B\n.model DX D (IS=1n)\n\
+             .subckt GONE A B\n.model DY D (IS=1n)\n.subckt OUTER A B\n.subckt INNER A B\n\
+             .ends INNER\nX1 A B INNER\n.ends OUTER\n.model DZ D (IS=1n)\n.subckt LAST A B\n\
+             R1 A B 1k\n.ends LAST\n",
+        );
+        assert_eq!(
+            result
+                .errors
+                .iter()
+                .map(|error| (error.definition.as_deref(), error.line))
+                .collect::<Vec<_>>(),
+            [(Some("LOST"), Some(4)), (Some("GONE"), Some(6))],
+        );
+        assert_eq!(
+            result
+                .top_level_subcircuits
+                .iter()
+                .map(|subcircuit| (subcircuit.name.as_str(), subcircuit.content.lines().count()))
+                .collect::<Vec<_>>(),
+            [("FIRST", 3), ("OUTER", 5), ("LAST", 3)],
+        );
+        assert_eq!(
+            result
+                .top_level_models
+                .iter()
+                .map(|model| model.name.as_str())
+                .collect::<Vec<_>>(),
+            ["DZ"],
         );
     }
 

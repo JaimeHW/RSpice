@@ -7,6 +7,8 @@
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
+use super::extent::subcircuit_lines;
+
 /// A vendor encryption scheme, named by the marker that opens it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EncryptionScheme {
@@ -150,18 +152,17 @@ fn closes_subcircuit(line: &str) -> bool {
 
 /// Blank every encrypted region in `content` and report each one.
 ///
-/// A region inside a `.subckt` takes the whole definition with it, header
-/// to `.ends`, so a body the parser cannot see never imports as an empty
-/// subcircuit. Line count and line numbers are preserved.
+/// A region inside a `.subckt` takes the whole definition with it, as
+/// [`subcircuit_lines`] reads its extent, so a body the parser cannot see
+/// never imports as an empty subcircuit. Line count and line numbers are
+/// preserved.
 pub(crate) fn excise_encrypted<'a>(
     content: &'a str,
     file: Option<&Path>,
 ) -> (Cow<'a, str>, Vec<EncryptedDefinition>) {
     let lines: Vec<&str> = content.lines().collect();
     let mut blank = vec![false; lines.len()];
-    let mut found = Vec::new();
-    // The open subcircuit: name, header index, and whether a region opened in it.
-    let mut open_subckt: Option<(&str, usize, Option<EncryptionScheme>)> = None;
+    let mut regions = Vec::new();
     let mut seen_text = false;
     let mut index = 0;
     while index < lines.len() {
@@ -179,48 +180,52 @@ pub(crate) fn excise_encrypted<'a>(
                 index = last + 1;
                 continue;
             }
-            match open_subckt.as_mut() {
-                Some((_, _, region)) => *region = region.or(Some(scheme)),
-                None => found.push(EncryptedDefinition {
-                    name: None,
-                    scheme,
-                    file: file.map(Path::to_path_buf),
-                    line: index + 1,
-                }),
-            }
-            blank[index..=last].iter_mut().for_each(|line| *line = true);
+            regions.push((index, scheme));
+            blank[index..=last].fill(true);
             index = last + 1;
             continue;
         }
-        if let Some(name) = subcircuit_header(line) {
-            open_subckt = Some((name, index, None));
-        } else if closes_subcircuit(line)
-            && let Some((name, start, region)) = open_subckt.take()
-            && let Some(scheme) = region
-        {
-            found.push(EncryptedDefinition {
-                name: Some(name.to_owned()),
-                scheme,
-                file: file.map(Path::to_path_buf),
-                line: start + 1,
-            });
-            blank[start..=index]
-                .iter_mut()
-                .for_each(|line| *line = true);
-        }
         index += 1;
     }
-    if let Some((name, start, Some(scheme))) = open_subckt {
+    if regions.is_empty() {
+        return (Cow::Borrowed(content), Vec::new());
+    }
+    let mut definitions = Vec::new();
+    index = 0;
+    while index < lines.len() {
+        let Some(name) = subcircuit_header(lines[index]) else {
+            index += 1;
+            continue;
+        };
+        let taken = subcircuit_lines(
+            &lines,
+            index,
+            |line| subcircuit_header(line).is_some(),
+            closes_subcircuit,
+        )
+        .lines;
+        index = taken.end;
+        definitions.push((name, taken));
+    }
+    let mut found = Vec::<EncryptedDefinition>::new();
+    for (region, scheme) in regions {
+        let place = definitions.partition_point(|(_, taken)| taken.end <= region);
+        let within = definitions
+            .get(place)
+            .filter(|(_, taken)| taken.contains(&region));
+        let line = within.map_or(region, |(_, taken)| taken.start) + 1;
+        if found.last().is_some_and(|last| last.line == line) {
+            continue;
+        }
+        if let Some((_, taken)) = within {
+            blank[taken.clone()].fill(true);
+        }
         found.push(EncryptedDefinition {
-            name: Some(name.to_owned()),
+            name: within.map(|(name, _)| (*name).to_owned()),
             scheme,
             file: file.map(Path::to_path_buf),
-            line: start + 1,
+            line,
         });
-        blank[start..].iter_mut().for_each(|line| *line = true);
-    }
-    if found.is_empty() {
-        return (Cow::Borrowed(content), found);
     }
     let mut kept = String::with_capacity(content.len());
     for (line, blanked) in lines.iter().zip(blank) {
@@ -258,6 +263,25 @@ mod tests {
             found[0].message(),
             "Subcircuit SEALED is an HSPICE/QSPICE protected block (.prot), which RSpice cannot \
              read; ask the vendor for an unencrypted SPICE or Verilog-A model."
+        );
+    }
+
+    #[test]
+    fn a_subcircuit_never_closed_leaves_a_later_protected_one_its_own() {
+        let source = ".subckt LOST A B\nR1 A B 1k\n.subckt SEALED A B C\n.prot\n\
+                      Qx7Zr0PdLm2Nb8Vt4Kc1Hs6Yw3Fg9\nJq5Ue0Xa7Ri2Ob4Mn8Wk1Sd6Tl3Cv\n.unprot\n\
+                      .ends SEALED\n.subckt OPEN A B\nR1 A B 1k\n.ends OPEN\n";
+        let (kept, found) = excise(source);
+        assert_eq!(
+            found
+                .iter()
+                .map(|definition| (definition.name.as_deref(), definition.line))
+                .collect::<Vec<_>>(),
+            [(Some("SEALED"), 3)]
+        );
+        assert_eq!(
+            kept,
+            ".subckt LOST A B\nR1 A B 1k\n\n\n\n\n\n\n.subckt OPEN A B\nR1 A B 1k\n.ends OPEN\n"
         );
     }
 
