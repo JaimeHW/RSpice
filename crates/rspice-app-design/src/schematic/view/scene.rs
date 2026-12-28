@@ -11,8 +11,8 @@ use super::{
 };
 use crate::state::bus_notations;
 use crate::state::{
-    CrossProbeIndex, Point, SchematicAnnotationVisibility, SchematicBackAnnotationContent,
-    SchematicNetHighlighting, SheetCatalog, Tool,
+    CrossProbeIndex, Point, RunChanges, SchematicAnnotationVisibility,
+    SchematicBackAnnotationContent, SchematicNetHighlighting, SheetCatalog, Tool,
 };
 use crate::workbench::app_state::Model;
 use egui::{Painter, Rect};
@@ -1015,18 +1015,22 @@ fn run_map_answers_for_tab(state: &CanvasFacts<'_>) -> bool {
         })
 }
 
-/// Whether the drawing in front, or a Verilog-A module the run compiled,
-/// changed since the run whose operating point the canvas shows. Its badges
+/// Whether the circuit, or a model it uses, changed since the run whose
+/// operating point the canvas shows, as Results and Verify say it; for a run
+/// that cannot say, whether the drawing in front did. Its badges
 /// then stay, dimmed, on the nets the drawing still has, until the next run
 /// replaces them, as Virtuoso and ADS keep their annotations until the
 /// design is simulated again.
 pub(super) fn operating_point_is_stale(state: &CanvasFacts<'_>) -> bool {
     let map = &state.model.simulation.source.cross_probe;
     let view = &state.model.workspace.content.active_view;
-    map.captured_topology_of(view)
-        .is_some_and(|captured| captured != state.model.schematic.topology_version())
-        || (map.captured_topology_of(view).is_some()
-            && state.model.veriloga_changed_since_shown_run())
+    let Some(captured) = map.captured_topology_of(view) else {
+        return false;
+    };
+    state.model.shown_run_changes().map_or_else(
+        || captured != state.model.schematic.topology_version(),
+        RunChanges::of_the_design,
+    )
 }
 
 /// The selected run's transient: the selected analysis when it is one, else
