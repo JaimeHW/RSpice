@@ -368,6 +368,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     IntegralCastTarget::Integer => (32, true),
                     IntegralCastTarget::Time => (64, false),
                     IntegralCastTarget::TwoStateElement => (operand.width, false),
+                    IntegralCastTarget::SignedMember => (operand.width, true),
                     IntegralCastTarget::Signing(signed) => (operand.width.max(1), *signed),
                     IntegralCastTarget::Width(width) => bits::named_cast(lowerer, width)
                         .map_or_else(

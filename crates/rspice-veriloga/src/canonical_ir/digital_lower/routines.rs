@@ -12,8 +12,7 @@ use super::super::digital::{
 };
 use super::*;
 use crate::ast::{
-    DigitalExpr, DigitalRoutineType, DigitalRoutineValueKind, DigitalTaskEnable, IntegralCastExpr,
-    IntegralCastTarget, PortDirection,
+    DigitalExpr, DigitalRoutineType, DigitalRoutineValueKind, DigitalTaskEnable, PortDirection,
 };
 use crate::semantic::AnalyzedDigitalRoutine;
 use std::collections::BTreeMap;
@@ -1064,16 +1063,13 @@ impl ProcessLowerer<'_> {
         if !capture {
             return Some(self.routine_argument(block, shape, argument));
         }
-        // Retain two-state element conversion before formal conversion.
+        // A captured coordinate replaces only the selector. Restore the
+        // element's declared type before conversion to the formal.
         let mut read = target.read_expression();
         if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = argument
-            && matches!(cast.target, IntegralCastTarget::TwoStateElement)
+            && cast.target.is_storage_view()
         {
-            read = Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-                target: IntegralCastTarget::TwoStateElement,
-                operand: Box::new(read),
-                ..*cast
-            }));
+            read = cast.target.clone().apply(read);
         }
         Some(self.routine_argument(block, shape, &read))
     }

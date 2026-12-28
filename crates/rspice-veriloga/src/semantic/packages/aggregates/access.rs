@@ -42,6 +42,7 @@ impl<'a> Access<'a> {
             return Ok(None);
         };
         let object_width = layout.bounds.width();
+        let storage_two_state = layout.two_state;
         let mut offset = match (
             arrays.get(&first.name),
             r.scopes.first().and_then(|s| s.index),
@@ -75,7 +76,7 @@ impl<'a> Access<'a> {
                         segment.span,
                     )
                 })?;
-            coerce = field.data.two_state && !layout.two_state;
+            coerce = field.data.two_state && !storage_two_state;
             layout = &field.data;
             offset += field.offset;
         }
@@ -122,7 +123,7 @@ impl<'a> Access<'a> {
         } else if let DigitalLValue::BitSelect { name, .. } = target
             && self.fields.get(name).is_some_and(|f| f.coerce)
         {
-            *value = two_state_bit(value.clone());
+            *value = IntegralCastTarget::Integral(SvIntegralType::Bit).apply(value.clone());
         }
     }
     pub(crate) fn initializer(&self, name: &SmolStr, value: &mut Expression) {
@@ -179,14 +180,14 @@ impl<'a> Access<'a> {
         let Some(field) = self.fields.get(name) else {
             return;
         };
-        let cast = matches!(select, Select::Whole) && (field.layout.signed || field.coerce);
+        let signed = matches!(select, Select::Whole) && field.layout.signed;
         let bit = matches!(select, Select::Bit(_)) && field.layout.two_state;
         if let Some(target) = self.check(field.target(&self.shapes, select, span)) {
             let read = target.read_expression();
-            *expr = if cast {
-                field.layout.cast(read)
+            *expr = if signed {
+                IntegralCastTarget::SignedMember.apply(read)
             } else if bit {
-                two_state_bit(read)
+                IntegralCastTarget::TwoStateElement.apply(read)
             } else {
                 read
             };
@@ -220,16 +221,6 @@ enum Select<'a> {
     Bit(&'a Expression),
     Part(&'a Expression, &'a Expression),
     Indexed(&'a IndexedPartSelectExpr),
-}
-
-fn two_state_bit(value: Expression) -> Expression {
-    let span = value.span();
-    Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-        target: IntegralCastTarget::Integral(SvIntegralType::Bit),
-        signing: None,
-        operand: Box::new(value),
-        span,
-    }))
 }
 
 impl Field<'_> {
@@ -277,7 +268,14 @@ impl Field<'_> {
             Ok(i64::from(self.offset) + bounds.checked_position_of(i).unwrap())
         };
         let (msb, lsb) = match select {
+            // Keep conversion on the target itself for updates and routine
+            // copy-back, including members nested under a two-state field.
+            Select::Whole if self.coerce => {
+                let base = number(bounds.msb.min(bounds.lsb), span);
+                return Ok(self.indexed_target(&base, bounds.width().into(), true, span));
+            }
             Select::Whole => (index(bounds.msb)?, index(bounds.lsb)?),
+            Select::Bit(bit) if self.coerce => return Ok(self.indexed_target(bit, 1, true, span)),
             Select::Bit(bit) => {
                 let Ok(n) = shapes.integer(bit).and_then(index) else {
                     return Ok(self.indexed_target(bit, 1, true, span));

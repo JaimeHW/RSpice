@@ -53,24 +53,34 @@ impl Member {
     }
 
     fn read(&self, span: Span) -> Expression {
-        let raw = self.target(span).read_expression();
+        // Direct assignments already convert through encode(). A member
+        // used as an expression can also become a routine copy-back target.
+        let raw = if self.field.kind == PackedKind::TwoState && self.index.is_none() {
+            let width = self.field.width().expect("validated member");
+            Expression::Digital(DigitalExpr::IndexedPartSelect(IndexedPartSelectExpr {
+                name: self.object.clone(),
+                member: Some(Box::new(IndexedPartMember {
+                    bounds: (i64::from(width - 1), 0),
+                    offset: IndexedPartOrigin::Fixed(self.field.offset),
+                    coerce: true,
+                })),
+                indices: Vec::new(),
+                base: Box::new(number(0, span)),
+                width: Box::new(number(width.into(), span)),
+                ascending: true,
+                span,
+            }))
+        } else {
+            self.target(span).read_expression()
+        };
         if self.field.kind == PackedKind::Real {
             real_conversion("$bitstoreal", raw)
         } else if self.field.signed {
-            cast(IntegralCastTarget::Signing(true), raw)
+            IntegralCastTarget::SignedMember.apply(raw)
         } else {
             raw
         }
     }
-}
-
-fn cast(target: IntegralCastTarget, value: Expression) -> Expression {
-    Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-        target,
-        span: value.span(),
-        signing: None,
-        operand: Box::new(value),
-    }))
 }
 
 fn real_conversion(name: &'static str, value: Expression) -> Expression {
@@ -87,9 +97,9 @@ fn encode(field: &PackedField, value: Expression) -> Expression {
     }
     let width = field.width().expect("validated member");
     let size = Box::new(number(width.into(), value.span()));
-    let bits = cast(IntegralCastTarget::Width(size), value);
+    let bits = IntegralCastTarget::Width(size).apply(value);
     if field.kind == PackedKind::TwoState {
-        cast(IntegralCastTarget::TwoStateElement, bits)
+        IntegralCastTarget::TwoStateElement.apply(bits)
     } else {
         bits
     }

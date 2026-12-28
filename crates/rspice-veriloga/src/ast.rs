@@ -3443,8 +3443,26 @@ pub enum IntegralCastTarget {
     Signing(bool),
     /// Read one element of a packed two-state array, retaining its full width.
     TwoStateElement,
+    /// A member read retains the signedness of its declaration after
+    /// flattening to an unsigned slice. The selected storage is writable.
+    SignedMember,
     /// A constant positive size. Keep the operand's signedness.
     Width(Box<Expression>),
+}
+
+impl IntegralCastTarget {
+    pub(crate) fn is_storage_view(&self) -> bool {
+        matches!(self, Self::TwoStateElement | Self::SignedMember)
+    }
+
+    pub(crate) fn apply(self, value: Expression) -> Expression {
+        Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
+            target: self,
+            span: value.span(),
+            signing: None,
+            operand: Box::new(value),
+        }))
+    }
 }
 
 /// `reg [msb:lsb] q;`

@@ -411,6 +411,86 @@ fn nested_union_member_updates_evaluate_both_subscripts_once() {
 }
 
 #[test]
+fn signed_member_updates_and_inout_keep_the_element_type_and_capture_indices_once() {
+    let source = r#"module m;
+        typedef struct packed {logic tag; logic signed [3:0] delta;} pair_t;
+        pair_t slots[2];
+        logic [7:0] pre, old, arg, saved, calls;
+        function automatic int pick();
+            calls=calls+1;
+            return 1;
+        endfunction
+        function automatic logic [7:0] bump(inout logic signed [7:0] value);
+            bump=value;
+            value=value+2;
+        endfunction
+        initial begin
+            calls=0; slots[1]='0; slots[1].delta=-3;
+            pre=++slots[pick()].delta;
+            old=slots[pick()].delta++;
+            arg=bump(slots[pick()].delta);
+            saved=slots[1].delta;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["pre", "old", "arg", "saved", "calls"]),
+        ["11111110", "11111110", "11111111", "00000001", "00000011"]
+    );
+}
+
+#[test]
+fn output_copies_and_steps_keep_member_state_conversions() {
+    let source = r#"module m;
+        typedef struct packed {bit signed [0:3] field;} inner_t;
+        typedef struct packed {logic tag; inner_t data;} packet_t;
+        typedef struct {logic tag; bit signed [3:0] field;} record_t;
+        packet_t pkt;
+        record_t rec;
+        logic [7:0] pre, packed_value, record_value;
+        logic old;
+        task automatic put(output logic [3:0] value);
+            value=4'b1xz1;
+        endtask
+        initial begin
+            pkt='x; rec='{1'b0,4'b0000};
+            pre=++pkt.data.field;
+            put(pkt.data.field);
+            packed_value=pkt.data.field;
+            old=pkt.data.field[1]++;
+            put(rec.field);
+            record_value=rec.field;
+            rec.field++;
+            rec.field+=1;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(
+            source,
+            ["pre", "packed_value", "record_value", "old", "pkt", "rec"]
+        ),
+        ["00000001", "11111001", "11111001", "0", "x1101", "01011"]
+    );
+}
+
+#[test]
+fn explicit_casts_of_members_still_cannot_be_written() {
+    for statement in ["v=++signed'(q.d);", "put(bit'(q.d));", "put(4'(q.d));"] {
+        let src = format!(
+            "module m; typedef struct packed {{logic signed [3:0] d;}} t;
+            t q; logic[3:0] v; task automatic put(output logic[3:0] arg); arg=2; endtask
+            initial begin {statement} end endmodule"
+        );
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), src)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
 fn two_state_member_bit_selects_convert_on_read_and_write() {
     let source = r#"module m;
         typedef struct packed {logic hi; bit [7:4] field; logic lo;} packet_t;
