@@ -19,7 +19,7 @@ use super::readout::{READOUT_ABSENT, ReadoutRow};
 use super::{LaneTraceKind, StripModel, UnitPane, stable_hash};
 use crate::derived::DerivedSeries;
 use rspice_ui_kit::plot::CursorPair;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 /// A lane row's identity in a strip's layout.
@@ -328,14 +328,26 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
     let Some(layout) = layout else {
         return natural;
     };
-    let mut ordered = Vec::with_capacity(natural.len());
-    for key in &layout.order {
-        if let Some(index) = natural.iter().position(|spec| spec.key() == *key) {
-            ordered.push(natural.remove(index));
+    // The common case needs neither allocation nor moving rows. Compare borrowed
+    // keys so repeated layout and paint passes never clone names to check order.
+    fn row_key(row: &LaneSpec) -> (bool, &str) {
+        match row {
+            LaneSpec::Logic { signal, .. } => (false, signal.as_str()),
+            LaneSpec::Bus { label, .. } => (true, label.as_str()),
         }
     }
-    ordered.extend(natural);
-    ordered
+    let saved = layout.order.iter().map(|key| match key {
+        LaneKey::Signal(signal) => (false, signal.as_str()),
+        LaneKey::Bus(label) => (true, label.as_str()),
+    });
+    if layout.order.is_empty() || natural.iter().map(row_key).eq(saved.clone()) {
+        return natural;
+    }
+    // A stable sort keeps newly plotted lanes in their original order. Removing
+    // one row at a time from the front shifted the entire remaining stack.
+    let positions: HashMap<_, _> = saved.zip(0..layout.order.len()).rev().collect();
+    natural.sort_by_cached_key(|row| positions.get(&row_key(row)).copied().unwrap_or(usize::MAX));
+    natural
 }
 
 /// Height of a lane stack of `specs`.
