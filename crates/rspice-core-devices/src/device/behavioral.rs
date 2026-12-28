@@ -3485,6 +3485,36 @@ impl BehavioralSources {
         time: Value,
         (scratch, independent): (&mut BehavioralRhs, impl FnOnce(&mut [Value])),
     ) -> Result<(), BehavioralEvaluationError> {
+        self.stamp_system_with_row_finish::<CORRECTION, MIXED>(
+            matrix,
+            rhs,
+            solution,
+            num_nodes,
+            time,
+            (
+                scratch,
+                independent,
+                |_: usize, sum: &mut Value, error: Value| *sum += error,
+            ),
+        )
+    }
+
+    /// Retain the final rounding error when a later source family also
+    /// contributes to a shared current row.
+    #[doc(hidden)]
+    pub fn stamp_system_with_row_finish<const CORRECTION: bool, const MIXED: bool>(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        num_nodes: usize,
+        time: Value,
+        (scratch, independent, mut finish): (
+            &mut BehavioralRhs,
+            impl FnOnce(&mut [Value]),
+            impl FnMut(usize, &mut Value, Value),
+        ),
+    ) -> Result<(), BehavioralEvaluationError> {
         for vs in &mut self.voltage_sources {
             vs.stamp_voltage::<CORRECTION>(matrix, rhs, solution, num_nodes, time)?;
         }
@@ -3523,7 +3553,7 @@ impl BehavioralSources {
         }
         independent(rhs);
         for (&row, &error) in incidence.shared.iter().zip(errors.iter()) {
-            rhs[row] += error;
+            finish(row, &mut rhs[row], error);
             if !rhs[row].is_finite() {
                 let cs = currents
                     .iter()

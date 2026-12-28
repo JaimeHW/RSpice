@@ -3082,7 +3082,7 @@ impl CurrentSources {
 
     /// Fold the correction into each shared row and carry only what that
     /// final addition lost, in case a later module cancels the high part.
-    pub(in crate::circuit) fn stamp_with_roundoff(
+    pub(crate) fn stamp_with_roundoff(
         &self,
         rhs: &mut [Value],
         current: impl Fn(usize) -> Value,

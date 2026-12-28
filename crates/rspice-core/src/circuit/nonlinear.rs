@@ -2215,7 +2215,52 @@ impl CircuitData {
     }
 
     pub(crate) fn has_current_mix(&self) -> bool {
-        !self.behavioral_sources.current_sources.is_empty() && !self.current_sources.is_empty()
+        !self.behavioral_sources.current_sources.is_empty()
+            && !self.current_sources.is_empty()
+            && !self.shares_module_rows()
+    }
+
+    /// A prescribed B current can join the same absolute load as runtime
+    /// modules. Solution-dependent B currents retain their physical
+    /// correction path and its deferred independent sources.
+    fn shares_module_rows(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        if self.has_veriloga_devices() || self.has_mixed_signal_hosts() {
+            return !self.behavioral_sources.current_sources.is_empty()
+                && !self.behavioral_sources.has_solution_dependent_sources();
+        }
+        false
+    }
+
+    pub(crate) fn stamp_bias_with_tails(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        currents: Option<BiasCurrents>,
+        tails: &mut StampRemainders,
+    ) -> Result<(), StampError> {
+        if !self.shares_module_rows() {
+            return self.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents);
+        }
+        // Independent currents have already entered these rows. Every B
+        // terminal can be shared, even a lone current source's.
+        debug_assert!(currents.is_none());
+        self.behavioral_sources
+            .stamp_system_with_row_finish::<false, true>(
+                matrix,
+                rhs,
+                solution,
+                self.num_nodes,
+                time,
+                (
+                    &mut self.behavioral_rhs,
+                    |_: &mut [Value]| {},
+                    |row, sum: &mut Value, error| tails.add(row, sum, error),
+                ),
+            )
+            .map_err(behavioral_stamp_error)
     }
 
     pub(crate) fn has_linear_dc_current_mix(&self) -> bool {
@@ -2360,9 +2405,9 @@ impl CircuitData {
         solution: &[Value],
         time: Value,
         analysis: crate::xspice::AnalysisType,
-        currents: Option<BiasCurrents>,
+        (currents, tails): (Option<BiasCurrents>, &mut StampRemainders),
     ) -> Result<(), StampError> {
-        self.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents)?;
+        self.stamp_bias_with_tails(matrix, rhs, solution, time, currents, tails)?;
         self.stamp_generated_veriloga_companions(
             matrix,
             rhs,

@@ -233,7 +233,7 @@ impl Engine {
             &mut tails,
         )?;
         if !defer_physical {
-            circuit.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents)?;
+            circuit.stamp_bias_with_tails(matrix, rhs, solution, time, currents, &mut tails)?;
         }
         if !defer_physical || !self.generated_rows_are_physical(circuit) {
             circuit.stamp_generated_veriloga_companions(

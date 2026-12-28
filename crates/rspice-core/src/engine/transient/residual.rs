@@ -665,12 +665,13 @@ impl Engine {
                 &mut tails,
             )?;
             if !behavioral_physical {
-                circuit.stamp_bias_sources::<false>(
+                circuit.stamp_bias_with_tails(
                     matrix,
                     rhs,
                     solution,
                     time,
                     currents.take(),
+                    &mut tails,
                 )?;
             }
             if !generated_physical {
@@ -865,8 +866,7 @@ impl Engine {
             solution,
             time,
             baseline_diag_gmin,
-            SourceTimeSide::Published,
-            None,
+            (SourceTimeSide::Published, None),
         )
     }
 
@@ -877,8 +877,7 @@ impl Engine {
         solution: &[Value],
         time: Value,
         baseline_diag_gmin: Value,
-        side: SourceTimeSide,
-        mixed: Option<crate::circuit::MixedStatic>,
+        (side, mixed): (SourceTimeSide, Option<crate::circuit::MixedStatic>),
     ) -> Result<Vec<Value>, SimulationError> {
         circuit.update_bjt_static_linearizations(solution);
         circuit.update_b3soi_static_linearizations(solution);
@@ -904,7 +903,16 @@ impl Engine {
                 |br_ordinal| num_nodes + br_ordinal,
                 side,
             );
-            let mut currents = circuit.stamp_transient_currents(probe_rhs, time, side);
+            // The trial temporarily owns the mixed hosts. Their static
+            // rows still need the independent sources' low parts even
+            // though the circuit itself sees no hosts during acceptance.
+            let mut currents = if mixed.is_some() && !circuit.has_current_mix() {
+                circuit.current_sources.stamp_with_roundoff(probe_rhs, |i| {
+                    circuit.current_sources.value_at_time_on_side(i, time, side)
+                })
+            } else {
+                circuit.stamp_transient_currents(probe_rhs, time, side)
+            };
             let mut tails = crate::circuit::BiasCurrents::take_roundoff(&mut currents);
             // Subtract the mixed residual on the RHS before forming A*x-b.
             // Adding it afterwards loses both small currents and the action
@@ -940,8 +948,8 @@ impl Engine {
                         )?;
                     }
                 } else if generated_physical {
-                    circuit.stamp_bias_sources::<false>(
-                        probe, probe_rhs, solution, time, currents.take(),
+                    circuit.stamp_bias_with_tails(
+                        probe, probe_rhs, solution, time, currents.take(), &mut tails,
                     )?;
                 } else {
                     circuit
@@ -951,7 +959,7 @@ impl Engine {
                             solution,
                             time,
                             crate::xspice::AnalysisType::Transient,
-                            currents.take(),
+                            (currents.take(), &mut tails),
                         )
                         .map_err(SimulationError::from)?;
                 }

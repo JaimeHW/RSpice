@@ -146,8 +146,7 @@ impl Engine {
                             solution,
                             time,
                             baseline_diag_gmin,
-                            side,
-                            mixed_static,
+                            (side, mixed_static),
                         )
                     } else {
                         self.capture_xyce_static_residual(

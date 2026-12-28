@@ -6562,11 +6562,12 @@ endmodule"#,
         }
         // Rotate the small source through plain, analog and mixed
         // instances. A family's partial sum alone can round to 1e20.
+        let [first, second, third] = amps;
         deck += &format!(
-            "Rc c 0 1k\nIc 0 c {}\nXc c steady amp={}\nXch c held amp={}\n\
-             Rd d 0 1k\nId 0 d {}\nId2 0 d {}\nXd d held amp={}\n\
-             Re e 0 1k\nXe e steady amp={}\nXe2 e steady amp={}\nIe 0 e {}\n",
-            amps[0], amps[1], amps[2], amps[0], amps[1], amps[2], amps[0], amps[1], amps[2]
+            "Rc c 0 1k\nIc 0 c {first}\nXc c steady amp={second}\nXch c held amp={third}\n\
+             Rd d 0 1k\nId 0 d {first}\nId2 0 d {second}\nXd d held amp={third}\n\
+             Re e 0 1k\nXe e steady amp={first}\nXe2 e steady amp={second}\nIe 0 e {third}\n\
+             Rf f 0 1k\nBf 0 f I={first}\nXf f steady amp={second}\nXfh f held amp={third}\n",
         );
         deck += ".options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n";
         let trace = xyce_edge_replay(&deck);
@@ -6576,6 +6577,7 @@ endmodule"#,
             ("c", false),
             ("d", false),
             ("e", false),
+            ("f", false),
         ] {
             let v = trace
                 .try_voltage_waveform(trace.node_index_named(node).unwrap())
@@ -6589,6 +6591,18 @@ endmodule"#,
             }
         }
     }
+    // With no pure analog instances, the mixed trial owns all the
+    // modules while the accepted static history is assembled.
+    let deck = format!(
+        "* mixed hosts only\n.va \"{}\"\nI1 0 c 1m\nI2 0 c 1e20\nX1 c held amp=-1e20\nRc c 0 1k\n\
+        X2 b switched amp=1m\nRb b 0 1k\n.options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n",
+        models.deck_path()
+    );
+    let trace = xyce_edge_replay(&deck);
+    let v = trace
+        .try_voltage_waveform(trace.node_index_named("c").unwrap())
+        .unwrap();
+    assert!(v.iter().all(|value| (value - 1.0).abs() < 1e-8));
 }
 
 /// A stepped drive also moves its resistive tap instantaneously. The RC and

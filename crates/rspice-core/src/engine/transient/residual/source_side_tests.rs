@@ -111,8 +111,7 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
                     &solution,
                     1.0,
                     0.0,
-                    side,
-                    None,
+                    (side, None),
                 )
                 .unwrap();
             assert!(physical.iter().all(|r| r.abs() < 1e-12));
@@ -145,8 +144,7 @@ fn source_event_sides_solve_and_prove_distinct_analog_equilibria() {
                     &solution,
                     1.0,
                     0.0,
-                    ctx.source_time_side,
-                    None,
+                    (ctx.source_time_side, None),
                 )
                 .unwrap();
             assert!((opposite[branch].abs() - 4.0).abs() < 1e-12);
