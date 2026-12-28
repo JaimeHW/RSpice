@@ -2371,6 +2371,9 @@ impl Parser<'_> {
     /// `lvalue = expr;` or `lvalue <= expr;`, and the IEEE 1800-2017 section
     /// 11.4 statement forms `lvalue op= expr;`, `lvalue++;` and `lvalue--;`.
     fn parse_digital_assignment(&mut self) -> Result<DigitalStatement, ParseError> {
+        if let Some(drive) = self.clock_drive()? {
+            return Ok(drive);
+        }
         let assignment_start = self.current_span();
         let target = self.parse_digital_lvalue()?;
         if let Some(assign) = self.parse_assignment_operator_tail(&target, assignment_start)? {

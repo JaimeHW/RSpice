@@ -85,7 +85,7 @@ pub struct Parser<'a> {
     /// See [`SourceFile::ignored_directives`].
     ignored_directives: Vec<(SmolStr, Span)>,
     binds: Vec<BindDirective>,
-    clockvars: std::collections::HashMap<(SmolStr, SmolStr), SmolStr>,
+    clockvars: std::collections::HashMap<(SmolStr, SmolStr), clocking::Clockvar>,
     /// The `` `unconnected_drive `` in force; see [`Module::unconnected_drive`].
     unconnected_drive: Option<bool>,
     /// Which value of a `min : typ : max` expression to keep.

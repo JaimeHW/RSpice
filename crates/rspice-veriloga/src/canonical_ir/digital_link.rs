@@ -841,6 +841,18 @@ pub fn link_digital_plans(
         for block in &source.clocking {
             let mut block = block.clone();
             block.remap(&layout.map.signals);
+            // The source plan already rounded to module precision. Its ticks
+            // may be coarser than those of another linked instance.
+            if source.timing.precision_exponent != plan.timing.precision_exponent {
+                let shift = source.timing.precision_exponent - plan.timing.precision_exponent;
+                let scale = 10_u64.pow(shift as u32);
+                for output in &mut block.outputs {
+                    output.skew = output
+                        .skew
+                        .checked_mul(scale)
+                        .ok_or_else(|| error("clocking skew exceeds the linked time range"))?;
+                }
+            }
             plan.clocking.push(block);
         }
         for property in &source.properties {

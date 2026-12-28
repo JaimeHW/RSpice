@@ -528,6 +528,7 @@ fn lower_with_analog_variables(
             .iter()
             .flat_map(AnalyzedDigitalSignal::elaboration_expressions)
             .chain(digital.paths.iter().flat_map(|path| &path.delays))
+            .chain(digital.clocking.iter().flat_map(clocking::skews))
             .chain(digital.timing_checks.iter().flat_map(check_constants)),
     )?;
     let instance_constants = digital
@@ -545,6 +546,7 @@ fn lower_with_analog_variables(
                     .iter()
                     .flat_map(|signal| signal.declared.elaboration_expressions())
                     .chain(instance.paths.iter().flat_map(|path| &path.delays))
+                    .chain(instance.clocking.iter().flat_map(clocking::skews))
                     .chain(instance.timing_checks.iter().flat_map(check_constants)),
             )
         })
@@ -921,6 +923,7 @@ fn lower_with_analog_variables(
     let mut timing_checks = Vec::new();
     let mut properties = Vec::new();
     let mut clocking = Vec::new();
+    let mut clock_targets = std::collections::BTreeSet::new();
     let mut timing_sites = Vec::new();
     let frames = std::iter::once((
         (&digital.paths, &digital.timing_checks, ""),
@@ -960,7 +963,17 @@ fn lower_with_analog_variables(
             &digital.instances[frame - 1].clocking
         };
         for block in blocks {
-            clocking.push(clocking::lower(block, scope, &signals).map_err(|error| vec![error])?);
+            clocking.push(
+                clocking::lower(
+                    block,
+                    scope,
+                    &signals,
+                    constants,
+                    timing.precision_exponent,
+                    &mut clock_targets,
+                )
+                .map_err(|error| vec![error])?,
+            );
         }
         let declarations = if frame == 0 {
             &digital.properties

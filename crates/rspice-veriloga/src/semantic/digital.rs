@@ -1032,9 +1032,9 @@ impl SemanticAnalyzer {
             .map(|(position, signal)| (signal.name.clone(), position))
             .collect();
 
-        // Clockvars have the type of the instance's sampled expression.
+        // Clockvars have the type of the instance's sampled or driven signal.
         // Shape them before checking selections and expression sizing.
-        for input in module.clocking.iter().flat_map(|block| &block.inputs) {
+        for input in module.clocking.iter().flat_map(|block| &block.signals) {
             let (Some(&source), Some(&storage)) =
                 (index.get(&input.source.name), index.get(&input.storage))
             else {
@@ -1048,7 +1048,7 @@ impl SemanticAnalyzer {
             {
                 self.record_error_at(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "clocking input `{}` must be a simple packed integral signal",
+                        "clocking signal `{}` must be a simple packed integral signal",
                         input.source.name
                     )),
                     input.source.span,

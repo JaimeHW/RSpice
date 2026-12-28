@@ -638,7 +638,7 @@ impl<'a> Writers<'a> {
             .plan
             .clocking
             .iter()
-            .flat_map(|block| block.storage())
+            .flat_map(|block| block.read_only())
             .collect();
         for (prefix, writer) in self.claims {
             if !read_only.is_empty() && read_only.range(prefix.first..=prefix.last).next().is_some()
@@ -700,6 +700,14 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> IrValidationResult {
     // section 6.8). Only an explicit initial block is a competing process.
     for process in &plan.processes {
         writers.walk(Writer::process(process), &process.function)?;
+    }
+    for output in plan.clocking.iter().flat_map(|block| &block.outputs) {
+        if let Some(proxy) = plan.signal(output.storage) {
+            writers.claim(
+                WritePrefix::whole(plan, output.target),
+                Writer::ordinary("clocking output", proxy.span),
+            );
+        }
     }
     for property in &plan.properties {
         if let super::digital_properties::PropertyFailure::Assign(id, _) = property.failure {

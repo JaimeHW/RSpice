@@ -1046,7 +1046,15 @@ impl DigitalHost {
             }
         }
         for updates in self.delayed_updates.values() {
-            if updates.is_empty() || updates.iter().any(|update| !matches!(update.wait, Some(DigitalWaitRequest::Delay(delay)) if delay > 0)) {
+            if updates.is_empty()
+                || updates.iter().any(|update| {
+                    !matches!(update.wait, Some(DigitalWaitRequest::Delay(delay)) if delay > 0)
+                        || self
+                            .properties
+                            .as_ref()
+                            .is_some_and(|p| !p.valid_skew(update))
+                })
+            {
                 return Err("delayed bucket contains an invalid timed capture".into());
             }
         }
@@ -1351,6 +1359,62 @@ endmodule
         );
         let changed = sv_host(&source.replace("#1step old_d", "#0     old_d"));
         assert_ne!(host.plan.content_identity, changed.plan.content_identity);
+    }
+
+    #[test]
+    fn a_waiting_drive_and_a_skewed_drive_survive_the_same_checkpoint() {
+        let source = r#"`timescale 1ns/1ns
+            module tb;
+                logic clk;
+                logic [3:0] q;
+                clocking cb @(posedge clk); output #3 q; endclocking
+                initial begin
+                    clk=0;
+                    #1 cb.q <= 4'b10xz;
+                    #1 clk=1;
+                    #1 clk=0; cb.q <= 4'b0110;
+                    #2 clk=1;
+                end
+                always @(q) $display("%b",q);
+            endmodule"#;
+        let mut host = sv_host(source);
+        host.start().unwrap();
+        host.advance_to(3).unwrap();
+        assert!(host.drain_hdl_output().is_empty());
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for run in [&mut host, &mut restored] {
+            run.advance_to(9).unwrap();
+            let rows = run.drain_hdl_output();
+            let trace = rows
+                .iter()
+                .map(|r| (r.tick, r.text.trim_end()))
+                .collect::<Vec<_>>();
+            assert_eq!(trace, [(5, "10xz"), (8, "0110")]);
+        }
+        let mut corrupt = serde_json::to_value(&saved).unwrap();
+        let width = &mut corrupt["properties"]["drives"][0]["FourState"]["width"];
+        assert_eq!(width, 4);
+        *width = serde_json::json!(5);
+        let wrong_width = serde_json::from_value(corrupt).unwrap();
+        assert!(
+            host.fresh()
+                .restored_checkpoint(&wrong_width, Default::default())
+                .is_err()
+        );
+
+        let other = sv_host(&source.replace("output #3", "output #4"));
+        assert_ne!(host.plan.content_identity, other.plan.content_identity);
+        assert!(
+            other
+                .fresh()
+                .restored_checkpoint(&saved, Default::default())
+                .is_err()
+        );
     }
 
     #[test]

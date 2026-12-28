@@ -9,6 +9,7 @@ pub struct DigitalClockingBlock {
     pub edge: DigitalEdge,
     pub event: DigitalSignalId,
     pub inputs: Vec<DigitalClockingInput>,
+    pub outputs: Vec<DigitalClockingOutput>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,8 +20,17 @@ pub struct DigitalClockingInput {
     pub observed: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalClockingOutput {
+    pub target: DigitalSignalId,
+    /// A synthetic, typed destination for synchronous drives. No sampled value.
+    pub storage: DigitalSignalId,
+    /// Delay from the selected edge in simulation ticks.
+    pub skew: u64,
+}
+
 impl DigitalClockingBlock {
-    pub(super) fn storage(&self) -> impl Iterator<Item = DigitalSignalId> + '_ {
+    pub(super) fn read_only(&self) -> impl Iterator<Item = DigitalSignalId> + '_ {
         std::iter::once(self.event).chain(self.inputs.iter().map(|input| input.storage))
     }
 
@@ -32,6 +42,10 @@ impl DigitalClockingBlock {
             remap(&mut input.source);
             remap(&mut input.storage);
         }
+        for output in &mut self.outputs {
+            remap(&mut output.target);
+            remap(&mut output.storage);
+        }
     }
 }
 
@@ -41,10 +55,13 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
     }
     let mut storage = std::collections::HashSet::new();
     for block in &plan.clocking {
-        if block.inputs.is_empty() {
-            return Err("clocking block has no inputs");
+        if block.inputs.is_empty() && block.outputs.is_empty() {
+            return Err("clocking block has no signals");
         }
-        for id in block.storage() {
+        for id in block
+            .read_only()
+            .chain(block.outputs.iter().map(|o| o.storage))
+        {
             let Some(s) = plan.signal(id) else {
                 return Err("undeclared clocking storage");
             };
@@ -71,20 +88,35 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> 
                 && s.sv_layout.is_none()
         })
     };
+    let mut targets = std::collections::HashSet::new();
     for block in &plan.clocking {
         if source(block.clock).is_none_or(|s| s.width != 1) {
             return Err("clocking requires a static one-bit clock");
         }
-        for input in &block.inputs {
-            let value = source(input.source).ok_or("invalid clocking input")?;
-            let sample = &plan.signals[usize::from(input.storage)];
+        for output in &block.outputs {
+            let target = source(output.target).ok_or("invalid clocking output")?;
+            if !target.procedurally_assignable
+                || target.input_variable
+                || !targets.insert(output.target)
+            {
+                return Err("clocking output needs a distinct writable variable");
+            }
+        }
+        for (id, storage) in block
+            .inputs
+            .iter()
+            .map(|i| (i.source, i.storage))
+            .chain(block.outputs.iter().map(|o| (o.target, o.storage)))
+        {
+            let value = source(id).ok_or("invalid clocking signal")?;
+            let sample = &plan.signals[usize::from(storage)];
             if sample.width != value.width
                 || sample.signed != value.signed
                 || sample.bounds != value.bounds
                 || sample.integer != value.integer
                 || sample.kind.is_two_state() != value.kind.is_two_state()
             {
-                return Err("clocking input and sampled storage types differ");
+                return Err("clocking signal and storage types differ");
             }
         }
     }

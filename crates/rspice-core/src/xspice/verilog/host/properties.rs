@@ -3,7 +3,11 @@
 //! A physical crossing can share its rounded tick with a later timer.
 use super::*;
 use rspice_veriloga::canonical_ir::DigitalClock;
-use rspice_veriloga::canonical_ir::digital_clocking::DigitalClockingInput;
+use rspice_veriloga::canonical_ir::digital::{DigitalWriteSelect, DigitalWriteTarget};
+use rspice_veriloga::canonical_ir::digital_clocking::{
+    DigitalClockingInput, DigitalClockingOutput,
+};
+use rspice_veriloga::canonical_ir::digital_eval::DigitalUpdate;
 use rspice_veriloga::canonical_ir::digital_eval::checkpoint::{
     DigitalCheckpointReader, DigitalScalarCheckpoint,
 };
@@ -62,16 +66,23 @@ pub(super) struct Image<V = DigitalScalarCheckpoint> {
     states: Vec<State>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     clocking: Vec<Option<Slot>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drives: Vec<Option<V>>,
 }
 
 impl<V> Image<V> {
-    fn with_vectors<W>(&self, vectors: BTreeMap<DigitalSignalId, W>) -> Image<W> {
+    fn with_values<W>(
+        &self,
+        vectors: BTreeMap<DigitalSignalId, W>,
+        drives: Vec<Option<W>>,
+    ) -> Image<W> {
         Image {
             slot: self.slot,
             previous: self.previous.clone(),
             vectors,
             states: self.states.clone(),
             clocking: self.clocking.clone(),
+            drives,
         }
     }
 
@@ -80,7 +91,8 @@ impl<V> Image<V> {
             self.previous
                 .len()
                 .saturating_add(self.vectors.len())
-                .saturating_add(self.clocking.len()),
+                .saturating_add(self.clocking.len())
+                .saturating_add(self.drives.len()),
             |total, state| {
                 state.history.iter().fold(
                     total.saturating_add(state.pending.len()),
@@ -100,6 +112,8 @@ struct Watched {
 
 #[derive(Debug, Default)]
 struct Index {
+    outputs: BTreeMap<DigitalSignalId, usize>,
+    drives: Vec<(usize, DigitalClockingOutput)>,
     watched: BTreeMap<DigitalSignalId, Watched>,
     histories: Vec<Vec<(DigitalSignalId, usize, Bit)>>,
 }
@@ -110,6 +124,9 @@ pub(super) struct Properties {
     image: Image<FourStateValue>,
     ready: Vec<usize>,
     clocked: Vec<usize>,
+    driven: Vec<usize>,
+    due: Vec<usize>,
+    matured: Vec<Option<FourStateValue>>,
     failures: Vec<Failure>,
 }
 
@@ -183,6 +200,7 @@ impl Properties {
             vectors: BTreeMap::new(),
             states: Vec::with_capacity(plan.properties.len()),
             clocking: vec![None; plan.clocking.len()],
+            drives: Vec::new(),
         };
         for (n, property) in plan.properties.iter().enumerate() {
             index
@@ -223,17 +241,26 @@ impl Properties {
         }
         for (n, block) in plan.clocking.iter().enumerate() {
             index.watched.entry(block.clock).or_default().blocks.push(n);
+            for output in &block.outputs {
+                index.outputs.insert(output.storage, index.drives.len());
+                index.drives.push((n, output.clone()));
+                image.drives.push(None);
+            }
             for input in &block.inputs {
                 if !input.observed {
                     index.watched.entry(input.source).or_default();
                 }
             }
         }
+        let drive_count = index.drives.len();
         Some(Box::new(Self {
             index: Arc::new(index),
             image,
             ready: Vec::new(),
             clocked: Vec::new(),
+            driven: Vec::new(),
+            due: Vec::new(),
+            matured: vec![None; drive_count],
             failures: Vec::new(),
         }))
     }
@@ -307,6 +334,12 @@ impl Properties {
                     });
                 }
                 self.clocked.push(index);
+                for output in &block.outputs {
+                    let drive = self.index.outputs[&output.storage];
+                    if self.image.drives[drive].is_some() {
+                        self.driven.push(drive);
+                    }
+                }
             }
             for &index in &watch.clocks {
                 if plan.properties[index].edge != edge {
@@ -484,6 +517,91 @@ impl Properties {
         Ok(wrote)
     }
 
+    pub(super) fn output_index(&self, id: DigitalSignalId) -> Option<usize> {
+        self.index.outputs.get(&id).copied()
+    }
+
+    pub(super) fn valid_skew(&self, update: &DigitalDeferredUpdate) -> bool {
+        self.output_index(update.target.signal).is_none_or(|i| {
+            let output = &self.index.drives[i].1;
+            update.region == DigitalSchedulingRegion::NonBlockingAssign
+                && update.target.select == DigitalWriteSelect::Whole
+                && matches!(update.wait, Some(DigitalWaitRequest::Delay(skew)) if skew != 0 && skew == output.skew)
+        })
+    }
+
+    // A drive captures the RHS now. A drive between events waits for its
+    // block's next edge. Replace an earlier drive in the same Re-NBA pass.
+    pub(super) fn drive(
+        &mut self,
+        index: usize,
+        update: DigitalDeferredUpdate,
+        store: &DigitalSignalStore,
+    ) -> Result<(), DigitalRunError> {
+        let (block, output) = &self.index.drives[index];
+        let invalid = || DigitalRunError::ExternalExecution {
+            detail: "invalid synchronous clocking drive".into(),
+        };
+        if update.region != DigitalSchedulingRegion::NonBlockingAssign
+            || update.target.select != DigitalWriteSelect::Whole
+        {
+            return Err(invalid());
+        }
+        let DigitalUpdate::FourState(mut value) = update.value else {
+            return Err(invalid());
+        };
+        if store.is_two_state(output.target) {
+            value.coerce_two_state();
+        }
+        if update.wait.is_some() {
+            // A skewed drive has reached its due time. It must not wait for
+            // another clock, nor replace a drive pending for a later edge.
+            if self.matured[index].replace(value).is_none() {
+                self.due.push(index);
+            }
+        } else if self.image.drives[index].replace(value).is_none()
+            && store
+                .read_clock()
+                .is_some_and(|clock| self.image.clocking[*block] == Some(clock.into()))
+        {
+            self.driven.push(index);
+        }
+        Ok(())
+    }
+
+    // Run only after Observed and any processes woken by the block. Publish
+    // all due writes before dispatching changes or evaluating monitors.
+    pub(super) fn publish_drives(&mut self, store: &mut DigitalSignalStore) -> bool {
+        if self.driven.is_empty() && self.due.is_empty() {
+            return false;
+        }
+        for index in self.due.drain(..) {
+            let output = &self.index.drives[index].1;
+            store.write_signal(
+                output.target,
+                self.matured[index].take().expect("due drive"),
+            );
+        }
+        for index in self.driven.drain(..) {
+            let output = &self.index.drives[index].1;
+            let value = self.image.drives[index].take().expect("scheduled drive");
+            if output.skew == 0 {
+                store.write_signal(output.target, value);
+            } else {
+                store.defer_update(DigitalDeferredUpdate {
+                    target: DigitalWriteTarget {
+                        signal: output.storage,
+                        select: DigitalWriteSelect::Whole,
+                    },
+                    value: DigitalUpdate::FourState(value),
+                    region: DigitalSchedulingRegion::NonBlockingAssign,
+                    wait: Some(DigitalWaitRequest::Delay(output.skew)),
+                });
+            }
+        }
+        true
+    }
+
     pub(super) fn finish(
         &mut self,
         plan: &CanonicalDigitalPlan,
@@ -506,26 +624,32 @@ impl Properties {
         }
     }
     pub(super) fn idle(&self) -> bool {
-        self.ready.is_empty() && self.clocked.is_empty() && self.failures.is_empty()
+        self.ready.is_empty()
+            && self.clocked.is_empty()
+            && self.failures.is_empty()
+            && self.driven.is_empty()
+            && self.due.is_empty()
     }
     pub(super) fn cells(&self) -> usize {
         self.image.cells()
     }
     pub(super) fn checkpoint(&self) -> Image {
-        self.image.with_vectors(
+        let capture = |v: &FourStateValue| {
+            DigitalScalarCheckpoint::capture(&DigitalScalar::FourState(v.clone()))
+        };
+        self.image.with_values(
             self.image
                 .vectors
                 .iter()
-                .map(|(&id, value)| {
-                    (
-                        id,
-                        DigitalScalarCheckpoint::capture(&DigitalScalar::FourState(value.clone())),
-                    )
-                })
+                .map(|(&id, value)| (id, capture(value)))
+                .collect(),
+            self.image
+                .drives
+                .iter()
+                .map(|v| v.as_ref().map(capture))
                 .collect(),
         )
     }
-
     pub(super) fn restore(
         &mut self,
         image: &Image,
@@ -541,6 +665,7 @@ impl Properties {
         };
         if image.states.len() != plan.properties.len()
             || image.clocking.len() != plan.clocking.len()
+            || image.drives.len() != self.index.drives.len()
             || image.clocking.iter().flatten().copied().any(beyond)
             || image.slot.is_some_and(|s| {
                 !s.valid()
@@ -617,7 +742,24 @@ impl Properties {
             }
             vectors.insert(id, word);
         }
-        self.image = image.with_vectors(vectors);
+        let mut drives = Vec::with_capacity(image.drives.len());
+        for (value, (_, output)) in image.drives.iter().zip(&self.index.drives) {
+            let Some(value) = value else {
+                drives.push(None);
+                continue;
+            };
+            let DigitalScalar::FourState(word) =
+                reader.restore_scalar(value).map_err(|e| e.to_string())?
+            else {
+                return Err("clocking drive expects a packed value".into());
+            };
+            let signal = &plan.signals[usize::from(output.target)];
+            if word.width() != signal.width || signal.kind.is_two_state() && word.has_unknown() {
+                return Err("clocking drive differs from the output type".into());
+            }
+            drives.push(Some(word));
+        }
+        self.image = image.with_values(vectors, drives);
         Ok(())
     }
 }

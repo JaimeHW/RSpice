@@ -4345,14 +4345,20 @@ pub(crate) struct ClockingBlock {
     pub name: Identifier,
     pub clock: Identifier,
     pub edge: EdgeKind,
-    pub inputs: Vec<ClockingInput>,
+    pub signals: Vec<ClockingSignal>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ClockingInput {
+pub(crate) struct ClockingSignal {
     pub source: Identifier,
     pub storage: SmolStr,
-    pub observed: bool,
+    pub skew: ClockingSkew,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ClockingSkew {
+    Input { observed: bool },
+    Output { delay: Option<Box<Expression>> },
 }
 
 /// A single-clock concurrent assertion. Delay bounds count clock ticks

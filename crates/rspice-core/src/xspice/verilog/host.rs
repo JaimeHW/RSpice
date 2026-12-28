@@ -2033,7 +2033,16 @@ impl DigitalHost {
                     {
                         let (_, updates) = self.delayed_updates.pop_first().unwrap();
                         for update in updates {
-                            self.store.release_delayed_update(update);
+                            if let Some(properties) = &mut self.properties
+                                && let Some(index) = properties.output_index(update.target.signal)
+                            {
+                                self.scheduler
+                                    .note_external_activation(bound, self.nba_target)
+                                    .map_err(|error| name_oscillating_tick(resolution, error))?;
+                                properties.drive(index, update, &self.store)?;
+                            } else {
+                                self.store.release_delayed_update(update);
+                            }
                         }
                     }
                     continue;
@@ -2163,6 +2172,11 @@ impl DigitalHost {
                     self.dispatch(tick)?;
                     return Ok(true);
                 }
+                if properties.publish_drives(&mut self.store) {
+                    self.queue_delayed(tick, None)?;
+                    self.dispatch(tick)?;
+                    return Ok(true);
+                }
             }
             // IEEE 1364-2005 sections 17.1.2 and 17.1.3: `$strobe` and
             // `$monitor` print after the other regions have drained. A held
@@ -2185,6 +2199,11 @@ impl DigitalHost {
                 self.scheduler
                     .note_external_activation(at, self.nba_target)
                     .map_err(|error| name_oscillating_tick(resolution, error))?;
+                if let Some(properties) = &mut self.properties
+                    && let Some(index) = properties.output_index(update.target.signal)
+                {
+                    return properties.drive(index, update, store);
+                }
                 apply_deferred_update(&self.plan, store, &update).map_err(|error| {
                     DigitalRunError::Evaluation {
                         process: format!("a {} update", region.name()),
@@ -2665,6 +2684,10 @@ impl DigitalHost {
             self.event_updates.insert(capture.sequence, capture);
         }
 
+        self.queue_delayed(tick, Some(index))
+    }
+
+    fn queue_delayed(&mut self, tick: u64, process: Option<usize>) -> Result<(), DigitalRunError> {
         // Capture requests were emitted at their statement, and retain that
         // order even if the process has completed or now suspends elsewhere.
         for update in self.store.take_delayed_updates() {
@@ -2674,7 +2697,10 @@ impl DigitalHost {
             let due =
                 tick.checked_add(delay)
                     .ok_or_else(|| DigitalRunError::DelayPastTimeRange {
-                        what: format!("process {}", self.describe(index)),
+                        what: process.map_or_else(
+                            || "clocking output".into(),
+                            |index| format!("process {}", self.describe(index)),
+                        ),
                         tick,
                         delay,
                     })?;

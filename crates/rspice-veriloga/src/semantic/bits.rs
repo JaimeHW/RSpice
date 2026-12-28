@@ -174,7 +174,7 @@ impl ObjectTypes {
         }
         // Type queries are folded before storage is sized. Use the
         // declaration so parameterized dimensions survive specialization.
-        for input in module.clocking.iter().flat_map(|block| &block.inputs) {
+        for input in module.clocking.iter().flat_map(|block| &block.signals) {
             if let Some(object) = types.get(&input.source.name).cloned() {
                 types.insert(input.storage.clone(), object);
             }

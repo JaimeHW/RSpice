@@ -1,5 +1,11 @@
-//! Named, single-edge clocking blocks (IEEE 1800-2017 14.4, 14.13).
+//! Named, single-edge clocking blocks (IEEE 1800-2017 14.4, 14.13, 14.16).
 use super::*;
+
+#[derive(Debug)]
+pub(super) struct Clockvar {
+    pub(super) storage: SmolStr,
+    pub(super) output: bool,
+}
 
 fn storage(module: &mut Module, name: SmolStr, span: Span, event: bool) {
     let init = event.then(|| {
@@ -42,6 +48,50 @@ impl Parser<'_> {
         Err(self.unsupported_current("clocking input skew must be #1step or #0"))
     }
 
+    // The only writable reference to an output is a whole synchronous
+    // drive. Ordinary expressions (including nested lvalues) reject it.
+    pub(super) fn clock_drive(&mut self) -> Result<Option<DigitalStatement>, ParseError> {
+        if self.clockvars.is_empty() || !self.peek_is(TokenKind::Dot) || self.is_root_reference() {
+            return Ok(None);
+        }
+        let saved = self.pos;
+        let start = self.current_span();
+        let block = self.clock_name("clocking block")?;
+        self.advance();
+        let field = self.clock_name("clocking output")?;
+        let Some(var) = self
+            .clockvars
+            .get(&(block.name.clone(), field.name))
+            .filter(|v| v.output && !self.parameter_scopes.shadows(&block.name))
+        else {
+            self.pos = saved;
+            return Ok(None);
+        };
+        let target = DigitalLValue::Identifier {
+            name: var.storage.clone(),
+            span: start.extend(field.span),
+        };
+        if !self.match_token(TokenKind::Le)
+            || matches!(
+                self.current().kind,
+                TokenKind::At | TokenKind::Hash | TokenKind::Repeat
+            )
+        {
+            return Err(self.unsupported_current(
+                "drive a whole clocking output with <= and no intra-assignment control",
+            ));
+        }
+        let value = self.parse_expression()?;
+        self.expect(TokenKind::Semicolon)?;
+        Ok(Some(DigitalStatement::NonblockingAssign(DigitalAssign {
+            read_modify_write: false,
+            target,
+            timing: None,
+            value,
+            span: start.extend(self.previous_span()),
+        })))
+    }
+
     fn clock_name(&mut self, context: &str) -> Result<Identifier, ParseError> {
         let span = self.current_span();
         Ok(Identifier {
@@ -66,32 +116,49 @@ impl Parser<'_> {
         self.expect(TokenKind::RParen)?;
         self.expect(TokenKind::Semicolon)?;
         storage(module, name.name.clone(), name.span, true);
-        let mut inputs = Vec::new();
-        let mut default = None;
+        let mut signals = Vec::new();
+        let mut default_input = None;
+        let mut default_output = None;
         while !self.sv_word("endclocking") {
             if self.match_token(TokenKind::Default) {
-                if default.is_some() || !inputs.is_empty() {
+                if default_input.is_some() || default_output.is_some() || !signals.is_empty() {
                     return Err(
-                        self.unsupported_current("place one default skew before clocking inputs")
+                        self.unsupported_current("place one default skew before clocking signals")
                     );
                 }
-                self.expect(TokenKind::Input)?;
-                default = Some(self.clock_input_skew()?);
+                if self.match_token(TokenKind::Input) {
+                    default_input = Some(self.clock_input_skew()?);
+                }
+                if self.match_token(TokenKind::Output) {
+                    self.expect(TokenKind::Hash)?;
+                    default_output = Some(Box::new(self.parse_delay_value()?));
+                } else if default_input.is_none() {
+                    return Err(self.unsupported_current("expected a default input or output skew"));
+                }
                 self.expect(TokenKind::Semicolon)?;
                 continue;
             }
-            if !self.match_token(TokenKind::Input) {
-                return Err(self.unsupported_current("expected a clocking input or endclocking"));
-            }
-            let observed = if self.check(TokenKind::Hash) {
-                self.clock_input_skew()?
+            let output = self.match_token(TokenKind::Output);
+            let skew = if output {
+                let delay = if self.match_token(TokenKind::Hash) {
+                    Some(Box::new(self.parse_delay_value()?))
+                } else {
+                    default_output.clone()
+                };
+                ClockingSkew::Output { delay }
             } else {
-                default.unwrap_or(false)
+                self.expect(TokenKind::Input)?;
+                let observed = if self.check(TokenKind::Hash) {
+                    self.clock_input_skew()?
+                } else {
+                    default_input.unwrap_or(false)
+                };
+                ClockingSkew::Input { observed }
             };
             loop {
-                let field = self.clock_name("clocking input")?;
+                let field = self.clock_name("clocking signal")?;
                 let source = if self.match_token(TokenKind::Assign_) {
-                    self.clock_name("signal sampled by a clocking input")?
+                    self.clock_name("signal sampled or driven by a clocking block")?
                 } else {
                     field.clone()
                 };
@@ -107,21 +174,27 @@ impl Parser<'_> {
                 };
                 if self
                     .clockvars
-                    .insert((name.name.clone(), field.name.clone()), symbol.clone())
+                    .insert(
+                        (name.name.clone(), field.name.clone()),
+                        Clockvar {
+                            storage: symbol.clone(),
+                            output,
+                        },
+                    )
                     .is_some()
                 {
                     return Err(ParseError::expected(
-                        "a unique clocking input",
+                        "a unique clocking signal",
                         field.name.to_string(),
                         field.span,
                     ));
                 }
                 storage(module, symbol.clone(), field.span, false);
                 module.synthetic_digital.insert(symbol.clone());
-                inputs.push(ClockingInput {
+                signals.push(ClockingSignal {
                     source,
                     storage: symbol,
-                    observed,
+                    skew: skew.clone(),
                 });
                 if !self.match_token(TokenKind::Comma) {
                     break;
@@ -129,8 +202,8 @@ impl Parser<'_> {
             }
             self.expect(TokenKind::Semicolon)?;
         }
-        if inputs.is_empty() {
-            return Err(self.unsupported_current("clocking block needs an input"));
+        if signals.is_empty() {
+            return Err(self.unsupported_current("clocking block needs an input or output"));
         }
         self.advance();
         if self.match_token(TokenKind::Colon) {
@@ -147,7 +220,7 @@ impl Parser<'_> {
             name,
             clock,
             edge,
-            inputs,
+            signals,
         });
         Ok(())
     }
