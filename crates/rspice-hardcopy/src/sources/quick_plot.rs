@@ -144,6 +144,21 @@ pub(crate) fn quick_plot_in(
     abscissa: &QuickAbscissa,
     ordinate: impl Fn(&str) -> StripOrdinate,
 ) -> Result<SemanticPlot, HardcopySourceError> {
+    // A curve with no value its axis can place, as the decibels of a
+    // coefficient that is zero throughout, is left off, as the sheet draws
+    // nothing for it. With every curve so, the page is refused below.
+    let drawn = |series: &QuickResultSeries| {
+        let scale = ordinate(&series.unit).scale;
+        series
+            .points
+            .iter()
+            .any(|&(x, y)| project(abscissa.scale, x).is_some() && project(scale, y).is_some())
+    };
+    let series = if series.iter().any(drawn) {
+        series.into_iter().filter(drawn).collect()
+    } else {
+        series
+    };
     // One strip per unit, in the order the units first appear.
     let mut units: Vec<&str> = Vec::new();
     let axis_of = series
@@ -242,15 +257,10 @@ pub(crate) fn quick_plot_on(
             "visible plot series",
         ));
     }
-    // An unavailable sample (NaN) is a gap the line breaks at, as the sheet
-    // draws it; an infinity is no sample at all.
-    if series.iter().any(|series| {
-        series.points.is_empty()
-            || series
-                .points
-                .iter()
-                .any(|(x, y)| !x.is_finite() || y.is_infinite())
-    }) {
+    if series
+        .iter()
+        .any(|series| series.points.is_empty() || series.points.iter().any(|(x, _)| !x.is_finite()))
+    {
         return Err(HardcopySourceError::InvalidRetainedWaveform(
             "active viewer series".to_owned(),
         ));
@@ -262,8 +272,9 @@ pub(crate) fn quick_plot_on(
     // A logarithmic axis has no position for a non-positive value, so those
     // samples are dropped rather than clamped — exactly as the sheet drops
     // them. A series that is entirely non-positive on a log axis has nothing
-    // the page can show. Each projected point keeps the index of the sample
-    // it came from.
+    // the page can show. An unavailable sample (NaN) and an infinity, as the
+    // decibels of zero are, is a gap the line breaks at, as on the sheet.
+    // Each projected point keeps the index of the sample it came from.
     let projected = series
         .iter()
         .zip(axis_of)
@@ -273,10 +284,10 @@ pub(crate) fn quick_plot_on(
                 .iter()
                 .enumerate()
                 .filter_map(|(index, &(x, y))| {
-                    let y = if y.is_nan() {
-                        f64::NAN
-                    } else {
+                    let y = if y.is_finite() {
                         project(scales[axis], y)?
+                    } else {
+                        f64::NAN
                     };
                     Some((index, (project(x_scale, x)?, y)))
                 })

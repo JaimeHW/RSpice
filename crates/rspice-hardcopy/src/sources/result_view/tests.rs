@@ -160,6 +160,39 @@ fn the_s_parameter_sheet_prints_its_coefficients_in_decibels() {
     assert!((s11[0] - 20.0 * 0.5f64.log10()).abs() < 1e-12, "{s11:?}");
 }
 
+/// A coefficient that is zero at a frequency has no decibels there and is a
+/// gap in its curve, as on the sheet; one that is zero throughout, as the S12
+/// of an ideal isolator is, is left off and the rest still print.
+#[test]
+fn an_s_parameter_of_zero_is_a_gap_and_not_a_refused_page() {
+    let frequency = vec![1.0e9, 2.0e9, 3.0e9];
+    let coefficient = |name: &str, magnitude: [f64; 3]| {
+        RetainedWaveform::new(format!("|{name}|"), frequency.clone(), magnitude.to_vec())
+            .with_complex_components(name, magnitude.to_vec(), vec![0.0; 3])
+    };
+    let printed = |waveforms| {
+        let analysis =
+            AnalysisResult::new(3, AnalysisType::SParameter, "SP", 0.0).with_waveforms(waveforms);
+        let run = completed(analysis);
+        let source = RetainedQuickViewSource::try_new(&run, 3, |_| true).unwrap();
+        quick_network_plot(&source, &RetainedQuickViewOverlay::default())
+    };
+    let plot = printed(vec![
+        coefficient("S11", [0.5, 0.0, 0.25]),
+        coefficient("S12", [0.0; 3]),
+        coefficient("S21", [1.0, 1.0, 1.0]),
+    ])
+    .unwrap();
+    let labels = plot
+        .traces
+        .iter()
+        .map(|trace| trace.label.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(labels, ["|S11| (dB)", "|S21| (dB)"]);
+    assert_eq!(plot.traces[0].paths.len(), 2, "the line breaks at 2 GHz");
+    assert!(printed(vec![coefficient("S12", [0.0; 3])]).is_err());
+}
+
 /// A completed run of one analysis.
 fn completed(analysis: AnalysisResult) -> SimulationRun {
     let mut run: SimulationRun = SimulationRun::from_persisted_identity(

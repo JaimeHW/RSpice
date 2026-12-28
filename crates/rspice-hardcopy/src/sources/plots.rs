@@ -159,18 +159,16 @@ fn printed_series(
         .flatten();
     if let Some(signal) = response {
         // A stability analysis retains its loop gain in decibels; every
-        // other response retains a linear magnitude, which has no decibels
-        // at zero.
+        // other response retains a linear magnitude.
         let decibels = analysis == Some(AnalysisType::Stb);
         let label = format!("|{signal}| (dB)");
         let key = (label.clone(), format!("|{signal}|"));
         let points = trace
             .points
             .iter()
-            .map(|&(frequency, gain)| match gain {
-                _ if decibels => (frequency, gain),
-                gain if gain > 0.0 => (frequency, 20.0 * gain.log10()),
-                _ => (frequency, f64::NAN),
+            .map(|&(frequency, gain)| {
+                let level = if decibels { gain } else { 20.0 * gain.log10() };
+                (frequency, level)
             })
             .collect();
         let series = QuickResultSeries {

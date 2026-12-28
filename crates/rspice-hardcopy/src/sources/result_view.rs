@@ -654,12 +654,7 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
         identity: identity("fft-db"),
         label: data.name.clone(),
         unit: settings.scale.unit(&unit, data.normalization).to_owned(),
-        // A bin of nothing at all has no level: the line breaks at it.
-        points: frequency
-            .iter()
-            .zip(&level)
-            .map(|(&at, &level)| (at, if level.is_finite() { level } else { f64::NAN }))
-            .collect(),
+        points: frequency.iter().copied().zip(level).collect(),
     }];
     if settings.phase {
         series.push(QuickResultSeries {
