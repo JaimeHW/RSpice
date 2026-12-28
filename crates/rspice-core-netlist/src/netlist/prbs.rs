@@ -190,27 +190,27 @@ impl Prbs {
     #[must_use]
     #[inline]
     pub fn ideal_edge_time(&self, index: u64) -> Value {
-        let origin = self.memo.clock_origin;
-        let (period, index) = if index >= origin {
-            (self.timing.bit_period, index - origin)
+        // The replay origin stays below 2^63. A bit preceding it thus
+        // wraps above 2^63 and takes the signed path, too.
+        let relative = index.wrapping_sub(self.memo.clock_origin);
+        if relative <= 1 << 53 {
+            self.timing
+                .bit_period
+                .mul_add(relative as Value, self.timing.delay)
         } else {
-            (-self.timing.bit_period, origin - index)
-        };
-        let at = index as Value;
-        let time = period.mul_add(at, self.timing.delay);
-        if index <= 1 << 53 {
-            time
-        } else {
-            Self::project_late_bit(period, time, index, at)
+            self.project_late_bit(index)
         }
     }
 
     // A large advance can leave adjacent bits near time zero. Recover
     // the ticks the binary64 cast lost, even if it rounded up to 2^64.
     #[cold]
-    fn project_late_bit(period: Value, time: Value, index: u64, at: Value) -> Value {
-        let ticks = (i128::from(index) - at as i128) as Value;
-        period.mul_add(ticks, time)
+    fn project_late_bit(&self, index: u64) -> Value {
+        let signed = i128::from(index) - i128::from(self.memo.clock_origin);
+        let at = signed as Value;
+        let time = self.timing.bit_period.mul_add(at, self.timing.delay);
+        let ticks = (signed - at as i128) as Value;
+        self.timing.bit_period.mul_add(ticks, time)
     }
 
     /// When edge `index` starts, its jitter included.
