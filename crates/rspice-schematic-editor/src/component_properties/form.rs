@@ -2478,8 +2478,7 @@ mod tests {
         let at = |wanted: &str| {
             position_of(&texts, wanted).unwrap_or_else(|| panic!("{wanted}: {texts:?}"))
         };
-        // A required field's name carries its mark.
-        let resistance = at("Resistance *");
+        let resistance = at("Resistance");
         let model = at("Resistor model");
         let electrical = at("Electrical");
         assert!(resistance.y < model.y, "{texts:?}");

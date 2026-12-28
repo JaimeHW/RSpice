@@ -14,6 +14,7 @@ use super::{
     selection::Selection,
     wire::WireSegment,
 };
+use crate::properties::component::place_model;
 use rspice_design_model::Point;
 
 /// Placement geometry supplied by the caller's current tool or command.
@@ -66,12 +67,14 @@ pub fn add_component(
     }
 
     if let Some(model) = model_override {
-        component.value = model.model.to_owned();
         component.symbol_variant = model.symbol_variant.map(str::to_owned);
+        // A row of the shelf that places another drawing names no model.
+        if model.model != kind.default_value() {
+            place_model(&mut component, model.model);
+        }
     }
-    let params = kind.default_params();
-    if !params.is_empty() && component.value == kind.default_value() {
-        component.params = params.to_owned();
+    if component.value == kind.default_value() && component.params.is_empty() {
+        kind.default_params().clone_into(&mut component.params);
     }
 
     document.components.push(component);

@@ -2130,6 +2130,9 @@ pub fn inline_parameter_contract(
         rspice_design::properties::component::parameter_key(component.kind, &definition.name)
             .to_owned()
     };
+    let names_model = crate::state::parse_params_string(&component.params)
+        .get("model")
+        .is_some_and(|name| !name.trim().is_empty());
     let row = |definition: &PropertyDefinition, group: &str, advanced: bool| {
         let unit = definition.unit.clone().filter(|unit| !unit.is_empty());
         let hint = if is_temperature(&definition.name) {
@@ -2140,7 +2143,11 @@ pub fn inline_parameter_contract(
                 inherited()
             }
         } else {
-            definition.empty_reading()
+            rspice_design::properties::component::empty_reading(
+                definition,
+                component.kind,
+                names_model,
+            )
         };
         InlineParameterContract {
             key: key_of(definition),

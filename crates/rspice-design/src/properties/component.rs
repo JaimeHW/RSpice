@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::{PropertyCatalog, PropertySheet, PropertyValue};
+use super::{PropertyCatalog, PropertyDefinition, PropertySheet, PropertyValue};
 use crate::parameters::parse_params_string;
 use crate::schematic::component::{Component, InstanceMultiplicity};
 use crate::schematic::component_type::ComponentType;
@@ -90,6 +90,30 @@ pub fn get_primary_property_name(kind: ComponentType) -> &'static str {
     }
 }
 
+/// Give the new `part` the model `name`. A part whose value is its model's
+/// name holds it there. Any other holds it in its Model field, and the model
+/// then gives a resistor, a capacitor or an inductor its value.
+pub fn place_model(part: &mut Component, name: &str) {
+    const MODEL: &str = "model";
+    let has_a_model_field = get_primary_property_name(part.kind) != MODEL
+        && PropertyCatalog::shared()
+            .get(part.kind)
+            .is_some_and(|sheet| sheet.get(MODEL).is_some());
+    if has_a_model_field
+        && let Ok(params) = crate::parameters::set_parameter_value(&part.params, MODEL, name)
+    {
+        part.params = params;
+        if matches!(
+            part.kind,
+            ComponentType::Resistor | ComponentType::Capacitor | ComponentType::Inductor
+        ) {
+            part.value.clear();
+        }
+    } else {
+        name.clone_into(&mut part.value);
+    }
+}
+
 /// The property form reserves `name` for the reference designator. Keep
 /// a same-named module parameter distinct at the form boundary only.
 pub fn parameter_field(kind: ComponentType, key: &str) -> &str {
@@ -105,6 +129,25 @@ pub fn parameter_key(kind: ComponentType, field: &str) -> &str {
         "name"
     } else {
         field
+    }
+}
+
+/// What the field `definition` of a `kind` shows in its value's place while
+/// it is empty. A resistor, a capacitor or an inductor may leave its value to
+/// its model; one that names no model has nothing to take it from.
+pub fn empty_reading(
+    definition: &PropertyDefinition,
+    kind: ComponentType,
+    names_model: bool,
+) -> String {
+    use ComponentType as Kind;
+    let waits = matches!(kind, Kind::Resistor | Kind::Capacitor | Kind::Inductor)
+        && !names_model
+        && definition.name == get_primary_property_name(kind);
+    if waits {
+        String::new()
+    } else {
+        definition.empty_reading()
     }
 }
 
@@ -304,7 +347,8 @@ pub struct FieldRefusal {
 }
 
 /// Why this part's fields may not be committed to the design: what the engine
-/// refuses in an independent source, and a pair of limits the wrong way round.
+/// refuses in an independent source, a pair of limits the wrong way round, and
+/// a value that neither the part nor its model gives.
 ///
 /// Every path that writes a part's fields asks this one function, through
 /// [`edited_part`](super::field_edit::edited_part) or for itself: a refusal
@@ -342,11 +386,21 @@ pub fn commit_refusals(
     };
     let pair = match component.kind {
         ComponentType::VSwitch | ComponentType::ISwitch | ComponentType::GenericSwitch => {
-            resistances("switch")
+            resistances("Switch")
         }
-        ComponentType::Memristor => resistances("memristor"),
-        ComponentType::Vcvs | ComponentType::Ccvs => limits("vmin", "vmax", "output-voltage limit"),
-        ComponentType::Vccs | ComponentType::Cccs => limits("imin", "imax", "output-current limit"),
+        ComponentType::Memristor => resistances("Memristor"),
+        ComponentType::Vcvs | ComponentType::Ccvs => limits("vmin", "vmax", "Output-voltage limit"),
+        ComponentType::Vccs | ComponentType::Cccs => limits("imin", "imax", "Output-current limit"),
+        ComponentType::Resistor | ComponentType::Capacitor | ComponentType::Inductor => {
+            missing_value(component).map(|value| FieldRefusal {
+                fields: vec![get_primary_property_name(component.kind)],
+                message: if params.contains_key(TOLERANCE_KEY) {
+                    format!("{value} is required beside a tolerance.")
+                } else {
+                    format!("{value} is required unless a model gives it.")
+                },
+            })
+        }
         _ => None,
     };
     component_source_contract(component, values, sheet)

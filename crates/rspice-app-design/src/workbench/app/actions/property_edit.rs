@@ -18,7 +18,7 @@ use crate::workbench::app_state::model::{
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::veriloga_library::{builtin_parameter_meaning, builtin_parameter_range};
 use rspice_design::properties::field_edit::{
-    FieldEdit, NumberInput, edited_part, part_with_parameters,
+    FieldEdit, NumberInput, edited_part, part_with_parameters, refused_field,
 };
 use rspice_vocabulary::quantity::UiNumberLocale;
 use std::borrow::Cow;
@@ -244,14 +244,30 @@ impl FieldReader<'_> {
         part: &Component,
         edits: &[FieldEdit],
     ) -> Result<Component, String> {
-        let input = NumberInput {
-            policy: model.preferences.quantity_presentation_policy(),
-            locale: self.locale,
-        };
         let sheet = sheet_of(self.registry, model, part)?;
-        let mut edited = edited_part(part, sheet.as_deref(), edits, input)?;
+        let mut edited = edited_part(part, sheet.as_deref(), edits, self.input(model))?;
         model.read_nport_ports(&mut edited)?;
         Ok(edited)
+    }
+
+    /// The field of `part`'s form that [`Self::edited`] refuses `edits` in
+    /// for what the fields hold together, with the reason.
+    pub fn refused_field(
+        self,
+        model: &Model,
+        part: &Component,
+        edits: &[FieldEdit],
+    ) -> Option<(PropertyDefinition, String)> {
+        let sheet = sheet_of(self.registry, model, part).ok()??;
+        let (field, reason) = refused_field(part, &sheet, edits, self.input(model))?;
+        Some((sheet.get(field)?.clone(), reason))
+    }
+
+    fn input(self, model: &Model) -> NumberInput {
+        NumberInput {
+            policy: model.preferences.quantity_presentation_policy(),
+            locale: self.locale,
+        }
     }
 }
 

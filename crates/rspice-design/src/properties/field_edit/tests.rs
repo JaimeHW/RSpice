@@ -78,6 +78,22 @@ fn a_value_the_simulator_would_misread_is_refused() {
     assert_eq!(typed(&imported, "r", "1M"), Ok(imported.clone()));
 }
 
+/// A resistor may go without a value once a model gives it one, unless a
+/// tolerance spreads the value it states.
+#[test]
+fn a_value_is_required_unless_a_model_gives_it() {
+    let by_itself = part(ComponentType::Resistor, "1k", "");
+    let refused = typed(&by_itself, "r", "").expect_err("no value and no model");
+    assert!(refused.contains("unless a model gives it"), "{refused}");
+    let modeled = part(ComponentType::Resistor, "1k", "model=rpoly l=10u w=1u");
+    let edited = typed(&modeled, "r", "").expect("the model gives it");
+    assert_eq!(edited.value, "");
+    assert!(typed(&edited, "model", "").is_err());
+    let spread = part(ComponentType::Resistor, "1k", "model=rpoly tol=5");
+    let refused = typed(&spread, "r", "").expect_err("a tolerance of nothing");
+    assert!(refused.contains("beside a tolerance"), "{refused}");
+}
+
 #[test]
 fn a_formula_stays_as_typed() {
     let resistor = part(ComponentType::Resistor, "1k", "");
@@ -141,12 +157,12 @@ fn limits_the_wrong_way_round_are_refused() {
     let switch = part(ComponentType::VSwitch, "", "ron=1 roff=1Meg");
     assert_eq!(
         typed(&switch, "roff", "0.5"),
-        Err("switch resistance requires 0 < on resistance < off resistance".to_owned())
+        Err("Switch resistance requires 0 < on resistance < off resistance".to_owned())
     );
     // Against the default of a limit the part does not set.
     assert_eq!(
         typed(&part(ComponentType::Memristor, "", ""), "ron", "2Meg"),
-        Err("memristor resistance requires 0 < on resistance < off resistance".to_owned())
+        Err("Memristor resistance requires 0 < on resistance < off resistance".to_owned())
     );
     let source = part(ComponentType::Vcvs, "2", "vmin=-5 vmax=5");
     assert!(typed(&source, "vmin", "{2 * 3}").is_err());

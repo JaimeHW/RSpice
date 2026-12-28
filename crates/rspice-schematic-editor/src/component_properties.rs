@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::property_values::{editor_source_text, numeric_source_text};
 use crate::pwl_editor::PwlEditorState;
-use rspice_design::properties::component::property_value_to_string;
+use rspice_design::properties::component::{empty_reading, property_value_to_string};
 use rspice_design::properties::field_edit::FieldEdit;
 use rspice_design::properties::value::formula_result;
 use rspice_design::schematic::electronic_load;
@@ -60,6 +60,8 @@ pub struct ComponentPropertyDraft {
 
     /// Validation errors by property name
     pub validation_errors: HashMap<String, String>,
+    /// The fields among them refused for what the fields hold together.
+    conflicts: HashSet<String>,
 
     /// Lossless text drafts for numeric and expression-capable editors. These
     /// are intentionally separate from typed values so intermediate or
@@ -129,6 +131,7 @@ impl ComponentPropertyDraft {
         self.numeric_drafts_presented = false;
         self.modified.clear();
         self.validation_errors.clear();
+        self.conflicts.clear();
         self.global_error = None;
         self.commit_error = None;
         self.prepared_commit.clear();
@@ -199,6 +202,7 @@ impl ComponentPropertyDraft {
         self.original_values.clear();
         self.modified.clear();
         self.validation_errors.clear();
+        self.conflicts.clear();
         self.numeric_text_drafts.clear();
         self.formula_results.clear();
         self.original_numeric_text_drafts.clear();
@@ -280,7 +284,7 @@ impl ComponentPropertyDraft {
             self.values.remove(name);
             self.modified.remove(name);
             self.validation_errors.remove(name);
-            self.settle_load_refusals();
+            self.settle_conflicts();
             self.commit_error = None;
             self.refresh_validation_summary();
             return;
@@ -288,7 +292,7 @@ impl ComponentPropertyDraft {
         self.values.insert(name.to_string(), value);
         self.track_modification(name);
         self.validation_errors.remove(name);
-        self.settle_load_refusals();
+        self.settle_conflicts();
         self.commit_error = None;
         self.refresh_validation_summary();
     }
@@ -360,14 +364,29 @@ impl ComponentPropertyDraft {
         part
     }
 
-    /// A load's refusals are read across its fields when Apply is pressed,
-    /// so any edit may settle one: an edit takes them down, and the next
-    /// Apply reads them again. A field's own parse error stays.
-    fn settle_load_refusals(&mut self) {
-        if self.component_type == Some(ComponentType::ElectronicLoad) {
-            let parse_errors = &self.numeric_draft_errors;
-            self.validation_errors
-                .retain(|name, _| parse_errors.contains_key(name));
+    /// Say `reason` at the field `definition`, refused for what the part's
+    /// fields hold together. The fields are read together when Apply is
+    /// pressed, and an edit of any may settle it, so the next one takes it
+    /// down.
+    pub fn refuse_field(&mut self, definition: &PropertyDefinition, reason: String) {
+        // The field the footer counts is one the reader can see.
+        self.show_advanced |= definition.display_mode == DisplayMode::Advanced;
+        self.hold_conflict(definition.name.clone(), reason);
+        self.refresh_validation_summary();
+    }
+
+    fn hold_conflict(&mut self, field: String, reason: String) {
+        if let std::collections::hash_map::Entry::Vacant(free) =
+            self.validation_errors.entry(field.clone())
+        {
+            free.insert(reason);
+            self.conflicts.insert(field);
+        }
+    }
+
+    fn settle_conflicts(&mut self) {
+        for field in self.conflicts.drain() {
+            self.validation_errors.remove(&field);
         }
     }
 
@@ -411,7 +430,7 @@ impl ComponentPropertyDraft {
             .is_none_or(|current| current != &text);
         if source_changed {
             self.hold_text(name, text);
-            self.settle_load_refusals();
+            self.settle_conflicts();
         }
 
         if let Some(error) = parse_error {
@@ -437,10 +456,14 @@ impl ComponentPropertyDraft {
 
     /// What `definition`'s field shows in its value's place while empty.
     pub fn empty_reading(&self, definition: &PropertyDefinition) -> String {
-        self.empty_readings
-            .get(&definition.name)
-            .cloned()
-            .unwrap_or_else(|| definition.empty_reading())
+        if let Some(reading) = self.empty_readings.get(&definition.name) {
+            return reading.clone();
+        }
+        let names_model = self.values.get("model").is_some_and(|name| !is_blank(name));
+        self.component_type.map_or_else(
+            || definition.empty_reading(),
+            |kind| empty_reading(definition, kind, names_model),
+        )
     }
 
     /// Get the current typed value of a property.
@@ -591,6 +614,7 @@ impl ComponentPropertyDraft {
     /// Returns true if all validations pass.
     pub fn validate_all(&mut self, sheet: &PropertySheet) -> bool {
         self.validation_errors.clear();
+        self.conflicts.clear();
         self.global_error = None;
 
         for def in sheet.iter() {
@@ -618,7 +642,7 @@ impl ComponentPropertyDraft {
         }
         if self.component_type == Some(ComponentType::ElectronicLoad) {
             for (field, message) in self.load_refusals() {
-                self.validation_errors.entry(field).or_insert(message);
+                self.hold_conflict(field, message);
             }
         }
         // An Apply refused over an advanced field opens the section, so the
@@ -931,6 +955,7 @@ mod tests {
         let registry = PropertyCatalog::new();
         let kind = ComponentType::ElectronicLoad;
         let mut component = Component::new(1, kind, Point::origin());
+        component.name = "LOAD1".to_owned();
         component.params = "mode=CR cr=0".to_owned();
         let sheet = registry.get(kind).expect("the load's sheet");
         let values = collect_properties_with_sheet(&component, Some(sheet));
@@ -950,6 +975,28 @@ mod tests {
         );
         frame(&mut draft, "5");
         assert!(draft.validation_errors.is_empty(), "an edit takes it down");
+    }
+
+    #[test]
+    fn a_missing_resistance_is_said_at_its_field_until_a_model_is_named() {
+        let registry = PropertyCatalog::new();
+        let kind = ComponentType::Resistor;
+        let mut component = Component::new(1, kind, Point::origin());
+        component.value = "1k".to_owned();
+        let sheet = registry.get(kind).expect("the resistor's sheet");
+        let values = collect_properties_with_sheet(&component, Some(sheet));
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(kind, sheet, values);
+        let resistance = sheet.get("r").expect("its resistance");
+        draft.update_numeric_text_draft("r", String::new(), None);
+        draft.set_value("r", PropertyValue::Expression(String::new()));
+        assert_eq!(draft.empty_reading(resistance), "");
+
+        draft.refuse_field(resistance, "Resistance is required.".to_owned());
+        assert!(draft.validation_errors.contains_key("r"));
+        draft.set_value("model", PropertyValue::String("RMOD".to_owned()));
+        assert!(draft.validation_errors.is_empty());
+        assert_eq!(draft.empty_reading(resistance), "from the model");
     }
 
     #[test]

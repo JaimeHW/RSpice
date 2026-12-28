@@ -136,16 +136,22 @@ impl PropertyDialog<'_> {
                 registry: self.registry,
                 locale: number_locale,
             };
-            let mut candidate =
-                match reader.edited(self.model, &self.dialog.draft.edited_from(&driven), &edits) {
-                    Ok(candidate) => candidate,
-                    Err(refusal) => {
-                        self.dialog.open = true;
-                        self.dialog.draft.commit_error =
-                            Some(format!("The component was not changed: {refusal}"));
-                        return ComponentPropertyDialogResult::None;
+            let edited_from = self.dialog.draft.edited_from(&driven);
+            let mut candidate = match reader.edited(self.model, &edited_from, &edits) {
+                Ok(candidate) => candidate,
+                Err(refusal) => {
+                    self.dialog.open = true;
+                    let draft = &mut self.dialog.draft;
+                    match reader.refused_field(self.model, &edited_from, &edits) {
+                        Some((field, reason)) => draft.refuse_field(&field, reason),
+                        None => {
+                            draft.commit_error =
+                                Some(format!("The component was not changed: {refusal}"));
+                        }
                     }
-                };
+                    return ComponentPropertyDialogResult::None;
+                }
+            };
             if let Err(error) = validate_component_identity(self.model, comp_id, &candidate) {
                 self.dialog.open = true;
                 self.dialog

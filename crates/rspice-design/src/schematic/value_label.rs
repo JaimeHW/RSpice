@@ -19,10 +19,20 @@ pub fn component_value_label(component: &Component) -> Cow<'_, str> {
         return Cow::Owned(label);
     }
     if !component.kind.is_source() {
-        return Cow::Borrowed(component.value.as_str());
+        return placed_model(component).map_or(Cow::Borrowed(&component.value), Cow::Owned);
     }
 
     Cow::Owned(format_source_label(component))
+}
+
+/// The model of a part that holds no value beside it: what tells such a part
+/// apart, as a transistor's does.
+fn placed_model(component: &Component) -> Option<String> {
+    let beside = component.value.trim().is_empty()
+        && crate::properties::component::get_primary_property_name(component.kind) != "model";
+    beside
+        .then(|| crate::parameters::parse_params_string(&component.params).remove("model"))
+        .flatten()
 }
 
 /// A function source's value on one line, for a row that lists parts: the

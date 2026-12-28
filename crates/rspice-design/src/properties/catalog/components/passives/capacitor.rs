@@ -22,14 +22,16 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("c")
                 .with_display_name("Capacitance")
-                .with_description("Capacitance value in Farads")
+                .with_description(
+                    "Capacitance; a capacitor model can give it from Length and Width instead",
+                )
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("1u"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("F")
                 .with_range(0.0, 1e3)
                 .with_order(10)
-                .with_category("Electrical")
-                .required(),
+                .with_category("Electrical"),
         );
         sheet.add(
             PropertyDefinition::new("m")

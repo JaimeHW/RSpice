@@ -22,14 +22,14 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("l")
                 .with_display_name("Inductance")
-                .with_description("Inductance value in Henries")
+                .with_description("Inductance; an inductor model can give it instead")
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("1m"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("H")
                 .with_range(0.0, 1e6)
                 .with_order(10)
-                .with_category("Electrical")
-                .required(),
+                .with_category("Electrical"),
         );
         sheet.add(
             PropertyDefinition::new("m")

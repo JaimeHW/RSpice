@@ -61,11 +61,29 @@ pub fn edited_part(
     input: NumberInput,
 ) -> Result<Component, String> {
     let edited = part_with_fields(part, sheet, edits, input)?;
-    refuse_conflicts(part, edited, sheet, |field| {
-        edits
-            .iter()
-            .any(|edit| edit.field.eq_ignore_ascii_case(field))
-    })
+    refuse_conflicts(part, edited, sheet, |field| typed_in(edits, field))
+}
+
+/// The field to say it at when [`edited_part`] refuses `edits` for what the
+/// part's fields hold together, with the reason: the first of those that were
+/// typed in.
+pub fn refused_field(
+    part: &Component,
+    sheet: &PropertySheet,
+    edits: &[FieldEdit],
+    input: NumberInput,
+) -> Option<(&'static str, String)> {
+    let edited = part_with_fields(part, Some(sheet), edits, input).ok()?;
+    let refusal = conflict(part, &edited, sheet, |field| typed_in(edits, field))?;
+    let mut fields = refusal.fields.iter().copied();
+    let field = (fields.clone().find(|field| typed_in(edits, field))).or(fields.next())?;
+    Some((field, refusal.message))
+}
+
+fn typed_in(edits: &[FieldEdit], field: &str) -> bool {
+    edits
+        .iter()
+        .any(|edit| edit.field.eq_ignore_ascii_case(field))
 }
 
 /// `part` with `line` as its whole parameter text, or why it cannot be.
@@ -82,17 +100,27 @@ pub fn part_with_parameters(
     refuse_conflicts(part, edited, sheet, |_| true)
 }
 
-/// `edited`, unless its fields now refuse one another. What stood against
-/// `part` before is held against no field but those `touched`.
+/// `edited`, unless its fields now refuse one another.
 fn refuse_conflicts(
     part: &Component,
     edited: Component,
     sheet: Option<&PropertySheet>,
     touched: impl Fn(&str) -> bool,
 ) -> Result<Component, String> {
-    let Some(sheet) = sheet else {
-        return Ok(edited);
-    };
+    match sheet.and_then(|sheet| conflict(part, &edited, sheet, touched)) {
+        Some(refusal) => Err(refusal.message),
+        None => Ok(edited),
+    }
+}
+
+/// What the fields of `edited` refuse of one another. What stood against
+/// `part` before is held against no field but those `touched`.
+fn conflict(
+    part: &Component,
+    edited: &Component,
+    sheet: &PropertySheet,
+    touched: impl Fn(&str) -> bool,
+) -> Option<FieldRefusal> {
     let refusals = |part: &Component| -> Vec<FieldRefusal> {
         commit_refusals(
             part,
@@ -101,13 +129,9 @@ fn refuse_conflicts(
         )
     };
     let stood = refusals(part);
-    let refusal = refusals(&edited).into_iter().find(|refusal| {
+    refusals(edited).into_iter().find(|refusal| {
         !stood.contains(refusal) || refusal.fields.iter().any(|field| touched(field))
-    });
-    match refusal {
-        Some(refusal) => Err(refusal.message),
-        None => Ok(edited),
-    }
+    })
 }
 
 /// [`edited_part`] without what the fields refuse of one another: the part a

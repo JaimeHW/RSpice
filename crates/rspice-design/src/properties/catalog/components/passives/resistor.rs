@@ -23,14 +23,16 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("r")
                 .with_display_name("Resistance")
-                .with_description("Resistance value in Ohms")
+                .with_description(
+                    "Resistance; a resistor model can give it from Length and Width instead",
+                )
                 .with_type(PropertyType::Expression)
-                .with_default(PropertyValue::expression("1k"))
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint(FROM_THE_MODEL)
                 .with_unit("Ω")
                 .with_range(0.0, 1e15)
                 .with_order(10)
-                .with_category("Electrical")
-                .required(),
+                .with_category("Electrical"),
         );
         sheet.add(
             PropertyDefinition::new("m")

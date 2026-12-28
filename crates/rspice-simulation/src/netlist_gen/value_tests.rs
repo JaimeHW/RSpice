@@ -4,7 +4,7 @@
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
 use rspice_design::properties::PropertyCatalog;
-use rspice_design::properties::component::missing_value;
+use rspice_design::properties::component::{missing_value, place_model};
 use rspice_design::properties::field_edit::{FieldEdit, NumberInput, field_text, part_with_fields};
 use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
@@ -391,6 +391,52 @@ fn a_part_without_a_value_is_refused_by_name() {
     let point = Engine::default().run_dc_op(&netlist).expect("solves");
     let level = point.try_voltage_named("a").expect("a net");
     assert!((level - 1.0).abs() < 1e-9, "{level} V across 20 squares");
+}
+
+/// A resistor or a capacitor placed from a model has the value its model
+/// works out from the length and the width typed on it.
+#[test]
+fn a_model_gives_a_placed_part_its_value_from_its_size() {
+    for (kind, card, size, expected) in [
+        (
+            ComponentType::Resistor,
+            ".model poly r(rsh=200)",
+            ["10u", "1u"],
+            2e3,
+        ),
+        (
+            ComponentType::Capacitor,
+            ".model poly c(cj=1m)",
+            ["100u", "10u"],
+            1.0 / (std::f64::consts::TAU * 1e6 * 1e-12),
+        ),
+    ] {
+        let mut placed = Component::new(1, kind, Point::new(0, 0))
+            .with_name_value(format!("{}1", kind.spice_prefix()), kind.default_value());
+        place_model(&mut placed, "poly");
+        let sheet = PropertyCatalog::shared().get(kind).expect("a sheet");
+        let edits = [FieldEdit::new("l", size[0]), FieldEdit::new("w", size[1])];
+        let sized = part_with_fields(&placed, Some(sheet), &edits, NumberInput::default())
+            .expect("takes a size");
+        let deck = Bench::default().add(sized, &["a", "0"]).deck();
+        let (title, body) = deck.split_once('\n').expect("a title line");
+        let deck = format!("{title}\n{card}\nI1 0 a DC 0 AC 1\nRdc a 0 1e12\n{body}");
+        let netlist = Netlist::parse(&deck).unwrap_or_else(|error| panic!("{error}\n{deck}"));
+        let solved = Engine::default()
+            .run_ac(&netlist, &[1e6])
+            .unwrap_or_else(|error| panic!("{error}\n{deck}"))
+            .remove(0);
+        let at = solved
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("a"))
+            .expect("the driven net");
+        let impedance = solved.voltages[at].norm();
+        assert!(
+            (impedance / expected - 1.0).abs() < 1e-6,
+            "{impedance} ohms\n{deck}"
+        );
+    }
 }
 
 /// A new saturable inductor has the inductance written on it for small
