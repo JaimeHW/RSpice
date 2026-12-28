@@ -826,30 +826,40 @@ fn turning_a_part_turns_the_labels_on_its_pins() {
     assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Right));
 }
 
-/// Mirroring a part turns the labels on the pins it turns. A side chosen by
-/// hand stays while its pin points the same way, and gives way to the rule
-/// once its pin turns.
+/// Mirroring a part whose pins change places leaves what is connected there
+/// where it is, a label as well as a wire: the part is turned round between
+/// its nets, and each label keeps its side, one chosen by hand too. A turn
+/// that takes the pins elsewhere takes the labels along, and a side chosen by
+/// hand gives way to the rule.
 #[test]
-fn mirroring_a_part_turns_only_the_labels_whose_pins_it_turns() {
+fn a_mirrored_part_leaves_the_labels_where_its_pins_change_places() {
     let (mut bench, resistor, [input, output]) = labelled_resistor(Rotation::R0);
     stand_by_hand(&mut bench, output, NetLabelSide::Above);
-
-    bench.select(|selection| selection.select_component(resistor));
-    bench.turn_selection(SelectionTransform::MirrorVertical);
     let [left, right] = ends_of(&bench.app, resistor);
-    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
-    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Above));
+    let first_pin = |bench: &Bench| {
+        let parts = &bench.app.state.model.schematic.document().components;
+        parts[0].terminal_positions()[0].1
+    };
+    assert_eq!(first_pin(&bench), left);
 
-    bench.select(|selection| selection.select_component(resistor));
-    bench.turn_selection(SelectionTransform::MirrorHorizontal);
-    let [left, right] = ends_of(&bench.app, resistor);
-    assert_eq!(reading(&bench.app, input), (right, NetLabelSide::Right));
-    assert_eq!(reading(&bench.app, output), (left, NetLabelSide::Left));
+    for (flip, first) in [
+        (SelectionTransform::MirrorVertical, left),
+        (SelectionTransform::MirrorHorizontal, right),
+    ] {
+        bench.select(|selection| selection.select_component(resistor));
+        bench.turn_selection(flip);
+        assert_eq!(first_pin(&bench), first);
+        assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
+        assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Above));
+    }
 
     bench.undo();
-    let [left, right] = ends_of(&bench.app, resistor);
-    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
-    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Above));
+    assert_eq!(first_pin(&bench), left);
+    bench.select(|selection| selection.select_component(resistor));
+    bench.turn_selection(SelectionTransform::RotateClockwise);
+    let [top, bottom] = ends_of(&bench.app, resistor);
+    assert_eq!(reading(&bench.app, input), (top, NetLabelSide::Above));
+    assert_eq!(reading(&bench.app, output), (bottom, NetLabelSide::Below));
 }
 
 /// A part selected with its labels turns and moves as one body: the turn
