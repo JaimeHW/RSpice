@@ -12,6 +12,8 @@
 //! makes it another; its analyses answer to each other by their kind and their
 //! place among the deck's analyses of that kind.
 
+use std::collections::HashSet;
+
 use crate::analysis_result::AnalysisResult;
 use crate::provenance::{
     AnalysisResultFamilyMember, AnalysisResultProvenance, AnalysisResultPvtPoint,
@@ -69,18 +71,9 @@ where
     let Some(own) = analysis.provenance.as_ref() else {
         return unattributed(analysis, other).ok_or(NoCounterpart::Analysis);
     };
-    // The same solve: its identity is made of the analysis and the point's
-    // place and conditions, all but the trial it drew.
     if let Some(solve) = other
         .find_analysis_by_execution(own.source_instance_id())
-        .filter(|candidate| {
-            let candidate = (*candidate).as_ref();
-            same_kind(candidate)
-                && candidate
-                    .provenance
-                    .as_ref()
-                    .is_some_and(|theirs| trial(theirs) == trial(own))
-        })
+        .filter(|candidate| same_solve(analysis, (*candidate).as_ref()))
     {
         return Ok(solve);
     }
@@ -144,6 +137,78 @@ where
     } else {
         NoCounterpart::Analysis
     })
+}
+
+/// The place in `other` of the counterpart of each analysis of `run`, in
+/// order: what [`counterpart`] finds for it, or what `other` is missing.
+///
+/// Two runs of one test list their analyses alike, so each is looked for at
+/// its own place first, and a trial of a seed the other run did not draw from
+/// is not looked for among its trials at all: the time this takes grows with
+/// the number of analyses, but for the points only one of the two has.
+#[must_use]
+pub fn counterparts<A, B, W>(
+    run: &SimulationRun<A>,
+    other: &SimulationRun<B>,
+) -> Vec<Result<usize, NoCounterpart>>
+where
+    A: AsRef<AnalysisResult<W>>,
+    B: AsRef<AnalysisResult<W>>,
+{
+    let seed = |provenance: &AnalysisResultProvenance| trial(provenance).map(|trial| trial.seed);
+    let seeds = other
+        .analyses
+        .iter()
+        .filter_map(|analysis| seed(analysis.as_ref().provenance.as_ref()?))
+        .collect::<HashSet<_>>();
+    run.analyses
+        .iter()
+        .enumerate()
+        .map(|(index, analysis)| {
+            let analysis = analysis.as_ref();
+            if other
+                .analyses
+                .get(index)
+                .is_some_and(|candidate| same_solve(analysis, candidate.as_ref()))
+            {
+                return Ok(index);
+            }
+            if let Some(own) = analysis.provenance.as_ref()
+                && seed(own).is_some_and(|seed| !seeds.contains(&seed))
+                && other.analyses.iter().any(|candidate| {
+                    candidate
+                        .as_ref()
+                        .provenance
+                        .as_ref()
+                        .is_some_and(|theirs| {
+                            theirs.authored_source_instance_id()
+                                == own.authored_source_instance_id()
+                        })
+                })
+            {
+                return Err(NoCounterpart::Point);
+            }
+            let found = counterpart(run, analysis, other)?;
+            other
+                .analyses
+                .iter()
+                .position(|candidate| std::ptr::eq(candidate, found))
+                .ok_or(NoCounterpart::Analysis)
+        })
+        .collect()
+}
+
+/// Whether two results are of one solve: its identity is made of the analysis
+/// and the point's place and conditions, all but the trial it drew.
+fn same_solve<W>(own: &AnalysisResult<W>, theirs: &AnalysisResult<W>) -> bool {
+    own.analysis_type == theirs.analysis_type
+        && match (own.provenance.as_ref(), theirs.provenance.as_ref()) {
+            (Some(own), Some(theirs)) => {
+                own.source_instance_id() == theirs.source_instance_id()
+                    && trial(own) == trial(theirs)
+            }
+            _ => false,
+        }
 }
 
 /// The one result of `other` that no run made either, of the same kind and

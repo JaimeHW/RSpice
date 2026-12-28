@@ -5,7 +5,9 @@
 //! they are of.
 
 use crate::analysis_result::AnalysisResult;
-use crate::provenance::{AnalysisResultProvenance, AnalysisResultPvtPoint};
+use crate::provenance::{
+    AnalysisResultFamilyMember, AnalysisResultProvenance, AnalysisResultPvtPoint,
+};
 use crate::run::SimulationRun;
 use crate::waveform::RetainedWaveform;
 
@@ -33,15 +35,65 @@ pub struct PointReading {
     pub value: PointValue,
 }
 
-impl PointReading {
-    fn at(provenance: Option<&AnalysisResultProvenance>, value: PointValue) -> Self {
+/// Where among its run's points an analysis was solved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PointPlace {
+    /// What tells the point from the others: a corner's name, a point's
+    /// conditions, `Trial 7`, `Point 2k`. `None` for an analysis solved at no
+    /// point of its own.
+    pub name: Option<String>,
+    pub kind: PointKind,
+}
+
+/// What made a point.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointKind {
+    /// The test's own conditions.
+    Nominal,
+    /// A named corner.
+    Corner,
+    /// A temperature, a supply, or a value that was swept.
+    Sweep,
+    /// A Monte Carlo draw.
+    Trial,
+}
+
+impl PointPlace {
+    /// The point of the analysis `provenance` is of.
+    #[must_use]
+    pub fn of(provenance: Option<&AnalysisResultProvenance>) -> Self {
         let point = provenance.and_then(AnalysisResultProvenance::pvt_point);
         let member = provenance.and_then(|provenance| provenance.family_member());
         let words = [point.map(point_words), member.map(|member| member.label())];
         let words = words.into_iter().flatten().collect::<Vec<_>>();
+        let drawn = matches!(
+            member,
+            Some(AnalysisResultFamilyMember::MonteCarloTrial { .. })
+        ) || point.is_some_and(|point| point.trial().is_some());
         Self {
-            point: (!words.is_empty()).then(|| words.join(", ")),
-            nominal: member.is_none() && point.is_none_or(AnalysisResultPvtPoint::is_nominal),
+            name: (!words.is_empty()).then(|| words.join(", ")),
+            kind: if drawn {
+                PointKind::Trial
+            } else if member.is_some() {
+                PointKind::Sweep
+            } else {
+                match point {
+                    None => PointKind::Nominal,
+                    Some(point) if point.is_nominal() => PointKind::Nominal,
+                    Some(point) if point.corner().is_some() => PointKind::Corner,
+                    Some(_) => PointKind::Sweep,
+                }
+            },
+        }
+    }
+}
+
+impl PointReading {
+    fn at(provenance: Option<&AnalysisResultProvenance>, value: PointValue) -> Self {
+        let place = PointPlace::of(provenance);
+        Self {
+            nominal: place.kind == PointKind::Nominal,
+            point: place.name,
             value,
         }
     }

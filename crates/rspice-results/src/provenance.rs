@@ -13,7 +13,9 @@ use rspice_vocabulary::product::{
 /// and intentionally have no plan object. `LegacyUnclassified` is reserved
 /// for truthful migration of result schemas that persisted an ID but not its
 /// domain; current execution must never create it.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum AnalysisResultSourceDomain {
     SimulationPlan,

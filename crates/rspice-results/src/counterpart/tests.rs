@@ -321,3 +321,42 @@ fn an_expression_reads_the_same_corner_of_the_run_it_names() {
         "Identifier not found: V(out)@Run 1: Run 1 has no result of this analysis at -55 °C."
     );
 }
+
+/// The counterparts of a whole run are those of its analyses one by one,
+/// where a corner was put in before the others and where the trials were
+/// drawn from another seed.
+#[test]
+fn the_counterparts_of_a_run_are_those_of_its_analyses() {
+    let authored = AnalysisInstanceId::new();
+    let before = temperatures(1, authored, "point", &[-40.0, 27.0, 125.0]);
+    let after = temperatures(2, authored, "point", &[-40.0, 0.0, 27.0, 125.0]);
+    assert_eq!(
+        counterparts(&after, &before),
+        [Ok(0), Err(NoCounterpart::Point), Ok(1), Ok(2)]
+    );
+    assert_eq!(counterparts(&before, &after), [Ok(0), Ok(2), Ok(3)]);
+
+    let trials = |number: u64, seed: u64| {
+        let mut run = run(number);
+        for trial in 1..=3 {
+            run.add_analysis(solve(
+                authored,
+                &format!("trial/{trial}"),
+                "Transient",
+                point(27.0).with_trial(Some(AnalysisResultTrial {
+                    number: trial,
+                    seed,
+                })),
+            ));
+        }
+        run
+    };
+    assert_eq!(
+        counterparts(&trials(1, 7), &trials(2, 7)),
+        [Ok(0), Ok(1), Ok(2)]
+    );
+    assert_eq!(
+        counterparts(&trials(1, 7), &trials(2, 8)),
+        [Err(NoCounterpart::Point); 3]
+    );
+}
