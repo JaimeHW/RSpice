@@ -2582,6 +2582,10 @@ impl XspiceInstance {
         self.context.coincidence = window;
     }
 
+    pub(crate) fn set_event_stop(&mut self, stop: Value) {
+        self.context.event_stop = stop;
+    }
+
     /// Mark the evaluations that follow as Newton loads of an operating-point
     /// solve ([`super::CmContext::is_dc_operating_point`]), or as not.
     #[doc(hidden)]

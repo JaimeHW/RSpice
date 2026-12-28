@@ -305,6 +305,64 @@ fn a_mapping_the_file_does_not_fit_is_refused_naming_the_signal() {
     );
 }
 
+/// Three 3 fs edges fit inside this run's 10 fs landing window. A segment
+/// ends at its stop even when the next edge is within the same window.
+#[test]
+fn a_stop_inside_a_dense_burst_keeps_later_edges_for_resume() {
+    use rspice_core::engine::TransientCheckpoint;
+
+    let scratch = Scratch::new("burst-stop");
+    scratch.write(
+        "burst.vcd",
+        "$timescale 1fs $end\n$scope module tb $end\n$var wire 1 ! clk $end\n\
+         $upscope $end\n$enddefinitions $end\n#0\n0!\n#3\n1!\n#6\n0!\n#9\n1!\n#12\n0!\n",
+    );
+    let netlist = scratch.deck(
+        "* Dense clock\na1 [clk] vs\n\
+         .model vs d_vcd (file=\"burst.vcd\" signals=\"tb.clk\" toffset=0.0001)\n.end\n",
+    );
+    let engine = Engine::default();
+    let (start, end, step) = (100e-6_f64, 1e-3, 100e-6);
+    let whole = engine.run_tran(&netlist, end, step).unwrap();
+    let expected = events(&whole, "clk");
+    assert_eq!(expected.len(), 6);
+    for stop in [start - 3e-15, start, start + 6e-15] {
+        let (prior, checkpoint) = engine
+            .run_tran_checkpointed_with_abort(&netlist, stop, step, &rspice_core::NoAbort)
+            .unwrap();
+        let split = expected.partition_point(|(at, _)| *at <= stop);
+        assert_eq!(events(&prior, "clk"), expected[..split]);
+        let text = checkpoint.into_checkpoint().unwrap().to_text();
+        let image = TransientCheckpoint::from_text(&text).unwrap();
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&netlist, &image, end, step, &rspice_core::NoAbort)
+            .unwrap();
+        let after = events(&resumed, "clk");
+        assert_eq!(after[0], (stop, expected[split - 1].1));
+        assert_eq!(after[1..], expected[split..]);
+
+        if stop != start {
+            continue;
+        }
+        // Neither the accepted time nor a time already drained by the
+        // scheduler is a valid instant for the next pending event.
+        let next = expected[split].0;
+        for (field, from, to) in [("at_bits", next, stop), ("current_bits", stop, next)] {
+            let bad = text.replacen(
+                &format!(r#""{field}":{}"#, from.to_bits()),
+                &format!(r#""{field}":{}"#, to.to_bits()),
+                1,
+            );
+            assert_ne!(bad, text);
+            let image = TransientCheckpoint::from_text(&bad).unwrap();
+            let error = engine
+                .run_tran_resume_with_abort(&netlist, &image, end, step, &rspice_core::NoAbort)
+                .unwrap_err();
+            assert!(error.to_string().contains("not settled"), "{error}");
+        }
+    }
+}
+
 #[cfg(feature = "veriloga")]
 mod mixed {
     use super::*;

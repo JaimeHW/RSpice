@@ -154,6 +154,7 @@ impl CircuitData {
             xspice_code_model_coincidence: crate::numerics::integration::code_model_coincidence(
                 0.0, 0.0,
             ),
+            xspice_event_stop: Value::INFINITY,
             xspice_operating_point_load: false,
             xspice_registry: Arc::clone(&BUILTIN_MODELS),
             xspice_evaluation_error: None,

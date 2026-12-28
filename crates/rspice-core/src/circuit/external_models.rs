@@ -1818,12 +1818,17 @@ impl CircuitData {
         // its response from the event's own time. Coupled event nets keep the
         // exact drain: their keys are landed on the analog lattice, and the
         // accepted queue a checkpoint carries is settled at the accepted time.
-        let drain_through = if analysis == crate::xspice::AnalysisType::Transient
+        // The last landing may reach the segment stop early but must leave
+        // later events pending, including those inside its usual window.
+        let (event_stop, drain_through) = if analysis == crate::xspice::AnalysisType::Transient
             && !self.has_coupled_event_nets()
         {
-            time + coincidence
+            (
+                self.xspice_event_stop,
+                (time + coincidence).min(self.xspice_event_stop),
+            )
         } else {
-            time
+            (Value::INFINITY, time)
         };
         let current_source_values = &wave.current_source_values;
         let analog_transitions = &mut wave.analog_transitions;
@@ -2025,6 +2030,7 @@ impl CircuitData {
             instance.set_transient_companion_coefficients(companion_coefficients);
             instance.set_xyce_one_step_order2(xyce_one_step_order2);
             instance.set_code_model_coincidence(coincidence);
+            instance.set_event_stop(event_stop);
             instance.set_operating_point_load(operating_point_load);
             if let Err(e) = instance.update_inputs_with_analog_transitions(
                 solution,

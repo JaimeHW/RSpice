@@ -275,10 +275,8 @@ impl XspiceEventCheckpoint {
             scheduler,
             nodes,
         };
-        let horizon = topology.event_horizon(time);
-        accepted_time(horizon)?;
-        image.validate_queue(&queue.inner, topology, horizon)?;
-        image.validate_nodes(topology, horizon)?;
+        let settled = image.validate_queue(&queue.inner, topology, time)?;
+        image.validate_nodes(topology, settled)?;
         Ok(image)
     }
 
@@ -308,10 +306,8 @@ impl XspiceEventCheckpoint {
         inner
             .restore_checkpoint(&self.scheduler, check_budget(&self.nodes, limits)?)
             .map_err(|e| e.to_string())?;
-        let horizon = topology.event_horizon(time);
-        accepted_time(horizon)?;
-        self.validate_queue(&inner, topology, horizon)?;
-        self.validate_nodes(topology, horizon)?;
+        let settled = self.validate_queue(&inner, topology, time)?;
+        self.validate_nodes(topology, settled)?;
         let mut restored = XspiceEventValues {
             traces: values.traces.clone(),
             ..Default::default()
@@ -383,9 +379,17 @@ impl XspiceEventCheckpoint {
         inner: &EventScheduler,
         topology: &EventCheckpointTopology,
         time: f64,
-    ) -> Result<(), String> {
-        if inner.current_instant().seconds() > time
-            || inner.next_instant().is_some_and(|at| at.seconds() <= time)
+    ) -> Result<f64, String> {
+        // The cursor records the last drain, which may precede a quiet
+        // accepted point or stop short of the usual window at a segment
+        // boundary. A resume must keep the first event past that boundary.
+        let horizon = topology.event_horizon(time);
+        accepted_time(horizon)?;
+        let settled = time.max(inner.current_instant().seconds());
+        if settled > horizon
+            || inner
+                .next_instant()
+                .is_some_and(|at| at.seconds() <= settled)
         {
             return Err("code-model event queue is not settled at accepted time".into());
         }
@@ -402,7 +406,7 @@ impl XspiceEventCheckpoint {
                 return Err("code-model queued event has an incompatible domain or region".into());
             }
         }
-        Ok(())
+        Ok(settled)
     }
 
     fn validate_nodes(&self, topology: &EventCheckpointTopology, time: f64) -> Result<(), String> {

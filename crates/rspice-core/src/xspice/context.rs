@@ -552,6 +552,9 @@ pub struct CmContext {
     /// the stepper's floor and breakpoint tolerance
     /// ([`crate::numerics::integration::code_model_coincidence`]).
     pub(crate) coincidence: Value,
+    /// Hard limit for due events. Keep the full coincidence window for
+    /// root location and comparisons between already observed transitions.
+    pub(crate) event_stop: Value,
     /// Historical end-of-step sampling for Xyce T flip-flops.
     pub(crate) xyce_tff_step_sampling: bool,
     /// Companion-model coefficients selected by the transient integrator.
@@ -842,6 +845,7 @@ impl CmContext {
             timestep: 1e-9,
             // No floor and no schedule: the compatibility window alone.
             coincidence: crate::numerics::integration::code_model_coincidence(0.0, 0.0),
+            event_stop: Value::INFINITY,
             xyce_tff_step_sampling: false,
             transient_companion: CompanionCoefficients::backward_euler(),
             xyce_one_step_order2: false,
@@ -902,7 +906,7 @@ impl CmContext {
     /// ([`crate::numerics::integration::code_model_coincidence`]). A model
     /// that acts on it dates what follows from `at`, not from the clock.
     pub(crate) fn is_due(&self, at: Value) -> bool {
-        at <= self.time + self.coincidence
+        at <= (self.time + self.coincidence).min(self.event_stop)
     }
 
     /// Whether `at` is still ahead of the current instant, so a breakpoint
@@ -910,7 +914,7 @@ impl CmContext {
     /// [`Self::is_due`] for every instant that is a number.
     #[doc(hidden)]
     pub fn is_ahead(&self, at: Value) -> bool {
-        at > self.time + self.coincidence
+        at > (self.time + self.coincidence).min(self.event_stop)
     }
 
     /// Return the rollback/commit phase for the current model evaluation.
@@ -2773,6 +2777,7 @@ impl CmContext {
             time_prev,
             timestep,
             coincidence,
+            event_stop,
             xyce_tff_step_sampling,
             xyce_one_step_order2,
             transient_step_hint,
@@ -2830,6 +2835,7 @@ impl CmContext {
         self.time_prev = *time_prev;
         self.timestep = *timestep;
         self.coincidence = *coincidence;
+        self.event_stop = *event_stop;
         self.xyce_tff_step_sampling = *xyce_tff_step_sampling;
         self.xyce_one_step_order2 = *xyce_one_step_order2;
         self.transient_step_hint = *transient_step_hint;

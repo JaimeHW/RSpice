@@ -928,6 +928,9 @@ pub struct CircuitData {
     /// breakpoint schedule; every other analysis evaluates with the
     /// compatibility window.
     pub(crate) xspice_code_model_coincidence: Value,
+    /// End of the segment being solved. A continuation can extend beyond
+    /// the original source time basis without changing source defaults.
+    pub(crate) xspice_event_stop: Value,
     /// Set while an operating-point Newton load evaluates the XSPICE
     /// instances ([`Self::evaluate_xspice_operating_point_load`]).
     pub(crate) xspice_operating_point_load: bool,
