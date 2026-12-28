@@ -310,6 +310,80 @@ fn xspice_cpline_ac_partials_match_official_even_odd_matrix() {
     assert!((complex_partial(&p3, "p4", "cpline p3") - z12).norm() < 1.0e-9);
 }
 
+#[test]
+fn xspice_line_impedances_are_finite_at_odd_quarter_waves() {
+    use rspice_core::xspice::models::{CoupledTransmissionLine, GenericTransmissionLine};
+    let mut ctx = CmContext::new();
+    for (delay, frequency, transfer) in [
+        (1e-9, 250e6, -50.0),
+        (1e-9, 750e6, 50.0),
+        // Exact product ends in .25 cycles even though f64 rounds it away.
+        (100_663_296.25, 85_445_661.0, -50.0),
+    ] {
+        ctx.set_param("l", delay * 299_792_458.0);
+        for (partials, local, remote) in [
+            (
+                GenericTransmissionLine.output_input_ac_partials(&ctx, "in", frequency),
+                "in",
+                "out",
+            ),
+            (
+                CoupledTransmissionLine.output_input_ac_partials(&ctx, "p1", frequency),
+                "p1",
+                "p2",
+            ),
+        ] {
+            assert!(complex_partial(&partials, local, local).norm() < 1e-12);
+            let through = complex_partial(&partials, remote, local);
+            assert!((through - Complex64::new(0.0, transfer)).norm() < 1e-12);
+        }
+    }
+}
+
+#[test]
+fn xspice_cpline_ac_preserves_each_mode_at_zero_and_resonance() {
+    // One lossy mode keeps the line on the XSPICE host. With matched ports
+    // a unit source launches 1/4 V into each mode, with no reflections.
+    let frequencies = [0.0, 250e6, 250e6 + 0.01, 500e6, 750e6];
+    for (ae, ao) in [(0.0, 0.2), (0.2, 0.0), (0.2, 0.4)] {
+        let deck = format!(
+            "cpline matched ports\nV1 src 0 0 AC 1\nR1 src p1 50\nR2 p2 0 50\nR3 p3 0 50\nR4 p4 0 50\n\
+            A1 %hd(p1 0) %hd(p2 0) %hd(p3 0) %hd(p4 0) %vd(p1 0) %vd(p2 0) %vd(p3 0) %vd(p4 0) line\n\
+            .model line cpline(l=0.299792458 ze=50 zo=50 ere=1 ero=4 ae={ae} ao={ao})\n.end\n"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let points = Engine::default().run_ac(&netlist, &frequencies).unwrap();
+        assert_eq!(points.len(), frequencies.len());
+        for (point, f) in points.iter().zip(frequencies) {
+            let mode = |loss: f64, delay: f64| {
+                Complex64::from_polar(
+                    0.25 * 10_f64.powf(-loss * 0.299_792_458 / 40.0),
+                    -std::f64::consts::TAU * f * delay,
+                )
+            };
+            let even = mode(ae, 1e-9);
+            let odd = mode(ao, 2e-9);
+            for (node, expected) in [
+                ("p1", Complex64::new(0.5, 0.0)),
+                ("p2", even + odd),
+                ("p3", even - odd),
+                ("p4", Complex64::new(0.0, 0.0)),
+            ] {
+                let idx = point
+                    .node_names
+                    .iter()
+                    .position(|n| n.eq_ignore_ascii_case(node))
+                    .unwrap();
+                let actual = point.voltages[idx];
+                assert!(
+                    (actual - expected).norm() < 1e-10,
+                    "ae={ae}, ao={ao}, f={f}: {node}={actual}, expected {expected}"
+                );
+            }
+        }
+    }
+}
+
 /// Port 1 driven through 50 Ohm at 3.2303 GHz, just below the even mode's
 /// half-wave resonance, with the other ports idle on `ac 0` sources. Port 4
 /// then holds under 2 mV, and the exact zero the idle sources' nodes are

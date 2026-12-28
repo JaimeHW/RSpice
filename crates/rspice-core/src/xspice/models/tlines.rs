@@ -48,12 +48,19 @@ struct CplineAcImpedanceSignature {
     ero: Value,
     ae_db: Value,
     ao_db: Value,
+    terminal_senses: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct CplineAcCoefficients {
+    currents: FourPortAcImpedances,
+    remote_voltages: Option<[Complex64; 2]>,
 }
 
 #[derive(Debug, Clone)]
 struct CplineAcImpedanceResource {
     signature: CplineAcImpedanceSignature,
-    result: CmResult<FourPortAcImpedances>,
+    result: CmResult<CplineAcCoefficients>,
 }
 
 type CplineAcImpedanceCache = Mutex<Option<CplineAcImpedanceResource>>;
@@ -140,7 +147,8 @@ fn complex_coth(value: Complex64) -> Complex64 {
     } else if value.re < -COMPLEX_HYPERBOLIC_REAL_LIMIT {
         Complex64::new(-1.0, 0.0)
     } else {
-        Complex64::new(1.0, 0.0) / value.tanh()
+        // A lossless odd quarter wave has zero coth, but tanh has a pole.
+        value.cosh() / value.sinh()
     }
 }
 
@@ -233,6 +241,12 @@ fn cpline_ac_impedance_signature(ctx: &CmContext, frequency: Value) -> CplineAcI
         ero: ctx.param_or("ero", 1.0),
         ae_db: ctx.param_or("ae", 0.0),
         ao_db: ctx.param_or("ao", 0.0),
+        terminal_senses: [("p1", "p1s"), ("p2", "p2s"), ("p3", "p3s"), ("p4", "p4s")]
+            .into_iter()
+            .all(|(port, sense)| {
+                ctx.port_node_pair(port)
+                    .is_some_and(|pair| Some(pair) == ctx.port_node_pair(sense))
+            }),
     }
 }
 
@@ -342,8 +356,10 @@ fn tline_ac_impedances_uncached(
     let length = tline_length(ctx)?;
     let impedance = tline_impedance(ctx)?;
     let alpha = db_to_log_amplitude("a", tline_attenuation(ctx)?)? / 2.0;
-    let beta = std::f64::consts::TAU * frequency / C0;
-    let gamma_l = Complex64::new(alpha, beta) * length;
+    let gamma_l = Complex64::new(
+        alpha * length,
+        -crate::engine::delay_phase(frequency, length / C0),
+    );
     let z = Complex64::new(impedance, 0.0);
     finite_two_port_impedances(
         "tline",
@@ -571,8 +587,9 @@ fn cpline_reference_impedance(ctx: &CmContext) -> CmResult<Value> {
 
 fn cpline_ac_impedances_uncached(
     ctx: &CmContext,
-    frequency: Value,
-) -> CmResult<FourPortAcImpedances> {
+    signature: CplineAcImpedanceSignature,
+) -> CmResult<CplineAcCoefficients> {
+    let frequency = signature.frequency;
     let length = cpline_length(ctx)?;
     let ze = cpline_even_impedance(ctx)?;
     let zo = cpline_odd_impedance(ctx)?;
@@ -580,11 +597,29 @@ fn cpline_ac_impedances_uncached(
     let ero = cpline_odd_permittivity(ctx)?;
     let ae_log = db_to_log_amplitude("ae", cpline_even_attenuation(ctx)?)?;
     let ao_log = db_to_log_amplitude("ao", cpline_odd_attenuation(ctx)?)?;
-    let omega = std::f64::consts::TAU * frequency;
-    let arg_e = Complex64::new(ae_log * length / 2.0, omega * length / C0 * ere.sqrt());
-    let arg_o = Complex64::new(ao_log * length / 2.0, omega * length / C0 * ero.sqrt());
+    let phase = |er: Value| -crate::engine::delay_phase(frequency, length / C0 * er.sqrt());
+    let arg_e = Complex64::new(ae_log * length / 2.0, phase(ere));
+    let arg_o = Complex64::new(ao_log * length / 2.0, phase(ero));
     let ze_c = Complex64::new(ze, 0.0);
     let zo_c = Complex64::new(zo, 0.0);
+    if signature.terminal_senses {
+        // In each mode V - Z I = exp(-gamma*l) (V_remote + Z I_remote).
+        // Recombine the two modes before stamping. This stays finite at DC
+        // and at half waves, where a lossless mode has no impedance matrix.
+        let he = (-arg_e).exp() / 2.0;
+        let ho = (-arg_o).exp() / 2.0;
+        let currents = (
+            ze_c / 2.0 + zo_c / 2.0,
+            he * ze + ho * zo,
+            he * ze - ho * zo,
+            ze_c / 2.0 - zo_c / 2.0,
+        );
+        return Ok(CplineAcCoefficients {
+            currents: finite_four_port_impedances("cpline", currents)?,
+            remote_voltages: Some([he + ho, he - ho]),
+        });
+    }
+    // Standalone callers without terminal voltages need the Z matrix.
     let coth_e = complex_coth(arg_e);
     let coth_o = complex_coth(arg_o);
     let csch_e = complex_csch(arg_e);
@@ -594,13 +629,16 @@ fn cpline_ac_impedances_uncached(
     let z12 = zo_c * csch_o / 2.0 + ze_c * csch_e / 2.0;
     let z13 = ze_c * csch_e / 2.0 - zo_c * csch_o / 2.0;
     let z14 = ze_c * coth_e / 2.0 - zo_c * coth_o / 2.0;
-    finite_four_port_impedances("cpline", (z11, z12, z13, z14))
+    Ok(CplineAcCoefficients {
+        currents: finite_four_port_impedances("cpline", (z11, z12, z13, z14))?,
+        remote_voltages: None,
+    })
 }
 
-fn cpline_ac_impedances(ctx: &CmContext, frequency: Value) -> CmResult<FourPortAcImpedances> {
+fn cpline_ac_impedances(ctx: &CmContext, frequency: Value) -> CmResult<CplineAcCoefficients> {
     let signature = cpline_ac_impedance_signature(ctx, frequency);
     let Some(cache) = ctx.resource::<CplineAcImpedanceCache>(CPLINE_AC_IMPEDANCE_RESOURCE) else {
-        return cpline_ac_impedances_uncached(ctx, frequency);
+        return cpline_ac_impedances_uncached(ctx, signature);
     };
     {
         let guard = cache
@@ -613,7 +651,7 @@ fn cpline_ac_impedances(ctx: &CmContext, frequency: Value) -> CmResult<FourPortA
         }
     }
 
-    let result = cpline_ac_impedances_uncached(ctx, frequency);
+    let result = cpline_ac_impedances_uncached(ctx, signature);
     let mut guard = cache
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -931,24 +969,31 @@ impl CodeModel for CoupledTransmissionLine {
         output_port: &str,
         frequency: Value,
     ) -> Vec<(String, Complex64)> {
-        let Ok((z11, z12, z13, z14)) = cpline_ac_impedances(ctx, frequency) else {
+        let Ok(coefficients) = cpline_ac_impedances(ctx, frequency) else {
             return Vec::new();
         };
-        match output_port_key(output_port) {
-            OutputPortKey::P1 => {
-                finite_ac_partials([("p1", z11), ("p2", z12), ("p3", z13), ("p4", z14)])
-            }
-            OutputPortKey::P2 => {
-                finite_ac_partials([("p1", z12), ("p2", z11), ("p3", z14), ("p4", z13)])
-            }
-            OutputPortKey::P3 => {
-                finite_ac_partials([("p1", z13), ("p2", z14), ("p3", z11), ("p4", z12)])
-            }
-            OutputPortKey::P4 => {
-                finite_ac_partials([("p1", z14), ("p2", z13), ("p3", z12), ("p4", z11)])
-            }
-            _ => Vec::new(),
+        let (z11, z12, z13, z14) = coefficients.currents;
+        let (currents, remote) = match output_port_key(output_port) {
+            OutputPortKey::P1 => ([z11, z12, z13, z14], ["p2s", "p3s"]),
+            OutputPortKey::P2 => ([z12, z11, z14, z13], ["p1s", "p4s"]),
+            OutputPortKey::P3 => ([z13, z14, z11, z12], ["p4s", "p1s"]),
+            OutputPortKey::P4 => ([z14, z13, z12, z11], ["p3s", "p2s"]),
+            _ => return Vec::new(),
+        };
+        let mut partials = Vec::with_capacity(if coefficients.remote_voltages.is_some() {
+            6
+        } else {
+            4
+        });
+        for (port, z) in ["p1", "p2", "p3", "p4"].into_iter().zip(currents) {
+            partials.push((port.to_string(), z));
         }
+        if let Some(voltages) = coefficients.remote_voltages {
+            for (port, gain) in remote.into_iter().zip(voltages) {
+                partials.push((port.to_string(), gain));
+            }
+        }
+        partials
     }
 }
 
@@ -1057,7 +1102,7 @@ mod tests {
         assert_evaluation_error(tline_ac_impedances_uncached(&tline, 0.0));
 
         let cpline = CmContext::new();
-        assert_evaluation_error(cpline_ac_impedances_uncached(&cpline, 0.0));
+        assert_evaluation_error(cpline_ac_impedances(&cpline, 0.0));
     }
 
     #[test]
@@ -1074,8 +1119,9 @@ mod tests {
         let mut cpline = CmContext::new();
         cpline.set_param("ae", 1.0e6);
         cpline.set_param("ao", 1.0e6);
-        let (z11, z12, z13, z14) =
-            cpline_ac_impedances_uncached(&cpline, frequency).expect("large finite cpline loss");
+        let (z11, z12, z13, z14) = cpline_ac_impedances(&cpline, frequency)
+            .expect("large finite cpline loss")
+            .currents;
         for partial in [z11, z12, z13, z14] {
             assert_complex_finite(partial);
         }
@@ -1124,12 +1170,15 @@ mod tests {
         cpline.set_param("ae", 1.5);
         cpline.set_param("ao", 3.0);
         ensure_cpline_ac_impedance_cache(&mut cpline);
-        let cpline_sentinel = (
-            Complex64::new(301.0, 1.0),
-            Complex64::new(302.0, 2.0),
-            Complex64::new(303.0, 3.0),
-            Complex64::new(304.0, 4.0),
-        );
+        let cpline_sentinel = CplineAcCoefficients {
+            currents: (
+                Complex64::new(301.0, 1.0),
+                Complex64::new(302.0, 2.0),
+                Complex64::new(303.0, 3.0),
+                Complex64::new(304.0, 4.0),
+            ),
+            remote_voltages: None,
+        };
         let cache = cpline
             .resource::<CplineAcImpedanceCache>(CPLINE_AC_IMPEDANCE_RESOURCE)
             .expect("cpline ac cache exists");
