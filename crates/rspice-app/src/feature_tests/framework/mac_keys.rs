@@ -144,19 +144,33 @@ fn press(key: Key, modifiers: Modifiers) -> Event {
     }
 }
 
-/// The command `key` runs on `platform`, on the sheet.
-fn resolve(platform: CommandPlatform, key: Key, modifiers: Modifiers) -> Option<CommandKey> {
+/// The command `key` runs on `platform`, on the sheet, or while a text field
+/// or a source editor has the keyboard.
+fn resolve(
+    platform: CommandPlatform,
+    key: Key,
+    modifiers: Modifiers,
+    text: Text,
+) -> Option<CommandKey> {
+    let editor = text == Text::Editor;
     ShortcutResolverState::default()
         .resolve(
-            &ShortcutInputSnapshot::from_events_for_test(&[press(key, modifiers)], false),
+            &ShortcutInputSnapshot::from_events_for_test(
+                &[press(key, modifiers)],
+                text == Text::Field,
+            ),
             &ShortcutPreferences::default(),
             &CommandRegistry,
             platform,
             ShortcutEnvironment {
                 workspace: Workspace::Design,
-                active_view: Some(ViewType::Schematic),
-                canvas_focus: true,
-                source_editor_focus: false,
+                active_view: Some(if editor {
+                    ViewType::VerilogA
+                } else {
+                    ViewType::Schematic
+                }),
+                canvas_focus: text == Text::None,
+                source_editor_focus: editor,
             },
             Duration::ZERO,
             |_| true,
@@ -164,11 +178,44 @@ fn resolve(platform: CommandPlatform, key: Key, modifiers: Modifiers) -> Option<
         .command
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Text {
+    None,
+    Field,
+    Editor,
+}
+
+/// Option and a key write a character on a Mac: # is Option+3 on a British
+/// keyboard, @ Option+2 on a Swedish one. Where text has the keyboard it is
+/// the text's, on the desktop and in a browser; on the sheet of a browser it
+/// opens the workspace. Windows keeps Alt and a digit everywhere.
+#[test]
+fn option_and_a_character_is_the_texts_on_a_mac() {
+    let simulate = Some(ids::SIMULATE_WORKSPACE);
+    let option = Modifiers::ALT;
+    for text in [Text::Field, Text::Editor] {
+        for platform in [CommandPlatform::Mac, CommandPlatform::MacBrowser] {
+            for key in [Key::Num2, Key::Num3, Key::Z, Key::A] {
+                assert_eq!(resolve(platform, key, option, text), None, "{key:?}");
+            }
+            let shifted = option | Modifiers::SHIFT;
+            assert_eq!(resolve(platform, Key::A, shifted, text), None);
+        }
+        let windows = resolve(CommandPlatform::Desktop, Key::Num3, option, text);
+        assert_eq!(windows, simulate);
+        let command = resolve(CommandPlatform::Mac, Key::Num3, COMMAND, text);
+        assert_eq!(command, simulate);
+    }
+    let sheet = |platform| resolve(platform, Key::Num3, option, Text::None);
+    assert_eq!(sheet(CommandPlatform::MacBrowser), simulate);
+    assert_eq!(sheet(CommandPlatform::Mac), None);
+}
+
 /// Control and Command are two keys: Control+Tab is the next document, and
 /// neither runs what the other is bound to.
 #[test]
 fn control_is_not_command_on_a_mac() {
-    let mac = |key, modifiers| resolve(CommandPlatform::Mac, key, modifiers);
+    let mac = |key, modifiers| resolve(CommandPlatform::Mac, key, modifiers, Text::None);
     assert_eq!(
         mac(Key::Tab, CONTROL),
         Some(ShellCommand::NextDocument.key())
@@ -185,7 +232,8 @@ fn control_is_not_command_on_a_mac() {
             Modifiers {
                 ctrl: true,
                 ..Modifiers::COMMAND
-            }
+            },
+            Text::None
         ),
         None
     );

@@ -375,6 +375,7 @@ fn analyze_prefix(
     single_key_policy: SingleKeyCanvasPolicy,
     is_available: &mut impl FnMut(CommandKey) -> bool,
 ) -> PrefixAnalysis {
+    let typing = focus == KeyFocus::Owner || environment.source_editor_focus;
     let mut analysis = PrefixAnalysis::default();
     for (registry_index, command) in catalog.commands().iter().copied().enumerate() {
         let Some(context) = catalog.context(command) else {
@@ -404,6 +405,11 @@ fn analyze_prefix(
                 continue;
             }
             let strokes = binding.sequence().strokes();
+            // A key that writes a character is the text's, whatever it is
+            // bound to; on a Mac so is one held with Option.
+            if typing && strokes[0].writes_text(platform) {
+                continue;
+            }
             if prefix.len() > strokes.len()
                 || !prefix
                     .iter()
