@@ -7,7 +7,7 @@ use super::super::{
     component::{Component, LibraryCellInstance},
     deletion::{DeletionSelection, ObjectDeletion},
     find_replace::Replacement,
-    interface_repair::{InstanceInterfaceRepair, InterfaceRepairs, RepairedInterface},
+    interface_repair::ReboundInstance,
     replacement::{
         SchematicReplacementAuthority, SchematicReplacementError, SchematicReplacementImpact,
         SchematicReplacementTargetSpec,
@@ -17,7 +17,7 @@ use super::super::{
 };
 use super::{DocumentEdit, Schematic};
 use crate::resolved_symbol::ResolvedCellSymbol;
-use rspice_design_model::{Point, port::PortSpec};
+use rspice_design_model::Point;
 use std::collections::HashSet;
 
 impl Schematic {
@@ -296,75 +296,24 @@ impl Schematic {
         })
     }
 
-    pub fn update_instance_interface<'ports>(
-        &mut self,
-        component_id: u64,
-        master_ports: &'ports [PortSpec],
-        resolve_binding: impl FnMut(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
-    ) -> Result<DocumentEdit<RepairedInterface<'ports>>, SchematicReplacementError> {
-        let state = self.name_current();
-        let repair = InstanceInterfaceRepair::prepare(
-            &mut self.document,
-            component_id,
-            master_ports,
-            resolve_binding,
-        )?;
-        self.history
-            .begin(repair.document(), Some(state), "update instance interface");
-        let repaired = repair.commit();
+    /// Put `instance` in the place of the part with its id.
+    pub fn put_instance(&mut self, instance: &Component) {
+        let part = (self.document.components.iter_mut()).find(|part| part.id == instance.id);
+        if let Some(part) = part {
+            part.clone_from(instance);
+        }
         self.invalidate_topology();
-        Ok(DocumentEdit {
-            value: repaired,
-            committed: self.end_operation(),
-        })
     }
 
-    /// Re-bind every instance `repairs` names to the interface its master
-    /// presents now, as one undo step. Each repair is validated against what
-    /// the ones before it left, exactly as one repair is. An instance whose
-    /// repair is refused is reported by name, with why, and left as it was;
-    /// the rest still land. Nothing repaired leaves the history untouched.
-    pub fn update_instance_interfaces<'ports>(
-        &mut self,
-        repairs: &'ports [(u64, Vec<PortSpec>)],
-        mut resolve_binding: impl FnMut(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
-    ) -> DocumentEdit<InterfaceRepairs<'ports>> {
-        let mut candidate = self.document.clone();
-        let mut outcome = InterfaceRepairs::default();
-        for (component_id, master_ports) in repairs {
-            let name = candidate
-                .components
-                .iter()
-                .find(|component| component.id == *component_id)
-                .map(|component| component.name.clone())
-                .unwrap_or_default();
-            match InstanceInterfaceRepair::prepare(
-                &mut candidate,
-                *component_id,
-                master_ports,
-                &mut resolve_binding,
-            ) {
-                Ok(repair) => outcome.repaired.push(repair.commit()),
-                Err(error) => outcome.refused.push((name, error)),
-            }
-        }
-        if outcome.repaired.is_empty() {
-            return DocumentEdit {
-                value: outcome,
-                committed: false,
-            };
-        }
-        let state = self.name_current();
-        self.history.begin(
-            &self.document,
-            Some(state),
-            "update all instance interfaces",
-        );
-        self.document = candidate;
-        self.invalidate_topology();
-        DocumentEdit {
-            value: outcome,
-            committed: self.end_operation(),
-        }
+    /// Drop the record of each wire end on a pin the rebound instance no
+    /// longer has.
+    pub fn drop_connections_to_lost_pins(&mut self, rebound: &ReboundInstance) {
+        let kept = |name: &str| {
+            let mut pins = rebound.pins.iter();
+            pins.any(|(pin, _)| pin.eq_ignore_ascii_case(name))
+        };
+        self.document.connections.retain(|connection| {
+            connection.component_id != rebound.instance.id || kept(&connection.terminal_name)
+        });
     }
 }

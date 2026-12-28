@@ -432,9 +432,6 @@ pub enum SchematicReplacementError {
     DuplicateParameterName {
         name: String,
     },
-    AmbiguousTerminalAlias {
-        name: String,
-    },
     AmbiguousParameterAlias {
         name: String,
     },
@@ -526,12 +523,6 @@ impl fmt::Display for SchematicReplacementError {
                 write!(
                     formatter,
                     "Parameter name '{name}' is declared more than once."
-                )
-            }
-            Self::AmbiguousTerminalAlias { name } => {
-                write!(
-                    formatter,
-                    "Terminal alias '{name}' resolves to more than one target pin."
                 )
             }
             Self::AmbiguousParameterAlias { name } => write!(

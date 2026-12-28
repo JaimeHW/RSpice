@@ -19,6 +19,7 @@ mod export_name;
 mod generated_instance;
 mod gesture_hold;
 mod in_place_layout;
+mod instance_interface;
 mod library_catalog;
 mod library_files;
 mod model_file_edits;

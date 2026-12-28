@@ -256,11 +256,7 @@ fn returning_from_a_block_whose_ports_changed_names_its_instances_and_one_step_u
 
     let summary = state
         .model
-        .schematic
-        .update_all_instance_interfaces(
-            &state.model.library_manager,
-            &state.model.workspace.content.schematic_buffers,
-        )
+        .update_all_instance_interfaces()
         .expect("both instances update");
     assert!(summary.contains("Updated 2 instances"), "{summary}");
     assert!(stale(&state).is_empty());

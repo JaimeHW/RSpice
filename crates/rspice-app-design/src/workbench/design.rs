@@ -1259,17 +1259,11 @@ impl CommandSet for DesignCommand {
             // terminal the master dropped, so no route composes a second
             // account of what happened.
             Self::UpdateInstanceInterface => {
-                let outcome = cx.model.schematic.update_selected_instance_interface(
-                    &cx.model.library_manager,
-                    &cx.model.workspace.content.schematic_buffers,
-                );
-                let _ = cx.wb.report(outcome.map_err(|error| error.to_string()));
+                let outcome = cx.model.update_selected_instance_interface();
+                let _ = cx.wb.report(outcome);
             }
             Self::UpdateAllInstanceInterfaces => {
-                let outcome = cx.model.schematic.update_all_instance_interfaces(
-                    &cx.model.library_manager,
-                    &cx.model.workspace.content.schematic_buffers,
-                );
+                let outcome = cx.model.update_all_instance_interfaces();
                 let _ = cx.wb.report(outcome);
             }
             Self::HighlightNet => {

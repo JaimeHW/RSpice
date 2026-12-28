@@ -132,7 +132,7 @@ pub use state::{
     UnfollowedWiring,
 };
 pub(crate) use state::{
-    SchematicEditorMut, SchematicEditorRef, SchematicSession, master_interface_of,
+    InterfaceRefusal, SchematicEditorMut, SchematicEditorRef, SchematicSession, master_interface_of,
 };
 pub use tool::Tool;
 pub use undo_history::{

@@ -1,55 +1,148 @@
-//! Validated interface repair using the same terminal routing as replacement.
+//! Bringing a placed instance up to date with the interface its master
+//! presents now.
+//!
+//! A placement records the interface its master presented when it was
+//! dropped. [`rebind`] records the one it presents now and says where each
+//! pin went by name; what is wired to the pins follows them as it follows
+//! the pins of any redrawn part. What was wired to a pin the master no longer
+//! names is left disconnected and reported by name, because a guess at a
+//! substitute would silently rewire the design.
 
+use super::component::{Component, LibraryCellInstance};
+use super::component_type::ComponentType;
 use super::document::SchematicDocument;
-use super::replacement::{
-    SchematicReplacementError, SchematicReplacementTerminal, SchematicReplacementWireEdit,
-};
-use super::replacement_edit::{
-    TerminalPlacement, build_wire_edits, connected_source_terminals, normalized, other_parts,
-    part_connections, terminal_lookup, terminal_placements, validate_replacement_geometry,
-};
-use super::{
-    component::{Component, LibraryCellInstance},
-    component_type::ComponentType,
-    rotation::Rotation,
-    wire::WireConnection,
-};
-use crate::resolved_symbol::ResolvedCellSymbol;
+use super::moved_pins::MovedPins;
+use super::redrawn_pins::pins_by_name;
+use super::replacement::SchematicReplacementError;
+use super::replacement_edit::{OtherPart, other_parts, validate_replacement_geometry};
 use rspice_design_model::{Point, port::PortSpec};
-use std::collections::{HashMap, HashSet};
 
-/// An interface repair whose validated candidate cannot outlive its target borrow.
-#[derive(Debug)]
-pub struct InstanceInterfaceRepair<'document, 'ports> {
-    document: &'document mut SchematicDocument,
+/// A placed instance bound to the interface its master presents now.
+#[derive(Debug, Clone)]
+pub struct ReboundInstance {
+    pub placed: Component,
+    pub instance: Component,
+    /// The pins of `instance`, where they stand.
+    pub pins: Vec<(String, Point)>,
+    /// Where each pin of `placed` went.
+    pub moved: MovedPins,
+    /// The wired pins of `placed` the master no longer names.
+    pub disconnected: Vec<String>,
+}
+
+/// The instance `component_id` of `document` bound to `master_ports`. `pins`
+/// gives the pins an instance draws, by name, where they stand.
+pub fn rebind(
+    document: &SchematicDocument,
     component_id: u64,
-    source: Component,
-    binding: LibraryCellInstance,
-    master_ports: &'ports [PortSpec],
-    disconnected: Vec<String>,
-    retained: HashSet<String>,
-    repaired: Component,
-    wire_edits: Vec<SchematicReplacementWireEdit>,
-    affected_connections: Vec<WireConnection>,
+    master_ports: &[PortSpec],
+    pins: impl Fn(&Component) -> Vec<(String, Point)>,
+) -> Result<ReboundInstance, SchematicReplacementError> {
+    let placed = document
+        .components
+        .iter()
+        .find(|component| component.id == component_id)
+        .ok_or(SchematicReplacementError::SourceInstanceMissing { component_id })?;
+    if placed.kind != ComponentType::CellInstance || master_ports.is_empty() {
+        return Err(SchematicReplacementError::SelectExactlyOneInstance);
+    }
+    let mut instance = placed.clone();
+    let binding = instance.library_cell.as_mut().ok_or_else(|| {
+        SchematicReplacementError::InvalidSourceContract {
+            reason: "the selected instance carries no library binding".to_owned(),
+        }
+    })?;
+    if !interface_is_stale(binding, master_ports) {
+        return Err(SchematicReplacementError::NoChanges);
+    }
+    binding.bind_interface(master_ports);
+    let others = other_parts(document, component_id)?;
+    validate_replacement_geometry(&others, placed, &instance)?;
+
+    let (stood, now) = (pins(placed), pins(&instance));
+    let went = pins_by_name(&stood, &now, |name| name);
+    let disconnected = stood
+        .iter()
+        .zip(&went)
+        .filter(|((name, at), pin)| {
+            pin.after.is_none() && is_wired(document, &others, component_id, name, *at)
+        })
+        .map(|((name, _), _)| name.clone())
+        .collect();
+    let mut moved = MovedPins::default();
+    moved.insert(component_id, went);
+    Ok(ReboundInstance {
+        placed: placed.clone(),
+        instance,
+        pins: now,
+        moved,
+        disconnected,
+    })
 }
 
-/// The inputs needed to report a committed interface repair.
-#[derive(Debug)]
-pub struct RepairedInterface<'ports> {
-    source: Component,
-    binding: LibraryCellInstance,
-    master_ports: &'ports [PortSpec],
+/// Whether anything is connected to the pin `name` of `part`, which stands
+/// at `at`.
+fn is_wired(
+    document: &SchematicDocument,
+    others: &[OtherPart<'_>],
+    part: u64,
+    name: &str,
+    at: Point,
+) -> bool {
+    document.wires.iter().any(|wire| wire.contains_point(at))
+        || document.net_labels.iter().any(|label| label.pos == at)
+        || document
+            .bus_taps
+            .iter()
+            .any(|tap| tap.connection_point == at)
+        || others.iter().any(|other| other.pins.contains(&at))
+        || document.connections.iter().any(|connection| {
+            connection.component_id == part && connection.terminal_name.eq_ignore_ascii_case(name)
+        })
+}
+
+/// What the status line needs to say of one instance brought up to date.
+#[derive(Debug, Clone)]
+pub struct RepairedInterface {
+    instance: String,
+    /// The cell's name with its library's, as the reader knows it.
+    master: String,
+    interface: Vec<String>,
     disconnected: Vec<String>,
 }
 
-impl RepairedInterface<'_> {
+impl RepairedInterface {
+    pub fn of(rebound: &ReboundInstance) -> Self {
+        let binding = rebound.instance.library_cell.as_ref();
+        Self {
+            instance: rebound.placed.name.clone(),
+            master: binding.map_or_else(String::new, |binding| {
+                format!("{}/{}", binding.library, binding.cell)
+            }),
+            interface: binding.map_or_else(Vec::new, |binding| binding.terminal_order.clone()),
+            disconnected: rebound.disconnected.clone(),
+        }
+    }
+
+    /// What the repair did, in one sentence.
     pub fn summary(&self) -> String {
-        repair_summary(
-            &self.source.name,
-            &self.binding,
-            self.master_ports,
-            &self.disconnected,
-        )
+        let Self {
+            instance,
+            master,
+            interface,
+            disconnected,
+        } = self;
+        let mut summary = format!(
+            "{instance} now presents the current {master} interface ({})",
+            interface.join(", ")
+        );
+        if !disconnected.is_empty() {
+            summary.push_str(&format!(
+                "; the master no longer names {}, so that wiring was left disconnected",
+                disconnected.join(", ")
+            ));
+        }
+        summary
     }
 }
 
@@ -57,12 +150,12 @@ impl RepairedInterface<'_> {
 /// instance repaired, and each instance whose repair was refused, by name,
 /// with why.
 #[derive(Debug, Default)]
-pub struct InterfaceRepairs<'ports> {
-    pub repaired: Vec<RepairedInterface<'ports>>,
-    pub refused: Vec<(String, SchematicReplacementError)>,
+pub struct InterfaceRepairs {
+    pub repaired: Vec<RepairedInterface>,
+    pub refused: Vec<(String, String)>,
 }
 
-impl InterfaceRepairs<'_> {
+impl InterfaceRepairs {
     /// What the step did, in a sentence or two: how many instances now
     /// present their master's interface and which, any terminal a master
     /// dropped, and any instance left as it was.
@@ -70,7 +163,7 @@ impl InterfaceRepairs<'_> {
         let names = self
             .repaired
             .iter()
-            .map(|repaired| repaired.source.name.as_str())
+            .map(|repaired| repaired.instance.as_str())
             .collect::<Vec<_>>();
         let mut summary = match names.as_slice() {
             [] => "No instance was updated".to_owned(),
@@ -84,8 +177,8 @@ impl InterfaceRepairs<'_> {
         for repaired in &self.repaired {
             if !repaired.disconnected.is_empty() {
                 summary.push_str(&format!(
-                    "; {}'s master no longer names {}, so that wiring was left in place and disconnected",
-                    repaired.source.name,
+                    "; {}'s master no longer names {}, so that wiring was left disconnected",
+                    repaired.instance,
                     repaired.disconnected.join(", ")
                 ));
             }
@@ -96,196 +189,6 @@ impl InterfaceRepairs<'_> {
         }
         summary
     }
-}
-
-impl<'document, 'ports> InstanceInterfaceRepair<'document, 'ports> {
-    pub fn prepare(
-        document: &'document mut SchematicDocument,
-        component_id: u64,
-        master_ports: &'ports [PortSpec],
-        mut resolve_binding: impl FnMut(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
-    ) -> Result<Self, SchematicReplacementError> {
-        let source = document
-            .components
-            .iter()
-            .find(|component| component.id == component_id)
-            .cloned()
-            .ok_or(SchematicReplacementError::SourceInstanceMissing { component_id })?;
-        if source.kind != ComponentType::CellInstance || master_ports.is_empty() {
-            return Err(SchematicReplacementError::SelectExactlyOneInstance);
-        }
-        let binding = source.library_cell.clone().ok_or_else(|| {
-            SchematicReplacementError::InvalidSourceContract {
-                reason: "the selected instance carries no library binding".to_owned(),
-            }
-        })?;
-        if !interface_is_stale(&binding, master_ports) {
-            return Err(SchematicReplacementError::NoChanges);
-        }
-
-        let mut repaired_binding = binding.clone();
-        repaired_binding.bind_interface(master_ports);
-        let mut repaired = source.clone();
-        repaired.library_cell = Some(repaired_binding.clone());
-
-        let placed_terminals = authored_terminals(&source, resolve_binding(&binding).as_ref());
-        let repaired_terminals =
-            authored_terminals(&repaired, resolve_binding(&repaired_binding).as_ref());
-
-        let source_placements = terminal_placements(&source, &placed_terminals)?;
-        let target_placements = terminal_placements(&repaired, &repaired_terminals)?;
-        let target_lookup = terminal_lookup(&repaired_terminals)?;
-        let connected = connected_source_terminals(document, &source, &source_placements)?;
-
-        // Name first, then any alias the new interface records for a pin —
-        // the replacement's own lookup, so the two operations resolve a
-        // terminal identically.
-        let mut terminal_map = HashMap::<String, &TerminalPlacement<'_>>::new();
-        let mut claimed = HashSet::new();
-        let mut disconnected = Vec::new();
-        for placement in &source_placements {
-            let key = normalized(placement.terminal.name());
-            let Some((index, _)) = target_lookup.get(&key).copied() else {
-                if connected.contains(&key) {
-                    disconnected.push(placement.terminal.name().to_owned());
-                }
-                continue;
-            };
-            if !claimed.insert(index) {
-                return Err(SchematicReplacementError::AmbiguousTerminalAlias { name: key });
-            }
-            let target = target_placements.get(index).ok_or_else(|| {
-                SchematicReplacementError::InvalidTargetContract {
-                    reason: "terminal placement index is inconsistent".to_owned(),
-                }
-            })?;
-            terminal_map.insert(key, target);
-        }
-
-        // A replacement refuses a target pin that lands on wiring it did not
-        // already own; a repair must not, because the wiring it lands on is
-        // the author's own drawing for the pin that stood there. The body may
-        // still not collide with another instance, so the geometry check
-        // stays.
-        validate_replacement_geometry(&other_parts(document, component_id)?, &source, &repaired)?;
-
-        // The wire router is the replacement's, and it refuses a connection
-        // whose terminal the new interface does not name. Routing without
-        // those connections is what makes this a repair rather than a
-        // refusal.
-        let retained = terminal_map.keys().cloned().collect::<HashSet<_>>();
-        let mut records = part_connections(document, &source, &source_placements);
-        records.retain(|connection| {
-            connection.component_id != component_id
-                || retained.contains(&normalized(&connection.terminal_name))
-        });
-        let wire_result = build_wire_edits(
-            document,
-            &records,
-            &source,
-            &source_placements,
-            &terminal_map,
-        )?;
-        let wire_edits = wire_result.edits;
-        let affected_connections = wire_result.connections;
-
-        Ok(Self {
-            document,
-            component_id,
-            source,
-            binding,
-            master_ports,
-            disconnected,
-            retained,
-            repaired,
-            wire_edits,
-            affected_connections,
-        })
-    }
-
-    pub fn document(&self) -> &SchematicDocument {
-        self.document
-    }
-
-    pub fn commit(self) -> RepairedInterface<'ports> {
-        let Self {
-            document: state,
-            component_id,
-            source,
-            binding,
-            master_ports,
-            disconnected,
-            retained,
-            repaired,
-            wire_edits,
-            affected_connections,
-        } = self;
-        if let Some(component) = state
-            .components
-            .iter_mut()
-            .find(|component| component.id == component_id)
-        {
-            *component = repaired;
-        }
-        state.connections.retain(|connection| {
-            connection.component_id != component_id
-                || retained.contains(&normalized(&connection.terminal_name))
-        });
-        for replacement_connection in affected_connections {
-            if let Some(connection) = state.connections.iter_mut().find(|connection| {
-                connection.component_id == component_id
-                    && connection.wire_id == replacement_connection.wire_id
-                    && connection.point_index == replacement_connection.point_index
-            }) {
-                connection.terminal_name = replacement_connection.terminal_name;
-            }
-        }
-        for edit in wire_edits {
-            if let Some(wire) = state.wires.iter_mut().find(|wire| wire.id == edit.wire_id) {
-                wire.points = edit.replacement_points;
-            }
-            for connection in state
-                .connections
-                .iter_mut()
-                .filter(|connection| connection.wire_id == edit.wire_id)
-            {
-                if let Some(replacement_index) = edit.point_indices.get(connection.point_index) {
-                    connection.point_index = *replacement_index;
-                }
-            }
-        }
-        RepairedInterface {
-            source,
-            binding,
-            master_ports,
-            disconnected,
-        }
-    }
-}
-
-/// What the repair did, in one sentence.
-fn repair_summary(
-    instance: &str,
-    binding: &LibraryCellInstance,
-    master_ports: &[PortSpec],
-    disconnected: &[String],
-) -> String {
-    let interface = master_ports
-        .iter()
-        .map(|port| port.name.as_str())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut summary = format!(
-        "{instance} now presents the current {}/{} interface ({interface})",
-        binding.library, binding.cell
-    );
-    if !disconnected.is_empty() {
-        summary.push_str(&format!(
-            "; the master no longer names {}, so that wiring was left in place and disconnected",
-            disconnected.join(", ")
-        ));
-    }
-    summary
 }
 
 /// What every refusal of an instance whose pins no longer match its cell
@@ -366,36 +269,4 @@ where
             .iter()
             .zip(authoritative)
             .all(|(left, right)| left.as_ref().eq_ignore_ascii_case(right.as_ref()))
-}
-
-/// One binding's pin layout as unrotated offsets, in the order its resolved
-/// symbol presents them.
-fn authored_terminals(
-    component: &Component,
-    symbol: Option<&ResolvedCellSymbol>,
-) -> Vec<SchematicReplacementTerminal> {
-    let mut template = component.clone();
-    template.pos = Point::origin();
-    template.rotation = Rotation::R0;
-    template.mirror_h = false;
-    template.mirror_v = false;
-    template
-        .terminal_positions_resolved(symbol)
-        .into_iter()
-        .map(|(name, offset)| {
-            let direction = template.library_cell.as_ref().and_then(|binding| {
-                binding
-                    .terminal_order
-                    .iter()
-                    .position(|candidate| candidate.eq_ignore_ascii_case(&name))
-                    .and_then(|index| binding.terminal_dirs.get(index))
-                    .copied()
-            });
-            let terminal = SchematicReplacementTerminal::new(name, offset);
-            match direction {
-                Some(direction) => terminal.with_direction(direction),
-                None => terminal,
-            }
-        })
-        .collect()
 }

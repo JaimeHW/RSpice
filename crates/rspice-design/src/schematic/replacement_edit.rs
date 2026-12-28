@@ -1355,43 +1355,6 @@ fn validate_target_parameters(
     parameter_lookup(parameters).map(|_| ())
 }
 
-pub(super) fn terminal_lookup(
-    terminals: &[SchematicReplacementTerminal],
-) -> Result<HashMap<String, (usize, SchematicReplacementMappingStatus)>, SchematicReplacementError>
-{
-    let mut lookup = HashMap::new();
-    for (index, terminal) in terminals.iter().enumerate() {
-        insert_terminal_lookup(
-            &mut lookup,
-            terminal.name(),
-            index,
-            SchematicReplacementMappingStatus::Exact,
-        )?;
-        for alias in terminal.aliases() {
-            insert_terminal_lookup(
-                &mut lookup,
-                alias,
-                index,
-                SchematicReplacementMappingStatus::Alias,
-            )?;
-        }
-    }
-    Ok(lookup)
-}
-
-fn insert_terminal_lookup(
-    lookup: &mut HashMap<String, (usize, SchematicReplacementMappingStatus)>,
-    name: &str,
-    index: usize,
-    status: SchematicReplacementMappingStatus,
-) -> Result<(), SchematicReplacementError> {
-    let key = normalized(name);
-    if lookup.insert(key.clone(), (index, status)).is_some() {
-        return Err(SchematicReplacementError::AmbiguousTerminalAlias { name: key });
-    }
-    Ok(())
-}
-
 fn parameter_lookup(
     parameters: &[SchematicReplacementParameter],
 ) -> Result<HashMap<String, (usize, SchematicReplacementMappingStatus)>, SchematicReplacementError>
@@ -1583,12 +1546,12 @@ pub(super) fn normalized(name: &str) -> String {
 mod tests {
     use super::super::component::LibraryCellInstance;
     use super::super::history::SchematicSnapshot;
-    use super::super::interface_repair::InstanceInterfaceRepair;
+    use super::super::interface_repair::rebind;
     use super::*;
     use rspice_design_model::port::PortSpec;
 
     #[test]
-    fn discarded_replacement_and_repair_preserve_the_document() {
+    fn a_discarded_replacement_preserves_the_document() {
         let mut document = SchematicDocument::default();
         let mut component = Component::new(1, ComponentType::Resistor, Point::origin());
         component.name = "R1".to_owned();
@@ -1607,39 +1570,34 @@ mod tests {
         assert!(replacement.impact().topology_changed);
         drop(replacement);
         assert!(before.is_equal_document(&document));
+    }
 
-        let old_ports = [PortSpec {
-            name: "IN".to_owned(),
-            direction: PortDirection::In,
-        }];
-        assert_eq!(
-            InstanceInterfaceRepair::prepare(&mut document, 1, &old_ports, |_| panic!(
-                "ineligible source must not resolve symbols"
-            ))
-            .unwrap_err(),
-            SchematicReplacementError::SelectExactlyOneInstance,
-        );
-        assert!(before.is_equal_document(&document));
+    #[test]
+    fn only_a_cell_instance_is_bound_to_an_interface() {
+        let port = |name: &str, direction| PortSpec {
+            name: name.to_owned(),
+            direction,
+        };
+        let mut document = SchematicDocument::default();
+        document
+            .components
+            .push(Component::new(1, ComponentType::Resistor, Point::origin()));
+        let old = [port("IN", PortDirection::In)];
+        let no_pins = |_: &Component| -> Vec<(String, Point)> { panic!("nothing to draw") };
+        let refusal = |document: &SchematicDocument, ports: &[PortSpec]| {
+            rebind(document, 1, ports, no_pins).map(drop).unwrap_err()
+        };
+        let not_an_instance = SchematicReplacementError::SelectExactlyOneInstance;
+        assert_eq!(refusal(&document, &old), not_an_instance);
         let mut binding = LibraryCellInstance::new("work", "amp", "schematic");
-        binding.bind_interface(&old_ports);
+        binding.bind_interface(&old);
         document.components[0] = Component::new(1, ComponentType::CellInstance, Point::origin())
             .with_library_cell(binding);
-        let new_ports = [PortSpec {
-            name: "OUT".to_owned(),
-            direction: PortDirection::Out,
-        }];
-        let before = SchematicSnapshot::capture(&document);
+        assert_eq!(refusal(&document, &[]), not_an_instance);
         assert_eq!(
-            InstanceInterfaceRepair::prepare(&mut document, 1, &[], |_| panic!(
-                "empty interface must not resolve symbols"
-            ))
-            .unwrap_err(),
-            SchematicReplacementError::SelectExactlyOneInstance,
+            refusal(&document, &old),
+            SchematicReplacementError::NoChanges
         );
-        assert!(before.is_equal_document(&document));
-
-        drop(InstanceInterfaceRepair::prepare(&mut document, 1, &new_ports, |_| None).unwrap());
-        assert!(before.is_equal_document(&document));
     }
 
     /// The part that results from a replacement, with how many marks went.

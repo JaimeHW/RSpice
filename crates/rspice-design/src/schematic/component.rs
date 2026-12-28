@@ -1008,6 +1008,25 @@ impl Component {
             .collect()
     }
 
+    /// [`Self::terminal_positions_resolved`] with each pin by the name its
+    /// cell gives it. Where no symbol names the pins of a cell's block, that
+    /// counts them instead, and a cell given another pin counts the ones
+    /// after it anew.
+    pub fn named_terminal_positions(
+        &self,
+        resolved_symbol: Option<&crate::resolved_symbol::ResolvedCellSymbol>,
+    ) -> Vec<(String, Point)> {
+        let mut pins = self.terminal_positions_resolved(resolved_symbol);
+        if self.source_symbol().or(resolved_symbol).is_none() {
+            for ((name, _), (named, _)) in pins.iter_mut().zip(self.instance_pin_layout()) {
+                if let Some(named) = named {
+                    *name = named;
+                }
+            }
+        }
+        pins
+    }
+
     /// Local pin layout of a bound cell instance, in interface order:
     /// `(port name when known, unrotated offset)`. Direction-aware when the
     /// binding carries directions; the legacy distributed block otherwise.

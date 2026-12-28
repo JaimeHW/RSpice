@@ -27,8 +27,12 @@ impl SheetMembership {
         })
     }
 
-    pub(super) fn sheet(&self, id: u64) -> Option<SheetId> {
+    pub(crate) fn sheet(&self, id: u64) -> Option<SheetId> {
         self.assigned.get(&id).copied().or(self.in_view)
+    }
+
+    pub(crate) fn in_view(&self) -> Option<SheetId> {
+        self.in_view
     }
 
     /// Whether the object stands on a sheet that is not the one in view.

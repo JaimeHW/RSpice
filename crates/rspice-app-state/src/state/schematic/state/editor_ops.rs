@@ -29,6 +29,6 @@ mod waiver_ops;
 mod wire_management;
 mod wire_operations;
 
-pub(crate) use interface_repair_ops::master_interface_of;
+pub(crate) use interface_repair_ops::{InterfaceRefusal, master_interface_of};
 pub use redrawn_parts::{SheetMembership, SymbolChange, UnfollowedWiring};
 pub use sheet_topology::ActiveSheetTopology;

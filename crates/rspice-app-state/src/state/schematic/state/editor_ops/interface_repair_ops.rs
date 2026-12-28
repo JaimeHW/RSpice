@@ -1,29 +1,36 @@
-//! Repairing an instance whose master's interface moved on without it.
+//! Which instances still present an interface their master has moved on from,
+//! and the step that brings one up to date.
 //!
-//! A placement records the interface its master presented when it was
-//! dropped, and netlist generation refuses to emit an instance whose record
-//! no longer matches. The repair is a degenerate replacement: the same
-//! master, re-bound to the interface the master presents now. Every terminal
-//! the new interface still names is carried across with its wiring; a
-//! terminal it no longer names is reported by name and left disconnected,
-//! because a repair that guessed a substitute pin would silently rewire the
-//! design.
-//!
-//! Staleness is decided by the comparison netlist generation's typed defect
-//! uses, so a surface can never offer this repair for an instance the deck
-//! would still emit, or withhold it from one the deck refuses. A source
-//! view's interface (Verilog-A, or a model-bound SPICE view) is the one the
-//! view states, measured by the comparison its materialization refuses on.
+//! Netlist generation refuses to emit an instance whose record of its
+//! master's interface no longer matches. Staleness is decided here by the
+//! comparison netlist generation's typed defect uses, so a surface can never
+//! offer the update for an instance the deck would still emit, or withhold it
+//! from one the deck refuses. A source view's interface (Verilog-A, or a
+//! model-bound SPICE view) is the one the view states, measured by the
+//! comparison its materialization refuses on.
 
 use super::super::super::{
     Component, ComponentType, LibraryCellInstance, PortSpec, SchematicReplacementError,
 };
 use super::super::*;
-use crate::state::{CellViewRef, LibraryManager, SymbolResolver, ViewType};
+use crate::state::{CellViewRef, LibraryManager, SheetMembership, ViewType};
 use rspice_design::library::metadata::metadata_ports;
+use rspice_design::resolved_symbol::ResolvedSymbolSource;
 use rspice_design::schematic::document::SchematicDocument;
-use rspice_design::schematic::interface_repair::interface_is_stale;
-use std::collections::HashMap;
+use rspice_design::schematic::interface_repair::{RepairedInterface, interface_is_stale, rebind};
+use rspice_design::schematic::kept_nets::NetChange;
+use rspice_design::schematic::moved_pins::MovedPins;
+use rspice_design::symbol_resolver::SymbolResolver;
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
+use std::collections::{HashMap, HashSet};
+
+/// Why an instance keeps the interface it was placed with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InterfaceRefusal {
+    Edit(SchematicReplacementError),
+    /// Following the pins would have joined two nets or parted one.
+    Nets(NetChange),
+}
 
 impl SchematicState {
     /// Whether the one selected instance still presents its master's
@@ -78,68 +85,76 @@ impl SchematicState {
             .collect()
     }
 
-    /// Re-bind every stale instance of this drawing to the interface its
-    /// master presents now, as one undo step: the repair
-    /// [`Self::update_selected_instance_interface`] makes, for each instance
-    /// [`Self::stale_instance_interfaces`] lists. The answer is what the
-    /// status line says either way.
-    pub fn update_all_instance_interfaces<S: AsRef<SchematicDocument>>(
-        &mut self,
+    /// The same instances with the interface the master of each presents now.
+    pub(crate) fn stale_master_interfaces<S: AsRef<SchematicDocument>>(
+        &self,
         libraries: &LibraryManager,
         masters: &HashMap<String, S>,
-    ) -> Result<String, String> {
-        if self.session.read_only {
-            return Err(SchematicReplacementError::ReadOnly.to_string());
-        }
-        let repairs = stale_instances(self, libraries, masters)
+    ) -> Vec<(u64, Vec<PortSpec>)> {
+        stale_instances(self, libraries, masters)
             .map(|(component, ports)| (component.id, ports))
-            .collect::<Vec<_>>();
-        if repairs.is_empty() {
-            return Err(
-                "Every instance already presents its master's current interface.".to_owned(),
-            );
-        }
-        let resolver = SymbolResolver::new(libraries, masters);
-        let edit = self
-            .design
-            .update_instance_interfaces(&repairs, |binding| resolver.resolve_binding(binding));
-        let summary = edit.value.summary();
-        if edit.value.repaired.is_empty() {
-            return Err(summary);
-        }
-        self.finish_document_edit(edit.committed);
-        if !edit.committed {
-            return Err(SchematicReplacementError::CommitFailed.to_string());
-        }
-        Ok(summary)
+            .collect()
     }
 
-    /// Rebind the selected instance with validation completed before history begins.
-    pub fn update_selected_instance_interface<S: AsRef<SchematicDocument>>(
-        &mut self,
+    /// The selected instance and the interface its master presents now, when
+    /// the selection is exactly one cell instance bound to a project
+    /// schematic or a source view.
+    pub(crate) fn selected_master_interface<S: AsRef<SchematicDocument>>(
+        &self,
         libraries: &LibraryManager,
         masters: &HashMap<String, S>,
-    ) -> Result<String, SchematicReplacementError> {
-        if self.session.read_only {
-            return Err(SchematicReplacementError::ReadOnly);
-        }
-        let (component_id, master_ports) = selected_master_interface(self, libraries, masters)
-            .ok_or(SchematicReplacementError::SelectExactlyOneInstance)?;
-        let resolver = SymbolResolver::new(libraries, masters);
-        let edit =
-            self.design
-                .update_instance_interface(component_id, &master_ports, |binding| {
-                    resolver.resolve_binding(binding)
-                })?;
-        self.session
-            .editor
-            .selection
-            .select_only_component(component_id);
-        self.finish_document_edit(edit.committed);
-        if !edit.committed {
-            return Err(SchematicReplacementError::CommitFailed);
-        }
-        Ok(edit.value.summary())
+    ) -> Option<(u64, Vec<PortSpec>)> {
+        selected_master_interface(self, libraries, masters)
+    }
+
+    /// Bind the instance `component_id` to `ports`, what is wired to its pins
+    /// following them on its own sheet. Refused, with the drawing as it was,
+    /// where that would join two nets or part one.
+    pub(crate) fn update_instance_interface<S: AsRef<SchematicDocument>>(
+        &mut self,
+        component_id: u64,
+        ports: &[PortSpec],
+        sheets: &SheetMembership,
+        resolver: &SymbolResolver<'_, S>,
+    ) -> Result<RepairedInterface, InterfaceRefusal> {
+        let sheet = sheets.sheet(component_id);
+        self.with_active_wire_topology(
+            |id| sheets.sheet(id) != sheet,
+            |schematic, scope| {
+                let rebound = rebind(schematic.document(), component_id, ports, |part| {
+                    let symbol = (part.library_cell.as_ref())
+                        .and_then(|binding| resolver.resolve_binding(binding))
+                        .filter(|symbol| symbol.source() == ResolvedSymbolSource::Authored);
+                    part.named_terminal_positions(symbol.as_ref())
+                })
+                .map_err(InterfaceRefusal::Edit)?;
+                let symbols = SchematicSymbolContext::new(schematic.document(), None, resolver, 0);
+                let stood = |part: &Component| symbols.terminal_points(part);
+                let now = |part: &Component| {
+                    if part.id == component_id {
+                        rebound.pins.iter().map(|(_, point)| *point).collect()
+                    } else {
+                        symbols.terminal_points(part)
+                    }
+                };
+                let before = schematic.design.before_move(HashSet::new(), stood);
+                let moved = &rebound.moved;
+                schematic.design.put_instance(&rebound.instance);
+                schematic.design.follow_redrawn_parts(&before, moved, now);
+                if let Err(change) = schematic.settle_moved_parts(&before, moved, now, scope) {
+                    schematic.design.put_instance(&rebound.placed);
+                    schematic.design.put_wiring_back(&before);
+                    // Reads each wire's connections from `before` again.
+                    let unmoved = MovedPins::default();
+                    schematic
+                        .design
+                        .follow_redrawn_parts(&before, &unmoved, stood);
+                    return Err(InterfaceRefusal::Nets(change));
+                }
+                schematic.design.drop_connections_to_lost_pins(&rebound);
+                Ok(RepairedInterface::of(&rebound))
+            },
+        )
     }
 }
 
@@ -223,6 +238,3 @@ pub(crate) fn master_interface_of<S: AsRef<SchematicDocument>>(
     };
     (!ports.is_empty()).then_some(ports)
 }
-
-#[cfg(test)]
-mod tests;

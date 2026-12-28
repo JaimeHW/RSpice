@@ -35,15 +35,7 @@ pub fn draw(component: &mut Component) {
 fn named_pins(component: &Component) -> Vec<(String, Point)> {
     let binding = component.library_cell.as_ref();
     let block = binding.is_some_and(|binding| binding.is_builtin_nport());
-    let mut pins = component.terminal_positions_resolved(None);
-    if component.source_symbol().is_none() {
-        // The pins of a block are counted there; its layout names them.
-        for ((name, _), (named, _)) in pins.iter_mut().zip(component.instance_pin_layout()) {
-            if let Some(named) = named {
-                *name = named;
-            }
-        }
-    }
+    let mut pins = component.named_terminal_positions(None);
     for (name, _) in &mut pins {
         if let Some(port) = name.strip_suffix('+').filter(|_| block) {
             *name = port.to_owned();

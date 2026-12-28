@@ -42,8 +42,8 @@ mod stimulus_placement;
 mod undo;
 mod viewport;
 
-pub(crate) use editor_ops::master_interface_of;
 pub use editor_ops::{ActiveSheetTopology, SheetMembership, SymbolChange, UnfollowedWiring};
+pub(crate) use editor_ops::{InterfaceRefusal, master_interface_of};
 pub use stimulus_placement::PendingStimulusPlacement;
 
 // =============================================================================
