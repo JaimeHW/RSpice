@@ -462,18 +462,33 @@ fn metered_capacitive_divider_preserves_charge_through_a_slope_change() {
     }
 }
 
+/// A line of `sections` that shares only ground with the circuit it is
+/// written into.
+fn line_beside(sections: usize) -> String {
+    (1..=sections)
+        .map(|k| format!("RL{k} l{} l{k} 1k\nCL{k} l{k} 0 1p\n", k - 1))
+        .collect::<String>()
+        + "VL l0 0 1\n"
+}
+
 #[test]
 fn metered_capacitive_divider_with_the_output_stamp_first() {
-    let net = Netlist::parse(
-        "reverse order\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC3 y 0 2f\n\
-         VB b y 0\nC2 b a 10\nVA x a 0\nC1 in x 1f\n.end",
-    )
-    .unwrap();
-    let result = Engine::default().run_tran(&net, 10e-9, 1e-10).unwrap();
-    let input = result.try_voltage_waveform_named("in").unwrap();
-    let out = result.try_voltage_waveform_named("y").unwrap();
-    for (&v, &y) in input.iter().zip(out) {
-        assert!((y - v / 3.).abs() < 1e-9, "input={v}, output={y}");
+    for sections in [0, 150] {
+        let net = Netlist::parse(&format!(
+            "reverse order\nV1 in 0 PWL(0 0 5n 1 10n -0.2)\nC3 y 0 2f\n\
+             VB b y 0\nC2 b a 10\nVA x a 0\nC1 in x 1f\n{}.end",
+            line_beside(sections)
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&net, 10e-9, 1e-10).unwrap();
+        let input = result.try_voltage_waveform_named("in").unwrap();
+        let out = result.try_voltage_waveform_named("y").unwrap();
+        for (&v, &y) in input.iter().zip(out) {
+            assert!(
+                (y - v / 3.).abs() < 1e-9,
+                "{sections} sections: input={v}, output={y}"
+            );
+        }
     }
 }
 
@@ -481,16 +496,19 @@ fn metered_capacitive_divider_with_the_output_stamp_first() {
 fn exactly_cancelled_transient_conductances_still_fail() {
     // The bias exists. At every positive time the conductances at p
     // cancel exactly and the source has no path for its one ampere.
-    let net = Netlist::parse(
-        "singular\nV1 in 0 1\nC1 in x 1f\nC2 x y 10\nC3 y 0 1f\n\
-         I1 0 p 1\nR1 p 0 1\nR2 p 0 {if(time>0,-1,1)}\n.end",
-    )
-    .unwrap();
-    let error = Engine::default().run_tran(&net, 1e-9, 1e-11).unwrap_err();
-    assert!(
-        matches!(error, rspice_core::SimulationError::ConvergenceFailed(_)),
-        "{error}"
-    );
+    for sections in [0, 150] {
+        let net = Netlist::parse(&format!(
+            "singular\nV1 in 0 1\nC1 in x 1f\nC2 x y 10\nC3 y 0 1f\n\
+             I1 0 p 1\nR1 p 0 1\nR2 p 0 {{if(time>0,-1,1)}}\n{}.end",
+            line_beside(sections)
+        ))
+        .unwrap();
+        let error = Engine::default().run_tran(&net, 1e-9, 1e-11).unwrap_err();
+        assert!(
+            matches!(error, rspice_core::SimulationError::ConvergenceFailed(_)),
+            "{sections} sections: {error}"
+        );
+    }
 }
 
 #[test]
