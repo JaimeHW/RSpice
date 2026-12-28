@@ -2434,7 +2434,6 @@ fn delete_empty_pair(model: &mut TextDocumentModel) -> bool {
 /// instead, so the key keeps working across lines. Selections delete
 /// themselves.
 fn delete_to(model: &mut TextDocumentModel, forward: bool, reach: Reach) {
-    let length = model.len_chars();
     let selections = model
         .selections()
         .iter()
@@ -2450,14 +2449,14 @@ fn delete_to(model: &mut TextDocumentModel, forward: bool, reach: Reach) {
                 .unwrap_or(cursor..cursor);
             let target = if forward {
                 if cursor >= line_range.end {
-                    line_break_end(model, cursor, length)
+                    model.next_character(cursor)
                 } else if reach == Reach::Word {
-                    next_boundary(model, cursor, length, true).min(line_range.end)
+                    next_boundary(model, cursor, true).min(line_range.end)
                 } else {
                     line_range.end
                 }
             } else if cursor <= line_range.start {
-                line_break_start(model, cursor)
+                model.previous_character(cursor)
             } else if reach == Reach::Word {
                 previous_boundary(model, cursor, true).max(line_range.start)
             } else {
@@ -2471,33 +2470,6 @@ fn delete_to(model: &mut TextDocumentModel, forward: bool, reach: Reach) {
         .collect();
     model.set_selections(selections);
     model.insert_at_selections("");
-}
-
-/// The end of the line break that starts at `cursor`: past `\r\n` whole.
-fn line_break_end(model: &TextDocumentModel, cursor: usize, length: usize) -> usize {
-    if cursor >= length {
-        return cursor;
-    }
-    if model.char_at(cursor) == Some('\r') && model.char_at(cursor + 1) == Some('\n') {
-        cursor + 2
-    } else {
-        cursor + 1
-    }
-}
-
-/// The start of the line break that ends at `cursor`: before `\r\n` whole.
-fn line_break_start(model: &TextDocumentModel, cursor: usize) -> usize {
-    if cursor == 0 {
-        return 0;
-    }
-    if cursor >= 2
-        && model.char_at(cursor - 1) == Some('\n')
-        && model.char_at(cursor - 2) == Some('\r')
-    {
-        cursor - 2
-    } else {
-        cursor - 1
-    }
 }
 
 fn handle_standard_command(
@@ -2926,7 +2898,6 @@ fn insert_smart_newline(
 }
 
 fn move_horizontal(model: &mut TextDocumentModel, forward: bool, extend: bool, by_word: bool) {
-    let length = model.len_chars();
     let selections = model
         .selections()
         .iter()
@@ -2936,7 +2907,7 @@ fn move_horizontal(model: &mut TextDocumentModel, forward: bool, extend: bool, b
             let cursor = if !extend && !range.is_empty() {
                 if forward { range.end } else { range.start }
             } else if forward {
-                next_boundary(model, selection.cursor, length, by_word)
+                next_boundary(model, selection.cursor, by_word)
             } else {
                 previous_boundary(model, selection.cursor, by_word)
             };
@@ -2949,41 +2920,50 @@ fn move_horizontal(model: &mut TextDocumentModel, forward: bool, extend: bool, b
     model.set_selections(selections);
 }
 
-fn next_boundary(
-    model: &TextDocumentModel,
-    mut cursor: usize,
-    length: usize,
-    by_word: bool,
-) -> usize {
+/// Where a move forward from `cursor` ends: past one character, or, by word,
+/// past the blanks there and the word or the punctuation after them.
+fn next_boundary(model: &TextDocumentModel, cursor: usize, by_word: bool) -> usize {
     if !by_word {
-        return (cursor + 1).min(length);
+        return model.next_character(cursor);
     }
-    while cursor < length && model.char_at(cursor).is_some_and(char::is_whitespace) {
-        cursor += 1;
+    let mut crossed = None;
+    let mut at = cursor;
+    while let Some(character) = model.char_at(at) {
+        if !crosses(&mut crossed, character) {
+            break;
+        }
+        at = model.next_character(at);
     }
-    while cursor < length && model.char_at(cursor).is_some_and(is_word_character) {
-        cursor += 1;
-    }
-    if cursor < length && !model.char_at(cursor).is_some_and(char::is_whitespace) {
-        cursor += 1;
-    }
-    cursor
+    at
 }
 
-fn previous_boundary(model: &TextDocumentModel, mut cursor: usize, by_word: bool) -> usize {
+/// [`next_boundary`] for a move backward.
+fn previous_boundary(model: &TextDocumentModel, cursor: usize, by_word: bool) -> usize {
     if !by_word {
-        return cursor.saturating_sub(1);
+        return model.previous_character(cursor);
     }
-    while cursor > 0 && model.char_at(cursor - 1).is_some_and(char::is_whitespace) {
-        cursor -= 1;
+    let mut crossed = None;
+    let mut at = cursor;
+    while at > 0 {
+        let before = model.previous_character(at);
+        let character = model.char_at(before);
+        if !character.is_some_and(|character| crosses(&mut crossed, character)) {
+            break;
+        }
+        at = before;
     }
-    while cursor > 0 && model.char_at(cursor - 1).is_some_and(is_word_character) {
-        cursor -= 1;
+    at
+}
+
+/// Whether a move by word goes on over `character`: over blanks until it
+/// meets something else, and then over what is of that kind, a word or a run
+/// of punctuation. `crossed` is whether that is a word, once it is met.
+fn crosses(crossed: &mut Option<bool>, character: char) -> bool {
+    if character.is_whitespace() {
+        return crossed.is_none();
     }
-    if cursor > 0 && !model.char_at(cursor - 1).is_some_and(char::is_whitespace) {
-        cursor -= 1;
-    }
-    cursor
+    let word = is_word_character(character);
+    *crossed.get_or_insert(word) == word
 }
 
 fn is_word_character(character: char) -> bool {

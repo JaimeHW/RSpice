@@ -9,6 +9,7 @@
 use std::ops::Range;
 
 use ropey::Rope;
+use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 use super::text_editor_commands::veriloga_syntax::{common_prefix, common_suffix};
 use crate::state::{TextSnapshot, preferred_newline};
@@ -362,6 +363,68 @@ impl TextDocumentModel {
         (char_index < self.text.len_chars()).then(|| self.text.char(char_index))
     }
 
+    /// The place after the character at `at`, as a reader counts them: past
+    /// `\r\n` whole, a letter with its combining marks, or an emoji made of
+    /// several code points.
+    pub fn next_character(&self, at: usize) -> usize {
+        let length = self.text.len_chars();
+        if at + 1 >= length {
+            return length;
+        }
+        let next = self.text.char(at + 1);
+        if next.is_ascii() && next != '\n' {
+            return at + 1;
+        }
+        self.cluster_boundary(at, true)
+    }
+
+    /// The place before the character that ends at `at`, as
+    /// [`Self::next_character`] counts them.
+    pub fn previous_character(&self, at: usize) -> usize {
+        let at = at.min(self.text.len_chars());
+        if at <= 1 {
+            return 0;
+        }
+        let previous = self.text.char(at - 1);
+        if previous.is_ascii() && previous != '\n' {
+            return at - 1;
+        }
+        self.cluster_boundary(at, false)
+    }
+
+    /// Where the grapheme cluster on one side of `at` starts or ends, which
+    /// lies inside the text.
+    fn cluster_boundary(&self, at: usize, forward: bool) -> usize {
+        let piece_at = |byte: usize| {
+            let (piece, start, _, _) = self.text.chunk_at_byte(byte);
+            (piece, start)
+        };
+        let from = self.text.char_to_byte(at);
+        let mut cursor = GraphemeCursor::new(from, self.text.len_bytes(), true);
+        let (mut piece, mut start) = piece_at(from);
+        loop {
+            let found = if forward {
+                cursor.next_boundary(piece, start)
+            } else {
+                cursor.prev_boundary(piece, start)
+            };
+            match found {
+                Ok(Some(boundary)) => return self.text.byte_to_char(boundary),
+                Err(GraphemeIncomplete::NextChunk) => {
+                    (piece, start) = piece_at(start + piece.len());
+                }
+                Err(GraphemeIncomplete::PrevChunk) => (piece, start) = piece_at(start - 1),
+                Err(GraphemeIncomplete::PreContext(end)) => {
+                    let (context, at) = piece_at(end - 1);
+                    cursor.provide_context(context, at);
+                }
+                Ok(None) | Err(GraphemeIncomplete::InvalidOffset) => {
+                    return if forward { at + 1 } else { at - 1 };
+                }
+            }
+        }
+    }
+
     pub fn line_count(&self) -> usize {
         self.text.len_lines()
     }
@@ -565,8 +628,7 @@ impl TextDocumentModel {
         self.open_step = None;
         self.edit = None;
         self.preferred_newline = snapshot.newline();
-        self.selections =
-            normalize_selections(std::mem::take(&mut self.selections), self.text.len_chars());
+        self.selections = normalize_selections(std::mem::take(&mut self.selections), &self.text);
         self.revision = snapshot.revision();
         self.prune_invalid_folds();
         self.keep_published();
@@ -633,7 +695,7 @@ impl TextDocumentModel {
     }
 
     pub fn set_selections(&mut self, selections: Vec<TextSelection>) {
-        self.selections = normalize_selections(selections, self.text.len_chars());
+        self.selections = normalize_selections(selections, &self.text);
     }
 
     pub fn selected_text(&self, selection: TextSelection) -> String {
@@ -649,7 +711,7 @@ impl TextDocumentModel {
     pub fn add_cursor(&mut self, char_index: usize) {
         let mut selections = self.selections.clone();
         selections.push(TextSelection::caret(char_index.min(self.text.len_chars())));
-        self.selections = normalize_selections(selections, self.text.len_chars());
+        self.selections = normalize_selections(selections, &self.text);
     }
 
     /// Create one selection per logical line between the two endpoints, at
@@ -682,7 +744,7 @@ impl TextDocumentModel {
                 }
             });
         }
-        self.selections = normalize_selections(selections, self.text.len_chars());
+        self.selections = normalize_selections(selections, &self.text);
     }
 
     /// Replace every disjoint selection with the same text as one undoable
@@ -694,7 +756,7 @@ impl TextDocumentModel {
     /// Replace disjoint selections with either one shared replacement or one
     /// replacement per selection as a single undo transaction.
     pub fn replace_at_selections(&mut self, replacements: &[String]) -> bool {
-        let selections = normalize_selections(self.selections.clone(), self.text.len_chars());
+        let selections = normalize_selections(self.selections.clone(), &self.text);
         let edits = selections
             .iter()
             .copied()
@@ -774,7 +836,7 @@ impl TextDocumentModel {
         }
 
         if let Some(mapped) = mapped {
-            self.selections = normalize_selections(mapped, self.text.len_chars());
+            self.selections = normalize_selections(mapped, &self.text);
         } else {
             let mut cumulative_delta = 0_isize;
             let mut after_selections = Vec::with_capacity(edits.len());
@@ -850,7 +912,7 @@ impl TextDocumentModel {
             new_end: start + replacement.len(),
         };
         let lines = self.replace_characters(range, replacement);
-        self.selections = normalize_selections(selections, self.text.len_chars());
+        self.selections = normalize_selections(selections, &self.text);
         self.commit_history(before, before_selections, bytes, change, vec![lines]);
         true
     }
@@ -864,12 +926,8 @@ impl TextDocumentModel {
                 if !selection.range().is_empty() || selection.cursor == 0 {
                     return selection;
                 }
-                let mut start = selection.cursor - 1;
-                if self.text.char(start) == '\n' && start > 0 && self.text.char(start - 1) == '\r' {
-                    start -= 1;
-                }
                 TextSelection {
-                    anchor: start,
+                    anchor: self.previous_character(selection.cursor),
                     cursor: selection.cursor,
                 }
             })
@@ -888,16 +946,9 @@ impl TextDocumentModel {
                 if !selection.range().is_empty() || selection.cursor >= length {
                     return selection;
                 }
-                let mut end = selection.cursor + 1;
-                if self.text.char(selection.cursor) == '\r'
-                    && end < length
-                    && self.text.char(end) == '\n'
-                {
-                    end += 1;
-                }
                 TextSelection {
                     anchor: selection.cursor,
-                    cursor: end,
+                    cursor: self.next_character(selection.cursor),
                 }
             })
             .collect();
@@ -1434,7 +1485,7 @@ impl TextDocumentModel {
                 cursor: self.project_char_to_visible_line(selection.cursor),
             })
             .collect();
-        self.selections = normalize_selections(selections, self.text.len_chars());
+        self.selections = normalize_selections(selections, &self.text);
     }
 
     fn project_char_to_visible_line(&self, char_index: usize) -> usize {
@@ -1453,13 +1504,23 @@ impl TextDocumentModel {
     }
 }
 
-fn normalize_selections(selections: Vec<TextSelection>, maximum: usize) -> Vec<TextSelection> {
+/// `selections` in the order they have in `text`, those that overlap made
+/// one. Each end is in the text, and none is between the two characters of
+/// a `\r\n`, where typing would part them.
+fn normalize_selections(selections: Vec<TextSelection>, text: &Rope) -> Vec<TextSelection> {
+    let settled = |at: usize| {
+        let at = at.min(text.len_chars());
+        let parts_line_break = (1..text.len_chars()).contains(&at)
+            && text.char(at) == '\n'
+            && text.char(at - 1) == '\r';
+        at - usize::from(parts_line_break)
+    };
     let mut ranges = selections
         .into_iter()
         .map(|selection| {
             let selection = TextSelection {
-                anchor: selection.anchor.min(maximum),
-                cursor: selection.cursor.min(maximum),
+                anchor: settled(selection.anchor),
+                cursor: settled(selection.cursor),
             };
             (selection.range(), selection.anchor > selection.cursor)
         })
@@ -1710,6 +1771,54 @@ mod tests {
         forward.set_selections(vec![TextSelection::caret(1)]);
         assert!(forward.delete_forward());
         assert_eq!(forward.to_source(), "ab");
+    }
+
+    #[test]
+    fn a_character_is_crossed_and_deleted_whole() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        for character in [
+            "\r\n",
+            "\n",
+            "e\u{301}",
+            family,
+            "\u{1F1EB}\u{1F1F7}",
+            "é",
+            "x",
+        ] {
+            let length = character.chars().count();
+            // A flag before it: a pair of letters is a flag of its own.
+            let before = "* \u{1F1E9}\u{1F1EA}";
+            let start = before.chars().count();
+            let source = format!("{before}{character}z");
+            let mut model = TextDocumentModel::from_source(&source);
+            assert_eq!(model.next_character(start), start + length, "{character:?}");
+            assert_eq!(
+                model.previous_character(start + length),
+                start,
+                "{character:?}"
+            );
+
+            model.set_selections(vec![TextSelection::caret(start + length)]);
+            assert!(model.delete_backward());
+            assert_eq!(model.to_source(), format!("{before}z"));
+            assert!(model.undo());
+            model.set_selections(vec![TextSelection::caret(start)]);
+            assert!(model.delete_forward());
+            assert_eq!(model.to_source(), format!("{before}z"));
+        }
+    }
+
+    #[test]
+    fn no_caret_rests_inside_a_windows_line_ending() {
+        let mut model = TextDocumentModel::from_source("a\r\nb\r\n");
+        model.set_selections(vec![TextSelection::caret(2)]);
+        assert_eq!(model.selections(), [TextSelection::caret(1)]);
+        assert!(model.insert_at_selections(";"));
+        assert_eq!(model.to_source(), "a;\r\nb\r\n");
+        // Another text put in place of this one leaves the caret whole too.
+        model.set_selections(vec![TextSelection::caret(4)]);
+        assert!(model.synchronize_source("abc\r\nd"));
+        assert_eq!(model.selections(), [TextSelection::caret(3)]);
     }
 
     #[test]

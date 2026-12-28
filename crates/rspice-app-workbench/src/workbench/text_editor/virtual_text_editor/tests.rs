@@ -403,6 +403,35 @@ fn fold_all_discovers_language_regions_and_unfold_all_restores_every_line() {
     );
 }
 
+#[test]
+fn a_word_move_takes_a_word_or_a_run_of_punctuation_and_not_both() {
+    for (text, caret, forward, left) in [
+        ("V(out", 5, false, "V("),
+        ("4.7k", 4, false, "4."),
+        ("foo(bar)", 0, true, "(bar)"),
+        ("a <+ b", 1, true, "a b"),
+        ("* cafe\u{301}s", 8, false, "* "),
+    ] {
+        let mut model = TextDocumentModel::from_source(text);
+        model.set_selections(vec![TextSelection::caret(caret)]);
+        delete_to(&mut model, forward, Reach::Word);
+        assert_eq!(model.to_source(), left, "{text:?} from {caret}");
+    }
+
+    let mut model = TextDocumentModel::from_source("V(out) <+ 1;\r\nend");
+    let length = model.len_chars();
+    let mut stops = |forward: bool, end: usize| {
+        let mut stops = Vec::new();
+        while model.selections()[0].cursor != end {
+            move_horizontal(&mut model, forward, false, true);
+            stops.push(model.selections()[0].cursor);
+        }
+        stops
+    };
+    assert_eq!(stops(true, length), [1, 2, 5, 6, 9, 11, 12, 17]);
+    assert_eq!(stops(false, 0), [14, 11, 10, 7, 5, 2, 1, 0]);
+}
+
 /// Unfold at caret opens the one fold the caret's line is in and leaves the
 /// others folded; on a line in no fold it opens nothing.
 #[test]

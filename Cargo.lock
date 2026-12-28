@@ -5464,6 +5464,7 @@ dependencies = [
  "serde-wasm-bindgen",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-segmentation",
  "unicode-width",
  "uuid",
  "wasm-bindgen",

@@ -33,6 +33,7 @@ thiserror.workspace = true
 uuid = { version = "1", features = ["v4", "v5", "v7", "serde"] }
 egui = { version = "0.36.2", default-features = false }
 ropey.workspace = true
+unicode-segmentation = "1.12"
 unicode-width = "0.2.2"
 
 [dev-dependencies]
