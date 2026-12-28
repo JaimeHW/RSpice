@@ -426,6 +426,14 @@ impl PreviewTiming {
     /// not named at all: the caption says what was drawn instead.
     #[must_use]
     pub fn caption(&self) -> String {
+        if self.from_analysis && self.automatic_step {
+            let mut caption = format!("{} · TSTEP auto", self.short_caption());
+            if let Some(max) = self.tmax {
+                caption.push_str(" · TMAX ");
+                caption.push_str(&spelled_time(max));
+            }
+            return caption;
+        }
         let (stop, step) = (spelled_time(self.tstop), spelled_time(self.tstep));
         if !self.from_analysis {
             return format!("Default TRAN {stop} · TSTEP {step}: the active test has no transient");

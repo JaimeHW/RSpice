@@ -75,7 +75,7 @@ impl Model {
             automatic_step: written_step == Some(0.0),
             from_analysis,
             unread_stop: from_analysis && stop.is_none(),
-            unread_step: from_analysis && step.is_none(),
+            unread_step: from_analysis && step.is_none() && written_step != Some(0.0),
             rules: rspice_core::netlist::SourceRules::new(
                 options.compatibility.core_override().unwrap_or_default(),
                 options.source_simulator.core_source(),

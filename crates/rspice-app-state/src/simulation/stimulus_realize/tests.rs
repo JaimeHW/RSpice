@@ -908,6 +908,17 @@ fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
 
 #[test]
 fn the_timing_caption_names_the_transient_and_whether_the_test_holds_one() {
+    let mut auto = PreviewTiming {
+        automatic_step: true,
+        tstop: 8e-9,
+        from_analysis: true,
+        ..PreviewTiming::default()
+    };
+    assert_eq!(auto.caption(), "TRAN 8 ns · TSTEP auto");
+    auto.tmax = Some(2e-9);
+    assert_eq!(auto.caption(), "TRAN 8 ns · TSTEP auto · TMAX 2 ns");
+    auto.unread_stop = true;
+    assert_eq!(auto.caption(), "Drawn to 8 ns · TSTEP auto · TMAX 2 ns");
     assert_eq!(
         PreviewTiming {
             tstep: 1e-8,
