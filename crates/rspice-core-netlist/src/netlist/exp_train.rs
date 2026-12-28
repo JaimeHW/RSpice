@@ -533,8 +533,9 @@ impl ExpTrain {
                 } else {
                     0.0
                 };
-                let delta = if close {
-                    (self.td1 - self.td2 - relative * f) / self.tau1
+                let gap = self.td1 - self.td2 - relative * f;
+                let delta = if close && gap.is_finite() {
+                    gap / self.tau1
                         + log_mean_ratio(grid.period, common as Value, self.tau1, self.tau2)
                         + log_mean_ratio(grid.spacing, rows, self.tau1, self.tau2)
                 } else if a == b {
@@ -579,6 +580,41 @@ impl ExpTrain {
     }
 
     fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        // An age, or the difference of the two ages, can overflow even
+        // when each ratio to its time constant is small. Keep headroom
+        // for those differences by changing the time unit exactly.
+        if time > Value::MAX / 4.0
+            || (time - self.td1).is_infinite()
+            || (time - self.td2).is_infinite()
+        {
+            return self.scaled_ltspice_shape(time, left);
+        }
+        self.ltspice_response(time, left)
+    }
+
+    #[cold]
+    fn scaled_ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        let mut scaled = self.clone();
+        // Preserve positive time constants at an exact onset, even at
+        // the opposite end of the exponent range from the clock.
+        let quarter = |x: Value| {
+            if x > 0.0 {
+                (x * 0.25).max(Value::from_bits(1))
+            } else {
+                x * 0.25
+            }
+        };
+        scaled.td1 *= 0.25;
+        scaled.td2 *= 0.25;
+        scaled.tau1 = quarter(self.tau1);
+        scaled.tau2 = quarter(self.tau2);
+        scaled.period = quarter(self.period);
+        scaled.burst = self.burst.map(quarter);
+        let (value, slope) = scaled.ltspice_response(time * 0.25, left);
+        (value, slope * 0.25)
+    }
+
+    fn ltspice_response(&self, time: Value, left: bool) -> (Value, Value) {
         let first = self.first_edge();
         if time < first || (left && time == first) {
             return (0.0, 0.0);
@@ -962,6 +998,43 @@ mod tests {
             assert!((v / voltage - 1.0).abs() < 1e-10, "{v} vs {voltage}");
             assert!((s / slope - 1.0).abs() < 1e-10, "{s} vs {slope}");
         }
+    }
+
+    #[test]
+    fn ltspice_finite_delays_need_not_have_a_representable_difference() {
+        let scale = 2.0_f64.powi(1023);
+        for (timing, at) in [
+            ([-1.75, 0.5, -0.5, 0.75, 1.875], 1.0),
+            ([-1.5, 1.75, 1.5, 1.5, 1.0 / 1024.0], 1.875),
+            ([1.875, 1.5, 0.125, 1.25, 1.0 / 1024.0], 1.9375),
+        ] {
+            let sample = |unit| {
+                ExpTrain::new(
+                    ExpTrainDialect::Ltspice,
+                    [0.0, 1.0],
+                    timing.map(|t| t * unit),
+                    None,
+                    None,
+                )
+                .unwrap()
+                .value_and_slope(at * unit, false)
+            };
+            let (v, d) = sample(1.0);
+            let (scaled, slope) = sample(scale);
+            assert_eq!(v, scaled);
+            assert!((d - slope * scale).abs() < 1e-11);
+        }
+        let tiny = Value::from_bits(1);
+        let enormous = Value::MAX;
+        let train = ExpTrain::new(
+            ExpTrainDialect::Ltspice,
+            [0., 1.],
+            [enormous, tiny, enormous, enormous, enormous],
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(train.value_and_slope(enormous, false).0, 0.0);
     }
 
     #[test]
