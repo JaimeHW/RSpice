@@ -131,7 +131,7 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 232](src/canonical_ir/metadata.rs) and
+[canonical IR 235](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 28, emitter 94](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
@@ -766,8 +766,18 @@ mode used for each group.
   `output logic` is a variable for procedural writes. Use `wire logic`
   or `output wire logic` for continuous drivers. The supported declarations
   work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
-  Two-state `bit`, variable input ports and integral user-defined nettypes
-  remain outside this subset.
+  Two-state `bit` and explicit `input var` ports are also supported.
+  Integral user-defined nettypes remain outside this subset.
+* An omitted ANSI input with a constant default gets its value after
+  parameter specialization. An explicit `.name()` leaves it disconnected.
+  A matching declaration in `.*` takes precedence over the default.
+* [Static interfaces](tests/sv_ports/interfaces.rs) can have value and
+  packed type parameters. Connect a concrete instance to `channel p`,
+  `channel.sink p` or a generic `interface p`. A modport exposes its listed
+  signals. Inputs are read-only, and inouts require nets. Views propagate
+  through wrappers. Probe the concrete instance member, such as `bus.data`.
+  Use an ordinary module with scalar or vector terminals for a schematic
+  boundary. Virtual interfaces and clocking blocks are unsupported.
 * Task arguments, function arguments, function results and named block
   locals can also use `logic`. In a SystemVerilog routine port list,
   `function logic [7:0] pair(logic [3:0] a, b);` declares two four-bit

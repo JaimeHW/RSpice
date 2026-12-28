@@ -640,7 +640,8 @@ use super::*;
 // Version 229 preserves dynamic derivatives and their AC probe inputs.
 // Version 230 refreshes packed records, line remaps and ordered unit cache entries.
 // Version 231 rebuilds guarded integrators and subnormal quotient derivatives.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 231;
+// Version 234 refreshes variable drivers, packed layouts and specialized port bindings.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 234;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

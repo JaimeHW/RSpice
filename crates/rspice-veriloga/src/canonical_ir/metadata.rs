@@ -345,7 +345,8 @@ use smol_str::SmolStr;
 /// Version 230 marks readbacks and products of frequency-dependent tangents.
 /// Version 231 records packed struct and union layouts and logical source sites.
 /// Version 232 tracks driven AC poles and both terms of tiny quotient derivatives.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 232;
+/// Version 235 includes packed word layouts, indexed origins and interface bindings.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 235;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {
