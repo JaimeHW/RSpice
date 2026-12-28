@@ -518,6 +518,40 @@ fn real_member_steps_and_copy_back_convert_only_at_the_record_boundary() {
 }
 
 #[test]
+fn unpacked_member_queries_retain_declared_indices_and_singleton_axes() {
+    let src = r#"module m;
+        typedef struct {logic flag; logic signed [6:3] d; bit [-4:-1] b; logic [5:5] single; real r;} record_t;
+        record_t q;
+        logic [7:0] left, right, low, step, single, ranks, size, bits;
+        localparam L=$right(q.d);
+        integer dim;
+        initial begin
+            dim=1;
+            left=$left(q.d,dim++);
+            right=L;
+            low=$low(q.b);
+            step=$increment(q.b);
+            single=$left(q.single);
+            ranks=$dimensions(q.flag)+2*$dimensions(q.single)+4*$dimensions(q.r);
+            size=$size(q.b,dim);
+            bits=$bits(q.d);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(
+            src,
+            [
+                "left", "right", "low", "step", "single", "ranks", "size", "bits"
+            ]
+        ),
+        [
+            "00000110", "00000011", "11111100", "11111111", "00000101", "00000010", "xxxxxxxx",
+            "00000100"
+        ]
+    );
+}
+
+#[test]
 fn unpacked_integral_members_round_real_assignments_at_the_declared_width() {
     let source = r#"module m;
         typedef struct {logic h; logic signed [39:0] narrow; bit signed [79:0] wide; logic l;} t;

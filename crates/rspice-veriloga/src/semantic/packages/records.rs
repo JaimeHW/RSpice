@@ -297,6 +297,22 @@ impl RecordAccess {
         }
     }
 
+    /// A flattened slice has lost its declared axis, including the distinction
+    /// between a scalar and a one-bit vector. Query the original type instead.
+    pub(crate) fn query(&self, call: &mut SystemFunction) {
+        if ArrayQuery::from_name(&call.name).is_some()
+            && let Some(arg) = call.args.first_mut()
+            && let Expression::Identifier(id) = arg
+            && let Some((left, right)) = self.members.get(&id.name).and_then(|m| m.field.range)
+        {
+            *arg = Expression::SystemFunction(SystemFunction {
+                name: BITS_TYPE.into(),
+                args: vec![number(left, id.span), number(right, id.span)],
+                span: id.span,
+            });
+        }
+    }
+
     pub(crate) fn read(&self, expr: &mut Expression) {
         match expr {
             Expression::Identifier(id) => {

@@ -1352,6 +1352,9 @@ impl Unroller<'_> {
                 if let Some(access) = self.aggregates {
                     access.query(function);
                 }
+                if let Some(access) = self.records {
+                    access.query(function);
+                }
                 if !self.packed.is_empty() {
                     self.flatten_query(function);
                 }
