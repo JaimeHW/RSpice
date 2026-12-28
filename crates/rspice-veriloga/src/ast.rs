@@ -4121,20 +4121,25 @@ pub enum DigitalLValue {
 }
 
 impl DigitalLValue {
-    /// Retain the declared type of a member after capturing its selectors.
+    /// Retain each member's declared type after capturing its selectors.
     pub(crate) fn read_with_view(&self, source: &Expression) -> Expression {
-        let read = self.read_expression();
         if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = source
             && cast.target.is_storage_view()
         {
-            cast.target.clone().apply(read)
+            cast.target.clone().apply(self.read_expression())
+        } else if let Expression::ArrayLiteral(parts) = source {
+            self.read_storage(&parts.elements)
         } else {
-            read
+            self.read_expression()
         }
     }
 
     /// The expression that reads exactly what an assignment target writes.
     pub(crate) fn read_expression(&self) -> Expression {
+        self.read_storage(&[])
+    }
+
+    fn read_storage(&self, views: &[ArrayLiteralElement]) -> Expression {
         match self {
             DigitalLValue::Identifier { name, span } => Expression::Identifier(Identifier {
                 name: name.clone(),
@@ -4171,7 +4176,16 @@ impl DigitalLValue {
                 Expression::ArrayLiteral(ArrayLiteralExpr {
                     elements: elements
                         .iter()
-                        .map(|element| ArrayLiteralElement::Value(element.read_expression()))
+                        .enumerate()
+                        .map(|(i, element)| {
+                            let read = match views.get(i) {
+                                Some(ArrayLiteralElement::Value(view)) => {
+                                    element.read_with_view(view)
+                                }
+                                _ => element.read_expression(),
+                            };
+                            ArrayLiteralElement::Value(read)
+                        })
                         .collect(),
                     keys: None,
                     assignment_pattern: false,

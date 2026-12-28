@@ -365,6 +365,47 @@ fn inout_runs_an_index_call_once_but_plain_indices_read_again_on_return() {
 }
 
 #[test]
+fn captured_concatenations_keep_the_state_type_of_each_selected_element() {
+    let src = r#"module m;
+        bit [1:0][3:0] q;
+        logic [1:0][3:0] four;
+        logic [0:0] b;
+        logic [4:0] task_seen, func_seen, control;
+        logic [2:0] i,j,k;
+        task automatic take(inout logic [4:0] x);
+            task_seen=x; x='0;
+        endtask
+        function automatic logic [4:0] sample(inout logic [4:0] x);
+            sample=x; x='1;
+        endfunction
+        initial begin
+            q=8'h31; four=8'h64; i=2; j=0; k='x; b=1;
+            take({q[i++],b});
+            func_seen=sample({b[j++],{q[k]}});
+            control=sample({four[i++],b});
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(
+            src,
+            [
+                "task_seen",
+                "func_seen",
+                "control",
+                "i",
+                "j",
+                "q",
+                "four",
+                "b"
+            ]
+        ),
+        [
+            "00001", "00000", "xxxx1", "100", "001", "00110001", "01100100", "1"
+        ]
+    );
+}
+
+#[test]
 fn output_only_selectors_match_for_functions_and_tasks() {
     for call in ["result=set_func", "set_task"] {
         let src = format!(
