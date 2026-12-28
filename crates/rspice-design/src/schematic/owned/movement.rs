@@ -1,12 +1,25 @@
 //! Geometry mutations update the live owner's topology revision.
 use super::super::component::Component;
+use super::super::document::SchematicDocument;
+use super::super::kept_nets::{KeptNets, NetChange};
+use super::super::moved_pins::MovedPins;
 use super::super::movement::{
-    self, DragBaseline, DragRubberBand, MoveSelectionError, MoveSelectionMode, MovementImpact,
-    MovementSelection,
+    self, DragBaseline, DragBaselineRecords, DragRubberBand, MoveSelectionError, MoveSelectionMode,
+    MovementImpact, MovementSelection,
 };
 use super::super::stretch::{self, StretchOrthogonalPolicy, StretchSelectionError, StretchTarget};
 use super::Schematic;
 use rspice_design_model::Point;
+use std::collections::{HashMap, HashSet};
+
+/// A drawing before some of it moves, and what is connected to what in it.
+#[derive(Debug, Clone)]
+pub struct BeforeMove {
+    records: DragBaselineRecords,
+    nets: KeptNets,
+    placed: HashSet<u64>,
+}
+
 impl Schematic {
     /// See [`movement::move_components_with_wires_resolved`].
     pub fn move_components_with_wires_resolved(
@@ -80,24 +93,96 @@ impl Schematic {
         }
         Ok(impact)
     }
-    /// See [`movement::bridge_broken_abutments`]. Where the parts stood comes
-    /// from the pending operation; with none open, nothing is laid.
+    /// The drawing now, for [`Self::net_change_since`] to compare with once
+    /// parts have moved. `placed` are the labels and taps the edit places by
+    /// themselves.
+    pub fn before_move(
+        &self,
+        placed: HashSet<u64>,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> BeforeMove {
+        BeforeMove {
+            records: DragBaselineRecords::of(&self.document),
+            nets: KeptNets::of(&self.document, &placed, terminal_points_for),
+            placed,
+        }
+    }
+    /// [`Self::before_move`] for the drawing as the pending operation found
+    /// it, of which only what the drawing still holds counts: a caller with
+    /// another sheet out of reach compares its own.
+    pub fn before_pending_move(
+        &self,
+        placed: HashSet<u64>,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> Option<BeforeMove> {
+        fn held<T: Clone>(before: &[T], now: &[T], id: impl Fn(&T) -> u64) -> Vec<T> {
+            let now = now.iter().map(&id).collect::<HashSet<_>>();
+            let held = before.iter().filter(|item| now.contains(&id(item)));
+            held.cloned().collect()
+        }
+        let before = self.history.pending_baseline()?;
+        let now = &self.document;
+        let document = SchematicDocument {
+            components: held(&before.components, &now.components, |item| item.id),
+            wires: held(&before.wires, &now.wires, |item| item.id),
+            buses: held(&before.buses, &now.buses, |item| item.id),
+            bus_taps: held(&before.bus_taps, &now.bus_taps, |item| item.id),
+            junctions: held(&before.junctions, &now.junctions, |item| item.id),
+            net_labels: held(&before.net_labels, &now.net_labels, |item| item.id),
+            ..SchematicDocument::default()
+        };
+        Some(BeforeMove {
+            records: DragBaselineRecords::of(&document),
+            nets: KeptNets::of(&document, &placed, terminal_points_for),
+            placed,
+        })
+    }
+    /// Where the pins of `parts` went since `before`, each part having the
+    /// pins it had.
+    pub fn pins_moved_since(
+        &self,
+        before: &BeforeMove,
+        parts: &HashSet<u64>,
+        mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> MovedPins {
+        let mut moved = MovedPins::default();
+        let now = self.document.components.iter();
+        let now = now
+            .filter(|part| parts.contains(&part.id))
+            .map(|part| (part.id, part))
+            .collect::<HashMap<_, _>>();
+        for stood in before.records.baseline().components {
+            if let Some(part) = now.get(&stood.id) {
+                moved.insert_same_pins(
+                    stood.id,
+                    terminal_points_for(stood),
+                    terminal_points_for(part),
+                );
+            }
+        }
+        moved
+    }
+    /// The first two nets joined or parted since `before`.
+    pub fn net_change_since(
+        &self,
+        before: &BeforeMove,
+        moved: &MovedPins,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> Option<NetChange> {
+        let now = KeptNets::of(&self.document, &before.placed, terminal_points_for);
+        before.nets.change(&now, moved)
+    }
+    /// See [`movement::bridge_broken_abutments`].
     pub fn bridge_broken_abutments(
         &mut self,
-        moved: &std::collections::HashSet<u64>,
+        before: &BeforeMove,
+        moved: &MovedPins,
         terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
     ) -> bool {
-        let Some(before) = self
-            .history
-            .pending_baseline()
-            .map(|snapshot| snapshot.components.clone())
-        else {
-            return false;
-        };
         let laid = movement::bridge_broken_abutments(
             &mut self.document,
             &mut self.identity,
-            &before,
+            before.records.baseline(),
             moved,
             terminal_points_for,
         );

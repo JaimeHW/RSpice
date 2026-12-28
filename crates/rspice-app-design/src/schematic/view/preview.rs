@@ -12,6 +12,7 @@ use super::{
 use crate::state::transform_preview_memo::{TransformPreviewKey, TransformPreviewOutcome};
 use crate::state::{Point, SchematicArrayKind, SchematicArrayPlacement, SymbolResolver, Tool};
 use egui::{Painter, Response};
+use rspice_design::schematic::movement::MoveSelectionError;
 use rspice_schematic_editor::view::preview::{self, PreviewView, TransformPreviewStyle};
 use rspice_schematic_editor::view::transform_input::{distance_label, typed_distance_readout};
 use std::sync::Arc;
@@ -361,10 +362,14 @@ pub(super) fn move_preview_diff(
     held_transform_preview(state, key, |state| {
         let (candidate, result) = move_preview_candidate(state, symbol_context, delta, mode);
         match result {
-            Ok(true) => Ok(Some(Arc::new(preview::TransformCandidateDiff::between(
-                state.model.schematic.document(),
-                candidate.document(),
-            )))),
+            // A Move that would change what is connected to what still floats:
+            // the pointer is on its way, and the drop says what is wrong.
+            Ok(true) | Err(MoveSelectionError::NetsChanged(_)) => {
+                Ok(Some(Arc::new(preview::TransformCandidateDiff::between(
+                    state.model.schematic.document(),
+                    candidate.document(),
+                ))))
+            }
             Ok(false) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
@@ -406,7 +411,7 @@ pub(super) fn move_preview_candidate(
     mode: crate::state::MoveSelectionMode,
 ) -> (
     crate::state::SchematicState,
-    Result<bool, rspice_design::schematic::movement::MoveSelectionError>,
+    Result<bool, MoveSelectionError>,
 ) {
     let mut candidate = state.model.schematic.clone();
     let turns = &state.design.move_selection.turns;

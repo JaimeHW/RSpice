@@ -597,7 +597,7 @@ fn connected_mode_builds_a_deterministic_orthogonal_rubber_band() {
         schematic.move_with_mode_resolved_on_one_sheet(
             Point::new(0, 5),
             MoveSelectionMode::Connected,
-            |_| vec![Point::origin()],
+            |part| vec![part.pos],
         ),
         Ok(true)
     );
@@ -635,7 +635,7 @@ fn connected_mode_toward_the_far_end_turns_once_without_a_hook() {
         schematic.move_with_mode_resolved_on_one_sheet(
             Point::new(4, 5),
             MoveSelectionMode::Connected,
-            |_| vec![Point::origin()],
+            |part| vec![part.pos],
         ),
         Ok(true)
     );
@@ -667,7 +667,7 @@ fn connected_mode_rejects_an_attached_non_orthogonal_wire_atomically() {
         schematic.move_with_mode_resolved_on_one_sheet(
             Point::new(0, 5),
             MoveSelectionMode::Connected,
-            |_| vec![Point::origin()],
+            |part| vec![part.pos],
         ),
         Err(MoveSelectionError::NonOrthogonalWire { wire_id: 2 })
     );
@@ -1275,10 +1275,13 @@ fn assert_nets_kept(
 /// it, a pin dropped in a wire splits it, and the junction policy tidies.
 fn tidy_after_move(schematic: &mut SchematicState) {
     let moved = schematic.session.editor.selection.components.clone();
-    let automatic_junctions = schematic.session.editor.automatic_junctions;
     schematic.with_single_sheet_topology(|state, scope| {
-        state.connect_moved_pins(&moved, legacy_terminal_points, scope);
-        state.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
+        let before = state
+            .before_pending_move(legacy_terminal_points)
+            .expect("the move is pending");
+        state
+            .settle_moved_selection(&before, &moved, legacy_terminal_points, scope)
+            .expect("the move keeps every net");
     });
 }
 
@@ -1374,7 +1377,14 @@ fn transform_on_one_sheet(
     pivot: Point,
 ) -> bool {
     schematic.with_single_sheet_topology(|state, scope| {
-        state.transform_selection(transform, pivot, legacy_terminal_points, scope)
+        let turn = rspice_design::schematic::component_edit::SelectionTurn {
+            turns: &[transform],
+            pivot,
+            travel: Point::origin(),
+        };
+        state
+            .transform_selection(turn, legacy_terminal_points, scope)
+            .expect("the turn keeps every net")
     })
 }
 
@@ -1550,4 +1560,224 @@ fn a_supply_symbol_turns_and_flips_like_any_symbol() {
         net_label_name_corner(&down).y > glyph.max.y,
         "the name stands under the bar"
     );
+}
+
+/// One part with a straight wire out of each pin, away from its body, to a
+/// label naming the pin's net. Nets are named so that a joined, parted or
+/// swapped pin reads differently.
+fn part_wired_out(kind: ComponentType) -> SchematicState {
+    let mut state = SchematicState::default();
+    let part = Component::new(1, kind, Point::new(400, 400));
+    let pins = component_terminal_points(&part);
+    let (min_x, min_y, max_x, max_y) = part.bounding_box();
+    let document = state.design.document_mut_for_test();
+    document.components.push(part);
+    for (index, pin) in pins.into_iter().enumerate() {
+        // Out of the side of the body the pin is nearest.
+        let (away, _) = [
+            (Point::new(-200, 0), pin.x - min_x),
+            (Point::new(200, 0), max_x - pin.x),
+            (Point::new(0, -200), pin.y - min_y),
+            (Point::new(0, 200), max_y - pin.y),
+        ]
+        .into_iter()
+        .min_by_key(|(_, inside)| *inside)
+        .expect("four sides");
+        let id = 10 + index as u64;
+        document.wires.push(Wire::segment(id, pin, pin + away));
+        document
+            .net_labels
+            .push(NetLabel::new(id + 100, pin + away, format!("N{index}")));
+    }
+    state.session.editor.selection.select_component(1);
+    state.init_undo_history();
+    state
+}
+
+/// The net each pin of part 1 is on, in the pins' order.
+fn nets_of_part_1(schematic: &SchematicState) -> Vec<String> {
+    let document = schematic.design.document();
+    let nets = net_names_by_terminal(document);
+    document.components[0]
+        .terminal_positions()
+        .into_iter()
+        .map(|(pin, _)| nets[&(1, pin.to_owned())].clone())
+        .collect()
+}
+
+const PARTS_WITH_PINS_SIDE_BY_SIDE: [ComponentType; 5] = [
+    ComponentType::OpAmp,
+    ComponentType::Vcvs,
+    ComponentType::Nmos,
+    ComponentType::PnpBjt,
+    ComponentType::Resistor,
+];
+
+#[test]
+fn a_dragged_part_keeps_each_pin_on_its_own_net() {
+    for kind in PARTS_WITH_PINS_SIDE_BY_SIDE {
+        for (x, y) in [
+            (0, 20),
+            (0, -20),
+            (0, 40),
+            (0, -100),
+            (20, 0),
+            (-60, 0),
+            (20, 20),
+            (-40, 60),
+            (100, -40),
+            (300, 20),
+            (-260, 260),
+        ] {
+            let mut schematic = part_wired_out(kind);
+            let before = nets_of_part_1(&schematic);
+            schematic.begin_operation("drag");
+            schematic.rubber_band_on_one_sheet(Point::new(x, 0));
+            schematic.rubber_band_on_one_sheet(Point::new(0, y));
+            tidy_after_move(&mut schematic);
+            schematic.end_operation();
+            assert_eq!(
+                nets_of_part_1(&schematic),
+                before,
+                "{kind:?} dragged by ({x}, {y}): {:?}",
+                schematic.design.document().wires
+            );
+        }
+    }
+}
+
+#[test]
+fn a_connected_move_keeps_each_pin_on_its_own_net() {
+    for kind in PARTS_WITH_PINS_SIDE_BY_SIDE {
+        for (x, y) in [(0, 20), (0, -40), (20, 20), (-60, 40)] {
+            let mut schematic = part_wired_out(kind);
+            let before = nets_of_part_1(&schematic);
+            schematic.begin_operation("move selection");
+            assert_eq!(
+                schematic
+                    .move_with_mode_on_one_sheet(Point::new(x, y), MoveSelectionMode::Connected),
+                Ok(true)
+            );
+            tidy_after_move(&mut schematic);
+            schematic.end_operation();
+            assert_eq!(
+                nets_of_part_1(&schematic),
+                before,
+                "{kind:?} moved by ({x}, {y}): {:?}",
+                schematic.design.document().wires
+            );
+        }
+    }
+}
+
+/// Two pins that land where the other stood take each other's wires, as a
+/// diode is turned round in Virtuoso, KiCad and LTspice, and every other pin
+/// keeps its own.
+#[test]
+fn a_flipped_part_trades_nets_between_the_pins_that_change_places() {
+    use rspice_design::schematic::component_edit::SelectionTransform::{
+        MirrorHorizontal, MirrorVertical,
+    };
+    let flips = [
+        (ComponentType::Diode, MirrorHorizontal),
+        (ComponentType::Resistor, MirrorHorizontal),
+        (ComponentType::Pmos, MirrorVertical),
+        (ComponentType::PnpBjt, MirrorVertical),
+        (ComponentType::OpAmp, MirrorVertical),
+        (ComponentType::Vcvs, MirrorVertical),
+        (ComponentType::Vcvs, MirrorHorizontal),
+    ];
+    for (kind, flip) in flips {
+        let mut schematic = part_wired_out(kind);
+        let drawn = schematic.design.document().wires.clone();
+        let stood = component_terminal_points(&schematic.design.document().components[0]);
+        let before = nets_of_part_1(&schematic);
+        schematic.begin_operation("flip");
+        assert!(transform_on_one_sheet(
+            &mut schematic,
+            flip,
+            Point::new(400, 400)
+        ));
+        schematic.end_operation();
+        let now = component_terminal_points(&schematic.design.document().components[0]);
+        assert_ne!(now, stood, "{kind:?} {flip:?} changed nothing");
+        let traded = now
+            .iter()
+            .enumerate()
+            .map(|(pin, place)| {
+                let was = stood.iter().position(|point| point == place);
+                before[was.unwrap_or(pin)].clone()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(nets_of_part_1(&schematic), traded, "{kind:?} {flip:?}");
+        if stood.iter().all(|place| now.contains(place)) {
+            assert_eq!(
+                schematic.design.document().wires,
+                drawn,
+                "{kind:?} {flip:?} moved a wire although every pin's place is taken"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_quarter_turn_keeps_each_pin_on_its_own_net() {
+    use rspice_design::schematic::component_edit::SelectionTransform::{
+        RotateClockwise, RotateCounterClockwise,
+    };
+    for kind in PARTS_WITH_PINS_SIDE_BY_SIDE {
+        for turn in [RotateClockwise, RotateCounterClockwise] {
+            let mut schematic = part_wired_out(kind);
+            let before = nets_of_part_1(&schematic);
+            schematic.begin_operation("turn");
+            assert!(transform_on_one_sheet(
+                &mut schematic,
+                turn,
+                Point::new(400, 400)
+            ));
+            schematic.end_operation();
+            assert_eq!(
+                nets_of_part_1(&schematic),
+                before,
+                "{kind:?} {turn:?}: {:?}",
+                schematic.design.document().wires
+            );
+        }
+    }
+}
+
+/// A pin that already has a net is not joined to another by dropping it
+/// there, and an open one is.
+#[test]
+fn a_move_that_would_join_two_nets_is_refused() {
+    let mut schematic = part_wired_out(ComponentType::Resistor);
+    let pins = component_terminal_points(&schematic.design.document().components[0]);
+    let other = pins[1] + Point::new(0, 100);
+    let document = schematic.design.document_mut_for_test();
+    document
+        .wires
+        .push(Wire::segment(50, other, other + Point::new(200, 0)));
+    document
+        .net_labels
+        .push(NetLabel::new(150, other + Point::new(200, 0), "OTHER"));
+    let settle = |schematic: &mut SchematicState| {
+        schematic.begin_operation("drag");
+        schematic.rubber_band_on_one_sheet(Point::new(0, 100));
+        let parts = schematic.session.editor.selection.components.clone();
+        schematic.with_single_sheet_topology(|state, scope| {
+            let before = state
+                .before_pending_move(legacy_terminal_points)
+                .expect("the drag is pending");
+            state.settle_moved_selection(&before, &parts, legacy_terminal_points, scope)
+        })
+    };
+    assert!(matches!(
+        settle(&mut schematic.clone()),
+        Err(rspice_design::schematic::kept_nets::NetChange::Joined(..))
+    ));
+    let document = schematic.design.document_mut_for_test();
+    document.wires.retain(|wire| wire.id != 11);
+    document.net_labels.retain(|label| label.id != 111);
+    assert_eq!(settle(&mut schematic), Ok(()));
+    assert_eq!(nets_of_part_1(&schematic), ["N0", "OTHER"]);
 }

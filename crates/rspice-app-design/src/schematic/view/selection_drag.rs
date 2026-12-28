@@ -11,8 +11,7 @@ use super::{
     },
     viewport::Viewport,
 };
-use crate::state::DragRubberBand;
-use crate::state::Point;
+use crate::state::{Component, DragRubberBand, Point};
 use crate::workbench::app_state::DragType;
 use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::instance_text::{self, InstanceTextHit};
@@ -344,7 +343,6 @@ pub fn apply(
                 state.design.interaction.drag.drag_type,
                 DragType::MoveText(..)
             ) {
-                let automatic_junctions = state.model.schematic.session.editor.automatic_junctions;
                 let moved = state
                     .model
                     .schematic
@@ -353,18 +351,22 @@ pub fn apply(
                     .selection
                     .components
                     .clone();
-                with_active_wire_topology(state.model, |schematic, scope| {
-                    // A pin dropped inside a wire is connected there; the vertex
-                    // it gets is what lets the next move carry the wire. A pin
-                    // dragged off a pin it touched keeps the connection with a
-                    // wire.
-                    schematic.connect_moved_pins(
-                        &moved,
-                        |component| symbols.terminal_points(component),
-                        scope,
-                    );
-                    schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope)
+                let settled = with_active_wire_topology(state.model, |schematic, scope| {
+                    let terminal_points =
+                        |component: &Component| symbols.terminal_points(component);
+                    // Where everything stood when the drag began.
+                    let Some(before) = schematic.before_pending_move(terminal_points) else {
+                        return Ok(());
+                    };
+                    schematic.settle_moved_selection(&before, &moved, terminal_points, scope)
                 });
+                if let Err(change) = settled {
+                    state.model.schematic.cancel_operation();
+                    state.design.interaction.drag.cancel();
+                    let refusal = state.model.net_change_refusal(symbols, change);
+                    state.prompt(refusal);
+                    return;
+                }
                 turn_dragged_labels(state, symbols);
                 follow_net_labels_on_active_sheet(state.model, symbols);
             }

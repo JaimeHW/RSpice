@@ -8,6 +8,7 @@ use super::{
     symbol_context::SchematicSymbolContext,
 };
 use crate::requests::EditorRequestSource;
+use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::selection::Selection;
 use rspice_design_model::Point;
 use std::fmt;
@@ -51,10 +52,15 @@ impl SelectionLayoutCommand {
 pub enum SelectionLayoutError {
     ReadOnly,
     IncompatibleSelection,
-    TooFewObjects { required: usize, selected: usize },
+    TooFewObjects {
+        required: usize,
+        selected: usize,
+    },
     StaleSelection,
     OffActiveSheet,
     CoordinateOverflow,
+    /// The layout would join two nets or part one.
+    NetsChanged(NetChange),
 }
 
 impl SelectionLayoutError {
@@ -71,6 +77,7 @@ impl SelectionLayoutError {
             Self::StaleSelection => "The selection contains an object that no longer exists",
             Self::OffActiveSheet => "Every selected object must belong to the active sheet",
             Self::CoordinateOverflow => "The requested layout would exceed schematic coordinates",
+            Self::NetsChanged(_) => "The layout would change what is connected to what",
         }
     }
 }

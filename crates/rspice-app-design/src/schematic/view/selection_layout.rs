@@ -66,7 +66,7 @@ fn apply_request(
     model.schematic.begin_operation(command.label());
     // A wire end on another sheet can share a moved pin's coordinates; the
     // parts carry only their own sheet's wires.
-    with_active_wire_topology_in(
+    let laid_out = with_active_wire_topology_in(
         &model.workspace,
         &mut model.schematic,
         |schematic, scope| {
@@ -107,15 +107,14 @@ fn apply_request(
                 let terminal_points =
                     |component: &Component| symbol_context.terminal_points(component);
                 let selection = schematic.session.editor.selection.clone();
+                let before = schematic.before_move(terminal_points);
                 for id in &probes {
                     schematic.session.editor.selection.probes.remove(id);
                 }
                 schematic.move_components_with_wires_resolved(&parts, terminal_points, scope);
                 schematic.session.editor.selection = selection;
                 let moved = parts.iter().map(|(id, _)| *id).collect();
-                schematic.connect_moved_pins(&moved, terminal_points, scope);
-                let automatic_junctions = schematic.session.editor.automatic_junctions;
-                schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
+                schematic.settle_moved_selection(&before, &moved, terminal_points, scope)?;
             }
             for edit in deltas {
                 let delta = edit.delta;
@@ -134,8 +133,13 @@ fn apply_request(
                     }
                 }
             }
+            Ok(())
         },
     );
+    if let Err(change) = laid_out {
+        model.schematic.cancel_operation();
+        return Err(SelectionLayoutError::NetsChanged(change));
+    }
     // A pin carried onto a label, or a wire laid again to reach one from
     // another side, turns its name in the same step.
     follow_net_labels_on_active_sheet(model, symbol_context);

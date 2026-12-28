@@ -7,10 +7,13 @@ use super::{
     document::SchematicDocument,
     documentation_shape::clamped_documentation_shape_translation,
     identity::SchematicIdentity,
+    kept_nets::NetChange,
+    moved_pins::MovedPins,
     net_label::{Junction, NetLabel},
     probe::SchematicProbe,
     wire::{Wire, WireConnection, WireSegment},
     wire_edit,
+    wire_router::{Body, CarriedWire, LaidWire, Thing, lay_wires},
 };
 use rspice_design_model::Point;
 use serde::{Deserialize, Serialize};
@@ -52,12 +55,26 @@ impl MoveSelectionMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveSelectionError {
     CoordinateOverflow,
-    InvalidTapAttachment { tap_id: u64 },
-    NonOrthogonalWire { wire_id: u64 },
-    UnsupportedInteriorConnection { wire_id: u64 },
-    AttachedTapCannotBePreserved { tap_id: u64 },
-    NoLegalShoveRoute { wire_id: u64 },
-    GeometryOverlap { object_id: u64 },
+    InvalidTapAttachment {
+        tap_id: u64,
+    },
+    NonOrthogonalWire {
+        wire_id: u64,
+    },
+    UnsupportedInteriorConnection {
+        wire_id: u64,
+    },
+    AttachedTapCannotBePreserved {
+        tap_id: u64,
+    },
+    NoLegalShoveRoute {
+        wire_id: u64,
+    },
+    GeometryOverlap {
+        object_id: u64,
+    },
+    /// The move would change what is connected to what.
+    NetsChanged(NetChange),
 }
 
 impl std::fmt::Display for MoveSelectionError {
@@ -90,6 +107,7 @@ impl std::fmt::Display for MoveSelectionError {
                 formatter,
                 "Moving object {object_id} would overlap existing routed geometry."
             ),
+            Self::NetsChanged(change) => change.fmt(formatter),
         }
     }
 }
@@ -410,7 +428,8 @@ pub struct DragBaseline<'a> {
 }
 
 /// The records of a [`DragBaseline`], taken from a document before it moves.
-struct DragBaselineRecords {
+#[derive(Debug, Clone)]
+pub(super) struct DragBaselineRecords {
     components: Vec<Component>,
     wires: Vec<Wire>,
     connections: Vec<WireConnection>,
@@ -422,7 +441,7 @@ struct DragBaselineRecords {
 }
 
 impl DragBaselineRecords {
-    fn of(document: &SchematicDocument) -> Self {
+    pub(super) fn of(document: &SchematicDocument) -> Self {
         Self {
             components: document.components.clone(),
             wires: document.wires.clone(),
@@ -435,7 +454,7 @@ impl DragBaselineRecords {
         }
     }
 
-    fn baseline(&self) -> DragBaseline<'_> {
+    pub(super) fn baseline(&self) -> DragBaseline<'_> {
         DragBaseline {
             components: &self.components,
             wires: &self.wires,
@@ -644,7 +663,7 @@ fn follow_moved_parts(
         .map(|component| (component.id, component))
         .collect::<std::collections::HashMap<_, _>>();
     // Where each selected pin was when the drag began, and where it is now.
-    let mut carried = std::collections::HashMap::new();
+    let mut moved_pins = MovedPins::default();
     for before in baseline
         .components
         .iter()
@@ -653,10 +672,15 @@ fn follow_moved_parts(
         let Some(after) = moved_components.get(&before.id) else {
             continue;
         };
-        for (from, to) in terminal_points_for(before)
-            .into_iter()
-            .zip(terminal_points_for(after))
-        {
+        moved_pins.insert_same_pins(
+            before.id,
+            terminal_points_for(before),
+            terminal_points_for(after),
+        );
+    }
+    let mut carried = std::collections::HashMap::new();
+    for (_, pin) in moved_pins.iter() {
+        if let (Some(from), Some(to)) = (pin.before, pin.after) {
             carried.entry(from).or_insert(to);
         }
     }
@@ -704,39 +728,38 @@ fn follow_moved_parts(
         selected_travel,
         &fixed_points,
     );
+    let mut point_maps = std::collections::HashMap::new();
+    let laid = lay_stretched_wires(
+        document,
+        baseline,
+        selection,
+        &moved_pins,
+        &carried,
+        rubber_band,
+        terminal_points_for,
+    );
     let baseline_wires = baseline
         .wires
         .iter()
         .map(|wire| (wire.id, wire))
         .collect::<std::collections::HashMap<_, _>>();
-    let mut point_maps = std::collections::HashMap::new();
-    for wire_index in 0..document.wires.len() {
-        let wire = &document.wires[wire_index];
+    let mut laid = laid.into_iter().peekable();
+    for wire in &mut document.wires {
         if selection.wires.contains(&wire.id) {
             continue;
         }
         let Some(before) = baseline_wires.get(&wire.id) else {
             continue;
         };
-        // Where each tap that sat on this wire now is: the square route
-        // must pass every one of them.
-        let taps = baseline
-            .bus_taps
-            .iter()
-            .filter(|tap| {
-                tap.target_kind() == BusTargetKind::Wire
-                    && polyline_contains_point(&before.points, tap.connection_point)
-            })
-            .filter_map(|old| document.bus_taps.iter().find(|tap| tap.id == old.id))
-            .map(|tap| tap.connection_point)
-            .collect::<Vec<_>>();
-        let (points, point_map) =
-            dragged_wire_points(document, before, &carried, rubber_band, &taps);
-        let wire = &mut document.wires[wire_index];
-        if wire.points != points {
-            wire.points = points;
+        if let Some((_, way)) = laid.next_if(|(id, _)| *id == wire.id) {
+            wire.points = way.points;
+            point_maps.insert(wire.id, Some(way.indices));
+        } else {
+            if wire.points != before.points {
+                wire.points.clone_from(&before.points);
+            }
+            point_maps.insert(wire.id, None);
         }
-        point_maps.insert(wire.id, point_map);
     }
     // The pin connections index the wires' vertices; re-read them from the
     // baseline through each wire's new vertex numbering. Each is paired with
@@ -965,177 +988,308 @@ fn movement_selects(selection: MovementSelection<'_>, item: Attachable) -> bool 
     }
 }
 
-/// The vertices `before` takes once the pins in `carried` have moved, and
-/// where each of its old vertices went when the route renumbered them.
-/// `taps` are where the taps that sat on `before` are now; a square route
-/// that would leave one of them off the wire is not laid.
-fn dragged_wire_points(
+/// Lay every wire left out of the selection with a vertex in `carried`, the
+/// moved points and where each went, together: see [`wire_router`]. Returns
+/// each with its id, in the document's order.
+///
+/// [`wire_router`]: super::wire_router
+pub(super) fn lay_stretched_wires(
     document: &SchematicDocument,
-    before: &Wire,
+    baseline: DragBaseline<'_>,
+    selection: MovementSelection<'_>,
+    moved_pins: &MovedPins,
     carried: &std::collections::HashMap<Point, Point>,
     rubber_band: DragRubberBand,
-    taps: &[Point],
-) -> (Vec<Point>, Option<Vec<usize>>) {
-    let carried_to = |point: &Point| carried.get(point).copied();
-    let (Some(first), Some(last)) = (before.points.first(), before.points.last()) else {
-        return (before.points.clone(), None);
+    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
+) -> Vec<(u64, LaidWire)> {
+    if carried.is_empty() {
+        return Vec::new();
+    }
+    let wires_before = baseline
+        .wires
+        .iter()
+        .map(|wire| (wire.id, wire))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut stretched = Vec::new();
+    let mut things = Vec::new();
+    for wire in &document.wires {
+        let Some(drawn) = wires_before.get(&wire.id) else {
+            continue;
+        };
+        let before = drawn.points.as_slice();
+        if selection.wires.contains(&wire.id) {
+            things.push(Thing::Wire {
+                before,
+                after: &wire.points,
+            });
+            continue;
+        }
+        let Some(moved) = carried_vertices(before, carried) else {
+            things.push(Thing::Wire {
+                before,
+                after: before,
+            });
+            continue;
+        };
+        stretched.push(CarriedWire {
+            id: wire.id,
+            drawn: before,
+            moved,
+            named: baseline
+                .connections
+                .iter()
+                .filter(|connection| connection.wire_id == wire.id)
+                .map(|connection| connection.point_index)
+                .collect(),
+            square: rubber_band == DragRubberBand::Orthogonal && drawn.is_orthogonal(),
+        });
+    }
+    if stretched.is_empty() {
+        return Vec::new();
+    }
+    let bodies = pins_and_bodies(document, moved_pins, terminal_points_for, &mut things);
+    things.extend(marks_and_taps(baseline, document));
+    let laid = lay_wires(document, &things, &bodies, &stretched);
+    stretched
+        .into_iter()
+        .map(|wire| wire.id)
+        .zip(laid)
+        .collect()
+}
+
+/// Add every pin of `document` to `things`, and return its parts' bodies.
+fn pins_and_bodies(
+    document: &SchematicDocument,
+    moved_pins: &MovedPins,
+    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
+    things: &mut Vec<Thing<'_>>,
+) -> Vec<Body> {
+    let mut bodies = Vec::with_capacity(document.components.len());
+    for component in &document.components {
+        let moved = moved_pins.of_part(component.id);
+        let pins = match moved {
+            Some(moved) => moved
+                .iter()
+                .filter_map(|pin| {
+                    let after = pin.after?;
+                    things.push(Thing::Pin {
+                        before: pin.before,
+                        after,
+                    });
+                    Some(after)
+                })
+                .collect(),
+            None => {
+                let pins = terminal_points_for(component);
+                things.extend(pins.iter().map(|&pin| Thing::Pin {
+                    before: Some(pin),
+                    after: pin,
+                }));
+                pins
+            }
+        };
+        bodies.push(Body {
+            bounds: component.bounding_box(),
+            pins,
+            moved: moved.is_some(),
+        });
+    }
+    bodies
+}
+
+/// `drawn` with each vertex in `carried` where it went, or `None` when none
+/// is. A wire both of whose ends moved alike travels with them whole.
+fn carried_vertices(
+    drawn: &[Point],
+    carried: &std::collections::HashMap<Point, Point>,
+) -> Option<Vec<Point>> {
+    if !drawn.iter().any(|point| carried.contains_key(point)) {
+        return None;
+    }
+    let step = |point: &Point| {
+        let to = carried.get(point)?;
+        Some(Point::new(
+            to.x.saturating_sub(point.x),
+            to.y.saturating_sub(point.y),
+        ))
     };
-    if let (Some(first_to), Some(last_to)) = (carried_to(first), carried_to(last)) {
-        let travelled = Point::new(
-            first_to.x.saturating_sub(first.x),
-            first_to.y.saturating_sub(first.y),
-        );
-        if offset_point(*last, travelled) == last_to {
-            // Both ends ride on pins that moved alike: the whole wire
-            // travels with them.
-            let points = before
-                .points
+    if let Some(travelled) = drawn.first().and_then(step)
+        && drawn.last().and_then(step) == Some(travelled)
+    {
+        return Some(
+            drawn
                 .iter()
                 .map(|point| offset_point(*point, travelled))
-                .collect();
-            return (points, None);
-        }
+                .collect(),
+        );
     }
-    let moved = before
-        .points
+    Some(
+        drawn
+            .iter()
+            .map(|point| carried.get(point).copied().unwrap_or(*point))
+            .collect(),
+    )
+}
+
+/// The buses, dots, labels and tap ends `document` holds, where `baseline`
+/// had each and where it is.
+fn marks_and_taps<'a>(
+    baseline: DragBaseline<'a>,
+    document: &'a SchematicDocument,
+) -> Vec<Thing<'a>> {
+    use std::collections::HashMap;
+    let mut things = Vec::new();
+    let buses = baseline
+        .buses
         .iter()
-        .map(|point| carried_to(point).unwrap_or(*point))
-        .collect::<Vec<_>>();
-    if moved == before.points || rubber_band == DragRubberBand::Direct || !before.is_orthogonal() {
-        return (moved, None);
-    }
-    let Ok((route, point_map)) =
-        orthogonal_route_for_corresponding_points(document, before.id, &before.points, &moved)
-    else {
-        return (moved, None);
-    };
-    if taps.iter().all(|tap| polyline_contains_point(&route, *tap)) {
-        (route, Some(point_map))
-    } else {
-        (moved, None)
-    }
+        .map(|bus| (bus.id, bus.points.as_slice()))
+        .collect::<HashMap<_, _>>();
+    things.extend(document.buses.iter().filter_map(|bus| {
+        Some(Thing::Bus {
+            before: buses.get(&bus.id)?,
+            after: &bus.points,
+        })
+    }));
+    let taps = baseline
+        .bus_taps
+        .iter()
+        .map(|tap| (tap.id, tap.connection_point))
+        .collect::<HashMap<_, _>>();
+    things.extend(
+        document
+            .bus_taps
+            .iter()
+            .filter(|tap| tap.target_kind() == BusTargetKind::Wire)
+            .filter_map(|tap| {
+                Some(Thing::Anchor {
+                    before: *taps.get(&tap.id)?,
+                    after: tap.connection_point,
+                })
+            }),
+    );
+    let labels = baseline
+        .net_labels
+        .iter()
+        .map(|label| (label.id, label.pos))
+        .collect::<HashMap<_, _>>();
+    let dots = baseline
+        .junctions
+        .iter()
+        .map(|junction| (junction.id, junction.pos))
+        .collect::<HashMap<_, _>>();
+    let labels_now = document
+        .net_labels
+        .iter()
+        .map(|label| (label.pos, labels.get(&label.id)));
+    let dots_now = document
+        .junctions
+        .iter()
+        .map(|dot| (dot.pos, dots.get(&dot.id)));
+    things.extend(labels_now.chain(dots_now).filter_map(|(after, before)| {
+        Some(Thing::Mark {
+            before: *before?,
+            after,
+        })
+    }));
+    things
 }
 
 /// Keep the pin-to-pin contacts a move broke, with a wire each.
 ///
-/// Two pins on one point are one node with no wire between them. When a
-/// part in `moved` takes a pin off a pin of a part that stayed, or off a pin
-/// of another moved part that went another way, as Align moves parts, the
-/// two would part silently; a square wire from the one pin to the other
-/// keeps them one node. `before` holds the parts where they stood. Only
-/// parts still in `document` count, so a caller that has another sheet's
-/// parts out of reach wires nothing to them. A contact a wire still covers,
-/// as when the moved pin's own wire is laid back through the old point,
-/// needs no new wire. Returns whether any was laid.
+/// Two pins on one point are one node with no wire between them. When a pin
+/// in `moved_pins` leaves a pin of a part that stayed, or a pin of another
+/// moved part that went another way, as Align moves parts, the two would part
+/// silently; a wire from the one pin to the other keeps them one node, laid
+/// as the wires that followed the pins are. `baseline` is the drawing before
+/// the move. Only parts still in `document` count, so a caller that has
+/// another sheet's parts out of reach wires nothing to them. A contact a wire
+/// still covers, as when the moved pin's own wire is laid back through the
+/// old point, needs no new wire. Returns whether any was laid.
 pub fn bridge_broken_abutments(
     document: &mut SchematicDocument,
     identity: &mut SchematicIdentity,
-    before: &[Component],
-    moved: &HashSet<u64>,
+    baseline: DragBaseline<'_>,
+    moved_pins: &MovedPins,
     mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
 ) -> bool {
     let staying = document
         .components
         .iter()
-        .filter(|component| !moved.contains(&component.id))
-        .flat_map(|component| {
-            terminal_points_for(component)
-                .into_iter()
-                .map(|point| (point, component.id))
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    // (where the pin was, where it went, its part) for every moved pin.
-    let mut moved_pins: Vec<(Point, Point, u64)> = Vec::new();
-    for old in before
+        .filter(|component| !moved_pins.has_part(component.id))
+        .flat_map(&mut terminal_points_for)
+        .collect::<HashSet<_>>();
+    let moves = moved_pins
         .iter()
-        .filter(|component| moved.contains(&component.id))
-    {
-        let Some(new) = document
-            .components
-            .iter()
-            .find(|component| component.id == old.id)
-        else {
-            continue;
+        .filter_map(|(part, pin)| Some((pin.before?, pin.after?, part)))
+        .collect::<Vec<_>>();
+    // (where both pins were, one pin, where its partner went)
+    let mut bridges: Vec<(Point, Point, Point)> = Vec::new();
+    for &(from, to, part) in &moves {
+        let partners = if staying.contains(&from) {
+            vec![from]
+        } else {
+            moves
+                .iter()
+                .filter(|(partner_from, _, partner)| *partner_from == from && *partner != part)
+                .map(|(_, partner_to, _)| *partner_to)
+                .collect()
         };
-        moved_pins.extend(
-            terminal_points_for(old)
-                .into_iter()
-                .zip(terminal_points_for(new))
-                .map(|(from, to)| (from, to, old.id)),
-        );
-    }
-    // (one pin, where its partner went, the two parts)
-    let mut bridges: Vec<(Point, Point, [u64; 2])> = Vec::new();
-    let joined =
-        |document: &SchematicDocument, bridges: &[(Point, Point, [u64; 2])], a: Point, b: Point| {
-            a == b
+        for partner in partners {
+            let joined = partner == to
                 || document
                     .wires
                     .iter()
-                    .any(|wire| wire.contains_point(a) && wire.contains_point(b))
-                || bridges
-                    .iter()
-                    .any(|(start, end, _)| (*start == a && *end == b) || (*start == b && *end == a))
-        };
-    for &(from, to, part) in &moved_pins {
-        if let Some(&(_, stayer)) = staying.iter().find(|(point, _)| *point == from) {
-            if !joined(document, &bridges, from, to) {
-                bridges.push((from, to, [stayer, part]));
+                    .any(|wire| wire.contains_point(partner) && wire.contains_point(to))
+                || bridges.iter().any(|&(_, start, end)| {
+                    (start, end) == (partner, to) || (start, end) == (to, partner)
+                });
+            if !joined {
+                bridges.push((from, partner, to));
             }
-            continue;
         }
-        for &(_, partner_to, partner) in moved_pins
+    }
+    let mut laid = Vec::<(u64, Point)>::with_capacity(bridges.len());
+    for (from, start, end) in bridges {
+        // To the router it is a wire of no length that both pins stood on.
+        let stood = laid
             .iter()
-            .filter(|(partner_from, _, partner)| *partner_from == from && *partner != part)
-        {
-            if !joined(document, &bridges, partner_to, to) {
-                bridges.push((partner_to, to, [partner, part]));
-            }
+            .map(|(id, at)| (*id, vec![*at, *at]))
+            .chain(
+                baseline
+                    .wires
+                    .iter()
+                    .map(|wire| (wire.id, wire.points.clone())),
+            )
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut things = document
+            .wires
+            .iter()
+            .filter_map(|wire| {
+                Some(Thing::Wire {
+                    before: stood.get(&wire.id)?,
+                    after: &wire.points,
+                })
+            })
+            .collect::<Vec<_>>();
+        let bodies = pins_and_bodies(document, moved_pins, &mut terminal_points_for, &mut things);
+        things.extend(marks_and_taps(baseline, document));
+        let bridge = CarriedWire {
+            id: 0,
+            drawn: &[from, from],
+            moved: vec![start, end],
+            named: Vec::new(),
+            square: true,
+        };
+        let way = lay_wires(document, &things, &bodies, &[bridge])
+            .into_iter()
+            .next();
+        if let Some(way) = way {
+            let id = identity.allocate(document);
+            document.wires.push(Wire::new(id, way.points));
+            laid.push((id, from));
         }
     }
-    let laid = !bridges.is_empty();
-    for (from, to, parts) in bridges {
-        let route = abutment_route(document, from, to, parts, &mut terminal_points_for);
-        let id = identity.allocate(document);
-        document.wires.push(Wire::new(id, route));
-    }
-    laid
-}
-
-/// A square route from `from` to `to`: straight when the two line up, and
-/// otherwise turning once, on the first side (leaving `from` across, then
-/// along) whose legs keep out of both `parts`' bodies.
-fn abutment_route(
-    document: &SchematicDocument,
-    from: Point,
-    to: Point,
-    parts: [u64; 2],
-    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
-) -> Vec<Point> {
-    if from.x == to.x || from.y == to.y {
-        return vec![from, to];
-    }
-    let bodies = document
-        .components
-        .iter()
-        .filter(|component| parts.contains(&component.id))
-        .map(|component| (component, terminal_points_for(component)))
-        .collect::<Vec<_>>();
-    let corners = [Point::new(to.x, from.y), Point::new(from.x, to.y)];
-    let corner = corners
-        .into_iter()
-        .find(|&corner| {
-            [WireSegment::new(from, corner), WireSegment::new(corner, to)]
-                .into_iter()
-                .all(|segment| {
-                    bodies.iter().all(|(component, terminals)| {
-                        !segment_enters_component_body(segment, component, terminals)
-                    })
-                })
-        })
-        .unwrap_or(corners[0]);
-    vec![from, corner, to]
+    !laid.is_empty()
 }
 
 pub fn move_selection_with_mode_resolved(
@@ -1397,25 +1551,16 @@ impl MovementState<'_, '_> {
             ));
             preflight_connected_translation(self, delta, &carried_points)?;
             let electrical_selection = has_live_electrical_selection(self.document, self.selection);
-            let tees = run_tees(&self.document.wires, |id| {
-                self.selection.wires.contains(&id)
-            });
             let mut candidate_document = self.document.clone();
-            let mut candidate = MovementState {
-                document: &mut candidate_document,
-                selection: self.selection,
-                impact: MovementImpact::default(),
-            };
-            candidate.move_selection_with_rubber_band_resolved(delta, |component| {
-                terminal_points_by_component
-                    .get(&component.id)
-                    .cloned()
-                    .unwrap_or_default()
-            });
-            orthogonalize_connected_rubber_bands(self, &mut candidate)?;
-            for tee in &tees {
-                keep_end_on_run(candidate.document, tee);
-            }
+            drag_selection_with_rubber_band_resolved(
+                &mut candidate_document,
+                None,
+                self.selection,
+                delta,
+                DragRubberBand::Orthogonal,
+                terminal_points_for,
+            );
+            keep_taps_on_stretched_wires(self, &candidate_document)?;
             commit_movement_candidate(self, candidate_document, electrical_selection);
             return Ok(true);
         }
@@ -1632,7 +1777,7 @@ fn move_selected_bus_geometry(state: &mut MovementState<'_, '_>, delta: Point) {
     }
 }
 
-fn offset_point(point: Point, delta: Point) -> Point {
+pub(super) fn offset_point(point: Point, delta: Point) -> Point {
     Point::new(
         point.x.saturating_add(delta.x),
         point.y.saturating_add(delta.y),
@@ -1966,6 +2111,14 @@ fn preflight_connected_translation(
             .points
             .last()
             .is_some_and(|point| selected_terminals.contains(point));
+        if !wire.is_orthogonal()
+            && wire
+                .points
+                .iter()
+                .any(|point| selected_terminals.contains(point))
+        {
+            return Err(MoveSelectionError::NonOrthogonalWire { wire_id: wire.id });
+        }
         if start_connected && end_connected {
             moved_wire_ids.insert(wire.id);
             for point in &wire.points {
@@ -2000,106 +2153,34 @@ fn preflight_connected_translation(
     Ok(())
 }
 
-fn orthogonalize_connected_rubber_bands(
+/// Refuse a move that would leave a bus tap off the wire it ends on.
+fn keep_taps_on_stretched_wires(
     original: &MovementState<'_, '_>,
-    candidate: &mut MovementState<'_, '_>,
+    candidate: &SchematicDocument,
 ) -> Result<(), MoveSelectionError> {
-    for old_wire in original
+    for tap in original
         .document
-        .wires
+        .bus_taps
         .iter()
-        .filter(|wire| !original.selection.wires.contains(&wire.id))
+        .filter(|tap| tap.target_kind() == BusTargetKind::Wire)
     {
-        let candidate_index = candidate
-            .document
-            .wires
-            .iter()
-            .position(|wire| wire.id == old_wire.id)
-            .expect("movement candidates preserve wire identities");
-        let candidate_points = candidate.document.wires[candidate_index].points.clone();
-        if candidate_points == old_wire.points {
+        let Some(now) = candidate.bus_taps.iter().find(|moved| moved.id == tap.id) else {
             continue;
-        }
-        if !old_wire.is_orthogonal() {
-            return Err(MoveSelectionError::NonOrthogonalWire {
-                wire_id: old_wire.id,
-            });
-        }
-        let (route, point_indices) = orthogonal_route_for_corresponding_points(
-            candidate.document,
-            old_wire.id,
-            &old_wire.points,
-            &candidate_points,
-        )?;
-
-        for connection in candidate
-            .document
-            .connections
-            .iter_mut()
-            .filter(|connection| connection.wire_id == old_wire.id)
-        {
-            connection.point_index = *point_indices.get(connection.point_index).ok_or(
-                MoveSelectionError::UnsupportedInteriorConnection {
-                    wire_id: old_wire.id,
-                },
-            )?;
-        }
-        candidate.document.wires[candidate_index].points = route;
-
-        for tap in candidate.document.bus_taps.iter().filter(|tap| {
-            tap.target_kind() == BusTargetKind::Wire
-                && original.document.bus_taps.iter().any(|old_tap| {
-                    old_tap.id == tap.id && old_wire.contains_point(old_tap.connection_point)
-                })
+        };
+        for wire in original.document.wires.iter().filter(|wire| {
+            !original.selection.wires.contains(&wire.id)
+                && wire.contains_point(tap.connection_point)
         }) {
-            if !candidate.document.wires[candidate_index].contains_point(tap.connection_point) {
+            let kept = candidate
+                .wires
+                .iter()
+                .find(|laid| laid.id == wire.id)
+                .is_none_or(|laid| laid.contains_point(now.connection_point));
+            if !kept {
                 return Err(MoveSelectionError::AttachedTapCannotBePreserved { tap_id: tap.id });
             }
         }
     }
-    let relaid = original
-        .document
-        .wires
-        .iter()
-        .filter(|wire| !original.selection.wires.contains(&wire.id))
-        .map(|wire| (wire.id, wire.points.as_slice()))
-        .collect::<Vec<_>>();
-    // Only what stayed where it was can have been left off a wire; what
-    // moved went with its pin or wire.
-    let label_was = original
-        .document
-        .net_labels
-        .iter()
-        .map(|label| (label.id, label.pos))
-        .collect::<std::collections::HashMap<_, _>>();
-    let probe_was = original
-        .document
-        .probes
-        .iter()
-        .map(|probe| (probe.id, probe.position))
-        .collect::<std::collections::HashMap<_, _>>();
-    let moved_labels = candidate
-        .document
-        .net_labels
-        .iter()
-        .filter(|label| label_was.get(&label.id) != Some(&label.pos))
-        .map(|label| label.id)
-        .collect::<HashSet<_>>();
-    let moved_probes = candidate
-        .document
-        .probes
-        .iter()
-        .filter(|probe| probe_was.get(&probe.id) != Some(&probe.position))
-        .map(|probe| probe.id)
-        .collect::<HashSet<_>>();
-    attachment::settle_on_relaid_wires(candidate.document, &relaid, |item| {
-        movement_selects(original.selection, item)
-            || match item {
-                Attachable::NetLabel(id) => moved_labels.contains(&id),
-                Attachable::Probe(id) => moved_probes.contains(&id),
-                Attachable::BusTap(_) | Attachable::Junction(_) => true,
-            }
-    });
     Ok(())
 }
 
@@ -2231,7 +2312,7 @@ fn squared_route(
     Ok((route, point_indices))
 }
 
-fn endpoint_rubber_band_route(
+pub(super) fn endpoint_rubber_band_route(
     wire_id: u64,
     original: &[Point],
     moved: &[Point],
@@ -2889,7 +2970,15 @@ pub(super) fn segment_enters_component_body(
     component: &Component,
     terminals: &[Point],
 ) -> bool {
-    let (mut min_x, mut min_y, mut max_x, mut max_y) = component.bounding_box();
+    segment_enters_body(segment, component.bounding_box(), terminals)
+}
+
+/// [`segment_enters_component_body`] for a body already measured.
+pub(super) fn segment_enters_body(
+    segment: WireSegment,
+    (mut min_x, mut min_y, mut max_x, mut max_y): (i32, i32, i32, i32),
+    terminals: &[Point],
+) -> bool {
     // Resolved authored symbols may place pins beyond the generic component
     // dimensions available to core state. Their terminal hull is therefore a
     // conservative extension of the no-route body, never a reason to shrink it.

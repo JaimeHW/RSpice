@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::fast_hash::{FastMap, FastSet, xy_order};
+use crate::fast_hash::{FastMap, FastSet};
 use crate::hierarchy::HierarchySource;
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::schematic::bus::{BusNotation, VectorConnectivity, vector_connectivity};
@@ -24,10 +24,11 @@ use crate::schematic::document_policy::NetNamingPolicy;
 use crate::schematic::ground_names::is_ground_reference;
 use crate::schematic::junction_edit::CrossingIndex;
 use crate::schematic::net_label::NetLabel;
-use crate::schematic::wire::{WireSegment, WiresThrough};
+use crate::schematic::wire::WiresThrough;
 use rspice_design_model::Point;
 
 pub mod bus;
+pub(crate) mod contact;
 mod names;
 mod net;
 pub mod summary;
@@ -35,6 +36,7 @@ pub mod summary;
 mod tests;
 mod vector_names;
 use bus::{BusConnectivityAnalysis, BusDiagnosticKind, analyze_bus_connectivity};
+use contact::Contacts;
 use names::{NetNames, Right, Writer, WrittenName};
 pub use net::Net;
 pub use vector_names::{deck_bit_name, display_bit_name};
@@ -676,165 +678,20 @@ where
 
         self.find_ambiguous_crossings();
         self.find_shorted_parts();
-        let ambiguous = &self.ambiguous_points;
-
-        // Every point that can be a node, sorted and deduplicated, so a node
-        // is its index here. Seeds — wire vertices and terminals — are always
-        // nets, even when isolated (a floating terminal must still get its
-        // own SPICE node). Junctions, labels and tap ends join a segment when
-        // they lie on it but are not seeds: a label floating in empty space
-        // must NOT mint a net (it warns instead).
-        let seeds = schematic
-            .wires
-            .iter()
-            .flat_map(|wire| wire.points.iter().copied())
-            .chain(self.terminals.iter().flatten().map(|(_, point)| *point))
-            .map(|point| (point, true));
-        let others = schematic
+        // A label floating in empty space must not make a net: it warns
+        // instead. A pin on its own is one, for it must get its own node.
+        let marks = schematic
             .junctions
             .iter()
             .map(|junction| junction.pos)
             .chain(schematic.net_labels.iter().map(|label| label.pos))
-            .chain(self.buses.scalar_taps.iter().map(|binding| binding.point))
-            .map(|point| (point, false));
-        let mut marked: Vec<(Point, bool)> = seeds.chain(others).collect();
-        marked.sort_unstable_by_key(|&(point, _)| xy_order(point));
-        // One node per point, which anything there may seed.
-        let mut points: Vec<Point> = Vec::with_capacity(marked.len());
-        let mut is_node: Vec<bool> = Vec::with_capacity(marked.len());
-        for (point, seed) in marked {
-            if points.last() == Some(&point) {
-                if let Some(seeded) = is_node.last_mut() {
-                    *seeded |= seed;
-                }
-            } else {
-                points.push(point);
-                is_node.push(seed);
-            }
-        }
-        let index_of = |point: Point| {
-            points
-                .binary_search_by_key(&(point.x, point.y), |node| (node.x, node.y))
-                .expect("a wire vertex is a seed")
-        };
-
-        // Chain candidates: points that join a segment when they lie on it,
-        // by row and by column, each in order along its line because the
-        // points are sorted by (x, y). An ambiguous point is not on any
-        // segment's chain; a pin there keeps its own node.
-        let mut by_row: FastMap<i32, Vec<(i32, usize)>> = FastMap::default();
-        let mut by_col: FastMap<i32, Vec<(i32, usize)>> = FastMap::default();
-        let mut candidates: Vec<usize> = Vec::new();
-        for (index, point) in points.iter().enumerate() {
-            if ambiguous.contains(point) {
-                continue;
-            }
-            by_row.entry(point.y).or_default().push((point.x, index));
-            by_col.entry(point.x).or_default().push((point.y, index));
-            candidates.push(index);
-        }
-
-        // Joined points share a root; a point joined to another is a node
-        // even when nothing seeds it.
-        let mut parent: Vec<usize> = (0..points.len()).collect();
-        fn root(parent: &mut [usize], mut node: usize) -> usize {
-            while parent[node] != node {
-                #[cfg(feature = "work-observation")]
-                rspice_design_model::work_tally::record(|work| work.connectivity_steps += 1);
-                parent[node] = parent[parent[node]];
-                node = parent[node];
-            }
-            node
-        }
-        let mut link = |a: usize, b: usize| {
-            #[cfg(feature = "work-observation")]
-            rspice_design_model::work_tally::record(|work| work.connectivity_steps += 1);
-            if a != b {
-                is_node[a] = true;
-                is_node[b] = true;
-                let (a, b) = (root(&mut parent, a), root(&mut parent, b));
-                if a != b {
-                    parent[a.max(b)] = a.min(b);
-                }
-            }
-        };
-
-        for wire in &schematic.wires {
-            for seg in wire.points.windows(2) {
-                let (a, b) = (seg[0], seg[1]);
-                if a.y == b.y {
-                    // Horizontal: chain through candidates on this row.
-                    let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
-                    let mut prev = index_of(Point::new(x0, a.y));
-                    if let Some(row) = by_row.get(&a.y) {
-                        let lo = row.partition_point(|&(x, _)| x < x0);
-                        let hi = row.partition_point(|&(x, _)| x <= x1);
-                        for &(_, index) in &row[lo..hi] {
-                            link(prev, index);
-                            prev = index;
-                        }
-                    }
-                    link(prev, index_of(Point::new(x1, a.y)));
-                } else if a.x == b.x {
-                    // Vertical: chain through candidates on this column.
-                    let (y0, y1) = (a.y.min(b.y), a.y.max(b.y));
-                    let mut prev = index_of(Point::new(a.x, y0));
-                    if let Some(column) = by_col.get(&a.x) {
-                        let lo = column.partition_point(|&(y, _)| y < y0);
-                        let hi = column.partition_point(|&(y, _)| y <= y1);
-                        for &(_, index) in &column[lo..hi] {
-                            link(prev, index);
-                            prev = index;
-                        }
-                    }
-                    link(prev, index_of(Point::new(a.x, y1)));
-                } else {
-                    // Any-angle conductors have the same exact attachment
-                    // semantics as Manhattan conductors. Terminals, labels,
-                    // junctions, bus-tap endpoints, and another wire's
-                    // endpoint on this segment all split its electrical
-                    // chain. Interior/interior crossings stay disconnected
-                    // unless an explicit junction is authored there.
-                    let segment = WireSegment::new(a, b);
-                    #[cfg(feature = "work-observation")]
-                    rspice_design_model::work_tally::record(|work| {
-                        work.connectivity_steps += candidates.len();
-                    });
-                    let mut on_segment = candidates
-                        .iter()
-                        .copied()
-                        .filter(|&index| segment.contains_point(points[index]))
-                        .collect::<Vec<_>>();
-                    on_segment.sort_unstable_by_key(|&index| {
-                        let dx = i128::from(points[index].x) - i128::from(a.x);
-                        let dy = i128::from(points[index].y) - i128::from(a.y);
-                        dx * dx + dy * dy
-                    });
-                    for pair in on_segment.windows(2) {
-                        link(pair[0], pair[1]);
-                    }
-                }
-            }
-        }
-
-        // Deterministic numbering is critical because auto-generated node
-        // labels (net1, net2, ...) depend on it: nets are numbered from 1 in
-        // the order of each one's first point by (x, y).
-        let mut net_of_root: Vec<Option<usize>> = vec![None; points.len()];
-        let mut nets: Vec<Net> = Vec::new();
-        self.point_to_net.reserve(points.len());
-        for (index, point) in points.iter().enumerate() {
-            if !is_node[index] {
-                continue;
-            }
-            let root = root(&mut parent, index);
-            let position = *net_of_root[root].get_or_insert_with(|| {
-                nets.push(Net::new(nets.len() + 1));
-                nets.len() - 1
-            });
-            self.point_to_net.insert(*point, nets[position].id);
-        }
-        self.nets.extend(nets);
+            .chain(self.buses.scalar_taps.iter().map(|binding| binding.point));
+        let pins = self.terminals.iter().flatten().map(|(_, point)| *point);
+        let (point_to_net, count) =
+            Contacts::trace(schematic.wires.iter(), pins, marks, &self.ambiguous_points)
+                .into_nets();
+        self.point_to_net = point_to_net;
+        self.nets.extend((1..=count).map(Net::new));
         self.names.add_nets(self.nets.len());
     }
 

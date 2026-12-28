@@ -12,6 +12,7 @@ use crate::state::{Component, MoveSelectionMode, Point, Tool};
 use crate::workbench::app::schematic::stale_arm::MOVE;
 use crate::workbench::app::{armed_move_selection_authority, cancel_armed_move_selection_in};
 use egui::{Response, Ui};
+use rspice_design::schematic::movement::MoveSelectionError;
 use rspice_schematic_editor::view::{
     move_interaction::{self, MoveInputRequest, MoveInputView},
     transform_input::TransformInputTransition,
@@ -100,13 +101,13 @@ pub fn apply(
     }
 }
 
-/// Carry the selection by `delta`, then make the turns pressed while Move
-/// carried it, each about the middle of the selection where it lands. The
+/// Carry the selection by `delta` and make the turns pressed while Move
+/// carried it, about the middle of the selection, then settle what moved. The
 /// preview and the commit both take this one route, so what floats under
 /// the pointer is what lands. Returns whether anything moved or turned.
 ///
-/// The turns are made after the translation so that a pin turned into a
-/// wire joins it where the Move drops it, never where it was picked up.
+/// A connected Move lays the wires once, from where the parts were picked up
+/// to where they are dropped, so nothing is joined on the way.
 pub(super) fn carry_selection(
     schematic: &mut crate::state::SchematicState,
     scope: &crate::state::ActiveSheetTopology,
@@ -114,22 +115,36 @@ pub(super) fn carry_selection(
     delta: Point,
     mode: MoveSelectionMode,
     turns: &[SelectionTransform],
-) -> Result<bool, rspice_design::schematic::movement::MoveSelectionError> {
-    let moved = if delta == Point::origin() {
-        false
-    } else {
-        schematic.move_selection_with_mode_resolved(
-            delta,
-            mode,
-            |component| symbol_context.terminal_points(component),
-            scope,
-        )?
+) -> Result<bool, MoveSelectionError> {
+    let turn = |schematic: &mut crate::state::SchematicState, travel| {
+        turn_selection_in_scope(schematic, scope, symbol_context, turns, travel)
+            .map_err(MoveSelectionError::NetsChanged)
     };
-    let mut turned = false;
-    for &turn in turns {
-        turned |= turn_selection_in_scope(schematic, scope, symbol_context, turn);
+    if mode == MoveSelectionMode::Connected && !turns.is_empty() {
+        return turn(schematic, delta);
     }
-    Ok(moved || turned)
+    let mut changed = false;
+    if delta != Point::origin() {
+        let terminal_points = |component: &Component| symbol_context.terminal_points(component);
+        let parts = schematic.session.editor.selection.components.clone();
+        let before = schematic.before_move(terminal_points);
+        changed =
+            schematic.move_selection_with_mode_resolved(delta, mode, terminal_points, scope)?;
+        if changed && mode == MoveSelectionMode::BreakConnections {
+            // A pin moved inside a wire is connected there and owns a vertex.
+            schematic.split_wires_under_pins(&parts, terminal_points, scope);
+            let automatic_junctions = schematic.session.editor.automatic_junctions;
+            schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
+        } else if changed {
+            schematic
+                .settle_moved_selection(&before, &parts, terminal_points, scope)
+                .map_err(MoveSelectionError::NetsChanged)?;
+        }
+    }
+    if !turns.is_empty() {
+        changed |= turn(schematic, Point::origin())?;
+    }
+    Ok(changed)
 }
 
 pub(super) fn commit_armed_move_selection(
@@ -156,22 +171,7 @@ pub(super) fn commit_armed_move_selection(
     // A wire end on another sheet can share a selected pin's coordinates;
     // the rubber band and its cleanup must not reach it.
     let movement = with_active_wire_topology(state.model, |schematic, scope| {
-        let movement = carry_selection(schematic, scope, symbol_context, delta, mode, &turns);
-        if matches!(movement, Ok(true)) {
-            let automatic_junctions = schematic.session.editor.automatic_junctions;
-            // A pin moved inside a wire is connected there and owns a vertex.
-            // A pin moved off a pin it touched keeps the connection with a
-            // wire, unless the user asked for connections to break.
-            let moved = schematic.session.editor.selection.components.clone();
-            let terminal_points = |component: &Component| symbol_context.terminal_points(component);
-            if mode == MoveSelectionMode::BreakConnections {
-                schematic.split_wires_under_pins(&moved, terminal_points, scope);
-            } else {
-                schematic.connect_moved_pins(&moved, terminal_points, scope);
-            }
-            schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
-        }
-        movement
+        carry_selection(schematic, scope, symbol_context, delta, mode, &turns)
     });
     match movement {
         Ok(true) => {
@@ -207,10 +207,17 @@ pub(super) fn commit_armed_move_selection(
         }
         Err(error) => {
             state.model.schematic.cancel_operation();
-            state.design.move_selection.canvas.preview_error = Some(error.to_string());
+            let (error, said) = match error {
+                MoveSelectionError::NetsChanged(change) => {
+                    let refusal = state.model.net_change_refusal(symbol_context, change);
+                    (refusal.clone(), refusal)
+                }
+                error => (error.to_string(), format!("Move not committed: {error}")),
+            };
+            state.design.move_selection.canvas.preview_error = Some(error);
             state.design.move_selection.canvas.anchor = None;
             state.design.move_selection.canvas.preview_delta = Point::origin();
-            state.prompt_warning(format!("Move not committed: {error}"));
+            state.prompt_warning(said);
         }
     }
 }

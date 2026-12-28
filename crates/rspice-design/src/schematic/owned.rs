@@ -17,6 +17,7 @@ mod hierarchy;
 mod layout;
 mod model_bindings;
 mod movement;
+pub use movement::BeforeMove;
 pub mod named_net;
 mod object_edits;
 mod placement;

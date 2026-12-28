@@ -25,6 +25,7 @@ mod model_file_edits;
 mod model_file_status;
 mod model_files_on_disk;
 mod named_sources;
+mod net_change;
 mod part_definition;
 mod plan_model_files;
 mod plan_outcome;

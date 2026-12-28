@@ -12,6 +12,7 @@ use super::sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wir
 use super::{Model, SchematicSymbolContext, WorkbenchSession, sync_active_schematic};
 use crate::state::{MoveSelectionMode, Point, Selection};
 use crate::workbench::app::on_grid;
+use rspice_design::schematic::movement::MoveSelectionError;
 
 /// One object and the step that lands its anchor on the grid. A label or
 /// a probe also keeps where it stood, so that one a part or a wire carried
@@ -67,6 +68,7 @@ pub(crate) fn snap_selection_to_grid(
         |schematic, scope| {
             let terminal_points =
                 |component: &crate::state::Component| symbols.terminal_points(component);
+            let before = schematic.before_move(terminal_points);
             // Each object moves alone, and the wires attached to it are
             // re-routed square rather than stretched on a slant.
             let carry =
@@ -118,9 +120,14 @@ pub(crate) fn snap_selection_to_grid(
                     }
                 }
             }
-            let automatic_junctions = schematic.session.editor.automatic_junctions;
-            schematic.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
-            Ok::<usize, rspice_design::schematic::movement::MoveSelectionError>(snaps.len())
+            let parts = snaps.iter().filter_map(|snap| match snap {
+                Snap::Component(id, _) => Some(*id),
+                _ => None,
+            });
+            schematic
+                .settle_moved_selection(&before, &parts.collect(), terminal_points, scope)
+                .map_err(MoveSelectionError::NetsChanged)?;
+            Ok(snaps.len())
         },
     );
     model.schematic.session.editor.selection = selection;
@@ -136,7 +143,12 @@ pub(crate) fn snap_selection_to_grid(
         }
         Err(error) => {
             model.schematic.cancel_operation();
-            Err(format!("Snap to grid was not applied: {error}."))
+            Err(match error {
+                MoveSelectionError::NetsChanged(change) => {
+                    model.net_change_refusal(symbols, change)
+                }
+                error => format!("Snap to grid was not applied: {error}."),
+            })
         }
     }
 }

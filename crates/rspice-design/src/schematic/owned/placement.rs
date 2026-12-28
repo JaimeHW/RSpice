@@ -2,11 +2,12 @@
 use super::super::{
     clipboard::ClipboardData,
     component::{Component, LibraryCellInstance},
-    component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTransform},
+    component_edit::{self, ComponentModelOverride, ComponentPlacement, SelectionTurn},
     component_type::ComponentType,
     document::SchematicDocument,
     junction_edit,
     label_side::{self, LabelGround, follow_label_sides, placed_label_sides},
+    moved_pins::MovedPins,
     net_label::{NetLabelKind, NetLabelSide},
     selection::Selection,
 };
@@ -46,24 +47,21 @@ impl Schematic {
         self.invalidate_topology();
         id
     }
+    /// See [`component_edit::transform_selection`].
     pub fn transform_selection(
         &mut self,
         selection: &Selection,
-        pivot: Point,
+        turn: SelectionTurn<'_>,
         terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
-        transform: SelectionTransform,
-    ) -> bool {
-        let changed = component_edit::transform_selection(
+    ) -> Option<MovedPins> {
+        let moved = component_edit::transform_selection(
             &mut self.document,
             selection,
-            pivot,
+            turn,
             terminal_points_for,
-            transform,
-        );
-        if changed {
-            self.invalidate_topology();
-        }
-        changed
+        )?;
+        self.invalidate_topology();
+        Some(moved)
     }
     /// Mark one pin of a placed part as meant to stay open, or clear the
     /// mark. Says whether that changed anything.

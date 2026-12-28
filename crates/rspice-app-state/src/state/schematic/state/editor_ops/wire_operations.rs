@@ -3,6 +3,9 @@
 //! Splitting wires, moving shared vertices, and maintaining conductor topology.
 
 use super::super::*;
+use rspice_design::schematic::kept_nets::NetChange;
+use rspice_design::schematic::moved_pins::MovedPins;
+use rspice_design::schematic::owned::BeforeMove;
 
 impl SchematicState {
     // =========================================================================
@@ -53,27 +56,92 @@ impl SchematicState {
         changed
     }
 
-    /// Connect the pins of `components` where a move or turn left them: a
-    /// pin taken off a pin it touched gets a square wire back to it, and a
-    /// pin that landed inside a wire splits it. Where the parts stood comes
-    /// from the pending operation, which the caller opens first.
-    pub fn connect_moved_pins(
+    /// What is connected to what before the selection moves, for
+    /// [`Self::settle_moved_parts`]. A label or tap selected by itself joins
+    /// what it is put on.
+    pub fn before_move(
+        &self,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> BeforeMove {
+        self.design
+            .before_move(self.placed_by_the_selection(), terminal_points_for)
+    }
+
+    /// [`Self::before_move`] for the drawing as the pending operation found
+    /// it; `None` when none is pending.
+    pub fn before_pending_move(
+        &self,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> Option<BeforeMove> {
+        self.design
+            .before_pending_move(self.placed_by_the_selection(), terminal_points_for)
+    }
+
+    fn placed_by_the_selection(&self) -> std::collections::HashSet<u64> {
+        let selection = &self.session.editor.selection;
+        selection
+            .net_labels
+            .iter()
+            .chain(&selection.bus_taps)
+            .copied()
+            .collect()
+    }
+
+    /// [`Self::settle_moved_parts`] for `parts` that moved without turning.
+    pub fn settle_moved_selection(
         &mut self,
-        components: &std::collections::HashSet<u64>,
+        before: &BeforeMove,
+        parts: &std::collections::HashSet<u64>,
         mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
         scope: &ActiveSheetTopology,
-    ) -> bool {
-        if self.session.read_only {
-            return false;
-        }
-        let bridged = self
+    ) -> Result<(), NetChange> {
+        let moved = self
             .design
-            .bridge_broken_abutments(components, &mut terminal_points_for);
-        if bridged {
+            .pins_moved_since(before, parts, &mut terminal_points_for);
+        self.settle_moved_parts(before, &moved, terminal_points_for, scope)
+    }
+
+    /// Finish an edit that moved, turned or redrew the parts of `moved`: a
+    /// pin taken off a pin it touched gets a wire back to it, a pin that
+    /// landed inside a wire splits it, and the junction policy tidies the
+    /// result.
+    ///
+    /// Refused, with the first two places it is about, when the edit joined
+    /// two nets or parted one. The caller then takes the edit back.
+    pub fn settle_moved_parts(
+        &mut self,
+        before: &BeforeMove,
+        moved: &MovedPins,
+        mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+        scope: &ActiveSheetTopology,
+    ) -> Result<(), NetChange> {
+        if self.session.read_only {
+            return Ok(());
+        }
+        if self
+            .design
+            .bridge_broken_abutments(before, moved, &mut terminal_points_for)
+        {
             self.session.is_dirty = true;
         }
-        let split = self.split_wires_under_pins(components, terminal_points_for, scope);
-        bridged || split
+        // A loose part set down inside a wire stands in series on it, which
+        // parts that wire as the user means to: the nets are compared first.
+        if !moved.is_empty()
+            && let Some(change) =
+                self.design
+                    .net_change_since(before, moved, &mut terminal_points_for)
+        {
+            return Err(change);
+        }
+        let parts = self.design.document().components.iter();
+        let parts = parts
+            .map(|part| part.id)
+            .filter(|part| moved.has_part(*part))
+            .collect();
+        self.split_wires_under_pins(&parts, terminal_points_for, scope);
+        let automatic_junctions = self.session.editor.automatic_junctions;
+        self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
+        Ok(())
     }
 
     /// Optimize all wires by removing collinear intermediate points

@@ -1,14 +1,18 @@
 //! Component placement, committed orientation edits, and terminal geometry.
 
 use super::{
-    attachment::{self, Attachable, Conductor, MovingGeometry, Scene},
+    attachment::{self, Anchor, Attachable, Conductor, MovingGeometry, Scene},
     clipboard::ClipboardData,
     component::{Component, LibraryCellInstance},
     component_type::ComponentType,
     document::SchematicDocument,
     documentation_shape::DocumentationShapeGeometry,
     identity::SchematicIdentity,
-    movement::orthogonal_route_for_corresponding_points,
+    moved_pins::{MovedPin, MovedPins},
+    movement::{
+        DragBaseline, DragBaselineRecords, DragRubberBand, MovementSelection, lay_stretched_wires,
+        offset_point,
+    },
     net_label::{NetLabel, NetLabelDrawing, NetLabelKind, NetLabelSide, SupplyDirection},
     rotation::Rotation,
     selection::Selection,
@@ -244,7 +248,31 @@ fn turned_kind(kind: NetLabelKind, transform: SelectionTransform) -> NetLabelKin
     NetLabelKind::Supply { glyph, rotation }
 }
 
-/// Turn or flip everything `selection` holds about `pivot` as one rigid body:
+/// A turn of a selection and the way it is moved in the same step.
+#[derive(Debug, Clone, Copy)]
+pub struct SelectionTurn<'a> {
+    /// The turns and flips, in the order they are made.
+    pub turns: &'a [SelectionTransform],
+    /// What they are made about, where the selection stands now.
+    pub pivot: Point,
+    /// How far it then moves.
+    pub travel: Point,
+}
+
+impl SelectionTurn<'_> {
+    fn apply(&self, point: Point) -> Point {
+        let turned = self
+            .turns
+            .iter()
+            .fold(point, |point, turn| turn.apply(point, self.pivot));
+        Point::new(
+            turned.x.saturating_add(self.travel.x),
+            turned.y.saturating_add(self.travel.y),
+        )
+    }
+}
+
+/// Turn or flip everything `selection` holds about a pivot as one rigid body:
 /// parts (position and orientation), wires, buses, junctions, bus taps, net
 /// labels, notes, shapes and probes. A wire left out of the selection that
 /// ends on something that moved follows it, rerouted with square corners
@@ -252,18 +280,23 @@ fn turned_kind(kind: NetLabelKind, transform: SelectionTransform) -> NetLabelKin
 /// straight line. A label, probe, tap end or dot left out of the selection
 /// that sits on a turned pin, wire or bus turns with it; a selected label,
 /// probe or dot on a pin or conductor the turn leaves in place stays on it,
-/// a label's name turning about its point. Returns whether anything moved.
+/// a label's name turning about its point.
+///
+/// Where a turned part has a pin where another of its pins stood, as a
+/// flipped diode has both, the two trade places: what was connected to the
+/// one stays where it is and is connected to the other. Returns where the
+/// pins went, or `None` when the selection holds nothing.
 pub fn transform_selection(
     document: &mut SchematicDocument,
     selection: &Selection,
-    pivot: Point,
+    turn: SelectionTurn<'_>,
     mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
-    transform: SelectionTransform,
-) -> bool {
+) -> Option<MovedPins> {
     if !selection_has_content(document, selection) {
-        return false;
+        return None;
     }
-    let map = |point: Point| transform.apply(point, pivot);
+    let before = DragBaselineRecords::of(document);
+    let map = |point: Point| turn.apply(point);
     let (attached, hung, held) = {
         let mut points = std::collections::HashSet::new();
         let mut fixed_points = std::collections::HashSet::new();
@@ -338,18 +371,51 @@ pub fn transform_selection(
     // Old position to new, for everything an unselected wire can end on: a
     // turned pin, a vertex of a turned wire, and a point along a turned run
     // that an unselected wire ends on.
-    let mut remaps: Vec<(Point, Point)> =
-        hung.into_iter().map(|point| (point, map(point))).collect();
-
+    let mut carried = std::collections::HashMap::new();
+    let mut trading_places = std::collections::HashSet::new();
+    let mut moved_pins = MovedPins::default();
+    let turned_ends = document
+        .wires
+        .iter()
+        .filter(|wire| selection.has_wire(wire.id))
+        .flat_map(|wire| wire.points.iter().copied())
+        .collect::<std::collections::HashSet<_>>();
     for component in document
         .components
         .iter_mut()
         .filter(|component| selection.has_component(component.id))
     {
-        let before = terminal_points_for(component);
-        transform.orient(component);
+        let stood = terminal_points_for(component);
+        for transform in turn.turns {
+            transform.orient(component);
+        }
         component.pos = map(component.pos);
-        remaps.extend(before.into_iter().zip(terminal_points_for(component)));
+        let after = terminal_points_for(component);
+        // A wire turned with its pin goes where the pin goes.
+        let trades = if stood.iter().any(|pin| turned_ends.contains(pin)) {
+            std::collections::HashMap::new()
+        } else {
+            pins_trading_places(&stood, &after, turn.travel)
+        };
+        let mut pins = Vec::with_capacity(after.len());
+        for (pin, (&from, &to)) in stood.iter().zip(&after).enumerate() {
+            let to = match trades.get(&pin) {
+                Some(&other) => {
+                    trading_places.insert(from);
+                    after[other]
+                }
+                None => to,
+            };
+            carried.entry(from).or_insert(to);
+            pins.push(MovedPin {
+                before: Some(from),
+                after: Some(to),
+            });
+        }
+        moved_pins.insert(component.id, pins);
+    }
+    for point in hung {
+        carried.entry(point).or_insert_with(|| map(point));
     }
     for junction in document.junctions.iter_mut().filter(|junction| {
         selection.has_junction(junction.pos) && !held.junctions.contains(&junction.pos)
@@ -362,7 +428,7 @@ pub fn transform_selection(
         .filter(|wire| selection.has_wire(wire.id))
     {
         for point in &mut wire.points {
-            remaps.push((*point, map(*point)));
+            carried.entry(*point).or_insert_with(|| map(*point));
             *point = map(*point);
         }
     }
@@ -388,12 +454,16 @@ pub fn transform_selection(
         .iter_mut()
         .filter(|label| selection.has_net_label(label.id))
     {
-        if held.net_labels.contains(&label.id) {
-            label.side = turned_side(label, transform);
-        } else {
+        let held = held.net_labels.contains(&label.id);
+        for transform in turn.turns {
+            if held {
+                label.side = turned_side(label, *transform);
+            }
+            label.kind = turned_kind(label.kind, *transform);
+        }
+        if !held {
             label.pos = map(label.pos);
         }
-        label.kind = turned_kind(label.kind, transform);
     }
     for note in document
         .design_notes
@@ -418,16 +488,41 @@ pub fn transform_selection(
         probe.position = map(probe.position);
     }
 
-    attached.carry(document, |_, point| map(point));
+    // What sits on a pin that traded places stays with the place.
+    attached.carry(document, |anchor, point| match anchor {
+        Anchor::Point(from) => carried.get(&from).copied().unwrap_or_else(|| map(point)),
+        Anchor::Conductor(_) => map(point),
+    });
     // A supply symbol carried on a turned pin or wire turns with it.
     for label in &mut document.net_labels {
-        if attached.net_labels.contains_key(&label.id) {
-            label.kind = turned_kind(label.kind, transform);
+        let turns = match attached.net_labels.get(&label.id) {
+            Some(Anchor::Point(from)) => !trading_places.contains(from),
+            Some(Anchor::Conductor(_)) => true,
+            None => false,
+        };
+        if turns {
+            for transform in turn.turns {
+                label.kind = turned_kind(label.kind, *transform);
+            }
         }
     }
+    rename_traded_connections(
+        document,
+        selection,
+        &before,
+        &moved_pins,
+        &mut terminal_points_for,
+    );
 
-    remaps.retain(|(before, after)| before != after);
-    let relaid = follow_with_unselected_wires(document, selection, &remaps);
+    carried.retain(|from, to| from != to);
+    let relaid = follow_with_unselected_wires(
+        document,
+        before.baseline(),
+        selection,
+        &moved_pins,
+        &carried,
+        &mut terminal_points_for,
+    );
     let relaid = relaid
         .iter()
         .map(|(id, points)| (*id, points.as_slice()))
@@ -439,7 +534,94 @@ pub fn transform_selection(
         Attachable::Probe(id) => selection.has_probe(id) || attached.probes.contains_key(&id),
         Attachable::BusTap(_) | Attachable::Junction(_) => true,
     });
-    true
+    Some(moved_pins)
+}
+
+/// The pins of a part turned from `stood` to `after` that took each other's
+/// places, each with the one now where it was; `travel` is how far the part
+/// was carried as well. Only pins that change places among themselves do:
+/// one that took the place of a pin gone elsewhere keeps its own wires.
+fn pins_trading_places(
+    stood: &[Point],
+    after: &[Point],
+    travel: Point,
+) -> std::collections::HashMap<usize, usize> {
+    let mut takers = stood
+        .iter()
+        .enumerate()
+        .filter_map(|(pin, from)| {
+            let place = offset_point(*from, travel);
+            let other = after.iter().position(|to| *to == place)?;
+            Some((pin, other))
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    loop {
+        let all = takers.len();
+        let pins = takers
+            .keys()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        takers.retain(|_, other| pins.contains(other));
+        if takers.len() == all {
+            break;
+        }
+    }
+    takers.retain(|pin, other| pin != other);
+    takers
+}
+
+/// Give the wire connections of each traded pin the name of the pin that has
+/// them now.
+fn rename_traded_connections(
+    document: &mut SchematicDocument,
+    selection: &Selection,
+    before: &DragBaselineRecords,
+    moved_pins: &MovedPins,
+    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
+) {
+    for component in document
+        .components
+        .iter()
+        .filter(|component| selection.has_component(component.id))
+    {
+        let names = component
+            .terminal_positions()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        let points = terminal_points_for(component);
+        if names.len() != points.len() {
+            continue;
+        }
+        // The pin that stands where what pin `pin` was connected to is.
+        let holder = |pin: usize| {
+            let place = moved_pins.of_part(component.id)?.get(pin)?.after?;
+            points.iter().position(|point| *point == place)
+        };
+        let was = before
+            .baseline()
+            .connections
+            .iter()
+            .filter(|connection| connection.component_id == component.id);
+        for (index, connection) in was.enumerate() {
+            let Some(pin) = names
+                .iter()
+                .position(|name| *name == connection.terminal_name)
+            else {
+                continue;
+            };
+            if let Some(now) = holder(pin)
+                && now != pin
+                && let Some(connection) = document
+                    .connections
+                    .iter_mut()
+                    .filter(|connection| connection.component_id == component.id)
+                    .nth(index)
+            {
+                connection.terminal_name = names[now].to_owned();
+            }
+        }
+    }
 }
 
 /// Turn or flip a copy about its own origin as one rigid body, the way
@@ -535,63 +717,58 @@ fn map_shape_points(geometry: &mut DocumentationShapeGeometry, map: impl Fn(Poin
     }
 }
 
-/// Carry every unselected wire point that sat on a moved position to where
-/// that position went. A square wire is rerouted with square corners, as
-/// Move reroutes it, and the part connections that index its points follow.
-/// A leg at the end of an unselected wire that a turned wire lies along
-/// comes off ([`retract_legs_along`]). Returns each wire it laid again with the
-/// vertices it had.
+/// Lay every wire left out of the selection with a vertex in `carried` again,
+/// as Move lays it, and let the part connections that index its points
+/// follow. A leg at the end of an unselected wire that a turned wire lies
+/// along comes off ([`retract_legs_along`]). Returns each wire it laid again
+/// with the vertices it had.
 fn follow_with_unselected_wires(
     document: &mut SchematicDocument,
+    baseline: DragBaseline<'_>,
     selection: &Selection,
-    remaps: &[(Point, Point)],
+    moved_pins: &MovedPins,
+    carried: &std::collections::HashMap<Point, Point>,
+    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
 ) -> Vec<(u64, Vec<Point>)> {
-    let mut relaid = Vec::new();
-    let moved_to = |point: &Point| {
-        remaps
-            .iter()
-            .find(|(before, _)| before == point)
-            .map(|(_, after)| *after)
-    };
+    let mut laid = lay_stretched_wires(
+        document,
+        baseline,
+        MovementSelection {
+            components: &selection.components,
+            wires: &selection.wires,
+            buses: &selection.buses,
+            bus_taps: &selection.bus_taps,
+            net_labels: &selection.net_labels,
+            design_notes: &selection.design_notes,
+            documentation_shapes: &selection.documentation_shapes,
+            probes: &selection.probes,
+        },
+        moved_pins,
+        carried,
+        DragRubberBand::Orthogonal,
+        terminal_points_for,
+    )
+    .into_iter()
+    .collect::<std::collections::HashMap<_, _>>();
     let turned_runs: Vec<WireSegment> = document
         .wires
         .iter()
         .filter(|wire| selection.has_wire(wire.id))
         .flat_map(|wire| wire.segments())
         .collect();
+    let mut relaid = Vec::new();
     for index in 0..document.wires.len() {
         let wire = &document.wires[index];
         if selection.has_wire(wire.id) {
             continue;
         }
         let wire_id = wire.id;
-        let followed: Vec<Point> = wire
-            .points
-            .iter()
-            .map(|point| moved_to(point).unwrap_or(*point))
-            .collect();
         // A wire nothing moved is laid again only where a turned wire came
         // to lie along its end.
-        let (mut route, mut point_indices) = if followed == wire.points {
-            (followed, (0..wire.points.len()).collect())
-        } else {
-            let rerouted = wire.is_orthogonal().then(|| {
-                orthogonal_route_for_corresponding_points(
-                    document,
-                    wire_id,
-                    &wire.points,
-                    &followed,
-                )
-            });
-            match rerouted {
-                Some(Ok(rerouted)) => rerouted,
-                Some(Err(_)) | None => {
-                    relaid.push((wire_id, wire.points.clone()));
-                    document.wires[index].points = followed;
-                    continue;
-                }
-            }
-        };
+        let (mut route, mut point_indices) = laid.remove(&wire_id).map_or_else(
+            || (wire.points.clone(), (0..wire.points.len()).collect()),
+            |way| (way.points, way.indices),
+        );
         let connections = &document.connections;
         let pinned = |vertex: usize| {
             connections.iter().any(|connection| {

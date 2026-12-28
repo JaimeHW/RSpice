@@ -13,6 +13,8 @@ use super::{Model, SchematicSymbolContext, WorkbenchSession, sync_active_schemat
 use crate::state::{ActiveSheetTopology, Point, SchematicState};
 use crate::workbench::slots::DesignState;
 pub use rspice_design::schematic::component_edit::SelectionTransform;
+use rspice_design::schematic::component_edit::SelectionTurn;
+use rspice_design::schematic::kept_nets::NetChange;
 
 /// The middle of `bounds`, snapped to the nearest point of a `grid` pitch.
 fn snapped_middle((min_x, min_y, max_x, max_y): (i32, i32, i32, i32), grid: i32) -> Point {
@@ -37,21 +39,26 @@ fn selection_pivot(
     Some(snapped_middle(bounds, schematic.document().grid_size))
 }
 
-/// Turn or flip the selection about its middle within the undo step and
-/// sheet scope the caller holds. The Move tool lands the turns it carries
-/// through this, after its translation, so they are part of the Move.
+/// Make `turns` of the selection about its middle and move it by `travel`,
+/// within the undo step and sheet scope the caller holds. The Move tool lands
+/// the turns it carries through this, so they are part of the Move and a pin
+/// is never joined to what it passed on the way.
 pub(crate) fn turn_selection_in_scope(
     schematic: &mut SchematicState,
     scope: &ActiveSheetTopology,
     symbol_context: &SchematicSymbolContext,
-    transform: SelectionTransform,
-) -> bool {
+    turns: &[SelectionTransform],
+    travel: Point,
+) -> Result<bool, NetChange> {
     let Some(pivot) = selection_pivot(schematic, symbol_context) else {
-        return false;
+        return Ok(false);
     };
     schematic.transform_selection(
-        transform,
-        pivot,
+        SelectionTurn {
+            turns,
+            pivot,
+            travel,
+        },
         |component| symbol_context.terminal_points(component),
         scope,
     )
@@ -76,11 +83,24 @@ pub fn transform_selection_on_active_sheet(
     // The undo step opens with every sheet present; the other sheets step
     // out of reach only while the wires are rerouted and tidied.
     model.schematic.begin_operation(transform.description());
-    with_active_wire_topology_in(
+    let turned = with_active_wire_topology_in(
         &model.workspace,
         &mut model.schematic,
-        |schematic, scope| turn_selection_in_scope(schematic, scope, symbol_context, transform),
+        |schematic, scope| {
+            turn_selection_in_scope(
+                schematic,
+                scope,
+                symbol_context,
+                &[transform],
+                Point::origin(),
+            )
+        },
     );
+    if let Err(change) = turned {
+        model.schematic.cancel_operation();
+        wb.prompt(model.net_change_refusal(symbol_context, change));
+        return false;
+    }
     follow_net_labels_on_active_sheet(model, symbol_context);
     let recorded = model.schematic.end_operation();
     if recorded {

@@ -4,8 +4,9 @@ use super::*;
 #[cfg(test)]
 use rspice_design::schematic::component_edit::legacy_terminal_points;
 use rspice_design::schematic::component_edit::{
-    self, ComponentModelOverride, ComponentPlacement, SelectionTransform,
+    self, ComponentModelOverride, ComponentPlacement, SelectionTurn,
 };
+use rspice_design::schematic::kept_nets::NetChange;
 
 impl SchematicState {
     // =========================================================================
@@ -81,35 +82,30 @@ impl SchematicState {
         id
     }
 
-    /// Turn or flip the whole selection about `pivot`. Unselected wires that
-    /// end on what moved follow it with square corners, a pin turned off a
-    /// pin it touched gets a square wire back to it, a pin that lands inside
-    /// a wire splits it, and the junction policy tidies the result. The
-    /// caller owns the undo step and opens it before the sheet scope, so the
-    /// step's snapshot holds every sheet and says where the pins stood.
-    /// Returns whether anything moved.
+    /// Turn or flip the whole selection as `turn` says. Unselected wires that
+    /// end on what moved follow it with square corners, and the parts settle
+    /// as [`Self::settle_moved_parts`] has it. The caller owns the undo step
+    /// and takes it back on an error. Returns whether anything moved.
     pub fn transform_selection(
         &mut self,
-        transform: SelectionTransform,
-        pivot: Point,
+        turn: SelectionTurn<'_>,
         mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
         scope: &ActiveSheetTopology,
-    ) -> bool {
+    ) -> Result<bool, NetChange> {
         if self.session.read_only {
-            return false;
+            return Ok(false);
         }
         let selection = self.session.editor.selection.clone();
-        if !self
-            .design
-            .transform_selection(&selection, pivot, &mut terminal_points_for, transform)
-        {
-            return false;
-        }
+        let before = self.before_move(&mut terminal_points_for);
+        let Some(moved) =
+            self.design
+                .transform_selection(&selection, turn, &mut terminal_points_for)
+        else {
+            return Ok(false);
+        };
         self.session.is_dirty = true;
-        let automatic_junctions = self.session.editor.automatic_junctions;
-        self.connect_moved_pins(&selection.components, &mut terminal_points_for, scope);
-        self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
-        true
+        self.settle_moved_parts(&before, &moved, terminal_points_for, scope)?;
+        Ok(true)
     }
 
     /// Emitted loop-probe names in the current sheet.
@@ -147,7 +143,16 @@ mod tests {
         Cell, Library, LibraryManager, PortDirection, PortSpec, ResolvedCellSymbol, SymbolDocument,
         SymbolPin, SymbolResolver, View, ViewType, Wire,
     };
+    use rspice_design::schematic::component_edit::SelectionTransform;
     use std::collections::HashMap;
+
+    fn turn_about(pivot: Point) -> SelectionTurn<'static> {
+        SelectionTurn {
+            turns: &[SelectionTransform::RotateClockwise],
+            pivot,
+            travel: Point::origin(),
+        }
+    }
 
     fn port(name: &str, direction: PortDirection) -> PortSpec {
         PortSpec {
@@ -248,12 +253,13 @@ mod tests {
         schematic.session.editor.selection.select_component(1);
 
         schematic.with_single_sheet_topology(|schematic, scope| {
-            schematic.transform_selection(
-                SelectionTransform::RotateClockwise,
-                Point::new(100, 50),
-                |component| resolved_terminal_points(component, &resolved),
-                scope,
-            )
+            schematic
+                .transform_selection(
+                    turn_about(Point::new(100, 50)),
+                    |component| resolved_terminal_points(component, &resolved),
+                    scope,
+                )
+                .expect("the turn keeps every net")
         });
 
         assert_eq!(
@@ -297,12 +303,13 @@ mod tests {
             .push(Wire::segment(9, Point::new(60, 40), Point::new(60, 0)));
 
         schematic.with_single_sheet_topology(|schematic, scope| {
-            schematic.transform_selection(
-                SelectionTransform::RotateClockwise,
-                Point::new(100, 50),
-                |component| resolved_terminal_points(component, &resolved),
-                scope,
-            )
+            schematic
+                .transform_selection(
+                    turn_about(Point::new(100, 50)),
+                    |component| resolved_terminal_points(component, &resolved),
+                    scope,
+                )
+                .expect("the turn keeps every net")
         });
 
         assert_eq!(
@@ -320,12 +327,9 @@ mod tests {
         let topology_version = schematic.topology_version();
 
         assert!(!schematic.with_single_sheet_topology(|schematic, scope| {
-            schematic.transform_selection(
-                SelectionTransform::RotateClockwise,
-                Point::origin(),
-                legacy_terminal_points,
-                scope,
-            )
+            schematic
+                .transform_selection(turn_about(Point::origin()), legacy_terminal_points, scope)
+                .expect("nothing is connected")
         }));
 
         assert!(!schematic.session.is_dirty);

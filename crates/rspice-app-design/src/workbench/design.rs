@@ -24,7 +24,8 @@ use crate::schematic::view::grid_snap_selection::run_snap_selection_to_grid;
 use crate::schematic::view::label_reset::{reset_block_reason, run_reset_label_position};
 use crate::schematic::view::select_same::{find_same_query, run_select_same, select_same_refusal};
 use crate::schematic::view::selection_layout::{
-    SelectionLayoutCommand, apply_selection_layout, selection_layout_availability,
+    SelectionLayoutCommand, SelectionLayoutError, apply_selection_layout,
+    selection_layout_availability,
 };
 use crate::schematic::view::selection_transform::{
     SelectionTransform, something_floats, turn_what_floats_or_selection,
@@ -1598,6 +1599,10 @@ fn lay_out_selection(cx: &mut Cx<'_, DesignFeature>, command: SelectionLayoutCom
         Ok(false) => cx
             .wb
             .prompt(format!("{} produced no geometry change.", command.label())),
+        Err(SelectionLayoutError::NetsChanged(change)) => {
+            let refusal = cx.model.net_change_refusal(&symbols, change);
+            cx.wb.prompt(refusal);
+        }
         Err(error) => cx
             .wb
             .prompt_warning(format!("{} was not applied: {error}.", command.label())),
