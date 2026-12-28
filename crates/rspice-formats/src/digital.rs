@@ -201,14 +201,29 @@ pub fn decode_vcd(
     limits.max_result_values = policy.samples.max_values;
     let document = rspice_core::io::parse_vcd_reader_with_limits(Cursor::new(bytes), limits)
         .map_err(|source| DigitalReadError::Vcd { format, source })?;
+    let timescale_seconds = document.timescale.seconds();
+    present_document(document, timescale_seconds, true, format, policy)
+}
 
+/// The evidence and the sampled projection of a dump, as [`decode_vcd`] describes them. Its
+/// ticks are `timescale_seconds` long; `evidence` is false when the document's own timescale
+/// only stands in for that, so its event times are not the file's and are not kept.
+fn present_document(
+    document: rspice_core::io::VcdDocument,
+    timescale_seconds: f64,
+    evidence: bool,
+    format: ResultImportFormat,
+    policy: DigitalImportLimits,
+) -> Result<DecodedDigital, DigitalReadError> {
     // The evidence first, and from the whole document: every refusal a bus
     // can earn — a width past the engine's ceiling, a declared range that
     // disagrees with the variable's width, two variables that reduce to one
     // name — is the codec's, in the codec's words.
     let histories = rspice_core::execution::vcd_event_histories(&document)
         .map_err(|source| DigitalReadError::EventProjection { format, source })?;
-    let event_payload = imported_event_payload(&histories);
+    let event_payload = evidence
+        .then(|| imported_event_payload(&histories))
+        .flatten();
     let event_dump = imported_event_dump(&histories);
 
     let mut signals: Vec<DigitalSignal> = Vec::new();
@@ -238,7 +253,7 @@ pub fn decode_vcd(
             let bus = wide_buses.next().ok_or_else(|| {
                 adapter_error(
                     format,
-                    format_args!("VCD vector '{name}' has no declaration to spread over its bits"),
+                    format_args!("vector '{name}' has no declaration to spread over its bits"),
                 )
             })?;
             expanded_vectors += 1;
@@ -265,7 +280,7 @@ pub fn decode_vcd(
             vec![(name, width)]
         };
         if signals.len() + columns.len() > policy.samples.max_columns.saturating_sub(1) {
-            return Err(adapter_error(format, "VCD signal-count limit exceeded"));
+            return Err(adapter_error(format, "signal-count limit exceeded"));
         }
         let first = signals.len();
         for (name, width) in columns {
@@ -278,7 +293,7 @@ pub fn decode_vcd(
         }
         for change in signal.changes {
             if events.len() >= policy.samples.max_values {
-                return Err(adapter_error(format, "VCD event-count limit exceeded"));
+                return Err(adapter_error(format, "event-count limit exceeded"));
             }
             match change.value {
                 rspice_core::io::VcdValue::Real(value) => events.push(DigitalEvent {
@@ -320,13 +335,8 @@ pub fn decode_vcd(
         }
     }
 
-    let mut parsed = digital_events_to_dataset(
-        format,
-        document.timescale.seconds(),
-        signals,
-        events,
-        policy.samples,
-    )?;
+    let mut parsed =
+        digital_events_to_dataset(format, timescale_seconds, signals, events, policy.samples)?;
     append_digital_aliases(format, &mut parsed.data, aliases, policy.samples)?;
     parsed.notes.extend(unknown_values_note(unknown_changes));
     if expanded_vectors > 0 {
@@ -415,9 +425,7 @@ pub fn decode_fst(
     format: ResultImportFormat,
     policy: DigitalImportLimits,
 ) -> Result<DecodedDigital, DigitalReadError> {
-    let mut events = Vec::new();
     let mut recorded: Vec<Vec<rspice_core::io::VcdChange>> = Vec::new();
-    let mut unknown_changes = 0_usize;
     let decoded = crate::fst::decode_fst(bytes, fst_limits(policy), format.label(), |event| {
         if recorded.len() <= event.signal {
             recorded.resize_with(event.signal + 1, Vec::new);
@@ -432,52 +440,24 @@ pub fn decode_fst(
             tick: event.tick,
             value,
         });
-        events.push(DigitalEvent {
-            tick: event.tick,
-            signal: event.signal,
-            value: event.sample.unwrap_or_else(|| {
-                unknown_changes += 1;
-                UNKNOWN_LOGIC_LEVEL
-            }),
-        });
     })
     .map_err(DigitalReadError::Fst)?;
-    recorded.resize_with(decoded.signals.len(), Vec::new);
-    let signals = decoded
-        .signals
-        .into_iter()
-        .map(|signal| DigitalSignal {
-            name: signal.name,
-            width: signal.width,
-        })
-        .collect::<Vec<_>>();
-    let histories = fst_event_histories(&signals, recorded, decoded.timescale_seconds, format)?;
-    let event_payload = histories.as_ref().and_then(imported_event_payload);
-    let event_dump = histories.as_ref().and_then(imported_event_dump);
-    let mut parsed = digital_events_to_dataset(
-        format,
-        decoded.timescale_seconds,
-        signals,
-        events,
-        policy.samples,
-    )?;
-    append_digital_aliases(format, &mut parsed.data, decoded.aliases, policy.samples)?;
-    parsed.notes.extend(unknown_values_note(unknown_changes));
-    if let Some(payload) = event_payload {
-        if let AnalysisResultPayload::TransientEvents { digital_buses, .. } = &payload
-            && !digital_buses.is_empty()
-        {
-            parsed.notes.push(format!(
-                "{} vector variables are retained as declared digital buses over their member \
-                 traces.",
-                digital_buses.len()
-            ));
-        }
-        parsed.event_payload = Some(payload);
-        parsed.event_dump = event_dump;
+    let (timescale_seconds, text_variables) = (decoded.timescale_seconds, decoded.text_variables);
+    let (document, stated) = fst_document(decoded, recorded, format)?;
+    let mut parsed = present_document(document, timescale_seconds, stated, format, policy)?;
+    if text_variables > 0 {
+        parsed.notes.push(if text_variables == 1 {
+            "1 variable holds text, which has no value to plot, and is left out.".to_owned()
+        } else {
+            format!(
+                "{text_variables} variables hold text, which has no value to plot, and are left \
+                 out."
+            )
+        });
     }
     Ok(parsed)
 }
+
 /// One FST four-state character as the VCD bit it means.
 ///
 /// FST's alphabet is wider than VCD's: `h`/`l` are weak drives and `u`/`w`/`-`
@@ -494,53 +474,54 @@ const fn fst_bit(byte: u8) -> rspice_core::io::VcdBit {
     }
 }
 
-/// The exact event evidence an FST carried, through the same codec a dump
-/// goes through.
+/// What an FST file holds, restated as the dump that says the same, and whether the dump's
+/// timescale is the file's own.
 ///
-/// The changes are restated as a `VcdDocument` and handed to
-/// [`rspice_core::execution::vcd_event_histories`], so an FST vector and a VCD
-/// vector become the same declaration over the same `name[k]` members by the
-/// same rule. Nothing about bus naming, ranges or widths is decided here.
+/// One rule then reads both formats: an FST vector becomes the same declaration over the same
+/// `name[k]` members as a VCD vector, and one too wide for a sample is spread over its bits the
+/// same way. Nothing about bus naming, ranges or widths is decided here.
 ///
-/// `None` when the file's tick is not a duration VCD can state; the sampled
-/// grid still carries the whole file, and no evidence is invented for it.
+/// A tick VCD cannot state (an attosecond's) is given one that stands in for it, so the file's
+/// names and columns are read all the same.
 #[cfg(feature = "fst")]
-fn fst_event_histories(
-    signals: &[DigitalSignal],
+fn fst_document(
+    decoded: crate::fst::DecodedFst,
     recorded: Vec<Vec<rspice_core::io::VcdChange>>,
-    timescale_seconds: f64,
     format: ResultImportFormat,
-) -> Result<Option<rspice_core::execution::VcdEventHistories>, DigitalReadError> {
-    let Some(timescale) = rspice_core::io::VcdTimescale::ALL
+) -> Result<(rspice_core::io::VcdDocument, bool), DigitalReadError> {
+    use rspice_core::io::{VcdDocument, VcdSignal, VcdSignalKind, VcdTimescale, VcdVariable};
+    let stated = VcdTimescale::ALL
         .into_iter()
-        .find(|scale| scale.seconds() == timescale_seconds)
-    else {
-        return Ok(None);
+        .find(|scale| (scale.seconds() / decoded.timescale_seconds - 1.0).abs() < 1e-9);
+    let mut document = VcdDocument::new(stated.unwrap_or(VcdTimescale::ALL[0]));
+    let variable = |name: String| VcdVariable {
+        scope: Vec::new(),
+        name,
     };
-    let mut document = rspice_core::io::VcdDocument::new(timescale);
-    for (index, (signal, changes)) in signals.iter().zip(recorded).enumerate() {
+    let mut recorded = recorded.into_iter();
+    for (index, signal) in decoded.signals.into_iter().enumerate() {
         let (kind, width) = match signal.width {
             Some(width) => (
-                rspice_core::io::VcdSignalKind::Logic,
+                VcdSignalKind::Logic,
                 u32::try_from(width)
                     .map_err(|_| adapter_error(format, "FST signal width overflow"))?,
             ),
-            None => (rspice_core::io::VcdSignalKind::Real, 64),
+            None => (VcdSignalKind::Real, 64),
         };
-        document.signals.push(rspice_core::io::VcdSignal {
+        document.signals.push(VcdSignal {
             identifier: index.to_string(),
-            variables: vec![rspice_core::io::VcdVariable {
-                scope: Vec::new(),
-                name: signal.name.clone(),
-            }],
+            variables: vec![variable(signal.name)],
             width,
             kind,
-            changes,
+            changes: recorded.next().unwrap_or_default(),
         });
     }
-    rspice_core::execution::vcd_event_histories(&document)
-        .map(Some)
-        .map_err(|source| DigitalReadError::EventProjection { format, source })
+    for (signal, name) in decoded.aliases {
+        if let Some(signal) = document.signals.get_mut(signal) {
+            signal.variables.push(variable(name));
+        }
+    }
+    Ok((document, stated.is_some()))
 }
 
 /// A tick's time: the decimal multiple of the timescale the dump states, as the double nearest
@@ -1028,6 +1009,179 @@ mod tests {
             "{:?}",
             parsed.notes
         );
+    }
+
+    /// One block of an FST file, its type and its payload after the section length.
+    #[cfg(all(feature = "fst", not(target_arch = "wasm32")))]
+    fn fst_block(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut block = vec![kind];
+        block.extend((8 + payload.len() as u64).to_be_bytes());
+        block.extend(payload);
+        block
+    }
+
+    /// `bytes`, an FST file, with its signal table replaced by what `edit` makes of the table's
+    /// bytes: the size it declares and the payload.
+    #[cfg(all(feature = "fst", not(target_arch = "wasm32")))]
+    fn with_geometry(bytes: &[u8], edit: impl Fn(&[u8]) -> (u64, Vec<u8>)) -> Vec<u8> {
+        const GEOMETRY: u8 = 3;
+        let u64_at = |at: usize| u64::from_be_bytes(bytes[at..at + 8].try_into().unwrap());
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            let end = at + 1 + usize::try_from(u64_at(at + 1)).unwrap();
+            if bytes[at] == GEOMETRY {
+                let (declared, table) = edit(&bytes[at + 25..end]);
+                let mut payload = declared.to_be_bytes().to_vec();
+                payload.extend(&bytes[at + 17..at + 25]);
+                payload.extend(table);
+                out.extend(fst_block(GEOMETRY, &payload));
+            } else {
+                out.extend(&bytes[at..end]);
+            }
+            at = end;
+        }
+        out
+    }
+
+    /// The simulators' own library compresses the signal table of any file it makes shorter,
+    /// traces the buses of the design whatever their width, and, asked to, compresses the whole
+    /// file once more as it closes it.
+    #[cfg(all(feature = "fst", not(target_arch = "wasm32")))]
+    #[test]
+    fn an_fst_file_opens_as_the_simulators_write_it() {
+        use flate2::{Compression, write::GzEncoder, write::ZlibEncoder};
+        use fst_writer::{
+            FstFileType, FstInfo, FstScopeType, FstSignalType, FstVarDirection, FstVarType,
+        };
+        use std::io::Write as _;
+        let path = std::env::temp_dir().join(format!(
+            "rspice-formats-simulator-fst-{}.fst",
+            std::process::id()
+        ));
+        let info = FstInfo {
+            start_time: 0,
+            timescale_exponent: -12,
+            version: "RSpice formats test".to_owned(),
+            date: "2026-12-28".to_owned(),
+            file_type: FstFileType::Verilog,
+        };
+        let mut header = fst_writer::open_fst(&path, &info).unwrap();
+        header.scope("top", "top", FstScopeType::Module).unwrap();
+        let mut wire = |name: &str, bits: u32| {
+            header
+                .var(
+                    name,
+                    FstSignalType::bit_vec(bits),
+                    FstVarType::Wire,
+                    FstVarDirection::Implicit,
+                    None,
+                )
+                .unwrap()
+        };
+        let bus = wire("data [63:0]", 64);
+        let nets: Vec<_> = (0..60).map(|net| wire(&format!("n{net}"), 1)).collect();
+        // Its first change comes after the others': the file states what it holds until then
+        // apart from the changes.
+        let late = wire("late", 1);
+        header.up_scope().unwrap();
+        let mut body = header.finish().unwrap();
+        let (zero, mut one_high) = ([b'0'; 64], [b'0'; 64]);
+        one_high[0] = b'1';
+        one_high[63] = b'x';
+        for (tick, word, level) in [(0, &zero, b"0"), (5, &one_high, b"1")] {
+            body.time_change(tick).unwrap();
+            body.signal_change(bus, word).unwrap();
+            for net in &nets {
+                body.signal_change(*net, level).unwrap();
+            }
+            if tick > 0 {
+                body.signal_change(late, level).unwrap();
+            }
+        }
+        body.finish().unwrap();
+        let written = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+
+        let packed = with_geometry(&written, |table| {
+            let mut zlib = ZlibEncoder::new(Vec::new(), Compression::best());
+            zlib.write_all(table).unwrap();
+            let packed = zlib.finish().unwrap();
+            assert!(packed.len() < table.len());
+            (table.len() as u64, packed)
+        });
+        let mut wrapped = (packed.len() as u64).to_be_bytes().to_vec();
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(&packed).unwrap();
+        wrapped.extend(gzip.finish().unwrap());
+
+        for bytes in [packed, fst_block(254, &wrapped)] {
+            let parsed = decode_fst(&bytes, ResultImportFormat::Fst, limits()).unwrap();
+            let column = |name: &str| {
+                let trace = parsed
+                    .data
+                    .waveforms
+                    .iter()
+                    .find(|trace| trace.name == name);
+                let trace = trace.unwrap_or_else(|| panic!("no column '{name}'"));
+                trace.y.samples(..).collect::<Vec<_>>()
+            };
+            assert_eq!(parsed.data.waveforms.len(), 64 + 61);
+            assert_eq!(column("top.data[63]"), [0.0, 1.0]);
+            assert_eq!(column("top.data[62]"), [0.0, 0.0]);
+            assert_eq!(column("top.data[0]"), [0.0, UNKNOWN_LOGIC_LEVEL]);
+            assert_eq!(column("top.n59"), [0.0, 1.0]);
+            assert_eq!(column("top.late"), [UNKNOWN_LOGIC_LEVEL, 1.0]);
+            let Some(AnalysisResultPayload::TransientEvents { digital_buses, .. }) =
+                &parsed.event_payload
+            else {
+                panic!("the file's events are kept");
+            };
+            assert_eq!(digital_buses.len(), 1);
+            assert_eq!((digital_buses[0].msb, digital_buses[0].lsb), (63, 0));
+            assert!(
+                parsed
+                    .notes
+                    .iter()
+                    .any(|note| note.starts_with("1 vector variable is wider than 53 bits")),
+                "{:?}",
+                parsed.notes
+            );
+        }
+
+        // A table that inflates past what it declares, one that declares more than its signals
+        // take, and one whose widths are not the frame's: none reaches the reader library.
+        let zlib = |table: &[u8]| {
+            let mut zlib = ZlibEncoder::new(Vec::new(), Compression::best());
+            zlib.write_all(table).unwrap();
+            zlib.finish().unwrap()
+        };
+        let refused = |edit: &dyn Fn(&[u8]) -> (u64, Vec<u8>)| {
+            decode_fst(
+                &with_geometry(&written, edit),
+                ResultImportFormat::Fst,
+                limits(),
+            )
+            .unwrap_err()
+            .to_string()
+        };
+        let error = refused(&|table| (table.len() as u64, zlib(&vec![1; 1 << 20])));
+        assert!(
+            error.contains("does not decompress to the 62 bytes"),
+            "{error}"
+        );
+        let error = refused(&|_| (1 << 20, zlib(&vec![1; 1 << 20])));
+        assert!(
+            error.contains("more than the widths of its 62 signals"),
+            "{error}"
+        );
+        let error = refused(&|table| {
+            let mut wide = table.to_vec();
+            wide[1..5].copy_from_slice(&[0xff, 0xff, 0xff, 0x7f]);
+            wide.extend([1; 3]);
+            (wide.len() as u64, zlib(&wide))
+        });
+        assert!(error.contains("initial-frame size disagrees"), "{error}");
     }
 
     #[test]

@@ -1,12 +1,20 @@
 //! Bounded FST framing, allocation preflight, and event decoding.
 
+use std::borrow::Cow;
+use std::io::Read;
+
 #[cfg(feature = "fst")]
 mod reader;
 #[cfg(feature = "fst")]
 pub use reader::{decode_fst, looks_like_fst};
 
-const MAX_FST_TOP_LEVEL_BLOCKS: usize = 1_024;
 pub const FST_HEADER_SECTION_BYTES: u64 = 329;
+/// A block's type and its section length, the least a block takes.
+const FST_BLOCK_HEAD_BYTES: usize = 9;
+/// A whole FST file compressed into one block, as a writer asked to repack at the end leaves it.
+const FST_WRAPPER_BLOCK: u8 = 254;
+/// The most bytes the signal table spells one width in.
+const FST_WIDTH_BYTES: usize = 5;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FstLimits {
@@ -129,7 +137,39 @@ struct FstHeaderPreflight {
 
 #[derive(Debug)]
 pub struct FstGeometryPreflight {
+    /// Each signal's bytes in a frame: 8 for a real, one per bit of a logic vector, and none
+    /// for text, whose values have no fixed length.
     pub widths: Vec<usize>,
+    /// Where the first section of changes keeps what every signal holds as it starts.
+    #[cfg_attr(not(feature = "fst"), allow(dead_code))]
+    starting_frame: Option<FstFrame>,
+}
+
+/// Every signal's value at one time, one after another in the order of the signal table.
+#[derive(Debug)]
+#[cfg_attr(not(feature = "fst"), allow(dead_code))]
+struct FstFrame {
+    tick: u64,
+    payload: std::ops::Range<usize>,
+    expanded: usize,
+}
+
+impl FstFrame {
+    /// The values' bytes: as they are, or inflated to the size the signal widths give them.
+    #[cfg(feature = "fst")]
+    fn values<'a>(&self, bytes: &'a [u8], format: &str) -> Result<Cow<'a, [u8]>, FstReadError> {
+        let payload = &bytes[self.payload.clone()];
+        if payload.len() == self.expanded {
+            return Ok(Cow::Borrowed(payload));
+        }
+        inflated(
+            flate2::read::ZlibDecoder::new(payload),
+            self.expanded,
+            format,
+            "initial frame",
+        )
+        .map(Cow::Owned)
+    }
 }
 
 #[cfg(feature = "fst")]
@@ -145,6 +185,9 @@ pub struct DecodedFst {
     pub timescale_seconds: f64,
     pub signals: Vec<FstSignal>,
     pub aliases: Vec<(usize, String)>,
+    /// Variables that hold text, which no column of numbers and no logic state can: they are
+    /// counted here and their values left out.
+    pub text_variables: usize,
 }
 
 #[cfg(feature = "fst")]
@@ -159,9 +202,6 @@ pub enum FstRawValue<'a> {
 pub struct FstEvent<'a> {
     pub tick: u64,
     pub signal: usize,
-    /// The value as one number: a real as it is, a logic vector as the unsigned integer its
-    /// bits spell, or `None` when a bit is unknown or high impedance and they spell none.
-    pub sample: Option<f64>,
     pub raw: FstRawValue<'a>,
 }
 
@@ -183,6 +223,71 @@ pub fn preflight_fst(
     limits: FstLimits,
     format: &str,
 ) -> Result<FstGeometryPreflight, FstReadError> {
+    preflight_fst_blocks(&unwrapped_fst(bytes, limits, format)?, limits, format)
+}
+
+/// The blocks of `bytes`: the bytes themselves, or, for a file its writer compressed whole into
+/// one wrapper block, the file inside it, inflated here to the size the wrapper declares and no
+/// further.
+fn unwrapped_fst<'a>(
+    bytes: &'a [u8],
+    limits: FstLimits,
+    format: &str,
+) -> Result<Cow<'a, [u8]>, FstReadError> {
+    if bytes.first() != Some(&FST_WRAPPER_BLOCK) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    let expanded = limits.bounded_size(
+        fst_be_u64(
+            bytes,
+            FST_BLOCK_HEAD_BYTES,
+            format,
+            "gzip wrapper expanded size",
+        )?,
+        format,
+        "gzip wrapper expanded allocation",
+    )?;
+    let payload = &bytes[FST_BLOCK_HEAD_BYTES + 8..];
+    inflated(
+        flate2::read::GzDecoder::new(payload),
+        expanded,
+        format,
+        "gzip wrapper",
+    )
+    .map(Cow::Owned)
+}
+
+/// The `expanded` bytes `packed` inflates to, which it is read no further than.
+fn inflated(
+    packed: impl Read,
+    expanded: usize,
+    format: &str,
+    what: &str,
+) -> Result<Vec<u8>, FstReadError> {
+    let mut bytes = Vec::new();
+    packed
+        .take((expanded as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            adapter_error(
+                format,
+                format_args!("FST {what} does not decompress: {error}"),
+            )
+        })?;
+    if bytes.len() != expanded {
+        return Err(adapter_error(
+            format,
+            format_args!("FST {what} does not decompress to the {expanded} bytes it declares"),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn preflight_fst_blocks(
+    bytes: &[u8],
+    limits: FstLimits,
+    format: &str,
+) -> Result<FstGeometryPreflight, FstReadError> {
     if bytes.len() as u64 > limits.max_bytes {
         return Err(read_error(
             format,
@@ -193,7 +298,6 @@ pub fn preflight_fst(
         ));
     }
     let mut cursor = 0_usize;
-    let mut block_count = 0_usize;
     let mut header = None;
     let mut geometry = None;
     let mut hierarchy_seen = false;
@@ -202,15 +306,6 @@ pub fn preflight_fst(
     let mut terminated = false;
 
     while cursor < bytes.len() {
-        block_count = block_count
-            .checked_add(1)
-            .ok_or_else(|| adapter_error(format, "FST block-count accounting overflow"))?;
-        if block_count > MAX_FST_TOP_LEVEL_BLOCKS {
-            return Err(adapter_error(
-                format,
-                "FST top-level block-count limit exceeded",
-            ));
-        }
         let block_offset = cursor;
         let block_type = *bytes
             .get(cursor)
@@ -310,7 +405,7 @@ pub fn preflight_fst(
                 )?;
                 let value_change_sections = fst_count(
                     fst_be_u64(bytes, body + 56, format, "header data-block count")?,
-                    MAX_FST_TOP_LEVEL_BLOCKS,
+                    bytes.len() / FST_BLOCK_HEAD_BYTES,
                     format,
                     "data block",
                 )?;
@@ -387,28 +482,10 @@ pub fn preflight_fst(
                 )?;
                 hierarchy_seen = true;
             }
-            254 => {
-                if section_length < 16 {
-                    return Err(adapter_error(
-                        format,
-                        "truncated FST whole-file gzip wrapper",
-                    ));
-                }
-                let expanded = limits.bounded_size(
-                    fst_be_u64(
-                        bytes,
-                        section_start + 8,
-                        format,
-                        "gzip wrapper expanded size",
-                    )?,
-                    format,
-                    "gzip wrapper expanded allocation",
-                )?;
+            FST_WRAPPER_BLOCK => {
                 return Err(adapter_error(
                     format,
-                    format_args!(
-                        "whole-file gzip-wrapped FST ({expanded} declared expanded bytes) is rejected because nested framing cannot be preflighted before fst-reader decompresses it"
-                    ),
+                    "FST holds another file's gzip wrapper among its blocks",
                 ));
             }
             255 => {}
@@ -429,7 +506,7 @@ pub fn preflight_fst(
         ));
     }
     let header = header.ok_or_else(|| adapter_error(format, "FST header block is missing"))?;
-    let geometry =
+    let mut geometry =
         geometry.ok_or_else(|| adapter_error(format, "FST geometry block is missing"))?;
     if !hierarchy_seen {
         return Err(adapter_error(format, "FST hierarchy block is missing"));
@@ -453,7 +530,8 @@ pub fn preflight_fst(
         ));
     }
     for section in data_sections {
-        preflight_fst_data_section(bytes, section, &geometry.widths, limits, format)?;
+        let frame = preflight_fst_data_section(bytes, section, &geometry.widths, limits, format)?;
+        geometry.starting_frame.get_or_insert(frame);
     }
     Ok(geometry)
 }
@@ -650,64 +728,59 @@ fn preflight_fst_geometry(
     if handle_count == 0 {
         return Err(adapter_error(format, "FST geometry declares no signals"));
     }
-    let compressed = section_length - 24;
-    if compressed as u64 > limits.max_bytes {
+    let payload = bytes
+        .get(section_start + 24..section_end)
+        .ok_or_else(|| adapter_error(format, "truncated FST geometry block"))?;
+    // The library reserves a frame as wide as the widths this table states, so they are read
+    // here first. The table is compressed whenever that makes it shorter, and is inflated here
+    // to its declared size, which its signals bound.
+    if uncompressed > handle_count.saturating_mul(FST_WIDTH_BYTES) {
         return Err(adapter_error(
             format,
-            "FST geometry compressed-size limit exceeded",
+            format_args!(
+                "FST geometry declares {uncompressed} bytes, more than the widths of its \
+                 {handle_count} signals take"
+            ),
         ));
     }
-    // fst-reader's geometry inflater exposes only the resulting SignalInfo
-    // vector, after which a malicious encoded width could cause a much larger
-    // frame allocation. Without an independently preflightable payload, the
-    // safe boundary is to accept the format's permitted uncompressed geometry
-    // representation and fail closed on compressed geometry.
-    if uncompressed != compressed {
-        return Err(adapter_error(
+    let table = if uncompressed == payload.len() {
+        Cow::Borrowed(payload)
+    } else {
+        Cow::Owned(inflated(
+            flate2::read::ZlibDecoder::new(payload),
+            uncompressed,
             format,
-            "compressed FST geometry is rejected because signal widths cannot be bounded before decompression",
-        ));
-    }
-    let mut cursor = section_start + 24;
+            "geometry",
+        )?)
+    };
+    let mut cursor = 0;
     let mut widths = Vec::with_capacity(handle_count);
     for _ in 0..handle_count {
         let (encoded, _) = fst_uleb(
-            bytes,
+            &table,
             &mut cursor,
-            section_end,
+            table.len(),
             32,
             format,
             "geometry signal width",
         )?;
-        let width = if encoded == 0 {
-            8 // FST's geometry marker for an IEEE-754 real signal.
-        } else if encoded == u64::from(u32::MAX) {
-            return Err(adapter_error(
-                format,
-                "FST variable-length signal records are not supported",
-            ));
-        } else {
-            let width = usize::try_from(encoded)
-                .map_err(|_| adapter_error(format, "FST signal width overflow"))?;
-            if width > 53 {
-                return Err(adapter_error(
-                    format,
-                    format_args!(
-                        "FST digital signal width {width} exceeds the 53-bit lossless import limit"
-                    ),
-                ));
-            }
-            width
-        };
-        widths.push(width);
+        widths.push(match encoded {
+            0 => 8, // FST's geometry marker for an IEEE-754 real signal.
+            encoded if encoded == u64::from(u32::MAX) => 0,
+            encoded => usize::try_from(encoded)
+                .map_err(|_| adapter_error(format, "FST signal width overflow"))?,
+        });
     }
-    if cursor != section_end {
+    if cursor != table.len() {
         return Err(adapter_error(
             format,
             "FST geometry payload has inconsistent signal-count framing",
         ));
     }
-    Ok(FstGeometryPreflight { widths })
+    Ok(FstGeometryPreflight {
+        widths,
+        starting_frame: None,
+    })
 }
 
 fn preflight_fst_hierarchy(
@@ -777,7 +850,7 @@ fn preflight_fst_data_section(
     widths: &[usize],
     limits: FstLimits,
     format: &str,
-) -> Result<(), FstReadError> {
+) -> Result<FstFrame, FstReadError> {
     let mut cursor = section.section_start + 32;
     let (frame_expanded, _) = fst_uleb(
         bytes,
@@ -842,12 +915,23 @@ fn preflight_fst_data_section(
             "FST compressed initial frame does not have zlib framing",
         ));
     }
+    let frame_start = cursor;
     cursor = cursor
         .checked_add(frame_compressed)
         .ok_or_else(|| adapter_error(format, "FST initial-frame offset overflow"))?;
     if cursor > section.section_end {
         return Err(adapter_error(format, "truncated FST initial frame"));
     }
+    let frame = FstFrame {
+        tick: fst_be_u64(
+            bytes,
+            section.section_start + 8,
+            format,
+            "section start time",
+        )?,
+        payload: frame_start..cursor,
+        expanded: frame_expanded,
+    };
 
     let (data_handles, _) = fst_uleb(
         bytes,
@@ -1067,7 +1151,7 @@ fn preflight_fst_data_section(
             "FST value-change allocation is larger than its section memory declaration",
         ));
     }
-    Ok(())
+    Ok(frame)
 }
 
 fn preflight_fst_offset_table(

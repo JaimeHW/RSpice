@@ -890,8 +890,8 @@ fn fst_preflight_rejects_wrappers_unknown_blocks_overflow_and_truncation() {
 
     let bounded_wrapper = fst_test_block(254, &16_u64.to_be_bytes());
     let error = preflight_fst(&bounded_wrapper, ResultImportFormat::Fst)
-        .expect_err("nested gzip cannot be preflighted");
-    assert!(error.contains("nested framing"), "{error}");
+        .expect_err("a wrapper with no file in it");
+    assert!(error.contains("does not decompress"), "{error}");
 
     let unknown = fst_test_block(9, &[]);
     assert!(
@@ -907,7 +907,7 @@ fn fst_preflight_rejects_wrappers_unknown_blocks_overflow_and_truncation() {
 }
 
 #[test]
-fn fst_preflight_rejects_compressed_geometry_and_duo_intermediate_bombs() {
+fn fst_preflight_rejects_damaged_geometry_and_duo_intermediate_bombs() {
     let mut compressed_geometry = generated_fst();
     let geometry = fst_test_blocks(&compressed_geometry)
         .into_iter()
@@ -924,8 +924,8 @@ fn fst_preflight_rejects_compressed_geometry_and_duo_intermediate_bombs() {
         declared.saturating_add(1),
     );
     let error = preflight_fst(&compressed_geometry, ResultImportFormat::Fst)
-        .expect_err("compressed geometry must fail closed");
-    assert!(error.contains("compressed FST geometry"), "{error}");
+        .expect_err("a table that is not the size it declares");
+    assert!(error.contains("geometry does not decompress"), "{error}");
 
     let mut duo = Vec::new();
     duo.extend_from_slice(&1_u64.to_be_bytes());
