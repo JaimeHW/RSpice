@@ -84,6 +84,7 @@ pub fn save_edit(
         .and_then(|name| model.model_library_manager.get_library(name))
         .cloned();
     let Some(held) = held else {
+        refuse_a_second(model, edit, &save.part)?;
         let library = if edit.subcircuit {
             create_subcircuit(model, &save.part, &edit.text.to_string(), &edit.points)?
         } else {
@@ -96,6 +97,9 @@ pub fn save_edit(
         ));
     };
     let owned = held.source_authority.is_project_owned();
+    if owned && !save.part.eq_ignore_ascii_case(&edit.name) {
+        refuse_a_second(model, edit, &save.part)?;
+    }
     // Only the points changed: the part keeps its text and its revision,
     // and the results drawn from it stay current.
     if save.cards.is_empty() {
@@ -123,6 +127,45 @@ pub fn save_edit(
     }
     let said = write_in_place(edit, model, &held, save)?;
     Ok(format!("{said}{left_out}"))
+}
+
+/// The library of the project's own model `name`, a subcircuit or a model
+/// card as `subcircuit` says; none where the project has written none.
+pub(super) fn own_model<'a>(
+    manager: &'a ModelLibraryManager,
+    name: &str,
+    subcircuit: bool,
+) -> Option<&'a ModelLibrary> {
+    let holds = |library: &ModelLibrary| {
+        if subcircuit {
+            let mut blocks = library.subcircuits.values();
+            blocks.any(|block| block.name.eq_ignore_ascii_case(name))
+        } else {
+            let mut cards = library.models.keys();
+            cards.any(|card| {
+                card.eq_ignore_ascii_case(name)
+                    || model_bin_family(card).is_some_and(|part| part.eq_ignore_ascii_case(name))
+            })
+        }
+    };
+    manager
+        .libraries_sorted()
+        .into_iter()
+        .filter(|library| library.source_authority.is_project_owned())
+        .find(|library| holds(library))
+}
+
+/// Refuse to save `edit` as a second model `name` of the project's own: a
+/// run reads the first of a name, so the second would change nothing.
+fn refuse_a_second(model: &Model, edit: &ModelEdit, name: &str) -> Result<(), String> {
+    match own_model(&model.model_library_manager, name, edit.subcircuit) {
+        None => Ok(()),
+        Some(_) => Err(format!(
+            "The project already has a model of its own named {name}, and a run reads only the \
+             first of a name. Give this one another name in its text, or open the one the \
+             project has and change that."
+        )),
+    }
 }
 
 /// What a save writes: the model's name by its text, and each card of it

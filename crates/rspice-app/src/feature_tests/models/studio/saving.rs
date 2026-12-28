@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::workbench::app_state::AppState;
-use rspice_app_models::workbench::surfaces::workspace::open_new_card;
+use rspice_app_models::workbench::surfaces::workspace::{open_new_card, save_edit};
 use rspice_app_state::state::TextSnapshot;
 
 /// A folder of its own under the temporary folder, gone when dropped.
@@ -317,4 +317,37 @@ fn a_saved_card_keeps_the_forms_it_was_typed_in() {
         exported.contains("cjo=2e-14"),
         "the exported netlist reads the card as it was typed: {exported}"
     );
+}
+
+/// A run reads the first of the project's own models of a name, so a second
+/// one is refused: a new model's, and a copy's whose own model is renamed to
+/// a name another has.
+#[test]
+fn a_second_model_of_a_name_the_project_has_is_not_saved() {
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    app.state.model.model_library_manager.clear();
+    let mut studio = ModelsStudio::open(app);
+    let mut save = |name: &str, text: &str| {
+        let workspace = &mut studio.app.state.models.workspace;
+        if !name.is_empty() {
+            open_new_card(workspace, name, "D");
+        }
+        let edit = workspace.editing.as_mut().expect("a model is being edited");
+        edit.text = TextSnapshot::from(text.to_owned());
+        studio.pass(Vec::new());
+        let state = &mut studio.app.state;
+        save_edit(
+            &mut state.models.workspace,
+            &mut state.model,
+            &state.platform,
+        )
+    };
+    save("D1", ".model D1 D(IS=1n)").expect("the first D1 is saved");
+    save("D2", ".model D2 D(IS=1n)").expect("D2 is saved");
+    let refusal = save("", ".model d1 D(IS=2n)").expect_err("the project has a D1");
+    assert!(refusal.contains("named d1"), "{refusal}");
+    save("", ".model D3 D(IS=2n)").expect("a free name is saved");
+    let refusal = save("D1", ".model D1 D(IS=3n)").expect_err("the project has a D1");
+    assert!(refusal.contains("named D1"), "{refusal}");
 }
