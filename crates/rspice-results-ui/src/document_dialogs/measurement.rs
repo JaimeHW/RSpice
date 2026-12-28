@@ -457,10 +457,15 @@ fn reread(draft: &mut MeasurementDraft) {
         return;
     }
     let typing_same = draft.function.is_some_and(|spec| {
-        let text = draft.expression.trim_start();
-        text.len() > spec.name.len()
-            && text[..spec.name.len()].eq_ignore_ascii_case(spec.name)
-            && text[spec.name.len()..].trim_start().starts_with('(')
+        // The name's length may fall inside a character of what was typed,
+        // which is then no call to it.
+        draft
+            .expression
+            .trim_start()
+            .split_at_checked(spec.name.len())
+            .is_some_and(|(name, rest)| {
+                name.eq_ignore_ascii_case(spec.name) && rest.trim_start().starts_with('(')
+            })
     });
     if !typing_same {
         draft.function = None;

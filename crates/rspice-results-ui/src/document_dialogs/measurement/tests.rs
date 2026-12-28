@@ -540,3 +540,26 @@ fn render_form(
     }
     rspice_ui_kit::raster::rasterize(&ctx, size, &output.expect("a pass ran"))
 }
+
+/// Text that puts a character of several bytes across the length of the picked
+/// function's name is kept as typed and lets the fields go.
+#[test]
+fn a_wide_character_across_the_length_of_the_name_is_no_call() {
+    let rms = catalogue::find("rms").expect("rms is catalogued");
+    for typed in [
+        "10\u{b7}V(out)",
+        "V(\u{b5}1)",
+        "rm\u{e9}",
+        "\u{3a9}\u{3a9}(V(out))",
+    ] {
+        let mut draft = MeasurementDraft {
+            function: Some(rms),
+            arguments: vec!["V(out)".to_owned()],
+            expression: typed.to_owned(),
+            ..MeasurementDraft::default()
+        };
+        reread(&mut draft);
+        assert_eq!(draft.expression, typed);
+        assert!(draft.function.is_none(), "{typed} is no call to rms");
+    }
+}
