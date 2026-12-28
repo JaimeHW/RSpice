@@ -853,7 +853,8 @@ mode used for each group.
   Use an ordinary module with scalar or vector terminals for a schematic
   boundary. Virtual interfaces and clocking blocks in interfaces are unsupported.
 * Use [named clocking blocks](../rspice-core/src/xspice/verilog/tests/clocking.rs)
-  at module scope to sample single-bit inputs. Declare the block before use.
+  at module scope to sample scalar or packed integral inputs. Vector samples
+  retain the declared bit order and signedness. Declare the block before use.
   For example, `clocking cb @(posedge clk); input d; input #0 now=d; endclocking`
   captures `cb.d` just before the time slot (`#1step`) and `cb.now` after
   blocking and nonblocking assignments settle (`#0`). Wait for `@(cb)` to read
