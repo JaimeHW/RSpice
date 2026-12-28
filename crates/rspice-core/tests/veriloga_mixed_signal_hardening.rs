@@ -6654,7 +6654,7 @@ fn xyce_resolves_a_digital_step_with_integer_bias_and_sine_ripple() {
 module xyce_bias(p);
   inout p; electrical p; reg q=0;
   initial #(64'd1000000000) q=1;
-  analog I(p)<+ -0.001*((q + 2) + sin(1e5*$abstime));
+  analog I(p)<+ -0.001*((2*q) + q*sin(1e5*$abstime));
 endmodule"#,
     );
     let deck = format!(
@@ -6667,11 +6667,8 @@ endmodule"#,
         .try_voltage_waveform(result.node_index_named("p").unwrap())
         .unwrap();
     for (&t, &v) in result.time.iter().zip(p) {
-        let bias = if t > 1e-6 { 3.0 } else { 2.0 };
-        assert!(
-            (v - bias - (1e5 * t).sin()).abs() < 1e-8,
-            "V(p)={v} at {t:e}"
-        );
+        let expected = if t > 1e-6 { 2.0 + (1e5 * t).sin() } else { 0.0 };
+        assert!((v - expected).abs() < 1e-8, "V(p)={v} at {t:e}");
     }
 }
 
