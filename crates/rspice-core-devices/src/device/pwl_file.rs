@@ -512,13 +512,32 @@ impl PwlWaveform {
         // transformed knot can land on either side of it. Authenticate the
         // neighbouring candidates by exact forward projection.
         let position = if let Some((time, _)) = query {
+            let before = |clock: Value| {
+                if self.time_scale > 0.0 {
+                    clock < time
+                } else {
+                    clock > time
+                }
+            };
             let at = self.times.get(i).map(|&raw| project(raw));
+            let prior = i.checked_sub(1).map(|index| project(self.times[index]));
             if at == Some(time) {
                 Ok(i)
-            } else if i > 0 && project(self.times[i - 1]) == time {
+            } else if prior == Some(time) {
                 Ok(i - 1)
-            } else if at.is_some_and(|clock| (clock < time) == (self.time_scale > 0.0)) {
-                Err(i + 1)
+            } else if at.is_some_and(before) || prior.is_some_and(|clock| !before(clock)) {
+                // The inverse arithmetic can round past either neighbour.
+                // Recover the bracket from the scheduled clocks themselves.
+                let upper = self.times.partition_point(|&raw| before(project(raw)));
+                if self
+                    .times
+                    .get(upper)
+                    .is_some_and(|&raw| project(raw) == time)
+                {
+                    Ok(upper)
+                } else {
+                    Err(upper)
+                }
             } else {
                 Err(i)
             }
@@ -1074,6 +1093,18 @@ mod tests {
                 assert_eq!(wave.value_at(time), expected);
             }
             assert!(wave.unshifted_points().all(|(_, v)| v == expected));
+        }
+    }
+
+    #[test]
+    fn projected_pwl_slopes_recover_when_the_inverse_crosses_a_knot() {
+        let wave = PwlWaveform::new(vec![(0.0, 0.0), (0.1, 1.0), (0.2, 0.0)]).unwrap();
+        for (scale, offset) in [(1.5, -0.1), (-1.5, 0.1)] {
+            let w = wave.clone().with_scaling(scale, 1.0, offset, 0.0);
+            let peak = w.project_time(0.1, 0.0);
+            assert!(w.right_derivative_at_repeating(peak.next_down(), None) > 0.0);
+            assert!(w.right_derivative_at_repeating(peak, None) < 0.0);
+            assert!(w.right_derivative_at_repeating(peak.next_up(), None) < 0.0);
         }
     }
 
