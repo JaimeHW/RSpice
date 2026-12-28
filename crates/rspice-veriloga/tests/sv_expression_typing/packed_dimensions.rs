@@ -77,6 +77,25 @@ fn signed_axes_keep_direction_shape_and_cross_word_slices() {
 }
 
 #[test]
+fn two_state_rows_keep_their_width_and_invalid_elements_read_zero() {
+    let src = r#"module m;
+        bit [1:0][3:0] x;
+        integer index;
+        logic [3:0] valid, invalid, unknown, slice;
+        initial begin
+            x=8'hac;
+            index=1; valid=x[index];
+            index=2; invalid=x[index]; slice=x[index+:1];
+            index='x; unknown=x[index];
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["valid", "invalid", "unknown", "slice"]),
+        ["1010", "0000", "0000", "xxxx"]
+    );
+}
+
+#[test]
 fn invalid_signed_coordinates_never_alias_a_neighboring_row() {
     let source = r#"module m;
         logic [0:1][-1:1][1:0] v;

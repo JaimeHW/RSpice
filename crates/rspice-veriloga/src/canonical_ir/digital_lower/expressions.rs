@@ -354,6 +354,7 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                     }
                     IntegralCastTarget::Integer => (32, true),
                     IntegralCastTarget::Time => (64, false),
+                    IntegralCastTarget::TwoStateElement => (operand.width, false),
                     IntegralCastTarget::Signing(signed) => (operand.width.max(1), *signed),
                     IntegralCastTarget::Width(width) => bits::named_cast(lowerer, width)
                         .map_or_else(
@@ -1757,6 +1758,7 @@ pub(super) fn lower_prepared(
                     continue;
                 }
                 if matches!(cast.target, IntegralCastTarget::Integral(ty) if ty.is_two_state())
+                    || matches!(cast.target, IntegralCastTarget::TwoStateElement)
                     || named.is_some_and(|(_, ty)| ty.is_two_state())
                 {
                     pending.push(Work::Apply(block, Operation::ToTwoState));

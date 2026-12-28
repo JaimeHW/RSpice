@@ -240,13 +240,13 @@ impl Unroller<'_> {
         };
         if let Some(target) = self.flatten_selection(name, selection, span) {
             let shape = &self.packed[name];
-            let bit = shape.two_state
-                && selection.single()
-                && selection.depth() == shape.unpacked + shape.axes.len();
+            // A single coordinate selects one element, which can itself
+            // be a packed array. A part select retains X padding instead.
+            let element = shape.two_state && selection.single();
             let read = Parser::lvalue_as_expression(&target);
-            *expression = if bit {
+            *expression = if element {
                 Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-                    target: IntegralCastTarget::Integral(SvIntegralType::Bit),
+                    target: IntegralCastTarget::TwoStateElement,
                     signing: None,
                     operand: Box::new(read),
                     span,

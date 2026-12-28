@@ -3369,6 +3369,8 @@ pub enum IntegralCastTarget {
     Time,
     /// Keep the operand's width and bit pattern.
     Signing(bool),
+    /// Read one element of a packed two-state array, retaining its full width.
+    TwoStateElement,
     /// A constant positive size. Keep the operand's signedness.
     Width(Box<Expression>),
 }
