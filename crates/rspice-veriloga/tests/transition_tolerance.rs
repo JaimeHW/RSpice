@@ -149,7 +149,11 @@ fn queued_reversal_resumes_at_the_interrupted_rise_and_preserves_time_tol() {
         for (time, expected) in [(0.75, 0.), (1., 0.25), (1.25, 0.)] {
             assert_eq!(device.try_transient_event_time().unwrap(), Some(time));
             assert_eq!(trial(device, time, 0.), expected);
+            // With no new input edge, asking at the landing must see the
+            // same schedule before and after accepting the pending edge.
+            let next = device.try_transient_event_time().unwrap();
             device.advance_state();
+            assert_eq!(next, device.try_transient_event_time().unwrap());
         }
         device.set_transition_input_step_origin(Some(1.25));
         trial(device, 2., 1.);

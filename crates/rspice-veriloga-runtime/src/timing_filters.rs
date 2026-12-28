@@ -453,23 +453,20 @@ impl TransitionFilter {
             } else {
                 Arc::make_mut(queue).pop_front();
             }
-            state.output = Self::output_at(state, event.start_time);
-            state.time = event.start_time;
-            if state
-                .active
-                .is_some_and(|active| event.start_time >= active.end_time)
-            {
-                state.active = None;
-            }
+            Self::advance_segment(state, event.start_time);
             Self::apply_transition(state, event)?;
         }
 
+        Self::advance_segment(state, time);
+        Ok(())
+    }
+
+    fn advance_segment(state: &mut TransitionState, time: f64) {
         state.output = Self::output_at(state, time);
         if state.active.is_some_and(|active| time >= active.end_time) {
             state.active = None;
         }
         state.time = time;
-        Ok(())
     }
 
     /// Apply one transition at its exact leading corner. The interruption
@@ -655,16 +652,46 @@ impl TransitionFilter {
     }
 
     fn next_corner(state: &TransitionState, time: f64) -> Option<f64> {
-        let pending = state
-            .pending()
-            .front()
-            .map(|event| event.start_time)
-            .filter(|event| *event > time);
-        let active = state
-            .active
-            .map(|segment| segment.end_time)
-            .filter(|event| *event > time);
-        [pending, active].into_iter().flatten().reduce(f64::min)
+        let next = state.pending.as_deref().and_then(VecDeque::front);
+        if next.is_some_and(|event| event.start_time <= time) {
+            return Self::projected_corner(state, time);
+        }
+        Self::visible_corner(state, next, time)
+    }
+
+    fn visible_corner(
+        state: &TransitionState,
+        next: Option<&PendingTransitionCheckpoint>,
+        time: f64,
+    ) -> Option<f64> {
+        let trailing = state.active.map(|s| s.end_time).filter(|&t| t > time);
+        match next {
+            Some(edge) if edge.start_time > time => {
+                Some(trailing.map_or(edge.start_time, |t| t.min(edge.start_time)))
+            }
+            _ => trailing,
+        }
+    }
+
+    // A host can ask at a landing before committing it. An interruption can
+    // move the trailing corner. Replay just the due edges without cloning
+    // or consuming the accepted queue.
+    #[cold]
+    fn projected_corner(state: &TransitionState, time: f64) -> Option<f64> {
+        let mut projected = TransitionState {
+            time: state.time,
+            output: state.output,
+            active: state.active,
+            ..TransitionState::default()
+        };
+        for event in state.pending() {
+            if event.start_time > time {
+                return Self::visible_corner(&projected, Some(event), time);
+            }
+            Self::advance_segment(&mut projected, event.start_time);
+            Self::apply_transition(&mut projected, *event).ok()?;
+        }
+        Self::visible_corner(&projected, None, time)
     }
 
     pub fn validate_checkpoint_ready(&self) -> Result<(), String> {
@@ -1432,6 +1459,22 @@ mod tests {
         assert!((output - 0.05).abs() < 1.0e-12, "output={output}");
         filter.commit();
         assert_eq!(filter.next_event_time(2.15), Some(3.125));
+    }
+
+    #[test]
+    fn transition_lookahead_tracks_queued_reversals_without_consuming_them() {
+        let mut filter = seeded_transition(0.);
+        for (time, input) in [(0.25, 1.), (0.5, 0.)] {
+            filter.eval(input, time, 1., 1., 1.).unwrap();
+            filter.commit();
+        }
+        let saved = filter.checkpoint();
+        // The fall at 1.5 interrupts the rise a quarter of the way up.
+        assert_eq!(filter.next_event_time(1.25), Some(1.5));
+        assert_eq!(filter.next_event_time(1.5), Some(1.75));
+        assert_eq!(filter.next_event_time(1.75), None);
+        assert_eq!(filter.next_event_time(0.5), Some(1.25));
+        assert_eq!(filter.checkpoint(), saved);
     }
 
     #[test]
