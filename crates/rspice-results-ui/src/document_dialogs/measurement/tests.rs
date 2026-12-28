@@ -450,6 +450,13 @@ fn a_picked_trace_fills_the_argument_waiting_for_it() {
     draft.picking = Some(0);
     fill_picked(&mut draft, &preview(Ok(None)), "V(fb)", "fb");
     assert_eq!(draft.expression, "delay(V(fb), V(in))");
+    // A curve of a nested sweep is taken by the name a formula can read.
+    draft.picking = Some(0);
+    let nested = "I(VD) [VG=1.5; point 2]";
+    fill_picked(&mut draft, &preview(Ok(None)), nested, nested);
+    assert_eq!(draft.expression, format!("delay(\"{nested}\", V(in))"));
+    draft.picking = Some(0);
+    fill_picked(&mut draft, &preview(Ok(None)), "V(fb)", "fb");
     // Nothing waiting, nothing filled.
     fill_picked(&mut draft, &preview(Ok(None)), "V(out)", "out");
     assert_eq!(draft.expression, "delay(V(fb), V(in))");

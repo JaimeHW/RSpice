@@ -18,6 +18,7 @@ pub use crate::workbench::documents::result_document::{
 use crate::workbench::framework::feature::{Execute, held_back};
 use crate::workbench::framework::requests::ExportResultQuantities;
 use crate::workbench::results::commands::ResultsCommand;
+use rspice_results::calculator::signal_name::signal_formula;
 use rspice_results::result_presentation::{
     ResultArtifactPresentationKey, ResultViewer, SourceWaveformPresentationKey,
 };
@@ -801,7 +802,7 @@ fn taken_from_signal_rows(
     let outputs = ui.add_enabled(target.is_ok(), egui::Button::new("Add to outputs"));
     match target {
         Ok(test) => {
-            let signal = key.source_name().to_owned();
+            let signal = signal_formula(key.source_name());
             if outputs
                 .on_hover_text(format!("Add {signal} to the outputs of {test}"))
                 .clicked()

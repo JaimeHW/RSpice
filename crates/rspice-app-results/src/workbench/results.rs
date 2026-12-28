@@ -1102,7 +1102,8 @@ impl CommandSet for ResultsCommand {
                 if let Some((name, _)) = selected_trace(&cx.state.results, &cx.model.simulation) {
                     let panel = &mut cx.state.calculator_panel;
                     panel.clear();
-                    panel.expression = name;
+                    panel.expression =
+                        rspice_results::calculator::signal_name::signal_formula(&name);
                     cx.wb.show_calculator_page();
                 }
             }

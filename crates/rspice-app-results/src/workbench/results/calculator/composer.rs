@@ -14,7 +14,9 @@ use crate::ui::plot::{CursorPair, fmt_si_significant};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::workbench::app_state::session::calculator::{CalculatorPanel, FunctionForm, PlotInto};
-use crate::workbench::documents::result_document::document_edit::measurement::output_check;
+use crate::workbench::documents::result_document::document_edit::measurement::{
+    analog_signals, output_check,
+};
 use rspice_results_ui::document_dialogs::measurement::{
     MeasurementDraft, MeasurementPreview, argument_rows,
 };
@@ -762,30 +764,10 @@ impl CalculatorPanel {
 /// their units, and its x-axis unit.
 fn preview(simulation: &SimulationState) -> MeasurementPreview {
     let analysis = simulation.active_analysis();
-    let signals: Vec<String> = analysis.map_or_else(Vec::new, |analysis| {
-        analysis
-            .waveforms
-            .iter()
-            .map(|waveform| waveform.name.clone())
-            .collect()
-    });
-    let signal_units = analysis.map_or_else(Vec::new, |analysis| {
-        let default = crate::workbench::documents::result_document::analysis_default_unit(
-            analysis.analysis_type,
-        );
-        analysis
-            .waveforms
-            .iter()
-            .map(|waveform| {
-                crate::workbench::documents::result_document::browser_signal_unit(
-                    &waveform.name,
-                    waveform.unit.as_deref(),
-                    default,
-                )
-                .to_owned()
-            })
-            .collect()
-    });
+    let (signals, signal_units) = analysis
+        .map_or_else(Vec::new, analog_signals)
+        .into_iter()
+        .unzip();
     MeasurementPreview {
         pane: analysis.map_or_else(String::new, |analysis| analysis.label.clone()),
         signals,

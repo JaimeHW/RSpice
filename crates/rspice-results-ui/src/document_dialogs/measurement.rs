@@ -12,6 +12,7 @@ use egui::{Context, Id};
 use rspice_results::calculator::catalogue::{
     self, ArgumentDefault, ArgumentKind, ArgumentSpec, MEASUREMENTS, MeasureGroup, MeasureSpec,
 };
+use rspice_results::calculator::signal_name::signal_formula;
 use rspice_results::visualization_document::FamilyStatistic;
 use rspice_ui_kit::widgets::{CommandForm, DialogChoice, FieldLine, FormRows, SelectGroup};
 
@@ -309,17 +310,19 @@ pub fn fill_picked(
     let Some(index) = draft.picking.take() else {
         return;
     };
+    let source = signal_formula(source);
     let signal = preview
         .signals
         .iter()
-        .find(|signal| *signal == source)
+        .find(|signal| **signal == source)
         .or_else(|| {
             preview
                 .signals
                 .iter()
-                .find(|signal| signal.eq_ignore_ascii_case(source) || *signal == name)
+                .find(|signal| signal.eq_ignore_ascii_case(&source) || *signal == name)
         })
-        .map_or_else(|| source.to_owned(), Clone::clone);
+        .cloned()
+        .unwrap_or(source);
     if let Some(value) = draft.arguments.get_mut(index) {
         *value = signal;
     }

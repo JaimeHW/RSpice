@@ -23,6 +23,9 @@ pub mod pointwise;
 mod regression;
 pub mod retained;
 mod series;
+// The names are read back by the deck numeric reader, which comes with it.
+#[cfg(feature = "engine-evidence")]
+pub mod signal_name;
 // The spectral scalars run the FFT pipeline, which only engine evidence builds.
 #[cfg(feature = "engine-evidence")]
 mod spectral;

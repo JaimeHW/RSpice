@@ -4,17 +4,16 @@
 //! is saved, edited and removed as one.
 
 use egui::Ui;
+use rspice_results::calculator::signal_name::signal_formula;
 
-/// How the expression spells a trace: a name that is already an accessor as
-/// it is, a bare node name as its voltage.
+/// How the expression spells a trace: as every formula does, and a bare node
+/// name as its voltage.
 pub fn signal_reference(name: &str) -> String {
-    let accessor = name
-        .get(..2)
-        .is_some_and(|head| head.eq_ignore_ascii_case("V(") || head.eq_ignore_ascii_case("I("));
-    if accessor && name.ends_with(')') {
-        name.to_owned()
+    let formula = signal_formula(name);
+    if formula.contains(['(', '"']) {
+        formula
     } else {
-        format!("V({name})")
+        format!("V({formula})")
     }
 }
 
@@ -216,5 +215,6 @@ mod tests {
         assert_eq!(signal_reference("V(out)"), "V(out)");
         assert_eq!(signal_reference("i(R1)"), "i(R1)");
         assert_eq!(signal_reference("x1.out"), "V(x1.out)");
+        assert_eq!(signal_reference("V(out) [forward]"), "\"V(out) [forward]\"");
     }
 }

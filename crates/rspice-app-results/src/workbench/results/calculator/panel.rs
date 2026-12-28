@@ -7,6 +7,7 @@
 //! rendering stays with the renderer, session data stays with the session.
 
 use egui::Ui;
+use rspice_results::calculator::signal_name::signal_formula;
 use rspice_ui_kit::arranged::Noted as _;
 
 use crate::state::SimulationState;
@@ -99,7 +100,7 @@ impl CalculatorPanel {
                         subsection_header(ui, &format!("run #{} · {}", run.id, analysis.label));
                         for row in rows {
                             if signal_row(ui, &row).clicked() {
-                                *insert = Some((row.name.clone(), 0));
+                                *insert = Some((signal_formula(&row.name), 0));
                             }
                         }
                     }

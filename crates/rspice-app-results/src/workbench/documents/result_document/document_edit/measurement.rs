@@ -24,6 +24,7 @@
 //! statistic the reader picks, and the limits a yield is judged against.
 //! What either reads is read again whenever it is shown, never kept.
 
+use rspice_results::calculator::signal_name::signal_formula;
 use rspice_results::family_measurements::{self, FamilyMeasurement};
 use rspice_results::number_format::yield_to_digits;
 use rspice_results::visualization_document::{
@@ -374,30 +375,12 @@ pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> Measurement
             None,
         ),
     };
-    // A level is typed in its signal's unit, as the strip reads the trace.
-    let unit_of = |name: &str| {
-        let retained = analysis
-            .waveforms
-            .iter()
-            .find(|waveform| waveform.name == name)
-            .and_then(|waveform| waveform.unit.as_deref());
-        if name.starts_with("D(") {
-            // A digital net's level is a logic value, not a voltage.
-            return String::new();
-        }
-        super::super::browser_signal_unit(
-            name,
-            retained,
-            super::super::analysis_default_unit(analysis.analysis_type),
-        )
-        .to_owned()
-    };
     // A run's label already names it ("Run 1 (8:31:04 PM)"), as the
     // navigator shows it; a number in front would name it twice.
     let pane = pane.unwrap_or_else(|| format!("{} · {}", run.label, analysis.label));
     let notations = crate::state::bus_notations(&state.model.workspace, &state.model.schematic);
-    let signals = analysis_signals(analysis, &notations);
-    let signal_units = signals.iter().map(|name| unit_of(name)).collect();
+    // A level is typed in its signal's unit, as the strip reads the trace.
+    let (signals, signal_units) = analysis_signals(analysis, &notations).into_iter().unzip();
     MeasurementPreview {
         pane,
         signals,
@@ -411,44 +394,49 @@ pub fn preview(state: ResultsReads<'_>, draft: &MeasurementDraft) -> Measurement
     }
 }
 
-/// The signals an expression over `analysis` can read, by the names it
-/// reads them by: each analog waveform (`|V(out)|` is `V(out)`, whose phase
-/// comes with it), then each digital net and bus as `D(name)`, read from its
+/// The analog signals an expression over `analysis` can read, each by the
+/// formula that reads it and in the unit it reads in. A complex signal
+/// stands once: its phase, stored beside it, comes with it.
+pub(crate) fn analog_signals(analysis: &AnalysisResult) -> Vec<(String, String)> {
+    let default = super::super::analysis_default_unit(analysis.analysis_type);
+    analysis
+        .waveforms
+        .iter()
+        .filter(|waveform| !waveform.name.starts_with("phase("))
+        .map(|waveform| {
+            let unit = super::super::browser_signal_unit(
+                &waveform.name,
+                waveform.unit.as_deref(),
+                default,
+            );
+            (signal_formula(&waveform.name), unit.to_owned())
+        })
+        .collect()
+}
+
+/// The signals an expression over `analysis` can read, as [`analog_signals`]
+/// gives them, then each digital net and bus as `D(name)`, read from its
 /// event history as `.MEASURE` reads it and spelled as the drawing spells
-/// it (`D(clk)` for the engine's `CLK`).
+/// it (`D(clk)` for the engine's `CLK`). A digital level is a logic value,
+/// not a voltage, so it has no unit.
 fn analysis_signals(
     analysis: &AnalysisResult,
     notations: &crate::state::BusNotations,
-) -> Vec<String> {
-    let mut signals: Vec<String> = Vec::new();
-    let mut offer = |name: String| {
-        if !signals.contains(&name) {
-            signals.push(name);
-        }
-    };
-    for waveform in &analysis.waveforms {
-        let name = waveform.name.as_str();
-        let name = name
-            .strip_prefix('|')
-            .and_then(|inner| inner.strip_suffix('|'))
-            .unwrap_or(name);
-        if !name.starts_with("phase(") {
-            offer(name.to_owned());
-        }
-    }
+) -> Vec<(String, String)> {
+    let mut signals = analog_signals(analysis);
     if let Some(AnalysisResultPayload::TransientEvents {
         digital_traces,
         digital_buses,
         ..
     }) = analysis.result_payload.as_ref()
     {
-        for trace in digital_traces {
-            offer(format!("D({})", notations.display(&trace.node_name)));
-        }
-        for bus in digital_buses {
-            offer(format!("D({})", notations.display(&bus.name)));
+        let nets = digital_traces.iter().map(|trace| &trace.node_name);
+        for net in nets.chain(digital_buses.iter().map(|bus| &bus.name)) {
+            signals.push((format!("D({})", notations.display(net)), String::new()));
         }
     }
+    let mut offered = std::collections::HashSet::new();
+    signals.retain(|(name, _)| offered.insert(name.clone()));
     signals
 }
 

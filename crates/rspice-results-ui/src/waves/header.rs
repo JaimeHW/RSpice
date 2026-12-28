@@ -4,6 +4,7 @@ use super::pane::SwatchStyle;
 use super::{ReadoutPolicy, StripModel, StripTrace, TraceKind, UnitPane, cursor_interpolation};
 use crate::strip::{self, HEADER_PADDING_X};
 use egui::Ui;
+use rspice_results::calculator::signal_name::signal_formula;
 use rspice_results::visualization_document::{Abscissa, Strip};
 use rspice_ui_kit::{plot::paint_trace_swatch, theme, tokens::Tokens};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
@@ -1720,7 +1721,7 @@ fn trace_menu(
             host.trace_command(trace, command);
             ui.close();
         }
-        outputs_entry(ui, host, signal_expression(&trace.source_waveform_name));
+        outputs_entry(ui, host, &signal_formula(&trace.source_waveform_name));
     }
     rspice_ui_kit::widgets::menu_button(ui, "Digital", |ui| {
         if let Some(text) =
@@ -1767,14 +1768,6 @@ fn outputs_entry(ui: &mut Ui, host: &mut impl PaneHeaderHost, expression: &str) 
             entry.on_disabled_hover_text(reason);
         }
     }
-}
-
-/// The signal a trace draws, as an expression names it: a magnitude
-/// trace's `|V(out)|` reads `V(out)`.
-fn signal_expression(name: &str) -> &str {
-    name.strip_prefix('|')
-        .and_then(|inner| inner.strip_suffix('|'))
-        .unwrap_or(name)
 }
 
 /// A legend entry's name, which a drag carries onto another strip or
