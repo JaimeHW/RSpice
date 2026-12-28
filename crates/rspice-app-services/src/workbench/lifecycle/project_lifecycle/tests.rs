@@ -846,7 +846,16 @@ fn a_save_drops_and_names_what_a_test_names_and_the_project_no_longer_holds() {
     assert_eq!(saved.file.load_repair_warning, None);
     let data = saved.file.workspace.plan_data(test).expect("its data");
     assert_eq!(data.regression_baseline_run, None);
-    assert!(!data.saved_outputs[0].save);
+    let output = &data.saved_outputs[0];
+    assert!(
+        matches!(&output.compatible_analyses, SavedOutputCompatibility::Chosen { analyses } if analyses.is_empty()),
+        "{:?}",
+        output.compatible_analyses
+    );
+    assert!(
+        output.save,
+        "it keeps its Save for the analysis chosen next"
+    );
     remove_project_artifacts(&path);
 }
 
