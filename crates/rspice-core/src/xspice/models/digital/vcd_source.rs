@@ -626,19 +626,22 @@ impl CodeModel for DigitalVcdSource {
                         cursors.push((2 * element, index as i64));
                     }
                     Some(index) if driven != index as i64 => {
-                        // In force on a step landed just before it: still
-                        // driven at its own time where a delay reaches it.
-                        let at = f64::from_bits(times[index] as u64);
-                        let delay = if at > now {
-                            delay_landing_on(now, at).unwrap_or(0.0)
-                        } else {
-                            0.0
-                        };
-                        drives.push(Drive {
-                            element,
-                            value: values[index],
-                            delay,
-                        });
+                        let at = |edge: usize| f64::from_bits(times[edge] as u64);
+                        for edge in super::sources::due_stimulus_edges(now, driven, index, at) {
+                            if edge as i64 == queued {
+                                continue;
+                            }
+                            let delay = if at(edge) > now {
+                                delay_landing_on(now, at(edge)).unwrap_or(0.0)
+                            } else {
+                                0.0
+                            };
+                            drives.push(Drive {
+                                element,
+                                value: values[edge],
+                                delay,
+                            });
+                        }
                         cursors.push((2 * element, index as i64));
                     }
                     Some(_) => {}
@@ -860,6 +863,50 @@ mod tests {
                 err.contains("toffset") && err.contains(&format!("tick {tick}")),
                 "{err}"
             );
+        }
+    }
+
+    #[test]
+    fn one_early_landing_queues_each_dense_edge_once() {
+        let mut ctx = CmContext::new();
+        ctx.coincidence = 2.0;
+        ctx.set_port_width(DIGITAL_PORT, 1);
+        ctx.set_port_width(REAL_PORT, 1);
+        ctx.allocate_int_states(4);
+        for index in 0..4 {
+            ctx.set_int_state(index, NOTHING);
+        }
+        ctx.set_integer_vector_param(OFFSETS_KEY, vec![0, 5, 10]);
+        let times = (10..15).map(|t| f64::from(t).to_bits() as i64);
+        ctx.set_integer_vector_param(TIMES_KEY, times.clone().chain(times).collect());
+        let levels = [DigitalValue::zero(), DigitalValue::one()];
+        let bits = (0..5).map(|i| i64::from(levels[i % 2].event_code()));
+        let reals = (10..15).map(|t| f64::from(t).to_bits() as i64);
+        ctx.set_integer_vector_param(VALUES_KEY, bits.chain(reals).collect());
+        // The first edge at 10 is already queued before the early landing.
+        DigitalVcdSource.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.take_pending_events().len(), 2);
+        assert_eq!(ctx.take_pending_real_events().len(), 1);
+        ctx.time = 10.0;
+        DigitalVcdSource.evaluate(&mut ctx).unwrap();
+        let digital = ctx.take_pending_events();
+        let real = ctx.take_pending_real_events();
+        assert_eq!((digital.len(), real.len()), (3, 3));
+        for (index, delay) in [1.0, 2.0, 3.0].into_iter().enumerate() {
+            assert_eq!(digital[index].delay, delay);
+            assert_eq!(digital[index].values, [levels[1 - index % 2]]);
+            assert_eq!(real[index].delay, delay);
+            assert_eq!(real[index].values, [10.0 + delay]);
+        }
+        let mut retry = ctx.clone();
+        for ctx in [&mut ctx, &mut retry] {
+            DigitalVcdSource.evaluate(ctx).unwrap();
+            assert!(ctx.take_pending_events().is_empty());
+            assert!(ctx.take_pending_real_events().is_empty());
+            ctx.time = 11.0;
+            DigitalVcdSource.evaluate(ctx).unwrap();
+            assert_eq!(ctx.take_pending_events().len(), 1);
+            assert_eq!(ctx.take_pending_real_events().len(), 1);
         }
     }
 

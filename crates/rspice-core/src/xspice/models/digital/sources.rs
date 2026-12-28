@@ -645,6 +645,22 @@ pub(super) fn d_source_row_indices(
     (next.checked_sub(1), (next < rows.len()).then_some(next))
 }
 
+/// One early analog landing can cover several future stimulus changes.
+/// Include the value in force now and every newly reached future edge,
+/// stopping at the previously emitted row or the beginning of the file.
+pub(super) fn due_stimulus_edges(
+    now: Value,
+    emitted: i64,
+    last: usize,
+    at: impl Fn(usize) -> Value,
+) -> std::ops::RangeInclusive<usize> {
+    let mut first = last;
+    while first > 0 && (first - 1) as i64 != emitted && at(first) > now {
+        first -= 1;
+    }
+    first..=last
+}
+
 /// Drive `out` from `rows`: the row in force now, once the clock passes the
 /// one last emitted, and the next row ahead of its time, so it lands on its
 /// own instant. Before the first row the outputs are unknown. The cursors
@@ -661,8 +677,18 @@ pub(super) fn d_source_play_rows(
 
     if let Some(idx) = active_idx {
         if emitted_row != idx as i64 {
-            let row = &rows.rows[idx];
-            d_source_set_output(ctx, rows.row_values(idx), row.time - ctx.time);
+            for edge in due_stimulus_edges(ctx.time, emitted_row, idx, |i| rows.rows[i].time) {
+                // A rollbackable probe must still see the trial row.
+                if edge as i64 != scheduled_row
+                    || ctx.evaluation_phase() == EvaluationPhase::RollbackableProbe
+                {
+                    d_source_set_output(
+                        ctx,
+                        rows.row_values(edge),
+                        rows.rows[edge].time - ctx.time,
+                    );
+                }
+            }
             d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, idx as i64);
         }
     } else if emitted_row != D_SOURCE_BEFORE_FIRST_ROW {
@@ -2633,6 +2659,25 @@ mod tests {
             d_source_row_indices(&rows, &at(-1.0e-9), D_SOURCE_BEFORE_FIRST_ROW),
             (None, Some(0))
         );
+    }
+
+    #[test]
+    fn d_source_emits_all_rows_within_an_early_landing_window_once() {
+        let rows =
+            parse_d_source_contents("test.stim", 1, "10 0s\n11 1s\n12 0s\n13 1s\n14 0s\n").unwrap();
+        let mut ctx = CmContext::new();
+        ctx.set_port_width("out", 1);
+        ctx.coincidence = 2.0;
+        DigitalSource.init(&mut ctx).unwrap();
+        assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), Some(0));
+        assert_eq!(ctx.take_pending_events().len(), 2);
+        ctx.time = 10.0;
+        assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), Some(3));
+        let events = ctx.take_pending_events();
+        let times: Vec<_> = events.iter().map(|event| ctx.time + event.delay).collect();
+        assert_eq!(times, [11.0, 12.0, 13.0]);
+        assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), None);
+        assert!(ctx.take_pending_events().is_empty());
     }
 
     #[test]
