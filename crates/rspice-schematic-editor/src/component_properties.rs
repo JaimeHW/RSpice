@@ -1040,6 +1040,34 @@ mod tests {
         assert_eq!(draft.take_prepared_commit(), [FieldEdit::new("name", "V2")]);
     }
 
+    /// What an imported part holds is the simulator's to read: a time written
+    /// as a formula, a call of one of the design's own functions and a bare
+    /// `10M` hold back no edit of another field.
+    #[test]
+    fn what_an_imported_part_holds_is_no_error() {
+        let registry = PropertyCatalog::new();
+        for (kind, value, params) in [
+            (ComponentType::VoltageSourcePulse, "0", "td={2*10n} per=10u"),
+            (ComponentType::Resistor, "{rt(0.1)}", ""),
+            (ComponentType::Resistor, "10M", ""),
+        ] {
+            let sheet = registry.get(kind).unwrap();
+            let mut part = Component::new(3, kind, Point::origin()).with_name_value("X1", value);
+            part.params = params.to_owned();
+            let mut draft = ComponentPropertyDraft::default();
+            draft.reset(
+                kind,
+                sheet,
+                collect_properties_with_sheet(&part, Some(sheet)),
+            );
+            assert!(draft.validation_errors.is_empty(), "{value} {params}");
+            assert!(!draft.has_modifications(), "{value} {params}");
+            draft.set_value("name", PropertyValue::String("X2".to_owned()));
+            assert!(draft.prepare_commit(sheet), "{value} {params}");
+            assert_eq!(draft.take_prepared_commit(), [FieldEdit::new("name", "X2")]);
+        }
+    }
+
     /// One invalid field holds back the valid one beside it, and the invalid
     /// text stays in its field until the draft is reset.
     #[test]
