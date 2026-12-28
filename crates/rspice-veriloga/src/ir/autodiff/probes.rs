@@ -64,7 +64,9 @@ impl<const NOISE: bool> Analysis<'_, NOISE> {
                     && matches!(node, Node::Binary(BinaryOp::Mul | BinaryOp::Div, ..))
                 {
                     paths.gains = (paths.gains + 1).min(2);
-                    self.scaled_input |= paths.dynamic != 0 && paths.gains >= 2;
+                    // Static source gains are also measured in a separate
+                    // program; retain the position of the unit noise seed.
+                    self.scaled_input |= (NOISE || paths.dynamic != 0) && paths.gains >= 2;
                 }
                 paths.include(outer);
                 continue;
@@ -157,7 +159,7 @@ pub(super) fn classify<const NOISE: bool>(
     control: &dyn PipelineControl,
 ) -> Result<(bool, bool, bool), PipelineCancelled> {
     let arena = &ir.exprs;
-    if !arena.has_ac_cut() {
+    if !arena.has_ac_cut() && !NOISE {
         return Ok((false, false, false));
     }
     let mut analysis = Analysis::<NOISE> {
@@ -171,7 +173,7 @@ pub(super) fn classify<const NOISE: bool>(
         pending: Vec::new(),
     };
     analysis.statements(&ir.assignments, &ir.variables, control)?;
-    let scalable = !NOISE && !arena.has_ddx();
+    let scalable = !arena.has_ddx();
     let mut sum = Paths::default();
     for (index, &expr) in contributions.iter().enumerate() {
         code_generation_checkpoint(control)?;
@@ -182,9 +184,14 @@ pub(super) fn classify<const NOISE: bool>(
         }
         sum.include(analysis.expression(expr));
         analysis.mixed |= sum.direct & sum.dynamic != 0;
-        if (!NOISE && analysis.dynamic_ddx)
-            || (analysis.mixed && (NOISE || (scalable && analysis.scaled_input)))
-        {
+        // Sources use one probe for both cases. Physical directions
+        // distinguish isolation from a rescalable low part.
+        let done = if NOISE {
+            analysis.mixed || (scalable && analysis.scaled_input)
+        } else {
+            analysis.dynamic_ddx || (analysis.mixed && scalable && analysis.scaled_input)
+        };
+        if done {
             break;
         }
     }

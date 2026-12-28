@@ -3805,16 +3805,17 @@ pub mod autodiff {
         let isolate = scaled_input || (!equation_of.is_empty() && (mixed || dynamic_ddx));
         let isolate_noise = !equation_of.is_empty()
             && !ir.noise_sources.is_empty()
-            && (dynamic_ddx
-                || probes::classify::<true>(
+            && (dynamic_ddx || {
+                let (mixed, _, scaled) = probes::classify::<true>(
                     ir,
                     contributions,
                     equation_of,
                     &families,
                     num_nodes,
                     control,
-                )?
-                .0);
+                )?;
+                mixed || scaled
+            });
         let DeviceIR {
             exprs,
             assignments,

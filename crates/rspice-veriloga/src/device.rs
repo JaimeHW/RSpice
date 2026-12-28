@@ -9508,7 +9508,7 @@ impl VerilogADevice {
                 .take()
                 .expect("the tape stays installed for the run");
             replay.finish(&mut tape);
-            let entries = entries?;
+            let mut entries = entries?;
             if let Some(error) = tape.error {
                 return Err(error);
             }
@@ -9516,7 +9516,7 @@ impl VerilogADevice {
                 if tape.cuts.iter().any(|(_, v)| !v.is_normal())
                     || (!tape.cuts.is_empty() && !device.facts.parallel_charges(&device.model))
                 {
-                    device.direct_products(low, structural_values.len(), &tape.cuts, entries.len())
+                    device.direct_products(low, structural_values.len(), &tape.cuts, &mut entries)
                 } else {
                     crate::small_signal::DirectProducts::Inputs(Vec::new())
                 }
@@ -13443,6 +13443,12 @@ impl VerilogADevice {
                 run(self, Seed::Readback)?;
             }
             let mut base = run(self, Seed::Zero)?;
+            if let Some(slot) = probe
+                && !self.model.has_ddx
+                && self.context.periodic_frame.is_none()
+            {
+                base.scalable_inputs = self.source_products(slot, gains, &mut base);
+            }
             let laplace = self.context.laplace_filters.clone();
             let zi = self.context.zi_filters.clone();
             if probe.is_some() && !base.tape.cuts.is_empty() {

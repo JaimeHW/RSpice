@@ -415,6 +415,53 @@ fn source_seeds_isolate_small_dynamic_gains_from_static_paths() {
 }
 
 #[test]
+fn scaled_source_paths_keep_their_polarity_and_copy_count() {
+    let j = Complex64::i();
+    for (expr, expected) in [
+        ("x*a*a*a*b*b*b", Complex64::new(1., 0.)),
+        ("x*b*b*b*a*a*a", Complex64::new(1., 0.)),
+        ("ddt(x)*a*a*a*b*b*b", j),
+        ("ddt(x*b*b*b*a*a*a)", j),
+        ("ddt(x*a*a*a)*b*b*b", j),
+        ("ddt(ddt(x)*a*a*a)*b*b*b", Complex64::new(-1., 0.)),
+        ("2*x-ddt(x)*a*a*a*b*b*b", 2. - j),
+        ("ddt(x*a*a*(-b)*b)+x", 1. - j),
+        ("x*b*b*b*a*a*a+ddt(x)", 1. + j),
+        ("ddt(x*(a*a))*b*b", j * 0.),
+    ] {
+        for source in ["ac_stim()", "white_noise(1)"] {
+            let fixture = DeviceFixture::compile(&module(
+                "p,q",
+                "real x; parameter real a=1e-250,b=1e250;",
+                &format!("x={source}; I(p,q)<+{expr};"),
+            ));
+            let mut device = fixture.device("X", &[1, 2]);
+            device.set_multiplicity(9.);
+            let bias = [0.; 2];
+            let frequency = 1. / TAU;
+            if source == "ac_stim()" {
+                device.begin_analysis(1);
+                let mut rhs = [Complex64::default(); 2];
+                device
+                    .try_ac_stimulus(&bias)
+                    .unwrap()
+                    .add_to_rhs(frequency, &mut rhs)
+                    .unwrap();
+                assert!((rhs[0] + 9. * expected).norm() < 1e-12, "{expr}: {rhs:?}");
+                assert_eq!(rhs[1], -rhs[0]);
+            } else {
+                device.begin_analysis(3);
+                let processes = device
+                    .try_noise_processes_at_frequency(&bias, frequency)
+                    .unwrap();
+                let gain = processes[0].injections[0].gain;
+                assert!((gain + 3. * expected).norm() < 1e-12, "{expr}: {gain:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn independent_noise_paths_keep_their_original_bindings() {
     for body in [
         "I(a)<+white_noise(1)+ddt(V(a));",

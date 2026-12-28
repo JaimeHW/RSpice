@@ -26,41 +26,19 @@ impl VerilogADevice {
         low: usize,
         mut entry: usize,
         cuts: &[(Cut, f64)],
-        count: usize,
+        entries: &mut [f64],
     ) -> DirectProducts {
         let mut gains = Vec::new();
         let mut trace = ProductTrace::default();
         let mut terminals = Vec::new();
-        let mut complete = true;
-        let mut slots = Vec::new();
-        let mut product =
-            |program: &BytecodeProgram,
-             slots: &[Option<Factor>],
-             emit: &mut dyn FnMut(DirectSite, ScaledValue)| {
-                direct_product(
-                    &program.instructions,
-                    low,
-                    &self.context.parameters,
-                    slots,
-                    &mut trace,
-                    emit,
-                )
-            };
-        for step in &self.model.assignment_steps {
-            let AssignmentStep::Assign(assignment) = step else {
-                // An indexed store or a loop can replace an earlier slope.
-                slots.clear();
-                complete = false;
-                break;
-            };
-            let value = product(&assignment.program, &slots, &mut |_, _| {});
-            if value.is_some() && slots.len() <= assignment.var_index {
-                slots.resize(assignment.var_index + 1, None);
-            }
-            if let Some(slot) = slots.get_mut(assignment.var_index) {
-                *slot = value;
-            }
-        }
+        let direction = Direction::Physical(low);
+        let assigned = trace.assignments(
+            &self.model.assignment_steps,
+            direction,
+            &self.context.parameters,
+        );
+        let mut complete = assigned.is_some();
+        let slots = assigned.unwrap_or_default();
         for (index, mapped) in self.matrix_indices.jacobian.iter().enumerate() {
             if !self.program_active.get(index).copied().unwrap_or(true) {
                 continue;
@@ -70,9 +48,12 @@ impl VerilogADevice {
                 if m.row.is_none() || m.col.is_none() {
                     continue;
                 }
-                let factor = product(
-                    &jacobians[m.jacobian_idx].program,
+                let factor = direct_product(
+                    &jacobians[m.jacobian_idx].program.instructions,
+                    direction,
+                    &self.context.parameters,
                     &slots,
+                    &mut trace,
                     &mut |site, gain| gains.push(DirectInput { entry, site, gain }),
                 );
                 if let Some(result) = factor {
@@ -89,12 +70,69 @@ impl VerilogADevice {
             }
         }
         if complete
-            && entry == count
-            && let Some(products) = trace.resolve(cuts, terminals, count)
+            && entry == entries.len()
+            && let Some(products) = trace.resolve(cuts, terminals, entries)
         {
             return products;
         }
         DirectProducts::Inputs(gains)
+    }
+
+    /// AC stimuli and noise have a separate direction per source. Each
+    /// injection is already signed and scaled for its destination.
+    pub(super) fn source_products(
+        &self,
+        probe: usize,
+        gains: &[(usize, usize, f64)],
+        run: &mut crate::small_signal::Run,
+    ) -> Option<DirectProducts> {
+        let mut trace = ProductTrace::default();
+        let direction = Direction::Source(probe);
+        let slots = trace.assignments(
+            self.model.noise_assignment_replay(),
+            direction,
+            &self.context.parameters,
+        )?;
+        let mut terminals = Vec::with_capacity(gains.len());
+        for (entry, &(source, injection, scale)) in gains.iter().enumerate() {
+            let gain = &self
+                .model
+                .noise_sources
+                .get(source)?
+                .injections
+                .get(injection)?
+                .gain_program;
+            let result = direct_product(
+                &gain.instructions,
+                direction,
+                &self.context.parameters,
+                &slots,
+                &mut trace,
+                &mut |_, _| {},
+            );
+            if let Some(result) = result {
+                terminals.push((entry, result, scale));
+            }
+        }
+        if !trace.lost || terminals.len() != gains.len() {
+            return None;
+        }
+        trace.resolve(&run.tape.cuts, terminals, &mut run.entries)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Direction {
+    Physical(usize),
+    Source(usize),
+}
+
+impl Direction {
+    fn probe(self) -> usize {
+        match self {
+            Self::Physical(low) => low + 1,
+            Self::Source(probe) => probe,
+        }
     }
 }
 
@@ -107,13 +145,44 @@ struct ProductTrace {
 }
 
 impl ProductTrace {
+    fn assignments(
+        &mut self,
+        steps: &[AssignmentStep],
+        direction: Direction,
+        parameters: &[f64],
+    ) -> Option<Vec<Option<Factor>>> {
+        let mut slots = Vec::new();
+        for step in steps {
+            let AssignmentStep::Assign(assignment) = step else {
+                // An indexed store or a loop can replace an earlier slope.
+                return None;
+            };
+            let value = direct_product(
+                &assignment.program.instructions,
+                direction,
+                parameters,
+                &slots,
+                self,
+                &mut |_, _| {},
+            );
+            if value.is_some() && slots.len() <= assignment.var_index {
+                slots.resize(assignment.var_index + 1, None);
+            }
+            if let Some(slot) = slots.get_mut(assignment.var_index) {
+                *slot = value;
+            }
+        }
+        Some(slots)
+    }
+
     /// Resolve only sums of independent linear paths ending at the matrix.
-    /// The original zero-cut evaluation already includes every static term.
+    /// Keep the original zero-cut evaluation unless a static derivative
+    /// also crossed the binary64 range on its way to the entry.
     fn resolve(
         &self,
         cuts: &[(Cut, f64)],
         terminals: Vec<(usize, Factor, f64)>,
-        count: usize,
+        entries: &mut [f64],
     ) -> Option<DirectProducts> {
         // A sum of independently scaled direct charges needs only one
         // dot product per entry. Avoid probing each ddt against every
@@ -125,7 +194,8 @@ impl ProductTrace {
         {
             return None;
         }
-        let mut charges = (!self.lost).then(|| vec![0.; count]);
+        let mut charges = (!self.lost).then(|| vec![0.; entries.len()]);
+        let mut direct = Vec::new();
         let mut pairs = Vec::new();
         let mut paths = Vec::new();
         let mut pending = Vec::new();
@@ -138,10 +208,15 @@ impl ProductTrace {
             .map(|(i, (cut, _))| Some((cut.site()?, i)))
             .collect::<Option<rustc_hash::FxHashMap<_, _>>>()?;
         for (entry, result, sign) in terminals {
+            let mut restore = false;
             pending.push((result, sign));
             while let Some((term, sign)) = pending.pop() {
                 budget = budget.checked_sub(1)?;
                 match term {
+                    Factor::Slope(value, wide) if self.lost => {
+                        direct.push([value, ScaledValue::new(sign)]);
+                        restore |= wide;
+                    }
                     Factor::Slope(..) | Factor::Scalar(0.) => {}
                     Factor::Sum(index) => {
                         let (left, right, polarity) = self.sums[index];
@@ -188,6 +263,13 @@ impl ProductTrace {
                     _ => return None,
                 }
             }
+            if restore {
+                entries[entry] =
+                    ScaledValue::sum_products_div(direct.iter().copied(), ScaledValue::new(1.))
+                        .ok()?
+                        .binary64();
+            }
+            direct.clear();
             if let Some(charges) = &mut charges
                 && !pairs.is_empty()
             {
@@ -228,6 +310,9 @@ enum Factor {
     },
     Sum(usize),
     Primal,
+    // Keep the stack position of an opaque variable until its consumer
+    // can prove it is only a primal argument of a differentiated site.
+    Unknown,
 }
 
 impl Factor {
@@ -259,8 +344,9 @@ impl Factor {
                     segment,
                 })
             }
-            Self::Primal => Some(Self::Primal),
-            Self::Scalar(_) | Self::Sum(_) => None,
+            Self::Primal | Self::Unknown => Some(self),
+            Self::Scalar(v) => Some(Self::Scalar(if divide { v / x } else { v * x })),
+            Self::Sum(_) => None,
         }
     }
 
@@ -277,7 +363,7 @@ impl Factor {
 /// such as (a*b)*V. An unknown operation discards the known stack suffix.
 fn direct_product(
     mut ops: &[Instruction],
-    low: usize,
+    direction: Direction,
     parameters: &[f64],
     slots: &[Option<Factor>],
     trace: &mut ProductTrace,
@@ -302,8 +388,13 @@ fn direct_product(
         // (1 - probe) + low or its exact half when a gain has been
         // split around the sum.
         if let [PushConst(1.), PushVariable(probe), Sub, tail @ ..] = ops
-            && *probe == low + 1
+            && *probe == direction.probe()
         {
+            let Direction::Physical(low) = direction else {
+                stack.push(Slope(ScaledValue::new(1.), false));
+                ops = tail;
+                continue;
+            };
             let (unit, remaining) = match tail {
                 [PushVariable(l), Add, r @ ..] if *l == low => (1., r),
                 [
@@ -331,7 +422,7 @@ fn direct_product(
                 {
                     emit(stages[stage].site, stages[stage].input);
                 }
-                value
+                Some(value.unwrap_or(Unknown))
             }
             PushVoltage(..) | PushBranchCurrent(_) | PushInternalVoltage(_) => Some(Primal),
             DdtState(_) | IdtState(_) | LaplaceState(_) | ZiState(_) | AbsDelayState(_)
@@ -436,12 +527,18 @@ fn direct_product(
             _ => None,
         };
         if let Some(factor) = result {
+            // Unlike physical directions, a source has no low part for
+            // replay. Recover even a loss before the first operator.
+            *lost |= matches!(direction, Direction::Source(_)) && matches!(factor, Slope(_, true));
             stack.push(factor);
         } else {
             stack.clear();
         }
     }
-    stack.pop().filter(|f| !matches!(f, Scalar(_)))
+    // Keep exact scalar assignments, including the zero primal of a
+    // noise source. Negated gains can leave that primal in a product
+    // with a zero tangent. The resolver rejects nonzero scalar outputs.
+    stack.pop()
 }
 
 /// What the proof that a module's equations are linear in its unknowns found
