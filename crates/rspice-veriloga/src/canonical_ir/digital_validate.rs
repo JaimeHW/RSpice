@@ -1121,22 +1121,24 @@ impl CanonicalDigitalPlan {
                             width,
                             origin,
                             ..
-                        } => {
-                            if *width == 0
-                                || *width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
-                                || value.value_type != (CfgValueType::FourState { width: *width })
-                                || !matches!(
-                                    function.value(*base).value_type,
-                                    CfgValueType::FourState { .. }
-                                        | CfgValueType::Integer
-                                        | CfgValueType::Real
-                                )
-                                || !matches!(function.value(*input).value_type, CfgValueType::FourState { width: w } if fits_storage(function,*bounds,*origin,w))
-                            {
-                                return Err(error(
-                                    "digital indexed part-select has inconsistent input, base, width or declared bounds",
-                                ));
-                            }
+                        } if *width == 0
+                            || *width > crate::semantic::MAX_DIGITAL_VECTOR_WIDTH
+                            || value.value_type != (CfgValueType::FourState { width: *width })
+                            || !matches!(
+                                function.value(*base).value_type,
+                                CfgValueType::FourState { .. }
+                                    | CfgValueType::Integer
+                                    | CfgValueType::Real
+                            )
+                            || !matches!(
+                                function.value(*input).value_type,
+                                CfgValueType::FourState { width: w }
+                                    if fits_storage(function, *bounds, *origin, w)
+                            ) =>
+                        {
+                            return Err(error(
+                                "digital indexed part-select has inconsistent input, base, width or declared bounds",
+                            ));
                         }
                         CfgValueKind::DigitalPackedUpdate {
                             input,
