@@ -316,15 +316,13 @@ impl TableCacheKey {
 
 #[derive(Debug, Clone)]
 struct Table2DResource {
-    file: String,
-    virtual_stamp: Option<data_file::DataFileStamp>,
+    file: data_file::FileInputSignature,
     table: Arc<Table2DData>,
 }
 
 #[derive(Debug, Clone)]
 struct Table3DResource {
-    file: String,
-    virtual_stamp: Option<data_file::DataFileStamp>,
+    file: data_file::FileInputSignature,
     table: Arc<Table3DData>,
 }
 
@@ -1158,14 +1156,14 @@ fn load_table3d_limited(
 fn table2d_resource(ctx: &CmContext, file: &str) -> Option<Arc<Table2DData>> {
     let resource = ctx.resource::<Table2DResource>(TABLE2D_RESOURCE)?;
     let virtual_stamp = data_file::virtual_data_file_stamp(file);
-    (resource.file == file && resource.virtual_stamp == virtual_stamp)
+    (resource.file == data_file::FileInputSignature::new(ctx, virtual_stamp))
         .then(|| Arc::clone(&resource.table))
 }
 
 fn table3d_resource(ctx: &CmContext, file: &str) -> Option<Arc<Table3DData>> {
     let resource = ctx.resource::<Table3DResource>(TABLE3D_RESOURCE)?;
     let virtual_stamp = data_file::virtual_data_file_stamp(file);
-    (resource.file == file && resource.virtual_stamp == virtual_stamp)
+    (resource.file == data_file::FileInputSignature::new(ctx, virtual_stamp))
         .then(|| Arc::clone(&resource.table))
 }
 
@@ -1194,7 +1192,8 @@ fn with_table_eval_scratch_mut<R>(
     evaluate(&mut scratch)
 }
 
-fn load_table2d_for_context(ctx: &mut CmContext, file: &str) -> CmResult<Arc<Table2DData>> {
+fn load_table2d_for_context(ctx: &mut CmContext) -> CmResult<Arc<Table2DData>> {
+    let file = table_file_param(ctx, TableKind::Table2D);
     if let Some(table) = table2d_resource(ctx, file) {
         ensure_table_eval_scratch(ctx);
         return Ok(table);
@@ -1204,8 +1203,7 @@ fn load_table2d_for_context(ctx: &mut CmContext, file: &str) -> CmResult<Arc<Tab
     ctx.set_resource(
         TABLE2D_RESOURCE,
         Arc::new(Table2DResource {
-            file: file.to_string(),
-            virtual_stamp,
+            file: data_file::FileInputSignature::new(ctx, virtual_stamp),
             table: Arc::clone(&table),
         }),
     );
@@ -1213,7 +1211,8 @@ fn load_table2d_for_context(ctx: &mut CmContext, file: &str) -> CmResult<Arc<Tab
     Ok(table)
 }
 
-fn load_table3d_for_context(ctx: &mut CmContext, file: &str) -> CmResult<Arc<Table3DData>> {
+fn load_table3d_for_context(ctx: &mut CmContext) -> CmResult<Arc<Table3DData>> {
+    let file = table_file_param(ctx, TableKind::Table3D);
     if let Some(table) = table3d_resource(ctx, file) {
         ensure_table_eval_scratch(ctx);
         return Ok(table);
@@ -1223,8 +1222,7 @@ fn load_table3d_for_context(ctx: &mut CmContext, file: &str) -> CmResult<Arc<Tab
     ctx.set_resource(
         TABLE3D_RESOURCE,
         Arc::new(Table3DResource {
-            file: file.to_string(),
-            virtual_stamp,
+            file: data_file::FileInputSignature::new(ctx, virtual_stamp),
             table: Arc::clone(&table),
         }),
     );
@@ -1831,8 +1829,7 @@ fn scaled_table2d_eval(ctx: &CmContext) -> CmResult<TableEval2D> {
 }
 
 fn scaled_table2d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval2D> {
-    let file = table_file_param(ctx, TableKind::Table2D).to_string();
-    let table = load_table2d_for_context(ctx, &file)?;
+    let table = load_table2d_for_context(ctx)?;
     let order = table_order(ctx)?;
     validate_table2d_order(&table, order)?;
     let (offset, gain) = table_scale_params(ctx)?;
@@ -1930,8 +1927,7 @@ fn scaled_table3d_eval(ctx: &CmContext) -> CmResult<TableEval3D> {
 }
 
 fn scaled_table3d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval3D> {
-    let file = table_file_param(ctx, TableKind::Table3D).to_string();
-    let table = load_table3d_for_context(ctx, &file)?;
+    let table = load_table3d_for_context(ctx)?;
     let order = table_order(ctx)?;
     validate_table3d_order(&table, order)?;
     let (offset, gain) = table_scale_params(ctx)?;
@@ -2067,8 +2063,7 @@ impl CodeModel for Table2D {
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         let order = table_order(ctx)?;
         table_scale_params(ctx)?;
-        let file = table_file_param(ctx, TableKind::Table2D).to_string();
-        let table = load_table2d_for_context(ctx, &file)?;
+        let table = load_table2d_for_context(ctx)?;
         validate_table2d_order(&table, order)
     }
 
@@ -2142,8 +2137,7 @@ impl CodeModel for Table3D {
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         let order = table_order(ctx)?;
         table_scale_params(ctx)?;
-        let file = table_file_param(ctx, TableKind::Table3D).to_string();
-        let table = load_table3d_for_context(ctx, &file)?;
+        let table = load_table3d_for_context(ctx)?;
         validate_table3d_order(&table, order)
     }
 
@@ -2557,6 +2551,49 @@ mod tests {
         assert_ne!(changed_input, sentinel);
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn table_models_recheck_inputs_before_using_cached_results() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://table/recheck";
+        for (model, mut ctx, contents, count) in [
+            (
+                &Table2D as &dyn CodeModel,
+                table2d_context(file),
+                "2\n2\n0 1\n0 1\n1 2\n3 4\n",
+                8,
+            ),
+            (
+                &Table3D,
+                table3d_context(file),
+                "2\n2\n2\n0 1\n0 1\n0 1\n1 2\n3 4\n5 6\n7 8\n",
+                14,
+            ),
+        ] {
+            data_file::register_data_file(file, contents).unwrap();
+            model.init(&mut ctx).unwrap();
+            model.evaluate(&mut ctx).unwrap();
+            for (bytes, values, message) in [
+                (contents.len() - 1, count, "external_data_bytes"),
+                (contents.len(), count - 1, "external_data_values"),
+            ] {
+                let mut trial = ctx.clone();
+                trial.set_resource_limits(ctx.resource_limits().with(|limits| {
+                    limits.max_external_data_bytes = bytes;
+                    limits.max_external_data_values = values;
+                }));
+                assert!(model.output_input_partials(&trial, "out").is_empty());
+                let error = model.evaluate(&mut trial).unwrap_err();
+                assert!(error.to_string().contains(message), "{error}");
+            }
+            assert!(!model.output_input_partials(&ctx, "out").is_empty());
+            ctx.set_string_param("file", file);
+            assert!(table2d_resource(&ctx, file).is_none());
+            assert!(table3d_resource(&ctx, file).is_none());
+            model.evaluate(&mut ctx).unwrap();
+        }
+        data_file::unregister_data_file(file).unwrap();
     }
 
     #[test]
