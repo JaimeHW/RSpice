@@ -1049,6 +1049,7 @@ impl Engine {
         netlist: &Netlist,
         circuit: &mut CircuitData,
         solution: &[Value],
+        drops: &crate::circuit::DcVoltageDrops,
         result: &mut SimulationResult,
         saved: Option<&SavedLayout<'_>>,
     ) -> Result<crate::circuit::DeviceOpReport, SimulationError> {
@@ -1124,7 +1125,7 @@ impl Engine {
             |index| {
                 let stamp = &circuit.resistors.stamps[index];
                 let conductance = circuit.resistors.conductances[index];
-                let voltage = node_voltage(stamp.pp.row) - node_voltage(stamp.nn.row);
+                let voltage = drops.voltage(solution, stamp.pp.row, stamp.nn.row);
                 let current = voltage * conductance;
                 let power = voltage * current;
                 // Parameter probes must describe the exact device installed in
@@ -1161,8 +1162,11 @@ impl Engine {
             &circuit.resistor_branches.names,
             result,
             |index| {
-                let voltage = node_voltage(circuit.resistor_branches.node_pos[index])
-                    - node_voltage(circuit.resistor_branches.node_neg[index]);
+                let voltage = drops.voltage(
+                    solution,
+                    circuit.resistor_branches.node_pos[index],
+                    circuit.resistor_branches.node_neg[index],
+                );
                 let branch_ordinal = circuit.resistor_branches.branch_indices[index];
                 // Explicit resistor branches are allocated after the node slots
                 // and use the same one-based branch ordinal as every MNA branch.
@@ -1400,7 +1404,14 @@ impl Engine {
         solution: &[Value],
     ) -> Result<Vec<(String, Value)>, SimulationError> {
         let mut result = SimulationResult::new(0, 0);
-        Self::populate_dc_observables(netlist, circuit, solution, &mut result, None)?;
+        Self::populate_dc_observables(
+            netlist,
+            circuit,
+            solution,
+            &Default::default(),
+            &mut result,
+            None,
+        )?;
         Ok(result
             .dc_observables
             .into_iter()
@@ -1938,6 +1949,7 @@ impl Engine {
         } else {
             solution
         };
+        let drops = circuit.dc_voltage_drops(&solution);
         if let Some(linearize) = linearize {
             linearize(&engine, &mut circuit, &mut matrix, &solution)?;
         }
@@ -1966,10 +1978,16 @@ impl Engine {
 
         populate_public_dc_solution(&circuit, &solution, &mut result)?;
         result.branch_currents.truncate(public_branches);
-        let device_op_report =
-            Self::populate_dc_observables(netlist, &mut circuit, &solution, &mut result, None)?;
+        let device_op_report = Self::populate_dc_observables(
+            netlist,
+            &mut circuit,
+            &solution,
+            &drops,
+            &mut result,
+            None,
+        )?;
         circuit.append_passive_names(&mut result.branch_names);
-        circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
+        circuit.project_dc_passive_currents(&solution, &mut result.branch_currents, &drops);
         engine.ensure_result_values(dc_result_value_count(&result, &device_op_report))?;
         if let Some(state) = lifecycle.as_mut() {
             state.accept_public_point(netlist, &mut circuit, abort)?;
@@ -2984,6 +3002,11 @@ impl Engine {
                     lifecycle,
                     abort,
                 )?;
+                let drops = if projection.is_none() {
+                    circuit.dc_voltage_drops(&solution)
+                } else {
+                    Default::default()
+                };
                 if let Some(linearize) = linearize.as_deref_mut() {
                     linearize(
                         DcSweepPoint {
@@ -3021,11 +3044,16 @@ impl Engine {
                         netlist,
                         &mut circuit,
                         &solution,
+                        &drops,
                         &mut result,
                         saved.as_ref(),
                     )?;
                     circuit.append_passive_names(&mut result.branch_names);
-                    circuit.project_dc_passive_currents(&solution, &mut result.branch_currents);
+                    circuit.project_dc_passive_currents(
+                        &solution,
+                        &mut result.branch_currents,
+                        &drops,
+                    );
 
                     (result, device_op_report)
                 };
@@ -4788,6 +4816,48 @@ R1 in 0 1k
             assert!((power - actual_voltage * actual_sweep).abs() < 1.0e-12);
             assert!((alias_power - power).abs() < 1.0e-15);
         }
+    }
+
+    #[test]
+    fn dc_sweep_reads_shunt_current_and_power_from_each_accepted_source() {
+        for (drive, square) in [
+            ("V1 c d DC 1 SIN(2 1 1k)", false),
+            ("V1 x 0 1\nE1 c d x 0 1", false),
+            ("V1 x 0 1\nH1 c d Vs 1\nVs x y 0\nRy y 0 1", false),
+            ("V1 x 0 1\nB1 c d V={V(x)*V(x)}", true),
+        ] {
+            let netlist = Netlist::parse(&format!(
+                "Shunt sweep\n{drive}\nV2 d 0 1e18\nR1 c d 1k\nC4 d c 1p Rpar=1\n.end\n"
+            ))
+            .unwrap();
+            let sweep = Engine::default()
+                .run_dc_sweep(&netlist, "V1", -1., 1., 1.)
+                .unwrap();
+            assert_eq!(sweep.len(), 3);
+            for (x, result) in sweep {
+                let drop = if square { x * x } else { x };
+                let lead = result.branch_current_named("C4").unwrap();
+                assert!((lead + drop).abs() < 1e-12, "{drive}, {x}: {lead}");
+                let read = |name| result.try_dc_observable_named(name).unwrap();
+                assert!((read("I(R1)") - drop * 1e-3).abs() < 1e-15);
+                for name in ["P(R1)", "W(R1)"] {
+                    assert!((read(name) - drop * drop * 1e-3).abs() < 1e-15);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn dc_resistor_branch_recovers_power_and_parallel_current_below_one_ulp() {
+        let netlist = Netlist::parse(
+            "Resistor drop\nI1 d c 1\nV2 d 0 1\nR1 c d 1e-18\nC4 c d 1p Rpar=1\n.end\n",
+        )
+        .unwrap();
+        let result = Engine::default().run_dc_op(&netlist).unwrap();
+        let power = result.try_dc_observable_named("P(R1)").unwrap();
+        let current = result.branch_current_named("C4").unwrap();
+        assert!((power / 1e-18 - 1.).abs() < 1e-12);
+        assert!((current / 1e-18 - 1.).abs() < 1e-12);
     }
 
     #[test]

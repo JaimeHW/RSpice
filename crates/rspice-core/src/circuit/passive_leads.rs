@@ -13,6 +13,30 @@ struct Lead {
     capacitance: Option<usize>,
 }
 
+/// Differences lost when the two DC node voltages round to a common
+/// level. Record only changed pairs, once at the accepted operating point.
+#[derive(Default)]
+pub(crate) struct DcVoltageDrops(HashMap<(usize, usize), Value>);
+
+impl DcVoltageDrops {
+    pub(crate) fn voltage(&self, solution: &[Value], p: usize, n: usize) -> Value {
+        if p != 0
+            && n != 0
+            && !self.0.is_empty()
+            && let Some(&drop) = self.0.get(&(p.min(n), p.max(n)))
+        {
+            return if p < n { drop } else { -drop };
+        }
+        let at = |i: usize| i.checked_sub(1).map_or(0., |i| solution[i]);
+        at(p) - at(n)
+    }
+}
+
+enum RealLeadState<'a> {
+    Dc(&'a DcVoltageDrops),
+    Transient(&'a [Value]),
+}
+
 #[derive(Debug, Clone, Default)]
 pub(super) struct PassiveLeads {
     branches: BTreeMap<usize, Lead>,
@@ -176,22 +200,91 @@ impl CircuitData {
         Some(0.)
     }
 
+    /// A floating branch equation can resolve a small drop more accurately
+    /// than subtracting its terminals. Read the DC stamps before a consumer
+    /// can replace them with a small-signal linearization.
+    pub(crate) fn dc_voltage_drops(&self, solution: &[Value]) -> DcVoltageDrops {
+        let mut drops = DcVoltageDrops::default();
+        if self.resistors.is_empty() && self.resistor_branches.is_empty() {
+            return drops;
+        }
+        let mut record = |p: usize, n: usize, value: Value| {
+            if p == 0 || n == 0 || p == n || !value.is_finite() {
+                return;
+            }
+            let (a, b) = (solution[p - 1], solution[n - 1]);
+            let level = a.abs().max(b.abs());
+            let raw = a - b;
+            if raw != value
+                && raw.abs() < 1e-7 * level
+                && (raw - value).abs() <= 64. * Value::EPSILON * level
+            {
+                drops
+                    .0
+                    .insert((p.min(n), p.max(n)), if p < n { value } else { -value });
+            }
+        };
+        let r = &self.resistor_branches;
+        for (i, &branch) in r.branch_indices.iter().enumerate() {
+            let current = solution[self.num_nodes() + branch - 1];
+            record(r.node_pos[i], r.node_neg[i], current * r.resistances[i]);
+        }
+        let v = &self.voltage_sources;
+        for (i, &value) in v.dc_values.iter().enumerate() {
+            record(v.node_pos[i], v.node_neg[i], value);
+        }
+        let e = &self.vcvs;
+        let at = |i: usize| i.checked_sub(1).map_or(0., |i| solution[i]);
+        for (i, &gain) in e.gains.iter().enumerate() {
+            let (a, b) = (at(e.ctrl_pos[i]), at(e.ctrl_neg[i]));
+            // A second cancelled subtraction would not be a better probe.
+            if (a - b).abs() >= 1e-7 * a.abs().max(b.abs()) {
+                record(e.node_pos[i], e.node_neg[i], gain * (a - b));
+            }
+        }
+        let h = &self.ccvs;
+        for (i, &branch) in h.ctrl_branch.iter().enumerate() {
+            if branch != 0 {
+                let current = solution[self.get_branch_matrix_index(branch) - 1];
+                record(
+                    h.node_pos[i],
+                    h.node_neg[i],
+                    current * h.transresistances[i],
+                );
+            }
+        }
+        for source in &self.behavioral_sources.voltage_sources {
+            let (p, n) = (source.node_pos, source.node_neg);
+            if p != 0
+                && n != 0
+                && p != n
+                && (at(p) - at(n)).abs() < 1e-7 * at(p).abs().max(at(n).abs())
+                && let Some(value) = source.observed_voltage_at(solution, 0.)
+            {
+                record(p, n, value);
+            }
+        }
+        drops
+    }
+
     pub(crate) fn project_dc_passive_currents(
         &self,
         solution: &[Value],
         currents: &mut Vec<Value>,
+        drops: &DcVoltageDrops,
     ) {
         let Some(leads) = &self.passive_leads else {
             return;
         };
         for (&branch, &lead) in &leads.branches {
-            currents[branch] = self.real_lead(lead, solution, currents[branch], None);
+            currents[branch] =
+                self.real_lead(lead, solution, currents[branch], RealLeadState::Dc(drops));
         }
         currents.extend(
             leads
                 .capacitors
                 .values()
-                .map(|&lead| self.real_lead(lead, solution, 0., None)),
+                .map(|&lead| self.real_lead(lead, solution, 0., RealLeadState::Dc(drops))),
         );
     }
 
@@ -269,18 +362,21 @@ impl CircuitData {
         lead: Lead,
         solution: &[Value],
         mut base: Value,
-        capacitor_currents: Option<&[Value]>,
+        state: RealLeadState<'_>,
     ) -> Value {
         let voltage = |node: usize| node.checked_sub(1).map_or(0., |i| solution[i]);
         if let Some(index) = lead.resistance {
             let stamp = self.resistors.stamps[index];
-            base += self.resistors.output_conductance(index)
-                * (voltage(stamp.pp.row) - voltage(stamp.nn.row));
+            let drop = match state {
+                RealLeadState::Dc(drops) => drops.voltage(solution, stamp.pp.row, stamp.nn.row),
+                RealLeadState::Transient(_) => voltage(stamp.pp.row) - voltage(stamp.nn.row),
+            };
+            base += self.resistors.output_conductance(index) * drop;
         }
         if let Some(index) = lead.resistor_branch {
             base += solution[self.num_nodes() + index];
         }
-        if let (Some(currents), Some(index)) = (capacitor_currents, lead.capacitance) {
+        if let (RealLeadState::Transient(currents), Some(index)) = (state, lead.capacitance) {
             base += currents[index];
         }
         base
@@ -325,7 +421,7 @@ impl CircuitData {
             .and_then(|p| p.branches.get(&branch))
         {
             None => base,
-            Some(&lead) => self.real_lead(lead, solution, base, Some(currents)),
+            Some(&lead) => self.real_lead(lead, solution, base, RealLeadState::Transient(currents)),
         }
     }
 
@@ -348,7 +444,7 @@ impl CircuitData {
             .and_then(|p| p.capacitors.get(&index))
         {
             None => base,
-            Some(&lead) => self.real_lead(lead, solution, base, Some(currents)),
+            Some(&lead) => self.real_lead(lead, solution, base, RealLeadState::Transient(currents)),
         }
     }
 }

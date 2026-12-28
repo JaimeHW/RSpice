@@ -124,6 +124,7 @@ mod net_kind;
 mod part_ties;
 mod passive_leads;
 pub(crate) use part_ties::PartTie;
+pub(crate) use passive_leads::DcVoltageDrops;
 mod resistor_conditioning;
 pub(crate) use resistor_conditioning::DcSourceSweep;
 mod scheduler;

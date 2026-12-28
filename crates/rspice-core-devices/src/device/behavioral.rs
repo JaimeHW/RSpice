@@ -734,6 +734,34 @@ impl BehavioralVoltageSource {
             .map(|(_, value)| value)
     }
 
+    /// Voltage observed by a completed stamp at this solution. This is
+    /// readout only. A solution-dependent source is never a prescribed bias.
+    #[doc(hidden)]
+    pub fn observed_voltage_at(&self, solution: &[Value], time: Value) -> Option<Value> {
+        let (cached_time, value) = self.cached_exact_constraint?;
+        let stamp = &self.stamps[0];
+        let matches = |bindings: &[Option<usize>], inputs: &[Value]| {
+            bindings.len() == inputs.len()
+                && bindings
+                    .iter()
+                    .zip(inputs)
+                    .all(|(binding, value)| match binding {
+                        Some(i) => solution
+                            .get(*i)
+                            .is_some_and(|actual| actual.to_bits() == value.to_bits()),
+                        None => *value == 0.,
+                    })
+        };
+        (cached_time.to_bits() == time.to_bits()
+            && stamp.time.to_bits() == time.to_bits()
+            && stamp.affine.is_some()
+            && self.node_values == stamp.node_values
+            && self.branch_values == stamp.branch_values
+            && matches(&self.node_bindings, &stamp.node_values)
+            && matches(&self.branch_bindings, &stamp.branch_values))
+        .then_some(value)
+    }
+
     #[inline]
     fn evaluate_with_cached_inputs(&mut self, time: Value) -> Value {
         let ctx = Context::transient(&self.node_values, &self.branch_values, time)
@@ -3764,6 +3792,13 @@ mod tests {
             .expect("finite dependent voltage");
 
         assert_eq!(dependent.cached_exact_constraint_at(time), None);
+        assert_eq!(dependent.observed_voltage_at(&[2.0], time), None);
+        dependent.record_stamp(&[2.0], time);
+        assert_eq!(dependent.observed_voltage_at(&[2.0], time), Some(3.0));
+        assert_eq!(dependent.observed_voltage_at(&[1.0], time), None);
+        assert_eq!(dependent.observed_voltage_at(&[2.0], time + 1.), None);
+        dependent.set_temperature(45.);
+        assert_eq!(dependent.observed_voltage_at(&[2.0], time), None);
     }
 
     #[test]
