@@ -1034,8 +1034,8 @@ impl CodeModel for AnalogDelayLine {
         // The DC input is constant, so varying the control alone contributes
         // no first-order term. AC has no transient step or stop-time cutoff.
         let delay = delay_seconds(ctx, None).map_or(Value::NAN, |delay| delay.seconds);
-        let phase = crate::numerics::delay_phase(frequency, delay);
-        vec![("in".to_string(), Complex64::from_polar(1.0, phase))]
+        let response = crate::numerics::delay_phasor(frequency, delay);
+        vec![("in".to_string(), response)]
     }
 }
 

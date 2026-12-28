@@ -285,10 +285,10 @@ fn parse_source_spec_impl(
                 // AC magnitude is optional - defaults to 1.0 if not specified
                 let ac_magnitude =
                     optional_ac_value_or_default(stream, line_num, params, "magnitude", 1.0)?;
-                // SPICE AC phase is specified in degrees; store radians internally.
-                let ac_phase =
-                    optional_ac_value_or_default(stream, line_num, params, "phase", 0.0)?
-                        .to_radians();
+                // Remove whole turns in degrees, before the conversion can
+                // lose the residual angle of a large phase.
+                let degrees = optional_ac_value_or_default(stream, line_num, params, "phase", 0.0)?;
+                let ac_phase = (degrees % 360.0).to_radians();
                 ac_terms = Some((ac_magnitude, ac_phase));
             }
             _ if is_source_port_annotation_keyword(&keyword) => {

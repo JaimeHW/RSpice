@@ -19,6 +19,25 @@ mod waveform;
 pub(crate) use periodicity::SteadyDrive;
 pub(crate) use timing::SourceStepLimits;
 
+/// Exact axis components matter when opposite drives leave a much
+/// smaller signal. Preserve nearby phases without a snapping tolerance.
+fn ac_phasor(magnitude: Value, phase: Value) -> Complex64 {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    if magnitude == 0.0 {
+        Complex64::default()
+    } else if phase == 0.0 || phase.abs() == TAU {
+        Complex64::new(magnitude, 0.0)
+    } else if phase.abs() == PI {
+        Complex64::new(-magnitude, 0.0)
+    } else if phase == FRAC_PI_2 || phase == -3.0 * FRAC_PI_2 {
+        Complex64::new(0.0, magnitude)
+    } else if phase == -FRAC_PI_2 || phase == 3.0 * FRAC_PI_2 {
+        Complex64::new(0.0, -magnitude)
+    } else {
+        Complex64::from_polar(magnitude, phase)
+    }
+}
+
 /// How a source value is selected at an exact event time. Published retains
 /// the dialect's point convention; limits describe the incoming/outgoing
 /// physical intervals without perturbing the clock.
@@ -953,12 +972,7 @@ impl VoltageSources {
     /// The matrix RHS and ideal-constraint projection must use the same
     /// phasor, including nonzero excitations below solver tolerances.
     pub(crate) fn ac_excitation(&self, index: usize) -> Complex64 {
-        let magnitude = self.ac_magnitudes[index];
-        if magnitude == 0.0 {
-            Complex64::new(0.0, 0.0)
-        } else {
-            Complex64::from_polar(magnitude, self.ac_phases[index])
-        }
+        ac_phasor(self.ac_magnitudes[index], self.ac_phases[index])
     }
 
     pub(crate) fn freeze_transient_source_at_time(
@@ -3152,14 +3166,7 @@ impl CurrentSources {
     pub(crate) fn stamp_ac_rhs(&self, rhs: &mut [Complex64]) {
         self.stamp_currents(
             rhs,
-            |i| {
-                let magnitude = self.ac_magnitudes[i];
-                Some(if magnitude == 0. {
-                    Complex64::default()
-                } else {
-                    Complex64::from_polar(magnitude, self.ac_phases[i])
-                })
-            },
+            |i| Some(ac_phasor(self.ac_magnitudes[i], self.ac_phases[i])),
             |sum, correction, value| {
                 crate::numerics::compensated_add(&mut sum.re, &mut correction.re, value.re);
                 crate::numerics::compensated_add(&mut sum.im, &mut correction.im, value.im);

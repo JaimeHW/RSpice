@@ -13,7 +13,7 @@ use crate::device::semiconductor::{
     BJT_DYNAMIC_CHARGE_COUNT, BJT_EXTERNAL_STATE_DIM, BJT_INTERNAL_STATE_DIM, BjtChargeSnapshot,
 };
 use crate::device::{MatrixStamper, NonlinearDevice};
-use crate::numerics::delay_phase;
+use crate::numerics::delay_phasor;
 use crate::solver::{ComplexMatrix, SolverError, StaticMatrix};
 use crate::{CircuitData, Complex64, Netlist, NodeId, Value};
 use std::collections::VecDeque;
@@ -2591,8 +2591,7 @@ impl Engine {
                 ))
             })?;
             let y0 = Complex64::new(tline.z0.recip(), 0.0);
-            let propagation =
-                Complex64::from_polar(tline.attenuation(), delay_phase(frequency_hz, tline.td));
+            let propagation = delay_phasor(frequency_hz, tline.td) * tline.attenuation();
             Self::stamp_line_waves(ac_matrix, tline, br1, br2, y0, propagation);
         }
 

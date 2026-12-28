@@ -31,6 +31,15 @@ pub mod vector_fitting;
 
 use crate::Value;
 
+/// Rectangular delay response. Reducing around the nearest quarter
+/// turn keeps exact zeros at resonance and resolves offsets on either side.
+#[doc(hidden)]
+pub fn delay_phasor(frequency: Value, delay: Value) -> crate::Complex64 {
+    let (re, im) = rspice_veriloga_runtime::polynomial::delay_response(frequency, delay)
+        .unwrap_or((Value::NAN, Value::NAN));
+    crate::Complex64::new(re, im)
+}
+
 /// Argument of exp(-jωτ). Reduce the high and low halves of the cycle
 /// count separately before converting to radians.
 #[doc(hidden)]

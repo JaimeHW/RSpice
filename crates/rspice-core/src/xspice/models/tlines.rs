@@ -597,17 +597,16 @@ fn cpline_ac_impedances_uncached(
     let ero = cpline_odd_permittivity(ctx)?;
     let ae_log = db_to_log_amplitude("ae", cpline_even_attenuation(ctx)?)?;
     let ao_log = db_to_log_amplitude("ao", cpline_odd_attenuation(ctx)?)?;
-    let phase = |er: Value| -crate::numerics::delay_phase(frequency, length / C0 * er.sqrt());
-    let arg_e = Complex64::new(ae_log * length / 2.0, phase(ere));
-    let arg_o = Complex64::new(ao_log * length / 2.0, phase(ero));
+    let delay = |er: Value| length / C0 * er.sqrt();
+    let (ae, ao) = (ae_log * length / 2.0, ao_log * length / 2.0);
     let ze_c = Complex64::new(ze, 0.0);
     let zo_c = Complex64::new(zo, 0.0);
     if signature.terminal_senses {
         // In each mode V - Z I = exp(-gamma*l) (V_remote + Z I_remote).
         // Recombine the two modes before stamping. This stays finite at DC
         // and at half waves, where a lossless mode has no impedance matrix.
-        let he = (-arg_e).exp() / 2.0;
-        let ho = (-arg_o).exp() / 2.0;
+        let he = crate::numerics::delay_phasor(frequency, delay(ere)) * ((-ae).exp() / 2.0);
+        let ho = crate::numerics::delay_phasor(frequency, delay(ero)) * ((-ao).exp() / 2.0);
         let currents = (
             ze_c / 2.0 + zo_c / 2.0,
             he * ze + ho * zo,
@@ -620,6 +619,8 @@ fn cpline_ac_impedances_uncached(
         });
     }
     // Standalone callers without terminal voltages need the Z matrix.
+    let arg_e = Complex64::new(ae, -crate::numerics::delay_phase(frequency, delay(ere)));
+    let arg_o = Complex64::new(ao, -crate::numerics::delay_phase(frequency, delay(ero)));
     let coth_e = complex_coth(arg_e);
     let coth_o = complex_coth(arg_o);
     let csch_e = complex_csch(arg_e);

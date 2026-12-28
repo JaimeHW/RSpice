@@ -84,3 +84,36 @@ fn currents_below_the_roundings_of_their_neighbours_solve() {
         assert!((first - expected).norm() < 1e-13, "{count} stages: {first}");
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn exact_quadrature_sources_preserve_a_femtoampere() {
+    for (a, b) in [(-90, 90), (90, 270), (0, 180)] {
+        let deck = Netlist::parse(&format!(
+            "* AC cancellation\nI1 0 y AC 1 {a}\nI2 0 y AC 1 {b}\nI3 0 y AC 1e-15\nRy y 0 1T\n.end"
+        ))
+        .unwrap();
+        assert!((voltage(&deck, "y", 1e3) - 1e-3).norm() < 1e-16);
+    }
+    let drive = |phase: &str| {
+        let deck =
+            Netlist::parse(&format!("* phase\nV1 y 0 AC 1 {phase}\nRy y 0 1k\n.end")).unwrap();
+        voltage(&deck, "y", 1e3)
+    };
+    assert_eq!(drive("3600000000000000000"), Complex64::new(1., 0.));
+    assert!(drive("89.99999999999999").re > 0.);
+    assert!(drive("90.00000000000001").re < 0.);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_half_wave_line_inverts_even_between_high_impedances() {
+    // Exactly 2^-30 seconds and 2^29 Hz, so the propagation factor is -1.
+    let deck = Netlist::parse(
+        "* half wave\nV1 in 0 AC 1\nR1 in a 1e15\nT1 a 0 y 0 Z0=1 TD=9.313225746154785e-10\nRy y 0 1e15\n.end",
+    ).unwrap();
+    let f = 536_870_912.0_f64;
+    assert!((voltage(&deck, "y", f) + 0.5).norm() < 1e-12);
+    assert!(voltage(&deck, "y", f.next_down()).im < 0.);
+    assert!(voltage(&deck, "y", f.next_up()).im > 0.);
+}
