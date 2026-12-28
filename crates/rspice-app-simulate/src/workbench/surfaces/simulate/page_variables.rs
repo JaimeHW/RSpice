@@ -45,7 +45,9 @@ use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, Group, RowKey, SortKey, TableState, TextRun,
     Tone, fitted_standard_width, reading_runs,
 };
-use crate::ui::widgets::{Button, MenuRowReason, PageBarFilter, Problem};
+use crate::ui::widgets::{
+    ActionPlace, MenuRowReason, PageBarFilter, Problem, bar_actions, bar_button,
+};
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::design_history::SetupParts;
 use crate::workbench::framework::feature::Cx;
@@ -930,71 +932,116 @@ fn selected_row(cx: &Cx<'_, SimulateFeature>) -> Option<Row> {
         .map(|row| view.row_at(row))
 }
 
+/// The actions on the page's bar, in their order: the last folds first into
+/// the bar's More menu.
+#[derive(Debug, Clone, Copy)]
+enum BarAction {
+    Add,
+    AddShared,
+    Sweep,
+    Find,
+    Import,
+    Export,
+}
+
+const BAR_ACTIONS: [BarAction; 6] = [
+    BarAction::Add,
+    BarAction::AddShared,
+    BarAction::Sweep,
+    BarAction::Find,
+    BarAction::Import,
+    BarAction::Export,
+];
+
 /// The page's buttons in Simulate's bar: Add variable, Sweep… and Find in
 /// design for the selected row, Import… and Export…. Returns what was
 /// pressed, which [`hold_presses`] keeps for the page to apply after its
 /// table.
 pub(super) fn bar(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> BarPresses {
-    /// Why Add variable and Import… wait, while the test has no plan.
-    const NO_PLAN: &str = "Add an analysis first: variables belong to its test.";
-    let plan_id = plan_id(cx.model);
-    let plan = plan_id.is_some();
-    let unswept = match (selected_row(cx), plan_id) {
-        (Some(Row::Stored(id)), Some(plan)) => sweep_refusal(cx.model, plan, id),
-        _ => Some("Select a variable of this test first.".to_owned()),
-    };
-    let any = !cx.state.variables.view.variables().is_empty();
+    let mut presses = BarPresses::default();
     let mut query = cx.state.variables.table.filter.clone();
-    let filter = PageBarFilter::new(TABLE_ID, "Filter variables")
+    presses.filter = PageBarFilter::new(TABLE_ID, "Filter variables")
         .hint("Filter variables\u{2026}")
         .show(ui, &mut query)
         .changed()
         .then_some(query);
-    let add = Button::new("Add variable")
-        .unavailable((!plan).then_some(NO_PLAN))
-        .show(ui)
-        .on_hover_text("Add a variable this test alone reads.")
-        .clicked();
-    let add_shared = Button::new("Add shared variable")
-        .unavailable((!plan).then_some(NO_PLAN))
-        .show(ui)
-        .on_hover_text("Add a variable every test reads.")
-        .clicked();
-    let sweep = Button::new("Sweep\u{2026}")
-        .unavailable(unswept)
-        .show(ui)
-        .on_hover_text("Put the selected variable on an axis of Corners & sweeps.")
-        .clicked();
-    // The parts that read the selected name, which the row's Uses counts.
-    let selected = cx.state.selected_design_variable.as_deref();
-    let unfound = match selected {
-        None => Some("Select a variable first.".to_owned()),
-        Some(name) => find_refusal(cx, name),
+    bar_actions(
+        ui,
+        "variables actions",
+        &BAR_ACTIONS,
+        |ui, action, place| {
+            bar_action(ui, place, action, cx, &mut presses);
+        },
+    );
+    presses
+}
+
+/// One of the bar's actions, where `place` puts it. A row of the More menu
+/// says its label alone, so no hover covers the row under it.
+fn bar_action(
+    ui: &mut Ui,
+    place: ActionPlace,
+    action: BarAction,
+    cx: &Cx<'_, SimulateFeature>,
+    presses: &mut BarPresses,
+) {
+    /// Why Add variable and Import… wait, while the test has no plan.
+    const NO_PLAN: &str = "Add an analysis first: variables belong to its test.";
+    let plan = plan_id(cx.model);
+    let no_plan = || plan.is_none().then(|| NO_PLAN.to_owned());
+    let (label, refusal, hover, pressed) = match action {
+        BarAction::Add => (
+            "Add variable",
+            no_plan(),
+            "Add a variable this test alone reads.",
+            &mut presses.add,
+        ),
+        BarAction::AddShared => (
+            "Add shared variable",
+            no_plan(),
+            "Add a variable every test reads.",
+            &mut presses.add_shared,
+        ),
+        BarAction::Sweep => (
+            "Sweep\u{2026}",
+            match (selected_row(cx), plan) {
+                (Some(Row::Stored(id)), Some(plan)) => sweep_refusal(cx.model, plan, id),
+                _ => Some("Select a variable of this test first.".to_owned()),
+            },
+            "Put the selected variable on an axis of Corners & sweeps.",
+            &mut presses.sweep,
+        ),
+        BarAction::Find => (
+            "Find in design",
+            // The parts that read the selected name, which the row's Uses
+            // counts.
+            match cx.state.selected_design_variable.as_deref() {
+                None => Some("Select a variable first.".to_owned()),
+                Some(name) => find_refusal(cx, name),
+            },
+            "Select the parts whose values read the selected variable.",
+            &mut presses.find,
+        ),
+        BarAction::Import => (
+            "Import\u{2026}",
+            no_plan(),
+            "Add the variables a CSV file lists, after a look at what each row becomes.",
+            &mut presses.import,
+        ),
+        BarAction::Export => (
+            "Export\u{2026}",
+            (cx.state.variables.view.variables().is_empty())
+                .then(|| "This test has no variable to export.".to_owned()),
+            "Write every variable to a CSV file that Import\u{2026} reads back.",
+            &mut presses.export,
+        ),
     };
-    let find = Button::new("Find in design")
-        .unavailable(unfound)
-        .show(ui)
-        .on_hover_text("Select the parts whose values read the selected variable.")
-        .clicked();
-    let import = Button::new("Import\u{2026}")
-        .unavailable((!plan).then_some(NO_PLAN))
-        .show(ui)
-        .on_hover_text("Add the variables a CSV file lists, after a look at what each row becomes.")
-        .clicked();
-    let export = Button::new("Export\u{2026}")
-        .unavailable((!any).then_some("This test has no variable to export."))
-        .show(ui)
-        .on_hover_text("Write every variable to a CSV file that Import\u{2026} reads back.")
-        .clicked();
-    BarPresses {
-        filter,
-        add,
-        add_shared,
-        sweep,
-        find,
-        import,
-        export,
-    }
+    let button = bar_button(ui, place, label, refusal.as_deref());
+    let button = match place {
+        ActionPlace::Bar => button.on_hover_text(hover),
+        ActionPlace::Menu => button,
+    };
+    *pressed |= button.clicked();
 }
 
 /// Apply the filter typed in the bar, and keep what was pressed there for the
