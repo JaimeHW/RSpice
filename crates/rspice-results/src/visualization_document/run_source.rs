@@ -15,6 +15,8 @@
 //! samples of the signals a printed pane draws, carried by the copy of a
 //! document that print prepares, so the figure needs no run store.
 
+use std::sync::OnceLock;
+
 use super::*;
 use crate::analysis_type::AnalysisType;
 
@@ -445,11 +447,53 @@ pub struct RunSource {
     /// document can say which run it misses once the run is gone.
     #[serde(deserialize_with = "deserialize_label_string")]
     run_label: String,
-    analyses: Vec<RunSourceAnalysis>,
+    analyses: SourceAnalyses,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archive: Option<RunArchive>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     figure_samples: Vec<RunSeriesSamples>,
+}
+
+/// The analyses a document reads of a run, in the run's order, each found by
+/// its identity without a walk of the others: every pane and every trace of a
+/// view names one, and a stepped run has thousands.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+struct SourceAnalyses {
+    list: Vec<RunSourceAnalysis>,
+    /// Where each stands in the list, once one was asked for.
+    #[serde(skip)]
+    places: OnceLock<HashMap<AnalysisInstanceId, usize>>,
+}
+
+impl SourceAnalyses {
+    const fn new(list: Vec<RunSourceAnalysis>) -> Self {
+        Self {
+            list,
+            places: OnceLock::new(),
+        }
+    }
+
+    fn get(&self, id: AnalysisInstanceId) -> Option<&RunSourceAnalysis> {
+        let places = self.places.get_or_init(|| {
+            let places = self.list.iter().enumerate();
+            places.map(|(at, analysis)| (analysis.id, at)).collect()
+        });
+        places.get(&id).map(|&at| &self.list[at])
+    }
+
+    fn push(&mut self, analysis: RunSourceAnalysis) {
+        if let Some(places) = self.places.get_mut() {
+            places.insert(analysis.id, self.list.len());
+        }
+        self.list.push(analysis);
+    }
+}
+
+impl PartialEq for SourceAnalyses {
+    fn eq(&self, other: &Self) -> bool {
+        self.list == other.list
+    }
 }
 
 impl RunSource {
@@ -468,7 +512,7 @@ impl RunSource {
 
     #[must_use]
     pub fn analyses(&self) -> &[RunSourceAnalysis] {
-        &self.analyses
+        &self.analyses.list
     }
 
     /// The run's own record, when the document embeds it.
@@ -479,19 +523,20 @@ impl RunSource {
 
     #[must_use]
     pub fn analysis(&self, id: AnalysisInstanceId) -> Option<&RunSourceAnalysis> {
-        self.analyses.iter().find(|analysis| analysis.id == id)
+        self.analyses.get(id)
     }
 
     pub(super) fn validate(&self) -> Result<(), VisualizationError> {
         validate_label("run-source.run-label", &self.run_label)?;
-        if self.analyses.is_empty() {
+        let list = self.analyses();
+        if list.is_empty() {
             return Err(VisualizationError::InvalidValue {
                 field: "run-source.analyses",
                 message: "a run reference reads at least one of its run's analyses".to_owned(),
             });
         }
-        let mut analyses = HashSet::with_capacity(self.analyses.len());
-        for analysis in &self.analyses {
+        let mut analyses = HashSet::with_capacity(list.len());
+        for analysis in list {
             if !analyses.insert(analysis.id) {
                 return Err(VisualizationError::InvalidValue {
                     field: "run-source.analyses",
@@ -536,7 +581,7 @@ impl RunSource {
                 message: "an analysis projection carries no embedded samples".to_owned(),
             });
         }
-        for analysis in projection.analyses {
+        for analysis in projection.analyses.list {
             match self.analysis(analysis.id) {
                 Some(existing) if *existing == analysis => {}
                 Some(_) => {
@@ -594,10 +639,9 @@ impl RunSource {
             message: message.to_owned(),
         };
         let analysis = analysis
-            .and_then(|analysis| {
-                self.analyses
-                    .iter()
-                    .find(|candidate| candidate.id.to_string() == analysis)
+            .and_then(|spelled| {
+                let analysis = self.analysis(spelled.parse().ok()?)?;
+                (analysis.id.to_string() == spelled).then_some(analysis)
             })
             .ok_or_else(|| {
                 refused("a trace on a run names an analysis of that run the document reads")
@@ -650,7 +694,7 @@ impl SourceDataset {
             rows: Vec::new(),
             run: Some(RunSource {
                 run_label: run_label.into(),
-                analyses,
+                analyses: SourceAnalyses::new(analyses),
                 archive: None,
                 figure_samples: Vec::new(),
             }),

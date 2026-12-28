@@ -286,9 +286,7 @@ impl VisualizationDocument {
             .find(|dataset| dataset.binding == binding.dataset)?
             .run
             .as_ref()?
-            .analyses()
-            .iter()
-            .find(|analysis| analysis.id() == binding.analysis_id)
+            .analysis(binding.analysis_id)
             .map(RunSourceAnalysis::analysis_type)
     }
 
