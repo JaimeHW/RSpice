@@ -966,11 +966,28 @@ fn semantic_netlist_identity(netlist: &Netlist, domain: &[u8]) -> String {
     hash_field(&mut hasher, "native_bjt_junction_area_law", 13_u8);
     hash_field(&mut hasher, "title", &netlist.title);
     hash_field(&mut hasher, "elements", &netlist.elements);
-    if !netlist.ast_overlay().terminal_current_probes.is_empty() {
+    // A sweep can target one copy inside a subcircuit. These overrides
+    // are applied only after flattening, so the element AST is unchanged.
+    let overlay = netlist.ast_overlay();
+    if !overlay.flattened_dc_sources.is_empty() {
+        hash_field(
+            &mut hasher,
+            "flattened_dc_sources",
+            &overlay.flattened_dc_sources,
+        );
+    }
+    if !overlay.flattened_source_parameters.is_empty() {
+        hash_field(
+            &mut hasher,
+            "flattened_source_parameters",
+            &overlay.flattened_source_parameters,
+        );
+    }
+    if !overlay.terminal_current_probes.is_empty() {
         hash_field(
             &mut hasher,
             "terminal_current_probes",
-            &netlist.ast_overlay().terminal_current_probes,
+            &overlay.terminal_current_probes,
         );
     }
     hash_field(&mut hasher, "analyses", &netlist.analyses);
@@ -13460,6 +13477,39 @@ mod tests {
     #[test]
     fn simulation_identity_parser_requires_lowercase_blake3_hex() {
         assert_identity_requires_lowercase_blake3_hex(&"abcdef0123456789".repeat(4), "simulation");
+    }
+
+    #[test]
+    fn flattened_source_overrides_cannot_reuse_another_bias() {
+        let deck = Netlist::parse(
+            "copy\nX1 out stage\n.subckt stage x\nV1 x 0 1\n.ends\nR1 out 0 1k\n.end",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let (_, end) = engine
+            .run_tran_checkpointed_with_abort(&deck, 1e-6, 1e-7, &NoAbort)
+            .unwrap();
+        let saved = end.into_checkpoint().unwrap();
+        let mut bias = deck.clone();
+        bias.retain_flattened_dc_source("X1.V1".into(), 2.);
+        let mut field = deck;
+        field.retain_flattened_source_parameter("X1.V1".into(), "DC".into(), 2.);
+        for changed in [bias, field] {
+            assert_eq!(
+                engine
+                    .run_dc_op(&changed)
+                    .unwrap()
+                    .try_voltage_named("out")
+                    .unwrap(),
+                2.
+            );
+            let Err(error) =
+                engine.run_tran_resume_with_abort(&changed, &saved, 2e-6, 1e-7, &NoAbort)
+            else {
+                panic!("restored a 1 V checkpoint into a 2 V source");
+            };
+            assert!(error.to_string().contains("different netlist"), "{error}");
+        }
     }
 
     #[test]
