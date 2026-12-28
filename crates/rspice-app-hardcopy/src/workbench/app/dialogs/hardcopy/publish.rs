@@ -862,7 +862,7 @@ pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
                 None => {
                     parts.dialog.clear_printer();
                     parts.dialog.error = Some(
-                        "Windows did not report an available printer whose capabilities could be read."
+                        "The printing system reports no printer whose capabilities can be read."
                             .to_owned(),
                     );
                 }
@@ -1394,7 +1394,7 @@ fn poll_native_finalization(parts: &mut HardcopyParts<'_>) -> bool {
                         if *pages_accepted as usize == accepted =>
                     {
                         format!(
-                            "The Windows spooler accepted {accepted} page{} for {display_name}.",
+                            "The printing system accepted {accepted} page{} for {display_name}.",
                             if accepted == 1 { "" } else { "s" }
                         )
                     }
