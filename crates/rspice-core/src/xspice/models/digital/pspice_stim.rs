@@ -70,8 +70,10 @@ const STIM_STEP_BUDGET_SLACK: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StimOrigin {
-    /// Absolute time in seconds.
+    /// Absolute time in seconds, from the start of the current REPEAT iteration.
     Absolute,
+    /// An absolute time inside a GOTO loop, converted on its first pass.
+    GotoAbsolute,
     /// Offset from the previously executed command's time.
     Relative,
 }
@@ -83,11 +85,29 @@ struct StimTime {
 }
 
 impl StimTime {
-    fn resolve(self, current: Value) -> Value {
-        match self.origin {
-            StimOrigin::Absolute => self.seconds,
+    fn resolve(&mut self, previous: Option<Value>, start: Value) -> CmResult<Value> {
+        let current = previous.unwrap_or_default();
+        let mut next = match self.origin {
+            StimOrigin::Absolute | StimOrigin::GotoAbsolute => start + self.seconds,
             StimOrigin::Relative => current + self.seconds,
+        };
+        if !next.is_finite() {
+            return Err(stim_program_error("stimulus time overflows"));
         }
+        if previous.is_some() && next < current {
+            // A relative sum and the same absolute instant can round apart.
+            if next.next_up() < current {
+                return Err(stim_program_error(format!(
+                    "stimulus goes back in time, to {next:e} s after {current:e} s"
+                )));
+            }
+            next = current;
+        }
+        if self.origin == StimOrigin::GotoAbsolute {
+            self.origin = StimOrigin::Relative;
+            self.seconds = next - current;
+        }
+        Ok(next)
     }
 }
 
@@ -109,6 +129,18 @@ enum StimInstruction {
     Repeat { count: i64 },
     /// Close the innermost repeat block.
     EndRepeat,
+}
+
+impl StimInstruction {
+    fn time_mut(&mut self) -> Option<&mut StimTime> {
+        match self {
+            Self::Drive { time, .. }
+            | Self::Goto { time, .. }
+            | Self::Increment { time, .. }
+            | Self::Decrement { time, .. } => Some(time),
+            Self::Repeat { .. } | Self::EndRepeat => None,
+        }
+    }
 }
 
 /// One decoded value character position of the output bus.
@@ -184,6 +216,21 @@ fn decode_program(program: &str) -> CmResult<StimProgram> {
     let mut instructions = Vec::new();
     for token in tokens {
         instructions.push(decode_instruction(token, width)?);
+    }
+    // On a GOTO's first pass PSpice converts absolute times in the loop
+    // into delays from the previous command. Mark the union of the loop
+    // bodies in one backwards pass, including the jumps themselves.
+    let mut first = instructions.len();
+    for (pc, instruction) in instructions.iter_mut().enumerate().rev() {
+        if let StimInstruction::Goto { target, .. } = instruction {
+            first = first.min(*target);
+        }
+        if pc >= first
+            && let Some(time) = instruction.time_mut()
+            && time.origin == StimOrigin::Absolute
+        {
+            time.origin = StimOrigin::GotoAbsolute;
+        }
     }
     Ok(StimProgram {
         width,
@@ -391,6 +438,12 @@ fn decode_stimulus_file(text: &str, path: &str, signals: &[&str]) -> CmResult<St
             .ok_or_else(|| error(number, format!("'{time_text}' is not a time")))?
             * timescale;
         let time = if relative { previous + offset } else { offset };
+        if !time.is_finite() {
+            return Err(error(
+                number,
+                format!("stimulus time '{time_text}' overflows"),
+            ));
+        }
         if time < previous {
             return Err(error(
                 number,
@@ -530,11 +583,21 @@ struct StimRowsResource {
     rows: Arc<DSourceRows>,
 }
 
+struct RepeatFrame {
+    first: usize,
+    remaining: i64,
+    start: Value,
+}
+
 /// Expand `program` into every transition at or before `horizon`.
 ///
 /// `max_rows` bounds the table; a program that would emit more is a resource
 /// refusal, not a truncation, so a deck never silently loses stimulus.
-fn expand_program(program: &StimProgram, horizon: Value, max_rows: usize) -> CmResult<DSourceRows> {
+fn expand_program(
+    mut program: StimProgram,
+    horizon: Value,
+    max_rows: usize,
+) -> CmResult<DSourceRows> {
     let width = program.width;
     let mut rows = DSourceRows {
         width,
@@ -542,10 +605,9 @@ fn expand_program(program: &StimProgram, horizon: Value, max_rows: usize) -> CmR
         values: Vec::new(),
     };
     let mut bits = vec![StimBit::Unknown; width];
-    let mut time = 0.0;
+    let mut previous = None;
     let mut pc = 0usize;
-    let mut goto_taken = vec![0i64; program.instructions.len()];
-    let mut repeat_stack: Vec<(usize, i64)> = Vec::new();
+    let mut repeat_stack: Vec<RepeatFrame> = Vec::new();
     let budget = max_rows.saturating_add(STIM_STEP_BUDGET_SLACK);
 
     for step in 0..=budget {
@@ -555,78 +617,64 @@ fn expand_program(program: &StimProgram, horizon: Value, max_rows: usize) -> CmR
                  stop time; a loop body that advances time by zero cannot terminate",
             ));
         }
-        let Some(instruction) = program.instructions.get(pc) else {
+        let Some(instruction) = program.instructions.get_mut(pc) else {
             break;
         };
+        if let Some(at) = instruction.time_mut() {
+            let start = repeat_stack.last().map_or(0.0, |frame| frame.start);
+            let next = at.resolve(previous, start)?;
+            if next > horizon + STIM_TIME_EPSILON {
+                break;
+            }
+            previous = Some(next);
+        }
+        let time = previous.unwrap_or_default();
         match instruction {
-            StimInstruction::Drive {
-                time: at,
-                bits: pattern,
-            } => {
-                let next = at.resolve(time);
-                if next > horizon + STIM_TIME_EPSILON {
-                    break;
-                }
-                time = next;
+            StimInstruction::Drive { bits: pattern, .. } => {
                 bits.clone_from(pattern);
                 push_row(&mut rows, time, &bits, max_rows)?;
                 pc += 1;
             }
-            StimInstruction::Increment { time: at, step } => {
-                let next = at.resolve(time);
-                if next > horizon + STIM_TIME_EPSILON {
-                    break;
-                }
-                time = next;
+            StimInstruction::Increment { step, .. } => {
                 bits = stepped_bits(&bits, *step, true);
                 push_row(&mut rows, time, &bits, max_rows)?;
                 pc += 1;
             }
-            StimInstruction::Decrement { time: at, step } => {
-                let next = at.resolve(time);
-                if next > horizon + STIM_TIME_EPSILON {
-                    break;
-                }
-                time = next;
+            StimInstruction::Decrement { step, .. } => {
                 bits = stepped_bits(&bits, *step, false);
                 push_row(&mut rows, time, &bits, max_rows)?;
                 pc += 1;
             }
-            StimInstruction::Goto {
-                time: at,
-                target,
-                count,
-            } => {
-                let next = at.resolve(time);
-                if next > horizon + STIM_TIME_EPSILON {
-                    break;
-                }
-                time = next;
-                let taken = goto_taken.get_mut(pc).ok_or_else(|| {
-                    stim_program_error("stimulus GOTO counter is missing for its instruction")
-                })?;
-                if *count < 0 || *taken < *count {
-                    *taken = taken.saturating_add(1);
+            StimInstruction::Goto { target, count, .. } => {
+                if *count != 0 {
+                    if *count > 0 {
+                        *count -= 1;
+                    }
                     pc = *target;
                 } else {
                     pc += 1;
                 }
             }
             StimInstruction::Repeat { count } => {
-                repeat_stack.push((pc, *count));
                 pc += 1;
+                repeat_stack.push(RepeatFrame {
+                    first: pc,
+                    remaining: *count,
+                    start: time,
+                });
             }
             StimInstruction::EndRepeat => {
-                let (repeat_pc, remaining) = repeat_stack.pop().ok_or_else(|| {
+                let frame = repeat_stack.last_mut().ok_or_else(|| {
                     stim_program_error("stimulus ENDREPEAT has no matching REPEAT")
                 })?;
-                if remaining < 0 {
-                    repeat_stack.push((repeat_pc, remaining));
-                    pc = repeat_pc + 1;
-                } else if remaining > 1 {
-                    repeat_stack.push((repeat_pc, remaining - 1));
-                    pc = repeat_pc + 1;
+                if frame.remaining < 0 || frame.remaining > 1 {
+                    if frame.remaining > 1 {
+                        frame.remaining -= 1;
+                    }
+                    frame.start = time;
+                    pc = frame.first;
                 } else {
+                    repeat_stack.pop();
                     pc += 1;
                 }
             }
@@ -761,7 +809,7 @@ fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<DSourceRows>> {
     }
 
     let rows = Arc::new(expand_program(
-        &decode_source(ctx)?,
+        decode_source(ctx)?,
         horizon,
         stim_max_rows(ctx),
     )?);
@@ -842,7 +890,7 @@ impl CodeModel for PspiceDigitalStimulus {
         {
             return Ok(resource.rows.rows.iter().map(|row| row.time).collect());
         }
-        let rows = expand_program(&decode_source(ctx)?, horizon, stim_max_rows(ctx))?;
+        let rows = expand_program(decode_source(ctx)?, horizon, stim_max_rows(ctx))?;
         Ok(rows.rows.iter().map(|row| row.time).collect())
     }
 }
@@ -853,7 +901,7 @@ mod tests {
 
     fn expand(program: &str, horizon: Value) -> DSourceRows {
         expand_program(
-            &decode_program(program).expect("program decodes"),
+            decode_program(program).expect("program decodes"),
             horizon,
             4096,
         )
@@ -905,6 +953,49 @@ mod tests {
     fn absolute_and_relative_times_build_one_transition_table() {
         let rows = expand("W1 V:A:0.0:0 V:R:1e-8:1 V:R:1e-8:0", 1.0e-7);
         assert_rows(&rows, &[(0.0, "0"), (1.0e-8, "1"), (2.0e-8, "0")]);
+    }
+
+    #[test]
+    fn absolute_commands_advance_with_the_repeat_and_goto_iterations() {
+        let expected = [(2.0, "0"), (3.0, "1"), (5.0, "0"), (6.0, "1"), (8.0, "0")];
+        for program in [
+            "W1 V:A:2:0 P:2 V:A:1:1 V:A:3:0 E",
+            "W1 V:A:2:0 V:A:3:1 V:A:5:0 G:R:0:1:1",
+            "W1 V:A:2:0 P:2 V:A:1:1 P:1 V:A:2:0 E E",
+        ] {
+            assert_rows(&expand(program, 8.0), &expected);
+        }
+        let rows = expand("W1 V:A:0:0 V:A:1:1 V:R:1:0 G:A:3:1:1", 6.0);
+        assert_rows(
+            &rows,
+            &[(0.0, "0"), (1.0, "1"), (2.0, "0"), (4.0, "1"), (5.0, "0")],
+        );
+    }
+
+    #[test]
+    fn invalid_command_times_are_refused_before_playback() {
+        for (program, reason) in [
+            ("W1 V:A:3:1 V:A:1:0", "back in time"),
+            ("W1 V:A:3:1 G:A:2:0:1", "back in time"),
+            ("W1 V:A:1e308:1 V:R:1e308:0", "overflows"),
+        ] {
+            let error =
+                expand_program(decode_program(program).unwrap(), Value::MAX, 8).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        let rows = expand("W1 V:A:-1:0 V:A:0.1:1 V:R:0.2:0 V:A:0.3:1", 1.0);
+        assert_eq!(rows.rows[2].time, rows.rows[3].time);
+        let error = decode_stimulus_file(
+            "TIMESCALE=10\nout\n\n0 0\n1e308 1\n",
+            "clock.stim",
+            &["out"],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains("'clock.stim' line 5") && error.contains("overflows"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -972,7 +1063,7 @@ mod tests {
     #[test]
     fn a_loop_that_never_advances_time_is_refused_not_hung() {
         let error = expand_program(
-            &decode_program("W1 V:A:0.0:0 G:R:0.0:0:-1").expect("program decodes"),
+            decode_program("W1 V:A:0.0:0 G:R:0.0:0:-1").expect("program decodes"),
             1.0e-6,
             8,
         )
@@ -989,7 +1080,7 @@ mod tests {
     #[test]
     fn row_budget_refuses_rather_than_truncates() {
         let error = expand_program(
-            &decode_program("W1 V:A:0.0:0 V:R:1e-9:1 G:R:0.0:1:-1").expect("program decodes"),
+            decode_program("W1 V:A:0.0:0 V:R:1e-9:1 G:R:0.0:1:-1").expect("program decodes"),
             1.0,
             4,
         )
