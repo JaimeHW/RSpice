@@ -147,10 +147,10 @@ impl LongSum {
         self.0[3] += term;
     }
 
-    /// Subtract `(a_hi + a_lo) * x` without rounding a product.
+    /// Subtract `a * x` without rounding a product.
     #[inline(always)]
-    fn subtract_product<const FMA: bool>(&mut self, a: (Value, Value), x: Wide) {
-        for (a, x) in [(a.0, x.hi), (a.0, x.lo), (a.1, x.hi), (a.1, x.lo)] {
+    fn subtract_product<const FMA: bool>(&mut self, a: Wide, x: Wide) {
+        for (a, x) in [(a.hi, x.hi), (a.hi, x.lo), (a.lo, x.hi), (a.lo, x.lo)] {
             let (product, error) = two_product::<FMA>(-a, x);
             self.add(product);
             self.add(error);
@@ -383,7 +383,7 @@ impl ExtendedLu {
     #[inline(always)]
     fn find_residual<const FMA: bool>(
         &mut self,
-        (values, values_lo): (&[Value], &[Value]),
+        sums: (&[Value], &[Value]),
         rhs: &[Value],
         scale: Value,
         side: Side,
@@ -396,9 +396,8 @@ impl ExtendedLu {
         for (column, span) in self.col_ptr.windows(2).enumerate() {
             for index in span[0]..span[1] {
                 let (equation, unknown) = side.of(self.rows[index] as usize, column);
-                let lo = values_lo.get(index).copied().unwrap_or(0.0);
                 self.sums[equation]
-                    .subtract_product::<FMA>((values[index], lo), self.answer[unknown]);
+                    .subtract_product::<FMA>(Wide::of_sum(sums, index), self.answer[unknown]);
             }
         }
         for (residual, sum) in self.residual.iter_mut().zip(&self.sums) {
