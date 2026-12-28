@@ -670,14 +670,21 @@ pub(super) fn due_stimulus_edges(
 /// one last emitted, and the next row ahead of its time, so it lands on its
 /// own instant. Before the first row the outputs are unknown. The cursors
 /// are not committed during a probe that may be rolled back. Returns the
-/// row this pass newly scheduled, if any.
+/// row this pass newly scheduled, if any. A replacement stimulus starts
+/// with fresh cursors even if the new table has the same row numbers.
 pub(super) fn d_source_play_rows(
     ctx: &mut CmContext,
     rows: &DSourceRows,
-    width: usize,
+    replaced: bool,
 ) -> CmResult<Option<usize>> {
-    let emitted_row = ctx.int_state(D_SOURCE_EMITTED_ROW);
-    let scheduled_row = ctx.int_state(D_SOURCE_SCHEDULED_ROW);
+    let (emitted_row, scheduled_row) = if replaced {
+        (D_SOURCE_NO_ROW, D_SOURCE_NO_ROW)
+    } else {
+        (
+            ctx.int_state(D_SOURCE_EMITTED_ROW),
+            ctx.int_state(D_SOURCE_SCHEDULED_ROW),
+        )
+    };
     let (active_idx, next_idx) = d_source_row_indices(&rows.rows, ctx, emitted_row);
     let origin = ctx.stimulus_time_origin();
 
@@ -688,13 +695,18 @@ pub(super) fn d_source_play_rows(
                 if edge as i64 != scheduled_row
                     || ctx.evaluation_phase() == EvaluationPhase::RollbackableProbe
                 {
-                    d_source_set_output(ctx, rows.row_values(edge), rows.rows[edge].time - origin);
+                    let mut at = rows.rows[edge].time;
+                    if replaced {
+                        // The new source cannot rewrite an accepted interval.
+                        at = at.max(ctx.time);
+                    }
+                    d_source_set_output(ctx, rows.row_values(edge), at - origin);
                 }
             }
             d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, idx as i64);
         }
     } else if emitted_row != D_SOURCE_BEFORE_FIRST_ROW {
-        d_source_set_unknown_output(ctx, width)?;
+        d_source_set_unknown_output(ctx, rows.width)?;
         d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, D_SOURCE_BEFORE_FIRST_ROW);
     }
 
@@ -706,7 +718,7 @@ pub(super) fn d_source_play_rows(
             d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, idx as i64);
             scheduled = Some(idx);
         }
-    } else if scheduled_row != D_SOURCE_NO_ROW {
+    } else if replaced || scheduled_row != D_SOURCE_NO_ROW {
         d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
     }
     Ok(scheduled)
@@ -829,7 +841,7 @@ impl CodeModel for DigitalSource {
             d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
             return Ok(());
         }
-        d_source_play_rows(ctx, &rows, width)?;
+        d_source_play_rows(ctx, &rows, false)?;
         Ok(())
     }
 
@@ -2672,20 +2684,20 @@ mod tests {
         ctx.set_port_width("out", 1);
         ctx.coincidence = 2.0;
         DigitalSource.init(&mut ctx).unwrap();
-        assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), Some(0));
+        assert_eq!(d_source_play_rows(&mut ctx, &rows, false).unwrap(), Some(0));
         assert_eq!(ctx.take_pending_events().len(), 2);
         let mut late = ctx.clone();
         late.time = 15.0;
-        assert_eq!(d_source_play_rows(&mut late, &rows, 1).unwrap(), None);
+        assert_eq!(d_source_play_rows(&mut late, &rows, false).unwrap(), None);
         let events = late.take_pending_events();
         let times: Vec<_> = events.iter().map(|event| late.time + event.delay).collect();
         assert_eq!(times, [11.0, 12.0, 13.0, 14.0]);
         ctx.time = 10.0;
-        assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), Some(3));
+        assert_eq!(d_source_play_rows(&mut ctx, &rows, false).unwrap(), Some(3));
         let events = ctx.take_pending_events();
         let times: Vec<_> = events.iter().map(|event| ctx.time + event.delay).collect();
         assert_eq!(times, [11.0, 12.0, 13.0]);
-        assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), None);
+        assert_eq!(d_source_play_rows(&mut ctx, &rows, false).unwrap(), None);
         assert!(ctx.take_pending_events().is_empty());
     }
 

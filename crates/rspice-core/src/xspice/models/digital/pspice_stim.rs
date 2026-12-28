@@ -633,9 +633,27 @@ fn transition_state(state: char) -> String {
 
 #[derive(Debug)]
 struct StimRowsResource {
-    program: String,
-    horizon: Value,
+    key: StimRowsKey,
     rows: Arc<DSourceRows>,
+}
+
+#[derive(Debug, PartialEq)]
+struct StimRowsKey {
+    source: StimSource,
+    width: usize,
+    horizon: Value,
+    max_values: usize,
+    max_bytes: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum StimSource {
+    Program(u64),
+    File {
+        path: u64,
+        signals: u64,
+        stamp: Option<data_file::DataFileStamp>,
+    },
 }
 
 struct RepeatFrame {
@@ -822,11 +840,6 @@ fn stim_program_param(ctx: &CmContext) -> &str {
     ctx.string_param(STIM_PROGRAM_PARAM).unwrap_or("")
 }
 
-/// Row budget for one instance, derived from the engine's resource policy.
-fn stim_max_rows(ctx: &CmContext) -> usize {
-    ctx.resource_limits().max_external_data_values
-}
-
 /// Expansion horizon.
 ///
 /// Outside `.tran` there is no future to expand into: only the transitions at
@@ -839,21 +852,31 @@ fn stim_file_param(ctx: &CmContext) -> &str {
     ctx.string_param(STIM_FILE_PARAM).unwrap_or("").trim()
 }
 
-/// What the instance replays, as the row cache knows it: its compiled
-/// program, or its stimulus file and the signals it takes from it.
-fn stim_source_key(ctx: &CmContext) -> String {
-    match stim_file_param(ctx) {
-        "" => stim_program_param(ctx).to_string(),
-        file => format!(
-            "{file}\n{}",
-            ctx.string_param(STIM_SIGNALS_PARAM).unwrap_or("")
-        ),
+/// Parameter revisions travel with the context and its resources. Checking
+/// them avoids copying and comparing the whole program on every evaluation.
+fn stim_rows_key(ctx: &CmContext) -> StimRowsKey {
+    let limits = ctx.resource_limits();
+    let revision = |name| ctx.string_param_revision(name).unwrap_or(0);
+    let source = match stim_file_param(ctx) {
+        "" => StimSource::Program(revision(STIM_PROGRAM_PARAM)),
+        file => StimSource::File {
+            path: revision(STIM_FILE_PARAM),
+            signals: revision(STIM_SIGNALS_PARAM),
+            stamp: data_file::virtual_data_file_stamp(file),
+        },
+    };
+    StimRowsKey {
+        source,
+        width: ctx.port_width("out"),
+        horizon: stim_horizon(ctx),
+        max_values: limits.max_external_data_values,
+        max_bytes: limits.max_external_data_bytes,
     }
 }
 
 /// The program the instance replays: its stimulus file's, when it names
 /// one, else its compiled `stim_program`.
-fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
+fn decode_source(ctx: &CmContext) -> CmResult<(StimProgram, Option<data_file::DataFileStamp>)> {
     let check_width = |width: usize| {
         let connected = ctx.port_width("out");
         if width != connected {
@@ -867,7 +890,7 @@ fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
     if file.is_empty() {
         let program = decode_program(stim_program_param(ctx))?;
         check_width(program.width)?;
-        return Ok(program);
+        return Ok((program, None));
     }
     let signals: Vec<&str> = ctx
         .string_param(STIM_SIGNALS_PARAM)
@@ -875,41 +898,49 @@ fn decode_source(ctx: &CmContext) -> CmResult<StimProgram> {
         .split_whitespace()
         .collect();
     check_width(signals.len())?;
-    let text =
-        data_file::read_to_string_limited(file, ctx.resource_limits().max_external_data_bytes)
-            .map_err(|error| stim_file_error(format!("cannot read '{file}': {error}")))?;
-    decode_stimulus_file(
+    let (text, stamp) = data_file::read_to_string_with_stamp_limited(
+        file,
+        ctx.resource_limits().max_external_data_bytes,
+    )
+    .map_err(|error| stim_file_error(format!("cannot read '{file}': {error}")))?;
+    let program = decode_stimulus_file(
         &text,
         file,
         &signals,
         ctx.resource_limits().max_external_data_values,
-    )
+    )?;
+    Ok((program, data_file::loaded_virtual_data_file_stamp(stamp)))
 }
 
-fn load_rows(ctx: &mut CmContext) -> CmResult<Arc<DSourceRows>> {
-    let program = stim_source_key(ctx);
-    let horizon = stim_horizon(ctx);
-    if let Some(resource) = ctx.resource::<StimRowsResource>(STIM_ROWS_RESOURCE)
-        && resource.program == program
-        && resource.horizon == horizon
+fn load_rows(ctx: &mut CmContext) -> CmResult<(Arc<DSourceRows>, bool)> {
+    let mut key = stim_rows_key(ctx);
+    let cached = ctx.resource::<StimRowsResource>(STIM_ROWS_RESOURCE);
+    if let Some(resource) = &cached
+        && resource.key == key
     {
-        return Ok(resource.rows.clone());
+        return Ok((resource.rows.clone(), false));
     }
 
-    let rows = Arc::new(expand_program(
-        decode_source(ctx)?,
-        horizon,
-        stim_max_rows(ctx),
-    )?);
-    ctx.set_resource(
-        STIM_ROWS_RESOURCE,
-        Arc::new(StimRowsResource {
-            program,
-            horizon,
-            rows: rows.clone(),
-        }),
-    );
-    Ok(rows)
+    let (program, loaded_stamp) = decode_source(ctx)?;
+    if let StimSource::File { stamp, .. } = &mut key.source {
+        // The registered file may have changed between lookup and read.
+        *stamp = loaded_stamp;
+    }
+    let rows = Arc::new(expand_program(program, key.horizon, key.max_values)?);
+    let replaced =
+        cached.is_some_and(|old| old.key.source != key.source || old.key.width != key.width);
+    // A probe leaves the accepted cursors in place. Keep their source
+    // identity until the evaluation that actually replaces them.
+    if !replaced || ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
+        ctx.set_resource(
+            STIM_ROWS_RESOURCE,
+            Arc::new(StimRowsResource {
+                key,
+                rows: rows.clone(),
+            }),
+        );
+    }
+    Ok((rows, replaced))
 }
 
 impl CodeModel for PspiceDigitalStimulus {
@@ -955,8 +986,8 @@ impl CodeModel for PspiceDigitalStimulus {
     /// The rows play as d_source's do; `transient_breakpoints` publishes
     /// their times.
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let rows = load_rows(ctx)?;
-        let scheduled = d_source_play_rows(ctx, &rows, rows.width)?;
+        let (rows, replaced) = load_rows(ctx)?;
+        let scheduled = d_source_play_rows(ctx, &rows, replaced)?;
         // Asking for the breakpoint as well as publishing it through
         // `transient_breakpoints` keeps the stimulus correct even if the
         // breakpoint pass ever runs without a known stop time. Doing it here
@@ -971,14 +1002,13 @@ impl CodeModel for PspiceDigitalStimulus {
     }
 
     fn transient_breakpoints(&self, ctx: &CmContext) -> CmResult<Vec<Value>> {
-        let horizon = stim_horizon(ctx);
+        let key = stim_rows_key(ctx);
         if let Some(resource) = ctx.resource::<StimRowsResource>(STIM_ROWS_RESOURCE)
-            && resource.program == stim_source_key(ctx)
-            && resource.horizon == horizon
+            && resource.key == key
         {
             return Ok(resource.rows.rows.iter().map(|row| row.time).collect());
         }
-        let rows = expand_program(decode_source(ctx)?, horizon, stim_max_rows(ctx))?;
+        let rows = expand_program(decode_source(ctx)?.0, key.horizon, key.max_values)?;
         Ok(rows.rows.iter().map(|row| row.time).collect())
     }
 }
@@ -1211,7 +1241,7 @@ mod tests {
         let mut limits = ctx.resource_limits();
         limits.max_external_data_values = 0;
         ctx.set_resource_limits(limits);
-        assert_eq!(stim_max_rows(&ctx), 0);
+        assert_eq!(stim_rows_key(&ctx).max_values, 0);
         assert!(expand_program(decode_program("W1 V:A:0:0").unwrap(), 1.0, 0).is_err());
     }
 
@@ -1275,6 +1305,67 @@ mod tests {
     }
 
     #[test]
+    fn stimulus_cache_follows_cloned_parameters_and_committed_cursors() {
+        let model = PspiceDigitalStimulus;
+        let mut ctx = CmContext::new();
+        ctx.set_port_width("out", 1);
+        ctx.set_string_param(STIM_PROGRAM_PARAM, "W1 V:A:0:0");
+        model.init(&mut ctx).unwrap();
+        model.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.take_pending_events()[0].values, [DigitalValue::zero()]);
+
+        let mut changed = ctx.clone();
+        changed.time = 2.0;
+        changed.set_string_param(STIM_PROGRAM_PARAM, "W1 V:A:0:1");
+        for phase in [
+            EvaluationPhase::RollbackableProbe,
+            EvaluationPhase::AcceptedStep,
+        ] {
+            changed.set_evaluation_phase(phase);
+            model.evaluate(&mut changed).unwrap();
+            let events = changed.take_pending_events();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].values, [DigitalValue::one()]);
+            assert_eq!(events[0].delay, 0.0);
+        }
+        for context in [&mut ctx, &mut changed] {
+            model.evaluate(context).unwrap();
+            assert!(context.take_pending_events().is_empty());
+        }
+        ctx.set_port_width("out", 2);
+        let mut limits = changed.resource_limits();
+        limits.max_external_data_values = 0;
+        changed.set_resource_limits(limits);
+        for context in [&mut ctx, &mut changed] {
+            assert!(model.transient_breakpoints(context).is_err());
+            assert!(model.evaluate(context).is_err());
+        }
+    }
+
+    #[test]
+    fn cached_file_rows_follow_registered_replacements_and_byte_limits() {
+        let _guard = data_file::test_registry_guard();
+        let file = "virtual://pspice/fstim-reload";
+        let model = PspiceDigitalStimulus;
+        let mut ctx = CmContext::new();
+        ctx.set_port_width("out", 1);
+        ctx.set_string_param(STIM_FILE_PARAM, file);
+        ctx.set_string_param(STIM_SIGNALS_PARAM, "clk");
+        model.init(&mut ctx).unwrap();
+        for (bit, expected) in [("0", DigitalValue::zero()), ("1", DigitalValue::one())] {
+            data_file::register_data_file(file, format!("clk\n\n0 {bit}\n")).unwrap();
+            model.evaluate(&mut ctx).unwrap();
+            assert_eq!(ctx.take_pending_events()[0].values, [expected]);
+        }
+        let mut limits = ctx.resource_limits();
+        limits.max_external_data_bytes = 1;
+        ctx.set_resource_limits(limits);
+        assert!(model.transient_breakpoints(&ctx).is_err());
+        assert!(model.evaluate(&mut ctx).is_err());
+        data_file::unregister_data_file(file).unwrap();
+    }
+
+    #[test]
     fn direct_stimulus_cards_must_match_the_output_connections() {
         let mut ctx = CmContext::new();
         ctx.set_string_param(STIM_PROGRAM_PARAM, "W2 V:A:0:10");
@@ -1287,7 +1378,7 @@ mod tests {
             );
         }
         ctx.set_port_width("out", 2);
-        assert_eq!(decode_source(&ctx).unwrap().width, 2);
+        assert_eq!(decode_source(&ctx).unwrap().0.width, 2);
         ctx.set_string_param(STIM_FILE_PARAM, "unused.stim");
         ctx.set_string_param(STIM_SIGNALS_PARAM, "clk");
         let error = decode_source(&ctx).unwrap_err().to_string();
