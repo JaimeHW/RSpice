@@ -1046,29 +1046,28 @@ pub(super) fn follows_row(
     follower: &FollowerOf,
     editable: bool,
 ) {
-    let (value, problem, action) = match follower {
-        FollowerOf::Stimulus(name) => (name.as_str(), None, "Make local copy"),
-        FollowerOf::Deleted => (
-            "deleted stimulus",
-            Some(Problem::Failure),
-            "Make local copy",
-        ),
+    let (value, problem) = match follower {
+        FollowerOf::Stimulus(name) => (name.as_str(), None),
+        FollowerOf::Deleted => ("deleted stimulus", Some(Problem::Failure)),
     };
-    // The name gets the whole value column, and the action its own row
-    // under it: beside it, a stimulus's name was cut to a few letters.
-    property_row_problem(ui, "Follows", value, problem);
     if !editable {
+        property_row_problem(ui, "Follows", value, problem);
         return;
     }
     let refusal = cx.model.source_edit_refusal();
-    let pressed = rspice_ui_kit::panels::property_row_actions(
+    let pressed = rspice_ui_kit::panels::property_row_action(
         ui,
-        "",
-        "",
-        vec![Button::new(action).unavailable(refusal)],
+        "Follows",
+        value,
+        problem,
+        crate::workbench::design_system::PropertyRowAction {
+            icon: crate::workbench::design_system::WorkbenchIcon::Unlink,
+            label: "Make local copy",
+            enabled: refusal.is_none(),
+            disabled_reason: refusal,
+        },
     )
-    .first()
-    .is_some_and(egui::Response::clicked);
+    .clicked();
     if pressed && commit_pending_inspector_edit(cx.model, cx.wb) {
         match cx.model.make_local_copies(ids) {
             Ok(line) => {

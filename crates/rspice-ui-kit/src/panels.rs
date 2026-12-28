@@ -195,6 +195,9 @@ pub enum WorkbenchIcon {
     Distribution,
     /// An optimization: a valley with its lowest point marked.
     Optimum,
+    /// Stop following a shared definition: the two halves of a link, apart,
+    /// and the stroke between them.
+    Unlink,
 }
 
 /// The kit's status marks, under the name every workbench surface already
@@ -883,6 +886,21 @@ impl WorkbenchIcon {
                     stroke,
                 ));
                 painter.circle_filled(p(14.0, 17.0), 2.2 * scale, color);
+            }
+            Self::Unlink => {
+                let half = |x: f32, open: f32, toward: f32| {
+                    let bend = (0..=12).map(|step| {
+                        let turn = std::f32::consts::PI * step as f32 / 12.0;
+                        (x + 4.0 * toward * turn.sin(), 12.0 - 4.0 * turn.cos())
+                    });
+                    std::iter::once((open, 8.0))
+                        .chain(bend)
+                        .chain(std::iter::once((open, 16.0)))
+                        .collect::<Vec<_>>()
+                };
+                line(&half(8.0, 9.5, -1.0));
+                line(&half(16.0, 14.5, 1.0));
+                line(&[(9.5, 19.0), (14.5, 5.0)]);
             }
             Self::Star | Self::StarFilled => {
                 let points = STAR_POINTS.map(|(x, y)| p(x, y)).to_vec();
@@ -2513,6 +2531,61 @@ pub struct PropertyRowAction<'a> {
     pub label: &'a str,
     pub enabled: bool,
     pub disabled_reason: Option<&'a str>,
+}
+
+/// A read-only value with one action on it at the field's trailing edge: the
+/// value stands in the text column, cut at its end where the button leaves it
+/// no room, and marked where it carries a problem.
+pub fn property_row_action(
+    ui: &mut Ui,
+    label: &str,
+    value: &str,
+    problem: Option<Problem>,
+    action: PropertyRowAction<'_>,
+) -> Response {
+    let t = Tokens::get(ui.ctx());
+    let (slot, _) = field_slot(ui, None, Sense::hover());
+    row_label(ui, slot.label, label);
+    let field = slot.field();
+    let button = Rect::from_min_max(
+        Pos2::new(field.right() - field.height(), field.top()),
+        field.max,
+    );
+    let mut left = slot.value.left();
+    if let Some(problem) = problem {
+        let mark = Rect::from_min_size(
+            Pos2::new(left, slot.value.center().y - PROBLEM_MARK_SIDE * 0.5),
+            Vec2::splat(PROBLEM_MARK_SIDE),
+        );
+        paint_problem_mark(ui.painter(), mark, problem);
+        left += PROBLEM_MARK_ADVANCE;
+    }
+    let font = value_face(value);
+    let shown = elide_text(ui, value, &font, (button.left() - 4.0 - left).max(1.0));
+    let galley = ui.painter().layout_no_wrap(shown, font, t.color.text);
+    let at = Pos2::new(left, slot.value.center().y - galley.size().y * 0.5);
+    let words = ui.interact(
+        Rect::from_min_size(at, galley.size()),
+        ui.id().with(("property-row-value", label)),
+        Sense::hover(),
+    );
+    ui.painter().galley(at, galley, t.color.text);
+    ui.ctx().accesskit_node_builder(words.id, |node| {
+        node.set_role(egui::accesskit::Role::Label);
+        node.set_label(format!("{label}: {value}"));
+        if let Some(problem) = problem {
+            node.set_description(problem.announcement());
+        }
+    });
+    let _ = words.on_hover_text(value);
+    let response = bordered_icon_button(
+        ui,
+        button,
+        ui.id().with(("property-row-action", label, action.label)),
+        action,
+    );
+    slot.close(ui);
+    response
 }
 
 /// Editable property row with one compact trailing action. The action owns
