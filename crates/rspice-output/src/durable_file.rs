@@ -467,7 +467,7 @@ where
         if let Some(permissions) = predecessor_permissions.as_ref() {
             file.set_permissions(permissions.clone()).map_err(E::from)?;
         }
-        file.sync_all().map_err(E::from)?;
+        sync_file(&file).map_err(E::from)?;
         Ok(())
     })();
     drop(file);
@@ -626,7 +626,7 @@ fn compare_exchange_impl(
         if let Some(permissions) = predecessor_permissions.as_ref() {
             file.set_permissions(permissions.clone())?;
         }
-        file.sync_all()?;
+        sync_file(&file)?;
         Ok(hasher.finalize().into())
     })();
     drop(file);
@@ -1177,7 +1177,7 @@ fn publish_new_bytes_impl(path: &Path, bytes: &[u8], owner_only: bool) -> io::Re
 
             file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
         }
-        file.sync_all()
+        sync_file(&file)
     })();
     #[cfg(not(unix))]
     let _ = owner_only;
@@ -1245,6 +1245,18 @@ pub fn remove_published(path: &Path) -> Result<(), CompareExchangeError> {
         sync_parent_of(path)?;
     }
     Ok(())
+}
+
+/// Flush `file` to its disk. macOS asks the disk to empty its cache as well,
+/// which a network folder refuses; it is then flushed as every file system
+/// can.
+fn sync_file(file: &File) -> io::Result<()> {
+    let flushed = file.sync_all();
+    #[cfg(target_os = "macos")]
+    if flushed.as_ref().is_err_and(is_refusal) {
+        return rustix::fs::fsync(file).map_err(io::Error::from);
+    }
+    flushed
 }
 
 /// Persist a successful metadata-only transaction such as recovery deletion.
@@ -1361,7 +1373,7 @@ fn complete_open_lease(file: &mut File, target_binding: [u8; 32]) -> io::Result<
     }
     file.seek(std::io::SeekFrom::Start(0))?;
     file.write_all(&encode_lease_header(target_binding, Uuid::new_v4()))?;
-    file.sync_all()
+    sync_file(file)
 }
 
 fn validate_open_lease(path: &Path, file: &mut File, target_binding: [u8; 32]) -> io::Result<()> {

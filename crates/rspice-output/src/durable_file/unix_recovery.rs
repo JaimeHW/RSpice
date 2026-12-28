@@ -598,13 +598,18 @@ fn renamed_by_flag(
         renameat_with(CWD, from, CWD, to, flag)
     };
     match renamed {
-        Err(refusal)
-            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&refusal) =>
-        {
-            None
-        }
+        Err(error) if is_refusal(&error.into()) => None,
         renamed => Some(renamed.map_err(io::Error::from)),
     }
+}
+
+/// Whether a file system answered that it has no such operation.
+#[cfg(unix)]
+pub(super) fn is_refusal(error: &io::Error) -> bool {
+    use rustix::io::Errno;
+    Errno::from_io_error(error).is_some_and(|errno| {
+        [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&errno)
+    })
 }
 
 /// What the disk a test writes to can do.
@@ -718,7 +723,7 @@ fn keep_under_second_name(file: &Path, name: &Path) -> io::Result<()> {
         .metadata()
         .and_then(|metadata| copy.set_permissions(metadata.permissions()))
         .and_then(|()| io::copy(&mut source, &mut copy))
-        .and_then(|_| copy.sync_all());
+        .and_then(|_| sync_file(&copy));
     drop(copy);
     if copied.is_err() {
         let _ = std::fs::remove_file(name);
@@ -742,7 +747,12 @@ fn finish_interrupted_exchange(target: &Path, backup: &Path) -> io::Result<()> {
     sync_parent_of(target)
 }
 
+/// Flush a folder's names to its disk. A file system that has no flush for a
+/// folder writes them in its own time.
 #[cfg(unix)]
 pub(super) fn sync_parent_directory(parent: &Path) -> io::Result<()> {
-    File::open(parent)?.sync_all()
+    match sync_file(&File::open(parent)?) {
+        Err(error) if is_refusal(&error) => Ok(()),
+        synced => synced,
+    }
 }

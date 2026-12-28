@@ -325,7 +325,7 @@ pub(super) fn install_recovery_bundle(
         }
         seal_file_image(staged, &mut file, successor_len, successor_digest)?;
         file.flush()?;
-        file.sync_all()
+        sync_file(&file)
     })();
     drop(file);
     if let Err(error) = sealed {
@@ -434,7 +434,7 @@ pub(super) fn append_windows_recovery_resolution(
         file.seek(std::io::SeekFrom::Start(payload_end))?;
         file.write_all(&trailer)?;
         file.flush()?;
-        file.sync_all()
+        sync_file(&file)
     })();
     if let Err(error) = write_result {
         return Err(PublicationFailure::Uncertain {
