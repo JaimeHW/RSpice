@@ -3647,7 +3647,11 @@ impl SemanticAnalyzer {
     }
 
     fn is_modport_input(&mut self, name: &SmolStr, span: Span) -> bool {
-        let Some(path) = self.modport_inputs.as_ref().and_then(|inputs| inputs.get(name)) else {
+        let Some(path) = self
+            .modport_inputs
+            .as_ref()
+            .and_then(|inputs| inputs.get(name))
+        else {
             return false;
         };
         self.record_error_at(

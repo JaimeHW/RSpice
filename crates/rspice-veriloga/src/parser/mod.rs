@@ -16,8 +16,8 @@ mod bits;
 mod config;
 mod digital;
 mod digital_routines;
-mod foreach;
 mod enums;
+mod foreach;
 mod gate_arrays;
 mod generate;
 mod hierarchical_names;
@@ -30,8 +30,8 @@ mod port_mappings;
 mod scope_rules;
 mod specify;
 mod time_declarations;
-mod typedefs;
 mod type_parameters;
+mod typedefs;
 mod udp;
 
 pub(crate) use config::WORK_LIBRARY;
@@ -1077,9 +1077,9 @@ impl<'a> Parser<'a> {
             module.queries_bits = self.tokens[first_token..self.pos].iter().any(|token| {
                 (token.kind == TokenKind::SvReserved && token.text.as_deref() == Some("foreach"))
                     || token.kind == TokenKind::SystemIdentifier
-                    && token.text.as_deref().is_some_and(|name| {
-                        name == "$bits" || ArrayQuery::from_name(name).is_some()
-                    })
+                        && token.text.as_deref().is_some_and(|name| {
+                            name == "$bits" || ArrayQuery::from_name(name).is_some()
+                        })
             });
         }
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);

@@ -1003,7 +1003,8 @@ impl SemanticAnalyzer {
             .count();
         let hierarchical = source.items.iter().any(|item| match item {
             Item::Module(module) | Item::ConnectModule(module) => {
-                !module.pending_hierarchical_references.is_empty() || !module.interface_ports.is_empty()
+                !module.pending_hierarchical_references.is_empty()
+                    || !module.interface_ports.is_empty()
             }
             _ => false,
         });

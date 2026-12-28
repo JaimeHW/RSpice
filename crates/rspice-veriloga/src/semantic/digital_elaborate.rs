@@ -1617,12 +1617,16 @@ impl ConnectionForm<'_> {
             Self::Net(id) => (&id.name, id.span),
             Self::Select { name, span, .. } => (*name, *span),
             Self::Concat(parts, _) => {
-                return parts.iter().try_for_each(|part| part.check_modport_destination(inputs));
+                return parts
+                    .iter()
+                    .try_for_each(|part| part.check_modport_destination(inputs));
             }
         };
         if let Some(path) = inputs.get(symbol) {
             return Err(semantic_error(
-                SemanticErrorKind::InvalidContribution(format!("modport input `{path}` is read-only")),
+                SemanticErrorKind::InvalidContribution(format!(
+                    "modport input `{path}` is read-only"
+                )),
                 span,
             ));
         }

@@ -296,12 +296,10 @@ impl MixedSignalHost {
         let range = if real {
             None
         } else {
-            signal
-                .bounds
-                .or_else(|| {
-                    (signal.width > 1 || signal.sv_layout.is_some())
-                        .then(|| (i64::from(signal.width) - 1, 0))
-                })
+            signal.bounds.or_else(|| {
+                (signal.width > 1 || signal.sv_layout.is_some())
+                    .then(|| (i64::from(signal.width) - 1, 0))
+            })
         };
         HdlVariable {
             signal: signal.id,

@@ -469,7 +469,11 @@ impl BusLane {
         let word = bus_word(codes, radix);
         Some(super::LaneReadout {
             fallback: word.fallback(),
-            text: match self.symbols.as_ref().and_then(|symbols| symbols.name(codes)) {
+            text: match self
+                .symbols
+                .as_ref()
+                .and_then(|symbols| symbols.name(codes))
+            {
                 Some(name) => format!("{name} ({})", word.text()),
                 None => word.into_text(),
             },

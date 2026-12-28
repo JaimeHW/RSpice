@@ -6,7 +6,10 @@ impl Resolver {
     fn new(sources: Sources, mut root: Module, selected: bool) -> CompileResult<Self> {
         if let Some(port) = root.interface_ports.first() {
             return Err(invalid(
-                format!("interface port `{}` needs a concrete instance in a parent module", port.name),
+                format!(
+                    "interface port `{}` needs a concrete instance in a parent module",
+                    port.name
+                ),
                 port.span,
             ));
         }

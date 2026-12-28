@@ -437,8 +437,10 @@ endmodule"#,
         )
         .expect("a transient");
     let wire = serde_json::to_string(&WorkerSimulationResult::try_from(result).unwrap()).unwrap();
-    let result = SimulationResult::from(serde_json::from_str::<WorkerSimulationResult>(&wire).unwrap());
-    let analysis = crate::result_conversion::convert(result, AnalysisType::Transient, "words", || 0.0);
+    let result =
+        SimulationResult::from(serde_json::from_str::<WorkerSimulationResult>(&wire).unwrap());
+    let analysis =
+        crate::result_conversion::convert(result, AnalysisType::Transient, "words", || 0.0);
     let Some(AnalysisResultPayload::TransientEvents {
         digital_buses,
         digital_traces,

@@ -947,7 +947,10 @@ impl Resolver {
             // Following sibling interfaces is recursive even at one lexical
             // depth. Bound that chain just like nested instance references.
             super::digital_elaborate::check_hierarchy_capacity(
-                self.building.len(), self.frames.len(), &path, span,
+                self.building.len(),
+                self.frames.len(),
+                &path,
+                span,
             )?;
             self.connect_interfaces(parent, ordinal, &child)?
         };

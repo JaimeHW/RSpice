@@ -31,10 +31,10 @@ use std::collections::BTreeMap;
 
 #[path = "digital_process_execution/array_ports.rs"]
 mod array_ports;
-#[path = "digital_process_execution/interfaces.rs"]
-mod interfaces;
 #[path = "digital_process_execution/checkpoint.rs"]
 mod checkpoint;
+#[path = "digital_process_execution/interfaces.rs"]
+mod interfaces;
 #[path = "digital_process_execution/overrides.rs"]
 mod overrides;
 #[path = "digital_process_execution/routines.rs"]

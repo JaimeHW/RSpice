@@ -27,8 +27,8 @@
 pub(crate) mod aggregates;
 mod functions;
 mod nettypes;
-mod typedefs;
 pub(crate) mod type_parameters;
+mod typedefs;
 
 use crate::ast::*;
 use crate::error::{SemanticError, SemanticErrorKind};

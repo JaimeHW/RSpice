@@ -2911,10 +2911,8 @@ pub enum NamedPortSyntax {
 }
 
 pub(crate) type ModportInputs = std::collections::BTreeMap<SmolStr, SmolStr>;
-pub(crate) type Modports = std::collections::BTreeMap<
-    SmolStr,
-    std::collections::BTreeMap<SmolStr, (PortDirection, Span)>,
->;
+pub(crate) type Modports =
+    std::collections::BTreeMap<SmolStr, std::collections::BTreeMap<SmolStr, (PortDirection, Span)>>;
 
 /// A reference to an interface instance. `position` counts all the authored
 /// ports, including ordinary terminals. A generic port has no named type.

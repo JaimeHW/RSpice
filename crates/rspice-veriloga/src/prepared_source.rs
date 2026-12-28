@@ -443,7 +443,9 @@ impl PreparedRuntimeSource {
             .items
             .iter()
             .filter_map(|item| match item {
-                crate::ast::Item::Module(module) if !module.is_interface => Some(module.name.as_str()),
+                crate::ast::Item::Module(module) if !module.is_interface => {
+                    Some(module.name.as_str())
+                }
                 _ => None,
             })
     }
