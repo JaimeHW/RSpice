@@ -13,7 +13,7 @@ use rspice_simulation_contract::design_names::DesignNameKind;
 use crate::simulation::config::{FFT_WINDOWS, fft_point_counts, window_keyword};
 use crate::simulation::plan::FftDraft;
 
-use crate::quantity::{QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale};
+use crate::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 
 use super::{FormNames, design_name_row, field_advisory, hinted_quantity_input_row, sub_header};
 
@@ -50,7 +50,7 @@ pub(super) fn fields(
         "From",
         "0",
         &mut setup.start,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
@@ -59,7 +59,7 @@ pub(super) fn fields(
         "To",
         "transient stop",
         &mut setup.stop,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
@@ -116,7 +116,7 @@ pub(super) fn fields(
         "Fundamental",
         "bin 1",
         &mut setup.fundamental,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -125,7 +125,7 @@ pub(super) fn fields(
         "Band from",
         "bin 1",
         &mut setup.fmin,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -134,7 +134,7 @@ pub(super) fn fields(
         "Band to",
         "Nyquist",
         &mut setup.fmax,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );

@@ -12,7 +12,7 @@ use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::FourierDialogState;
 
 use super::{
@@ -32,7 +32,7 @@ pub(super) fn fields(
         ui,
         "Fundamental",
         &mut setup.fundamental,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -60,7 +60,7 @@ pub(super) fn fields(
         ui,
         "From",
         &mut setup.start_time,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
@@ -68,7 +68,7 @@ pub(super) fn fields(
         ui,
         "To",
         &mut setup.stop_time,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );

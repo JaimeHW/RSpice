@@ -9,7 +9,7 @@
 
 use egui::Ui;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::workbench::app_state::TranSetup;
 
 use rspice_simulation_contract::accuracy::TransientAccuracy;
@@ -59,7 +59,7 @@ pub(super) fn fields(
         ui,
         "Save state every",
         &mut every,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     )
@@ -119,7 +119,7 @@ fn steady_rows(
     normalize_quantity_on_focus_loss(
         &delay,
         &mut steady.delay,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
@@ -157,7 +157,7 @@ pub(in crate::workbench::surfaces::simulate) fn window_fields(
         ui,
         "Stop time",
         &mut setup.stop,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
@@ -165,7 +165,7 @@ pub(in crate::workbench::surfaces::simulate) fn window_fields(
         ui,
         "Step time",
         &mut setup.step,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
@@ -173,22 +173,18 @@ pub(in crate::workbench::surfaces::simulate) fn window_fields(
         ui,
         "Start time",
         &mut setup.start,
-        QuantityInputKind::Time,
+        StatedUnit::of("s"),
         policy,
         locale,
     );
-    if !setup.max_step.eq_ignore_ascii_case("auto") {
-        quantity_input_row(
-            ui,
-            "Max step",
-            &mut setup.max_step,
-            QuantityInputKind::Time,
-            policy,
-            locale,
-        );
-    } else {
-        input_row(ui, "Max step", &mut setup.max_step);
-    }
+    quantity_input_row(
+        ui,
+        "Max step",
+        &mut setup.max_step,
+        StatedUnit::of("s"),
+        policy,
+        locale,
+    );
 }
 
 /// The Accuracy row: the Options page's tolerances, or a preset that states
@@ -286,7 +282,7 @@ pub(in crate::workbench::surfaces::simulate) fn noise_block(
             ui,
             "Max frequency",
             &mut noise.fmax,
-            QuantityInputKind::Frequency,
+            StatedUnit::of("Hz"),
             policy,
             locale,
         );
@@ -294,7 +290,7 @@ pub(in crate::workbench::surfaces::simulate) fn noise_block(
             ui,
             "Min frequency",
             &mut noise.fmin,
-            QuantityInputKind::Frequency,
+            StatedUnit::of("Hz"),
             policy,
             locale,
         )

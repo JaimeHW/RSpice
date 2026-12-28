@@ -10,7 +10,7 @@ use super::{
     FormNames, NameRow, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, choice_row,
     input_row, offered_name_row, quantity_input_row, sweep_point_field_label,
 };
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 
 /// What the Sweep row offers, in its order.
 const SWEEPS: [&str; 3] = ["Frequency", "Temperature", "Design variable"];
@@ -77,12 +77,19 @@ pub(super) fn rows(
         ui,
         "Frequency",
         &mut sweep.frequency,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
-    input_row(ui, "Start", &mut sweep.start);
-    input_row(ui, "Stop", &mut sweep.stop);
+    if sweep.is_temperature() {
+        for (label, value) in [("Start", &mut sweep.start), ("Stop", &mut sweep.stop)] {
+            let unit = StatedUnit::of("\u{00b0}C");
+            quantity_input_row(ui, label, value, unit, policy, locale);
+        }
+    } else {
+        input_row(ui, "Start", &mut sweep.start);
+        input_row(ui, "Stop", &mut sweep.stop);
+    }
     input_row(
         ui,
         sweep_point_field_label(sweep.spacing),

@@ -7,7 +7,7 @@
 
 use egui::Ui;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::workbench::app_state::AcSetup;
 
 use super::{
@@ -41,7 +41,7 @@ pub(super) fn band(
         ui,
         "Start",
         &mut setup.fstart,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -49,7 +49,7 @@ pub(super) fn band(
         ui,
         "Stop",
         &mut setup.fstop,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );

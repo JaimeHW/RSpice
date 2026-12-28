@@ -70,10 +70,9 @@ use egui::{Align, Layout, Rect, Response, Ui, UiBuilder, vec2};
 use super::page_kit;
 
 use crate::quantity::{
-    QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale, parse_ui_quantity,
+    QuantityPresentationPolicy, StatedUnit, UiNumberLocale, exact_engineering_value,
 };
 use crate::simulation::plan::{AnalysisDraft, FrequencySweepDraft};
-use crate::state::format_engineering;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, select, select_mono_with_response, select_with_disabled};
@@ -134,7 +133,9 @@ pub(super) fn form(
     // Each row keeps its own form gap above it.
     ui.spacing_mut().item_spacing.y = 0.0;
     match draft {
-        AnalysisDraft::OperatingPoint(setup) => operating_point::fields(ui, setup, op_context),
+        AnalysisDraft::OperatingPoint(setup) => {
+            operating_point::fields(ui, setup, op_context, policy, locale)
+        }
         AnalysisDraft::Transient(setup) => {
             transient::fields(ui, setup, &facts.accuracy, names, policy, locale)
         }
@@ -142,7 +143,7 @@ pub(super) fn form(
             ac::fields(ui, setup, names, policy, locale);
             small_signal_at::rows(ui, &mut setup.at, &facts.transients, None);
         }
-        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, names),
+        AnalysisDraft::DcSweep(setup) => dc_sweep::fields(ui, setup, names, policy, locale),
         AnalysisDraft::Noise(setup) => {
             noise::fields(ui, setup, names, policy, locale);
             small_signal_at::rows(ui, &mut setup.at, &facts.transients, None);

@@ -10,7 +10,7 @@
 
 use egui::Ui;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::config::{NoiseContributionDetail, NoiseIntegrationMode, NoiseSweepType};
 use crate::simulation::plan::NoiseDraft;
 
@@ -132,7 +132,7 @@ pub(super) fn fields(
             ui,
             NOISE_FIELD_LABELS[2],
             &mut setup.fstart,
-            QuantityInputKind::Frequency,
+            StatedUnit::of("Hz"),
             policy,
             locale,
             fixed_grid,
@@ -141,7 +141,7 @@ pub(super) fn fields(
             ui,
             NOISE_FIELD_LABELS[3],
             &mut setup.fstop,
-            QuantityInputKind::Frequency,
+            StatedUnit::of("Hz"),
             policy,
             locale,
             fixed_grid,

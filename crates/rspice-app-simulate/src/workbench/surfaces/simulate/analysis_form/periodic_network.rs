@@ -12,11 +12,13 @@ use egui::Ui;
 use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::periodic_network_draft::PeriodicNetworkNoiseDraft;
 
+use crate::quantity::StatedUnit;
 use crate::simulation::plan::{HbNoiseDraft, NetworkPortDraft, PeriodicNetworkDraft};
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, action_line, design_name_row,
-    frequency_sweep_fields, hinted_input_row, input_row, name_input_row, sub_header, switch_row,
+    frequency_sweep_fields, hinted_input_row, input_row, name_input_row, quantity_input_row,
+    sub_header, switch_row,
 };
 
 /// Render the scattering fields PSP and HBSP share.
@@ -37,6 +39,8 @@ pub(super) fn fields(
         &mut setup.noise_parameters,
         &mut setup.noise,
         None,
+        policy,
+        locale,
     );
     let port_count = setup.ports.len();
     let mut remove = None;
@@ -65,6 +69,8 @@ pub(super) fn port_noise_rows(
     noise_correlations: &mut bool,
     noise: &mut PeriodicNetworkNoiseDraft,
     sideband_hint: Option<&str>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
 ) {
     switch_row(ui, "Mixed-mode matrix", mixed_mode);
     switch_row(ui, "Noise correlations", noise_correlations);
@@ -83,15 +89,21 @@ pub(super) fn port_noise_rows(
     name_input_row(ui, "Noise output port", &mut noise.output_port);
     sideband_row(ui, "Noise input sideband", &mut noise.input_sideband);
     sideband_row(ui, "Noise output sideband", &mut noise.output_sideband);
-    input_row(
+    quantity_input_row(
         ui,
         "Reference temperature (K)",
         &mut noise.reference_temperature,
+        StatedUnit::of("K"),
+        policy,
+        locale,
     );
-    input_row(
+    quantity_input_row(
         ui,
         "Unused-channel temperature (K)",
         &mut noise.termination_temperature,
+        StatedUnit::of("K"),
+        policy,
+        locale,
     );
     sideband_row(
         ui,
@@ -167,10 +179,13 @@ pub(super) fn noise_fields(
     switch_row(ui, "Noise figure", &mut setup.noise_figure);
     if setup.noise_figure {
         input_row(ui, "Source resistor", &mut setup.source_resistor);
-        input_row(
+        quantity_input_row(
             ui,
             "Reference temperature (K)",
             &mut setup.reference_temperature,
+            StatedUnit::of("K"),
+            policy,
+            locale,
         );
     }
     switch_row(ui, "Contributor ranking", &mut setup.contributor_ranking);

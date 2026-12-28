@@ -8,7 +8,7 @@ use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::PxfDialogState;
 
 use super::{
@@ -29,7 +29,7 @@ pub(super) fn fields(
         ui,
         "Start",
         &mut setup.start_freq,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -37,7 +37,7 @@ pub(super) fn fields(
         ui,
         "Stop",
         &mut setup.stop_freq,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );

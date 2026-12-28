@@ -225,9 +225,40 @@ pub(crate) fn text_field(
     response
 }
 
+/// Where a form keeps, while a field of it holds text it did not commit, the
+/// fields whose text does not read and why.
+fn readings_slot() -> Id {
+    Id::new("rspice.simulate.unread-fields")
+}
+
+/// Note what a quantity field read as it let go of the keyboard: `refusal`,
+/// the reason its text does not read, or that it does.
+pub(super) fn note_reading(response: &Response, refusal: Option<String>) {
+    response.ctx.data_mut(|data| {
+        let unread = data.get_temp_mut_or_default::<Vec<(Id, String)>>(readings_slot());
+        unread.retain(|(field, _)| *field != response.id);
+        unread.extend(refusal.map(|reason| (response.id, reason)));
+    });
+}
+
+/// Why a field of the form that drew does not read: `field`'s own reason
+/// before that of a field left earlier.
+pub(super) fn unread_field(ui: &Ui, field: Id) -> Option<String> {
+    let unread = ui.data(|data| data.get_temp::<Vec<(Id, String)>>(readings_slot()))?;
+    unread
+        .iter()
+        .find(|(id, _)| *id == field)
+        .or_else(|| unread.first())
+        .map(|(_, reason)| reason.clone())
+}
+
 /// Before a form draws: tell `open`'s field what to do this frame, and
 /// forget which field had the keyboard last frame.
 pub(super) fn begin_form(ui: &Ui, open: Option<&mut OpenDraft>) {
+    if open.is_none() {
+        // Every field shows what the test holds.
+        ui.data_mut(|data| data.remove::<Vec<(Id, String)>>(readings_slot()));
+    }
     let cue = open.map_or_else(FieldCue::default, |open| FieldCue {
         id: Some(open.field.id),
         refocus: std::mem::take(&mut open.refocus),

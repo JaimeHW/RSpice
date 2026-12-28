@@ -206,10 +206,13 @@ pub(super) fn fields(
     );
     if s.noise_figure {
         input_row(ui, "Series source resistor", &mut s.source_resistor);
-        input_row(
+        quantity_input_row(
             ui,
             "Reference temperature (K)",
             &mut s.reference_temperature,
+            StatedUnit::of("K"),
+            policy,
+            locale,
         );
         hinted_transfer_list(
             ui,

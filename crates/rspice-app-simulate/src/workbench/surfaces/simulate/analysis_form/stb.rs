@@ -4,7 +4,7 @@
 
 use egui::Ui;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::StbDialogState;
 use crate::workbench::app_state::design_names::DesignNames;
 use rspice_simulation_contract::stb_draft::StbLoop;
@@ -73,19 +73,12 @@ fn loop_fields(
                 label,
                 SIDEBAND_ZERO,
                 value,
-                QuantityInputKind::Frequency,
+                StatedUnit::of("Hz"),
                 policy,
                 locale,
             );
         } else {
-            quantity_input_row(
-                ui,
-                label,
-                value,
-                QuantityInputKind::Frequency,
-                policy,
-                locale,
-            );
+            quantity_input_row(ui, label, value, StatedUnit::of("Hz"), policy, locale);
         }
     }
     input_row(

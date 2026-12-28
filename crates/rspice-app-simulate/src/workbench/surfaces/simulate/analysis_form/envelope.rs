@@ -10,7 +10,7 @@
 use egui::{Response, Ui};
 use rspice_simulation_contract::design_names::DesignNameKind;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::EnvelopeDialogState;
 
 use super::{
@@ -51,7 +51,7 @@ pub(super) fn envelope_time_input_row(
     let response = field_cell(ui, label, None, |ui| {
         mono_input_with_suffix(ui, label, value, "s")
     });
-    normalize_quantity_on_focus_loss(&response, value, QuantityInputKind::Time, policy, locale);
+    normalize_quantity_on_focus_loss(&response, value, StatedUnit::of("s"), policy, locale);
     response
 }
 

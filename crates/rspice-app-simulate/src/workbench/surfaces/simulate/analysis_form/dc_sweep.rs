@@ -16,14 +16,15 @@
 
 use egui::Ui;
 
+use crate::quantity::StatedUnit;
 use crate::workbench::app_state::DcSetup;
 use crate::workbench::app_state::design_names::DesignNames;
 use rspice_app_workbench::workbench::state::schematic_pick::PickKind;
 use rspice_simulation_contract::design_names::DesignNameKind;
 
 use super::{
-    FormNames, NameRow, choice_row, field_cell, input_row, name_input_row, offered_name_row,
-    switch_row,
+    FormNames, NameRow, QuantityPresentationPolicy, UiNumberLocale, choice_row, field_cell,
+    input_row, name_input_row, offered_name_row, quantity_input_row, switch_row,
 };
 
 /// The design's names a DC sweep can step, which its name row offers.
@@ -347,16 +348,31 @@ fn model_rows(
 
 /// The rows of one axis's values, for `mode`'s spacing: a list, or a start,
 /// a stop and a step or a count per decade or octave.
-fn value_rows(ui: &mut Ui, suffix: &str, setup: &mut DcAxis<'_>) {
+fn value_rows(
+    ui: &mut Ui,
+    suffix: &str,
+    setup: &mut DcAxis<'_>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
     if setup.mode == 1 {
         name_input_row(ui, &format!("Values{suffix}"), setup.values);
         return;
     }
-    input_row(ui, &format!("Start{suffix}"), setup.start);
-    input_row(ui, &format!("Stop{suffix}"), setup.stop);
+    let level = |ui: &mut Ui, name: &str, value: &mut String, unit: StatedUnit<'static>| {
+        let label = format!("{name}{suffix}");
+        if setup.temperature {
+            quantity_input_row(ui, &label, value, unit, policy, locale);
+        } else {
+            input_row(ui, &label, value);
+        }
+    };
+    level(ui, "Start", setup.start, StatedUnit::of("\u{00b0}C"));
+    level(ui, "Stop", setup.stop, StatedUnit::of("\u{00b0}C"));
     let per = match setup.mode {
         0 => {
-            input_row(ui, &format!("Step{suffix}"), setup.step);
+            let step = StatedUnit::difference_in("\u{00b0}C");
+            level(ui, "Step", setup.step, step);
             return;
         }
         2 => "decade",
@@ -367,6 +383,7 @@ fn value_rows(ui: &mut Ui, suffix: &str, setup: &mut DcAxis<'_>) {
 
 /// One axis of a DC sweep, borrowed from its setup.
 struct DcAxis<'a> {
+    temperature: bool,
     mode: usize,
     values: &'a mut String,
     start: &'a mut String,
@@ -377,7 +394,13 @@ struct DcAxis<'a> {
 
 /// Render the DC sweep fields, offering the design's names to pick what it
 /// steps.
-pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
+pub(super) fn fields(
+    ui: &mut Ui,
+    setup: &mut DcSetup,
+    form: FormNames<'_>,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
     let devices = sweepable_devices(form.names.offered(DesignNameKind::Instance));
     let names = DcSweepNames {
         sources: form.names.offered(DesignNameKind::Source),
@@ -396,6 +419,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
         ui,
         "",
         &mut DcAxis {
+            temperature: kind == SweepKind::Temperature,
             mode: setup.mode,
             values: &mut setup.values,
             start: &mut setup.start,
@@ -403,6 +427,8 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
             step: &mut setup.step,
             points: &mut setup.points,
         },
+        policy,
+        locale,
     );
     // Offered wherever the engine retraces, which is over a source: it steps
     // a temperature, a variable or a device parameter by re-solving every
@@ -430,7 +456,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
         switch_row(ui, "Nested sweep", &mut setup.nested);
     });
     ui.add_enabled_ui(setup.nested, |ui| {
-        stepped_rows(
+        let (kind, _) = stepped_rows(
             ui,
             &SweepKind::OUTER,
             " 2",
@@ -443,6 +469,7 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
             ui,
             " 2",
             &mut DcAxis {
+                temperature: kind == SweepKind::Temperature,
                 mode: setup.mode2,
                 values: &mut setup.values2,
                 start: &mut setup.start2,
@@ -450,6 +477,8 @@ pub(super) fn fields(ui: &mut Ui, setup: &mut DcSetup, form: FormNames<'_>) {
                 step: &mut setup.step2,
                 points: &mut setup.points2,
             },
+            policy,
+            locale,
         );
     });
 }
@@ -532,7 +561,10 @@ mod tests {
                 |ctx| {
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
-                        .show(ctx, |ui| fields(ui, setup, names));
+                        .show(ctx, |ui| {
+                            let policy = QuantityPresentationPolicy::default();
+                            fields(ui, setup, names, policy, UiNumberLocale::default());
+                        });
                 },
             )
             .platform_output
@@ -660,6 +692,44 @@ mod tests {
                 .and_then(|node| node.value().map(str::to_owned));
             assert_eq!(shown.as_deref(), Some(kind));
         }
+    }
+
+    /// A swept temperature takes the unit it is typed in, and its step is a
+    /// difference: nine degrees Fahrenheit are five Celsius.
+    #[test]
+    fn a_swept_temperature_is_read_in_the_unit_it_is_typed_in() {
+        let design = design(&["V1"], &["V1"]);
+        let names = FormNames {
+            names: &design,
+            variables: &[],
+        };
+        let mut setup = DcSetup {
+            source: "TEMP".to_owned(),
+            ..DcSetup::default()
+        };
+        for value in [&mut setup.start, &mut setup.stop, &mut setup.step] {
+            value.clear();
+        }
+        let tab = Key(egui::Key::Tab);
+        pressed(
+            &mut setup,
+            names,
+            &[
+                Focus("Start"),
+                Type("250 K"),
+                tab,
+                Focus("Stop"),
+                Type("212 \u{b0}F"),
+                tab,
+                Focus("Step"),
+                Type("9 \u{b0}F"),
+                tab,
+            ],
+        );
+        assert_eq!(
+            [setup.start, setup.stop, setup.step].map(|value| value.to_owned()),
+            ["-23.15", "100", "5"]
+        );
     }
 
     /// A model parameter is picked, not typed: the Model row lists the models

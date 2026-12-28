@@ -633,7 +633,9 @@ fn settle_fields(
             match &held.edit {
                 DraftEdit::Analysis { .. } if drafts::same_draft(&working, committed) => Ok(()),
                 DraftEdit::Analysis { .. } => {
-                    match drafts::new_problem(cx.model, &working, committed) {
+                    let problem = drafts::unread_field(ui, held.field.id)
+                        .or_else(|| drafts::new_problem(cx.model, &working, committed));
+                    match problem {
                         None => {
                             commit_draft(cx, instance, working.clone(), Some(&held.field.label));
                             Ok(())

@@ -4,6 +4,7 @@
 //! every one of them, as one step of the setup's Undo.
 
 use super::*;
+use crate::quantity::StatedUnit;
 use crate::simulation::config::NoiseSweepType;
 use crate::ui::widgets::{Problem, problem_line, select};
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
@@ -216,6 +217,17 @@ pub(super) fn write_shared_field(
         _ => None,
     };
     let label = field_label(field, spacing);
+    let read = match field {
+        SharedField::Start | SharedField::Stop => analysis_form::read_typed_quantity(
+            text,
+            StatedUnit::of("Hz"),
+            cx.model.preferences.quantity_presentation_policy(),
+            cx.wb.number_locale,
+        )
+        .map_err(|reason| drafts::field_reason(label, &reason))?,
+        SharedField::Points | SharedField::Spacing => None,
+    };
+    let text = read.as_deref().unwrap_or(text);
     let mut edits = Vec::new();
     for id in ids {
         let Some(committed) = drafts::committed_draft(cx.model, *id) else {

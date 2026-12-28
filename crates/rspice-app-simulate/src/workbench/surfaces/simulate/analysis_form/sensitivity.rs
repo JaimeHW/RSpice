@@ -14,7 +14,7 @@ use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::SensDialogState;
 
 use super::{
@@ -63,7 +63,7 @@ pub(super) fn fields(
         ui,
         "Start",
         &mut setup.ac_freq,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
         ac,
@@ -73,7 +73,7 @@ pub(super) fn fields(
         "Stop",
         &mut setup.ac_stop,
         STOP_HINT,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
         ac,

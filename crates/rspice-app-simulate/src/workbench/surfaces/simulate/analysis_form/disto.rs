@@ -7,7 +7,7 @@
 
 use egui::Ui;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::plan::DistoDraft;
 
 use super::{
@@ -26,7 +26,7 @@ pub(super) fn fields(
         ui,
         "Start",
         &mut setup.sweep.fstart,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -34,7 +34,7 @@ pub(super) fn fields(
         ui,
         "Stop",
         &mut setup.sweep.fstop,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );

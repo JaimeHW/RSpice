@@ -381,12 +381,12 @@ pub(in crate::workbench::surfaces) fn quantity_input_row(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
-    kind: QuantityInputKind,
+    unit: StatedUnit<'static>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
     let response = input_row(ui, label, value);
-    normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
+    normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
     response
 }
 
@@ -403,14 +403,14 @@ pub(super) fn hinted_quantity_input_row(
     label: &str,
     helper: &str,
     value: &mut String,
-    kind: QuantityInputKind,
+    unit: StatedUnit<'static>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Response {
     let response = field_cell(ui, label, Some(helper), |ui| {
         mono_input(ui, label, value, value_width(ui))
     });
-    normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
+    normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
     response
 }
 
@@ -424,7 +424,7 @@ pub(super) fn hinted_quantity_input_row_enabled(
     label: &str,
     value: &mut String,
     helper: &str,
-    kind: QuantityInputKind,
+    unit: StatedUnit<'static>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
     enabled: bool,
@@ -434,7 +434,7 @@ pub(super) fn hinted_quantity_input_row_enabled(
             .inner
     });
     if enabled {
-        normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
+        normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
     }
     response
 }
@@ -460,14 +460,14 @@ pub(super) fn quantity_input_row_enabled(
     ui: &mut Ui,
     label: &str,
     value: &mut String,
-    kind: QuantityInputKind,
+    unit: StatedUnit<'static>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
     enabled: bool,
 ) -> Response {
     let response = input_row_enabled(ui, label, value, enabled);
     if enabled {
-        normalize_quantity_on_focus_loss(&response, value, kind, policy, locale);
+        normalize_quantity_on_focus_loss(&response, value, unit, policy, locale);
     }
     response
 }
@@ -647,67 +647,64 @@ pub(super) fn mono_input_with_suffix(
     .inner
 }
 
-/// Rewrite a quantity field on focus loss, but only where the operator's
-/// spelling and the schema's reading of it are two different numbers.
+/// Read a quantity field when it lets go of the keyboard.
 ///
-/// The one rule for every quantity row on this form. A field holds the draft
-/// text the deck is generated from, so what it says has to mean the same thing
-/// to `parse_si_value` — which is what the controller reads it back with — as
-/// it did to the reader who typed it. Where it already does, and `5ms`, `2u`
-/// and `1e-3` all do, the spelling belongs to the operator and nothing here
-/// touches it.
-///
-/// Where it does not, the field is rewritten, because a field that reads one
-/// value and runs another is the worse failure. Three spellings this form
-/// accepts are not deck spellings: a comma decimal separator under a locale
-/// that allows one, a temperature carrying its unit (`25 °C`, `77 °F` — the
-/// draft is bare Celsius), and an angular frequency in `rad/s`. Those are
-/// written back through [`format_engineering`], the deck's own formatter.
-///
-/// Rewriting always would leave `5.00000000000000010e-3` behind when `5ms` is
-/// typed into Stop time and Tab pressed, while `2u` beside it stayed untouched:
-/// a field that could not be relied on to hold what was typed into it, in the
-/// one notation the row's own helper text advertises.
+/// A field holds the text the deck is generated from. Text the deck reads as
+/// the number the field means stays as it was typed. A number the deck cannot
+/// read, as one with a space, a decimal comma or another unit, is written as
+/// the deck reads it. Text the field cannot read stays, and is refused with
+/// the reason. A field that was only visited is not read: what it holds was
+/// not typed now.
 pub(super) fn normalize_quantity_on_focus_loss(
     response: &Response,
     value: &mut String,
-    kind: QuantityInputKind,
+    unit: StatedUnit<'static>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    if response.lost_focus() {
-        normalize_quantity(value, kind, policy, locale);
+    let found = response.id.with("found");
+    if response.gained_focus() {
+        response
+            .ctx
+            .data_mut(|data| data.insert_temp(found, value.clone()));
     }
+    if !response.lost_focus() {
+        return;
+    }
+    let found = response
+        .ctx
+        .data_mut(|data| data.remove_temp::<String>(found));
+    if found.as_ref() == Some(value) {
+        return;
+    }
+    let refusal = match read_typed_quantity(value, unit, policy, locale) {
+        Ok(Some(text)) => {
+            *value = text;
+            None
+        }
+        Ok(None) => None,
+        Err(reason) => Some(reason),
+    };
+    crate::workbench::surfaces::simulate::drafts::note_reading(response, refusal);
 }
 
-/// The rule itself, without the focus it is applied on.
-///
-/// Separated so it can be asked directly: whether a spelling survives is a
-/// question about two parsers, and the cases worth pinning — a unit the deck
-/// cannot read, a value it can — are not all reachable by typing into a
-/// rendered field. Returns whether `value` was rewritten.
-pub(crate) fn normalize_quantity(
-    value: &mut String,
-    kind: QuantityInputKind,
+/// What a quantity field in `unit` is to hold in place of the typed `text`,
+/// or `None` where that already says it: an empty field and `auto` leave the
+/// quantity to the analysis.
+pub(in crate::workbench::surfaces::simulate) fn read_typed_quantity(
+    text: &str,
+    unit: StatedUnit<'static>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
-) -> bool {
-    let Ok(parsed) = parse_ui_quantity(value, kind, policy, locale) else {
-        // A field that does not parse keeps what was typed. The form states the
-        // refusal beside it, and rewriting the text would take away the thing
-        // the reader has to correct.
-        return false;
-    };
-    let schema_value = if kind == QuantityInputKind::Temperature {
-        parsed - 273.15
-    } else {
-        parsed
-    };
-    if schema_reads(value, schema_value) {
-        return false;
+) -> Result<Option<String>, String> {
+    let typed = text.trim();
+    if typed.is_empty() || typed.eq_ignore_ascii_case("auto") {
+        return Ok(None);
     }
-    *value = format_engineering(schema_value);
-    true
+    let value = unit
+        .read(typed, policy, locale)
+        .map_err(|error| error.to_string())?;
+    Ok((!schema_reads(text, value)).then(|| exact_engineering_value(value)))
 }
 
 /// Whether a draft reader would get `schema_value` back out of `text`.
@@ -871,7 +868,7 @@ pub(super) fn frequency_sweep_fields(
         ui,
         "Start",
         &mut sweep.start,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -879,7 +876,7 @@ pub(super) fn frequency_sweep_fields(
         ui,
         "Stop",
         &mut sweep.stop,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );

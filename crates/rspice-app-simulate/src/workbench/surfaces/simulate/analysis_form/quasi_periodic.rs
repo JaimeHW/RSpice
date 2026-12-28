@@ -8,6 +8,7 @@ use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
+use crate::quantity::StatedUnit;
 use crate::simulation::placed_sources::PlacedRfPort;
 use crate::simulation::plan::{
     QpspSidebandSelection, QpssDraft, QuasiPeriodicAcDraft, QuasiPeriodicNoiseDraft,
@@ -19,7 +20,7 @@ use super::{
     design_name_row, design_name_row_enabled, design_name_set_row, frequency_sweep_fields,
     full_width_field, hinted_choice_row, hinted_design_name_row, hinted_input_row,
     hinted_input_row_enabled, hinted_name_input_row, hinted_switch_row, input_row,
-    input_row_enabled, name_input_row, placed_port_row, sub_header, switch_row,
+    input_row_enabled, name_input_row, placed_port_row, quantity_input_row, sub_header, switch_row,
 };
 
 /// Render the QPSS fields.
@@ -328,6 +329,8 @@ pub(super) fn sparameter_fields(
         &mut setup.noise_parameters,
         &mut setup.noise,
         Some(TUPLE),
+        policy,
+        locale,
     );
     use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Method;
     let mut method = match setup.linear_method {

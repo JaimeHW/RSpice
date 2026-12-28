@@ -17,7 +17,7 @@ use egui::Ui;
 
 use rspice_simulation_contract::design_names::DesignNameKind;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::HbDialogState;
 
 use super::{
@@ -69,7 +69,7 @@ pub(super) fn fields(
         ui,
         HB_FIELD_LABELS[0],
         &mut setup.fundamental,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -136,7 +136,7 @@ pub(super) fn fields(
                 ui,
                 "Frequency",
                 &mut tone.frequency,
-                QuantityInputKind::Frequency,
+                StatedUnit::of("Hz"),
                 policy,
                 locale,
             );

@@ -8,11 +8,12 @@
 
 use egui::Ui;
 
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::OpDialogState;
 
 use super::{
-    OpContextAvailability, choice_row, choice_row_with_disabled, field_cell, mono_input,
-    value_width,
+    OpContextAvailability, QuantityPresentationPolicy, UiNumberLocale, choice_row,
+    choice_row_with_disabled, field_cell, hinted_quantity_input_row, mono_input,
 };
 use crate::ui::widgets::{SegmentedWidth, segmented};
 
@@ -127,6 +128,8 @@ pub(super) const fn op_startup_indices_compatible(
 pub(super) fn op_temperature_row(
     ui: &mut Ui,
     setup: &mut crate::simulation::dialog::OpDialogState,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
 ) {
     let mut mode = setup
         .temperature_mode_idx
@@ -150,12 +153,15 @@ pub(super) fn op_temperature_row(
     if setup.temperature_mode_idx != 2 {
         return;
     }
-    let value = |ui: &mut Ui, temperature: &mut String| {
-        mono_input(ui, OP_FIXED_TEMPERATURE, temperature, value_width(ui))
-    };
-    field_cell(ui, OP_FIXED_TEMPERATURE, Some("\u{00b0}C"), |ui| {
-        value(ui, &mut setup.temperature)
-    });
+    hinted_quantity_input_row(
+        ui,
+        OP_FIXED_TEMPERATURE,
+        "\u{00b0}C",
+        &mut setup.temperature,
+        StatedUnit::of("\u{00b0}C"),
+        policy,
+        locale,
+    );
 }
 
 /// The user node voltages: the Options page's node sets, counted, and From
@@ -274,9 +280,15 @@ fn name_beside(path: &std::path::Path, sheet: Option<&std::path::Path>) -> Strin
 }
 
 /// Render the operating-point fields.
-pub(super) fn fields(ui: &mut Ui, setup: &mut OpDialogState, op_context: OpContextAvailability) {
+pub(super) fn fields(
+    ui: &mut Ui,
+    setup: &mut OpDialogState,
+    op_context: OpContextAvailability,
+    policy: QuantityPresentationPolicy,
+    locale: UiNumberLocale,
+) {
     setup.ensure_initialized();
-    op_temperature_row(ui, setup);
+    op_temperature_row(ui, setup, policy, locale);
     let initial_guess_disabled = op_initial_guess_disabled(
         setup.node_initialization_idx,
         op_context.previous_state,

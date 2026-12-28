@@ -28,13 +28,13 @@
 use egui::Ui;
 use rspice_simulation_contract::design_names::DesignNameKind;
 
-use crate::quantity::QuantityInputKind;
+use crate::quantity::StatedUnit;
 use crate::simulation::dialog::{IntegrationMethod, PssDialogState};
 
 use super::{
     FormNames, QuantityPresentationPolicy, UiNumberLocale, choice_row, design_name_row_enabled,
-    enabled_choice_row, hinted_input_row, hinted_input_row_enabled, hinted_switch_row, input_row,
-    named_periodic_source_row, quantity_input_row,
+    enabled_choice_row, hinted_input_row, hinted_input_row_enabled, hinted_quantity_input_row,
+    hinted_switch_row, input_row, named_periodic_source_row, quantity_input_row,
 };
 
 pub(super) const PSS_FIELD_LABELS: [&str; 15] = [
@@ -94,7 +94,7 @@ pub(super) fn fields(
         ui,
         PSS_FIELD_LABELS[1],
         &mut setup.fund_freq,
-        QuantityInputKind::Frequency,
+        StatedUnit::of("Hz"),
         policy,
         locale,
     );
@@ -126,11 +126,14 @@ pub(super) fn fields(
     )
     .on_hover_text(OSCILLATOR_NODE_HINT);
     input_row(ui, PSS_FIELD_LABELS[8], &mut setup.num_harmonics);
-    hinted_input_row(
+    hinted_quantity_input_row(
         ui,
         PSS_FIELD_LABELS[9],
-        &mut setup.tstab,
         "overrides the cycles",
+        &mut setup.tstab,
+        StatedUnit::of("s"),
+        policy,
+        locale,
     )
     .on_hover_text(STABILIZATION_TIME_HINT);
     input_row(ui, PSS_FIELD_LABELS[10], &mut setup.max_iterations)
