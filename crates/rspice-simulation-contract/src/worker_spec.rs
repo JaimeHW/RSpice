@@ -270,7 +270,7 @@ pub enum WorkerAnalysisSpec {
         oversample: usize,
         #[serde(default)]
         collocation_points: Option<usize>,
-        max_mixing_order: usize,
+        max_mixing_order: Option<usize>,
         use_krylov: bool,
         gmres_restart: usize,
         source_stepping: bool,

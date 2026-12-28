@@ -275,6 +275,19 @@ fn issues_for(refusal: &EngineRefusal, drawing: &DrawnDesign<'_>) -> Vec<Preflig
                 remediation: drawing.element(source).1,
             }]
         }
+        // Settings the harmonic balance cannot solve on are shown in them.
+        EngineRefusalKind::HarmonicBalance { message, remedy } => vec![PreflightIssue {
+            check: TONE_CHECK.to_owned(),
+            headline: None,
+            observed: format!(
+                "{}. Refused by {refused_by}.",
+                message.trim_end_matches('.')
+            ),
+            required: remedy.map(str::to_owned),
+            remediation: PreflightRemediation::SimulationPlan {
+                analysis: refusal.tasks.first().map(|task| task.analysis),
+            },
+        }],
         EngineRefusalKind::NPort { message, instance } => vec![PreflightIssue {
             check: NPORT_CHECK.to_owned(),
             headline: None,

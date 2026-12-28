@@ -392,7 +392,7 @@ fn analysis_spec_round_trips_supported_variants() {
             min_damping: 0.35,
             oversample: 4,
             collocation_points: Some(7),
-            max_mixing_order: 3,
+            max_mixing_order: Some(3),
             use_krylov: true,
             gmres_restart: 12,
             source_stepping: true,

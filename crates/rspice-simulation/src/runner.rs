@@ -2196,7 +2196,7 @@ mod tests {
             min_damping: 0.01,
             oversample: 2,
             collocation_points: None,
-            max_mixing_order: 5,
+            max_mixing_order: Some(5),
             use_krylov: true,
             gmres_restart: 30,
             source_stepping: false,

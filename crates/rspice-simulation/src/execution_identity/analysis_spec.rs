@@ -705,7 +705,7 @@ pub(super) fn encode_analysis_spec(writer: &mut CanonicalWriter, spec: &Analysis
             writer.f64(*min_damping);
             writer.usize(*oversample);
             writer.option(collocation_points.as_ref(), |w, v| w.usize(*v));
-            writer.usize(*max_mixing_order);
+            writer.option(max_mixing_order.as_ref(), |w, v| w.usize(*v));
             writer.bool(*use_krylov);
             writer.usize(*gmres_restart);
             writer.bool(*source_stepping);

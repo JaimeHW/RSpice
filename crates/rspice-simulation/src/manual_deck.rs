@@ -1243,7 +1243,7 @@ pub(crate) fn command_to_queue_item(
                     min_damping: defaults.min_damping,
                     oversample: defaults.oversample_factor,
                     collocation_points,
-                    max_mixing_order: defaults.max_mixing_order,
+                    max_mixing_order: hb.max_mixing_order,
                     use_krylov: defaults.use_krylov,
                     gmres_restart: defaults.gmres_restart,
                     source_stepping: defaults.source_stepping,

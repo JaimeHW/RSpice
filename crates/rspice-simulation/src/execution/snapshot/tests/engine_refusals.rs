@@ -321,6 +321,49 @@ fn a_boundary_the_connect_rules_cannot_bridge_is_the_builders_refusal() {
     assert_eq!(instance, &None, "an unknown block is no instance's");
 }
 
+/// Two tones 10 MHz apart are solved. Two ten hertz apart need more harmonics
+/// than any run holds, which is said before the run with the tones and what
+/// they share.
+#[test]
+fn close_tones_are_refused_only_where_their_harmonics_do_not_fit() {
+    let refusals_at = |second: &str, others: &str| {
+        let deck = format!(
+            "close tones\nV1 a 0 SIN(0 1 1G)\nV2 b a SIN(0 1 {second})\nR1 b 0 50\n\
+             .HB 1G {second} {others} HARMS=3\n.end\n"
+        );
+        let balance = crate::manual_deck::build_manual_deck_queue(&deck)
+            .expect("the deck's card is queued")
+            .into_iter()
+            .find(|task| matches!(task.spec, AnalysisSpec::HarmonicBalance { .. }))
+            .expect("a harmonic balance");
+        refusals_of(&deck, vec![prepared("hb", "Harmonic Balance", balance)])
+    };
+    assert_eq!(refusals_at("1.01G", ""), []);
+
+    let refusals = refusals_at("1.00000001G", "");
+    assert_eq!(refusals.len(), 1, "{refusals:?}");
+    let EngineRefusalKind::HarmonicBalance { message, remedy } = &refusals[0].kind else {
+        panic!("{refusals:?}");
+    };
+    assert_eq!(
+        message,
+        "Tones at 1 GHz and 1.00000001 GHz are both multiples of 10 Hz and of no higher \
+         frequency, so the harmonic balance solves 300000003 harmonics of 10 Hz. That is more \
+         than fits here"
+    );
+    assert!(remedy.is_some());
+
+    let refusals = refusals_at("1.00000001G", "1.5G");
+    let EngineRefusalKind::HarmonicBalance { message, .. } = &refusals[0].kind else {
+        panic!("{refusals:?}");
+    };
+    assert!(
+        message
+            .starts_with("Tones at 1 GHz, 1.00000001 GHz and 1.5 GHz are all multiples of 10 Hz"),
+        "{message}"
+    );
+}
+
 /// A Touchstone file with another number of ports than its block connects is
 /// the block's own refusal, so it is shown on the block. A file that is not
 /// there refuses the run before a deck is built.

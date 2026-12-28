@@ -136,7 +136,7 @@ fn periodic_op_handoff_snapshot_preserves_source_basis_and_distinct_numerics() {
                 min_damping: 0.01,
                 oversample: 4,
                 collocation_points: None,
-                max_mixing_order: 3,
+                max_mixing_order: Some(3),
                 use_krylov: false,
                 gmres_restart: 12,
                 source_stepping: false,

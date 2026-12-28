@@ -5,8 +5,6 @@ use rspice_core::Value;
 use rspice_core::abort_signal::AbortSignal;
 #[cfg(test)]
 use rspice_core::abort_signal::NoAbort;
-mod harmonic_basis;
-use harmonic_basis::build_multi_tone_hb_layout_with_abort;
 
 /// Harmonic Balance run configuration passed from the simulation pipeline.
 #[derive(Debug, Clone)]
@@ -39,7 +37,9 @@ pub struct HbRunConfig {
     pub min_damping: Value,
     pub oversample: usize,
     pub collocation_points: Option<usize>,
-    pub max_mixing_order: usize,
+    /// The highest intermodulation order several tones are solved to. `None`
+    /// keeps each tone's own harmonics and no more.
+    pub max_mixing_order: Option<usize>,
     pub use_krylov: bool,
     pub gmres_restart: usize,
     pub source_stepping: bool,
@@ -58,7 +58,7 @@ impl Default for HbRunConfig {
             min_damping: 0.01,
             oversample: 2,
             collocation_points: None,
-            max_mixing_order: 5,
+            max_mixing_order: Some(5),
             use_krylov: false,
             gmres_restart: 30,
             source_stepping: false,
@@ -130,37 +130,6 @@ impl HbRunConfig {
                 "HB oversample must be > 0".to_string(),
             ));
         }
-        if let Some(points) = self.collocation_points {
-            if points == 0 || points % 2 == 0 {
-                return Err(ServiceRunError::Failure(
-                    "HB collocation_points must be a positive odd integer".to_string(),
-                ));
-            }
-            let mut core_tones = Vec::with_capacity(self.tones.len());
-            for tone in &self.tones {
-                ensure_not_aborted(abort)?;
-                core_tones.push(rspice_core::analysis::HbTone::new(
-                    tone.frequency,
-                    tone.harmonics,
-                ));
-            }
-            let core_config = rspice_core::analysis::HbConfig::multi_tone(core_tones);
-            let minimum = core_config.minimum_collocation_points().ok_or_else(|| {
-                ServiceRunError::Failure(
-                    "HB harmonic count exceeds the addressable collocation grid".to_string(),
-                )
-            })?;
-            if points < minimum {
-                return Err(ServiceRunError::Failure(format!(
-                    "HB collocation_points must contain at least {minimum} points for the configured tones"
-                )));
-            }
-        }
-        if self.max_mixing_order == 0 {
-            return Err(ServiceRunError::Failure(
-                "HB max_mixing_order must be > 0".to_string(),
-            ));
-        }
         if self.gmres_restart == 0 {
             return Err(ServiceRunError::Failure(
                 "HB gmres_restart must be > 0".to_string(),
@@ -171,6 +140,8 @@ impl HbRunConfig {
     }
 }
 
+/// The engine's configuration for `config`, on the basis the engine places
+/// its tones on, checked by the engine's own rules.
 pub fn build_core_hb_config(
     config: &HbRunConfig,
     abort: &dyn AbortSignal,
@@ -178,9 +149,6 @@ pub fn build_core_hb_config(
     use rspice_core::analysis::{HbConfig, HbTone};
 
     config.validate_with_abort(abort)?;
-    let layout =
-        build_multi_tone_hb_layout_with_abort(&config.tones, config.max_mixing_order, abort)?;
-    let mut hb_config = HbConfig::new(layout.base_frequency).with_harmonics(layout.max_harmonic);
     let mut core_tones = Vec::with_capacity(config.tones.len());
     for (idx, tone) in config.tones.iter().enumerate() {
         ensure_not_aborted(abort)?;
@@ -205,7 +173,11 @@ pub fn build_core_hb_config(
         }
         core_tones.push(hb_tone);
     }
-    hb_config.tones = core_tones;
+    let refused = |error| ServiceRunError::Failure(format!("HB {error}"));
+    let mut hb_config = HbConfig::multi_tone(core_tones);
+    if let Some(order) = config.max_mixing_order {
+        hb_config = hb_config.with_mixing_order(order).map_err(refused)?;
+    }
     hb_config = hb_config
         .with_tolerance(config.reltol)
         .with_max_iterations(config.max_iterations)
@@ -216,12 +188,12 @@ pub fn build_core_hb_config(
     }
     hb_config.abstol = config.abstol;
     hb_config.min_damping = config.min_damping;
-    hb_config.max_mixing_order = config.max_mixing_order;
     hb_config.use_krylov = config.use_krylov;
     hb_config.gmres_restart = config.gmres_restart;
     hb_config.source_stepping = config.source_stepping;
     hb_config.use_exact_jacobian = config.use_exact_jacobian;
     hb_config.verbose = config.verbose;
+    hb_config.validate().map_err(refused)?;
 
     ensure_not_aborted(abort)?;
     Ok(hb_config)
@@ -262,7 +234,7 @@ mod tests {
             min_damping: 0.25,
             oversample: 8,
             collocation_points: Some(37),
-            max_mixing_order: 7,
+            max_mixing_order: Some(7),
             use_krylov: true,
             gmres_restart: 16,
             source_stepping: true,
@@ -279,7 +251,7 @@ mod tests {
         assert_eq!(core.min_damping, config.min_damping);
         assert_eq!(core.oversample_factor, config.oversample);
         assert_eq!(core.collocation_points, config.collocation_points);
-        assert_eq!(core.max_mixing_order, config.max_mixing_order);
+        assert_eq!(Some(core.max_mixing_order), config.max_mixing_order);
         assert_eq!(core.use_krylov, config.use_krylov);
         assert_eq!(core.gmres_restart, config.gmres_restart);
         assert_eq!(core.source_stepping, config.source_stepping);
@@ -310,8 +282,50 @@ mod tests {
             ..HbRunConfig::default()
         };
 
-        let err = config.validate().expect_err("grid is undersized");
-        assert!(err.contains("at least 7 points"));
+        let err = build_core_hb_config(&config, &NoAbort).expect_err("grid is undersized");
+        assert!(err.to_string().contains("at least 7 points"), "{err}");
+    }
+
+    /// The basis is the engine's: 1 GHz and 1.01 GHz share 10 MHz, and an
+    /// order several tones are solved to widens it as a `.HB` card's does.
+    #[test]
+    fn close_tones_are_placed_on_the_basis_the_engine_gives_them() {
+        let config = HbRunConfig {
+            tones: vec![
+                HbToneRunConfig::new(1.0e9, 3),
+                HbToneRunConfig::new(1.01e9, 3),
+            ],
+            ..HbRunConfig::default()
+        };
+        for (order, card) in [
+            (None, ".HB 1G 1.01G HARMS=3"),
+            (Some(7), ".HB 1G 1.01G HARMS=3 MAXMIXING=7"),
+        ] {
+            let built = build_core_hb_config(
+                &HbRunConfig {
+                    max_mixing_order: order,
+                    ..config.clone()
+                },
+                &NoAbort,
+            )
+            .expect("the engine places the tones");
+            let netlist = rspice_core::Netlist::parse(&format!(
+                "close tones\nV1 a 0 1\nR1 a 0 1\n{card}\n.end\n"
+            ))
+            .expect("the deck parses");
+            let command_line = netlist
+                .analyses
+                .iter()
+                .find_map(|analysis| match analysis {
+                    rspice_core::netlist::AnalysisCommand::Hb(card) => {
+                        rspice_core::analysis::HbConfig::from_hb_card(card, &netlist.options).ok()
+                    }
+                    _ => None,
+                })
+                .expect("the card resolves");
+            assert_eq!(built.fundamental_freq, command_line.fundamental_freq);
+            assert_eq!(built.num_harmonics, command_line.num_harmonics, "{card}");
+        }
     }
 
     #[test]

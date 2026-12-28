@@ -411,7 +411,7 @@ mod tests {
             min_damping: 0.01,
             oversample: 2,
             collocation_points,
-            max_mixing_order: 3,
+            max_mixing_order: Some(3),
             use_krylov: false,
             gmres_restart: 20,
             source_stepping: false,

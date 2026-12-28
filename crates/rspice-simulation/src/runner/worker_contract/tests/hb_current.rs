@@ -16,7 +16,7 @@ fn hb_device_current_spectra_preserve_phasors_units_and_direction_through_worker
         min_damping: 0.01,
         oversample: 2,
         collocation_points: None,
-        max_mixing_order: 3,
+        max_mixing_order: Some(3),
         use_krylov: false,
         gmres_restart: 12,
         source_stepping: false,

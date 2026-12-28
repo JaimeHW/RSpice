@@ -286,7 +286,7 @@ pub fn build_harmonic_balance_spec(
         min_damping: hb_cfg.min_damping,
         oversample: hb_cfg.oversample as usize,
         collocation_points: hb_cfg.collocation_points.map(|points| points as usize),
-        max_mixing_order: hb_cfg.max_mixing_order as usize,
+        max_mixing_order: Some(hb_cfg.max_mixing_order as usize),
         use_krylov: matches!(
             hb_cfg.solver,
             rspice_simulation_contract::hb_draft::HbSolverType::Krylov

@@ -487,7 +487,7 @@ fn a_harmonic_balance_request_that_asks_for_a_solver_trace_is_a_different_reques
         min_damping: 0.01,
         oversample: 2,
         collocation_points: None,
-        max_mixing_order: 5,
+        max_mixing_order: Some(5),
         use_krylov: false,
         gmres_restart: 30,
         source_stepping: false,

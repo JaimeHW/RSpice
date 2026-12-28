@@ -184,7 +184,12 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
                     .iter()
                     .map(|tone| rspice_core::analysis::HbTone::new(tone.frequency, tone.harmonics))
                     .collect();
-                let core_config = rspice_core::analysis::HbConfig::multi_tone(core_tones);
+                let mut core_config = rspice_core::analysis::HbConfig::multi_tone(core_tones);
+                if let Some(order) = max_mixing_order {
+                    core_config = core_config
+                        .with_mixing_order(*order)
+                        .map_err(|error| format!("HB {error}"))?;
+                }
                 let minimum = core_config.minimum_collocation_points().ok_or_else(|| {
                     "HB harmonic count exceeds the addressable collocation grid".to_string()
                 })?;
@@ -194,7 +199,7 @@ pub(super) fn validate(spec: &AnalysisSpec) -> Result<(), String> {
                     ));
                 }
             }
-            if *max_mixing_order == 0 {
+            if *max_mixing_order == Some(0) {
                 return Err("HB max_mixing_order must be > 0".to_string());
             }
             if *gmres_restart == 0 {

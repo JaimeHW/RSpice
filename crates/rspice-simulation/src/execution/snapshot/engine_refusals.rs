@@ -56,6 +56,13 @@ pub enum EngineRefusalKind {
         /// rather than harmonic balance.
         quasi_periodic: bool,
     },
+    /// The settings of a harmonic-balance analysis its deck cannot be solved
+    /// on.
+    HarmonicBalance {
+        message: String,
+        /// What to change, when the message does not say it.
+        remedy: Option<&'static str>,
+    },
     /// An S-parameter block the engine cannot build from its Touchstone file,
     /// in the engine's words, such as a file with another number of ports
     /// than the block has nodes for.
@@ -161,7 +168,10 @@ enum DeckVerdict {
         loops: Vec<DcBranchVoltageLoop>,
         converters: Vec<ConverterInsertion>,
         multi_tones: MultiToneSources,
-        /// The limits the run builds a quasi-periodic tone lattice under.
+        /// What a harmonic balance solves for at each frequency. `None` when
+        /// the count is refused, which the run says.
+        harmonic_balance_unknowns: Option<usize>,
+        /// The limits the run solves under.
         limits: Box<rspice_core::ResourceLimits>,
     },
     Refused(Vec<EngineRefusalKind>),
@@ -404,6 +414,8 @@ impl PreparedRunSnapshot {
                 loops: circuit.dc_branch_voltage_loops(),
                 converters: circuit.converter_insertions().to_vec(),
                 multi_tones: MultiToneSources::of(&circuit),
+                harmonic_balance_unknowns: rspice_core::Engine::harmonic_balance_unknowns(&circuit)
+                    .ok(),
                 limits: Box::new(engine.config().resource_limits),
             }),
             Err(
@@ -495,6 +507,7 @@ fn task_refusals(task: &PreparedTask, verdict: &DeckVerdict) -> Vec<EngineRefusa
             loops,
             converters: _,
             multi_tones,
+            harmonic_balance_unknowns,
             limits,
         } => {
             let checks_dc_bias = checks_dc_bias_before_solving(task);
@@ -516,43 +529,113 @@ fn task_refusals(task: &PreparedTask, verdict: &DeckVerdict) -> Vec<EngineRefusa
                         .map(EngineRefusalKind::BranchVoltageLoop),
                 );
             }
-            refused.extend(off_basis_tone(task, multi_tones, limits));
+            refused.extend(match &task.task.spec {
+                AnalysisSpec::HarmonicBalance { .. } => {
+                    harmonic_balance_refusal(task, multi_tones, *harmonic_balance_unknowns, limits)
+                }
+                spec @ AnalysisSpec::Qpss { .. } => off_lattice_tone(spec, multi_tones, limits),
+                _ => None,
+            });
             refused
         }
     }
 }
 
-/// A harmonic-balance or quasi-periodic steady-state task's refusal of a
-/// multi-tone sine with a tone off its basis, which the engine makes before
-/// it solves, on the configuration the runner gives it. A configuration the
-/// run refuses for its own reason is left to the run.
-fn off_basis_tone(
+/// What a harmonic-balance task refuses before it solves, on the
+/// configuration the runner gives it: a setting the engine does not take, a
+/// multi-tone sine with a tone off the basis, or a basis of more harmonics
+/// than the run may hold.
+fn harmonic_balance_refusal(
     task: &PreparedTask,
+    multi_tones: &MultiToneSources,
+    unknowns: Option<usize>,
+    limits: &rspice_core::ResourceLimits,
+) -> Option<EngineRefusalKind> {
+    let abort = rspice_core::abort_signal::NoAbort;
+    let config = match crate::runner::hb_run_config(task.task.spec.clone(), &abort)
+        .and_then(|run| Ok(crate::periodic::build_core_hb_config(&run, &abort)?))
+    {
+        Ok(config) => config,
+        Err(error) => {
+            return Some(EngineRefusalKind::HarmonicBalance {
+                message: error.sentence(),
+                remedy: None,
+            });
+        }
+    };
+    if let Some((source, message)) = multi_tones.harmonic_balance_refusal(&config) {
+        return Some(EngineRefusalKind::OffBasisTone {
+            message,
+            source: source.to_owned(),
+            quasi_periodic: false,
+        });
+    }
+    // Each unknown is solved for at DC and, as a real and an imaginary part,
+    // at every harmonic; the result holds both parts at DC as well.
+    let parts = config.num_harmonics.saturating_mul(2);
+    let unknowns = unknowns?;
+    if unknowns.saturating_mul(parts.saturating_add(1)) <= limits.max_matrix_unknowns
+        && unknowns.saturating_mul(parts.saturating_add(2)) <= limits.max_result_values
+    {
+        return None;
+    }
+    let tones: Vec<String> = config
+        .tones
+        .iter()
+        .map(|tone| hertz(tone.frequency))
+        .collect();
+    let harmonics = config.num_harmonics;
+    let basis = hertz(config.fundamental_freq);
+    Some(match tones.as_slice() {
+        [rest @ .., last] if !rest.is_empty() => EngineRefusalKind::HarmonicBalance {
+            message: format!(
+                "Tones at {} and {last} are {} multiples of {basis} and of no higher frequency, \
+                 so the harmonic balance solves {harmonics} harmonics of {basis}. That is more \
+                 than fits here",
+                rest.join(", "),
+                if rest.len() == 1 { "both" } else { "all" }
+            ),
+            remedy: Some("Choose tones that share a higher frequency, or keep fewer harmonics"),
+        },
+        _ => EngineRefusalKind::HarmonicBalance {
+            message: format!(
+                "The harmonic balance solves {harmonics} harmonics of {basis}, which is more than \
+                 fits here"
+            ),
+            remedy: Some("Keep fewer harmonics"),
+        },
+    })
+}
+
+/// A frequency with every digit it has, so two close ones read apart:
+/// `1.0001 GHz`.
+fn hertz(frequency: f64) -> String {
+    let text = rspice_vocabulary::quantity::exact_engineering_value(frequency);
+    let digits = text.trim_end_matches(|character: char| character.is_ascii_alphabetic());
+    let prefix = match &text[digits.len()..] {
+        "Meg" => "M",
+        prefix => prefix,
+    };
+    format!("{digits} {prefix}Hz")
+}
+
+/// A quasi-periodic steady state's refusal of a multi-tone sine with a tone
+/// off its lattice, which the engine makes before it solves. A configuration
+/// the run refuses for its own reason is left to the run.
+fn off_lattice_tone(
+    spec: &AnalysisSpec,
     multi_tones: &MultiToneSources,
     limits: &rspice_core::ResourceLimits,
 ) -> Option<EngineRefusalKind> {
     if multi_tones.is_empty() {
         return None;
     }
-    let (source, message, quasi_periodic) = match &task.task.spec {
-        AnalysisSpec::HarmonicBalance { .. } => {
-            let abort = rspice_core::abort_signal::NoAbort;
-            let run = crate::runner::hb_run_config(task.task.spec.clone(), &abort).ok()?;
-            let config = crate::periodic::build_core_hb_config(&run, &abort).ok()?;
-            let (source, message) = multi_tones.harmonic_balance_refusal(&config)?;
-            (source, message, false)
-        }
-        spec @ AnalysisSpec::Qpss { .. } => {
-            let config = spec.qpss_config().ok()?;
-            let (source, message) = multi_tones.quasi_periodic_refusal(&config, limits)?;
-            (source, message, true)
-        }
-        _ => return None,
-    };
+    let config = spec.qpss_config().ok()?;
+    let (source, message) = multi_tones.quasi_periodic_refusal(&config, limits)?;
     Some(EngineRefusalKind::OffBasisTone {
         message,
         source: source.to_owned(),
-        quasi_periodic,
+        quasi_periodic: true,
     })
 }
 

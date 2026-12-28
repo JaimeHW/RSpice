@@ -283,7 +283,10 @@ pub enum AnalysisSpec {
         oversample: usize,
         #[serde(default)]
         collocation_points: Option<usize>,
-        max_mixing_order: usize,
+        /// The highest intermodulation order several tones are solved to.
+        /// `None` keeps each tone's own harmonics and no more, as a `.HB`
+        /// card without `MAXMIXING=` does.
+        max_mixing_order: Option<usize>,
         use_krylov: bool,
         gmres_restart: usize,
         source_stepping: bool,
