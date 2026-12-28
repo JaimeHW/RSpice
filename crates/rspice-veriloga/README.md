@@ -779,6 +779,13 @@ mode used for each group.
   `bank` contains three rows of two nibbles. `$bits(bank)` is 24 and
   `$bits(bank[i +: 2])` is 16. Fixed-size slice queries need no runtime
   read of `i` or `bank`. Use individual elements to read slice values.
+* A continuous assignment such as `assign dst = src;` copies fixed
+  unpacked arrays in declaration order. With `logic src[1:0]; wire dst[0:1];`,
+  `src[1]` drives `dst[0]`. Use equal extents and equivalent
+  integral element types, or supply a positional pattern such as
+  `assign dst = '{a, b};`. Assign individual words for delay or strength.
+  [Explicit net declarations](tests/sv_ports/arrays.rs) such as
+  `wire integer count;` and `wire time stamp;` retain four-state values.
 * [Integral nettypes](../rspice-core/src/xspice/verilog/tests/packages.rs)
   such as `nettype logic signed [7:0] sample_t;` take a single whole-net
   driver unless a resolution function is supplied. Four-state elements
