@@ -907,6 +907,16 @@ fn a_stimulus_previews_the_projects_file_rather_than_its_stored_copy() {
 }
 
 #[test]
+fn finite_readout_midpoints_preserve_large_levels_and_tiny_rails() {
+    for level in [f64::MAX, -f64::MAX, f64::from_bits(1)] {
+        assert_eq!(
+            WaveformReadouts::spanning(level, level).unwrap().midpoint,
+            level
+        );
+    }
+}
+
+#[test]
 fn the_timing_caption_names_the_transient_and_whether_the_test_holds_one() {
     let mut auto = PreviewTiming {
         automatic_step: true,

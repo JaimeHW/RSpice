@@ -579,7 +579,7 @@ impl WaveformReadouts {
         Some(Self {
             minimum,
             maximum,
-            midpoint: (maximum + minimum) * 0.5,
+            midpoint: maximum.midpoint(minimum),
         })
     }
 
