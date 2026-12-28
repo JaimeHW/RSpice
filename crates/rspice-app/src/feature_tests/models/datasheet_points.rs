@@ -118,6 +118,12 @@ fn open_tab(replay: &mut Replay) {
     replay.press_at(tab.center);
 }
 
+/// `name` picked from the list of curves.
+fn choose_curve(replay: &mut Replay, name: &str) {
+    replay.click("Bench", Role::ComboBox);
+    replay.click(name, Role::ListBoxOption);
+}
+
 /// `text` pasted into the tab.
 fn give(replay: &mut Replay, text: &str) {
     open_tab(replay);
@@ -221,7 +227,7 @@ fn a_copy_edited_against_its_datasheet_keeps_the_points_in_the_project() {
     state.workbench.activate(Workspace::Models);
     state.models.workspace.selected = Some("2N3904 project\u{1f}2N3904".to_owned());
     settled(&mut replay);
-    replay.click("Current gain", Role::RadioButton);
+    choose_curve(&mut replay, "Current gain");
     let shown = settled(&mut replay);
     assert!(
         fit(&shown).is_some(),
@@ -302,7 +308,7 @@ fn points_are_typed_into_the_table_and_a_cell_that_is_none_is_never_lost() {
     let vendor = Vendor::new();
     let (mut replay, _) = models_page(&vendor);
     replay.click("Edit a copy in this project", Role::Button);
-    replay.click("Current gain", Role::RadioButton);
+    choose_curve(&mut replay, "Current gain");
     settled(&mut replay);
     open_tab(&mut replay);
     replay.click("Edit IC (A): ", Role::Button);
@@ -346,7 +352,7 @@ fn two_bare_columns_pasted_into_an_empty_tab_land_and_a_familys_wait_for_its_ste
     let vendor = Vendor::new();
     let (mut replay, _) = models_page(&vendor);
     replay.click("Edit a copy in this project", Role::Button);
-    replay.click("Current gain", Role::RadioButton);
+    choose_curve(&mut replay, "Current gain");
     settled(&mut replay);
     give(&mut replay, "0.1\t152\n1\t188\n");
     let said = settled(&mut replay);
@@ -362,7 +368,7 @@ fn two_bare_columns_pasted_into_an_empty_tab_land_and_a_familys_wait_for_its_ste
 
     let (mut replay, _) = models_page(&vendor);
     replay.click("Edit a copy in this project", Role::Button);
-    replay.click("Output", Role::RadioButton);
+    choose_curve(&mut replay, "Output");
     settled(&mut replay);
     give(&mut replay, "1\t3.5m\n5\t3.8m\n");
     let said = settled(&mut replay);
@@ -397,7 +403,7 @@ fn rows_are_copied_and_pasted_and_unclear_columns_are_asked_about() {
     let vendor = Vendor::new();
     let (mut replay, _) = models_page(&vendor);
     replay.click("Edit a copy in this project", Role::Button);
-    replay.click("Output", Role::RadioButton);
+    choose_curve(&mut replay, "Output");
     settled(&mut replay);
     // The headings name the family's steps, and two bare columns go after
     // the row the reader is on.
@@ -435,7 +441,7 @@ fn rows_are_copied_and_pasted_and_unclear_columns_are_asked_about() {
     )
     .expect("the table is written");
     script_next_choice(ScriptedChoice::Chose(csv));
-    replay.click("Current gain", Role::RadioButton);
+    choose_curve(&mut replay, "Current gain");
     replay.click("Open CSV file\u{2026}", Role::Button);
     let asked = painted(&mut replay);
     assert!(
@@ -456,7 +462,7 @@ fn a_curve_is_added_from_the_keyboard_and_a_point_in_the_plot_finds_its_row() {
     let vendor = Vendor::new();
     let (mut replay, _) = models_page(&vendor);
     replay.click("Edit a copy in this project", Role::Button);
-    replay.click("Output", Role::RadioButton);
+    choose_curve(&mut replay, "Output");
     settled(&mut replay);
     give(&mut replay, "VCE (V)\t20 uA\n1\t3.5m\n5\t3.8m\n");
     replay.click("Add curve", Role::Button);
@@ -474,18 +480,18 @@ fn a_curve_is_added_from_the_keyboard_and_a_point_in_the_plot_finds_its_row() {
     assert_eq!(points(&replay, "T")[1].0, Some(25.0));
     settled(&mut replay);
 
-    // The points are the rings right of the table, under the legend.
+    // The four points are the last rings drawn.
     let output = replay.frame(Vec::new());
-    let mut rings = output
+    let rings = output
         .shapes
         .iter()
+        .rev()
         .filter_map(|clipped| match &clipped.shape {
             egui::epaint::Shape::Circle(ring) => Some(ring.center),
             _ => None,
         });
     let highest = rings
-        .by_ref()
-        .filter(|ring| ring.x > 1100.0 && ring.y > 200.0)
+        .take(4)
         .min_by(|left, right| left.y.total_cmp(&right.y))
         .expect("the points are drawn");
     replay.click("Text", Role::Tab);
