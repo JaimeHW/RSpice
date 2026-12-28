@@ -568,6 +568,17 @@ fn exp_train_schedules_budget_only_active_cycles() {
     assert_eq!(clocks(-3600., "", stop).unwrap(), ordinary);
     let error = clocks(0., "", 1e10).unwrap_err();
     assert!(error.to_string().contains("result_values"), "{error}");
+
+    // Although the nominal period spans the entire run, the short gap
+    // before the next train can generate hundreds of billions of onsets.
+    let dense = Netlist::parse(&format!(
+        "EXP gap\n.options rspice_dialect=ltspice\nV1 v 0 EXP(0 1 0 .25 .5 .125 1 2 {})\nR1 v 0 1k\n.end",
+        1.0 + 2.0_f64.powi(-40),
+    )).unwrap();
+    let error = engine
+        .transient_source_event_times_with_abort(&dense, 0.75, 0.1, &[], &NoAbort)
+        .unwrap_err();
+    assert!(error.to_string().contains("result_values"), "{error}");
 }
 
 #[test]

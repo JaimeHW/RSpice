@@ -77,6 +77,7 @@ impl std::fmt::Debug for ExpTrain {
 /// Each train's last pulse starts strictly before the next train.
 #[derive(Clone, Copy)]
 struct PulseGrid {
+    origin: Value,
     spacing: Value,
     rows: u64,
     period: Value,
@@ -85,17 +86,63 @@ struct PulseGrid {
 
 impl PulseGrid {
     fn offset(self, row: u64, column: u64) -> Value {
-        row as Value * self.spacing + column as Value * self.period
+        (self.origin + row as Value * self.spacing) + column as Value * self.period
     }
 
+    #[inline]
+    fn position(self, time: Value, td: Value, left: bool) -> (u64, u64) {
+        let row = latest_offset_index(time, td, self.origin, self.spacing, left).min(self.rows - 1);
+        let column = latest_offset_index(time, td, self.offset(row, 0), self.period, left)
+            .min(self.columns - 1);
+        (row, column)
+    }
+
+    #[inline]
     fn latest(self, time: Value, td: Value) -> Option<Value> {
-        if time < td {
+        if time < td + self.origin {
             return None;
         }
-        let row = latest_index(time, td, self.spacing, false).min(self.rows - 1);
-        let column = latest_offset_index(time, td, self.offset(row, 0), self.period, false)
-            .min(self.columns - 1);
+        let (row, column) = self.position(time, td, false);
         Some(td + self.offset(row, column))
+    }
+}
+
+// LTspice 26.1.1 repeats the newest pulse at the gap from the last
+// counted start to the next train. When that gap is shorter than PERIOD,
+// these extra copies disappear together at the next counted start.
+#[derive(Clone, Copy)]
+struct GapPulses {
+    grid: PulseGrid,
+    end: Value,
+}
+
+impl GapPulses {
+    fn complete_cycles(self, from: Value, stop: Value, first: Value) -> Value {
+        let start = from.max(self.grid.origin + first);
+        let stop = stop.min(self.end);
+        (stop - start).max(0.0) / self.grid.period
+    }
+
+    fn edges(self, clocks: [Value; 2], from: Value, stop: Value) -> impl Iterator<Item = Value> {
+        let [rise, fall] = clocks;
+        let origins = [rise.max(fall), rise.min(fall)].map(|td| self.grid.origin + td);
+        let last = self.end.next_down().min(stop);
+        window_indices(
+            origins,
+            self.grid.period,
+            0.0,
+            self.grid.columns,
+            from,
+            last,
+        )
+        .flat_map(move |index| {
+            let offset = self.grid.offset(0, index);
+            [Some(rise + offset), (rise != fall).then_some(fall + offset)]
+                .into_iter()
+                .flatten()
+        })
+        .filter(move |&time| time <= last)
+        .chain((rise.min(fall) > 0.0).then_some(self.end))
     }
 }
 
@@ -438,6 +485,7 @@ impl ExpTrain {
         let spacing = self.burst.unwrap_or(0.0);
         let count = self.pulses.unwrap_or(u64::MAX);
         PulseGrid {
+            origin: 0.0,
             spacing,
             rows: if spacing > 0.0 { u64::MAX } else { 1 },
             period: self.period,
@@ -445,30 +493,90 @@ impl ExpTrain {
         }
     }
 
+    #[inline]
+    fn short_gap(&self) -> Option<Value> {
+        let burst = self.burst?;
+        let count = self.pulses?;
+        let gap = burst - (count - 1) as Value * self.period;
+        (self.dialect == ExpTrainDialect::Ltspice
+            && count > 1
+            && gap > 0.0
+            && gap < self.period
+            && gap + self.first_edge() < self.period)
+            .then_some(gap)
+    }
+
+    fn gap_after(&self, row: u64, column: u64, gap: Value) -> Option<GapPulses> {
+        let train = self.grid();
+        if column >= train.columns - 1 {
+            return None;
+        }
+        let origin = train.offset(row, column) + gap;
+        let end = train.offset(row, column + 1);
+        (origin + self.first_edge() < end).then_some(GapPulses {
+            grid: PulseGrid {
+                origin,
+                spacing: 0.0,
+                rows: 1,
+                period: gap,
+                columns: u64::MAX,
+            },
+            end,
+        })
+    }
+
+    fn active_gap(&self, time: Value, left: bool, gap: Value) -> Option<GapPulses> {
+        let (row, column) = self.grid().position(time, 0.0, left);
+        self.gap_after(row, column, gap)
+    }
+
+    // Budget the partial interval containing the lower bound and the next
+    // full interval. No later interval can contain more short-gap clocks.
+    fn gap_cycles_between(&self, from: Value, stop: Value) -> Value {
+        let Some(gap) = self.short_gap() else {
+            return 0.0;
+        };
+        let grid = self.grid();
+        let (mut row, mut column) = grid.position(from, 0.0, false);
+        let mut cycles = 0.0_f64;
+        for _ in 0..2 {
+            if column >= grid.columns - 1 {
+                row = row.saturating_add(1);
+                column = 0;
+            }
+            if let Some(extra) = self.gap_after(row, column, gap) {
+                cycles = cycles.max(extra.complete_cycles(from, stop, self.first_edge()));
+            }
+            column += 1;
+        }
+        cycles
+    }
+
     // Keep ordinary short tails on the direct path. Widely separated absolute
     // onsets and long time constants can keep many pulses
     // in flight even before the first requested sample.
-    fn long_ltspice_history(&self, time: Value) -> bool {
+    fn long_ltspice_history(&self, grid: PulseGrid, time: Value) -> bool {
         const DIRECT: Value = 128.0;
-        let age = time - self.first_edge();
-        if self.period <= 0.0 || age <= 0.0 {
+        let age = time - (grid.origin + self.first_edge());
+        if grid.period <= 0.0 || age <= 0.0 {
             return false;
         }
-        let count = self.pulses.unwrap_or(u64::MAX) as Value;
+        let count = grid.columns as Value;
         let [rise, fall] = self.ltspice_clocks();
         let span = (rise - fall).abs() + SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
-        let active = age.min(span);
-        if let Some(burst) = self.burst {
-            return (1.0 + active / burst) * count.min(1.0 + active / self.period) > DIRECT;
+        // At a late clock many starts can round to this same time, even
+        // when each pulse would settle inside its own period.
+        let active = age.min(span.max(time * Value::EPSILON));
+        if grid.spacing > 0.0 {
+            return (1.0 + active / grid.spacing) * count.min(1.0 + active / grid.period) > DIRECT;
         }
-        count > DIRECT && active > DIRECT * self.period
+        count > DIRECT && active > DIRECT * grid.period
     }
 
     /// Group complete trains into rectangles. Only rows crossed by an onset
     /// need separate treatment. Each rectangle's decay separates into two
     /// geometric sums, one over pulses and one over bursts.
-    fn summed_ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
-        let grid = self.grid();
+    fn summed_ltspice_shape(&self, grid: PulseGrid, time: Value, left: bool) -> (Value, Value) {
         let tail = grid.offset(0, grid.columns - 1);
         let onsets = self.ltspice_clocks().map(|td| {
             let end = |offset| {
@@ -481,7 +589,7 @@ impl ExpTrain {
                         .min(grid.rows)
                 }
             };
-            (td, end(tail), end(0.0))
+            (td, end(tail), end(grid.origin))
         });
         let trains = onsets[0].2.max(onsets[1].2);
         let mut row = 0;
@@ -615,15 +723,27 @@ impl ExpTrain {
     }
 
     fn ltspice_response(&self, time: Value, left: bool) -> (Value, Value) {
-        let first = self.first_edge();
+        let (mut value, mut slope) = self.grid_response(self.grid(), time, left);
+        if let Some(spacing) = self.short_gap()
+            && let Some(gap) = self.active_gap(time, left, spacing)
+        {
+            let extra = self.grid_response(gap.grid, time, left);
+            value += extra.0;
+            slope += extra.1;
+        }
+        (value, slope)
+    }
+
+    fn grid_response(&self, grid: PulseGrid, time: Value, left: bool) -> (Value, Value) {
+        let first = self.first_edge() + grid.origin;
         if time < first || (left && time == first) {
             return (0.0, 0.0);
         }
-        if self.long_ltspice_history(time) {
-            return self.summed_ltspice_shape(time, left);
+        if self.long_ltspice_history(grid, time) {
+            return self.summed_ltspice_shape(grid, time, left);
         }
         let (mut shape, mut slope) = (0.0, 0.0);
-        self.visit_ltspice_pulses(time, left, |start| {
+        self.visit_ltspice_pulses(grid, time, left, |start| {
             let x = Self::age(time, start, self.td1);
             let y = Self::age(time, start, self.td2);
             if x.min(y) > 0.0 || (!left && x.min(y) == 0.0) {
@@ -647,20 +767,21 @@ impl ExpTrain {
 
     /// Newest first within each train. A true result means that no
     /// older pulse can change the answer.
-    fn visit_ltspice_pulses(&self, time: Value, left: bool, mut done: impl FnMut(Value) -> bool) {
+    fn visit_ltspice_pulses(
+        &self,
+        grid: PulseGrid,
+        time: Value,
+        left: bool,
+        mut done: impl FnMut(Value) -> bool,
+    ) {
         let first = self.first_edge();
-        let spacing = self.burst.unwrap_or(0.0);
-        let latest_train = self
-            .burst
-            .map_or(0, |burst| latest_index(time, first, burst, left));
+        let latest_train = latest_offset_index(time, first, grid.origin, grid.spacing, left);
         for train in (0..=latest_train).rev() {
-            let train_start = train as Value * spacing;
-            let mut latest = latest_offset_index(time, first, train_start, self.period, left);
-            if let Some(pulses) = self.pulses {
-                latest = latest.min(pulses - 1);
-            }
+            let train_start = grid.offset(train, 0);
+            let latest = latest_offset_index(time, first, train_start, grid.period, left)
+                .min(grid.columns - 1);
             for index in (0..=latest).rev() {
-                let start = train_start + index as Value * self.period;
+                let start = train_start + index as Value * grid.period;
                 if done(start) {
                     return;
                 }
@@ -691,7 +812,14 @@ impl ExpTrain {
             }
             ExpTrainDialect::Ltspice => {
                 let grid = self.grid();
-                self.ltspice_clocks().map(|td| grid.latest(time, td))
+                let clocks = self.ltspice_clocks();
+                if let Some(spacing) = self.short_gap()
+                    && let Some(gap) = self.active_gap(time, false, spacing)
+                {
+                    return clocks
+                        .map(|td| gap.grid.latest(time, td).or_else(|| grid.latest(time, td)));
+                }
+                clocks.map(|td| grid.latest(time, td))
             }
         }
     }
@@ -726,7 +854,9 @@ impl ExpTrain {
             ExpTrainDialect::Qspice => starts(self.td1),
             ExpTrainDialect::Ltspice => {
                 let [rise, fall] = self.ltspice_clocks();
-                starts(rise).max(starts(fall))
+                starts(rise)
+                    .max(starts(fall))
+                    .max(self.gap_cycles_between(from, stop))
             }
         }
     }
@@ -737,6 +867,7 @@ impl ExpTrain {
         let advanced = self.advanced_playback(from);
         let active = advanced.as_ref().unwrap_or(self);
         let grid = active.grid();
+        let gap = active.short_gap();
         let (origins, tail) = if active.dialect == ExpTrainDialect::Ltspice {
             let [rise, fall] = active.ltspice_clocks();
             (
@@ -760,12 +891,17 @@ impl ExpTrain {
                 .map(move |index| (train, index))
             })
             .flat_map(move |(train, index)| {
-                advanced
-                    .as_ref()
-                    .unwrap_or(self)
+                let active = advanced.as_ref().unwrap_or(self);
+                let clocks = active.ltspice_clocks();
+                let extra = gap
+                    .and_then(|spacing| active.gap_after(train, index, spacing))
+                    .into_iter()
+                    .flat_map(move |extra| extra.edges(clocks, from, stop));
+                active
                     .pulse_corners(train, index)
                     .into_iter()
                     .flatten()
+                    .chain(extra)
             })
             .filter(move |&edge| edge >= from && edge <= stop)
     }
@@ -906,6 +1042,7 @@ fn latest_index(time: Value, base: Value, period: Value, left: bool) -> u64 {
 
 // LTspice adds both offsets before applying the absolute TD1 or TD2.
 // Regrouping the sum can delay a published corner by one clock tick.
+#[inline]
 fn latest_offset_index(time: Value, base: Value, offset: Value, period: Value, left: bool) -> u64 {
     if period <= 0.0 || time <= base + offset {
         return 0;
@@ -1069,6 +1206,87 @@ mod tests {
         let rapid = ltspice(timing, Some(1), Some(2.0));
         assert_eq!(rapid.edges_until(6.0 * US).count(), 6);
         assert!((rapid.value_and_slope(3.375 * US, false).0 - 0.46336).abs() < 1e-5);
+    }
+
+    #[test]
+    fn ltspice_short_gap_copies_end_at_the_next_counted_start() {
+        // LTspice 26.1.1, PERIOD 5 ns, N 2, BURST 8 ns. A copy starts
+        // after 3 ns, with its first transition one nanosecond later.
+        let train = ExpTrain::new(
+            ExpTrainDialect::Ltspice,
+            [0.0, 1.0],
+            [1.0, 0.5, 2.0, 0.5, 5.0],
+            Some(2),
+            Some(8.0),
+        )
+        .unwrap();
+        assert_eq!(
+            train.edges_between(3.5, 6.25).collect::<Vec<_>>(),
+            [4.0, 5.0, 6.0]
+        );
+        assert_eq!(
+            train.edges_between(11.5, 14.25).collect::<Vec<_>>(),
+            [12.0, 13.0, 14.0]
+        );
+        assert_eq!(train.recent_edges(4.5), [Some(4.0), Some(2.0)]);
+        assert_eq!(train.recent_edges(5.0), [Some(1.0), Some(2.0)]);
+        for (time, expected) in [
+            (4.5, 0.63795),
+            (5.1, 0.0017548),
+            (12.5, 0.63796),
+            (13.1, 0.0017591),
+        ] {
+            assert!((train.published_value(time) - expected).abs() < 1e-5);
+        }
+        let incoming = train.value_and_slope(5.0, true);
+        let outgoing = train.value_and_slope(5.0, false);
+        assert_eq!(train.published_value(5.0), incoming.0);
+        assert!((outgoing.0 - incoming.0 - (-2.0_f64).exp_m1()).abs() < 1e-14);
+        assert!((incoming.1 - outgoing.1 - 2.0 * (-2.0_f64).exp()).abs() < 1e-14);
+    }
+
+    #[test]
+    fn ltspice_short_gap_windows_skip_prior_copies_and_budget_the_active_ones() {
+        let gap = 2.0_f64.powi(-40);
+        let make = |period, count, burst| {
+            ExpTrain::new(
+                ExpTrainDialect::Ltspice,
+                [0.0, 1.0],
+                [0.0, 0.25, 0.5, 0.125, period],
+                count,
+                burst,
+            )
+            .unwrap()
+        };
+        let train = make(1.0, Some(2), Some(1.0 + gap));
+        let reference = make(gap, None, None);
+        assert_eq!(train.complete_cycles_between(0.0, 1.0), 1.0 / gap - 1.0);
+        let from = 0.75;
+        let until = from + 2.0 * gap;
+        let clocks = |tr: &ExpTrain| {
+            let mut edges = tr.edges_between(from, until).take(8).collect::<Vec<_>>();
+            edges.sort_by(f64::total_cmp);
+            edges
+        };
+        assert_eq!(clocks(&train), clocks(&reference));
+        assert_eq!(train.recent_edges(from), reference.recent_edges(from));
+        for left in [true, false] {
+            let (v, d) = train.value_and_slope(from, left);
+            let (other, slope) = reference.value_and_slope(from, left);
+            assert!((v / other - 1.0).abs() < 1e-12);
+            assert!((d / slope - 1.0).abs() < 1e-12);
+        }
+
+        // At this late clock many short-lived copies round to one instant.
+        // Their individual settling times no longer bound direct traversal.
+        let mut tiny = train;
+        tiny.tau1 = 1e-18;
+        tiny.td2 = 1e-18;
+        tiny.tau2 = 1e-18;
+        let at = 1.0 / gap + 0.5;
+        let copies = tiny.active_gap(at, false, gap).unwrap();
+        assert!(tiny.long_ltspice_history(copies.grid, at));
+        assert!(tiny.value_and_slope(at, false).0.is_finite());
     }
 
     #[test]
