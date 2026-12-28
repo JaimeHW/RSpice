@@ -1676,6 +1676,7 @@ impl<'a> Builder<'a> {
                 .map(|point| candidate.transform_point(*point))
                 .collect()
         };
+        self.stand_as_drawn(&mut component, symbol);
         let points = self.place_fitted(&mut component, pins, offsets);
         if device {
             self.tie_device(&cell, &component, pins, &points);
@@ -1714,6 +1715,22 @@ impl<'a> Builder<'a> {
         if body.is_empty() {
             return false;
         }
+        self.stand_as_drawn(component, symbol);
+        let pins = terminals
+            .iter()
+            .map(|(name, pin)| (*name, component.untransform_point(*pin - component.pos)))
+            .collect::<Vec<_>>();
+        let mut document = terminal_symbol(&pins, tie, body);
+        for (pin, source) in document.pins.iter_mut().zip(definition.ordered_pins()) {
+            self.draw_source_pin(pin, source);
+        }
+        document.body.extend(self.symbol_texts(&definition.texts));
+        component.set_source_symbol(document);
+        true
+    }
+
+    /// Stands a part where and as the drawing stands its symbol.
+    fn stand_as_drawn(&self, component: &mut Component, symbol: &ForeignSymbol) {
         component.pos = self.scale(symbol.position);
         // A drawing turns and then mirrors; a component mirrors and then
         // turns, so a mirrored part turns the other way.
@@ -1727,17 +1744,6 @@ impl<'a> Builder<'a> {
             (1, false) | (3, true) => Rotation::R90,
             _ => Rotation::R270,
         };
-        let pins = terminals
-            .iter()
-            .map(|(name, pin)| (*name, component.untransform_point(*pin - component.pos)))
-            .collect::<Vec<_>>();
-        let mut document = terminal_symbol(&pins, tie, body);
-        for (pin, source) in document.pins.iter_mut().zip(definition.ordered_pins()) {
-            self.draw_source_pin(pin, source);
-        }
-        document.body.extend(self.symbol_texts(&definition.texts));
-        component.set_source_symbol(document);
-        true
     }
 
     /// Records the terminals of an LTspice A-device that are ground when
@@ -3743,8 +3749,8 @@ pub(super) fn strictly_inside(a: Point, b: Point, point: Point) -> bool {
 /// pins, cheapest first: each with its position, turn, mirror and terminal
 /// offsets.
 ///
-/// Each of the eight orientations is tried at every position that puts one
-/// terminal in line with its pin. A terminal on its pin costs nothing; one
+/// Each of the eight orientations is tried, the one the part has first, at
+/// every position that puts one terminal in line with its pin. A terminal on its pin costs nothing; one
 /// in line costs its distance, and more when its lead would run back across
 /// the body; one out of line costs most, since its lead must bend.
 fn placements(
@@ -3753,41 +3759,44 @@ fn placements(
     offsets: impl Fn(&Component) -> Vec<Point>,
 ) -> Vec<(Point, Rotation, bool, Vec<Point>)> {
     let mut found = Vec::new();
-    for mirrored in [false, true] {
-        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
-            let mut candidate = component.clone();
-            candidate.pos = Point::default();
-            candidate.rotation = rotation;
-            candidate.mirror_h = mirrored;
-            candidate.mirror_v = false;
-            let local = offsets(&candidate);
-            if local.len() != pins.len() || pins.is_empty() {
-                continue;
-            }
-            let center = Point::new(
-                local.iter().map(|point| point.x).sum::<i32>() / local.len() as i32,
-                local.iter().map(|point| point.y).sum::<i32>() / local.len() as i32,
-            );
-            let xs = local
-                .iter()
-                .zip(pins)
-                .map(|(offset, pin)| pin.x - offset.x)
-                .collect::<BTreeSet<_>>();
-            let ys = local
-                .iter()
-                .zip(pins)
-                .map(|(offset, pin)| pin.y - offset.y)
-                .collect::<BTreeSet<_>>();
-            for x in &xs {
-                for y in &ys {
-                    let position = Point::new(*x, *y);
-                    let cost = local
-                        .iter()
-                        .zip(pins)
-                        .map(|(offset, pin)| lead_cost(position + *offset, *pin, position + center))
-                        .sum::<i64>();
-                    found.push((cost, position, rotation, mirrored, local.clone()));
-                }
+    let own = (component.mirror_h, component.rotation);
+    let all = [false, true].into_iter().flat_map(|mirrored| {
+        [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270]
+            .map(|rotation| (mirrored, rotation))
+    });
+    for (mirrored, rotation) in std::iter::once(own).chain(all.filter(|turn| *turn != own)) {
+        let mut candidate = component.clone();
+        candidate.pos = Point::default();
+        candidate.rotation = rotation;
+        candidate.mirror_h = mirrored;
+        candidate.mirror_v = false;
+        let local = offsets(&candidate);
+        if local.len() != pins.len() || pins.is_empty() {
+            continue;
+        }
+        let center = Point::new(
+            local.iter().map(|point| point.x).sum::<i32>() / local.len() as i32,
+            local.iter().map(|point| point.y).sum::<i32>() / local.len() as i32,
+        );
+        let xs = local
+            .iter()
+            .zip(pins)
+            .map(|(offset, pin)| pin.x - offset.x)
+            .collect::<BTreeSet<_>>();
+        let ys = local
+            .iter()
+            .zip(pins)
+            .map(|(offset, pin)| pin.y - offset.y)
+            .collect::<BTreeSet<_>>();
+        for x in &xs {
+            for y in &ys {
+                let position = Point::new(*x, *y);
+                let cost = local
+                    .iter()
+                    .zip(pins)
+                    .map(|(offset, pin)| lead_cost(position + *offset, *pin, position + center))
+                    .sum::<i64>();
+                found.push((cost, position, rotation, mirrored, local.clone()));
             }
         }
     }

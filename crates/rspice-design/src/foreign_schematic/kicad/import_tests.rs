@@ -14,6 +14,7 @@ use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::label_layout::TextEdge;
 use crate::schematic::label_position::LabelPosition;
+use crate::schematic::rotation::Rotation;
 
 /// KiCad schematics embed their symbols; nothing is looked up.
 struct Embedded;
@@ -1218,5 +1219,45 @@ fn a_kicad_text_s_lines_stand_where_kicad_draws_them() {
             "{text:?}: first baseline at {:.3} mm, KiCad's at {kicad} mm",
             f64::from(baseline) * 0.254
         );
+    }
+}
+
+/// A drawing of `items` over the library symbol `symbol` and [`LIBRARY`]'s.
+fn schematic_with(symbol: &str, items: &[String]) -> String {
+    schematic(items).replacen("(lib_symbols", &format!("(lib_symbols\n{symbol}"), 1)
+}
+
+/// A library pin with its tip at `at`, an x, a y and the angle its lead runs
+/// in at.
+fn library_pin(at: &str, name: &str, number: &str) -> String {
+    format!(
+        r#"(pin passive line (at {at}) (length 2.54) (name "{name}" (effects (font (size 1.27 1.27)))) (number "{number}" (effects (font (size 1.27 1.27)))))"#
+    )
+}
+
+/// The two pins of a connector fit their wires whichever side of them its
+/// body stands on: it stands on the side KiCad draws it.
+#[test]
+fn a_mirrored_connector_stands_on_the_side_kicad_draws_it() {
+    let library = format!(
+        r#"(symbol "Test:CONN" (symbol "CONN_0_1" (rectangle (start -1.27 1.27) (end 1.27 -3.81) (stroke (width 0.254) (type default)) (fill (type none)))) (symbol "CONN_1_1" {} {}))"#,
+        library_pin("-3.81 0 0", "Pin_1", "1"),
+        library_pin("-3.81 -2.54 0", "Pin_2", "2"),
+    );
+    for (turn, mirrored) in [("0", false), ("0) (mirror y", true)] {
+        let at = format!("101.6 101.6 {turn}");
+        let imported = import(&schematic_with(
+            &library,
+            &[placed("Test:CONN", "J1", "CONN", &at)],
+        ));
+        let part = &imported.document.components[0];
+        assert_eq!(
+            (part.pos, part.mirror_h, part.rotation),
+            (sheet_point(101.6, 101.6), mirrored, Rotation::R0)
+        );
+        let tip = if mirrored { 105.41 } else { 97.79 };
+        let pin = |pin: &str| terminals(&imported)[&("J1".to_owned(), pin.to_owned())].1;
+        assert_eq!(pin("Pin_1"), sheet_point(tip, 101.6));
+        assert_eq!(pin("Pin_2"), sheet_point(tip, 104.14));
     }
 }
