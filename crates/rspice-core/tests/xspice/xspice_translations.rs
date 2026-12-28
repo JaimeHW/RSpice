@@ -686,7 +686,9 @@ fn periodic_s_xfer_deck(gain: f64, denominator: &str, fundamental: f64, feedback
 /// Harmonic balance and periodic AC solve the native network. A harmonic or
 /// sideband on a translated transfer's pole leaves that network singular
 /// when nothing closes a loop around the transfer, and they then name the
-/// instance as AC does. Inside a feedback loop the same transfer solves.
+/// instance as AC does. Inside a feedback loop the same transfer solves. An
+/// integrator's pole is at DC: it keeps the level a transient starts from,
+/// and only a mean in its input leaves it without a steady state.
 #[test]
 fn harmonic_balance_and_periodic_ac_name_a_translated_pole_they_land_on() {
     let engine = Engine::default();
@@ -697,18 +699,35 @@ fn harmonic_balance_and_periodic_ac_name_a_translated_pole_they_land_on() {
             "{context}: {message}"
         );
     };
-    // An integrator's pole is at DC, which every steady state holds; s² + 1
-    // has its poles on a fundamental of 1/(2π) Hz.
+    // s² + 1 has its poles on a fundamental of 1/(2π) Hz.
     let resonance = 1.0 / std::f64::consts::TAU;
-    for (denominator, fundamental) in [("1 0", 1e3), ("1 0 1", resonance)] {
-        let netlist = parse(&periodic_s_xfer_deck(1.0, denominator, fundamental, false));
-        named(
-            engine
-                .run_hb(&netlist, HbConfig::new(fundamental))
-                .unwrap_err(),
-            denominator,
-        );
+    let netlist = parse(&periodic_s_xfer_deck(1.0, "1 0 1", resonance, false));
+    named(
+        engine
+            .run_hb(&netlist, HbConfig::new(resonance))
+            .unwrap_err(),
+        "1 0 1",
+    );
+    // From zero, the integral of sin(ωt) is (1 − cos(ωt))/ω.
+    let deck = periodic_s_xfer_deck(1.0, "1 0", 1e3, false);
+    let hb = engine.run_hb(&parse(&deck), HbConfig::new(1e3)).unwrap();
+    let out = (hb.result.spectral_voltages.iter())
+        .find(|row| row.node_name.eq_ignore_ascii_case("out"))
+        .expect("V(out) solved");
+    let level = 1.0 / (std::f64::consts::TAU * 1e3);
+    for (coefficient, want) in out.coefficients.iter().zip([level, -level]) {
+        let off = (coefficient - Complex64::new(want, 0.0)).norm();
+        assert!(off <= 1e-12 * level, "{coefficient} against {want}");
     }
+    let drifting = deck.replace("sin(0 1", "sin(0.5 1");
+    let error = engine
+        .run_hb(&parse(&drifting), HbConfig::new(1e3))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("'A1' does not repeat") && !error.contains("__"),
+        "{error}"
+    );
     let netlist = parse(&periodic_s_xfer_deck(1.0, "1 0 1", 1e3, false));
     let pac = PacConfig::new()
         .with_fundamental(1e3)
