@@ -1094,8 +1094,11 @@ fn columns(
         let typed = typed.iter().filter(|_| open_column == Some(column));
         fitted_standard_width(ui, head, words.chain(typed))
     };
+    // The words at either end of a row keep the table's edge inset, which is
+    // wider than a cell's padding.
+    let edge = TABLE_EDGE_INSET - CELL_PAD;
     let mut columns = if state.dimensions.is_empty() {
-        vec![Column::words("Corner", width(0, "Corner")).unsortable()]
+        vec![Column::words("Corner", width(0, "Corner") + edge).unsortable()]
     } else {
         vec![
             Column::words("On", width(TICK, "On")).unsortable(),
@@ -1108,13 +1111,7 @@ fn columns(
     let last = state.corners.len().checked_sub(1);
     for (index, corner) in state.corners.iter().enumerate() {
         let column = first_corner(state) + index;
-        // The last column's words keep the table's edge inset, which is
-        // wider than a cell's padding.
-        let edge = if Some(index) == last {
-            TABLE_EDGE_INSET - CELL_PAD
-        } else {
-            0.0
-        };
+        let edge = if Some(index) == last { edge } else { 0.0 };
         let head = match open {
             Some(OpenCell {
                 place: Place::Head { corner: open },
