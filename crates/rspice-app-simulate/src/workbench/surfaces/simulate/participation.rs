@@ -29,7 +29,8 @@ use crate::workbench::simulate::SimulateFeature;
 use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
 use rspice_simulation_contract::run_set::RunSetState;
 
-use super::run_points::{PointTable, axis_units, table_width, tick_table};
+use super::page_runset::supply_shares;
+use super::run_points::{PointTable, SupplyShares, axis_units, table_width, tick_table};
 use rspice_simulation_contract::run_set::{self, RunSetPoint};
 
 /// One enabled analysis instance and the points it visits.
@@ -70,6 +71,9 @@ pub struct PlanParticipation {
     /// The unit each axis's values are read in, by the axis's identity: the
     /// point table shows them as the Corners & sweeps page does.
     units: Vec<(String, &'static str)>,
+    /// What each source of a Supply row is set to, which the point table has
+    /// a column for.
+    pub(super) supplies: SupplyShares,
 }
 
 impl PlanParticipation {
@@ -154,6 +158,7 @@ impl PlanParticipation {
             instances,
             has_axes,
             units,
+            supplies: supply_shares(model),
         }
     }
 
@@ -391,7 +396,13 @@ pub(super) fn participation_row(
     // frame the row is drawn.
     let built = std::cell::OnceCell::new();
     let table = || {
-        built.get_or_init(|| PointTable::of_in(run_set, &|dimension| resolved.unit_of(dimension)))
+        built.get_or_init(|| {
+            PointTable::of_in(
+                run_set,
+                &|dimension| resolved.unit_of(dimension),
+                &resolved.supplies,
+            )
+        })
     };
     let picked = rspice_ui_kit::panels::property_row_control(ui, "Points", |ui| {
         let width = super::analysis_form::choice_width(ui);

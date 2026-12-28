@@ -13,6 +13,7 @@ use crate::ui::widgets::table::{
     fitted_standard_width,
 };
 use crate::workbench::app_state::Model;
+use crate::workbench::surfaces::axis_values;
 use egui::Ui;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
 use rspice_simulation_contract::run_set::{
@@ -52,6 +53,35 @@ impl PointValue {
             text: text.to_owned(),
             unit,
             number: value.canonical,
+        }
+    }
+
+    /// What a source with the share `share` of a Supply row's `value` is set
+    /// to: the value as written where it is all of it, else its own voltage.
+    fn share(
+        dimension: &RunSetDimension,
+        value: &RunSetValue,
+        unit: Option<&'static str>,
+        share: f64,
+    ) -> Self {
+        let whole = Self::of(dimension, value, unit);
+        let number = whole.number.map(|number| number * share);
+        match number {
+            _ if share == 1.0 => whole,
+            Some(_) if share == -1.0 => Self {
+                text: whole
+                    .text
+                    .strip_prefix('-')
+                    .map_or_else(|| format!("-{}", whole.text), str::to_owned),
+                number,
+                ..whole
+            },
+            Some(volts) => Self {
+                text: axis_values::rounded(volts),
+                unit: unit.map(str::to_owned),
+                number,
+            },
+            None => whole,
         }
     }
 
@@ -225,6 +255,28 @@ pub struct PointAxis {
     pub numeric: bool,
 }
 
+/// What each source of a Supply row that names several is set to, as a share
+/// of the row's value: 1 for the first, which takes the value itself, or −1
+/// where that one is negative. By row; a row whose sources' voltages are not
+/// all numbers has none.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SupplyShares(Vec<(String, Vec<(String, f64)>)>);
+
+impl SupplyShares {
+    pub fn of(rows: impl Iterator<Item = (String, Vec<(String, f64)>)>) -> Self {
+        Self(rows.collect())
+    }
+
+    /// The sources of `dimension` with the share of each.
+    #[must_use]
+    pub fn sources(&self, dimension: &RunSetDimension) -> Option<&[(String, f64)]> {
+        self.0
+            .iter()
+            .find(|(id, _)| *id == dimension.id)
+            .map(|(_, sources)| sources.as_slice())
+    }
+}
+
 /// The run set's points, over the axes they spread across.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PointTable {
@@ -242,20 +294,22 @@ impl PointTable {
     /// its axis's own unit.
     #[must_use]
     pub fn of(state: &RunSetState) -> Self {
-        Self::of_in(state, &RunSetDimension::unit)
+        Self::of_in(state, &RunSetDimension::unit, &SupplyShares::default())
     }
 
     /// Every point the run set resolves, each value in the unit `unit_of`
-    /// gives its axis. In a Monte Carlo run, the points of the space, as a
+    /// gives its axis and a Supply row's under each source `supplies` knows
+    /// the share of. In a Monte Carlo run, the points of the space, as a
     /// person chooses them, each saying the trials it runs there, never a
     /// row per trial.
     #[must_use]
     pub fn of_in(
         state: &RunSetState,
         unit_of: &dyn Fn(&RunSetDimension) -> Option<&'static str>,
+        supplies: &SupplyShares,
     ) -> Self {
         let points = run_set::resolve_space(state).unwrap_or_default();
-        let mut table = Self::from_points(&points, unit_of);
+        let mut table = Self::from_points(&points, unit_of, supplies);
         if state.mode == run_set::RunMode::MonteCarlo {
             let trials = state.monte_carlo.trials;
             for (row, point) in table.rows.iter_mut().zip(&points) {
@@ -273,11 +327,14 @@ impl PointTable {
     }
 
     /// The table of points already resolved, each value in the unit
-    /// `unit_of` gives its axis.
+    /// `unit_of` gives its axis. A Supply row that sets several sources has a
+    /// column for each one `supplies` knows the share of, so the table says
+    /// what every source is set to.
     #[must_use]
     pub fn from_points(
         points: &[RunSetPoint<'_>],
         unit_of: &dyn Fn(&RunSetDimension) -> Option<&'static str>,
+        supplies: &SupplyShares,
     ) -> Self {
         let axes: Vec<PointAxis> = points
             .first()
@@ -285,9 +342,15 @@ impl PointTable {
                 point
                     .coordinates
                     .iter()
-                    .map(|(dimension, _)| PointAxis {
-                        name: dimension.name.clone(),
-                        numeric: dimension.target.kind() != RunSetDimensionKind::ModelSection,
+                    .flat_map(|(dimension, _)| {
+                        let axis = |name: &str| PointAxis {
+                            name: name.to_owned(),
+                            numeric: dimension.target.kind() != RunSetDimensionKind::ModelSection,
+                        };
+                        match supplies.sources(dimension) {
+                            Some(sources) => sources.iter().map(|(name, _)| axis(name)).collect(),
+                            None => vec![axis(&dimension.name)],
+                        }
                     })
                     .collect()
             })
@@ -303,7 +366,16 @@ impl PointTable {
                 values: point
                     .coordinates
                     .iter()
-                    .map(|(dimension, value)| PointValue::of(dimension, value, unit_of(dimension)))
+                    .flat_map(|(dimension, value)| {
+                        let unit = unit_of(dimension);
+                        match supplies.sources(dimension) {
+                            Some(sources) => sources
+                                .iter()
+                                .map(|(_, share)| PointValue::share(dimension, value, unit, *share))
+                                .collect(),
+                            None => vec![PointValue::of(dimension, value, unit)],
+                        }
+                    })
                     .collect(),
                 trials: None,
             })

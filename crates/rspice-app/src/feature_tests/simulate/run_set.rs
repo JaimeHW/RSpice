@@ -4,8 +4,8 @@
 //! values editor its Values cell opens.
 
 use rspice_simulation_contract::run_set::{
-    RangeSpacing, RunSetAction, RunSetCompositionMode, RunSetDimensionKind, RunSetState,
-    WrittenValues, dispatch,
+    AxisTarget, RangeSpacing, RunSetAction, RunSetCompositionMode, RunSetDimensionKind,
+    RunSetState, WrittenValues, dispatch,
 };
 
 use super::page_contracts::render_with;
@@ -498,6 +498,11 @@ fn the_corners_row_opens_its_corners_menu_and_selects_nothing_of_its_own() {
 /// holding `values`.
 fn holding(app: &mut crate::workbench::RSpiceApp, kind: RunSetDimensionKind, values: &str) {
     three_axes(app);
+    holding_values(app, kind, values);
+}
+
+/// Write `values` to the row of `kind` that is on.
+fn holding_values(app: &mut crate::workbench::RSpiceApp, kind: RunSetDimensionKind, values: &str) {
     let state = &mut app.state.model.sim_setup.run_set;
     let id = state
         .enabled_dimension_of(kind)
@@ -656,6 +661,53 @@ fn a_range_opens_as_written_and_escape_leaves_the_row_alone() {
             spacing: RangeSpacing::Count { count: 5 },
         }
     );
+}
+
+/// A Supply row of several sources has a column for each, with the voltage a
+/// point sets it to: the first takes what the row lists and the others keep
+/// their ratio to it. A source whose voltage a swept variable gives has no one
+/// voltage, and the row keeps its one column.
+#[test]
+fn a_supply_row_shows_what_each_of_its_sources_is_set_to() {
+    use rspice_app_simulate::workbench::surfaces::simulate::page_runset::RunSetFrame;
+    use rspice_app_state::state::{Component, ComponentType, Point};
+
+    let columns = |second: &str| {
+        let mut app = crate::workbench::RSpiceApp::test_instance();
+        let document = app.state.model.schematic.document_mut_for_test();
+        for (id, name, volts) in [(804, "VDD", "2"), (805, "VEE", second)] {
+            let at = Point::new(40 * i32::try_from(id - 803).unwrap_or(1), 120);
+            let mut source = Component::new(id, ComponentType::VoltageSource, at);
+            source.name = name.to_owned();
+            source.value = volts.to_owned();
+            document.components.push(source);
+        }
+        app.state.sync_active_schematic_to_workspace();
+        let state = &mut app.state.model.sim_setup.run_set;
+        for dimension in &mut state.dimensions {
+            dimension.enabled = dimension.kind() == RunSetDimensionKind::Supply;
+            if dimension.enabled {
+                dimension.target = AxisTarget::Supply {
+                    sources: vec!["VDD".to_owned(), "VEE".to_owned()],
+                };
+            }
+        }
+        holding_values(&mut app, RunSetDimensionKind::Supply, "1.8, 2.0");
+        let frame = RunSetFrame::resolve(&app.state.model);
+        let table = frame.points().expect("the points resolve");
+        let heads: Vec<String> = table.axes.iter().map(|axis| axis.name.clone()).collect();
+        let rows: Vec<Vec<String>> = table
+            .rows
+            .iter()
+            .map(|row| row.values.iter().map(|value| value.shown()).collect())
+            .collect();
+        (heads, rows)
+    };
+    let (heads, rows) = columns("-5");
+    assert_eq!(heads, ["VDD", "VEE"]);
+    assert_eq!(rows, [["1.8 V", "-4.5 V"], ["2.0 V", "-5 V"]]);
+    let (_, rows) = columns("{-VSUP}");
+    assert_eq!(rows, [["1.8 V"], ["2.0 V"]]);
 }
 
 /// The Source and Supply menus list every source the run reaches, a cell's

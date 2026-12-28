@@ -2202,10 +2202,10 @@ fn execution_resource_policy_is_authenticated_and_reaches_dispatch() {
     assert_eq!(actual, expected);
 }
 
-/// A supply row sets a single supply to exactly the voltage it lists. Of
-/// several supplies the largest takes it and the others keep their ratio to
-/// it. The two ways a run takes a point's supply agree: scaled in the parsed
-/// deck, and written into the deck's text.
+/// A supply row sets the first supply it names to exactly the voltage it
+/// lists, and the others keep their ratio to it. The two ways a run takes a
+/// point's supply agree: scaled in the parsed deck, and written into the
+/// deck's text.
 #[test]
 fn a_supply_row_sets_its_sources_to_the_voltage_it_lists() {
     let limits = rspice_core::ResourceLimits::default();
@@ -2241,7 +2241,8 @@ fn a_supply_row_sets_its_sources_to_the_voltage_it_lists() {
         (&["5"][..], 3.3, &[3.3][..]),
         (&["{2*rail}"], 3.3, &[3.3]),
         (&["15", "-15"], 12.0, &[12.0, -12.0]),
-        (&["2.5", "5"], 4.0, &[2.0, 4.0]),
+        (&["2.5", "5"], 4.0, &[4.0, 8.0]),
+        (&["-5", "10"], 4.0, &[-4.0, 8.0]),
     ] {
         let (deck, nominal, names) = prepare(supplies, listed).expect("prepares");
         let mut scaled = rspice_core::Netlist::parse(&deck).expect("parses");

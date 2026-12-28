@@ -30,7 +30,7 @@ use rspice_simulation_contract::run_set::{
 
 use super::page_kit;
 use super::participation::PlanParticipation;
-use super::run_points::{PointTable, axis_units};
+use super::run_points::{PointTable, SupplyShares, axis_units};
 
 mod axes;
 mod bar;
@@ -41,7 +41,7 @@ mod optimization;
 mod points;
 mod sources;
 
-pub use sources::{AxisSource, axis_sources};
+pub use sources::{AxisSource, SupplyLevels, axis_sources, supply_shares};
 #[cfg(test)]
 mod tests;
 
@@ -97,7 +97,8 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
         let design = trial_design_of(cx.model);
         axes::show(ui, cx, &frame.validation, design);
-        let supplies = axes::supply_facts(&cx.model.sim_setup.run_set);
+        let supplies =
+            axes::supply_facts(&cx.model.sim_setup.run_set, &frame.expansion.participation);
         let warnings = frame.validation.warnings.iter();
         let notes: Vec<&str> = supplies
             .iter()
@@ -347,7 +348,8 @@ struct RunSetExpansion {
 /// What an expansion is made from: the axes, the corners and how they
 /// combine, the plan point the axes vary, the plan's analyses, named by the
 /// plan and the revision that set them, since every change to an analysis
-/// moves it, and the unit each axis is read in, which a variable's quantity
+/// moves it, the unit each axis is read in, which a variable's quantity
+/// decides, and what each source of a Supply row is set to, which the drawing
 /// decides.
 #[derive(Clone, PartialEq)]
 struct ExpansionSource {
@@ -361,6 +363,7 @@ struct ExpansionSource {
         rspice_vocabulary::product::ObjectRevision,
     )>,
     units: Vec<Option<&'static str>>,
+    supplies: SupplyShares,
 }
 
 impl ExpansionSource {
@@ -395,6 +398,7 @@ impl ExpansionSource {
             reference: model.sim_setup.reference_pvt,
             analyses: Self::analyses_of(model),
             units: Self::units_of(model),
+            supplies: supply_shares(model),
         }
     }
 
@@ -408,6 +412,7 @@ impl ExpansionSource {
             && self.reference == model.sim_setup.reference_pvt
             && self.analyses == Self::analyses_of(model)
             && self.units == Self::units_of(model)
+            && self.supplies == supply_shares(model)
     }
 }
 
@@ -498,7 +503,7 @@ impl RunSetExpansion {
         let workload = super::workload::PlanWorkload::resolve_with(model, state, &participation);
         Self {
             points: composed.as_deref().map(|points| {
-                PointTable::from_points(points, &axis_units(model))
+                PointTable::from_points(points, &axis_units(model), &participation.supplies)
                     .with_nominal(participation.nominal_key.as_deref())
             }),
             on: retained.len(),
@@ -695,13 +700,13 @@ pub(crate) fn sweep_part(
     name: &str,
     values: Option<&str>,
 ) -> Result<(), String> {
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    let values = values.map(|typed| policy.deck_spelling(typed));
     commit_edit(cx, |edit| {
         let before = edit.state().clone();
         let held = before
             .dimensions
             .iter()
-    let policy = cx.model.preferences.quantity_presentation_policy();
-    let values = values.map(|typed| policy.deck_spelling(typed));
             .find(|dimension| dimension.target.instance_parameter() == Some((part, parameter)))
             .map(|dimension| dimension.id.clone());
         let Some(text) = &values else {

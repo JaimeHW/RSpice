@@ -14,7 +14,7 @@ use std::collections::HashMap;
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
-    AxisTarget, MonteCarloSample, RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind,
+    MonteCarloSample, RangeSpacing, RunSetAction, RunSetDimension, RunSetDimensionKind,
     RunSetError, RunSetState, RunSetTargets, RunSetValidation, WrittenValues,
 };
 
@@ -28,11 +28,12 @@ use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice, MenuRowReason, Problem,
 use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
-use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
+use crate::workbench::surfaces::axis_values::{self, Reading, Supply, ValuesDraft};
 
+use super::super::participation::PlanParticipation;
 use super::super::workflows::unique_copy_name;
 use super::{
-    RunSetEdit, commit_edit, commit_one, leaves_an_analysis_nowhere,
+    RunSetEdit, SupplyLevels, commit_edit, commit_one, leaves_an_analysis_nowhere,
     leaves_an_analysis_nowhere_against, run_set_targets,
 };
 
@@ -49,7 +50,6 @@ const VALUES: usize = 4;
 /// The first corner's column beside axes, and where there is none and only
 /// the rows' names stand before it.
 const CORNERS: usize = 5;
-
 const CORNERS_ALONE: usize = 1;
 
 /// The first corner's column.
@@ -60,6 +60,7 @@ fn first_corner(state: &RunSetState) -> usize {
         CORNERS
     }
 }
+
 /// What the axes table keeps between frames.
 #[derive(Debug, Clone, Default)]
 pub(super) struct AxesTable {
@@ -172,7 +173,6 @@ enum Row {
     Enabled,
     /// The axis at this place in the run set.
     Axis(usize),
-}
     /// A fact of the trials the corners hold, last.
     Trial(TrialFact),
 }
@@ -206,18 +206,19 @@ impl TrialFact {
             Self::Variation => sample.variation.label().to_owned(),
         }
     }
+}
 
 /// The table's rows: the corners' row where there are corners, then each
 /// axis in the run set's order, then the facts of the trials corners hold.
 fn rows(state: &RunSetState) -> Vec<Row> {
     let corners = (!state.corners.is_empty()).then_some(Row::Enabled);
-    corners
     let trials = state.corners.iter().any(|corner| corner.sample.is_some());
     let facts = TrialFact::ALL.into_iter().filter(|_| trials);
+    corners
         .into_iter()
         .chain((0..state.dimensions.len()).map(Row::Axis))
-        .collect()
         .chain(facts.map(Row::Trial))
+        .collect()
 }
 
 /// Where the axis `id` stands among the table's rows.
@@ -510,7 +511,6 @@ fn pair_cell(place: PairPlace, names: &str) -> Cell {
     }
 }
 
-/// The cells of the table's row `row`.
 /// The cells before the corners' in a row that is no axis's: its name alone.
 fn heading_cells(state: &RunSetState, name: &str) -> Vec<Cell> {
     let mut cells = vec![Cell::empty(); first_corner(state)];
@@ -519,9 +519,9 @@ fn heading_cells(state: &RunSetState, name: &str) -> Vec<Cell> {
     cells
 }
 
+/// The cells of the table's row `row`.
 fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell> {
     match row {
-        Row::Enabled => {
         Row::Trial(fact) => {
             let mut cells = heading_cells(state, fact.label());
             cells.extend(state.corners.iter().map(|corner| {
@@ -533,6 +533,7 @@ fn row_cells(state: &RunSetState, row: Row, problems: &Problems<'_>) -> Vec<Cell
             }));
             cells
         }
+        Row::Enabled => {
             let mut cells = heading_cells(state, "Enabled");
             cells.extend(state.corners.iter().map(|corner| {
                 let unread = state.dimensions.iter().any(|dimension| {
@@ -759,8 +760,8 @@ pub(super) fn show(
         .map(|row| match row {
             Row::Enabled => RowKey::Text("enabled".to_owned()),
             Row::Axis(index) => RowKey::Text(state.dimensions[*index].id.clone()),
-        })
             Row::Trial(fact) => RowKey::Text(format!("trial.{}", fact.label())),
+        })
         .collect::<Vec<_>>();
     let columns = columns(ui, state, &cells, page.open.as_ref());
 
@@ -1230,6 +1231,20 @@ pub(super) fn open_cell(cx: &mut Cx<'_, SimulateFeature>, place: Place) {
     });
 }
 
+/// How what is typed on the axis `id` is read: with the reader's units, and
+/// for a Supply row with percentages of its first source's voltage.
+fn reading(model: &Model, id: &str) -> Reading {
+    let axis = model.sim_setup.run_set.dimension(id);
+    let first = axis.and_then(|axis| axis.target.supply_sources().first());
+    Reading {
+        policy: model.preferences.quantity_presentation_policy(),
+        supply: first.map(|name| Supply {
+            volts: SupplyLevels::of(model).volts(name).map(f64::abs),
+            name: name.clone(),
+        }),
+    }
+}
+
 /// Open `axis`'s values in the values editor: the values it is written with,
 /// or, where the run set refused the last paste into the cell, a row for
 /// each value pasted.
@@ -1251,7 +1266,8 @@ fn open_values(cx: &mut Cx<'_, SimulateFeature>, axis: &str) {
     {
         Some(refused) => ValuesDraft::listing(&refused.text, dimension.kind()),
         None => ValuesDraft::of(Some(dimension.written()), "", dimension.kind()),
-    };
+    }
+    .read_as(reading(cx.model, axis));
     page.values = Some(ValuesPopover {
         axis: axis.to_owned(),
         opened: draft.clone(),
@@ -1399,6 +1415,25 @@ pub(super) fn close_cell(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell) -> Re
         return Ok(());
     }
     let text = cell.text.clone();
+    let read = match &cell.place {
+        Place::Axis {
+            axis,
+            field: Field::Values,
+        } => reading(cx.model, axis).written(&values_from_words(&text)),
+        Place::Corner { axis, .. } => reading(cx.model, axis).written(&text),
+        _ => Ok(text),
+    };
+    let text = match read {
+        Ok(text) => text,
+        Err(reason) => {
+            cx.state.run_set.axes.refused = Some(RefusedCell {
+                place: cell.place,
+                text: cell.text,
+                reason: reason.clone(),
+            });
+            return Err(reason);
+        }
+    };
     let action = match &cell.place {
         Place::Axis { axis, field } => match field {
             Field::Name => RunSetAction::Rename {
@@ -1411,7 +1446,7 @@ pub(super) fn close_cell(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell) -> Re
             },
             Field::Values => RunSetAction::SetValues {
                 id: axis.clone(),
-                text: values_from_words(&text),
+                text,
             },
         },
         Place::Corner { corner, axis } => RunSetAction::SetCornerValue {
@@ -1593,6 +1628,7 @@ fn select_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
     else {
         return;
     };
+    let column = first_corner(&cx.model.sim_setup.run_set) + index;
     cx.state.selected_run_set_dimension = None;
     let page = &mut cx.state.run_set.axes;
     let selection = Selection {
@@ -1628,7 +1664,6 @@ pub(crate) fn add_trial_corner(
         Ok(action.describe(&before, edit.state()))
     })?;
     if let Some((id, name)) = added {
-    let column = first_corner(&cx.model.sim_setup.run_set) + index;
         select_corner(cx, &id);
         cx.wb.prompt(format!("Added the corner {name}."));
     }
@@ -1636,20 +1671,27 @@ pub(crate) fn add_trial_corner(
 }
 
 /// What each supply row that names several sources sets them to, a sentence a
-/// row. One source alone takes the listed voltage itself.
-pub(super) fn supply_facts(state: &RunSetState) -> Vec<String> {
-    let several = |axis: &&RunSetDimension| {
-        axis.enabled && matches!(&axis.target, AxisTarget::Supply { sources } if sources.len() > 1)
-    };
-    let rows = state.dimensions.iter().filter(several);
-    rows.map(|axis| {
-        format!(
-            "{}: the source with the largest voltage takes each listed voltage, and the \
-             others keep their ratio to it.",
-            axis.name
-        )
-    })
-    .collect()
+/// row, where the point table has no column for each: the design does not
+/// state every one's voltage as a number.
+pub(super) fn supply_facts(state: &RunSetState, points: &PlanParticipation) -> Vec<String> {
+    let rows = state.enabled_dimensions().filter_map(|axis| {
+        let [first, others @ ..] = axis.target.supply_sources() else {
+            return None;
+        };
+        (!others.is_empty() && points.supplies.sources(axis).is_none()).then(|| {
+            format!(
+                "{}: {first} takes each listed voltage, and {} {} ratio to it.",
+                axis.name,
+                others.join(", "),
+                if others.len() == 1 {
+                    "keeps its"
+                } else {
+                    "keep their"
+                }
+            )
+        })
+    });
+    rows.collect()
 }
 
 /// Each trial a corner holds that the circuit may no longer reproduce, a

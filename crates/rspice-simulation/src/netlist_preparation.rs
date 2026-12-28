@@ -304,23 +304,18 @@ pub fn apply_voltage_corner(
     })
 }
 
-/// The voltage `netlist` gives the supplies `supply_source_names`: the
-/// largest of their DC values, without its sign. A listed supply voltage is
-/// scaled from it, so the largest supply takes exactly the voltage listed
-/// and the others keep their ratio to it.
+/// The voltage `netlist` gives the first of the supplies
+/// `supply_source_names`, without its sign. A listed supply voltage is scaled
+/// from it, so the first supply takes exactly the voltage listed and the
+/// others keep their ratio to it.
 pub fn infer_nominal_supply_voltage(
     netlist: &rspice_core::Netlist,
     supply_source_names: &[String],
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<Value> {
     ensure_not_aborted(abort)?;
-    if supply_source_names.is_empty() {
-        return Err(ServiceRunError::Failure(
-            "Nominal supply resolution requires at least one explicitly bound source".to_owned(),
-        ));
-    }
     let mut seen = std::collections::BTreeSet::new();
-    let mut nominal: Value = 0.0;
+    let mut nominal = None;
     for (index, source_name) in supply_source_names.iter().enumerate() {
         poll_periodically(abort, index)?;
         if source_name.trim().is_empty()
@@ -357,10 +352,14 @@ pub fn infer_nominal_supply_voltage(
                 "The supply {source_name} is 0 V in the design, so it cannot be scaled to the voltages listed for it. Give it a DC voltage."
             )));
         }
-        nominal = nominal.max(abs_dc);
+        nominal.get_or_insert(abs_dc);
     }
     ensure_not_aborted(abort)?;
-    Ok(nominal)
+    nominal.ok_or_else(|| {
+        ServiceRunError::Failure(
+            "Nominal supply resolution requires at least one explicitly bound source".to_owned(),
+        )
+    })
 }
 
 fn dc_value_from_source(spec: &SourceSpec) -> Option<Value> {

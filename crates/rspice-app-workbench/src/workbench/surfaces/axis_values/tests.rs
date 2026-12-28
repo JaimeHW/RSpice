@@ -1,6 +1,6 @@
 //! The editor's rows and range, to the run set's axis and back.
 
-use super::{Spacing, ValuesDraft};
+use super::{Reading, Spacing, Supply, ValuesDraft};
 use rspice_simulation_contract::run_set::{
     RangeSpacing, RunSetDimensionKind, RunSetState, RunSetTargets, WrittenValues,
 };
@@ -191,4 +191,51 @@ fn the_points_line_names_the_other_axes_or_counts_them_alone() {
         "4 \u{d7} 3 of models \u{d7} 3 of Supply voltage = 36 points"
     );
     assert_eq!(reckoning.counts, "4 \u{d7} 3 \u{d7} 3 = 36 points");
+}
+
+/// A Supply row takes percentages of its first source's voltage: alone, about
+/// it, as a spread, and as the ends and the step of a range. A row of
+/// anything else reads a bare `M` as a million and no percentage.
+#[test]
+fn a_supply_takes_percentages_of_its_voltage() {
+    let supply = |volts| Reading {
+        supply: Some(Supply {
+            name: "VDD".to_owned(),
+            volts,
+        }),
+        ..Reading::default()
+    };
+    let read = |typed: &str| supply(Some(3.3)).written(typed);
+    for (typed, written) in [
+        ("90%, 100%, 110%", "2.97, 3.3, 3.63"),
+        ("\u{b1}10%", "2.97, 3.3, 3.63"),
+        ("-10%, 0%, +5 %", "2.97, 3.3, 3.465"),
+        ("90%:110%:5%", "2.97:3.63:0.165"),
+        ("3.0, 3.6", "3.0, 3.6"),
+    ] {
+        assert_eq!(read(typed), Ok(written.to_owned()), "{typed}");
+    }
+    assert!(read("ten%").is_err());
+    assert!(
+        supply(None)
+            .written("90%")
+            .is_err_and(|why| why.contains("VDD"))
+    );
+    assert_eq!(
+        Reading::default().written("1M, 1m"),
+        Ok("1Meg, 1m".to_owned())
+    );
+
+    let mut draft =
+        ValuesDraft::of(None, "", RunSetDimensionKind::Supply).read_as(supply(Some(5.0)));
+    draft.values = vec!["\u{b1}10%".to_owned(), "6%x".to_owned(), String::new()];
+    assert_eq!(draft.text(), "4.5, 5, 5.5");
+    assert_eq!(
+        draft
+            .problems()
+            .iter()
+            .map(Option::is_some)
+            .collect::<Vec<_>>(),
+        [false, true, false]
+    );
 }

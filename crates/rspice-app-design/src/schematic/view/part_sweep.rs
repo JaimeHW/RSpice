@@ -14,7 +14,7 @@ use super::{DesignState, Model, SchematicSymbolContext, viewport::Viewport};
 use crate::state::{Component, ComponentType};
 use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
 use crate::workbench::framework::requests::{Drain, Request};
-use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
+use crate::workbench::surfaces::axis_values::{self, Reading, ValuesDraft};
 use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::design_view::DesignView;
 use rspice_schematic_editor::view::instance_text::{instance_texts_at, lettered_box, screen_rect};
@@ -42,6 +42,14 @@ pub struct PartSweepRequest {
 
 impl Request for PartSweepRequest {
     const DRAIN: Drain = Drain::AfterContribution;
+}
+
+/// How what is typed in the card is read: with the reader's own units.
+fn reading(model: &Model) -> Reading {
+    Reading {
+        policy: model.preferences.quantity_presentation_policy(),
+        supply: None,
+    }
 }
 
 /// The open Sweep value card: the part it sweeps, by its id on the sheet
@@ -199,7 +207,8 @@ pub(crate) fn open(state: &mut CanvasParts<'_>, id: u64, parameter: Option<&str>
         axis_of(run_set, &path, &parameter).map(RunSetDimension::written),
         own,
         RunSetDimensionKind::InstanceParameter,
-    );
+    )
+    .read_as(reading(state.model));
     state.design.interaction.text_entry = None;
     state.design.interaction.part_sweep = Some(PartSweepPopover {
         component: id,
@@ -360,7 +369,8 @@ pub(crate) fn show(
                 .map(RunSetDimension::written),
             own,
             RunSetDimensionKind::InstanceParameter,
-        );
+        )
+        .read_as(reading(state.model));
         entry.caret = Some(0);
         return;
     }

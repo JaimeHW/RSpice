@@ -15,7 +15,10 @@
 use std::collections::HashMap;
 use std::ops::Deref;
 
-use crate::design_variable::DesignVariable;
+use rspice_core::netlist::expr::{ParamContext, evaluate, parse_expression};
+
+use crate::design_variable::{DesignVariable, deck_text};
+use crate::design_variable_quantity::DesignVariableQuantity;
 use crate::design_variable_resolution::{
     ResolvedDesignVariables, parameters_named_in, resolve_in_scopes,
 };
@@ -115,6 +118,37 @@ impl EffectiveDesignVariables {
     #[must_use]
     pub fn resolve(&self) -> ResolvedDesignVariables {
         resolve_in_scopes(&self.variables, &self.scopes)
+    }
+
+    /// The voltage `text`, a number or an expression, stands for with these
+    /// variables, or `None` where it is not one number: it does not read, or
+    /// it uses a variable `swept` says a run gives several values.
+    #[must_use]
+    pub fn voltage(&self, text: &str, swept: impl Fn(&str) -> bool) -> Option<f64> {
+        let (variables, scopes): (Vec<_>, Vec<_>) = self
+            .variables
+            .iter()
+            .zip(&self.scopes)
+            .filter(|(variable, _)| !swept(&variable.name))
+            .map(|(variable, scope)| (variable.clone(), *scope))
+            .unzip();
+        let mut context = ParamContext::new();
+        let resolved = resolve_in_scopes(&variables, &scopes);
+        for (variable, value) in variables.iter().zip(resolved.values()) {
+            if let Ok(value) = value {
+                context.set(&variable.name, *value);
+            }
+        }
+        let text = text.trim();
+        let text = text
+            .strip_prefix('{')
+            .and_then(|text| text.strip_suffix('}'))
+            .unwrap_or(text);
+        let expression =
+            parse_expression(&deck_text(text, DesignVariableQuantity::Voltage)).ok()?;
+        evaluate(&expression, &context)
+            .ok()
+            .filter(|value| value.is_finite())
     }
 
     /// The first shared variable, in the list's order, whose value or bounds
