@@ -82,6 +82,8 @@ impl Engine {
             .collect::<Vec<_>>();
         let dynamic_count = dynamic.len();
         let algebraic_count = algebraic.len();
+        let retained =
+            reduction::sparse_workspace(g_descriptor, c_descriptor, dynamic_count, limits, abort)?;
         let mut dynamic_map = vec![usize::MAX; n];
         let mut algebraic_map = vec![usize::MAX; n];
         for (reduced, &original) in dynamic.iter().enumerate() {
@@ -207,7 +209,7 @@ impl Engine {
                 return Ok(None);
             }
             let b_offset = dynamic_count * algebraic_count;
-            if !reduction::prove_block_rank(&g_aa, n, limits, abort)? {
+            if !reduction::prove_block_rank(&g_aa, retained, limits, abort)? {
                 return Ok(None);
             }
             (solved[..b_offset].to_vec(), solved[b_offset..].to_vec())
@@ -357,7 +359,7 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
 
-        if !reduction::prove_block_rank(&c_sparse, n, limits, abort)? {
+        if !reduction::prove_block_rank(&c_sparse, retained, limits, abort)? {
             return Ok(None);
         }
         let mut a = Matrix::zeros(dynamic_count, dynamic_count);
@@ -381,6 +383,7 @@ impl Engine {
             b: &b,
             output_c: &c_eff,
             output_d: d_eff,
+            retained_words: retained,
         }
         .backward_error(limits, abort)?;
         // A small matrix residual does not bound the relative error in
@@ -429,6 +432,42 @@ impl Engine {
                 ));
             }
         };
+        if reduction_error != 0.0 {
+            // Even a strictly proper transfer can lose an entire chain of
+            // origin zeros when C^-1 mixes states. Compare the DC observation
+            // on the original sparse equations before accepting that model.
+            // A singular G or an exact DC null needs descriptor multiplicity.
+            let original = PoleZeroAnalyzer::regular_dc_gain(
+                |row| {
+                    g_descriptor
+                        .row_entries(row)
+                        .map(|entries| entries.map(|(col, value)| (col, value.re)))
+                        .map_err(|error| PoleZeroAnalysisError::InvalidSystem(error.to_string()))
+                },
+                &input,
+                &output,
+                0.,
+                retained,
+                limits,
+                abort,
+            )
+            .map_err(descriptor::extraction_error)?;
+            let Some(gain) = original else {
+                return Ok(None);
+            };
+            if config.compute_zeros {
+                let Some(reduced) = result.dc_gain else {
+                    return Ok(None);
+                };
+                if gain == 0.0
+                    || (gain - reduced).abs()
+                        > PoleZeroAnalyzer::qualification_tolerance(n) * gain.abs()
+                {
+                    return Ok(None);
+                }
+            }
+            result.dc_gain = Some(gain);
+        }
         if reduction::retain_original_evidence(&mut result, algebraic_count, reduction_error)
             .is_none()
         {
@@ -438,6 +477,7 @@ impl Engine {
             &mut result,
             g_descriptor,
             c_descriptor,
+            retained,
             limits,
             abort,
         )? {

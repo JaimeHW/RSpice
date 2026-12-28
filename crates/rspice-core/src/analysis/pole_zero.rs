@@ -715,7 +715,7 @@ impl PoleZeroAnalyzer {
 
     const APPROXIMATE_BACKWARD_ERROR_LIMIT: Value = 1.0e-8;
 
-    fn qualification_tolerance(problem_order: usize) -> Value {
+    pub(crate) fn qualification_tolerance(problem_order: usize) -> Value {
         128.0 * problem_order.max(1) as Value * Value::EPSILON
     }
 }

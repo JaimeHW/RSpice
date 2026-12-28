@@ -43,73 +43,102 @@ fn dc_observation(
             "inconsistent DC observation dimensions".into(),
         ));
     }
-    let mut equations = ExactElimination::<()>::new(n, limits)?;
-    equations.reserve_retained_words(n.saturating_mul(n.saturating_mul(8).saturating_add(1)))?;
-    let coefficient = |value| {
-        integer_coefficient(value)
-            .ok_or_else(|| PoleZeroAnalysisError::InvalidSystem("non-finite DC coefficient".into()))
-    };
-    let row = |values: &[Value], rhs: Value, equations: &ExactElimination<()>| {
-        let mut row = ExactRow::default();
-        // A binary64 coefficient takes at most 2098 bits before elimination.
-        equations.check_cost(160)?;
-        if rhs != 0.0 {
-            row.values.insert((), coefficient(-rhs)?);
-        }
-        for (i, &value) in values.iter().enumerate() {
-            if value != 0.0 {
-                equations.check_cost(row.words().saturating_add(160))?;
-                row.nodes.insert(i, coefficient(value)?);
-            }
-        }
-        Ok::<_, PoleZeroAnalysisError>(row)
-    };
-    for (values, &rhs) in g.data.iter().zip(input) {
-        ensure_pole_zero_not_aborted(abort)?;
-        let equation = row(values, rhs, &equations)?;
-        if equations.admit(equation, 0, abort)?.is_some() {
-            // Singular G alone does not determine the limit. A pole at zero
-            // can cancel at the observed port. Substitute t=1/s and solve
-            // (C + t G)x = t b u with u = 1 at t -> infinity. The existing
-            // asymptote classifier distinguishes divergence from cancellation.
-            drop(equations);
-            if c.dims() != (n, n) || c.data.iter().any(|row| row.len() != n) {
-                return Err(PoleZeroAnalysisError::InvalidSystem(
-                    "inconsistent DC descriptor".into(),
-                ));
-            }
-            let size = n.saturating_add(1);
-            ExactElimination::<()>::ensure_words(
-                size.saturating_mul(size).saturating_mul(8),
-                limits.max_result_values,
-            )?;
-            let mut a = Matrix::zeros(size, size);
-            let mut e = Matrix::zeros(size, size);
-            let mut drive = vec![0.0; size];
-            let mut observe = output.to_vec();
-            for (i, &value) in input.iter().enumerate() {
-                ensure_pole_zero_not_aborted(abort)?;
-                a.data[i][..n].copy_from_slice(&c.data[i]);
-                e.data[i][..n].copy_from_slice(&g.data[i]);
-                e.set(i, n, -value);
-            }
-            a.set(n, n, 1.0);
-            drive[n] = 1.0;
-            observe.push(direct);
-            return gain_limit(&a, &e, &drive, &observe, "DC", limits, abort);
-        }
+    if let Some(gain) = PoleZeroAnalyzer::regular_dc_gain(
+        |i| Ok(g.data[i].iter().copied().enumerate()),
+        input,
+        output,
+        direct,
+        n.saturating_mul(n.saturating_mul(8).saturating_add(1)),
+        limits,
+        abort,
+    )? {
+        return Ok(Some(gain));
     }
-    let mut observation = row(output, -direct, &equations)?;
-    observation.query = coefficient(1.0)?;
-    equations.reduce(&mut observation, abort)?;
-    equations.check_cost(observation.words().saturating_mul(8).saturating_add(160))?;
-    let numerator = observation.values.remove(&()).unwrap_or_default();
-    let gain = coefficient_ratio(&numerator, &observation.query)
-        .ok_or(PoleZeroAnalysisError::UnrepresentableGain { quantity: "DC" })?;
-    Ok(Some(gain))
+    // Singular G alone does not determine the limit. A pole at zero
+    // can cancel at the observed port. Substitute t=1/s and solve
+    // (C + t G)x = t b u with u = 1 at t -> infinity. The existing
+    // asymptote classifier distinguishes divergence from cancellation.
+    if c.dims() != (n, n) || c.data.iter().any(|row| row.len() != n) {
+        return Err(PoleZeroAnalysisError::InvalidSystem(
+            "inconsistent DC descriptor".into(),
+        ));
+    }
+    let size = n.saturating_add(1);
+    ExactElimination::<()>::ensure_words(
+        size.saturating_mul(size).saturating_mul(8),
+        limits.max_result_values,
+    )?;
+    let mut a = Matrix::zeros(size, size);
+    let mut e = Matrix::zeros(size, size);
+    let mut drive = vec![0.0; size];
+    let mut observe = output.to_vec();
+    for (i, &value) in input.iter().enumerate() {
+        ensure_pole_zero_not_aborted(abort)?;
+        a.data[i][..n].copy_from_slice(&c.data[i]);
+        e.data[i][..n].copy_from_slice(&g.data[i]);
+        e.set(i, n, -value);
+    }
+    a.set(n, n, 1.0);
+    drive[n] = 1.0;
+    observe.push(direct);
+    gain_limit(&a, &e, &drive, &observe, "DC", limits, abort)
 }
 
 impl PoleZeroAnalyzer {
+    /// Exact DC observation on either dense or sparse rows. A singular G
+    /// requires the original descriptor to distinguish a pole from a
+    /// removable singularity at zero.
+    pub(crate) fn regular_dc_gain<I: Iterator<Item = (usize, Value)>>(
+        rows: impl Fn(usize) -> Result<I, PoleZeroAnalysisError>,
+        input: &[Value],
+        output: &[Value],
+        direct: Value,
+        retained_words: usize,
+        limits: ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Option<Value>, PoleZeroAnalysisError> {
+        let n = input.len();
+        let mut equations = ExactElimination::<()>::new(n, limits)?;
+        equations.reserve_retained_words(retained_words)?;
+        let coefficient = |value| {
+            integer_coefficient(value).ok_or_else(|| {
+                PoleZeroAnalysisError::InvalidSystem("non-finite DC coefficient".into())
+            })
+        };
+        let row = |values: &mut dyn Iterator<Item = (usize, Value)>,
+                   rhs: Value,
+                   equations: &ExactElimination<()>| {
+            let mut row = ExactRow::default();
+            // A binary64 coefficient takes at most 2098 bits before elimination.
+            equations.check_cost(160)?;
+            if rhs != 0.0 {
+                row.values.insert((), coefficient(-rhs)?);
+            }
+            for (i, value) in values {
+                if value != 0.0 {
+                    equations.check_cost(row.words().saturating_add(160))?;
+                    row.nodes.insert(i, coefficient(value)?);
+                }
+            }
+            Ok::<_, PoleZeroAnalysisError>(row)
+        };
+        for (i, &rhs) in input.iter().enumerate() {
+            ensure_pole_zero_not_aborted(abort)?;
+            let equation = row(&mut rows(i)?, rhs, &equations)?;
+            if equations.admit(equation, 0, abort)?.is_some() {
+                return Ok(None);
+            }
+        }
+        let mut observation = row(&mut output.iter().copied().enumerate(), -direct, &equations)?;
+        observation.query = coefficient(1.0)?;
+        equations.reduce(&mut observation, abort)?;
+        equations.check_cost(observation.words().saturating_mul(8).saturating_add(160))?;
+        let numerator = observation.values.remove(&()).unwrap_or_default();
+        let gain = coefficient_ratio(&numerator, &observation.query)
+            .ok_or(PoleZeroAnalysisError::UnrepresentableGain { quantity: "DC" })?;
+        Ok(Some(gain))
+    }
+
     fn high_frequency_gain(
         &self,
         input: &[Value],

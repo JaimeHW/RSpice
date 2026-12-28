@@ -73,6 +73,80 @@ fn descriptor_admission_keeps_static_laws_and_independent_forcing() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sparse_reduction_preserves_origin_zeros_and_resolves_small_leakage() {
+    // The numerator is proportional to (sL + Rser) (sC + 1/Rpar).
+    // With neither parasitic, even a floating capacitive output has
+    // a finite zero DC limit after cancellation of one pole.
+    for (series, parallel, load, expected) in [
+        ("", "", "R2 b 0 10k", [0., 0.]),
+        ("", "", "", [0., 0.]),
+        ("Rser=1u", "Rpar=500G", "R2 b 0 10k", [-0.001, -0.002]),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "high-pass\nV1 a 0 0 AC 1\nR1 a x 1k\nL1 x 0 1m {series}\n\
+             C1 x b 1n {parallel}\nC2 b 0 1n\n{load}\n.pz a 0 b 0 vol pz\n.end\n"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_pz_from_card_with_abort(&deck, &deck.analyses[0], &NoAbort)
+            .unwrap();
+        assert_eq!(result.zeros.len(), 2);
+        for (zero, expected) in result.zeros.iter().zip(expected) {
+            assert_eq!(zero.im, 0.);
+            assert!(
+                (zero.re - expected).abs() <= 1e-10 * expected.abs(),
+                "{zero:?} vs {expected}"
+            );
+        }
+        let rx = 1. / (1e6 + 1. / (500e9 + 1e4));
+        let dc = if series.is_empty() {
+            0.
+        } else {
+            rx / (1e3 + rx) * 1e4 / (1e4 + 500e9)
+        };
+        assert!((result.dc_gain.unwrap() - dc).abs() <= 1e-12 * dc);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sparse_dc_observation_charges_the_single_dynamic_state_and_stored_entries() {
+    use rspice_core::{ResourceKind, SimulationConfig, SimulationError};
+    use std::fmt::Write;
+
+    let mut source = String::from("sparse RC\nR0 out 0 1k\nC1 out 0 1u\n");
+    for i in 1..256 {
+        writeln!(source, "R{i} n{i} 0 1").unwrap();
+    }
+    source.push_str(".end\n");
+    let deck = Netlist::parse(&source).unwrap();
+    let circuit = Engine::default().build_circuit(&deck).unwrap();
+    let out = circuit.get_node_by_name("out").unwrap();
+    assert_eq!(circuit.num_nodes(), 256);
+    // Zeros only. Classifying the stability of an inexact pole set has
+    // its own dense workspace requirement.
+    let run = |limit, current| {
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_result_values = limit;
+        Engine::new(config).run_pz_ports(&deck, out, None, out, None, current, false, true)
+    };
+    let budget = 100_000;
+    let sparse = run(budget, true).unwrap();
+    assert_eq!(sparse.dc_gain, Some(1000.));
+    assert!(sparse.zeros.is_empty());
+    // A synthesized voltage source uses the original dense descriptor.
+    for (limit, current) in [(budget, false), (4096, true)] {
+        let Err(SimulationError::ResourceLimit(error)) = run(limit, current) else {
+            panic!("expected a workspace failure at {limit} for current={current}");
+        };
+        assert_eq!(error.resource, ResourceKind::ResultValues);
+        assert_eq!(error.limit, limit);
+        assert!(error.requested > limit);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sparse_certificates_retain_the_original_algebraic_multiplicity() {
     let netlist = Netlist::parse(
         "RC descriptor\nV1 in 0 DC 0 AC 1\nR1 in out 1k\nC1 out 0 1u\n.pz in 0 out 0 vol pz\n.end\n",

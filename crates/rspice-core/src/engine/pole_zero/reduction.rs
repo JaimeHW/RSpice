@@ -22,20 +22,47 @@ pub(super) struct SparseReduction<'a> {
     pub b: &'a [Value],
     pub output_c: &'a [Value],
     pub output_d: Value,
+    pub retained_words: usize,
 }
 
-fn workspace_floor(n: usize) -> usize {
-    n.saturating_mul(n.saturating_mul(8).saturating_add(1))
+/// Bound the stored descriptor and reduction work before allocating the
+/// dense blocks. Only the dynamic block is square in the state order.
+pub(super) fn sparse_workspace(
+    g: &crate::solver::ComplexMatrix,
+    c: &crate::solver::ComplexMatrix,
+    states: usize,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<usize, SimulationError> {
+    let n = g.nrows;
+    let algebraic = n - states;
+    // Index maps, port vectors, row lists and right-hand sides, then
+    // G_ad, its batched solution and the retained inverse action.
+    let mut words = n
+        .saturating_mul(20)
+        .saturating_add(algebraic.saturating_mul(states).saturating_mul(3))
+        .saturating_add(states.saturating_mul(states).saturating_mul(8));
+    for row in 0..n {
+        if abort.is_aborted() {
+            return Err(SimulationError::Aborted);
+        }
+        // Two words per complex coefficient, three per copied triplet,
+        // plus the G_aa sparse numeric coefficient.
+        words = words
+            .saturating_add(g.row_entries(row)?.len().saturating_mul(6))
+            .saturating_add(c.row_entries(row)?.len().saturating_mul(5));
+    }
+    ResourceLimitError::ensure(ResourceKind::ResultValues, words, limits.max_result_values)?;
+    Ok(words)
 }
 
 /// Charge the existing descriptor workspace together with the exact proof.
 pub(super) fn prove_block_rank(
     matrix: &crate::solver::StaticMatrix,
-    original_order: usize,
+    retained: usize,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<bool, SimulationError> {
-    let retained = workspace_floor(original_order);
     ResourceLimitError::ensure(
         ResourceKind::ResultValues,
         retained,
@@ -83,7 +110,7 @@ impl SparseReduction<'_> {
     ) -> Result<(Value, bool), SimulationError> {
         ResourceLimitError::ensure(
             ResourceKind::ResultValues,
-            workspace_floor(self.g.nrows).saturating_add(RESIDUAL_SCRATCH_WORDS),
+            self.retained_words.saturating_add(RESIDUAL_SCRATCH_WORDS),
             limits.max_result_values,
         )?;
         let states = self.b.len();
@@ -181,6 +208,7 @@ pub(super) fn certify_original_stability(
     result: &mut PoleZeroResult,
     g: &crate::solver::ComplexMatrix,
     c: &crate::solver::ComplexMatrix,
+    retained: usize,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<bool, SimulationError> {
@@ -190,7 +218,6 @@ pub(super) fn certify_original_stability(
     if certificate.asymptotically_stable.is_some() {
         return Ok(true);
     }
-    let retained = workspace_floor(g.nrows);
     ResourceLimitError::ensure(
         ResourceKind::ResultValues,
         retained.saturating_add(g.nrows.saturating_mul(g.nrows).saturating_mul(2)),
@@ -289,6 +316,7 @@ mod tests {
                     b: &b,
                     output_c: &output_c,
                     output_d,
+                    retained_words: sparse_workspace(&g, &c, 2, limits, &NoAbort).unwrap(),
                 };
                 let (error, _) = audit.backward_error(limits, &NoAbort).unwrap();
                 if perturbation == 0 {
