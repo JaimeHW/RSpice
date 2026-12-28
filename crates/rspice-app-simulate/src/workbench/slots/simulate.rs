@@ -113,6 +113,28 @@ pub struct SimulateState {
     pub setup_panel: Box<crate::workbench::docks::setup_panel::SetupPanelState>,
 }
 
+impl SimulateState {
+    /// The open project is being replaced or closed: what its fields still
+    /// hold typed, or refused, and the cells open for entry were its tests'.
+    /// The next project may have a test of the same identity, a copy of this
+    /// one for example, and must not show them.
+    pub fn on_project_changed(&mut self) {
+        self.open_draft = None;
+        self.focus_field = None;
+        self.refused_name = None;
+        self.refused_wave_file = None;
+        self.connect_rules = Default::default();
+        self.run_set = Default::default();
+        self.variables = Default::default();
+        self.options = Default::default();
+        self.outputs = Default::default();
+        self.setup_panel = Default::default();
+        self.verification.checks_soa_draft = None;
+        self.verification.specification_draft = None;
+        self.verification.reference_edit = None;
+    }
+}
+
 /// Written out because the plan opens on the transient analysis, not on the
 /// first row a derived default would pick.
 impl Default for SimulateState {

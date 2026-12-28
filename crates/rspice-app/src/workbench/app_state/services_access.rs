@@ -125,13 +125,21 @@ pub(crate) fn initialize_from_session(state: &mut AppState) {
 /// feature's selections, and its navigator's filter, which names that
 /// project's libraries, configurations and checkpoints. Design's search box
 /// is Find's text, and its hits, ticks and current hit were that project's.
-/// The Stimulus Library's filter named that project's stimuli.
+/// The Stimulus Library's filter named that project's stimuli. Text left in a
+/// field of Simulate or Verify was typed for that project's tests.
 fn forget_project_presentation(state: &mut AppState) {
     use rspice_app_state::workbench::workspace::Workspace;
 
     // The project going away had its unsaved work saved or given up.
     autosave::project_left(&mut state.platform);
     state.project.on_project_changed();
+    state.simulate.on_project_changed();
+    if let Some(left_out) = state.shell.left_out.take()
+        && let Some(said) = &state.workbench.prompt
+        && said.text.contains(&left_out)
+    {
+        state.workbench.prompt = None;
+    }
     for workspace in [Workspace::Project, Workspace::Design, Workspace::Stimulus] {
         state
             .workbench
@@ -824,11 +832,12 @@ pub(crate) fn process_left_project_dialog(state: &mut AppState, ctx: &egui::Cont
         Some(LeftProjectAnswer::Open(left)) => {
             let open = state.model.workspace.content.project.id().to_string();
             // What is open now may be an older version of the same project.
-            let ask = left.autosave.project_id() != open && state.file_changes();
+            let ask = left.autosave.project_id() != open && state.leaving_loses_work();
             state.platform.left_projects.chosen = Some(left);
             let action = rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction::OpenRecovered;
             if ask {
                 state.workbench.confirmation_dialog.show(action);
+                state.name_refused_text();
             } else {
                 state.open_chosen_left_project();
             }

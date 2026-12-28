@@ -98,6 +98,7 @@ pub(crate) fn show(ctx: &Context, app: &mut RSpiceApp) {
             // The close review, when the open project needs one, stands over
             // the workbench, not under the launcher.
             LauncherAction::StartSafeMode(options) => {
+                app.take_fields();
                 match start_local_safe_mode(&mut app.state, options) {
                     Ok(SafeModeStart::Started) => app.state.project.project_launcher_open = false,
                     Ok(SafeModeStart::AwaitingReview) => dismiss_launcher(app),

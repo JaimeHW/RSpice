@@ -9,9 +9,13 @@ use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, vec2};
+use rspice_app_services::services::recent_files::{RecentFile, RecentKind};
+use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::state::{ComponentType, Point, SimulationPage, VerificationPage};
 use rspice_app_state::workbench::workspace::Workspace;
-use rspice_app_workbench::workbench::app::dialogs::confirmation_state::ConfirmationAction;
+use rspice_app_workbench::workbench::app::dialogs::confirmation_state::{
+    ConfirmationAction, ConfirmationResponse,
+};
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::state::Drawer;
 
@@ -202,6 +206,61 @@ fn a_refused_value_is_named_by_every_run_and_save_until_it_is_put_right() {
     save(&mut replay);
     assert_eq!(saved_trials(&file), 59);
     assert!(!said(&replay.app).contains("Correct it"));
+}
+
+/// Leaving a project loses the text a field refused, so each way out asks
+/// first and names the field. The same project opened again, whose tests have
+/// the same identities, does not show the text.
+#[test]
+fn leaving_a_project_asks_about_a_refused_value_and_the_next_one_does_not_show_it() {
+    let folder = Folder::new();
+    let mut replay = monte_carlo_page();
+    let file = folder.save(&mut replay.app);
+    let recent = RecentFile {
+        path: file,
+        kind: RecentKind::Project,
+        opened_at_unix_ms: 0,
+        pinned: false,
+        missing: false,
+    };
+    type_into(&mut replay, "Trials", "many");
+    replay.key(Key::Tab, Modifiers::NONE);
+    replay.frames(Vec::new());
+    let asked = |app: &mut RSpiceApp, way: &str| {
+        let dialog = &mut app.state.workbench.confirmation_dialog;
+        assert!(dialog.visible, "{way} asks first");
+        let hint = dialog.review_hint.clone().unwrap_or_default();
+        assert!(
+            hint.contains("Trials must be a whole number"),
+            "{way}: {hint}"
+        );
+        dialog.close();
+    };
+    for way in ["new-project", "open-project", "close-project"] {
+        replay.app.execute_command_key(CommandKey::new(way));
+        replay.frames(Vec::new());
+        asked(&mut replay.app, way);
+    }
+    replay.app.open_recent_file(recent.clone());
+    asked(&mut replay.app, "a recent project");
+
+    // Saving does not save the text, so the same question comes back.
+    replay.app.open_recent_file(recent.clone());
+    replay
+        .app
+        .handle_confirmation_response(ConfirmationResponse::Yes);
+    let dialog = &replay.app.state.workbench.confirmation_dialog;
+    assert!(dialog.visible && dialog.review_hint.is_some());
+    assert_eq!(dialog.pending_path.as_ref(), Some(&recent.path));
+    replay
+        .app
+        .handle_confirmation_response(ConfirmationResponse::No);
+    replay.app.state.simulate.simulation_page = SimulationPage::MonteCarlo;
+    replay.app.state.workbench.activate(Workspace::Simulate);
+    replay.frames(Vec::new());
+    let (field, _) = field_and_focus(&mut replay, "Trials");
+    assert_eq!(field.value, trials(&replay.app).to_string());
+    assert!(!said(&replay.app).contains("Trials must be"));
 }
 
 /// Each threshold of the safe operating area is the plan's as its field is

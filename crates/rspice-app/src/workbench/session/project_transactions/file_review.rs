@@ -143,13 +143,27 @@ impl AppState {
         self.external_work() || has_unsaved_changes_fresh(self)
     }
 
+    /// Have the question just asked say which field holds text that no save
+    /// takes, and why it was refused.
+    pub(crate) fn name_refused_text(&mut self) {
+        self.workbench.confirmation_dialog.review_hint = self.shell.left_out.clone();
+    }
+
+    /// Whether leaving the project loses work: unsaved changes, or text that
+    /// a field refused and still holds, which is in no save.
+    pub(crate) fn leaving_loses_work(&self) -> bool {
+        self.file_changes() || self.shell.left_out.is_some()
+    }
+
     /// Dispatch through the ordinary confirmation continuation. The
-    /// project-only review cannot see a reference's open editor.
+    /// project-only review cannot see a reference's open editor, nor the text
+    /// a field refused.
     pub(super) fn review_close(&mut self, destination: ProjectCloseDestination) {
-        if self.external_work() {
+        if self.external_work() || self.shell.left_out.is_some() {
             self.workbench
                 .confirmation_dialog
                 .show(ConfirmationAction::CloseProject(destination));
+            self.name_refused_text();
         } else {
             self.workbench
                 .project_review_dialog

@@ -70,10 +70,13 @@ impl RSpiceApp {
                 let outcome = crate::workbench::menu_bar::save_everything(state, io);
                 if outcome.authorizes_immediate_destructive_action() {
                     if let Some(action) = pending
-                        && let Some(left_out) = self.left_out_of_exit(action)
+                        && let Some(left_out) = self.left_out_of_leaving(action)
                     {
                         let dialog = &mut self.state.workbench.confirmation_dialog;
                         dialog.show(action);
+                        dialog.pending_path = pending_path;
+                        dialog.pending_recent_kind = pending_recent_kind;
+                        dialog.pending_example = pending_example;
                         dialog.review_hint = Some(left_out);
                         return;
                     }
@@ -125,15 +128,15 @@ impl RSpiceApp {
         }
     }
 
-    /// The sentence that names a field whose text the save before an exit
-    /// left out: closing the window would lose it, so the question comes
-    /// back with it.
-    fn left_out_of_exit(&self, action: ConfirmationAction) -> Option<String> {
+    /// The sentence that names a field whose text the save before `action`
+    /// left out. An action that leaves the project would lose it, so the
+    /// question comes back with it.
+    fn left_out_of_leaving(&self, action: ConfirmationAction) -> Option<String> {
         self.state
             .shell
             .left_out
             .clone()
-            .filter(|_| action == ConfirmationAction::Exit)
+            .filter(|_| action != ConfirmationAction::PackWithResults)
     }
 
     pub(in crate::workbench) fn handle_save_continuation_event(
@@ -152,7 +155,7 @@ impl RSpiceApp {
         else {
             return;
         };
-        if saved && let Some(left_out) = self.left_out_of_exit(pending.action) {
+        if saved && let Some(left_out) = self.left_out_of_leaving(pending.action) {
             self.state
                 .workbench
                 .confirmation_dialog
@@ -421,6 +424,7 @@ impl RSpiceApp {
         if !self.found_recent_file(&recent.path) {
             return;
         }
+        self.take_fields();
         if recent.kind == rspice_app_services::services::recent_files::RecentKind::Project
             && crate::workbench::app::project_transactions::hold_for_configuration_edits(
                 &mut self.state,
@@ -432,7 +436,7 @@ impl RSpiceApp {
         }
         let replaced = match recent.kind {
             rspice_app_services::services::recent_files::RecentKind::Project =>
-                self.state.file_changes() || ModelsPort::model_editor_has_unsaved_changes(&*self.state.models),
+                self.state.leaving_loses_work() || ModelsPort::model_editor_has_unsaved_changes(&*self.state.models),
             // Inside a project, the import only touches the active design.
             rspice_app_services::services::recent_files::RecentKind::Schematic =>
                 self.state.standalone_dirty() ||
@@ -443,6 +447,7 @@ impl RSpiceApp {
                 .workbench
                 .confirmation_dialog
                 .show_recent(recent.path, recent.kind);
+            self.state.name_refused_text();
         } else {
             self.do_open_recent(recent.path, recent.kind);
         }

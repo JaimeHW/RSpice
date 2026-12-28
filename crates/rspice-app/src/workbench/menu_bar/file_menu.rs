@@ -148,6 +148,7 @@ fn request_exit(state: &mut AppState) {
             .workbench
             .confirmation_dialog
             .show(ConfirmationAction::Exit);
+        state.name_refused_text();
     } else if !require_save_confirmation_if_dirty(state, ConfirmationAction::Exit) {
         if state.model.simulation.execution.has_active_execution() {
             state
@@ -248,11 +249,13 @@ fn require_project_save_confirmation_if_dirty(
     ) {
         return true;
     }
-    if !state.file_changes() && !ModelsPort::model_editor_has_unsaved_changes(&*state.models) {
+    if !state.leaving_loses_work() && !ModelsPort::model_editor_has_unsaved_changes(&*state.models)
+    {
         return false;
     }
 
     state.workbench.confirmation_dialog.show(action);
+    state.name_refused_text();
     true
 }
 

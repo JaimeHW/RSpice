@@ -396,6 +396,13 @@ impl RSpiceApp {
         }
     }
 
+    /// Have every field take what was typed in it, before the project is left
+    /// by another way than a command. A field that refuses its text is held
+    /// by name, because leaving the project loses that text.
+    pub(in crate::workbench) fn take_fields(&mut self) {
+        self.state.shell.left_out = self.commit_fields(true);
+    }
+
     /// Commit what the inspector and the pages of Simulate and Verify hold
     /// typed. Returns the sentence that names a field whose text does not
     /// read, which the status line now shows: one that was open, or, with

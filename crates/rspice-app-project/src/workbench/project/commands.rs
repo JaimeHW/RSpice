@@ -279,7 +279,8 @@ impl ProjectCommand {
     /// launcher, recent projects and the pages commit the field being typed in
     /// before they navigate, and so does what opens or closes a project. A
     /// save commits it too, and writes everything else when its text does not
-    /// read. The two design commands that edit the drawing are refused on a
+    /// read; what opens or closes a project then asks before it loses the
+    /// text. The two design commands that edit the drawing are refused on a
     /// read-only one. Open project, New project and Save leave their primary
     /// chord to the browser.
     pub const fn declared_spec(self) -> CommandSpec {
@@ -287,10 +288,9 @@ impl ProjectCommand {
             CommandFlags::PALETTE_VISIBLE.with(CommandFlags::BLOCKED_BY_PROJECT_OPERATION, true);
         let navigates = waits.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let reserved = waits.with(CommandFlags::PRIMARY_RESERVED_BY_BROWSER, true);
-        let replaces = reserved.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
+        let replaces = reserved.with(CommandFlags::TAKES_OPEN_FIELD, true);
         let open = waits.with(CommandFlags::REQUIRES_OPEN_PROJECT, true);
         let writes = open.with(CommandFlags::TAKES_OPEN_FIELD, true);
-        let closes = open.with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
         let page = CommandFlags::PALETTE_VISIBLE
             .with(CommandFlags::REQUIRES_OPEN_PROJECT, true)
             .with(CommandFlags::COMMITS_INSPECTOR_EDIT, true);
@@ -317,7 +317,7 @@ impl ProjectCommand {
             Self::SaveAs => ("Save as…", "File", writes, global, SAVE_PROJECT_AS),
             Self::SaveCopy => ("Save a copy…", "File", writes, global, NONE),
             Self::PackWithResults => ("Pack with results…", "File", writes, global, NONE),
-            Self::CloseProject => ("Close project…", "File", closes, global, CLOSE_PROJECT),
+            Self::CloseProject => ("Close project…", "File", writes, global, CLOSE_PROJECT),
             Self::NewCell => ("New cell…", "File", open, global, NEW_CELL),
             Self::NewView => ("New cell view…", "File", open, global, NONE),
             Self::OpenSchematic => ("Open schematic…", "File", navigates, global, NONE),

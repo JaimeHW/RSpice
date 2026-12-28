@@ -1276,11 +1276,12 @@ impl AppState {
     }
 
     /// Whether closing the open project loses nothing: no unsaved document or
-    /// model candidate, no configuration edits left unapplied, and no local run
-    /// that would have to stop. A project never saved to a file always has
-    /// something to lose.
+    /// model candidate, no text a field refused and still holds, no
+    /// configuration edits left unapplied, and no local run that would have to
+    /// stop. A project never saved to a file always has something to lose.
     pub(crate) fn closing_loses_nothing(&self) -> bool {
         !self.external_work()
+            && self.shell.left_out.is_none()
             && !self.model.simulation.execution.has_active_execution()
             && !ModelsPort::model_editor_has_unsaved_changes(&*self.models)
             && !self
@@ -2099,7 +2100,7 @@ pub(crate) fn go_on_leaving(
     } else {
         ModelsPort::model_editor_has_unsaved_changes(&*state.models)
     };
-    if !drafts && !state.file_changes() {
+    if !drafts && !state.leaving_loses_work() {
         let (path, kind) = recent.unzip();
         return Some((action, path, kind));
     }
@@ -2107,6 +2108,7 @@ pub(crate) fn go_on_leaving(
         Some((path, kind)) => state.workbench.confirmation_dialog.show_recent(path, kind),
         None => state.workbench.confirmation_dialog.show(action),
     }
+    state.name_refused_text();
     None
 }
 
@@ -2158,12 +2160,13 @@ pub(crate) fn request_example(state: &mut AppState, example: Example) {
         return;
     }
     let unsaved =
-        state.file_changes() || ModelsPort::model_editor_has_unsaved_changes(&*state.models);
+        state.leaving_loses_work() || ModelsPort::model_editor_has_unsaved_changes(&*state.models);
     if unsaved {
         state
             .workbench
             .confirmation_dialog
             .show_example(example.name);
+        state.name_refused_text();
     } else {
         open_example(state, example.name);
     }

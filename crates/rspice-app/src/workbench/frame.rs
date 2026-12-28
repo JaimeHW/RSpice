@@ -240,6 +240,7 @@ pub fn show(root: &mut egui::Ui, app: &mut RSpiceApp) {
     if let Some(example) =
         rspice_app_project::workbench::tools::examples_browser::show(ctx, &mut features::cx(app))
     {
+        app.take_fields();
         request_example(&mut app.state, example);
     }
     // Shortcuts and dialogs record the intent to run; the pass itself belongs
