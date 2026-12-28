@@ -114,6 +114,14 @@ pub fn place_model(part: &mut Component, name: &str) {
     }
 }
 
+/// Whether the value of a part of `kind` is a field of its sheet. The value
+/// of any other part, a line's or a switch's, is what an older drawing left.
+pub fn value_is_a_field(kind: ComponentType) -> bool {
+    PropertyCatalog::shared()
+        .get(kind)
+        .is_some_and(|sheet| sheet.get(get_primary_property_name(kind)).is_some())
+}
+
 /// The property form reserves `name` for the reference designator. Keep
 /// a same-named module parameter distinct at the form boundary only.
 pub fn parameter_field(kind: ComponentType, key: &str) -> &str {

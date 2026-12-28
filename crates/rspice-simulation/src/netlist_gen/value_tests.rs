@@ -4,9 +4,10 @@
 use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::Netlist;
 use rspice_design::properties::PropertyCatalog;
-use rspice_design::properties::component::{missing_value, place_model};
+use rspice_design::properties::component::{missing_value, place_model, value_is_a_field};
 use rspice_design::properties::field_edit::{FieldEdit, NumberInput, field_text, part_with_fields};
-use rspice_design::schematic::component::Component;
+use rspice_design::schematic::component::{Component, explicit_component_model};
+use rspice_design::schematic::component_palette::component_palette;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_design::schematic::net_label::NetLabel;
 use rspice_design::schematic::owned::Schematic;
@@ -437,6 +438,50 @@ fn a_model_gives_a_placed_part_its_value_from_its_size() {
             "{impedance} ohms\n{deck}"
         );
     }
+}
+
+/// The value of a part is on its line where its sheet has a field for it. In
+/// any other part one is an older drawing's: a model's name, the DC voltage
+/// of an RF port, or nothing the netlist writes.
+#[test]
+fn a_value_is_written_for_the_parts_that_have_one() {
+    let mut checked = 0;
+    for kind in component_palette()
+        .iter()
+        .flat_map(|section| section.entries)
+        .map(|entry| entry.kind)
+    {
+        // The value of an interface pin names its net, and has no line; a
+        // source that plays a file reads one, and this bench holds none.
+        if matches!(
+            kind,
+            ComponentType::Ground
+                | ComponentType::CellInstance
+                | ComponentType::Port
+                | ComponentType::VoltageSourcePwlFile
+                | ComponentType::CurrentSourcePwlFile
+        ) {
+            continue;
+        }
+        let name = format!("{}1", kind.spice_prefix());
+        let [without, seven] = ["", "7"].map(|value| {
+            let part = Component::new(1, kind, Point::new(0, 0)).with_name_value(&name, value);
+            let nets = ["a", "b", "c", "d", "e", "f"];
+            let count = part.terminal_positions().len();
+            let deck = generate_netlist(&Bench::default().add(part, &nets[..count]).schematic);
+            (deck.errors, deck.netlist)
+        });
+        if !seven.0.is_empty() {
+            continue;
+        }
+        checked += 1;
+        let part = Component::new(1, kind, Point::new(0, 0)).with_name_value(&name, "7");
+        let read = value_is_a_field(kind)
+            || kind == ComponentType::RfPort
+            || explicit_component_model(&part).is_some();
+        assert_eq!(without.1 != seven.1, read, "{kind:?}:\n{}", seven.1);
+    }
+    assert!(checked > 30, "{checked} parts");
 }
 
 /// A new saturable inductor has the inductance written on it for small

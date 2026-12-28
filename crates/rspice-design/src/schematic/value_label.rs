@@ -18,6 +18,9 @@ pub fn component_value_label(component: &Component) -> Cow<'_, str> {
     {
         return Cow::Owned(label);
     }
+    if let Some(label) = impedance_label(component) {
+        return Cow::Owned(label);
+    }
     if !component.kind.is_source() {
         return placed_model(component).map_or(Cow::Borrowed(&component.value), Cow::Owned);
     }
@@ -33,6 +36,25 @@ fn placed_model(component: &Component) -> Option<String> {
     beside
         .then(|| crate::parameters::parse_params_string(&component.params).remove("model"))
         .flatten()
+}
+
+/// The impedance of a line or a port, which letters it in its value's place:
+/// such a part has no value of its own.
+fn impedance_label(component: &Component) -> Option<String> {
+    if !matches!(
+        component.kind,
+        ComponentType::TransmissionLine | ComponentType::RfPort
+    ) {
+        return None;
+    }
+    let stated = crate::parameters::parse_params_string(&component.params).remove("z0");
+    let impedance = stated
+        .filter(|impedance| !impedance.trim().is_empty())
+        .or_else(|| {
+            let sheet = crate::properties::PropertyCatalog::shared().get(component.kind)?;
+            Some(sheet.get("z0")?.empty_reading())
+        })?;
+    Some(format!("Z0: {}", impedance.trim()))
 }
 
 /// A function source's value on one line, for a row that lists parts: the
@@ -900,6 +922,19 @@ mod tests {
         let label = component_value_label(&component);
 
         assert!(label.contains("AC:"), "{label}");
+    }
+
+    /// A line and a port letter their impedance, the one the netlist writes
+    /// where none is typed, and never a value left in them.
+    #[test]
+    fn a_line_and_a_port_letter_their_impedance() {
+        for kind in [ComponentType::TransmissionLine, ComponentType::RfPort] {
+            let mut part = Component::new(1, kind, Point::origin()).with_name_value("X1", "75");
+            assert_eq!(component_value_label(&part), "Z0: 50");
+            part.params = "z0=75 td=2n".to_owned();
+            part.value.clear();
+            assert_eq!(component_value_label(&part), "Z0: 75");
+        }
     }
 
     /// A label names what the line plays: an empty field is labelled with

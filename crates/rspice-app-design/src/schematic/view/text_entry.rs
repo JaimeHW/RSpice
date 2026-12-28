@@ -14,6 +14,7 @@ use crate::workbench::app::dialogs::selection::rename::{
 };
 use crate::workbench::design::inspector::inline_instance::prepare_field_edit;
 use crate::workbench::state::InlineEditField;
+use rspice_design::properties::component::value_is_a_field;
 use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::instance_text::instance_texts_at;
 use rspice_vocabulary::quantity::engineering::parse_engineering_value;
@@ -33,13 +34,15 @@ pub struct InstanceTextEntry {
 
 /// Whether a double-click on `part`'s value edits it where it stands: the
 /// value is a quantity (`10k`) or an expression (`{rload*2}`), as a passive
-/// part's is. A source letters a summary of its waveform, a port's value is
-/// its interface name, a cell's comes from its library, and a device's names
-/// a model the library must hold: each of those opens the part's Properties
-/// instead, where the change is checked whole.
+/// part's is. A source letters a summary of its waveform, a line its
+/// impedance, a port's value is its interface name, a cell's comes from its
+/// library, and a device's names a model the library must hold: each of
+/// those opens the part's Properties instead, where the change is checked
+/// whole.
 pub(crate) fn value_edits_in_place(part: &Component) -> bool {
     let value = part.value.trim();
     part.library_cell.is_none()
+        && value_is_a_field(part.kind)
         && !part.kind.is_source()
         && !matches!(
             part.kind,
