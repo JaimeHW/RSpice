@@ -6,6 +6,7 @@
 //! row happens to be selected.
 
 use egui::Ui;
+use rspice_results::analysis_result::STOPPED_BY_USER_MESSAGE;
 use rspice_results_ui::operational::{
     self, CardOffers, ResultOperationalCategory, ResultOperationalState, ResultOperationalStatus,
     RunAgainControl, StatusWording,
@@ -435,6 +436,17 @@ fn analysis_failure_detail(analysis: &AnalysisResult) -> Option<String> {
     })
 }
 
+/// What the waveforms of a stopped `analysis` leave out of what it solved, as
+/// the analysis says it; `None` for one that kept every point.
+fn stopped_short_detail(analysis: &AnalysisResult) -> Option<String> {
+    let left_out = analysis
+        .error_message
+        .as_deref()?
+        .strip_prefix(STOPPED_BY_USER_MESSAGE)?
+        .trim_start_matches(['.', ' ']);
+    (!left_out.is_empty()).then(|| left_out.to_owned())
+}
+
 pub(crate) fn classify_viewer(
     state: &mut ResultsParts<'_>,
     viewer: ResultViewer,
@@ -527,14 +539,17 @@ pub(crate) fn classify_viewer(
             );
         }
         SimulationRunLifecycle::Aborted => {
-            return ResultOperationalStatus::canonical(
-                if run_has_data {
-                    ResultOperationalState::Partial
-                } else {
-                    ResultOperationalState::InterruptedOperation
-                },
-                !run_has_data,
-            );
+            return ResultOperationalStatus {
+                detail: run.analyses.iter().find_map(stopped_short_detail),
+                ..ResultOperationalStatus::canonical(
+                    if run_has_data {
+                        ResultOperationalState::Partial
+                    } else {
+                        ResultOperationalState::InterruptedOperation
+                    },
+                    !run_has_data,
+                )
+            };
         }
         SimulationRunLifecycle::Interrupted => {
             return ResultOperationalStatus::canonical(
@@ -903,6 +918,37 @@ mod tests {
         assert_eq!(run_state_words(run), "Failed");
         assert_eq!(mark.status.label(), "Failed");
         assert_eq!(mark.status.category(), ResultOperationalCategory::Error);
+    }
+
+    /// A stopped run whose waveforms end before the last point it solved says
+    /// where they end; one that kept every point says only that it is a part.
+    #[test]
+    fn a_stopped_run_says_where_its_waveforms_end() {
+        const LEFT_OUT: &str = "The waveforms end at 1 ms.";
+        let mut state = ResultsTestHost::default();
+        state.platform.project_lifecycle.authority.open_session();
+        let run = state.model.simulation.start_run();
+        run.add_analysis(
+            AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+                RetainedTrace::new("V(out)", vec![0.0, 1.0e-3], vec![0.0, 1.0], "#00aaff"),
+            ]),
+        );
+        run.mark_running().expect("the run starts");
+        run.finish_lifecycle(SimulationRunLifecycle::Aborted)
+            .expect("the run ends");
+        let mut shown = |message: String| {
+            let analysis = &mut state.model.simulation.retained.runs[0].analyses[0];
+            analysis.success = false;
+            analysis.error_message = Some(message);
+            let status = classify_viewer(&mut state.results_parts(), ResultViewer::Waves);
+            assert_eq!(status.state, ResultOperationalState::Partial);
+            status.detail
+        };
+        assert_eq!(shown(STOPPED_BY_USER_MESSAGE.to_owned()), None);
+        assert_eq!(
+            shown(format!("{STOPPED_BY_USER_MESSAGE}. {LEFT_OUT}")).as_deref(),
+            Some(LEFT_OUT)
+        );
     }
 
     /// A run its results storage stopped says where and why in its State

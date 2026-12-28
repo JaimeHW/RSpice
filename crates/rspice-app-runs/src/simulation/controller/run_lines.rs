@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::diagnostics::{LogAnchor, LogSeverity, LogSource};
+use rspice_simulation::runner::RowsLeftOut;
 use rspice_vocabulary::run_log::RunLogLine;
 
 fn now_ms() -> u64 {
@@ -317,28 +318,43 @@ fn platform(target: crate::state::ExecutionTarget) -> &'static str {
     }
 }
 
+/// A time as "289.2 ps": four significant digits, as readouts show, then a space, the prefix and
+/// the unit.
+fn seconds(value: f64) -> String {
+    let decade = if value == 0.0 {
+        0
+    } else {
+        value.abs().log10().floor() as i32
+    };
+    let whole_digits = decade.rem_euclid(3) + 1;
+    let text = rspice_vocabulary::quantity::engineering::format_engineering_display_with(
+        value,
+        rspice_vocabulary::quantity::engineering::EngineeringPrecision::UpTo(
+            (4 - whole_digits).clamp(0, 3) as u8,
+        ),
+    );
+    let prefix = text.find(char::is_alphabetic).unwrap_or(text.len());
+    format!("{} {}s", &text[..prefix], &text[prefix..])
+}
+
+/// What the waveforms of a run that ended early leave out: its browser held them in memory, and
+/// had no room for the rest.
+pub(super) fn rows_left_out_words(left_out: &RowsLeftOut) -> String {
+    let points = match left_out.rows {
+        1 => "point".to_owned(),
+        rows => format!("{} points", grouped(rows)),
+    };
+    format!(
+        "The waveforms end at {}. The browser had no memory for the {points} the run solved after that, up to {}.",
+        seconds(left_out.kept_to_s),
+        seconds(left_out.solved_to_s),
+    )
+}
+
 /// What the running task is doing, in the reader's words, as the engine names the stage it has
 /// reached: "Flattening", "Preparing 1,048,576 devices", "DC operating point", "Transient
 /// t = 5.2 ns of 10 ns · 52%". `None` once the task has ended, and before it has begun.
 pub(super) fn phase_words(status: &SimulationStatus) -> Option<String> {
-    // "289.2 ps": four significant digits, as readouts show, then a space, the prefix and the
-    // unit.
-    let seconds = |value: f64| {
-        let decade = if value == 0.0 {
-            0
-        } else {
-            value.abs().log10().floor() as i32
-        };
-        let whole_digits = decade.rem_euclid(3) + 1;
-        let text = rspice_vocabulary::quantity::engineering::format_engineering_display_with(
-            value,
-            rspice_vocabulary::quantity::engineering::EngineeringPrecision::UpTo(
-                (4 - whole_digits).clamp(0, 3) as u8,
-            ),
-        );
-        let prefix = text.find(char::is_alphabetic).unwrap_or(text.len());
-        format!("{} {}s", &text[..prefix], &text[prefix..])
-    };
     let percent =
         |fraction: f32| crate::simulation::status::simulation_progress_percent(f64::from(fraction));
     Some(match status {
@@ -422,6 +438,27 @@ mod tests {
             Some("Transient t = 289.2 ps of 10 ns · 3%")
         );
         assert_eq!(phase_words(&SimulationStatus::Idle), None);
+    }
+
+    /// A browser run that outgrew the page's memory says where its
+    /// waveforms end and what they leave out.
+    #[test]
+    fn a_run_says_what_the_browser_had_no_memory_for() {
+        let left_out = |rows| {
+            rows_left_out_words(&RowsLeftOut {
+                kept_to_s: 1.2e-3,
+                rows,
+                solved_to_s: 3.0e-3,
+            })
+        };
+        assert_eq!(
+            left_out(1_234_567),
+            "The waveforms end at 1.2 ms. The browser had no memory for the 1,234,567 points the run solved after that, up to 3 ms."
+        );
+        assert_eq!(
+            left_out(1),
+            "The waveforms end at 1.2 ms. The browser had no memory for the point the run solved after that, up to 3 ms."
+        );
     }
 
     #[test]

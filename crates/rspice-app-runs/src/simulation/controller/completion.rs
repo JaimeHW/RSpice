@@ -138,16 +138,23 @@ impl SimulationController {
         state: &impl RunHost,
         error: &SimulationError,
     ) -> Option<Conversion> {
-        let PartialRows { result, .. } = self.runner.take_partial_transient()?;
+        let PartialRows { result, left_out } = self.runner.take_partial_transient()?;
         if !self.current_save_policy.retain_failure_diagnostics() {
             return None;
         }
         let stopped = matches!(error, SimulationError::Aborted);
-        let message = if stopped {
+        let mut message = if stopped {
             STOPPED_BY_USER_MESSAGE.to_owned()
         } else {
             Self::limit_refusal(state, error).unwrap_or_else(|| error.sentence())
         };
+        if let Some(left_out) = left_out {
+            if !message.ends_with('.') {
+                message.push('.');
+            }
+            message.push(' ');
+            message.push_str(&super::run_lines::rows_left_out_words(&left_out));
+        }
         let (analysis_type, label) = self.followed_analysis(AnalysisType::Transient, "Transient");
         self.forget_released_segments(state);
         // The run did not reach its stop time for want of storage: it says
