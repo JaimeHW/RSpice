@@ -288,3 +288,79 @@ fn external_signal_writes_are_rechecked_when_testbench_roots_link() {
         );
     }
 }
+
+#[test]
+fn clocking_skews_follow_instance_parameters_and_linked_precision() {
+    use rspice_veriloga::NoPipelineControl;
+    use rspice_veriloga::canonical_ir::digital_link::{DigitalLinkInstance, link_digital_plans};
+
+    let coarse = compile(
+        "`timescale 1ns/1ns\nmodule top #(parameter N=2); logic clk, q;
+         clocking cb @(posedge clk); output #(N) q; endclocking
+         initial cb.q <= 1; endmodule",
+    )
+    .unwrap();
+    let fine = compile(
+        "`timescale 1ns/1ps\nmodule top; logic clk, q;
+         clocking cb @(posedge clk); output #0.25 q; endclocking
+         initial cb.q <= 0; endmodule",
+    )
+    .unwrap();
+    assert_eq!(coarse.clocking[0].outputs[0].skew, 2);
+    assert_eq!(fine.clocking[0].outputs[0].skew, 250);
+    let link = |first: &CanonicalDigitalPlan, second: &CanonicalDigitalPlan| {
+        link_digital_plans(
+            &[
+                DigitalLinkInstance {
+                    name: "first",
+                    plan: first,
+                    ports: &[],
+                },
+                DigitalLinkInstance {
+                    name: "second",
+                    plan: second,
+                    ports: &[],
+                },
+            ],
+            &[],
+            &NoPipelineControl,
+        )
+        .unwrap()
+        .plan
+    };
+    for (mut plan, skews) in [
+        (link(&coarse, &fine), [2000, 250]),
+        (link(&fine, &coarse), [250, 2000]),
+    ] {
+        assert_eq!(plan.timing.precision_exponent, -12);
+        for (block, skew) in plan.clocking.iter().zip(skews) {
+            let output = &block.outputs[0];
+            assert_eq!(output.skew, skew);
+            let q = plan.signal(output.target).unwrap();
+            assert!(q.name.ends_with(".q"), "{q:?}");
+            assert_ne!(output.storage, output.target);
+        }
+        assert_eq!(plan.clocking.len(), 2);
+        assert_ne!(
+            plan.clocking[0].outputs[0].target,
+            plan.clocking[1].outputs[0].target
+        );
+        plan.clocking[0].outputs[0].storage = plan.clocking[1].outputs[0].storage;
+        assert!(plan.validate().is_err());
+    }
+}
+
+#[test]
+fn outputs_claim_their_real_targets_and_report_conflicts_before_sealing() {
+    conflict("clocking cb @(posedge clk); output q; endclocking always_ff @(posedge clk) q<=d;");
+    for body in [
+        "clocking cb @(posedge clk); output q,other=q; endclocking",
+        "clocking a @(posedge clk); output q; endclocking clocking b @(negedge clk); output q; endclocking",
+    ] {
+        let error = top(body).unwrap_err().to_string();
+        assert!(
+            error.contains("distinct variable") && !error.contains("Internal error"),
+            "{error}"
+        );
+    }
+}

@@ -1,4 +1,4 @@
-//! IEEE 1800-2017 14.4, 14.13 and 14.14.
+//! IEEE 1800-2017 14.4, 14.13, 14.14 and 14.16.
 use super::*;
 
 fn sample(source: &str, expected: &str) {
@@ -320,5 +320,226 @@ fn illegal_writes_and_unsupported_sampling_are_diagnosed() {
             run_digital_testbench(&[("bad.sv".into(), src)], &Default::default()).is_err(),
             "{body}"
         );
+    }
+}
+
+#[test]
+fn off_edge_drives_capture_now_and_coalesce_at_the_next_clock() {
+    sample(
+        r#"module top;
+    logic clk;
+    logic [3:0] data, q;
+    clocking cb @(posedge clk); output request=q; endclocking
+    always @(q) $display("q %0d %h",$time,q);
+    initial begin
+        clk=0; data=4'ha;
+        #1 cb.request <= data;
+        #1 data=4'h5;
+        #1 clk=1;
+        #1 clk=0; cb.request <= 4'hb;
+        #1 cb.request <= 4'hd;
+        #1 clk=1; cb.request <= 4'hc; cb.request <= data;
+        #1 $finish;
+    end
+endmodule"#,
+        "q 3 a\nq 6 5\n",
+    );
+}
+
+#[test]
+fn clocked_drives_follow_both_input_skews_and_precede_strobe() {
+    sample(
+        r#"module top;
+    logic clk, data, q;
+    clocking cb @(posedge clk);
+        default input #1step output #0;
+        input old_d=data;
+        input #0 current=data;
+        output q;
+    endclocking
+    always @(cb) begin
+        $display("edge %b %b %b", cb.old_d, cb.current, q);
+        cb.q <= cb.current;
+        $strobe("after %b", q);
+    end
+    initial begin
+        clk=0; data=0;
+        #1 clk=1; data<=1;
+        #1 clk=0;
+        #1 clk=1; data<=0;
+        #1 $finish;
+    end
+endmodule"#,
+        "edge 0 1 x\nafter 1\nedge 1 0 1\nafter 0\n",
+    );
+}
+
+#[test]
+fn negative_edges_schedule_independent_zero_and_positive_skews() {
+    sample(
+        r#"module top;
+    logic clk, q, delayed;
+    clocking cb @(negedge clk);
+        default output #3;
+        output delayed;
+        output #0 q;
+    endclocking
+    always @(q) $display("now %0d %b",$time,q);
+    always @(delayed) $display("later %0d %b",$time,delayed);
+    initial begin
+        clk=1;
+        #1 cb.q <= 0; cb.delayed <= 0;
+        #1 clk=0;
+        #1 clk=1; cb.q <= 1; cb.delayed <= 1;
+        #1 clk=0;
+        #1 clk=1; cb.q <= 0; cb.delayed <= 0;
+        #1 clk=0;
+        #4 $finish;
+    end
+endmodule"#,
+        "now 2 0\nnow 4 1\nlater 5 0\nnow 6 0\nlater 7 1\nlater 9 0\n",
+    );
+}
+
+#[test]
+fn an_output_change_can_drive_another_output_in_the_same_slot() {
+    sample(
+        r#"module top;
+    logic clk, q, r;
+    clocking cb @(posedge clk); output q,r; endclocking
+    always @(cb) cb.q <= 1;
+    always @(posedge q) begin $display("q %b %b",q,r); cb.r <= 0; end
+    always @(r) $display("r %b %b",q,r);
+    initial begin
+        clk=0; #1 clk=1;
+        #1 $finish;
+    end
+endmodule"#,
+        "q 1 x\nr 1 0\n",
+    );
+}
+
+#[test]
+fn packed_drives_preserve_four_states_and_coerce_two_state_outputs() {
+    sample(
+        r#"module top;
+    logic clk;
+    logic [68:0] data;
+    bit [3:0] two;
+    clocking cb @(posedge clk);
+        output data,two;
+    endclocking
+    initial begin
+        clk=0;
+        #1 cb.data <= {1'b1,64'bz,4'b10xz}; cb.two <= 4'b10xz;
+        #1 clk=1;
+        #1 $display("%b %b %b %b",data[68],data[50],data[3:0],two);
+        $finish;
+    end
+endmodule"#,
+        "1 z 10xz 1000\n",
+    );
+}
+
+#[test]
+fn specialized_output_delays_and_widths_are_instance_local() {
+    sample(
+        r#"module tap #(parameter W=4, N=2)(input logic clk);
+    logic [W-1:0] q;
+    clocking cb @(posedge clk);
+        output #(N) q;
+    endclocking
+    always @(cb) cb.q <= '1;
+    always @(q) $display("%m %0d %0d %b %b",$time,$bits(q),q[W-1],q[0]);
+endmodule
+module top;
+    logic clk;
+    tap narrow(clk);
+    tap #(.W(69),.N(4)) wide(clk);
+    initial begin
+        clk=0;
+        #1 clk=1;
+        #6 $finish;
+    end
+endmodule"#,
+        "top.narrow 3 4 1 1\ntop.wide 5 69 1 1\n",
+    );
+}
+
+#[test]
+fn an_older_drive_matures_while_a_new_one_is_scheduled() {
+    sample(
+        r#"module top;
+    logic clk,q;
+    clocking cb @(posedge clk);
+        output #2 q;
+    endclocking
+    initial begin
+        clk=0;
+        #1 clk=1;
+        cb.q<=1;
+        #1 clk=0;
+        #1 clk=1;
+        cb.q<=0;
+        #1 clk=0;
+        #1 clk=1;
+        #1 $finish;
+    end
+    always @(cb) $strobe("edge %0d %b",$time,q);
+endmodule"#,
+        "edge 1 x\nedge 3 1\nedge 5 0\n",
+    );
+}
+
+#[test]
+fn explicit_time_literals_set_the_output_skew() {
+    sample(
+        r#"module top;
+    logic clk,q;
+    clocking cb @(posedge clk);
+        output #1ns q;
+    endclocking
+    initial begin
+        clk=0; cb.q<=1;
+        #1 clk=1;
+        #2 $display("%b",q);
+        $finish;
+    end
+endmodule"#,
+        "1\n",
+    );
+}
+
+#[test]
+fn reject_non_drives_and_unsupported_output_forms() {
+    for body in [
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q=1;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q <= #1 0;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q <= @(posedge c) 0;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q <= ##1 0;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial force cb.q=1;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial q=cb.q;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial {cb.q}<=1;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q[1] <= 1;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking assign cb.q = 0;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial cb.q++;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking always_ff @(posedge c) q <= 0;",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial begin logic cb; cb.q <= 1; end",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial @(cb.q);",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking initial $display(\"%b\",cb.q);",
+        "logic [1:0] q; clocking cb @(posedge c); output q; endclocking assign q=1;",
+        "wire q; clocking cb @(posedge c); output q; endclocking",
+        "clocking cb @(posedge c); output q; endclocking",
+        "real q; clocking cb @(posedge c); output q; endclocking",
+        "logic q; clocking cb @(posedge c); output q,also=q; endclocking",
+        "logic q; clocking cb @(posedge c); output #1step q; endclocking",
+        "logic q; clocking cb @(posedge c); output #(d) q; endclocking",
+        "logic q; clocking cb @(posedge c); inout q; endclocking",
+    ] {
+        let src = format!("module top; logic c,d;\n{body}\nendmodule");
+        let error = run_digital_testbench(&[("bad.sv".into(), src)], &Default::default())
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains("Internal error"), "{body} {error}");
     }
 }
