@@ -818,7 +818,7 @@ fn measurement_badge_counts_only_the_active_immutable_dataset() {
     assert_eq!(active_measurement_count(&simulation), 0);
     simulation.place_shown_run(Some(0));
     assert_eq!(active_measurement_count(&simulation), 3);
-    simulation.place_shown_run(Some(9));
+    simulation.retained.runs = Vec::new().into();
     assert_eq!(active_measurement_count(&simulation), 0);
 }
 
