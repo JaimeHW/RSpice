@@ -84,7 +84,9 @@ fn sides_from(first: NetLabelSide, away: Option<Point>) -> impl Iterator<Item = 
 /// Whether a label's name is one this rule stands: a supply symbol's follows
 /// its symbol, and a name imported with its drawing stands as it was drawn.
 fn is_offered_sides(label: &NetLabel) -> bool {
-    label.kind.supply_glyph().is_none() && label.drawing == NetLabelDrawing::Native
+    label.text_offset.is_none()
+        && label.kind.supply_glyph().is_none()
+        && label.drawing == NetLabelDrawing::Native
 }
 
 /// Something that inks the sheet other than a net label.
@@ -150,6 +152,9 @@ impl Name<'_> {
             .into_iter()
             .map(Ink::Letters)
             .chain([diamond])
+            .chain(
+                super::label_layout::net_label_leader(self.label).map(|[a, b]| Ink::Stroke(a, b)),
+            )
     }
 }
 
@@ -170,6 +175,7 @@ pub(super) fn name_reach(label: &NetLabel) -> LayoutRect {
     if !is_offered_sides(label) {
         return ink::net_label_boxes(label)
             .into_iter()
+            .chain([point_box(label.pos, 3.0, 3.0)])
             .reduce(ink::joined)
             .unwrap_or_else(|| point_box(label.pos, 0.0, 0.0));
     }
@@ -402,6 +408,9 @@ where
         first: NetLabelSide,
         away: Option<Point>,
     ) -> NetLabelSide {
+        if label.text_offset.is_some() {
+            return label.side;
+        }
         if !is_offered_sides(label) {
             return first;
         }

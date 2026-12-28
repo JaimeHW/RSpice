@@ -152,6 +152,7 @@ impl SemanticSceneCompiler<'_> {
         }
         let mut supply = label_layout::supply_glyph_marks(label);
         supply.extend(label_layout::net_label_outline(label));
+        supply.extend(label_layout::net_label_leader(label));
         let fills = label_layout::net_label_fills(label);
         if !supply.is_empty() {
             // A supply's stem and bar, or a global label's outline, at the

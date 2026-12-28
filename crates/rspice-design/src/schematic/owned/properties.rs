@@ -22,6 +22,7 @@ enum PropertyChange {
         id: u64,
         kind: NetLabelKind,
         side: NetLabelSide,
+        text_offset: Option<Point>,
     },
     Note(DesignNote),
     Shape(DocumentationShape),
@@ -63,7 +64,12 @@ impl PreparedPropertyEdit<'_> {
                     design.invalidate_topology();
                 }
             }
-            PropertyChange::LabelKind { id, kind, side } => {
+            PropertyChange::LabelKind {
+                id,
+                kind,
+                side,
+                text_offset,
+            } => {
                 if let Some(label) = design
                     .document
                     .net_labels
@@ -72,8 +78,10 @@ impl PreparedPropertyEdit<'_> {
                 {
                     label.kind = kind;
                     label.side = side;
+                    label.text_offset = text_offset;
                     // A supply's name is global, and an off-sheet connector
                     // asks the checks for a partner.
+                    // The canvas also caches label bounds by topology version.
                     design.invalidate_topology();
                 }
             }
@@ -203,6 +211,7 @@ impl Schematic {
         expected: NetLabel,
         kind: NetLabelKind,
         side: NetLabelSide,
+        text_offset: Option<Point>,
     ) -> Result<Option<PreparedPropertyEdit<'_>>, String> {
         let Some(current) = self
             .document
@@ -215,7 +224,9 @@ impl Schematic {
         if current != &expected {
             return Err("The selected net label changed before commit.".to_owned());
         }
-        if expected.kind == kind && expected.side == side {
+        let text_offset =
+            text_offset.filter(|_| kind == NetLabelKind::Local && expected.drawing.is_native());
+        if expected.kind == kind && expected.side == side && expected.text_offset == text_offset {
             return Ok(None);
         }
         Ok(Some(PreparedPropertyEdit {
@@ -224,8 +235,13 @@ impl Schematic {
                 id: expected.id,
                 kind,
                 side,
+                text_offset,
             },
-            description: "change net label kind",
+            description: if kind != expected.kind {
+                "change net label kind"
+            } else {
+                "move net name"
+            },
         }))
     }
     pub fn prepare_net_label_rename(

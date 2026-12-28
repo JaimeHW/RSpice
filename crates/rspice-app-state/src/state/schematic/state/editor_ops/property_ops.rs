@@ -81,8 +81,22 @@ impl SchematicState {
         kind: NetLabelKind,
         side: NetLabelSide,
     ) -> Result<bool, String> {
+        let offset = expected.text_offset;
+        self.change_net_label_layout(expected, kind, side, offset)
+    }
+
+    pub fn change_net_label_layout(
+        &mut self,
+        expected: NetLabel,
+        kind: NetLabelKind,
+        side: NetLabelSide,
+        offset: Option<rspice_design_model::Point>,
+    ) -> Result<bool, String> {
         let read_only = self.session.read_only;
-        let Some(change) = self.design.prepare_net_label_kind(expected, kind, side)? else {
+        let Some(change) = self
+            .design
+            .prepare_net_label_kind(expected, kind, side, offset)?
+        else {
             return Ok(false);
         };
         if read_only {

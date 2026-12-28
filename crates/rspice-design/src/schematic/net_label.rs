@@ -274,6 +274,11 @@ pub struct NetLabel {
     #[serde(default, skip_serializing_if = "NetLabelSide::is_right")]
     pub side: NetLabelSide,
 
+    /// A fixed lettering offset from the chosen side. None lets the editor
+    /// choose a side. The electrical attachment is always pos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_offset: Option<Point>,
+
     /// What the label draws at its point.
     #[serde(default, skip_serializing_if = "NetLabelDrawing::is_native")]
     pub drawing: NetLabelDrawing,
@@ -368,6 +373,7 @@ impl NetLabel {
             name: name.into(),
             kind: NetLabelKind::Local,
             side: NetLabelSide::Right,
+            text_offset: None,
             drawing: NetLabelDrawing::Native,
         }
     }
@@ -385,6 +391,7 @@ impl NetLabel {
             name: name.into(),
             kind: NetLabelKind::OffSheet { direction },
             side: NetLabelSide::Right,
+            text_offset: None,
             drawing: NetLabelDrawing::Native,
         }
     }
@@ -397,6 +404,7 @@ impl NetLabel {
             name: name.into(),
             kind: NetLabelKind::supply(glyph),
             side: NetLabelSide::Right,
+            text_offset: None,
             drawing: NetLabelDrawing::Native,
         }
     }
@@ -484,6 +492,14 @@ mod tests {
         assert!(
             NetLabel::validate_name("two nodes", NetNamingPolicy::SpiceCompatibleRelaxed).is_err()
         );
+    }
+
+    #[test]
+    fn a_fixed_name_round_trips_with_its_electrical_anchor() {
+        let mut label = NetLabel::new(5, Point::new(40, 20), "DATA");
+        label.text_offset = Some(Point::new(-5, 15));
+        let saved = serde_json::to_string(&label).unwrap();
+        assert_eq!(serde_json::from_str::<NetLabel>(&saved).unwrap(), label);
     }
 
     #[test]

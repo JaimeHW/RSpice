@@ -178,6 +178,7 @@ fn screen_layout(
     let supply_glyph = label_layout::supply_glyph_marks(label)
         .into_iter()
         .chain(label_layout::net_label_outline(label))
+        .chain(label_layout::net_label_leader(label))
         .map(|marks| marks.map(|mark| anchor + (layout_pos(mark) - label_pos(label)) * zoom))
         .collect::<Vec<_>>();
     let attachment_radius = lod::diamond_half_pt(zoom);

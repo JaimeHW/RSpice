@@ -305,10 +305,39 @@ pub(super) fn net_label_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
     {
         side = next;
     }
-    if kind == label.kind && side == label.side {
+    let mut offset = label.text_offset;
+    if kind == NetLabelKind::Local && label.drawing.is_native() {
+        use rspice_design_model::Point;
+        ui.add_enabled_ui(writable, |ui| {
+            let mut locked = offset.is_some();
+            let hint = "Keep the name relative to its anchor. Unlock for automatic placement.";
+            if ui
+                .checkbox(&mut locked, "Lock text position")
+                .on_hover_text(hint)
+                .changed()
+            {
+                offset = locked.then_some(Point::origin());
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Move text");
+                for (name, dx, dy) in [("←", -5, 0), ("→", 5, 0), ("↑", 0, -5), ("↓", 0, 5)]
+                {
+                    let hint = "Move the name by 5 units and lock its position";
+                    if ui.small_button(name).on_hover_text(hint).clicked() {
+                        let at = offset.unwrap_or(Point::origin());
+                        offset = Some(Point::new(
+                            at.x.saturating_add(dx).clamp(-1000, 1000),
+                            at.y.saturating_add(dy).clamp(-1000, 1000),
+                        ));
+                    }
+                }
+            });
+        });
+    }
+    if kind == label.kind && side == label.side && offset == label.text_offset {
         return;
     }
-    change_label(cx, label, kind, side);
+    change_label(cx, label, kind, side, offset);
 }
 
 fn change_label(
@@ -316,8 +345,13 @@ fn change_label(
     label: NetLabel,
     kind: NetLabelKind,
     side: NetLabelSide,
+    offset: Option<rspice_design_model::Point>,
 ) {
-    match cx.model.schematic.change_net_label_kind(label, kind, side) {
+    match cx
+        .model
+        .schematic
+        .change_net_label_layout(label, kind, side, offset)
+    {
         Ok(true) => sync_active_schematic(cx.model, cx.wb),
         Ok(false) => {}
         Err(error) => cx.wb.prompt_warning(format!("Label not changed: {error}")),
@@ -329,6 +363,30 @@ mod tests {
     use super::*;
     use crate::state::Point;
     use crate::workbench::design::test_host::DesignTestHost;
+
+    #[test]
+    fn a_locked_name_moves_without_moving_the_electrical_anchor() {
+        let mut state = DesignTestHost::default();
+        let label = NetLabel::new(5, Point::new(30, 40), "SCLK");
+        let schematic = &mut state.model.schematic;
+        schematic
+            .document_mut_for_test()
+            .net_labels
+            .push(label.clone());
+        schematic.recalculate_runtime_state();
+        schematic.init_undo_history();
+        let offset = Some(Point::new(10, -20));
+        assert_eq!(
+            schematic.change_net_label_layout(label.clone(), label.kind, label.side, offset),
+            Ok(true)
+        );
+        let moved = &schematic.document().net_labels[0];
+        assert_eq!(moved.pos, label.pos);
+        assert_eq!(moved.text_offset, offset);
+        assert!(rspice_design::schematic::label_layout::net_label_leader(moved).is_some());
+        assert!(schematic.undo());
+        assert_eq!(schematic.document().net_labels[0], label);
+    }
 
     /// A placed net label becomes a supply, whose name is global, and back;
     /// its name moves to the left of its point. Each change is one undo step

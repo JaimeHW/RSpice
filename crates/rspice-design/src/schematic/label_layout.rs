@@ -560,7 +560,12 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
     }
     let width = net_label_display_name(label).chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD;
     let Some(direction) = label.kind.supply_direction() else {
-        return net_name_corner(LayoutPoint::new(x, y), label.side, width);
+        let offset = label.text_offset.unwrap_or(Point::origin());
+        return net_name_corner(
+            LayoutPoint::new(x + offset.x as f32, y + offset.y as f32),
+            label.side,
+            width,
+        );
     };
     // Past the bar or arrow, level, wherever the symbol points.
     let reach = SUPPLY_STEM_WORLD + SUPPLY_NAME_GAP_WORLD;
@@ -571,6 +576,34 @@ pub fn net_label_name_corner(label: &NetLabel) -> LayoutPoint {
         SupplyDirection::Right => LayoutPoint::new(x + reach, y + height * 0.5),
         SupplyDirection::Left => LayoutPoint::new(x - reach - width, y + height * 0.5),
     }
+}
+
+/// A short leader in label ink, ending just before the nearest edge of
+/// the name. Its endpoints never participate in electrical extraction.
+pub fn net_label_leader(label: &NetLabel) -> Option<[LayoutPoint; 2]> {
+    if label.text_offset? == Point::origin()
+        || !label.drawing.is_native()
+        || label.kind != super::net_label::NetLabelKind::Local
+    {
+        return None;
+    }
+    let start = LayoutPoint::new(label.pos.x as f32, label.pos.y as f32);
+    let corner = net_label_name_corner(label);
+    let width = net_label_display_name(label).chars().count() as f32 * NET_LABEL_GLYPH_WIDTH_WORLD;
+    let dx = start.x.clamp(corner.x, corner.x + width) - start.x;
+    let dy = start
+        .y
+        .clamp(corner.y - NET_LABEL_FONT_WORLD * LINE_BOX_EM, corner.y)
+        - start.y;
+    let length = dx.hypot(dy);
+    if length <= NET_LABEL_DIAMOND_HALF_WORLD + 3.0 {
+        return None;
+    }
+    let scale = 1.0 - 3.0 / length;
+    Some([
+        start,
+        LayoutPoint::new(start.x + dx * scale, start.y + dy * scale),
+    ])
 }
 
 /// The bottom-left corner of a net name `width` wide that stands on `side` of
