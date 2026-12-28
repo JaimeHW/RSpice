@@ -901,6 +901,10 @@ impl Engine {
                 );
                 let minimum = source_times.iter().copied().fold(0.0, Value::min);
                 let maximum = source_times.iter().copied().fold(0.0, Value::max);
+                // The next cycle supplies the shared seam. Adding the
+                // duration to an already rounded start can create a second
+                // clock one ulp away from the next cycle's actual origin.
+                source_times.retain(|&time| time != pattern_duration);
                 let mut cycle = ((breakpoints.minimum_clock() - origin - maximum)
                     / pattern_duration)
                     .floor()
@@ -933,6 +937,13 @@ impl Engine {
                     previous = Some(start);
                     for &source_time in &source_times {
                         Self::add_source_clock_if_in_range(breakpoints, start + source_time, tstop);
+                    }
+                    if start == final_start {
+                        Self::add_source_clock_if_in_range(
+                            breakpoints,
+                            start + pattern_duration,
+                            tstop,
+                        );
                     }
                     if start == last {
                         break;

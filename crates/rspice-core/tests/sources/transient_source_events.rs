@@ -610,6 +610,37 @@ fn prbs_clocks_skip_pre_zero_bits_and_constant_patterns() {
 }
 
 #[test]
+fn pat_cycles_share_one_seam_clock_and_keep_the_finite_endpoint() {
+    for (delay, sample, edge) in [(0.0, 1e-8, 1e-9), (0.13, 0.1, 0.01)] {
+        let period = 2.0 * sample;
+        for repeats in [-1, 14] {
+            let deck = Netlist::parse(&format!(
+                "PAT seam\nV1 v 0 PAT(1 0 {delay:e} {edge:e} {edge:e} {sample:e} b10) R={repeats}\nR1 v 0 1k\n.end",
+            )).unwrap();
+            let stop = delay + 16.0 * period;
+            let actual = Engine::default()
+                .transient_source_event_times_with_abort(&deck, stop, edge, &[], &NoAbort)
+                .unwrap();
+            let mut expected = Vec::new();
+            let cycles = if repeats < 0 { 16 } else { repeats + 1 };
+            let half = 0.5 * edge;
+            for k in 0..cycles {
+                let base = delay + f64::from(k) * period;
+                expected.extend(
+                    [0.0, half, sample - half, sample + half, period - half].map(|t| base + t),
+                );
+            }
+            expected.push(if repeats < 0 {
+                stop
+            } else {
+                delay + f64::from(repeats) * period + period
+            });
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
 fn pat_schedules_only_the_cycles_that_touch_the_window() {
     let sample = 2.0_f64.powi(-39);
     let edge = sample / 4.;
