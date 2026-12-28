@@ -110,7 +110,7 @@ fn only_a_strip_of_the_one_view_shown_folds_into_the_sheet_bar() {
     let pz = ResultViewer::PoleZero;
     let standing = DocumentStanding {
         tracking: DocumentTracking::Latest,
-        historical: false,
+        changed: None,
         archive: DocumentArchive::Available,
     };
     assert_eq!(

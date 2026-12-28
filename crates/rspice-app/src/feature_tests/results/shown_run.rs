@@ -158,4 +158,12 @@ fn a_saved_document_follows_its_test_and_says_when_the_design_changed() {
     assert_eq!(document_run(e, document), Some(third.dataset_id));
     assert!(bar_says(e, "Latest"));
     assert!(bar_says(e, "Historical"));
+    let changed = format!("The circuit has changed since Run {}.", third.id);
+    let shown = e.step(Vec::new());
+    assert!(
+        shown
+            .iter()
+            .any(|control| control.description.starts_with(&changed)),
+        "{changed}"
+    );
 }

@@ -347,20 +347,28 @@ fn shown_runs(state: ResultsReads<'_>, document: &VisualizationDocument) -> Stri
     names.join(" and ")
 }
 
-/// Whether a run `document` reads was solved before its circuit, its test or
-/// a model it used was changed. Nothing is known of the runs of a test that
-/// is not open.
-pub(in crate::workbench::documents::result_document) fn reads_a_changed_design(
+/// What has changed since the runs `document` reads were solved, a sentence
+/// for each; `None` when nothing has. Nothing is known of the runs of a test
+/// that is not open.
+pub(in crate::workbench::documents::result_document) fn changed_since_read(
     state: ResultsReads<'_>,
     document: &VisualizationDocument,
-) -> bool {
-    let retained = &state.model.simulation.retained;
-    document
-        .panes()
-        .iter()
-        .filter_map(|pane| pane.binding)
-        .filter_map(|binding| retained_run(state.model, binding.dataset.dataset_id))
-        .any(|run| retained.kept_setups.is_current(run.run_id) == Some(false))
+) -> Option<String> {
+    let mut read = Vec::new();
+    for binding in document.panes().iter().filter_map(|pane| pane.binding) {
+        if !read.contains(&binding.dataset.dataset_id) {
+            read.push(binding.dataset.dataset_id);
+        }
+    }
+    let changed: Vec<String> = read
+        .into_iter()
+        .filter_map(|dataset| {
+            state
+                .model
+                .changed_since(retained_run(state.model, dataset)?)
+        })
+        .collect();
+    (!changed.is_empty()).then(|| changed.join(" "))
 }
 
 #[cfg(test)]

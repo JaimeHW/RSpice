@@ -3103,8 +3103,8 @@ pub(super) fn apply_document_actions(
 pub(super) struct DocumentStandingFacts {
     /// Which run it reads.
     tracking: chrome::bars::DocumentTracking,
-    /// Whether that run was solved before the design changed.
-    historical: bool,
+    /// What has changed since that run was solved.
+    changed: Option<String>,
     /// Whether it can hold its runs' samples; `None` with no document shown.
     archive: Option<persistent_document::sources::ArchiveAvailability>,
 }
@@ -3120,9 +3120,8 @@ pub(super) fn document_standing_facts(state: ResultsReads<'_>) -> DocumentStandi
     });
     DocumentStandingFacts {
         tracking: document.map_or(chrome::bars::DocumentTracking::Untracked, document_tracking),
-        historical: document.is_some_and(|document| {
-            persistent_document::latest::reads_a_changed_design(state, document)
-        }),
+        changed: document
+            .and_then(|document| persistent_document::latest::changed_since_read(state, document)),
         archive: shown
             .map(|document| persistent_document::sources::archive_availability(state, document)),
     }
@@ -3137,7 +3136,7 @@ pub(super) fn document_standing(
     use persistent_document::sources::ArchiveAvailability;
     chrome::bars::DocumentStanding {
         tracking: facts.tracking,
-        historical: facts.historical,
+        changed: facts.changed.as_deref(),
         archive: match &facts.archive {
             Some(ArchiveAvailability::Available) => DocumentArchive::Available,
             Some(ArchiveAvailability::Archived) => DocumentArchive::Archived,

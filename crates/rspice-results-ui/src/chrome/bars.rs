@@ -48,9 +48,9 @@ pub enum DocumentBarSource<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentStanding<'a> {
     pub tracking: DocumentTracking,
-    /// Whether the run it shows was solved before the circuit, the test or a
-    /// model changed.
-    pub historical: bool,
+    /// What has changed since the run it shows was solved, in a sentence;
+    /// `None` when nothing has.
+    pub changed: Option<&'a str>,
     pub archive: DocumentArchive<'a>,
 }
 
@@ -133,13 +133,12 @@ fn document_actions(
         ui.add_space(DOCUMENT_ACTION_GAP);
         actions.archive = archive_control(ui, standing.archive);
         actions.switch_tracking = tracking_control(ui, standing.tracking);
-        if standing.historical {
+        if let Some(changed) = standing.changed {
             state_badge(
                 ui,
                 WorkbenchIcon::History,
                 "Historical",
-                "The circuit, the test or a model has changed since the run this document \
-                 shows. Run the test again for results of the design as it is now.",
+                &format!("{changed} Run the test again for results of the design as it is now."),
                 Tokens::get(ui.ctx()).color.warn,
             );
         }
