@@ -1656,8 +1656,9 @@ pub(super) fn move_axis(cx: &mut Cx<'_, SimulateFeature>, id: &str, later: bool)
     );
 }
 
-/// Put a copy of the corner `id` after the last corner: its values and
-/// whether it is on, under a name of its own, as one step of Undo.
+/// Put a copy of the corner `id` after the last corner: its values, the
+/// trial it holds and whether it is on, under a name of its own, as one step
+/// of Undo.
 pub(super) fn duplicate_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
     let state = &cx.model.sim_setup.run_set;
     let Some(source) = state.corner(id).cloned() else {
@@ -1670,13 +1671,24 @@ pub(super) fn duplicate_corner(cx: &mut Cx<'_, SimulateFeature>, id: &str) {
             .any(|corner| corner.name.eq_ignore_ascii_case(name))
     });
     let _ = commit_edit(cx, |edit| {
-        edit.apply(RunSetAction::AddCorner { name: name.clone() })?;
+        edit.apply(match &source.sample {
+            Some(sample) => RunSetAction::AddTrialCorner {
+                sample: Box::new(sample.clone()),
+            },
+            None => RunSetAction::AddCorner { name: name.clone() },
+        })?;
         let copy = edit
             .state()
             .corners
             .last()
             .map(|corner| corner.id.clone())
             .ok_or_else(|| "No corner was added.".to_owned())?;
+        if source.sample.is_some() {
+            edit.apply(RunSetAction::RenameCorner {
+                id: copy.clone(),
+                name: name.clone(),
+            })?;
+        }
         for (axis, value) in source.values() {
             edit.apply(RunSetAction::SetCornerValue {
                 id: copy.clone(),

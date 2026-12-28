@@ -583,6 +583,40 @@ fn a_corner_is_renamed_duplicated_and_deleted_in_its_head() {
     assert_eq!(names(&harness).len(), 1, "the duplicate was one step");
 }
 
+/// A run's trial 8, as a corner holds it.
+fn trial_eight() -> rspice_simulation_contract::run_set::MonteCarloSample {
+    use rspice_simulation_contract::run_set::{MonteCarloSample, MonteCarloSetup};
+
+    MonteCarloSample::of(
+        &MonteCarloSetup::default(),
+        8,
+        crate::product::RunId::new(),
+        "Run 3",
+        None,
+    )
+}
+
+/// The copy of a corner that holds a Monte Carlo trial holds the same trial,
+/// so changing its temperature solves that trial's circuit there.
+#[test]
+fn the_copy_of_a_corner_that_holds_a_trial_holds_it_too() {
+    let mut harness = seeded(&[]);
+    add_row(&mut harness.cx(), AddRow::Temperature);
+    values(&mut harness, "Temperature", "27, 125");
+    let sample = trial_eight();
+    add_trial_corner(&mut harness.cx(), sample.clone()).expect("the corner is added");
+    let source = state(&harness).corners[0].clone();
+    duplicate_corner(&mut harness.cx(), &source.id);
+
+    let [_, copy] = state(&harness).corners.as_slice() else {
+        panic!("one copy: {:?}", state(&harness).corners);
+    };
+    assert_eq!(copy.sample.as_ref(), Some(&sample));
+    assert!(copy.name.starts_with(&source.name) && copy.name != source.name);
+    undo(&mut harness);
+    assert_eq!(state(&harness).corners, [source], "one step of Undo");
+}
+
 #[test]
 fn the_sheet_reads_back_to_the_same_table() {
     let mut harness = seeded(&[("VCM", "0.45"), ("IB", "10u")]);
