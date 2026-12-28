@@ -521,6 +521,7 @@ fn stop_keeps_the_tasks_that_had_finished_in_their_order() {
         .end
 ";
     if cores() < 3 {
+        eprintln!("skipped: three tasks at once need three cores");
         return;
     }
     let mut state = deck_host(MIXED, 3);
