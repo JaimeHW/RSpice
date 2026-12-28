@@ -7,6 +7,7 @@ pub mod automatic_nets;
 pub mod bus;
 pub mod bus_edit;
 pub mod bus_route;
+mod clear_places;
 pub mod clipboard;
 pub mod clipboard_edit;
 pub mod component;

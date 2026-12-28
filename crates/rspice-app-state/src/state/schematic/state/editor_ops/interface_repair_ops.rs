@@ -20,6 +20,7 @@ use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::interface_repair::{RepairedInterface, interface_is_stale, rebind};
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
+use rspice_design::schematic::owned::SheetRoom;
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use std::collections::{HashMap, HashSet};
@@ -108,13 +109,14 @@ impl SchematicState {
     }
 
     /// Bind the instance `component_id` to `ports`, what is wired to its pins
-    /// following them on its own sheet. Refused, with the drawing as it was,
-    /// where that would join two nets or part one.
+    /// following them on its own sheet, which has `room` for it. Where that
+    /// would join two nets or part one, the instance is set down near there.
+    /// Refused, with the drawing as it was, when no place keeps the nets.
     pub(crate) fn update_instance_interface<S: AsRef<SchematicDocument>>(
         &mut self,
         component_id: u64,
         ports: &[PortSpec],
-        sheets: &SheetMembership,
+        (sheets, room): (&SheetMembership, SheetRoom),
         resolver: &SymbolResolver<'_, S>,
     ) -> Result<RepairedInterface, InterfaceRefusal> {
         let sheet = sheets.sheet(component_id);
@@ -132,7 +134,9 @@ impl SchematicState {
                 let stood = |part: &Component| symbols.terminal_points(part);
                 let now = |part: &Component| {
                     if part.id == component_id {
-                        rebound.pins.iter().map(|(_, point)| *point).collect()
+                        let by = part.pos - rebound.instance.pos;
+                        let pins = rebound.pins.iter();
+                        pins.map(|(_, point)| *point + by).collect()
                     } else {
                         symbols.terminal_points(part)
                     }
@@ -140,17 +144,25 @@ impl SchematicState {
                 let before = schematic.design.before_move(HashSet::new(), stood);
                 let moved = &rebound.moved;
                 schematic.design.put_instance(&rebound.instance);
-                schematic.design.follow_redrawn_parts(&before, moved, now);
-                if let Err(change) = schematic.settle_moved_parts(&before, moved, now, scope) {
-                    schematic.design.put_instance(&rebound.placed);
-                    schematic.design.put_wiring_back(&before);
-                    // Reads each wire's connections from `before` again.
-                    let unmoved = MovedPins::default();
-                    schematic
-                        .design
-                        .follow_redrawn_parts(&before, &unmoved, stood);
-                    return Err(InterfaceRefusal::Nets(change));
-                }
+                let settled = match (schematic.design).settle_redrawn_parts(
+                    &before,
+                    moved,
+                    Some(room),
+                    now,
+                ) {
+                    Ok(settled) => settled,
+                    Err(change) => {
+                        schematic.design.put_instance(&rebound.placed);
+                        schematic.design.put_wiring_back(&before);
+                        // Reads each wire's connections from `before` again.
+                        let unmoved = MovedPins::default();
+                        schematic
+                            .design
+                            .follow_redrawn_parts(&before, &unmoved, stood);
+                        return Err(InterfaceRefusal::Nets(change));
+                    }
+                };
+                schematic.tidy_moved_parts(&settled.moved, now, scope);
                 schematic.design.drop_connections_to_lost_pins(&rebound);
                 Ok(RepairedInterface::of(&rebound))
             },

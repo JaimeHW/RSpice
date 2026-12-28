@@ -63,11 +63,25 @@ impl MovedPins {
         taken
     }
 
+    /// These with the part `part` set down `by` further on.
+    #[must_use]
+    pub(super) fn set_down(&self, part: u64, by: Point) -> Self {
+        let mut set_down = self.clone();
+        for pin in set_down.0.get_mut(&part).into_iter().flatten() {
+            pin.after = pin.after.map(|after| after + by);
+        }
+        set_down
+    }
+
     /// These for `parts` alone.
     #[must_use]
     pub fn only(&self, parts: impl Fn(u64) -> bool) -> Self {
         let kept = self.0.iter().filter(|(part, _)| parts(**part));
         Self(kept.map(|(part, pins)| (*part, pins.clone())).collect())
+    }
+
+    pub(super) fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
     }
 
     /// The parts whose pins moved.

@@ -3,7 +3,7 @@
 //! Splitting wires, moving shared vertices, and maintaining conductor topology.
 
 use super::super::*;
-use rspice_design::schematic::kept_nets::NetChange;
+use rspice_design::schematic::kept_nets::{NetChange, OpenPins};
 use rspice_design::schematic::moved_pins::MovedPins;
 use rspice_design::schematic::owned::BeforeMove;
 
@@ -147,7 +147,7 @@ impl SchematicState {
             return None;
         }
         self.design
-            .net_change_since(before, moved, terminal_points_for)
+            .net_change_since(before, moved, OpenPins::Join, terminal_points_for)
     }
 
     /// Split the wires the pins of `moved` landed inside, and tidy the

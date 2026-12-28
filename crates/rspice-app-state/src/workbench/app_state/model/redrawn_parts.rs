@@ -2,15 +2,18 @@
 //! setting, and a cell whose symbol changed under its placed instances.
 
 use super::Model;
-use crate::state::{Component, SchematicState, SheetDocuments, SheetMembership, UnfollowedWiring};
+use crate::state::{
+    Component, SchematicState, SheetDocuments, SheetId, SheetMembership, UnfollowedWiring,
+};
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
+use rspice_design::schematic::owned::SheetRoom;
 use rspice_design::schematic::redrawn_pins::redrawn_parts;
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// New parts for a drawing, with what is needed to carry the wiring of the
 /// ones they redraw.
@@ -23,23 +26,32 @@ struct Redraw {
     stood: SchematicSnapshot,
     moved: MovedPins,
     sheets: SheetMembership,
+    rooms: BTreeMap<Option<SheetId>, SheetRoom>,
     symbols: SchematicSymbolContext,
 }
 
 impl ComponentReplacement {
     /// Make these the parts of `drawing`, the wiring following each pin
-    /// they move. Refused where that joins two nets or parts one.
-    pub(crate) fn apply(self, drawing: &mut SchematicState) -> Result<(), NetChange> {
+    /// they move. A part whose pins would join two nets or part one where it
+    /// stands is set down near there; returns the names of those. Refused
+    /// when no place keeps the nets.
+    pub(crate) fn apply(self, drawing: &mut SchematicState) -> Result<Vec<String>, NetChange> {
         drawing.put_components(self.components);
-        match self.redraw {
-            Some(redraw) => drawing.follow_redrawn_parts(
-                &redraw.stood,
-                &redraw.moved,
-                &redraw.sheets,
-                &redraw.symbols,
-            ),
-            None => Ok(()),
-        }
+        let Some(redraw) = self.redraw else {
+            return Ok(Vec::new());
+        };
+        let gave_way = drawing.follow_redrawn_parts(
+            &redraw.stood,
+            &redraw.moved,
+            &redraw.sheets,
+            |sheet| redraw.rooms[&sheet],
+            &redraw.symbols,
+        )?;
+        let parts = drawing.document().components.iter();
+        Ok(parts
+            .filter(|part| gave_way.contains(&part.id))
+            .map(|part| part.name.clone())
+            .collect())
     }
 }
 
@@ -53,18 +65,26 @@ impl Model {
         components: Vec<Component>,
     ) -> ComponentReplacement {
         let moved = redrawn_parts(&document.components, &components);
-        let redraw = (!moved.is_empty()).then(|| Redraw {
-            stood: SchematicSnapshot::capture(document),
-            moved,
-            sheets: self.sheet_membership(key),
-            symbols: self.symbol_context_of(document),
+        let redraw = (!moved.is_empty()).then(|| {
+            let sheets = self.sheet_membership(key);
+            let rooms = moved.parts().map(|part| {
+                let sheet = sheets.sheet(part);
+                (sheet, self.sheet_room(key, sheet))
+            });
+            Redraw {
+                stood: SchematicSnapshot::capture(document),
+                rooms: rooms.collect(),
+                moved,
+                sheets,
+                symbols: self.symbol_context_of(document),
+            }
         });
         ComponentReplacement { components, redraw }
     }
 
     /// Make `components` the parts of the open drawing, as one undo step
-    /// called `description`. Refused, with nothing changed, where the pins
-    /// it moves would join two nets or part one.
+    /// called `description`. Refused, with nothing changed, where a part it
+    /// redraws has no place that keeps the nets.
     pub(crate) fn commit_components(
         &mut self,
         components: Vec<Component>,
@@ -75,7 +95,7 @@ impl Model {
         self.schematic.begin_operation(description);
         if let Err(change) = replacement.apply(&mut self.schematic) {
             self.schematic.cancel_operation();
-            return Err(self.net_change_refusal(&self.schematic_symbol_context(), change));
+            return Err(self.redraw_refusal(change));
         }
         self.schematic.end_operation();
         self.schematic.session.is_dirty = true;
@@ -287,9 +307,10 @@ mod tests {
     }
 
     /// A wire of another net runs where an output would stand with more bits:
-    /// the setting is not taken, and the two nets are named.
+    /// the setting is taken and the converter steps aside, and one Undo takes
+    /// back both.
     #[test]
-    fn a_setting_that_would_join_two_nets_is_refused_by_name() {
+    fn a_setting_that_would_join_two_nets_moves_the_part_instead() {
         let (stood, now) = (converter(4), converter(8));
         let mut document = wired(&stood);
         let before = outputs(&stood);
@@ -306,19 +327,22 @@ mod tests {
         document.net_labels.push(NetLabel::new(901, at, "CLOCK"));
         let mut model = model_of(document.clone());
 
-        let refused = model.replace_components(vec![(stood, now)], "edit");
-        let Err(refused) = refused else {
-            panic!("{pin} would stand on CLOCK");
-        };
-        assert!(
-            refused.starts_with("Nothing was changed, because "),
-            "{refused}"
-        );
-        assert!(refused.contains("net CLOCK"), "{refused}");
-        assert!(refused.contains(&format!("net {pin}")), "{refused}");
+        let changed = model.replace_components(vec![(stood.clone(), now.clone())], "edit");
+        assert_eq!(changed, Ok(1), "{pin} would stand on CLOCK");
         let after = model.schematic.document();
-        assert_eq!(after.components, document.components);
-        assert_eq!(after.wires, document.wires);
+        let part = &after.components[0];
+        assert_eq!(part.params, now.params);
+        assert_ne!(part.pos, now.pos);
+        let found = extract(after, |_| None, |_| None);
+        for terminal in &found.terminals {
+            let wired = before.iter().any(|(kept, _)| *kept == terminal.pin);
+            assert_eq!(terminal.net_name == terminal.pin, wired, "{terminal:?}");
+            assert_ne!(terminal.net_name, "CLOCK", "{terminal:?}");
+        }
+
+        assert!(model.schematic.undo());
+        assert_eq!(model.schematic.document().components, document.components);
+        assert_eq!(model.schematic.document().wires, document.wires);
         assert!(!model.schematic.can_undo());
     }
 }

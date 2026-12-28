@@ -83,7 +83,7 @@ impl Model {
         let mut after_schematic = before.clone();
         self.component_replacement(&key, before.document(), components)
             .apply(&mut after_schematic)
-            .map_err(|change| self.net_change_refusal(&self.schematic_symbol_context(), change))?;
+            .map_err(|change| self.redraw_refusal(change))?;
         after_schematic.session.is_dirty = true;
         self.publish_component_renames(
             document,
@@ -207,12 +207,7 @@ impl Model {
             let mut edited = source.clone_editor();
             self.component_replacement(&key, source.document(), components)
                 .apply(&mut edited)
-                .map_err(|change| {
-                    format!(
-                        "Nothing was changed. In {}: {change}",
-                        reference.display_path()
-                    )
-                })?;
+                .map_err(|change| Self::redraw_refusal_in(&reference.display_path(), change))?;
             edited.session.is_dirty = true;
             before.insert(key.clone(), source.clone_editor());
             after.insert(key, edited);

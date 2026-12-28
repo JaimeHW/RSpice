@@ -2,7 +2,7 @@
 use super::super::component::Component;
 use super::super::document::SchematicDocument;
 use super::super::history::SchematicSnapshot;
-use super::super::kept_nets::{KeptNets, NetChange};
+use super::super::kept_nets::{KeptNets, NetChange, OpenPins};
 use super::super::moved_pins::MovedPins;
 use super::super::movement::{
     self, DragBaseline, DragBaselineRecords, DragRubberBand, MoveSelectionError, MoveSelectionMode,
@@ -16,8 +16,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// A drawing before some of it moves, and what is connected to what in it.
 #[derive(Debug, Clone)]
 pub struct BeforeMove {
-    records: DragBaselineRecords,
-    nets: KeptNets,
+    pub(super) records: DragBaselineRecords,
+    pub(super) nets: KeptNets,
     placed: HashSet<u64>,
 }
 
@@ -227,10 +227,11 @@ impl Schematic {
         &self,
         before: &BeforeMove,
         moved: &MovedPins,
+        open: OpenPins,
         terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
     ) -> Option<NetChange> {
         let now = KeptNets::of(&self.document, &before.placed, terminal_points_for);
-        before.nets.change(&now, moved)
+        before.nets.change(&now, moved, open)
     }
     /// See [`movement::bridge_broken_abutments`].
     pub fn bridge_broken_abutments(

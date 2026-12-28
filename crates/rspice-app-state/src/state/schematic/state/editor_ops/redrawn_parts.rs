@@ -6,7 +6,7 @@ use crate::state::{CellViewRef, SheetCatalog, SheetId, SymbolDocument};
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
-use rspice_design::schematic::owned::{BeforeMove, Schematic};
+use rspice_design::schematic::owned::{BeforeMove, Schematic, SheetRoom};
 use rspice_design::symbol::edit::{moved_instance_pins, placed_pins};
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use std::cell::OnceCell;
@@ -142,24 +142,34 @@ impl SchematicState {
     }
 
     /// Carry what is wired to each pin of `moved` from where the pin stood in
-    /// `stood` to where it is, sheet by sheet. Refused, with the first two
-    /// places it is about, when that joins two nets or parts one: the caller
-    /// then takes the edit back.
+    /// `stood` to where it is, sheet by sheet, each with the `room` it has. A
+    /// part that would join two nets or part one where it stands is set down
+    /// near there instead; returns those parts. Refused, with the first two
+    /// places it is about, when no place keeps the nets: the caller then
+    /// takes the edit back.
     pub fn follow_redrawn_parts(
         &mut self,
         stood: &SchematicSnapshot,
         moved: &MovedPins,
         sheets: &SheetMembership,
+        room: impl Fn(Option<SheetId>) -> SheetRoom,
         symbols: &SchematicSymbolContext,
-    ) -> Result<(), NetChange> {
+    ) -> Result<BTreeSet<u64>, NetChange> {
         let pins = |part: &Component| symbols.terminal_points(part);
-        self.on_each_sheet_of(moved, sheets, |schematic, moved, scope| {
+        let mut gave_way = BTreeSet::new();
+        self.on_each_sheet_of(moved, sheets, |schematic, sheet, moved, scope| {
             let before = schematic
                 .design
                 .before_move_from(stood, Default::default(), pins);
-            schematic.design.follow_redrawn_parts(&before, moved, pins);
-            schematic.settle_moved_parts(&before, moved, pins, scope)
-        })
+            let room = Some(room(sheet));
+            let settled = schematic
+                .design
+                .settle_redrawn_parts(&before, moved, room, pins)?;
+            schematic.tidy_moved_parts(&settled.moved, pins, scope);
+            gave_way.extend(settled.gave_way);
+            Ok(())
+        })?;
+        Ok(gave_way)
     }
 
     /// Carry what is wired to the pins of the instances `change` redraws to
@@ -195,7 +205,7 @@ impl SchematicState {
         };
         let mut unfollowed = UnfollowedWiring::default();
         let followed: Result<(), NetChange> =
-            self.on_each_sheet_of(&moved, sheets, |schematic, moved, scope| {
+            self.on_each_sheet_of(&moved, sheets, |schematic, _, moved, scope| {
                 let before = schematic
                     .design
                     .before_move_from(stood, Default::default(), |part| {
@@ -249,12 +259,17 @@ impl SchematicState {
     }
 
     /// Run `edit` for each sheet that holds a part of `moved`, with that
-    /// sheet's parts and the other sheets' objects out of reach.
+    /// sheet, its parts and the other sheets' objects out of reach.
     fn on_each_sheet_of<E>(
         &mut self,
         moved: &MovedPins,
         sheets: &SheetMembership,
-        mut edit: impl FnMut(&mut Self, &MovedPins, &ActiveSheetTopology) -> Result<(), E>,
+        mut edit: impl FnMut(
+            &mut Self,
+            Option<SheetId>,
+            &MovedPins,
+            &ActiveSheetTopology,
+        ) -> Result<(), E>,
     ) -> Result<(), E> {
         let mut done = Vec::new();
         for part in moved.parts() {
@@ -266,7 +281,7 @@ impl SchematicState {
             let here = moved.only(|part| sheets.sheet(part) == sheet);
             self.with_active_wire_topology(
                 |id| sheets.sheet(id) != sheet,
-                |schematic, scope| edit(schematic, &here, scope),
+                |schematic, scope| edit(schematic, sheet, &here, scope),
             )?;
         }
         Ok(())

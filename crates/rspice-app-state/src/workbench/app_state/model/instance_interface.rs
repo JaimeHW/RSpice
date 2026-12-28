@@ -2,6 +2,7 @@
 //! present now, over the whole model.
 
 use super::Model;
+use super::net_change::RECONNECT;
 use crate::state::{InterfaceRefusal, PortSpec, SchematicReplacementError};
 use rspice_design::schematic::interface_repair::InterfaceRepairs;
 use rspice_design::symbol_resolver::SymbolResolver;
@@ -68,13 +69,14 @@ impl Model {
         let mut update = InterfaceRepairs::default();
         self.schematic.begin_operation(description);
         for (id, ports) in stale {
+            let room = self.sheet_room(&key, sheets.sheet(*id));
             let resolver = SymbolResolver::new(
                 self.library_manager.catalog(),
                 &self.workspace.content.schematic_buffers,
             );
-            let rebound = self
-                .schematic
-                .update_instance_interface(*id, ports, &sheets, &resolver);
+            let rebound =
+                self.schematic
+                    .update_instance_interface(*id, ports, (&sheets, room), &resolver);
             let refusal = match rebound {
                 Ok(repaired) => {
                     update.repaired.push(repaired);
@@ -88,7 +90,7 @@ impl Model {
                     let symbols = self.symbol_context_of(self.schematic.document());
                     let reason =
                         self.net_change_reason(&symbols, &sheets, sheets.sheet(*id), change);
-                    format!("{reason}.")
+                    format!("{reason} wherever it stands. {RECONNECT}")
                 }
             };
             let instance = (self.schematic.document().components.iter())

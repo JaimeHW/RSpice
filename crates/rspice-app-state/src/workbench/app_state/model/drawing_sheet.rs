@@ -7,6 +7,7 @@ use crate::state::{DesignSheet, DrawingSheetTitleFieldId, SchematicSheetFormat, 
 use rspice_design::schematic::off_sheet_references::{
     OffSheetPartnerPlace, off_sheet_partner_places, off_sheet_partner_references,
 };
+use rspice_design::schematic::owned::SheetRoom;
 use rspice_design_model::design_management::{SheetTextVariables, drawing_sheet_page_label};
 use rspice_schematic_editor::view::drawing_sheet::{
     ActiveDrawingSheet, DrawingSheetGeometry, WorldRect, zone_on_format,
@@ -55,20 +56,39 @@ impl Model {
     /// sheet its catalog has active, else of the project's default format,
     /// inside the frame, the zones and the title block's edge.
     pub fn schematic_drawing_area(&self, reference: &crate::state::CellViewRef) -> WorldRect {
-        let design_management = &self.workspace.content.design_management;
-        let format = design_management
-            .sheet_catalog(&reference.key())
-            .and_then(|catalog| catalog.active())
-            .map_or_else(
-                || {
-                    design_management
-                        .drawing_sheet_settings()
-                        .default_format
-                        .clone()
-                },
-                |sheet| self.sheet_print_format(sheet),
-            );
-        DrawingSheetGeometry::from_format(&format).drawing_area
+        let catalog = (self.workspace.content.design_management).sheet_catalog(&reference.key());
+        self.sheet_geometry(catalog.and_then(|catalog| catalog.active()))
+            .drawing_area
+    }
+
+    /// Where the sheet `sheet` of the schematic `key` names has room for
+    /// parts.
+    pub(crate) fn sheet_room(&self, key: &str, sheet: Option<SheetId>) -> SheetRoom {
+        let catalog = self.workspace.content.design_management.sheet_catalog(key);
+        let sheet = catalog.and_then(|catalog| catalog.find(sheet?));
+        let geometry = self.sheet_geometry(sheet);
+        let bounds = |rect: WorldRect| {
+            (
+                rect.min_x.ceil() as i32,
+                rect.min_y.ceil() as i32,
+                rect.max_x.floor() as i32,
+                rect.max_y.floor() as i32,
+            )
+        };
+        SheetRoom {
+            area: bounds(geometry.drawing_area),
+            title_block: geometry.title_block.map(bounds),
+        }
+    }
+
+    /// The geometry of `sheet`, or of the project's default format.
+    fn sheet_geometry(&self, sheet: Option<&DesignSheet>) -> DrawingSheetGeometry {
+        let settings = (self.workspace.content.design_management).drawing_sheet_settings();
+        let format = sheet.map_or_else(
+            || settings.default_format.clone(),
+            |sheet| self.sheet_print_format(sheet),
+        );
+        DrawingSheetGeometry::from_format(&format)
     }
 
     /// The logo the project gives every title block.

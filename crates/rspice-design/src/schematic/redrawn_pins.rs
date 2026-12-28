@@ -178,8 +178,10 @@ mod tests {
         let moved = redrawn_parts(std::slice::from_ref(stood), std::slice::from_ref(now));
         assert!(!moved.is_empty());
         drawing.put_components(vec![now.clone()]);
-        drawing.follow_redrawn_parts(&before, &moved, pins);
-        assert_eq!(drawing.net_change_since(&before, &moved, pins), None);
+        let settled = drawing
+            .settle_redrawn_parts(&before, &moved, None, pins)
+            .expect("the nets are kept");
+        assert!(settled.gave_way.is_empty());
         *document = drawing.document().clone();
     }
 

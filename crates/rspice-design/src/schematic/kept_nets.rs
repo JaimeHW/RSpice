@@ -37,6 +37,16 @@ impl std::fmt::Display for NetChange {
     }
 }
 
+/// What becomes of a pin nothing was connected to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenPins {
+    /// It joins what it is put on: that is how a part is wired in by placing
+    /// it.
+    Join,
+    /// It stays open: a setting that redraws a part connects nothing.
+    StayOpen,
+}
+
 /// Something that has a net of its own accord: a pin, by its part and its
 /// place among the part's pins, or what names or taps a net.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -115,11 +125,9 @@ impl KeptNets {
     /// The first change from here to `after`, or `None` when every pin,
     /// label and tap in both is connected to the same ones as here.
     ///
-    /// A pin nothing was connected to joins what it is put on: that is how a
-    /// part is wired in by placing it. `moved` says where what each moved pin
-    /// was connected to is now, and a pin it adds must be connected to
-    /// nothing.
-    pub fn change(&self, after: &Self, moved: &MovedPins) -> Option<NetChange> {
+    /// `moved` says where what each moved pin was connected to is now, and a
+    /// pin it adds must be connected to nothing.
+    pub fn change(&self, after: &Self, moved: &MovedPins, open: OpenPins) -> Option<NetChange> {
         let now = after.members.iter().copied().collect::<HashMap<_, _>>();
         // Each member's place and net here, its net there, and whether it is
         // a pin.
@@ -154,7 +162,7 @@ impl KeptNets {
         let mut first_from = HashMap::<usize, (Point, usize)>::new();
         let mut first_there = HashMap::<usize, (Point, usize)>::new();
         for &(place, before, there, pin) in &pairs {
-            if pin && size[&before] < 2 {
+            if open == OpenPins::Join && pin && size[&before] < 2 {
                 continue;
             }
             let &mut (other, net) = first_there.entry(there).or_insert((place, before));
@@ -171,6 +179,11 @@ impl KeptNets {
 }
 
 impl KeptNets {
+    /// The net at `place`, where a pin, a label or a vertex of a wire stands.
+    pub(super) fn net_at(&self, place: Point) -> Option<usize> {
+        self.net_at.get(&place).copied()
+    }
+
     /// The parts with a pin on either net `change`, which these nets were
     /// compared for, is about.
     pub fn parts_on(&self, change: NetChange) -> BTreeSet<u64> {
@@ -270,8 +283,11 @@ mod tests {
 
     fn change(before: &SchematicDocument, after: &SchematicDocument) -> Option<NetChange> {
         let none = HashSet::new();
-        KeptNets::of(before, &none, pins)
-            .change(&KeptNets::of(after, &none, pins), &MovedPins::default())
+        KeptNets::of(before, &none, pins).change(
+            &KeptNets::of(after, &none, pins),
+            &MovedPins::default(),
+            OpenPins::Join,
+        )
     }
 
     #[test]
@@ -360,8 +376,11 @@ mod tests {
         traded.insert_same_pins(1, places.clone(), places);
         let none = HashSet::new();
         assert_eq!(
-            KeptNets::of(&before, &none, pins)
-                .change(&KeptNets::of(&flipped, &none, pins), &traded),
+            KeptNets::of(&before, &none, pins).change(
+                &KeptNets::of(&flipped, &none, pins),
+                &traded,
+                OpenPins::Join
+            ),
             None
         );
     }

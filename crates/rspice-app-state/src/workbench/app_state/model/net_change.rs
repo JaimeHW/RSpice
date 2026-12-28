@@ -7,6 +7,9 @@ use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use super::Model;
 use crate::state::{Point, SheetId, SheetMembership};
 
+/// What to do about a part that no place takes with its wires.
+pub(super) const RECONNECT: &str = "Disconnect the part, make the change, and connect it again.";
+
 impl Model {
     /// Why nothing was changed, for an edit of the sheet in view that joined
     /// two nets or parted one and has been taken back: the model holds the
@@ -21,6 +24,23 @@ impl Model {
         let sheets = self.sheet_membership(&key);
         let reason = self.net_change_reason(symbols, &sheets, sheets.in_view(), change);
         format!("Nothing was changed, because {reason}.")
+    }
+
+    /// Why a setting that redraws a part of the open drawing was not taken:
+    /// no place for the part keeps the nets, and `change` is what happens
+    /// where it stands. The model holds the drawing as it was.
+    pub(crate) fn redraw_refusal(&self, change: NetChange) -> String {
+        let key = self.workspace.content.active_schematic_reference().key();
+        let sheets = self.sheet_membership(&key);
+        let symbols = self.schematic_symbol_context();
+        let reason = self.net_change_reason(&symbols, &sheets, sheets.in_view(), change);
+        format!("Nothing was changed, because {reason} wherever the part stands. {RECONNECT}")
+    }
+
+    /// Why settings that redraw parts of `drawing`, a drawing out of view,
+    /// were not taken: no place for one of them keeps the nets.
+    pub(crate) fn redraw_refusal_in(drawing: &str, change: NetChange) -> String {
+        format!("Nothing was changed. In {drawing}: {change} {RECONNECT}")
     }
 
     /// What `change`, made on the sheet `sheet` of the drawing as the model

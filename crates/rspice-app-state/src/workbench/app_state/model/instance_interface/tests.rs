@@ -528,9 +528,9 @@ fn a_label_and_a_part_on_a_pin_stay_connected_to_it() {
 }
 
 /// A pin the master gained would stand on a wire of another net. That
-/// instance is left as it was, with the net named; the others are updated.
+/// instance is updated a little way off, and the others where they stand.
 #[test]
-fn an_instance_whose_new_pin_would_stand_on_another_net_is_left_as_it_was() {
+fn an_instance_whose_new_pin_would_stand_on_another_net_steps_aside() {
     let mut model = placed_instance(&["IN", "OUT"]);
     let clear = {
         let mut updated = placed_instance(&["IN", "OUT"]);
@@ -559,25 +559,28 @@ fn an_instance_whose_new_pin_would_stand_on_another_net_is_left_as_it_was() {
     model.schematic.recalculate_runtime_state();
     model.schematic.clear_undo_history();
     add_master_port(&mut model, "EN");
-
-    let summary = model
-        .update_all_instance_interfaces()
-        .expect_err("X1 is left as it was");
-
-    assert!(
-        summary
-            .starts_with("Updated X2 to its master's current interface. X1 was left as it was: "),
-        "{summary}"
-    );
-    assert!(summary.contains("net CLOCK"), "{summary}");
-    let interface = |name: &str| {
+    let part = |model: &Model, name: &str| {
         let mut parts = model.schematic.document().components.iter();
         let part = parts.find(|part| part.name == name).expect("it is placed");
         let binding = part.library_cell.as_ref().expect("it stays bound");
-        binding.terminal_order.clone()
+        (part.pos, binding.terminal_order.clone())
     };
-    assert_eq!(interface("X1"), ["IN", "OUT"]);
-    assert_eq!(interface("X2"), ["IN", "OUT", "EN"]);
+    let (first, second) = (part(&model, "X1").0, part(&model, "X2").0);
+
+    model
+        .update_all_instance_interfaces()
+        .expect("both are updated");
+
+    let (now, interface) = part(&model, "X1");
+    assert_ne!(now, first);
+    assert_eq!(interface, ["IN", "OUT", "EN"]);
+    let gained = terminal_point(&model, "EN");
+    let wires = &model.schematic.document().wires;
+    assert!(!wires.iter().any(|wire| wire.contains_point(gained)));
+    let updated = ["IN", "OUT", "EN"].map(str::to_owned).to_vec();
+    assert_eq!(part(&model, "X2"), (second, updated));
+    assert!(model.schematic.undo());
+    assert_eq!(part(&model, "X1").0, first);
 }
 
 /// The sheets are drawn over the same place. An instance on the sheet out of
