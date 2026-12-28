@@ -39,13 +39,13 @@ fn analysis_card<R, A>(
             let AnalysisDraft::Stb(draft) = draft else {
                 return Err("STB specification requires its authored draft".into());
             };
-            build_stb_command(state.schematic, draft)
+            build_stb_command(state.testbench, draft)
         }
         AnalysisSpec::Hbstb { .. } => {
             let AnalysisDraft::Hbstb(draft) = draft else {
                 return Err("HBSTB specification requires its authored draft".into());
             };
-            stb_card_config(state.schematic, draft)
+            stb_card_config(state.testbench, draft)
                 .map(|config| config.to_spice_around_harmonic_balance())
         }
         AnalysisSpec::HarmonicBalance { .. } => {
@@ -105,7 +105,7 @@ fn analysis_card<R, A>(
             let AnalysisDraft::Pstb(draft) = draft else {
                 return Err("PSTB specification requires its authored draft".into());
             };
-            stb_card_config(state.schematic, draft)
+            stb_card_config(state.testbench, draft)
                 .map(|config| config.to_spice_around_periodic_steady_state())
         }
         AnalysisSpec::Psp { .. } => build_psp_command(spec),
@@ -174,8 +174,12 @@ fn stb_card_config(
     // A probe chosen from the drawing has to still be on it. Checked here
     // because this is the one path every surface takes to a directive, so
     // the plan refuses by name instead of writing a deck the engine will
-    // reject for a reason that no longer mentions the schematic.
-    if let Some(error) = stb_cfg.deleted_probe_error(&placed) {
+    // reject for a reason that no longer mentions the schematic. A probe
+    // inside an instance, `x1.VLOOP1`, is on another drawing: the engine
+    // finds it in the flat circuit.
+    if !stb_cfg.probe_source.contains('.')
+        && let Some(error) = stb_cfg.deleted_probe_error(&placed)
+    {
         return Err(error);
     }
     Ok(stb_cfg)
@@ -198,7 +202,7 @@ fn build_sp_command<R, A>(
 ) -> Result<String, String> {
     let mut sp_state = draft.clone();
     sp_state.ensure_initialized();
-    let ports = rspice_design::rf_ports::rf_ports(state.schematic);
+    let ports = rspice_design::rf_ports::rf_ports(state.testbench);
     let placed: Vec<_> = ports
         .iter()
         .map(|port| rspice_simulation_contract::sp_draft::SpPlacedPort {

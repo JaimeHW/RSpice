@@ -786,7 +786,7 @@ where
     );
     let touchstone_export = touchstone_export_policy(
         &plan_sparameter_draft(inputs.analysis.sim_setup),
-        inputs.analysis.schematic,
+        inputs.analysis.testbench,
         tasks.iter().map(PreparedTask::queued_analysis),
         root_schematic.current_file(),
     )?;
@@ -1331,7 +1331,7 @@ fn prepare_manual_deck_reading<R, A>(
     );
     let touchstone_export = touchstone_export_policy(
         &plan_sparameter_draft(inputs.analysis.sim_setup),
-        inputs.analysis.schematic,
+        inputs.analysis.testbench,
         tasks.iter().map(PreparedTask::queued_analysis),
         origin,
     )?;
@@ -1730,6 +1730,7 @@ mod tests {
                 analysis: AnalysisInputs {
                     sim_setup: &self.sim_setup,
                     schematic: &self.schematic,
+                    testbench: &self.schematic,
                     selected_components: &self.selected,
                     selection_occurrence: None,
                     runs: &[],

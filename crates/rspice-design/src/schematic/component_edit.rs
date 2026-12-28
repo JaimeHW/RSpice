@@ -842,12 +842,10 @@ fn retract_legs_along(
 /// The names the deck writes every loop probe drawn on this sheet under, which
 /// are the voltage sources `.STB` can name: a probe drawn `LOOP1` is `VLOOP1`.
 ///
-/// This reads the drawing, not an elaborated circuit, so it answers for
-/// the sheet the engineer is looking at. A probe placed inside a
-/// hierarchical cell is emitted under its flattened path and is
-/// deliberately absent here rather than offered under a name the deck
-/// will not contain; naming that probe by hand is what the entered form
-/// of the field is for.
+/// This reads one drawing, not an elaborated circuit. A probe placed inside
+/// a cell is absent from the drawings that place the cell: the deck knows it
+/// by its flattened path, `x1.VLOOP1`, which a reader of a whole design
+/// writes from the instance and the name here.
 pub fn placed_loop_probe_names(document: &SchematicDocument) -> Vec<String> {
     let mut names: Vec<String> = document
         .components
@@ -879,6 +877,21 @@ pub fn placed_differential_probe_names(document: &SchematicDocument) -> Vec<Stri
         .iter()
         .filter(|component| component.kind == ComponentType::DiffLoopProbe)
         .map(Component::written_element_name)
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort_by_key(|name| name.to_ascii_uppercase());
+    names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
+    names
+}
+
+/// The models the drawing's parts are bound to, by card name, each once:
+/// what a DC sweep of a model parameter can step.
+pub fn bound_model_names(document: &SchematicDocument) -> Vec<String> {
+    let mut names: Vec<String> = document
+        .components
+        .iter()
+        .filter_map(crate::schematic::component::explicit_component_model)
+        .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty())
         .collect();
     names.sort_by_key(|name| name.to_ascii_uppercase());

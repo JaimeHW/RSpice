@@ -32,6 +32,13 @@ impl Model {
             .plan_simulation_root(self.sim_setup.design_configuration)
     }
 
+    /// The top drawing of the design the active plan runs, as the editor
+    /// holds it now; the open one where the project has no such drawing.
+    pub fn testbench(&self) -> &SchematicDocument {
+        self.drawing(&self.plan_root_reference())
+            .map_or(self.schematic.document(), |drawing| drawing.document)
+    }
+
     /// Why the design the active plan runs cannot be netlisted, as Run
     /// checks before it prepares anything; `None` when its drawing has
     /// parts.

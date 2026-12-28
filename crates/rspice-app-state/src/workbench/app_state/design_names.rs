@@ -7,8 +7,12 @@
 //! check before a run refuses a name outside them, and both say it in the
 //! same words: "No net vref in ota2s".
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
 
+use crate::state::ViewType;
+use rspice_design::projection::DesignProjection;
+use rspice_design::schematic::component_edit;
 use rspice_simulation_contract::design_names::{DesignNameKind, listed_names};
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
@@ -484,35 +488,42 @@ impl Model {
             .map(|(_, card)| card)
     }
 
-    /// The names of the design the active test runs, listed once per design
-    /// and kept while it is unchanged.
+    /// The names of the design the active test runs, whichever drawing is
+    /// open: listed once per design, and kept while it, the model files and
+    /// what the test reads of them are unchanged.
     pub fn design_names(&self) -> Arc<DesignNames> {
-        type Listed = (usize, [Vec<String>; 3], Arc<DesignNames>);
+        type Listed = (Weak<DesignProjection>, u64, Arc<DesignNames>);
         thread_local! {
-            /// The occurrence list and probes last asked about, and the
-            /// names read from them.
+            /// The design and the model files last asked about, and the names
+            /// read from them.
             static LISTED: std::cell::RefCell<Option<Listed>> =
                 const { std::cell::RefCell::new(None) };
         }
         let design = self.plan_root_reference().cell;
-        let probes = [
-            self.schematic.placed_loop_probe_names(),
-            self.schematic.placed_differential_probe_names(),
-            self.schematic.bound_model_names(),
-        ];
-        let occurrences = match self.simulation_occurrence_nets() {
-            Ok(occurrences) => occurrences,
+        let read = self
+            .plan_execution_projection()
+            .map_err(|error| error.to_string())
+            .and_then(|projection| Ok((projection, self.simulation_occurrence_nets()?)));
+        let (projection, occurrences) = match read {
+            Ok(read) => read,
             Err(reason) => return Arc::new(DesignNames::unavailable(design, reason)),
         };
-        let key = Arc::as_ptr(&occurrences) as usize;
+        let model_files = self.model_lookup_key();
         let held = LISTED.with_borrow(|slot| {
             slot.as_ref()
-                .filter(|(at, kept, names)| *at == key && *kept == probes && names.design == design)
+                .filter(|(at, files, _)| {
+                    std::ptr::eq(at.as_ptr(), Arc::as_ptr(&projection)) && *files == model_files
+                })
                 .map(|(_, _, names)| Arc::clone(names))
         });
         if let Some(names) = held {
             return names;
         }
+        let DrawnNames {
+            probes,
+            differential_probes,
+            models,
+        } = DrawnNames::of(&projection);
         let mut nets = vec!["0".to_owned()];
         let mut sources = Vec::new();
         let mut parts = Vec::new();
@@ -536,7 +547,7 @@ impl Model {
             }
         }
         nets.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-        let model_parameters = probes[2]
+        let model_parameters = models
             .iter()
             .filter_map(|model| {
                 self.bound_model_card(model)
@@ -544,15 +555,79 @@ impl Model {
             })
             .collect();
         let names = Arc::new(
-            DesignNames::listed(design, nets, sources, parts, probes[0].clone())
-                .with_differential_probes(probes[1].clone())
-                .with_models(probes[2].clone())
+            DesignNames::listed(design, nets, sources, parts, probes)
+                .with_differential_probes(differential_probes)
+                .with_models(models)
                 .with_model_parameters(model_parameters),
         );
         // Names a stopped walk cut short are not kept.
         if !rspice_design::interrupt::interrupted() {
-            LISTED.with_borrow_mut(|slot| *slot = Some((key, probes, Arc::clone(&names))));
+            LISTED.with_borrow_mut(|slot| {
+                *slot = Some((Arc::downgrade(&projection), model_files, Arc::clone(&names)));
+            });
         }
+        names
+    }
+}
+
+/// What a design's drawings hold that the netlist's parts do not say: the
+/// loop probes of every instance, in the engine's address, the root's first,
+/// and the models its parts are bound to, by card name, each once.
+#[derive(Default)]
+struct DrawnNames {
+    probes: Vec<String>,
+    differential_probes: Vec<String>,
+    models: Vec<String>,
+}
+
+impl DrawnNames {
+    /// Every drawing is read once, however many instances of it are placed.
+    fn of(projection: &DesignProjection) -> Self {
+        let drawings = projection
+            .schematic_buffers()
+            .iter()
+            .map(|(key, schematic)| (key.to_ascii_lowercase(), schematic.document()))
+            .collect::<BTreeMap<_, _>>();
+        let mut names = Self::default();
+        let mut probes_of = BTreeMap::new();
+        let mut read = |names: &mut Self, occurrence: &InstancePath, drawing: String| {
+            let Some(document) = drawings.get(&drawing) else {
+                return;
+            };
+            let (probes, differential) = probes_of.entry(drawing).or_insert_with(|| {
+                names
+                    .models
+                    .extend(component_edit::bound_model_names(document));
+                (
+                    component_edit::placed_loop_probe_names(document),
+                    component_edit::placed_differential_probe_names(document),
+                )
+            });
+            let here = |name: &String| address(occurrence, name);
+            names.probes.extend(probes.iter().filter_map(here));
+            names
+                .differential_probes
+                .extend(differential.iter().filter_map(here));
+        };
+        read(
+            &mut names,
+            &InstancePath::root(),
+            projection.root().key().to_ascii_lowercase(),
+        );
+        let below = projection.plan().bindings_where(|binding| {
+            matches!(
+                binding.resolved_view_type(),
+                ViewType::Schematic | ViewType::Testbench
+            )
+        });
+        for binding in below.filter(|binding| !binding.instance_path().is_root()) {
+            let drawing = binding.resolved_reference().key().to_ascii_lowercase();
+            read(&mut names, binding.instance_path(), drawing);
+        }
+        names.models.sort_by_key(|name| name.to_ascii_uppercase());
+        names
+            .models
+            .dedup_by(|left, right| left.eq_ignore_ascii_case(right));
         names
     }
 }

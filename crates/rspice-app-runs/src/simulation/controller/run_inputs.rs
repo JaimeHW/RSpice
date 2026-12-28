@@ -87,8 +87,9 @@ pub(super) fn unaccounted_run() -> PreparationError {
 /// * A manual deck's text is the snapshot's own, and is compared with it.
 ///   Beside it are held the document it was taken from, the file that
 ///   anchors its includes as the host resolves it, and what it reads of the
-///   open schematic: the topology revision its run is recorded against and,
-///   when it solves S-parameters, the RF ports its Touchstone export names.
+///   drawings: the topology revision of the open one, which its run is
+///   recorded against, and, when it solves S-parameters, the RF ports of the
+///   test's top one, which its Touchstone export names.
 /// * Inputs that compare by value are held by value. Most are shared or
 ///   small; the model catalogue is the largest, and comparing it costs a walk
 ///   over memory, never an encoding.
@@ -172,7 +173,7 @@ struct LiveInputs<'a> {
     imported_transient_checkpoints:
         &'a rspice_results::transient_checkpoint::TransientCheckpointLibrary,
     design_checks: rspice_design::drc::DrcConfig,
-    schematic: &'a rspice_design::schematic::document::SchematicDocument,
+    testbench: &'a rspice_design::schematic::document::SchematicDocument,
     schematic_topology_revision: u64,
 }
 
@@ -216,7 +217,8 @@ impl<'a> LiveInputs<'a> {
         // read; a manual deck reads none of them.
         let rspice_simulation::analysis_preparation::AnalysisInputs {
             sim_setup,
-            schematic,
+            schematic: _,
+            testbench,
             selected_components: _,
             selection_occurrence: _,
             runs: _,
@@ -237,7 +239,7 @@ impl<'a> LiveInputs<'a> {
             configuration_sets,
             imported_transient_checkpoints,
             design_checks,
-            schematic,
+            testbench,
             schematic_topology_revision,
         }
     }
@@ -278,7 +280,7 @@ impl RunInputIdentity {
             topology_revision: live.schematic_topology_revision,
             rf_ports: snapshot
                 .solves_s_parameters()
-                .then(|| rspice_design::rf_ports::rf_ports(live.schematic)),
+                .then(|| rspice_design::rf_ports::rf_ports(live.testbench)),
         }));
         Ok(Self::holding(live, reads))
     }
@@ -453,7 +455,7 @@ impl ManualDeckReads {
             ),
             (
                 self.rf_ports.as_ref().is_none_or(|ports| {
-                    *ports == rspice_design::rf_ports::rf_ports(live.schematic)
+                    *ports == rspice_design::rf_ports::rf_ports(live.testbench)
                 }),
                 "the schematic's RF ports",
             ),

@@ -287,7 +287,7 @@ where
         if let AnalysisDraft::SParameter(sp) = instance.draft() {
             match crate::preparation::touchstone::touchstone_export_policy_for_dialog(
                 sp,
-                inputs.schematic,
+                inputs.testbench,
                 source_path,
             ) {
                 Ok(policy) => {

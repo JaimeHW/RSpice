@@ -12,6 +12,7 @@ pub(super) fn analysis_inputs(model: &Model) -> AnalysisInputs<'_> {
     AnalysisInputs {
         sim_setup: &model.sim_setup,
         schematic: model.schematic.document(),
+        testbench: model.testbench(),
         selected_components: &model.schematic.session.editor.selection.components,
         selection_occurrence: model.workspace.content.active_occurrence(),
         runs: &model.simulation.retained.runs,

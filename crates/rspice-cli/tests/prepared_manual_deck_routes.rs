@@ -105,6 +105,7 @@ fn prepared_manual_snapshot(
         analysis: AnalysisInputs {
             sim_setup: &Default::default(),
             schematic: &Default::default(),
+            testbench: &Default::default(),
             selected_components: &Default::default(),
             selection_occurrence: None,
             runs: &[],

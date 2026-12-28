@@ -4,7 +4,7 @@ use super::*;
 #[cfg(test)]
 use rspice_design::schematic::component_edit::legacy_terminal_points;
 use rspice_design::schematic::component_edit::{
-    self, ComponentModelOverride, ComponentPlacement, SelectionTurn,
+    ComponentModelOverride, ComponentPlacement, SelectionTurn,
 };
 use rspice_design::schematic::kept_nets::NetChange;
 
@@ -103,33 +103,6 @@ impl SchematicState {
         self.session.is_dirty = true;
         self.settle_moved_parts(&before, &moved, terminal_points_for, scope)?;
         Ok(true)
-    }
-
-    /// Emitted loop-probe names in the current sheet.
-    pub fn placed_loop_probe_names(&self) -> Vec<String> {
-        component_edit::placed_loop_probe_names(self.design.document())
-    }
-
-    /// The models the current sheet's parts are bound to, by card name, each
-    /// once: what a DC sweep of a model parameter can step.
-    pub fn bound_model_names(&self) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .design
-            .document()
-            .components
-            .iter()
-            .filter_map(rspice_design::schematic::component::explicit_component_model)
-            .map(|name| name.trim().to_owned())
-            .filter(|name| !name.is_empty())
-            .collect();
-        names.sort_by_key(|name| name.to_ascii_uppercase());
-        names.dedup_by(|left, right| left.eq_ignore_ascii_case(right));
-        names
-    }
-
-    /// Emitted differential loop-probe names in the current sheet.
-    pub fn placed_differential_probe_names(&self) -> Vec<String> {
-        component_edit::placed_differential_probe_names(self.design.document())
     }
 }
 

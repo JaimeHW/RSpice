@@ -56,12 +56,18 @@ fn loop_fields(
     around_harmonic_balance: bool,
 ) {
     let design = names.names;
+    let before = setup.probe_source.clone();
     stb_probe::row(
         ui,
         names,
         &mut setup.probe_source,
         &mut setup.probe_reference,
     );
+    if setup.probe_source != before {
+        setup.pair = design
+            .is_differential_probe(&setup.probe_source)
+            .then(|| setup.pair.unwrap_or_default());
+    }
     loop_row(ui, design, setup);
     for (label, value) in [
         ("Start", &mut setup.start_freq),
@@ -99,26 +105,21 @@ fn loop_fields(
     }
 }
 
-/// The loop a differential probe measures, shown only while the chosen probe
-/// is one. Choosing a differential probe starts on its differential loop;
-/// choosing a one-probe loop drops the choice. A design that cannot be read
-/// changes nothing.
+/// The loop a differential probe measures, shown while the analysis states
+/// one or its probe is differential. Choosing a differential probe states its
+/// differential loop, and choosing another probe states none; drawing the
+/// form changes nothing.
 fn loop_row(ui: &mut Ui, design: &DesignNames, setup: &mut StbDialogState) {
-    if design.unavailable_reason().is_some() || design.design().is_empty() {
-        if setup.pair.is_none() {
-            return;
-        }
-    } else if !design.is_differential_probe(&setup.probe_source) {
-        setup.pair = None;
+    let differential = design.is_differential_probe(&setup.probe_source);
+    if setup.pair.is_none() && !differential {
         return;
     }
-    let current = setup.pair.get_or_insert(StbLoop::Differential);
     let labels = StbLoop::ALL.map(StbLoop::label);
     let mut index = StbLoop::ALL
         .iter()
-        .position(|candidate| candidate == current)
-        .unwrap_or(0);
+        .position(|candidate| Some(*candidate) == setup.pair)
+        .unwrap_or(usize::MAX);
     if choice_row(ui, "Loop", &labels, &mut index) {
-        *current = StbLoop::ALL[index];
+        setup.pair = StbLoop::ALL.get(index).copied();
     }
 }

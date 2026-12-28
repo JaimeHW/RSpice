@@ -361,12 +361,7 @@ impl Model {
             > = const { std::cell::RefCell::new(None) };
         }
         let projection = self
-            .workspace
-            .configuration_execution_projection(
-                &self.library_manager,
-                &self.workspace.content.active_view,
-                &self.schematic,
-            )
+            .plan_execution_projection()
             .map_err(|error| error.to_string())?;
         let held = LISTED.with_borrow(|slot| {
             slot.as_ref()

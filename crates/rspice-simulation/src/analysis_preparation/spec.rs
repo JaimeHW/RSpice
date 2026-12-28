@@ -524,7 +524,12 @@ pub fn build_sensitivity_spec(
 /// A projected instance replaces only `sim_setup`; circuit and evidence stay borrowed.
 pub struct AnalysisInputs<'a, R, A> {
     pub sim_setup: &'a SimulationSetup,
+    /// The open drawing, where the selection an operating point reports was
+    /// made.
     pub schematic: &'a rspice_design::schematic::document::SchematicDocument,
+    /// The top drawing of the design the test runs, whichever is open: its RF
+    /// ports and its loop probes are those the analyses measure at.
+    pub testbench: &'a rspice_design::schematic::document::SchematicDocument,
     pub selected_components: &'a std::collections::HashSet<u64>,
     /// The occurrence `schematic` is edited at, where the selection was made;
     /// `None` at the design root. A device selected below the root is the

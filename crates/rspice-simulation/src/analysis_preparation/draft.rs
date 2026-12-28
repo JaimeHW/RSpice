@@ -117,7 +117,7 @@ where
             crate::analysis_preparation::build_stb_spec(draft)?.around_harmonic_balance()
         }
         AnalysisDraft::SParameter(draft) => {
-            crate::analysis_preparation::build_sp_spec(state.schematic, draft)?
+            crate::analysis_preparation::build_sp_spec(state.testbench, draft)?
         }
         AnalysisDraft::Envelope(draft) => crate::analysis_preparation::build_envelope_spec(draft)?,
         AnalysisDraft::Fourier(draft) => crate::analysis_preparation::build_fourier_spec(draft)?,

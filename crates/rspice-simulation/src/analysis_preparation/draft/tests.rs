@@ -12,6 +12,7 @@ fn spec_for_draft(draft: &AnalysisDraft) -> Result<AnalysisSpec, String> {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -372,6 +373,7 @@ fn op_selected_devices_are_requested_by_their_engine_names() {
         let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
             sim_setup: &Default::default(),
             schematic: &schematic,
+            testbench: &schematic,
             selected_components: &selected,
             selection_occurrence,
             runs: &[],

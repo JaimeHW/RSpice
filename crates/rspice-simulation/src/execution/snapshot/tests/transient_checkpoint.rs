@@ -414,6 +414,7 @@ fn transient_checkpoint_typed_noise_draft_runs_and_continues_the_same_realizatio
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],

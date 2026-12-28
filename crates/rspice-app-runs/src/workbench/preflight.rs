@@ -1232,7 +1232,7 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                 // probe the design does not hold fails the run; it is refused
                 // here, by field, in the words the field itself shows.
                 let placed_ports = if matches!(instance.draft(), AnalysisDraft::SParameter(_)) {
-                    rspice_design::rf_ports::rf_ports(&model.schematic).len()
+                    rspice_design::rf_ports::rf_ports(model.testbench()).len()
                 } else {
                     0
                 };

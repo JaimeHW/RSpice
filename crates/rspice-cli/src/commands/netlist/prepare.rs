@@ -186,6 +186,7 @@ pub(super) fn prepare(
         analysis: AnalysisInputs {
             sim_setup: &setup,
             schematic: schematic.document(),
+            testbench: schematic.document(),
             selected_components: &Default::default(),
             selection_occurrence: None,
             runs: &[],
@@ -372,6 +373,7 @@ mod tests {
             analysis: AnalysisInputs {
                 sim_setup: &context.simulation_plan,
                 schematic: root.document(),
+                testbench: root.document(),
                 selected_components: &Default::default(),
                 selection_occurrence: None,
                 runs: &[],

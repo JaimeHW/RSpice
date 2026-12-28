@@ -618,10 +618,15 @@ fn an_initial_condition_written_as_a_design_variable_moves_with_its_sweep() {
 /// root keeps VIN on `net1` and places the block as X1, inside which `out`
 /// is the block's own net and `R1_p` its port.
 pub(super) fn rc_in_a_block() -> RSpiceApp {
+    in_a_block(rc(), &["R1", "C1"])
+}
+
+/// `app` with its parts `inside` made into a block, X1, and the inside of
+/// the block open.
+pub(super) fn in_a_block(mut app: RSpiceApp, inside: &[&str]) -> RSpiceApp {
     use rspice_app_design::workbench::app::dialogs::hierarchy::create::{
         commit_create_hierarchy, open_create_hierarchy_dialog,
     };
-    let mut app = rc();
     let block = app
         .state
         .model
@@ -629,7 +634,7 @@ pub(super) fn rc_in_a_block() -> RSpiceApp {
         .document()
         .components
         .iter()
-        .filter(|component| component.name == "R1" || component.name == "C1")
+        .filter(|component| inside.contains(&component.name.as_str()))
         .map(|component| component.id)
         .collect::<Vec<_>>();
     for id in block {

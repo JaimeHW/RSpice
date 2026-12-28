@@ -977,7 +977,9 @@ impl FormContext {
         // unmeasured.
         let placed_rf_ports =
             matches!(draft, AnalysisDraft::SParameter(_) | AnalysisDraft::Qpsp(_))
-                .then(|| crate::simulation::placed_sources::placed_rf_ports(&model.schematic, None))
+                .then(|| {
+                    crate::simulation::placed_sources::placed_rf_ports(model.testbench(), None)
+                })
                 .unwrap_or_default();
         // Only the transfer-function form offers to fill itself from the deck, and
         // reading one costs a netlist build. Every other analysis leaves it

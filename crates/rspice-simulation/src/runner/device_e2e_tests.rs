@@ -1313,6 +1313,7 @@ fn run_form(
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1405,6 +1406,7 @@ fn an_sp_port_against_the_drawn_ground_is_a_port_to_node_zero() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1478,6 +1480,7 @@ fn an_sp_form_reading_the_placed_ports_runs_on_the_circuits_own_ports() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: bench.state.document(),
+        testbench: bench.state.document(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1573,6 +1576,7 @@ fn periodic_ports_against_the_drawn_ground_bind_the_drawn_rf_ports() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1643,6 +1647,7 @@ fn a_swept_transfer_function_draws_one_curve_per_source() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1761,6 +1766,7 @@ fn a_swept_transfer_function_refuses_a_band_it_cannot_sweep() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1809,6 +1815,7 @@ fn a_differential_probe_request_reads_back_from_its_card() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],
@@ -1876,6 +1883,7 @@ fn a_model_parameter_sweep_moves_every_part_bound_to_the_model() {
     let inputs: AnalysisInputs<'_, SimulationRun, AnalysisResult> = AnalysisInputs {
         sim_setup: &Default::default(),
         schematic: &Default::default(),
+        testbench: &Default::default(),
         selected_components: &Default::default(),
         selection_occurrence: None,
         runs: &[],

@@ -10,10 +10,10 @@ use rspice_simulation::model_sources::{PartNamedSources, named_model_sources};
 use super::Model;
 
 impl Model {
-    /// The file each part of the design names for its model or subcircuit,
-    /// with the first part that names it. Empty when the design cannot be
-    /// frozen, or when two parts name one model from two files, which a run
-    /// refuses in its own words.
+    /// The file each part of the design the open test runs names for its
+    /// model or subcircuit, with the first part that names it. Empty when the
+    /// design cannot be frozen, or when two parts name one model from two
+    /// files, which a run refuses in its own words.
     pub fn named_model_sources(&self) -> Arc<PartNamedSources> {
         type Named = Arc<PartNamedSources>;
         thread_local! {
@@ -21,11 +21,7 @@ impl Model {
             static NAMED: std::cell::RefCell<Option<(Weak<DesignProjection>, Named)>> =
                 const { std::cell::RefCell::new(None) };
         }
-        let Ok(projection) = self.workspace.configuration_execution_projection(
-            &self.library_manager,
-            &self.workspace.content.active_view,
-            &self.schematic,
-        ) else {
+        let Ok(projection) = self.plan_execution_projection() else {
             return Named::default();
         };
         let held = NAMED.with_borrow(|slot| {

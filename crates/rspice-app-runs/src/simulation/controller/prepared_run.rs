@@ -157,6 +157,9 @@ type DesignRead = (
 struct FrozenRunInputs {
     sim_setup: SimulationSetup,
     schematic: rspice_design::schematic::document::SchematicDocument,
+    /// The top drawing of the design the test runs, unless it is the open
+    /// one.
+    testbench: Option<rspice_design::schematic::document::SchematicDocument>,
     schematic_file: Option<std::path::PathBuf>,
     schematic_topology_revision: u64,
     selected_components: HashSet<u64>,
@@ -332,6 +335,8 @@ impl FrozenRunInputs {
         Self {
             sim_setup: SimulationSetup::clone(&model.sim_setup),
             schematic: model.schematic.document().clone(),
+            testbench: (!std::ptr::eq(model.testbench(), model.schematic.document()))
+                .then(|| model.testbench().clone()),
             schematic_file: schematic.current_file.map(std::path::Path::to_path_buf),
             schematic_topology_revision: schematic.schematic.topology_version(),
             selected_components: model.schematic.session.editor.selection.components.clone(),
@@ -368,6 +373,7 @@ impl FrozenRunInputs {
             analysis: rspice_simulation::analysis_preparation::AnalysisInputs {
                 sim_setup: &self.sim_setup,
                 schematic: &self.schematic,
+                testbench: self.testbench.as_ref().unwrap_or(&self.schematic),
                 selected_components: &self.selected_components,
                 selection_occurrence: self.selection_occurrence.as_ref(),
                 runs: &self.runs,

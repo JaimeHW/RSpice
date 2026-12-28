@@ -5,12 +5,17 @@
 //! test gives, in one step of Undo.
 
 use super::setup_page::{Control, Page};
-use super::startup::{rc, rc_in_a_block};
+use super::startup::{in_a_block, ran, rc, rc_in_a_block};
 use super::*;
 use rspice_app_state::simulation::plan::{AnalysisDraft, AnalysisKind};
-use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility, SimulationPage};
+use rspice_app_state::state::{
+    Component, ComponentType, DesignNote, DesignNoteKind, NetLabel, Point, SavedOutput,
+    SavedOutputCompatibility, SimulationPage,
+};
+use rspice_simulation_contract::design_names::DesignNameKind;
 use rspice_simulation_contract::options::NodeVoltage;
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+use rspice_simulation_contract::stb_draft::{StbLoop, StbProbeReference};
 
 /// `app` with a noise analysis selected, its output `output` and its input
 /// the drive, VIN.
@@ -271,6 +276,164 @@ fn a_noise_output_the_design_lacks_is_marked_and_refuses_the_run() {
         blockers.contains("Output"),
         "the field is named: {blockers}"
     );
+}
+
+/// `part` on the open drawing, each of its pins, in the order the netlist
+/// writes them, on the net named for it.
+fn tied(app: &mut RSpiceApp, mut part: Component, nets: &[&str]) {
+    let document = app.state.model.schematic.document_mut_for_test();
+    part.id = 1 + (document.components.iter().map(|part| part.id).max()).unwrap_or_default();
+    let pins = part
+        .terminal_positions()
+        .into_iter()
+        .map(|(_, at)| at)
+        .collect::<Vec<_>>();
+    assert_eq!(pins.len(), nets.len(), "{}: {pins:?}", part.name);
+    for (pin, net) in pins.into_iter().zip(nets) {
+        let id = 1 + (document.net_labels.iter().map(|label| label.id).max()).unwrap_or_default();
+        document.net_labels.push(NetLabel::new(id, pin, *net));
+    }
+    document.components.push(part);
+}
+
+/// A test runs its own design, whichever drawing is open. With the inside of
+/// a block on the canvas the test still sweeps a model only that block uses,
+/// measures the loop at the top drawing's probe and the port placed there,
+/// offers the probes of every instance by their address, and keeps the loop
+/// chosen for a differential probe while its form is drawn.
+#[test]
+fn a_test_reads_its_own_design_while_the_inside_of_a_block_is_open() {
+    let part = |kind, name: &str, value: &str, x: i32| {
+        Component::new(0, kind, Point::new(x, 700)).with_name_value(name, value)
+    };
+    let mut app = rc();
+    tied(
+        &mut app,
+        part(ComponentType::LoopProbe, "VLOOP1", "", 300),
+        &["out", "far"],
+    );
+    tied(
+        &mut app,
+        part(ComponentType::DiffLoopProbe, "VDLOOP1", "", 500),
+        &["far", "end", "cold", "0"],
+    );
+    tied(
+        &mut app,
+        part(ComponentType::Resistor, "RL", "1k", 600),
+        &["end", "cold"],
+    );
+    let mut port = part(ComponentType::RfPort, "P1", "", 700);
+    port.params = "port=1 z0=50".to_owned();
+    tied(&mut app, port, &["end", "0"]);
+    app.state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .design_notes
+        .push(
+            DesignNote::new(
+                1,
+                Point::new(900, 900),
+                DesignNoteKind::SpiceDirective,
+                ".model DX D(IS=1e-14)",
+            )
+            .expect("a directive the netlist takes"),
+        );
+    app.state.sync_active_schematic_to_workspace();
+    let mut app = in_a_block(app, &["R1", "C1"]);
+    tied(
+        &mut app,
+        part(ComponentType::Diode, "D1", "DX", 100),
+        &["out", "0"],
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let open = app.state.model.schematic.document();
+    assert!(open.components.iter().any(|part| part.name == "D1"));
+    assert!(!open.components.iter().any(|part| part.name == "VLOOP1"));
+
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a stable plan");
+    let [sweep, ports, stability] = [
+        AnalysisKind::DcSweep,
+        AnalysisKind::SParameter,
+        AnalysisKind::Stb,
+    ]
+    .map(|kind| plan.insert(kind).expect("the analysis needs no other").0);
+    plan.edit(sweep, |draft| {
+        if let AnalysisDraft::DcSweep(setup) = draft {
+            setup.source = "DX:IS".to_owned();
+            setup.start = "1e-14".to_owned();
+            setup.stop = "3e-14".to_owned();
+            setup.step = "1e-14".to_owned();
+        }
+    })
+    .expect("the sweep takes the model");
+    plan.edit(ports, |draft| {
+        if let AnalysisDraft::SParameter(setup) = draft {
+            setup.touchstone_export = false;
+        }
+    })
+    .expect("the ports write no file");
+    plan.edit(stability, |draft| {
+        if let AnalysisDraft::Stb(setup) = draft {
+            setup.probe_source = "VLOOP1".to_owned();
+            setup.probe_reference = StbProbeReference::Placed;
+        }
+    })
+    .expect("the stability analysis takes the probe");
+
+    let names = app.state.model.design_names();
+    assert_eq!(names.offered(DesignNameKind::Probe), ["VDLOOP1", "VLOOP1"]);
+    ran(&mut app, "out");
+    let run = &app.state.model.simulation.retained.runs[0];
+    assert_eq!(run.analyses.len(), 4, "{:?}", run.analyses);
+
+    let common_mode = |app: &mut RSpiceApp| {
+        let plan = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("a stable plan");
+        plan.edit(stability, |draft| {
+            if let AnalysisDraft::Stb(setup) = draft {
+                setup.probe_source = "VDLOOP1".to_owned();
+                setup.pair = Some(StbLoop::CommonMode);
+            }
+        })
+        .expect("the stability analysis takes the loop");
+    };
+    common_mode(&mut app);
+    app.state.simulate.active_analysis_instance = Some(stability);
+    tied(
+        &mut app,
+        part(ComponentType::LoopProbe, "VLOOP2", "", 300),
+        &["in", "in"],
+    );
+    app.state.sync_active_schematic_to_workspace();
+    let page = Page::open_on(app, SimulationPage::Analyses);
+    assert_eq!(
+        page.app
+            .state
+            .model
+            .design_names()
+            .offered(DesignNameKind::Probe),
+        ["VDLOOP1", "VLOOP1", "x1.vloop2"]
+    );
+    let plan = page.app.state.model.sim_setup.stable_analysis_plan();
+    let kept = plan
+        .expect("a stable plan")
+        .instances()
+        .iter()
+        .find_map(|instance| match instance.draft() {
+            AnalysisDraft::Stb(setup) => Some(setup.pair),
+            _ => None,
+        });
+    assert_eq!(kept, Some(Some(StbLoop::CommonMode)));
 }
 
 /// The RC with R1 and C1 made into a block, X1, while the root stays in
