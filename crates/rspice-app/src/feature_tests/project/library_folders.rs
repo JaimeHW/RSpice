@@ -1225,6 +1225,12 @@ fn relink_with_a_view_of_the_library_open_shows_the_picked_folders_drawing() {
     ));
 
     relink_to(&mut app, &copy);
+    // The shell records the catalog change on a following frame.
+    paint_until_recorded(
+        &offscreen(),
+        &mut app,
+        &format!("Relinked library '{LIBRARY}'"),
+    );
     let amp = CellViewRef::new(LIBRARY, "amp", "schematic");
     assert!(
         logged(
