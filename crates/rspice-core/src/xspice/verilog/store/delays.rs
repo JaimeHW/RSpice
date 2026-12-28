@@ -411,8 +411,11 @@ impl DigitalSignalStore {
             } else {
                 FourStateBit::Unknown
             };
-            self.contributions[slot].value =
-                ContributionValue::FourState(Some(FourStateValue::splat(width.max(1), initial)));
+            self.contributions[slot].value = ContributionValue::FourState(Some(
+                self.plan.signals[usize::from(signal)]
+                    .record_default()
+                    .unwrap_or_else(|| FourStateValue::splat(width.max(1), initial)),
+            ));
             nets.insert(signal);
         }
         for signal in nets {
@@ -421,7 +424,10 @@ impl DigitalSignalStore {
         for (index, net) in tables.nets.iter().enumerate() {
             if (net.is_some() || tables.paths[index]) && self.spans[index].count > 0 {
                 let width = self.widths[index];
-                self.values[index] = if self.kinds[index].is_two_state() {
+                self.values[index] = if let Some(value) = self.plan.signals[index].record_default()
+                {
+                    value
+                } else if self.kinds[index].is_two_state() {
                     FourStateValue::zero(width)
                 } else {
                     FourStateValue::splat(width, FourStateBit::Unknown)

@@ -896,16 +896,18 @@ impl DigitalSignalStore {
             widths.push(signal.width);
             kinds.push(signal.kind);
             variables.push(signal.procedurally_assignable);
-            values.push(FourStateValue::splat(
-                signal.width,
-                if signal.kind.is_two_state() {
-                    FourStateBit::Zero
-                } else if signal.procedurally_assignable || signal.nettype {
-                    FourStateBit::Unknown
-                } else {
-                    FourStateBit::HighImpedance
-                },
-            ));
+            values.push(signal.record_default().unwrap_or_else(|| {
+                FourStateValue::splat(
+                    signal.width,
+                    if signal.kind.is_two_state() {
+                        FourStateBit::Zero
+                    } else if signal.procedurally_assignable || signal.nettype {
+                        FourStateBit::Unknown
+                    } else {
+                        FourStateBit::HighImpedance
+                    },
+                )
+            }));
         }
         // Verilog-AMS LRM 2.4 section 3.7 states this as the net's own initial
         // value and not as a consequence of having no drivers: "unlike other
@@ -1679,7 +1681,9 @@ impl DigitalSignalStore {
             |offset: Option<usize>| match offset.and_then(|i| drivers.get(i)).map(|c| &c.value) {
                 Some(ContributionValue::FourState(Some(value))) => value.clone(),
                 _ if two_state => FourStateValue::zero(width),
-                _ => FourStateValue::splat(width, FourStateBit::Unknown),
+                _ => self.plan.signals[index]
+                    .record_default()
+                    .unwrap_or_else(|| FourStateValue::splat(width, FourStateBit::Unknown)),
             };
         let Some(runtime) = self.real_resolvers.get(resolver.index()) else {
             let _ = self.resolver_failure.set((
@@ -1727,6 +1731,9 @@ impl DigitalSignalStore {
                     // No contribution yet. A nettype starts at its data
                     // type's default, distinct from an explicit drive of Z.
                     if self.plan.signals[index].nettype {
+                        if let Some(value) = self.plan.signals[index].record_default() {
+                            return value;
+                        }
                         return if self.kinds[index].is_two_state() {
                             FourStateValue::zero(width)
                         } else {

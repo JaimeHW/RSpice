@@ -217,6 +217,9 @@ impl DigitalSignalStore {
                 .restore_scalar(image)
                 .map_err(|error| error.to_string())?;
             match value {
+                DigitalScalar::FourState(value) if !signal.valid_record_value(&value) => {
+                    return Err("record field contains an invalid stored state".into());
+                }
                 DigitalScalar::FourState(value)
                     if signal.kind.is_two_state() && value.has_unknown() =>
                 {
@@ -252,6 +255,7 @@ impl DigitalSignalStore {
                     DigitalScalar::FourState(value)
                         if !(signal.kind.is_real()
                             || signal.kind.is_two_state() && value.has_unknown())
+                            && signal.valid_record_value(&value)
                             && value.width()
                                 == driver_width(signal, &driver.target.select)?
                                     + u32::from(restored.slot_gate(slot).is_some()) =>

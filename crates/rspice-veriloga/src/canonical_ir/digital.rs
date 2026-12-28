@@ -695,6 +695,51 @@ pub struct DigitalSignal {
 }
 
 impl DigitalSignal {
+    /// Fixed record members are part of one stored value. The bit offsets
+    /// are for the runtime only and confer no packed language semantics.
+    pub fn record_layout(&self) -> Option<&rspice_veriloga_runtime::packed_word::PackedWordLayout> {
+        self.sv_layout.as_deref().filter(|word| {
+            matches!(
+                word.kind,
+                rspice_veriloga_runtime::packed_word::PackedKind::Record(_)
+            )
+        })
+    }
+
+    pub fn record_default(&self) -> Option<super::digital_value::FourStateValue> {
+        use super::digital_value::FourStateValue;
+        use crate::four_state::FourStateBit;
+        use rspice_veriloga_runtime::packed_word::PackedKind;
+        let record = self.record_layout()?;
+        let mut value = FourStateValue::zero(self.width);
+        for field in &record.fields {
+            if field.kind == PackedKind::Bits {
+                for index in field.offset..field.offset + field.width()? {
+                    value.set_bit(index, FourStateBit::Unknown);
+                }
+            }
+        }
+        Some(value)
+    }
+
+    pub fn valid_record_value(&self, value: &super::digital_value::FourStateValue) -> bool {
+        use crate::four_state::FourStateBit;
+        use rspice_veriloga_runtime::packed_word::PackedKind;
+        let Some(record) = self.record_layout() else {
+            return true;
+        };
+        value.width() == self.width
+            && (!value.has_unknown()
+                || record.fields.iter().all(|field| {
+                    field.kind == PackedKind::Bits
+                        || field.width().is_some_and(|width| {
+                            (field.offset..field.offset + width).all(|i| {
+                                matches!(value.bit(i), FourStateBit::Zero | FourStateBit::One)
+                            })
+                        })
+                }))
+    }
+
     pub(crate) fn requires_single_driver(&self) -> bool {
         !self.procedurally_assignable
             && match self.kind {
@@ -2812,6 +2857,8 @@ impl std::fmt::Display for DigitalRealResolverId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DigitalRealResolver {
     pub id: DigitalRealResolverId,
+    /// Driver elements and result use the same nominal record type.
+    pub record: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
     /// The function's name, as the nettype's `with` clause wrote it: what a
     /// refusal about this resolution prints.
     pub name: SmolStr,

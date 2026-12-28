@@ -513,8 +513,8 @@ impl CanonicalDigitalPlan {
             if let DigitalSignalKind::Real(DigitalRealResolution::Function(id))
             | DigitalSignalKind::ResolvedIntegral { resolver: id, .. } = signal.kind
             {
-                let Some(result) = self
-                    .real_resolver(id)
+                let resolver = self.real_resolver(id);
+                let Some(result) = resolver
                     .and_then(|resolver| resolver.routines.first())
                     .and_then(|routine| routine.result.as_ref())
                 else {
@@ -535,7 +535,8 @@ impl CanonicalDigitalPlan {
                         && result.two_state == signal.kind.is_two_state()
                         && result.signed == signal.signed
                 };
-                if !matches {
+                if !matches || resolver.and_then(|r| r.record.as_deref()) != signal.record_layout()
+                {
                     return Err(error(format!(
                         "resolution function type disagrees with digital signal '{}'",
                         signal.name
@@ -823,6 +824,23 @@ impl CanonicalDigitalPlan {
             self.check_routine(routine)?;
         }
         for (index, resolver) in self.real_resolvers.iter().enumerate() {
+            if let Some(layout) = &resolver.record {
+                let Some(CfgValueType::FourState { width }) = resolver
+                    .routines
+                    .first()
+                    .and_then(|r| r.result.as_ref())
+                    .map(|result| result.value_type)
+                else {
+                    return Err(error("record resolver requires a fixed-width result"));
+                };
+                if !matches!(
+                    layout.kind,
+                    rspice_veriloga_runtime::packed_word::PackedKind::Record(_)
+                ) {
+                    return Err(error("record resolver requires record layout metadata"));
+                }
+                layout.validate(width).map_err(error)?;
+            }
             if resolver.id.index() != index || resolver.name.is_empty() {
                 return Err(error(
                     "a nettype's resolution functions must have dense IDs and names",

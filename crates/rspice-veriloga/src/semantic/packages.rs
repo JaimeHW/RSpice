@@ -595,7 +595,49 @@ impl Unit {
             };
             parameters.import(scope.qualify(name), scope, found)?;
         }
-        let types = parameters.attach_types(types);
+        let mut types = parameters.attach_types(types);
+        // Nettype names are not data type aliases. Attach storage and
+        // tracing information under a private key so variable conversion
+        // cannot accidentally turn a resolved net into a variable.
+        if net_resolutions
+            .values()
+            .any(|net| net.packed.as_ref().is_some_and(|ty| ty.record.is_some()))
+        {
+            let types = std::sync::Arc::make_mut(types.get_or_insert_with(Default::default));
+            let mut attach = |target: &TypeRef, name: &SmolStr| {
+                let Some(ty) = net_resolutions
+                    .get(target.written().as_str())
+                    .and_then(|n| n.packed.as_deref())
+                else {
+                    return;
+                };
+                let Some(layout) = &ty.record else { return };
+                let rspice_veriloga_runtime::packed_word::PackedKind::Record(origin) = layout.kind
+                else {
+                    return;
+                };
+                let key: SmolStr = format!("\0record:{origin}").into();
+                types
+                    .aliases
+                    .entry(key.clone())
+                    .or_insert_with(|| ty.clone());
+                types.objects.insert(name.clone(), key);
+            };
+            for decl in &module.digital_nets {
+                if let Some(target) = &decl.nettype {
+                    for item in &decl.items {
+                        attach(target, &item.name);
+                    }
+                }
+            }
+            for port in &module.port_declarations {
+                if let Some(target) = &port.nettype {
+                    for name in &port.names {
+                        attach(target, name);
+                    }
+                }
+            }
+        }
         Ok(BoundModule {
             types,
             functions: std::mem::take(&mut parameters.functions)

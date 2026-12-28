@@ -608,6 +608,13 @@ impl DigitalHost {
                 PendingOwner::Net(signal) => signal,
                 PendingOwner::Driver(driver) => driver.signal,
             };
+            if self
+                .plan
+                .signal(signal)
+                .is_some_and(|net| !net.valid_record_value(&update.value))
+            {
+                return Err("pending drive has an invalid record field".into());
+            }
             if update.value.has_unknown() && self.store.is_two_state(signal) {
                 return Err("pending two-state drive contains X or Z".into());
             }

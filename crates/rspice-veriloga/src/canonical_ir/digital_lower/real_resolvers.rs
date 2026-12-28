@@ -245,6 +245,10 @@ fn lower_one(
         })?;
     Ok(DigitalRealResolver {
         id,
+        record: match &resolver.function.kind {
+            crate::ast::DigitalRoutineKind::Function(ty) => ty.record.clone(),
+            _ => None,
+        },
         name: resolver.name.clone(),
         function,
         result: outputs[0],

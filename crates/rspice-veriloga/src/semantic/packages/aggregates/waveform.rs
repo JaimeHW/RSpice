@@ -53,6 +53,10 @@ pub(crate) fn word_layouts(
         let Some(ty) = types.aliases.get(key) else {
             continue;
         };
+        if let Some(layout) = &ty.record {
+            layouts.entry(key.clone()).or_insert_with(|| layout.clone());
+            continue;
+        }
         if layouts.contains_key(key) || (ty.enumeration.is_none() && ty.aggregate.is_none()) {
             continue;
         }
