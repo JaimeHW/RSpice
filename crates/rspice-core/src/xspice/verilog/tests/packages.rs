@@ -462,6 +462,46 @@ endmodule
     assert_eq!(stdout(&report), "n=5.000000\n");
 }
 
+/// The constant term distinguishes a call with no drivers from the default
+/// real value. A zero-valued contribution still counts as a driver.
+#[test]
+fn aliased_resolver_sees_each_nets_own_driver_list_across_updates() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package resolved;
+  function automatic real distinct(input real d[]);
+    distinct = 1.0 + 10.0 * d.size();
+    foreach (d[i]) distinct = distinct + d[i];
+  endfunction
+  nettype real sample with distinct;
+endpackage
+module top;
+  nettype resolved::sample copied;
+  copied none,one,many;
+  real a,b;
+  assign one = a;
+  assign many = a;
+  assign many = b;
+  initial begin
+    a=1.25; b=0.5;
+    #1 $display("%f %f %f",none,one,many);
+    a=-0.25;
+    #1 $display("%f %f %f",none,one,many);
+    b=0.0;
+    #1 $display("%f %f %f",none,one,many);
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(
+        trace,
+        "1.000000 12.250000 22.750000\n\
+         1.000000 10.750000 21.250000\n\
+         1.000000 10.750000 20.750000\n"
+    );
+}
+
 /// The refusals of section 6.6.7's `with` clause. Each names the function
 /// and the signature a resolution function has, so the author is told what
 /// to write rather than only that something is wrong.
