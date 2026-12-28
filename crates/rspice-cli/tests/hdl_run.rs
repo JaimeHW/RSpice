@@ -118,6 +118,56 @@ fn standalone_sources_select_keywords_per_root_without_changing_include_order() 
 }
 
 #[test]
+fn clocked_assertion_summaries_report_the_failing_tick_and_owning_instance() {
+    let dir = common::test_dir("hdl concurrent assertion");
+    let src = r#"`timescale 1ns/100ps
+module check_ack(input logic clk, req, ack);
+  grant: assert property (@(posedge clk) req |=> ack) else $error("missing grant");
+endmodule
+module tb;
+  logic clk, req, ack;
+  check_ack receiver(clk,req,ack);
+  initial begin
+    clk=0; req=1; ack=0;
+    #1 clk=1;
+    #1 clk=0; req=0;
+    #1 clk=1; ack<=1;
+    #1 $finish;
+  end
+endmodule"#;
+    let file = dir.join("checks.sv");
+    let args = ["--top", "tb", "checks.sv"];
+    fs::write(&file, src).unwrap();
+    let fail = summary(&dir, &args, 3);
+    let issues = fail["hdl_diagnostics"].as_array().unwrap();
+    assert_eq!(issues.len(), 1, "{fail}");
+    let issue = &issues[0];
+    assert_eq!(issue["tick"], 30);
+    assert!((issue["time"].as_f64().unwrap() - 3e-9).abs() < 1e-22);
+    assert_eq!(issue["file"], "checks.sv");
+    assert_eq!(issue["line"], 3);
+    assert_eq!(issue["scope"], "tb.receiver");
+    assert_eq!(issue["severity"], "error");
+    let text = issue["text"].as_str().unwrap();
+    for expected in [
+        "grant failed at tick 30",
+        "from tick 10",
+        "ack=0",
+        "missing grant",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+    assert_eq!(fail["hdl_output"]["diagnostics"]["errors"], 1);
+    fs::write(
+        &file,
+        src.replace("#1 clk=0; req=0;", "#1 clk=0; req=0; ack=1;"),
+    )
+    .unwrap();
+    let pass = summary(&dir, &args, 0);
+    assert_eq!(pass["hdl_diagnostics"], serde_json::json!([]));
+}
+
+#[test]
 fn immediate_assertion_severity_controls_exit_status_at_the_source_site() {
     let dir = common::test_dir("hdl immediate assertions");
     fs::write(

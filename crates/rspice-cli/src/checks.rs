@@ -194,6 +194,7 @@ pub(crate) fn hdl_json(
         "source": source,
         "severity": severity.label().to_ascii_lowercase(),
         "text": record.text,
+        "tick": record.tick,
         "time": record.seconds,
         "point": point,
         "scope": record.origin.scope,

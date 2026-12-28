@@ -335,7 +335,8 @@ impl Properties {
             match &property.failure {
                 PropertyFailure::Error(message) => {
                     let detail = format!(
-                        "failed at sample {} (attempt {} from tick {}, sampled result {}{}){}{}",
+                        "failed at tick {}, sample {} (attempt {} from tick {}, sampled result {}{}){}{}",
+                        clock.tick,
                         self.image.states[failure.property].sample,
                         failure.attempt.sample,
                         failure.attempt.started.tick,
@@ -370,8 +371,8 @@ impl Properties {
                     clock,
                     false,
                     format!(
-                        "incomplete at end of run (attempt {} from tick {})",
-                        attempt.sample, attempt.started.tick
+                        "incomplete at end of run at tick {} (attempt {} from tick {})",
+                        clock.tick, attempt.sample, attempt.started.tick
                     ),
                 );
             }
