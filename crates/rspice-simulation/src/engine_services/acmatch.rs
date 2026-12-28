@@ -58,6 +58,7 @@ fn studio_card(
     let carrier = format!("RSpice AC mismatch card\n{}\n.end\n", card_line.trim());
     let context = super::ServiceContext {
         source_path: None,
+        step_point: None,
         ..context
     };
     let refused = |detail: &str| {

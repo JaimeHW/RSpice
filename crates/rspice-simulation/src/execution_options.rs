@@ -83,8 +83,8 @@ impl WaveformCompression {
 /// ordinary analysis with its own waveforms, events, `.MEAS` results and
 /// checks.
 ///
-/// The task's deck carries the `.MC` or `.STEP` card the member belongs to,
-/// and the member is materialized from it exactly as the engine's own
+/// The task's deck carries the card the member belongs to, `.MC`, `.STEP` or
+/// `.TEMP`, and the member is materialized from it exactly as the engine's own
 /// Monte Carlo transient and `.STEP` sweep materialize theirs: a trial is
 /// drawn from the card's seed at its own index, so trial `k` of a run of one
 /// draws what trial `k` of the whole study draws; a point is the sweep's own
@@ -95,7 +95,8 @@ impl WaveformCompression {
 pub enum FamilyMember {
     /// Trial `index` of the deck's `.MC` study, in the card's own numbering
     /// (its first trial included). What it varies is settled once for the
-    /// whole study, by the engine. A trial is a transient.
+    /// whole study, by the engine. A trial is a transient, with what is read
+    /// off its waveforms.
     MonteCarloTrial {
         index: usize,
         /// Whether the deck's random functions are drawn again.
@@ -103,8 +104,8 @@ pub enum FamilyMember {
         /// Whether the card's own spread varies the deck's parameters.
         varies_parameters: bool,
     },
-    /// Point `index` of the deck's `.STEP` sweep, in sweep order. A point is
-    /// a transient, a DC sweep, an AC analysis or a noise analysis.
+    /// Point `index` of the deck's `.STEP` sweep or list of temperatures, in
+    /// sweep order.
     StepPoint { index: usize },
 }
 
@@ -122,29 +123,33 @@ impl FamilyMember {
         }
     }
 
-    /// Whether this member is solved as `config`'s analysis.
-    pub(crate) fn solves(
+    /// Whether `spec` is solved at this member: a trial is a transient and
+    /// the spectra read off it, a point is any analysis that does not step
+    /// the circuit itself.
+    pub(crate) const fn solves(
         self,
-        config: &rspice_simulation_contract::config::AnalysisConfig,
+        spec: &rspice_simulation_contract::analysis_spec::AnalysisSpec,
     ) -> bool {
-        use rspice_simulation_contract::config::AnalysisConfig;
+        use rspice_simulation_contract::analysis_spec::AnalysisSpec;
         match self {
-            Self::MonteCarloTrial { .. } => matches!(config, AnalysisConfig::Transient(_)),
-            Self::StepPoint { .. } => matches!(
-                config,
-                AnalysisConfig::Transient(_)
-                    | AnalysisConfig::DcSweep(_)
-                    | AnalysisConfig::Ac(_)
-                    | AnalysisConfig::Noise(_)
+            Self::MonteCarloTrial { .. } => matches!(
+                spec,
+                AnalysisSpec::Transient { .. }
+                    | AnalysisSpec::Fourier { .. }
+                    | AnalysisSpec::Fft { .. }
+            ),
+            Self::StepPoint { .. } => !matches!(
+                spec,
+                AnalysisSpec::Parametric | AnalysisSpec::Optimization { .. }
             ),
         }
     }
 
-    /// The analyses this member is solved as, for a refusal.
-    pub(crate) const fn solved_as(self) -> &'static str {
+    /// The point of the deck's sweep this member is, when it is one.
+    pub(crate) const fn step_point(self) -> Option<usize> {
         match self {
-            Self::MonteCarloTrial { .. } => "a transient",
-            Self::StepPoint { .. } => "a transient, DC sweep, AC or noise analysis",
+            Self::MonteCarloTrial { .. } => None,
+            Self::StepPoint { index } => Some(index),
         }
     }
 }

@@ -322,6 +322,121 @@ fn a_temperature_point_is_nominal_only_at_the_reference_temperature() {
     }));
 }
 
+/// The largest relative difference between a stepped analysis and the same
+/// one of the deck written at the point's own value, and the signal it is in.
+fn worst_difference(stepped: &AnalysisResult, alone: &AnalysisResult) -> (f64, String) {
+    let mut worst = (0.0, String::new());
+    for waveform in alone.waveforms.iter() {
+        let there = signal(stepped, &waveform.name);
+        assert_eq!(there.y.len(), waveform.y.len(), "{}", waveform.name);
+        let expected = waveform.y.read_whole().unwrap();
+        let largest = expected
+            .iter()
+            .fold(1e-12, |largest: f64, value| largest.max(value.abs()));
+        for (found, expected) in there.y.read_whole().unwrap().iter().zip(expected.iter()) {
+            let difference = (found - expected).abs() / largest;
+            if difference > worst.0 {
+                worst = (
+                    difference,
+                    format!("{}: {found:e} for {expected:e}", waveform.name),
+                );
+            }
+        }
+    }
+    worst
+}
+
+/// Every analysis of a stepped deck runs at every point as it would in a deck
+/// written with the point's value: the operating point a harmonic balance
+/// starts from, the spectrum read off the point's transient, and the analyses
+/// that keep numbers rather than curves.
+#[test]
+fn every_analysis_of_a_stepped_deck_is_the_analysis_of_the_deck_at_that_value() {
+    let deck = |value: &str, steps: &str| {
+        format!(
+            "several analyses\n.param r={value}\nV1 in 0 DC 0.6 AC 1 SIN(0.6 0.2 1meg)\n\
+             R1 in out {{r}}\nC1 out 0 100p\nD1 out 0 dm\nR2 out 0 10k\n\
+             .model dm D(IS=1e-14 CJO=2p)\n{steps}\
+             .ac dec 5 10k 10meg\n.noise V(out) V1 dec 5 10k 10meg\n.tf V(out) V1\n\
+             .sens V(out)\n.pz in 0 out 0 vol pz\n.tran 10n 3u\n.four 1meg V(out)\n\
+             .hb 1meg harms=6\n.pac dec 5 10k 400k input=V1 out=out maxsideband=1\n.end\n"
+        )
+    };
+    let run =
+        super::super::test_execution::run_manual_batch(&deck("1k", ".step param r list 1k 4k\n"));
+    let labels = |run: &SimulationRun| {
+        run.analyses
+            .iter()
+            .map(|analysis| (analysis.label.clone(), analysis.success))
+            .collect::<Vec<_>>()
+    };
+    for (value, r) in [("1k", 1e3), ("4k", 4e3)] {
+        let alone = super::super::test_execution::run_manual_batch(&deck(value, ""));
+        assert_eq!(
+            run.analyses.len(),
+            2 * alone.analyses.len(),
+            "{:?} beside {:?}",
+            labels(&run),
+            labels(&alone)
+        );
+        for expected in alone.analyses.iter() {
+            let point = run
+                .analyses
+                .iter()
+                .find(|analysis| {
+                    analysis.analysis_type == expected.analysis_type
+                        && coordinate(analysis) == [("r".to_owned(), r)]
+                })
+                .unwrap_or_else(|| panic!("{} at {value}: {:?}", expected.label, labels(&run)));
+            assert!(expected.success && point.success, "{:?}", labels(&run));
+            assert_eq!(point.label, format!("{} \u{b7} r={value}", expected.label));
+            let worst = worst_difference(point, expected);
+            assert!(worst.0 < 1e-9, "{} at {value}: {worst:?}", expected.label);
+        }
+    }
+}
+
+/// One `.temp` value is the temperature of the deck, as `.options temp` is,
+/// for every analysis in it; several repeat the deck's analyses at each.
+#[test]
+fn a_temp_card_sets_or_steps_the_temperature_of_every_analysis() {
+    let run = |temperature: &str| {
+        super::super::test_execution::run_manual_batch(&format!(
+            "diode\n{temperature}\nI1 0 a DC 1m AC 1 PULSE(1m 2m 1u 1n 1n 1u 4u)\nD1 a 0 dm\n\
+             R1 a 0 1meg\n\
+             .model dm D(IS=1e-14)\n.op\n.tran 10n 3u\n.noise V(a) I1 dec 5 1k 1meg\n\
+             .hb 250k harms=5\n.end\n"
+        ))
+    };
+    let option = run(".options temp=85");
+    let stated = run(".temp 85");
+    assert_eq!(stated.analyses.len(), option.analyses.len());
+    for (stated, option) in stated.analyses.iter().zip(option.analyses.iter()) {
+        assert!(stated.success, "{}", stated.label);
+        assert_eq!(worst_difference(stated, option).0, 0.0, "{}", stated.label);
+    }
+    let stepped = run(".temp 27 85");
+    assert!(stepped.analyses.iter().all(|analysis| analysis.success));
+    for kind in [
+        AnalysisType::Transient,
+        AnalysisType::Noise,
+        AnalysisType::HarmonicBalance,
+    ] {
+        let of_kind = |run: &SimulationRun| {
+            run.analyses
+                .iter()
+                .filter(|analysis| analysis.analysis_type == kind)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let points = of_kind(&stepped);
+        assert_eq!(points.len(), 2);
+        assert_eq!(coordinate(&points[1]), [("temp".to_owned(), 85.0)]);
+        let worst = worst_difference(&points[1], &of_kind(&option)[0]);
+        assert!(worst.0 < 1e-9, "{kind:?}: {worst:?}");
+    }
+}
+
 #[test]
 fn nested_steps_are_the_cross_product_of_their_points() {
     let deck = NMOS_FAMILY

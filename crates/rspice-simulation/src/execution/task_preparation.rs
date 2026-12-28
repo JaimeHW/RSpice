@@ -782,86 +782,60 @@ pub(crate) fn prepare_manual_tasks(
         })
         .collect::<Vec<_>>();
 
-    let transient_producers = prepared
-        .iter()
-        .filter(|task| matches!(&task.queued_analysis().spec, AnalysisSpec::Transient { .. }))
-        .map(|task| {
-            (
-                task.instance_id(),
-                task.source_revision(),
-                task.config_digest(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let periodic_producers = prepared
-        .iter()
-        .filter(|task| matches!(&task.queued_analysis().spec, AnalysisSpec::Pss { .. }))
-        .map(|task| {
-            (
-                task.instance_id(),
-                task.source_revision(),
-                task.config_digest(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let qpss_producers = prepared
-        .iter()
-        .filter(|task| {
-            matches!(
-                &task.queued_analysis().spec,
-                AnalysisSpec::Qpss {
-                    autonomous: false,
-                    ..
-                }
-            )
-        })
-        .map(|task| {
-            (
-                task.instance_id(),
-                task.source_revision(),
-                task.config_digest(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let harmonic_balance_producers = prepared
-        .iter()
-        .filter(|task| {
-            matches!(
-                &task.queued_analysis().spec,
-                AnalysisSpec::HarmonicBalance { .. }
-            )
-        })
-        .map(|task| {
-            (
-                task.instance_id(),
-                task.source_revision(),
-                task.config_digest(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let operating_point_producers = prepared
-        .iter()
-        .filter(|task| {
-            matches!(
-                &task.queued_analysis().spec,
-                AnalysisSpec::LegacyDcOp | AnalysisSpec::DcOp { .. }
-            )
-        })
-        .map(|task| {
-            (
-                task.instance_id(),
-                task.source_revision(),
-                task.config_digest(),
-            )
-        })
-        .collect::<Vec<_>>();
+    type ProducerIdentity = (
+        rspice_vocabulary::product::AnalysisInstanceId,
+        rspice_vocabulary::product::ObjectRevision,
+        rspice_vocabulary::product::ContentDigest,
+    );
+    // The tasks of one kind, each with the trial or point it solves. A
+    // consumer reads the producer of its own member: a point's spectrum is
+    // that point's transient's.
+    let producers = |produces: fn(&AnalysisSpec) -> bool| {
+        prepared
+            .iter()
+            .filter(|task| produces(&task.queued_analysis().spec))
+            .map(|task| {
+                (
+                    task.queued_analysis().spec_options.member,
+                    (
+                        task.instance_id(),
+                        task.source_revision(),
+                        task.config_digest(),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let every_transient = producers(|spec| matches!(spec, AnalysisSpec::Transient { .. }));
+    let every_periodic = producers(|spec| matches!(spec, AnalysisSpec::Pss { .. }));
+    let every_qpss = producers(|spec| {
+        matches!(
+            spec,
+            AnalysisSpec::Qpss {
+                autonomous: false,
+                ..
+            }
+        )
+    });
+    let every_harmonic_balance =
+        producers(|spec| matches!(spec, AnalysisSpec::HarmonicBalance { .. }));
+    let every_operating_point =
+        producers(|spec| matches!(spec, AnalysisSpec::LegacyDcOp | AnalysisSpec::DcOp { .. }));
     for task in &mut prepared {
+        let member = task.queued_analysis().spec_options.member;
+        let of_member = |every: &[(Option<_>, ProducerIdentity)]| {
+            every
+                .iter()
+                .filter(|(solved, _)| *solved == member)
+                .map(|(_, identity)| *identity)
+                .collect::<Vec<_>>()
+        };
         if matches!(task.queued_analysis().spec, AnalysisSpec::Fft { .. }) {
             // The engine binds every `.FFT` card in a deck to that deck's
             // *first* transient, so the Studio binds the same one — not
             // Fourier's stricter "exactly one transient".
-            let Some((producer_id, producer_revision, producer_config_digest)) =
-                transient_producers.first()
+            let transients = of_member(&every_transient);
+            let Some((producer_id, producer_revision, producer_config_digest)) = transients.first()
             else {
                 return Err(PreparationError::new(
                     PreparationStage::AnalysisPlan,
@@ -876,11 +850,6 @@ pub(crate) fn prepare_manual_tasks(
             )]);
             continue;
         }
-        type ProducerIdentity = (
-            rspice_vocabulary::product::AnalysisInstanceId,
-            rspice_vocabulary::product::ObjectRevision,
-            rspice_vocabulary::product::ContentDigest,
-        );
         type BindingConstructor = fn(
             rspice_vocabulary::product::AnalysisInstanceId,
             rspice_vocabulary::product::ObjectRevision,
@@ -902,35 +871,33 @@ pub(crate) fn prepare_manual_tasks(
         let candidates = required_kinds
             .iter()
             .map(|kind| {
-                let (producers, binding): (&[ProducerIdentity], BindingConstructor) = match kind {
+                let (every, binding): (&[_], BindingConstructor) = match kind {
                     ExecutionArtifactKind::TransientTrajectory => (
-                        &transient_producers,
+                        &every_transient,
                         PreparedDependencyBinding::transient_trajectory,
                     ),
                     // A manual deck never resumes; a resume is bound to its
                     // producer by an explicit graph, so this only names the
                     // binding such a producer takes.
                     ExecutionArtifactKind::TransientCheckpoint => (
-                        &transient_producers,
+                        &every_transient,
                         PreparedDependencyBinding::transient_checkpoint,
                     ),
-                    ExecutionArtifactKind::PeriodicState => (
-                        &periodic_producers,
-                        PreparedDependencyBinding::periodic_state,
-                    ),
-                    ExecutionArtifactKind::QpssState => {
-                        (&qpss_producers, PreparedDependencyBinding::qpss_state)
+                    ExecutionArtifactKind::PeriodicState => {
+                        (&every_periodic, PreparedDependencyBinding::periodic_state)
                     }
-                    ExecutionArtifactKind::HbState => (
-                        &harmonic_balance_producers,
-                        PreparedDependencyBinding::hb_state,
-                    ),
+                    ExecutionArtifactKind::QpssState => {
+                        (&every_qpss, PreparedDependencyBinding::qpss_state)
+                    }
+                    ExecutionArtifactKind::HbState => {
+                        (&every_harmonic_balance, PreparedDependencyBinding::hb_state)
+                    }
                     ExecutionArtifactKind::DcOperatingPointSeed => (
-                        &operating_point_producers,
+                        &every_operating_point,
                         PreparedDependencyBinding::dc_operating_point_seed,
                     ),
                 };
-                (*kind, producers, binding)
+                (*kind, of_member(every), binding)
             })
             .collect::<Vec<_>>();
         // A periodic solve in a deck with no `.OP` finds its own DC point.
@@ -946,7 +913,6 @@ pub(crate) fn prepare_manual_tasks(
         }
         let Some((_, producers, binding)) = candidates
             .iter()
-            .copied()
             .find(|(_, producers, _)| producers.len() == 1)
         else {
             return Err(PreparationError::new(
@@ -967,7 +933,8 @@ pub(crate) fn prepare_manual_tasks(
                 ),
             ));
         };
-        let [(producer_id, producer_revision, producer_config_digest)] = producers else {
+        let [(producer_id, producer_revision, producer_config_digest)] = producers.as_slice()
+        else {
             unreachable!("the selected producer list holds exactly one identity");
         };
         task.set_dependencies(vec![*producer_id]);

@@ -4,8 +4,9 @@
 //! The member is materialized by the engine entries its whole family runs
 //! through: a Monte Carlo trial by the engine's trial sampler at the trial's
 //! own index (a population of one starting there, which draws what that index
-//! draws in the whole population), and a `.STEP` point by the deck plan's
-//! materializer at the point's coordinate. The materialized circuit then runs
+//! draws in the whole population), and a point of a `.STEP` or `.TEMP` sweep
+//! by the deck plan's materializer at the point's coordinate
+//! ([`crate::deck_family::step_point`]). The materialized circuit then runs
 //! the task's analysis through the same dispatch every analysis takes, so the
 //! member keeps its waveforms, events, `.MEAS` results, assertions and finish
 //! exactly as a plain analysis of that circuit would: a transient its
@@ -28,8 +29,7 @@ use crate::results::SimulationResult;
 
 impl EngineBridge {
     /// Solve `member` of the deck's own study or sweep with `config`: a
-    /// transient for a trial, and a transient, DC sweep, AC or noise
-    /// analysis for a point.
+    /// transient for a trial, and any analysis for a point.
     pub(crate) fn run_family_member(
         &self,
         config: &AnalysisConfig,
@@ -39,13 +39,6 @@ impl EngineBridge {
         member: FamilyMember,
         abort: &dyn AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
-        if !member.solves(config) {
-            return Err(SimulationError::InvalidConfig(format!(
-                "{} is solved as {}; this task's analysis is not one",
-                member.label(),
-                member.solved_as()
-            )));
-        }
         let netlist = self.materialize_input(
             &SimulationInput {
                 config,
@@ -69,9 +62,32 @@ impl EngineBridge {
                 self.run_monte_carlo_trial(config, &netlist, index, spreads, abort)
             }
             FamilyMember::StepPoint { index } => {
-                self.run_step_point(config, &netlist, index, abort)
+                let (bridge, point) = self.at_step_point(&netlist, index, abort)?;
+                bridge.dispatch_analysis(config, &point, abort)
             }
         }
+    }
+
+    /// The circuit of point `index` of the sweep `netlist` states, and this
+    /// bridge resolved for it. A temperature point states its temperature in
+    /// its own options, so an engine resolved for the deck would solve every
+    /// point at the deck's.
+    pub(super) fn at_step_point(
+        &self,
+        netlist: &rspice_core::Netlist,
+        index: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<(EngineBridge, rspice_core::Netlist), SimulationError> {
+        let engine = self.engine.resolved_for_netlist(netlist);
+        let point = crate::deck_family::step_point(&engine, netlist, index, abort)?;
+        let bridge = EngineBridge {
+            engine: self.engine.resolved_for_netlist(&point),
+            measurement_references: self.measurement_references.clone(),
+            soa_checks: self.soa_checks.clone(),
+            compression: self.compression,
+            member: index as u64,
+        };
+        Ok((bridge, point))
     }
 
     fn run_monte_carlo_trial(
@@ -148,61 +164,5 @@ impl EngineBridge {
                 "Monte Carlo trial {number} was never solved"
             ))),
         }
-    }
-
-    fn run_step_point(
-        &self,
-        config: &AnalysisConfig,
-        netlist: &rspice_core::Netlist,
-        index: usize,
-        abort: &dyn AbortSignal,
-    ) -> Result<SimulationResult, SimulationError> {
-        let refused = |stage: &str, error: &dyn std::fmt::Display| {
-            if abort.is_aborted() {
-                SimulationError::Aborted
-            } else {
-                SimulationError::InvalidConfig(format!("point {index}: {stage}: {error}"))
-            }
-        };
-        if !netlist
-            .analyses
-            .iter()
-            .any(|analysis| matches!(analysis, AnalysisCommand::Step(_)))
-        {
-            return Err(SimulationError::InvalidConfig(format!(
-                "point {index} names the deck's .STEP sweep, and the deck has no .STEP card"
-            )));
-        }
-        let engine = self.engine.resolved_for_netlist(netlist);
-        let plan = rspice_core::execution::DeckPlan::from_netlist_with_abort(
-            netlist,
-            &engine.config().resource_limits,
-            abort,
-        )
-        .map_err(|error| refused("the .STEP plan", &error))?;
-        let materializer = engine
-            .prepare_deck_plan_materializer_with_abort(netlist, &plan, abort)
-            .map_err(|error| refused("the .STEP plan", &error))?;
-        if index >= materializer.len() {
-            return Err(SimulationError::InvalidConfig(format!(
-                "point {index} is outside the deck's .STEP sweep of {} points",
-                materializer.len()
-            )));
-        }
-        let run = materializer
-            .materialize_run_with_abort(index, abort)
-            .map_err(|error| refused("materializing the point", &error))?;
-        let (_, point, _, _) = run.into_parts();
-        // Resolved from the point's own options, not the deck's: a
-        // `.STEP TEMP` point states its temperature there, and an engine
-        // already resolved for the deck would solve every point at the deck's.
-        EngineBridge {
-            engine: self.engine.resolved_for_netlist(&point),
-            measurement_references: self.measurement_references.clone(),
-            soa_checks: self.soa_checks.clone(),
-            compression: self.compression,
-            member: index as u64,
-        }
-        .dispatch_analysis(config, &point, abort)
     }
 }

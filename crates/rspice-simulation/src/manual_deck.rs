@@ -7,7 +7,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 #![cfg_attr(not(test), deny(clippy::panic, clippy::unreachable))]
 
-use crate::execution_options::SpecExecutionOptions;
+use crate::execution_options::{FamilyMember, SpecExecutionOptions};
 use crate::preparation::QueuedAnalysis;
 use rspice_core::netlist::{
     AnalysisCommand, ElementKind, FreqVariation, Netlist, PoleZeroAnalysisType,
@@ -127,97 +127,29 @@ fn queue_manual_deck_analyses(
         return Err(vec![NO_ANALYSIS.to_owned()]);
     }
 
-    let step_count = parsed
-        .analyses
-        .iter()
-        .filter(|command| matches!(command, AnalysisCommand::Step(_)))
-        .count();
     let mc_count = parsed
         .analyses
         .iter()
         .filter(|command| matches!(command, AnalysisCommand::MonteCarlo(_)))
         .count();
-    // A `.STEP` over a swept analysis is a family: one analysis per point,
-    // nested `.STEP` cards included. It claims the deck's temperature and
-    // parameter steps alike, so neither older plan runs beside it.
-    let step_family_plan = match build_step_family_plan(parsed) {
-        Ok(plan) => plan,
-        Err(err) => return Err(vec![err]),
-    };
-    let mut preflight_errors = Vec::new();
-    if step_count > 1 && step_family_plan.is_none() {
-        preflight_errors.push(format!(
-            "Manual deck runs support one .step command per run; found {step_count}. Split independent sweeps into separate runs."
-        ));
-    }
     if mc_count > 1 {
-        preflight_errors.push(format!(
+        return Err(vec![format!(
             "Manual deck runs support one .mc command per run; found {mc_count}. Split independent Monte Carlo studies into separate runs."
-        ));
+        )]);
     }
-    if !preflight_errors.is_empty() {
-        return Err(preflight_errors);
-    }
-
-    let (temperature_plan, parameter_step_plan) = if step_family_plan.is_some() {
-        (None, None)
-    } else {
-        let temperature_plan = match build_temperature_plan(&parsed.analyses) {
-            Ok(plan) => plan,
-            Err(err) => return Err(vec![err]),
-        };
-        match build_parameter_step_plan(parsed) {
-            Ok(plan) => (temperature_plan, plan),
-            Err(err) => return Err(vec![err]),
-        }
-    };
-    let monte_carlo_plan = match build_monte_carlo_transient_plan(
-        parsed,
-        [&temperature_plan, &parameter_step_plan, &step_family_plan],
-    ) {
-        Ok(plan) => plan,
-        Err(err) => return Err(vec![err]),
-    };
-    let plans = [
-        temperature_plan,
-        parameter_step_plan,
-        step_family_plan,
-        monte_carlo_plan,
-    ];
-    let family = plans
-        .iter()
-        .flatten()
-        .flat_map(|plan| &plan.items)
-        .any(|item| item.spec_options.member.is_some());
-    if family
-        && (parsed
-            .analyses
-            .iter()
-            .any(|command| matches!(command, AnalysisCommand::Four { .. }))
-            || !parsed.fft_analyses.is_empty())
-    {
-        return Err(vec![
-            "A Monte Carlo or .step family runs one analysis per trial or point, and a .four or .fft card would read only the first of them. Remove the card, or run the analysis without its .mc or .step."
-                .to_owned(),
-        ]);
-    }
+    let points = deck_points(parsed).map_err(|error| vec![error])?;
+    let trials = transient_trials(parsed, points.is_some()).map_err(|error| vec![error])?;
 
     let mut queue = Vec::with_capacity(parsed.analyses.len());
     let mut errors = Vec::new();
     for (idx, command) in parsed.analyses.iter().enumerate() {
-        for plan in plans.iter().flatten() {
-            if idx == plan.insert_index {
-                queue.extend(plan.items.iter().cloned());
-            }
-        }
-        if plans
-            .iter()
-            .flatten()
-            .any(|plan| plan.skip_indices.contains(&idx))
+        // What the deck steps is what its analyses are repeated at, and a
+        // study of its transient is that transient's trials.
+        if matches!(
+            command,
+            AnalysisCommand::Temp { .. } | AnalysisCommand::Step(_)
+        ) || (trials.is_some() && matches!(command, AnalysisCommand::MonteCarlo(_)))
         {
-            continue;
-        }
-        if matches!(command, AnalysisCommand::Temp { .. }) {
             continue;
         }
         // A queued analysis is a typed request with no transient state in
@@ -262,6 +194,20 @@ fn queue_manual_deck_analyses(
             Ok(item) => queue.push(item),
             Err(err) => errors.push(err),
         }
+    }
+
+    // A deck that steps and names no analysis steps its operating point.
+    if queue.is_empty()
+        && periodic_tasks.is_empty()
+        && errors.is_empty()
+        && parsed
+            .analyses
+            .iter()
+            .any(|command| matches!(command, AnalysisCommand::Step(_)))
+    {
+        queue.push(
+            command_to_queue_item(parsed, &AnalysisCommand::Op).map_err(|error| vec![error])?,
+        );
     }
 
     let periodic_pss_count = periodic_tasks
@@ -319,10 +265,16 @@ fn queue_manual_deck_analyses(
     if errors.is_empty() && queue.is_empty() {
         Err(vec![NO_ANALYSIS.to_owned()])
     } else if errors.is_empty() {
-        match finalize_manual_fourier_contracts(&mut queue) {
-            Ok(()) => Ok(queue),
-            Err(error) => Err(vec![error]),
-        }
+        finalize_manual_fourier_contracts(&mut queue).map_err(|error| vec![error])?;
+        Ok(match (points, trials) {
+            (Some(points), _) => at_each_point(
+                queue,
+                &points,
+                stepped_operating_point(parsed).map_err(|error| vec![error])?,
+            ),
+            (None, Some(trials)) => at_each_trial(queue, &trials),
+            (None, None) => queue,
+        })
     } else {
         Err(errors)
     }
@@ -384,353 +336,166 @@ fn finalize_manual_fourier_contracts(queue: &mut [QueuedAnalysis]) -> Result<(),
     Ok(())
 }
 
-#[derive(Debug, Clone)]
-struct PlannedQueueItem {
-    insert_index: usize,
-    skip_indices: Vec<usize>,
-    items: Vec<QueuedAnalysis>,
-}
-
-fn build_temperature_plan(
-    analyses: &[AnalysisCommand],
-) -> Result<Option<PlannedQueueItem>, String> {
-    let step_temp = analyses
-        .iter()
-        .enumerate()
-        .find_map(|(idx, command)| match command {
-            AnalysisCommand::Step(step) if step.target == StepTarget::Temp => Some((idx, step)),
-            _ => None,
-        });
-    let temp_indices: Vec<usize> = analyses
-        .iter()
-        .enumerate()
-        .filter_map(|(idx, command)| matches!(command, AnalysisCommand::Temp { .. }).then_some(idx))
-        .collect();
-
-    if step_temp.is_none() && temp_indices.is_empty() {
-        return Ok(None);
-    }
-    if step_temp.is_some() && !temp_indices.is_empty() {
-        return Err(
-            "Manual temperature sweeps must use either .step temp or .temp, not both".to_string(),
-        );
-    }
-
-    let temperatures_c = if let Some((_, step)) = step_temp {
-        expand_step_sweep_values(&step.sweep)
-            .map_err(|err| format!("temperature .step is invalid: {err}"))?
-    } else {
-        unique_temp_directive_values(analyses)
-    };
-    if temperatures_c.is_empty() {
-        return Err("Manual temperature sweep requires at least one temperature".to_string());
-    }
-
-    let mut supported_bases = Vec::new();
-    let mut unsupported_bases = Vec::new();
-    for (idx, command) in analyses.iter().enumerate() {
-        if Some(idx) == step_temp.map(|(step_idx, _)| step_idx) || temp_indices.contains(&idx) {
-            continue;
-        }
-        if is_temperature_base_command(command) {
-            supported_bases.push((idx, command));
-        } else if is_analysis_command(command) {
-            unsupported_bases.push(command_name(command));
-        }
-    }
-
-    if !unsupported_bases.is_empty() {
-        unsupported_bases.sort_unstable();
-        unsupported_bases.dedup();
-        return Err(format!(
-            "Manual temperature sweeps currently support .op, .dc, .tran, or .ac as the base analysis; found {}",
-            unsupported_bases.join(", ")
-        ));
-    }
-    if supported_bases.len() > 1 {
-        let names = supported_bases
-            .iter()
-            .map(|(_, command)| command_name(command))
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(format!(
-            "Manual temperature sweeps currently support one base analysis per run; found {names}"
-        ));
-    }
-    if supported_bases.is_empty() && step_temp.is_none() {
-        return Ok(None);
-    }
-
-    let (base_index, base_mode) = match (supported_bases.first(), step_temp) {
-        (Some((idx, command)), _) => (*idx, temperature_base_mode(command)?),
-        (None, Some((idx, _))) => (idx, CornerBaseMode::Op),
-        (None, None) => return Ok(None),
-    };
-
-    let mut skip_indices = temp_indices;
-    if let Some((idx, _)) = step_temp {
-        skip_indices.push(idx);
-    }
-    if Some(base_index) != step_temp.map(|(idx, _)| idx) {
-        skip_indices.push(base_index);
-    }
-    skip_indices.sort_unstable();
-    skip_indices.dedup();
-
-    let insert_index = skip_indices.iter().copied().min().unwrap_or(base_index);
-    let analysis_line = if step_temp.is_some() {
-        ".step temp"
-    } else {
-        ".temp"
-    }
-    .to_string();
-
-    Ok(Some(PlannedQueueItem {
-        insert_index,
-        skip_indices,
-        items: vec![QueuedAnalysis {
-            numeric_override: None,
-            spec: AnalysisSpec::Parametric,
-            config: None,
-            spec_options: SpecExecutionOptions {
-                temp: Some(TempRunConfig {
-                    temperatures_c,
-                    base_mode,
-                }),
-                ..SpecExecutionOptions::default()
-            },
-            analysis_line,
-        }],
-    }))
-}
-
-/// One analysis per member of the deck's `.MC` study or `.STEP` sweep: the
-/// deck's card lowered as it is on its own, each copy naming its member. The
-/// deck keeps the family card, which is what each member is materialized
-/// from.
-fn family_items(
-    parsed: &Netlist,
-    base: &AnalysisCommand,
-    members: Vec<crate::deck_family::DeckFamilyMember>,
-) -> Result<Vec<QueuedAnalysis>, String> {
-    let base = command_to_queue_item(parsed, base)?;
-    Ok(members
-        .into_iter()
-        .map(|member| {
-            let mut item = base.clone();
-            item.spec_options.member = Some(member.member);
-            item
-        })
-        .collect())
-}
-
-/// A `.MC` study paired with the deck's `.TRAN`: one transient per trial,
-/// each keeping its own waveforms, events and `.MEAS` results.
+/// The trials of a `.MC` study paired with the deck's `.TRAN`: one transient
+/// per trial, each keeping its own waveforms, events and `.MEAS` results.
 ///
 /// The study varies the transient the deck states. A deck with no `.TRAN`
-/// keeps its operating-point study; a `.TRAN` that a temperature or
-/// parameter `.STEP` already sweeps is refused, because a trial and a point
-/// cannot both be the member one transient solves.
-fn build_monte_carlo_transient_plan(
-    parsed: &Netlist,
-    claimed: [&Option<PlannedQueueItem>; 3],
-) -> Result<Option<PlannedQueueItem>, String> {
-    let analyses = &parsed.analyses;
-    let Some(mc_index) = analyses
-        .iter()
-        .position(|command| matches!(command, AnalysisCommand::MonteCarlo(_)))
-    else {
+/// keeps its operating-point study; a deck that also steps is refused,
+/// because a trial and a point cannot both be the member one transient
+/// solves.
+fn transient_trials(parsed: &Netlist, stepped: bool) -> Result<Option<Vec<FamilyMember>>, String> {
+    let has = |wanted: fn(&AnalysisCommand) -> bool| {
+        parsed
+            .analyses
+            .iter()
+            .filter(|command| wanted(command))
+            .count()
+    };
+    let transients = has(|command| matches!(command, AnalysisCommand::Tran { .. }));
+    if has(|command| matches!(command, AnalysisCommand::MonteCarlo(_))) == 0 || transients == 0 {
         return Ok(None);
-    };
-    let transients = analyses
-        .iter()
-        .enumerate()
-        .filter(|(_, command)| matches!(command, AnalysisCommand::Tran { .. }))
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    let [tran_index] = transients.as_slice() else {
-        if transients.is_empty() {
-            return Ok(None);
-        }
+    }
+    if transients > 1 {
         return Err(format!(
-            "A manual Monte Carlo transient varies one .tran; found {}. Split the transients into separate runs.",
-            transients.len()
+            "A manual Monte Carlo transient varies one .tran; found {transients}. Split the transients into separate runs."
         ));
-    };
-    if claimed
-        .iter()
-        .copied()
-        .flatten()
-        .any(|plan| plan.skip_indices.contains(tran_index))
-    {
+    }
+    if stepped {
         return Err(
-            "The deck's .tran is both a Monte Carlo study (.mc) and a .step sweep; a manual deck runs one of them per run. Split them into separate runs."
+            "The deck's .tran is both a Monte Carlo study (.mc) and a .step or .temp sweep; a manual deck runs one of them per run. Split them into separate runs."
                 .to_owned(),
         );
     }
-    let members = crate::deck_family::monte_carlo_members(parsed)?;
-    let mut skip_indices = vec![mc_index, *tran_index];
-    skip_indices.sort_unstable();
-    Ok(Some(PlannedQueueItem {
-        insert_index: skip_indices[0],
-        skip_indices,
-        items: family_items(parsed, &analyses[*tran_index], members)?,
-    }))
+    crate::deck_family::monte_carlo_members(parsed)
+        .map(|trials| Some(trials.into_iter().map(|trial| trial.member).collect()))
 }
 
-/// A `.STEP` sweep of a swept analysis: one analysis per point of the deck
-/// plan, each keeping its whole sweep — one Id–Vds curve per gate voltage,
-/// one Bode curve per capacitor, one forward curve per temperature — as
-/// LTspice and QSPICE keep one curve per step. Nested `.STEP` cards,
-/// `.STEP TEMP` among them, are the cross product of their points, the first
-/// card varying fastest.
-///
-/// `None` when the deck states no `.STEP`, or when what it steps is not a
-/// swept analysis: a stepped operating point is a value per point, which the
-/// parameter and temperature plans lower.
-fn build_step_family_plan(parsed: &Netlist) -> Result<Option<PlannedQueueItem>, String> {
-    let analyses = &parsed.analyses;
-    let mut skip_indices = analyses
+/// The points the deck's `.STEP` cards and its list of `.TEMP` temperatures
+/// ask for, in the deck plan's order: the cross product of what they step,
+/// the first card varying fastest. `None` for a deck that steps nothing; one
+/// `.TEMP` temperature is the temperature of the whole deck.
+fn deck_points(parsed: &Netlist) -> Result<Option<Vec<FamilyMember>>, String> {
+    let stepped = parsed
+        .analyses
         .iter()
-        .enumerate()
-        .filter(|(_, command)| {
-            matches!(
-                command,
-                AnalysisCommand::Step(_) | AnalysisCommand::Temp { .. }
-            )
-        })
-        .map(|(index, _)| index)
-        .collect::<Vec<_>>();
-    if !analyses
-        .iter()
-        .any(|command| matches!(command, AnalysisCommand::Step(_)))
-    {
+        .any(|command| matches!(command, AnalysisCommand::Step(_)));
+    if !stepped && listed_temperatures(&parsed.analyses).len() < 2 {
         return Ok(None);
     }
-    let bases = analyses
+    crate::deck_family::step_members(parsed, &Default::default())
+        .map(|points| Some(points.into_iter().map(|point| point.member).collect()))
+}
+
+/// The deck's operating point as one analysis that keeps a value per point,
+/// which is how a sweep of one thing alone is read: a parameter, a device's
+/// value or the temperature. `None` when the deck steps several things, whose
+/// points are not values of one axis.
+fn stepped_operating_point(parsed: &Netlist) -> Result<Option<QueuedAnalysis>, String> {
+    let steps = parsed
+        .analyses
         .iter()
-        .enumerate()
-        .filter(|(_, command)| {
-            !matches!(
-                command,
-                AnalysisCommand::Step(_)
-                    | AnalysisCommand::Temp { .. }
-                    | AnalysisCommand::MonteCarlo(_)
-                    | AnalysisCommand::Four { .. }
-            )
+        .filter_map(|command| match command {
+            AnalysisCommand::Step(step) => Some(step),
+            _ => None,
         })
         .collect::<Vec<_>>();
-    if !bases
-        .iter()
-        .any(|(_, command)| is_step_family_base(command))
-    {
-        return Ok(None);
-    }
-    let [(base_index, base)] = bases.as_slice() else {
-        return Err(format!(
-            "A .step family solves one analysis per point, and the deck states {}. Split them into separate runs.",
-            bases
-                .iter()
-                .map(|(_, command)| command_name(command))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+    let listed = listed_temperatures(&parsed.analyses);
+    let temperatures = |temperatures_c| SpecExecutionOptions {
+        temp: Some(TempRunConfig {
+            temperatures_c,
+            base_mode: CornerBaseMode::Op,
+        }),
+        ..SpecExecutionOptions::default()
     };
-    let members = crate::deck_family::step_members(parsed, &Default::default())
-        .map_err(|error| format!(".step of {}: {error}", command_name(base)))?;
-    skip_indices.push(*base_index);
-    skip_indices.sort_unstable();
-    Ok(Some(PlannedQueueItem {
-        insert_index: skip_indices[0],
-        skip_indices,
-        items: family_items(parsed, base, members)?,
-    }))
-}
-
-/// Whether a `.STEP` of `command` keeps one whole sweep per point.
-const fn is_step_family_base(command: &AnalysisCommand) -> bool {
-    matches!(
-        command,
-        AnalysisCommand::Dc { .. }
-            | AnalysisCommand::Ac { .. }
-            | AnalysisCommand::Noise { .. }
-            | AnalysisCommand::Tran { .. }
-    )
-}
-
-fn build_parameter_step_plan(parsed: &Netlist) -> Result<Option<PlannedQueueItem>, String> {
-    let analyses = &parsed.analyses;
-    let Some((step_index, step)) = analyses.iter().enumerate().find_map(|(idx, command)| {
-        if let AnalysisCommand::Step(step) = command {
-            (step.target != StepTarget::Temp).then_some((idx, step))
-        } else {
-            None
-        }
-    }) else {
-        return Ok(None);
-    };
-
-    // A stepped swept analysis is a family, lowered before this plan; what
-    // reaches it steps an operating point or nothing at all.
-    let mut supported_bases = Vec::new();
-    let mut unsupported = Vec::new();
-    for (idx, command) in analyses.iter().enumerate() {
-        match command {
-            AnalysisCommand::Op => supported_bases.push((idx, command)),
-            AnalysisCommand::Step(_) | AnalysisCommand::Temp { .. } => {}
-            AnalysisCommand::MonteCarlo(_) => {}
-            other if is_analysis_command(other) => unsupported.push(command_name(other)),
-            _ => {}
-        }
-    }
-
-    if !unsupported.is_empty() {
-        unsupported.sort_unstable();
-        unsupported.dedup();
-        return Err(format!(
-            "Manual parameter .step supports .op, .dc, .ac, .noise, or .tran as its paired base analysis; found unsupported analysis {} for target {}",
-            unsupported.join(", "),
-            step_target_name(step)
-        ));
-    }
-    if supported_bases.len() > 1 {
-        return Err(format!(
-            "Manual parameter .step requires one unambiguous base analysis; found {}",
-            supported_bases
-                .iter()
-                .map(|(_, command)| command_name(command))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-    }
-
-    let base_index = supported_bases
-        .first()
-        .map_or(step_index, |(index, _)| *index);
-    let mut skip_indices = vec![step_index];
-    if base_index != step_index {
-        skip_indices.push(base_index);
-    }
-    skip_indices.sort_unstable();
-    skip_indices.dedup();
-
-    Ok(Some(PlannedQueueItem {
-        insert_index: skip_indices[0],
-        skip_indices,
-        items: vec![QueuedAnalysis {
-            numeric_override: None,
-            spec: AnalysisSpec::Parametric,
-            config: None,
-            spec_options: SpecExecutionOptions {
+    let (spec_options, analysis_line) = match steps.as_slice() {
+        [] if listed.len() > 1 => (temperatures(listed), ".temp".to_owned()),
+        [step] if step.target == StepTarget::Temp && listed.is_empty() => (
+            temperatures(
+                expand_step_sweep_values(&step.sweep)
+                    .map_err(|error| format!("temperature .step is invalid: {error}"))?,
+            ),
+            ".step temp".to_owned(),
+        ),
+        [step] if step.target != StepTarget::Temp && listed.len() < 2 => (
+            SpecExecutionOptions {
                 parametric_base: Some(CornerBaseMode::Op),
                 ..SpecExecutionOptions::default()
             },
-            analysis_line: format!(".step {}", step_target_name(step)),
-        }],
+            format!(".step {}", step_target_name(step)),
+        ),
+        _ => return Ok(None),
+    };
+    Ok(Some(QueuedAnalysis {
+        numeric_override: None,
+        spec: AnalysisSpec::Parametric,
+        config: None,
+        spec_options,
+        analysis_line,
     }))
 }
 
-fn unique_temp_directive_values(analyses: &[AnalysisCommand]) -> Vec<f64> {
+/// The deck's analyses at each of its points: every analysis once per point,
+/// each keeping its whole result there, as LTspice and QSPICE keep one curve
+/// per step and `rspice run` solves the whole deck at each point. The points
+/// of one analysis stand together.
+///
+/// `operating_point` takes the place of an `.OP` no other analysis starts
+/// from.
+fn at_each_point(
+    queue: Vec<QueuedAnalysis>,
+    points: &[FamilyMember],
+    operating_point: Option<QueuedAnalysis>,
+) -> Vec<QueuedAnalysis> {
+    let seeds = queue.iter().any(|task| {
+        crate::prepared_dependency::required_artifact_kinds(&task.spec, &task.spec_options)
+            .contains(&crate::prepared_dependency::ExecutionArtifactKind::DcOperatingPointSeed)
+    });
+    let operating_point = operating_point.filter(|_| !seeds);
+    let mut family = Vec::with_capacity(queue.len().saturating_mul(points.len()));
+    for task in queue {
+        match &operating_point {
+            Some(operating_point)
+                if matches!(
+                    task.spec,
+                    AnalysisSpec::LegacyDcOp | AnalysisSpec::DcOp { .. }
+                ) =>
+            {
+                family.push(operating_point.clone());
+            }
+            _ => family.extend(solved_as(&task, points)),
+        }
+    }
+    family
+}
+
+/// `queue` with its transient, and what is read off it, run once per trial.
+fn at_each_trial(queue: Vec<QueuedAnalysis>, trials: &[FamilyMember]) -> Vec<QueuedAnalysis> {
+    let mut family = Vec::with_capacity(queue.len().saturating_add(trials.len()));
+    for task in queue {
+        if trials.iter().all(|trial| trial.solves(&task.spec)) {
+            family.extend(solved_as(&task, trials));
+        } else {
+            family.push(task);
+        }
+    }
+    family
+}
+
+/// `task` once for each of `members`. The deck keeps the card they belong to,
+/// which is what each member is materialized from.
+fn solved_as<'a>(
+    task: &'a QueuedAnalysis,
+    members: &'a [FamilyMember],
+) -> impl Iterator<Item = QueuedAnalysis> + 'a {
+    members.iter().map(|member| {
+        let mut task = task.clone();
+        task.spec_options.member = Some(*member);
+        task
+    })
+}
+
+/// Every temperature the deck's `.TEMP` cards list, each once.
+fn listed_temperatures(analyses: &[AnalysisCommand]) -> Vec<f64> {
     let mut temperatures = Vec::new();
     for command in analyses {
         if let AnalysisCommand::Temp {
@@ -761,103 +526,6 @@ fn dc_outer_sweeps(
         .chain(further_sweeps)
         .map(rspice_simulation_contract::config::DcOuterSweep::from_card)
         .collect()
-}
-
-fn is_analysis_command(command: &AnalysisCommand) -> bool {
-    !matches!(command, AnalysisCommand::Temp { .. })
-}
-
-fn is_temperature_base_command(command: &AnalysisCommand) -> bool {
-    matches!(
-        command,
-        AnalysisCommand::Op
-            | AnalysisCommand::Dc { .. }
-            | AnalysisCommand::Tran { .. }
-            | AnalysisCommand::Ac { .. }
-    )
-}
-
-fn temperature_base_mode(command: &AnalysisCommand) -> Result<CornerBaseMode, String> {
-    match command {
-        AnalysisCommand::Op => Ok(CornerBaseMode::Op),
-        AnalysisCommand::Dc {
-            source,
-            start,
-            stop,
-            step,
-            sweep2,
-            further_sweeps,
-            mode,
-            ..
-        } => {
-            let outer = dc_outer_sweeps(sweep2.as_ref(), further_sweeps);
-            if !outer.is_empty() {
-                return Ok(CornerBaseMode::DcSweepNested {
-                    modes: rspice_simulation_contract::config::DcSweepModes {
-                        primary: mode.into(),
-                    },
-                    source_name: source.clone(),
-                    start: *start,
-                    stop: *stop,
-                    step: *step,
-                    outer,
-                });
-            }
-            Ok(CornerBaseMode::DcSweep {
-                modes: rspice_simulation_contract::config::DcSweepModes {
-                    primary: mode.into(),
-                },
-                source_name: source.clone(),
-                start: *start,
-                stop: *stop,
-                step: *step,
-            })
-        }
-        AnalysisCommand::Tran {
-            step,
-            stop,
-            start,
-            max_step,
-            uic,
-        } => {
-            if start.is_some() || max_step.is_some() || *uic {
-                return Ok(CornerBaseMode::TransientWindow {
-                    stop_time: *stop,
-                    step_time: *step,
-                    start_time: start.unwrap_or(0.0),
-                    max_timestep: *max_step,
-                    uic: *uic,
-                });
-            }
-            Ok(CornerBaseMode::Transient {
-                stop_time: *stop,
-                step_time: *step,
-            })
-        }
-        AnalysisCommand::Ac {
-            variation,
-            points,
-            start_freq,
-            stop_freq,
-        } => Ok(CornerBaseMode::Ac {
-            start_freq: *start_freq,
-            stop_freq: *stop_freq,
-            points_per_unit: *points,
-            sweep: corner_frequency_sweep(*variation),
-        }),
-        _ => Err(format!(
-            "{} cannot be used as a manual temperature sweep base analysis",
-            command_name(command)
-        )),
-    }
-}
-
-fn corner_frequency_sweep(variation: FreqVariation) -> FrequencySweep {
-    match variation {
-        FreqVariation::Lin => FrequencySweep::Linear,
-        FreqVariation::Oct => FrequencySweep::Octave,
-        FreqVariation::Dec => FrequencySweep::Decade,
-    }
 }
 
 fn step_target_name(step: &StepCommand) -> &'static str {
@@ -1765,7 +1433,7 @@ pub(crate) fn command_to_queue_item(
                     start_freq: card.start_freq,
                     stop_freq: card.stop_freq,
                     points_per_unit: card.points,
-                    sweep: corner_frequency_sweep(card.variation),
+                    sweep: frequency_sweep(card.variation),
                     moment_options: report.moments,
                     output_expression: mismatch_probe(report),
                     sigma_multiplier: report.sigma_multiplier,

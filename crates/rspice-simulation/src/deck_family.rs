@@ -1,7 +1,7 @@
 //! The members of a deck's Monte Carlo study or `.STEP` sweep.
 //!
-//! A deck that pairs its `.TRAN` card with a `.MC` study, or a swept analysis
-//! (`.DC`, `.AC`, `.NOISE`, `.TRAN`) with a `.STEP` sweep, runs as one task
+//! A deck that pairs its `.TRAN` card with a `.MC` study, or its analyses with
+//! a `.STEP` sweep or a `.TEMP` list of several temperatures, runs as one task
 //! per trial or point, each naming its member ([`FamilyMember`]) and each
 //! keeping its full result: one curve per member, the family LTspice and
 //! QSPICE draw. This module reads the members off the deck without solving
@@ -24,10 +24,12 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use rspice_core::abort_signal::AbortSignal;
 use rspice_core::engine::{MonteCarloStudyConfig, SettledSpreads};
 use rspice_core::netlist::{AnalysisCommand, MonteCarloCommand};
 use rspice_core::{Engine, Netlist, NoAbort, ResourceLimits};
 
+use crate::error::SimulationError;
 use crate::execution_options::FamilyMember;
 
 /// The seed a `.MC` card that states none runs with on the prepared route,
@@ -155,12 +157,12 @@ pub fn step_members(
     use rspice_core::execution::{AxisKind, DeckPlan, RunAxisValue};
     let plan = DeckPlan::from_netlist(netlist, limits)
         .map_err(|error| format!("the .step plan: {error}"))?;
-    if !plan
-        .axes()
-        .iter()
-        .any(|axis| axis.step_target().is_some() || axis.kind() == AxisKind::Data)
-    {
-        return Err("the deck has no .STEP card".to_owned());
+    if !plan.axes().iter().any(|axis| match axis.kind() {
+        AxisKind::Data => true,
+        AxisKind::Temperature => axis.step_target().is_some() || axis.values().len() > 1,
+        _ => axis.step_target().is_some(),
+    }) {
+        return Err("the deck has no .STEP card and no .TEMP card of several values".to_owned());
     }
     let coordinates = plan
         .coordinates_with_abort(limits, &NoAbort)
@@ -213,6 +215,52 @@ pub fn step_members(
             })
         })
         .collect()
+}
+
+/// The circuit of point `index` of the sweep `netlist` states, as the
+/// engine's own sweep materializes it: the deck's analyses on the values the
+/// point's coordinate takes, its temperature among its own options.
+///
+/// `engine` is resolved for `netlist`. An engine that solves the point is
+/// resolved for the point instead, whose temperature may be another.
+pub(crate) fn step_point(
+    engine: &Engine,
+    netlist: &Netlist,
+    index: usize,
+    abort: &dyn AbortSignal,
+) -> Result<Netlist, SimulationError> {
+    let refused = |stage: &str, error: &dyn std::fmt::Display| {
+        if abort.is_aborted() {
+            SimulationError::Aborted
+        } else {
+            SimulationError::InvalidConfig(format!("point {index}: {stage}: {error}"))
+        }
+    };
+    let plan = rspice_core::execution::DeckPlan::from_netlist_with_abort(
+        netlist,
+        &engine.config().resource_limits,
+        abort,
+    )
+    .map_err(|error| refused("the sweep's plan", &error))?;
+    if plan.axes().is_empty() {
+        return Err(SimulationError::InvalidConfig(format!(
+            "point {index} names the deck's sweep, and the deck sweeps nothing"
+        )));
+    }
+    let materializer = engine
+        .prepare_deck_plan_materializer_with_abort(netlist, &plan, abort)
+        .map_err(|error| refused("the sweep's plan", &error))?;
+    if index >= materializer.len() {
+        return Err(SimulationError::InvalidConfig(format!(
+            "point {index} is outside the deck's sweep of {} points",
+            materializer.len()
+        )));
+    }
+    let run = materializer
+        .materialize_run_with_abort(index, abort)
+        .map_err(|error| refused("materializing the point", &error))?;
+    let (_, point, _, _) = run.into_parts();
+    Ok(point)
 }
 
 /// A swept axis named the way the deck names what it sweeps: `r` for

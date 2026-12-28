@@ -324,6 +324,7 @@ mod policy_tests {
                     limits,
                     abort: &rspice_core::NoAbort,
                     hdl: None,
+                    step_point: None,
                 },
             )
         };

@@ -955,12 +955,12 @@ fn a_member_outside_its_study_or_sweep_is_refused_by_name() {
         (
             ".step param r list 1k 2k",
             FamilyMember::StepPoint { index: 2 },
-            "point 2 is outside the deck's .STEP sweep of 2 points",
+            "point 2 is outside the deck's sweep of 2 points",
         ),
         (
             "",
             FamilyMember::StepPoint { index: 0 },
-            "point 0 names the deck's .STEP sweep, and the deck has no .STEP card",
+            "point 0 names the deck's sweep, and the deck sweeps nothing",
         ),
     ] {
         let snapshot = prepare_headless_run(

@@ -654,17 +654,19 @@ impl SimulationController {
         let retention_error = analysis_result.error_message.clone();
         let mut retained = None;
         if let Some(provenance) = self.current_provenance.take() {
-            // One member of a Monte Carlo or .STEP transient is named
-            // after the trial or point it solved, as its task is.
-            if let Some(member) = provenance.family_member() {
-                analysis_result.label = member.titled(&analysis_result.label);
-            }
-            // So is a small-signal result after the transient time it was
-            // linearized at, where its title does not name it already.
-            if let Some(state) = provenance.transient_state() {
-                let time = state.titled("");
-                if !analysis_result.label.ends_with(&time) {
-                    analysis_result.label.push_str(&time);
+            // One member of a Monte Carlo study or a sweep is named after
+            // the trial or point it solved, as its task is, and a
+            // small-signal result after the transient time it was linearized
+            // at, where its title does not name it already.
+            for named in [
+                provenance.family_member().map(|member| member.titled("")),
+                provenance.transient_state().map(|state| state.titled("")),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if !analysis_result.label.ends_with(&named) {
+                    analysis_result.label.push_str(&named);
                 }
             }
             let completed_instance = provenance.source_instance_id();

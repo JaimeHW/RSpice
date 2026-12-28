@@ -126,18 +126,11 @@ pub(super) fn run_spec_request_in_context(
     dependencies
         .validate_for_spec(&spec, &options)
         .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?;
-    if options.member.is_some()
-        && (!matches!(
-            spec,
-            AnalysisSpec::Transient { .. }
-                | AnalysisSpec::DcSweep { .. }
-                | AnalysisSpec::Ac { .. }
-                | AnalysisSpec::Noise { .. }
-        ) || options.tran_checkpoint.is_some()
-            || options.resume_at.is_some())
-    {
+    if options.member.is_some_and(|member| {
+        !member.solves(&spec) || options.tran_checkpoint.is_some() || options.resume_at.is_some()
+    }) {
         return Err(SimulationError::InvalidConfig(
-            "A Monte Carlo trial or .STEP point is solved as an ordinary transient, DC sweep, AC or noise analysis, with no checkpoint request".into(),
+            "A Monte Carlo trial is solved as a transient and a point of a sweep as an analysis that steps nothing itself, with no checkpoint request".into(),
         ));
     }
     if options.resume_at.is_some()
@@ -255,6 +248,7 @@ pub(super) fn run_spec_request_in_context(
         limits: bridge.resource_limits(),
         abort: abort_flag,
         hdl: Some(bridge.hdl_config()),
+        step_point: options.member.and_then(|member| member.step_point()),
     };
     // A `.SP`, `.TF`, `.STB` or `.DISTO` card that names a transient state
     // runs around it, and its result is projected as at the operating point.
@@ -322,6 +316,7 @@ pub(super) fn run_spec_request_in_context(
             &table_name,
             frequencies,
             &table_options,
+            service_context.step_point,
             abort_flag,
         ),
         AnalysisSpec::Optimization { .. }

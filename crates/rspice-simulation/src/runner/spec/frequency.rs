@@ -510,7 +510,6 @@ fn run_pac(
     dependencies: &ResolvedExecutionDependencies,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
-    let source_path = context.source_path;
     let abort = context.abort;
     let pac_cfg = required_execution_option(
         options.pac,
@@ -527,10 +526,8 @@ fn run_pac(
             let circuit = materialize_periodic_consumer(
                 hb_state.environment(),
                 netlist,
-                source_path,
                 dependencies,
-                context.limits,
-                abort,
+                context,
             )?;
             svc_runner::run_pac_analysis_on_materialized_with_context(
                 &circuit,
@@ -560,10 +557,8 @@ fn run_pac(
             let circuit = materialize_periodic_consumer(
                 periodic_state.environment(),
                 netlist,
-                source_path,
                 dependencies,
-                context.limits,
-                abort,
+                context,
             )?;
             svc_runner::run_pac_analysis_on_materialized_with_context(
                 &circuit,
@@ -603,7 +598,6 @@ fn run_pxf(
     dependencies: &ResolvedExecutionDependencies,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
-    let source_path = context.source_path;
     let abort = context.abort;
     let pxf_cfg = required_execution_option(
         options.pxf,
@@ -620,10 +614,8 @@ fn run_pxf(
             let circuit = materialize_periodic_consumer(
                 hb_state.environment(),
                 netlist,
-                source_path,
                 dependencies,
-                context.limits,
-                abort,
+                context,
             )?;
             svc_runner::run_pxf_analysis_on_materialized_with_context(
                 &circuit,
@@ -653,10 +645,8 @@ fn run_pxf(
             let circuit = materialize_periodic_consumer(
                 periodic_state.environment(),
                 netlist,
-                source_path,
                 dependencies,
-                context.limits,
-                abort,
+                context,
             )?;
             svc_runner::run_pxf_analysis_on_materialized_with_context(
                 &circuit,
@@ -715,7 +705,6 @@ fn run_pnoise(
     dependencies: &ResolvedExecutionDependencies,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
-    let source_path = context.source_path;
     let abort = context.abort;
     let pnoise_cfg = required_execution_option(
         options.pnoise,
@@ -732,10 +721,8 @@ fn run_pnoise(
             let circuit = materialize_periodic_consumer(
                 hb_state.environment(),
                 netlist,
-                source_path,
                 dependencies,
-                context.limits,
-                abort,
+                context,
             )?;
             svc_runner::run_pnoise_analysis_on_materialized_with_context(
                 &circuit,
@@ -763,10 +750,8 @@ fn run_pnoise(
             let circuit = materialize_periodic_consumer(
                 periodic_state.environment(),
                 netlist,
-                source_path,
                 dependencies,
-                context.limits,
-                abort,
+                context,
             )?;
             svc_runner::run_pnoise_analysis_on_materialized_with_context(
                 &circuit,
@@ -1147,14 +1132,8 @@ fn run_hbstb(
         ))
     })?;
     let data = super::run_abort_aware_service(abort, || {
-        let circuit = materialize_periodic_consumer(
-            hb_state.environment(),
-            netlist,
-            context.source_path,
-            dependencies,
-            context.limits,
-            abort,
-        )?;
+        let circuit =
+            materialize_periodic_consumer(hb_state.environment(), netlist, dependencies, context)?;
         svc_runner::run_stb_analysis_from_hb_on_materialized(
             &circuit,
             config,
@@ -1186,10 +1165,8 @@ fn run_pstb(
         let circuit = materialize_periodic_consumer(
             periodic_state.environment(),
             netlist,
-            context.source_path,
             dependencies,
-            context.limits,
-            abort,
+            context,
         )?;
         svc_runner::run_stb_analysis_from_pss_on_materialized(
             &circuit,

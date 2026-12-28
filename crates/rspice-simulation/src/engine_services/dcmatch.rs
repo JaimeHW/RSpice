@@ -98,6 +98,7 @@ fn studio_card(
     let carrier = format!("RSpice DC mismatch card\n{}\n.end\n", card_line.trim());
     let context = super::ServiceContext {
         source_path: None,
+        step_point: None,
         ..context
     };
     let parsed = context.parse(&carrier).map_err(|error| {

@@ -23,6 +23,9 @@ pub struct ServiceContext<'a> {
     /// resolves relative HDL file paths against its deck directory. `None`
     /// gives each engine its own record and the working directory.
     pub hdl: Option<&'a rspice_core::config::HdlRunConfig>,
+    /// The point of the deck's own sweep the call solves: the deck it reads
+    /// is then that point's circuit. `None` solves the deck as it stands.
+    pub step_point: Option<usize>,
 }
 
 impl<'a> ServiceContext<'a> {
@@ -34,16 +37,35 @@ impl<'a> ServiceContext<'a> {
             limits: ResourceLimits::default(),
             abort,
             hdl: None,
+            step_point: None,
         }
     }
 
     pub(crate) fn parse(self, source: &str) -> ServiceRunResult<Netlist> {
-        crate::netlist_preparation::parse_runner_netlist_with_resource_limits_and_abort(
-            source,
-            self.source_path,
-            self.limits,
-            self.abort,
-        )
+        let netlist =
+            crate::netlist_preparation::parse_runner_netlist_with_resource_limits_and_abort(
+                source,
+                self.source_path,
+                self.limits,
+                self.abort,
+            )?;
+        let Some(index) = self.step_point else {
+            return Ok(netlist);
+        };
+        let engine =
+            rspice_core::engine::Engine::try_new_with_resolved_config(self.engine_config(&netlist))
+                .map_err(|error| {
+                    super::ServiceRunError::from_core(
+                        INVALID_SETTINGS,
+                        rspice_core::SimulationError::from(error),
+                    )
+                })?;
+        crate::deck_family::step_point(&engine, &netlist, index, self.abort).map_err(|error| {
+            match error {
+                crate::error::SimulationError::Aborted => super::ServiceRunError::Aborted,
+                error => super::ServiceRunError::Failure(error.sentence()),
+            }
+        })
     }
 
     /// Parse `source` for a run around `bias`.

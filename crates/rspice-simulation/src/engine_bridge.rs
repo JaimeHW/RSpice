@@ -310,10 +310,15 @@ impl EngineBridge {
         table_name: &str,
         frequencies: Vec<f64>,
         table_options: &rspice_simulation_contract::config::AcDataTableOptions,
+        step_point: Option<usize>,
         abort_flag: &dyn rspice_core::abort_signal::AbortSignal,
     ) -> Result<SimulationResult, SimulationError> {
         let netlist =
             self.parse_netlist_with_abort_and_source_path(netlist_str, source_path, abort_flag)?;
+        if let Some(index) = step_point {
+            let (bridge, point) = self.at_step_point(&netlist, index, abort_flag)?;
+            return bridge.run_ac_data(&point, table_name, frequencies, table_options, abort_flag);
+        }
         self.run_ac_data(&netlist, table_name, frequencies, table_options, abort_flag)
     }
 

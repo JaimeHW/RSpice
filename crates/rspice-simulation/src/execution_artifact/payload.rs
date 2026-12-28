@@ -605,31 +605,14 @@ impl PeriodicOperatingEnvironment {
         }
     }
 
-    pub fn materialize(
-        &self,
-        source: &str,
-        source_path: Option<&std::path::Path>,
-        dependencies: &ResolvedExecutionDependencies,
-        abort: &dyn rspice_core::abort_signal::AbortSignal,
-    ) -> crate::error::ServiceRunResult<rspice_core::Netlist> {
-        self.materialize_with_resource_limits(
-            source,
-            source_path,
-            dependencies,
-            rspice_core::ResourceLimits::default(),
-            abort,
-        )
-    }
-
     /// Apply the authenticated operating environment under the consumer's
-    /// explicit source policy, including temperature-dependent reparsing.
-    pub fn materialize_with_resource_limits(
+    /// explicit source policy, including temperature-dependent reparsing, at
+    /// the point of the deck's sweep `context` solves.
+    pub(crate) fn materialize(
         &self,
         source: &str,
-        source_path: Option<&std::path::Path>,
         dependencies: &ResolvedExecutionDependencies,
-        limits: rspice_core::ResourceLimits,
-        abort: &dyn rspice_core::abort_signal::AbortSignal,
+        context: crate::engine_services::ServiceContext<'_>,
     ) -> crate::error::ServiceRunResult<rspice_core::Netlist> {
         use crate::error as services;
         self.validate()
@@ -641,15 +624,9 @@ impl PeriodicOperatingEnvironment {
             crate::netlist_preparation::source_with_run_temperature_with_abort(
                 source,
                 self.temperature_celsius,
-                abort,
+                context.abort,
             )?;
-        let mut circuit =
-            crate::netlist_preparation::parse_runner_netlist_with_resource_limits_and_abort(
-                &temperature_source,
-                source_path,
-                limits,
-                abort,
-            )?;
+        let mut circuit = context.parse(&temperature_source)?;
         circuit.source_text = Some(source.to_owned());
         if let (Some(supply), Some(nominal)) = (self.supply_voltage, self.nominal_supply_voltage) {
             crate::netlist_preparation::apply_voltage_corner(
@@ -657,10 +634,13 @@ impl PeriodicOperatingEnvironment {
                 supply,
                 nominal,
                 &self.supply_source_names,
-                abort,
+                context.abort,
             )?;
         }
-        circuit.options.temp = Some(self.temperature_celsius);
+        // A point of the deck's own sweep is at the temperature it takes.
+        if context.step_point.is_none() {
+            circuit.options.temp = Some(self.temperature_celsius);
+        }
         Ok(circuit)
     }
 }
@@ -784,29 +764,17 @@ pub struct PeriodicStateArtifact {
 }
 
 /// Parse a consumer analysis's deck under the operating environment its periodic
-/// dependency retained, or as authored when the dependency retained none.
+/// dependency retained, or as authored when the dependency retained none, at the
+/// point of the deck's sweep `context` solves.
 pub(crate) fn materialize_periodic_consumer(
     environment: Option<&PeriodicOperatingEnvironment>,
     source: &str,
-    source_path: Option<&std::path::Path>,
     dependencies: &ResolvedExecutionDependencies,
-    limits: rspice_core::ResourceLimits,
-    abort: &dyn rspice_core::abort_signal::AbortSignal,
+    context: crate::engine_services::ServiceContext<'_>,
 ) -> crate::error::ServiceRunResult<rspice_core::Netlist> {
     match environment {
-        Some(environment) => environment.materialize_with_resource_limits(
-            source,
-            source_path,
-            dependencies,
-            limits,
-            abort,
-        ),
-        None => crate::netlist_preparation::parse_runner_netlist_with_resource_limits_and_abort(
-            source,
-            source_path,
-            limits,
-            abort,
-        ),
+        Some(environment) => environment.materialize(source, dependencies, context),
+        None => context.parse(source),
     }
 }
 

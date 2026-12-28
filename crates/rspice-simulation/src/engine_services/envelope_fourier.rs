@@ -1740,6 +1740,7 @@ C1 out 0 1n
                     limits,
                     abort: &NoAbort,
                     hdl: None,
+                    step_point: None,
                 },
             )
             .expect_err("it does not fit")
@@ -1844,6 +1845,7 @@ C1 out 0 1n
                     limits,
                     abort: &NoAbort,
                     hdl: None,
+                    step_point: None,
                 },
             )
         };

@@ -882,11 +882,16 @@ fn manual_deck_mc_and_step_are_runnable_specs() {
         )
         .expect("manual deck queue");
 
-    assert_eq!(queue.len(), 2);
-    assert!(matches!(queue[0].spec, AnalysisSpec::Parametric));
-    assert!(queue[0].config.is_none());
-    assert!(matches!(queue[1].spec, AnalysisSpec::MonteCarlo { .. }));
-    assert!(queue[1].config.is_none());
+    // The study runs at each point, as `rspice run` solves the whole deck there.
+    assert_eq!(queue.len(), 3);
+    for (index, task) in queue.iter().enumerate() {
+        assert!(matches!(task.spec, AnalysisSpec::MonteCarlo { .. }));
+        assert!(task.config.is_none());
+        assert_eq!(
+            task.spec_options.member,
+            Some(FamilyMember::StepPoint { index })
+        );
+    }
 }
 
 #[test]
@@ -948,17 +953,85 @@ fn manual_deck_tf_preserves_branch_current_probe() {
     ));
 }
 
+/// Two steps have no one axis to keep a value along, so the operating point
+/// is solved whole at each point of their cross product.
 #[test]
-fn manual_deck_rejects_multiple_step_commands() {
-    let err = build_manual_deck_queue(
+fn nested_steps_solve_the_operating_point_at_each_point() {
+    let queue = build_manual_deck_queue(
             "deck\n.param rload=1k cload=1p\nV1 out 0 1\nR1 out 0 {rload}\nC1 out 0 {cload}\n.step param rload 1k 2k 1k\n.step param cload 1p 2p 1p\n.end\n",
         )
-        .expect_err("multiple step commands should be diagnosed");
+        .expect("nested steps are planned");
 
-    assert!(
-        err.iter().any(|message| message.contains("one .step")),
-        "expected duplicate .step diagnostic, got {err:?}"
-    );
+    assert_eq!(queue.len(), 4);
+    for (index, task) in queue.iter().enumerate() {
+        assert!(matches!(
+            task.spec,
+            AnalysisSpec::LegacyDcOp | AnalysisSpec::DcOp { .. }
+        ));
+        assert_eq!(
+            task.spec_options.member,
+            Some(FamilyMember::StepPoint { index })
+        );
+    }
+}
+
+/// One `.TEMP` value is the temperature of the whole deck, so the deck's
+/// analyses are queued as they stand.
+#[test]
+fn one_temperature_steps_nothing() {
+    for cards in [
+        ".temp 85\n.op\n.tran 10u 1m",
+        ".noise V(out) V1 dec 10 1 1meg\n.temp 85",
+        ".temp 85\n.mc 8 seed 7 dist uniform spread 0.05",
+    ] {
+        let deck = "deck\n.param r=1k\nV1 in 0 DC 1 AC 1\nR1 in out {r}\nC1 out 0 1n\n";
+        let queue = build_manual_deck_queue(&format!("{deck}{cards}\n.end\n"))
+            .unwrap_or_else(|error| panic!("{cards}: {error:?}"));
+        assert_eq!(queue.len(), cards.lines().count() - 1, "{cards}");
+        for task in &queue {
+            assert!(!matches!(task.spec, AnalysisSpec::Parametric), "{cards}");
+            assert!(task.spec_options.is_empty(), "{cards}");
+        }
+    }
+}
+
+/// Every analysis of a stepped deck runs at each point, and one read off
+/// another reads that of its own point.
+#[test]
+fn every_analysis_of_a_stepped_deck_runs_at_each_point() {
+    let circuit =
+        "deck\n.param r=1k\nV1 in 0 DC 1 AC 1 SIN(0 1 1meg)\nR1 in out {r}\nC1 out 0 1n\n";
+    for steps in [".step param r list 1k 2k 3k", ".temp 0 27 85"] {
+        let deck = format!(
+            "{circuit}{steps}\n.op\n.dc V1 0 1 0.5\n.ac dec 10 1 1meg\n.noise V(out) V1 dec 10 1 1meg\n\
+             .tf V(out) V1\n.sens V(out)\n.pz in 0 out 0 vol pz\n.tran 10n 4u\n.four 1meg V(out)\n\
+             .fft V(out) np=64\n.end\n"
+        );
+        let queue = build_manual_deck_queue(&deck).unwrap_or_else(|error| panic!("{error:?}"));
+        // The operating point alone keeps one value per point.
+        assert!(matches!(queue[0].spec, AnalysisSpec::Parametric), "{steps}");
+        assert_eq!(queue.len(), 1 + 9 * 3, "{steps}: {queue:?}");
+        let tasks = crate::execution::prepare_manual_tasks(
+            rspice_vocabulary::product::ContentDigest::from_bytes([7; 32]),
+            rspice_vocabulary::product::ObjectRevision::INITIAL,
+            queue,
+        )
+        .expect("the deck's tasks are prepared");
+        let member =
+            |task: &crate::execution::PreparedTask| task.queued_analysis().spec_options.member;
+        let mut readers = 0;
+        for task in &tasks {
+            for producer in task.dependencies() {
+                let producer = tasks
+                    .iter()
+                    .find(|task| task.instance_id() == *producer)
+                    .expect("its producer is a task of the run");
+                assert_eq!(member(task), member(producer), "{steps}");
+                readers += 1;
+            }
+        }
+        assert_eq!(readers, 6, "a Fourier and an FFT at each point");
+    }
 }
 
 #[test]
@@ -976,7 +1049,6 @@ fn manual_deck_rejects_multiple_monte_carlo_commands() {
 
 #[test]
 fn manual_deck_step_temp_of_a_transient_runs_one_transient_per_temperature() {
-    use crate::execution_options::FamilyMember;
     let queue = build_manual_deck_queue(
             "deck\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 1k\n.tran 1n 10n\n.step temp list 0 25 125\n.end\n",
         )
@@ -1013,7 +1085,6 @@ fn manual_deck_temp_list_uses_paired_op_base_analysis() {
 
 #[test]
 fn manual_deck_parameter_step_of_a_transient_runs_one_transient_per_point() {
-    use crate::execution_options::FamilyMember;
     let queue = build_manual_deck_queue(
             "deck\n.param rload=1k\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 {rload}\n.tran 1n 10n\n.step param rload 1k 2k 1k\n.end\n",
         )
@@ -1032,7 +1103,6 @@ fn manual_deck_parameter_step_of_a_transient_runs_one_transient_per_point() {
 
 #[test]
 fn manual_deck_step_of_a_swept_analysis_runs_one_analysis_per_point() {
-    use crate::execution_options::FamilyMember;
     let deck = |cards: &str| {
         format!(
             "deck\n.param r=1k c=1n\nV1 in 0 DC 1 AC 1\nR1 in out {{r}}\nC1 out 0 {{c}}\n{cards}\n.end\n"
@@ -1094,33 +1164,6 @@ fn manual_deck_step_of_a_swept_analysis_runs_one_analysis_per_point() {
 }
 
 #[test]
-fn manual_deck_step_family_refusals_name_the_card() {
-    let refused = |cards: &str| {
-        build_manual_deck_queue(
-            &format!("deck\n.param r=1k\nV1 in 0 DC 1 AC 1\nR1 in out {{r}}\nC1 out 0 1n\nM1 out in 0 0 nm\n.model nm nmos level=1\n{cards}\n.end\n"),
-        )
-        .expect_err("refused")
-        .join("\n")
-    };
-    let two = refused(".step param r list 1k 2k\n.dc V1 0 1 0.5\n.ac dec 10 1 1meg");
-    assert!(
-        two.contains("one analysis per point, and the deck states .dc, .ac"),
-        "{two}"
-    );
-    // A card at a transient state needs its transient, so it is never alone.
-    let state = refused(".step param r list 1k 2k\n.tran 1n 10n\n.ac dec 10 1 1meg ACTIMES=5n");
-    assert!(
-        state.contains("one analysis per point, and the deck states .tran, .ac"),
-        "{state}"
-    );
-    let unsupported = refused(".step param r list 1k 2k\n.tf V(out) V1");
-    assert!(
-        unsupported.contains("unsupported analysis .tf"),
-        "{unsupported}"
-    );
-}
-
-#[test]
 fn manual_deck_monte_carlo_of_a_transient_runs_one_transient_per_trial() {
     use crate::execution_options::FamilyMember;
     let deck = "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 {r}\n.op\n.mc 3 seed 9\n.tran 1n 10n\n.end\n";
@@ -1173,15 +1216,8 @@ fn manual_deck_transient_family_refusals_name_the_conflict() {
         "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 1\nR1 out 0 {r}\n.mc 3\n.step param r list 1k 2k\n.tran 1n 10n\n.end\n",
     );
     assert!(
-        both.contains("both a Monte Carlo study (.mc) and a .step sweep"),
+        both.contains("both a Monte Carlo study (.mc) and a .step or .temp sweep"),
         "{both}"
-    );
-    let fourier = refused(
-        "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 SIN(0 1 1meg)\nR1 out 0 {r}\n.mc 3\n.tran 1n 10u\n.four 1meg V(out)\n.end\n",
-    );
-    assert!(
-        fourier.contains("would read only the first of them"),
-        "{fourier}"
     );
     let nominal =
         refused("deck\n.param r=1k\nV1 out 0 1\nR1 out 0 {r}\n.mc 3\n.tran 1n 10n\n.end\n");
@@ -1191,36 +1227,18 @@ fn manual_deck_transient_family_refusals_name_the_conflict() {
     );
 }
 
+/// A spectrum of a studied transient is read off each trial's own.
 #[test]
-fn manual_temperature_sweep_retains_nested_dc_and_full_transient_forms() {
-    let nested = build_manual_deck_queue(
-            "deck\nV1 in 0 0\nV2 bias 0 0\nR1 in bias 1k\n.dc V1 0 1 0.5 V2 0 2 1\n.temp 25 125\n.end\n",
-        )
-        .expect("nested DC temperature sweep");
-    assert!(matches!(
-        nested[0].spec_options.temp.as_ref().map(|config| &config.base_mode),
-        Some(CornerBaseMode::DcSweepNested { outer, .. })
-            if outer.len() == 1 && outer[0].source == "V2"
-    ));
-
-    let transient = build_manual_deck_queue(
-            "deck\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 1k\n.tran 1n 20n 2n 0.5n uic\n.temp 25 125\n.end\n",
-        )
-        .expect("full transient temperature sweep");
-    assert!(matches!(
-        transient[0]
-            .spec_options
-            .temp
-            .as_ref()
-            .map(|config| &config.base_mode),
-        Some(CornerBaseMode::TransientWindow {
-            start_time,
-            max_timestep: Some(max_timestep),
-            uic: true,
-            ..
-        }) if (*start_time - 2e-9).abs() < 1e-21
-            && (*max_timestep - 0.5e-9).abs() < 1e-21
-    ));
+fn a_fourier_of_a_studied_transient_runs_per_trial() {
+    let queue = build_manual_deck_queue(
+        "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 SIN(0 1 1meg)\nR1 out 0 {r}\n.op\n.mc 3\n.tran 1n 10u\n.four 1meg V(out)\n.end\n",
+    )
+    .expect("the study is planned");
+    let trials = queue
+        .iter()
+        .filter(|task| task.spec_options.member.is_some())
+        .count();
+    assert_eq!((queue.len(), trials), (7, 6), "{queue:?}");
 }
 
 #[test]

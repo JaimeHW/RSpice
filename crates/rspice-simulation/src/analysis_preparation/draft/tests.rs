@@ -137,6 +137,7 @@ fn studio_ac_data_authored_columns_and_netlist_tables_reach_results() {
             &table_name,
             frequencies,
             options,
+            None,
             &rspice_core::NoAbort,
         )
     };

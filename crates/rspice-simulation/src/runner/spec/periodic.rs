@@ -24,7 +24,6 @@ pub(super) fn run_periodic_spec(
     dependencies: &ResolvedExecutionDependencies,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
-    let source_path = context.source_path;
     let abort = context.abort;
     super::ensure_not_aborted(abort)?;
     match spec {
@@ -39,10 +38,8 @@ pub(super) fn run_periodic_spec(
                 let circuit = materialize_periodic_consumer(
                     state.environment(),
                     netlist,
-                    source_path,
                     dependencies,
-                    context.limits,
-                    abort,
+                    context,
                 )?;
                 svc_runner::run_qpnoise_analysis_from_qpss_on_materialized_with_context(
                     &circuit,
@@ -64,10 +61,8 @@ pub(super) fn run_periodic_spec(
                 let circuit = materialize_periodic_consumer(
                     state.environment(),
                     netlist,
-                    source_path,
                     dependencies,
-                    context.limits,
-                    abort,
+                    context,
                 )?;
                 svc_runner::run_qpxf_analysis_from_qpss_on_materialized_with_context(
                     &circuit,
@@ -89,10 +84,8 @@ pub(super) fn run_periodic_spec(
                 let circuit = materialize_periodic_consumer(
                     state.environment(),
                     netlist,
-                    source_path,
                     dependencies,
-                    context.limits,
-                    abort,
+                    context,
                 )?;
                 svc_runner::run_qpac_analysis_from_qpss_on_materialized_with_context(
                     &circuit,
@@ -114,10 +107,8 @@ pub(super) fn run_periodic_spec(
                 let circuit = materialize_periodic_consumer(
                     state.environment(),
                     netlist,
-                    source_path,
                     dependencies,
-                    context.limits,
-                    abort,
+                    context,
                 )?;
                 svc_runner::run_qpsp_analysis_from_qpss_on_materialized_with_context(
                     &circuit,
@@ -153,13 +144,11 @@ pub(super) fn run_periodic_spec(
             };
             let data = super::run_abort_aware_service(abort, || {
                 let circuit = match artifact {
-                    Some(artifact) => artifact.environment().materialize_with_resource_limits(
-                        netlist,
-                        source_path,
-                        dependencies,
-                        context.limits,
-                        abort,
-                    )?,
+                    Some(artifact) => {
+                        artifact
+                            .environment()
+                            .materialize(netlist, dependencies, context)?
+                    }
                     None => own_dc_solve_circuit(netlist, dependencies, context)?,
                 };
                 svc_runner::run_qpss_analysis_with_dc_seed_on_materialized_with_context(
@@ -276,14 +265,7 @@ pub(super) fn run_periodic_spec(
                 ))
             })?;
             let circuit = super::run_abort_aware_service(abort, || {
-                materialize_periodic_consumer(
-                    state.environment(),
-                    netlist,
-                    source_path,
-                    dependencies,
-                    context.limits,
-                    abort,
-                )
+                materialize_periodic_consumer(state.environment(), netlist, dependencies, context)
             })?;
             run_hb_consumer(spec, &circuit, state.operating_point(), context)
         }
@@ -443,7 +425,6 @@ fn run_psp(
     dependencies: &ResolvedExecutionDependencies,
     context: svc_runner::ServiceContext<'_>,
 ) -> Result<SimulationResult, SimulationError> {
-    let source_path = context.source_path;
     let abort = context.abort;
     let periodic_state = dependencies.periodic_state().map_err(|error| {
         SimulationError::InvalidConfig(format!(
@@ -454,10 +435,8 @@ fn run_psp(
         let circuit = materialize_periodic_consumer(
             periodic_state.environment(),
             netlist,
-            source_path,
             dependencies,
-            context.limits,
-            abort,
+            context,
         )?;
         svc_runner::run_psp_analysis_from_pss_on_materialized_with_context(
             &circuit,
@@ -1193,13 +1172,9 @@ fn run_harmonic_balance(
         .map_err(|error| SimulationError::InvalidConfig(error.to_string()))?;
     let data = super::run_abort_aware_service(abort, || {
         let circuit = match artifact {
-            Some(artifact) => artifact.environment().materialize_with_resource_limits(
-                netlist,
-                context.source_path,
-                dependencies,
-                context.limits,
-                abort,
-            )?,
+            Some(artifact) => artifact
+                .environment()
+                .materialize(netlist, dependencies, context)?,
             None => own_dc_solve_circuit(netlist, dependencies, context)?,
         };
         svc_runner::run_hb_analysis_with_dc_seed_on_materialized_with_context(
@@ -1221,14 +1196,7 @@ fn own_dc_solve_circuit(
     dependencies: &ResolvedExecutionDependencies,
     context: svc_runner::ServiceContext<'_>,
 ) -> crate::error::ServiceRunResult<rspice_core::Netlist> {
-    let mut circuit = materialize_periodic_consumer(
-        None,
-        netlist,
-        context.source_path,
-        dependencies,
-        context.limits,
-        context.abort,
-    )?;
+    let mut circuit = materialize_periodic_consumer(None, netlist, dependencies, context)?;
     circuit.source_text = Some(netlist.to_owned());
     Ok(circuit)
 }
