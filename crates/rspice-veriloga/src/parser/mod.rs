@@ -1398,7 +1398,7 @@ impl<'a> Parser<'a> {
     /// Parse a module item (declaration or statement)
     fn parse_module_item(&mut self, module: &mut Module) -> Result<(), ParseError> {
         if self.assertion_follows() || self.labeled_assertion_follows() {
-            return Err(self.unsupported_assertion("module-level or concurrent assertion"));
+            return self.parse_concurrent_assertion(module);
         }
         if self.check(TokenKind::Module) || self.check(TokenKind::Macromodule) {
             return self.refuse_nested_module(module);

@@ -234,6 +234,7 @@ impl CanonicalDigitalPlan {
             && self.processes.is_empty()
             && self.system_calls.is_empty()
             && self.delays.checks.is_empty()
+            && self.properties.is_empty()
         {
             return Ok(self);
         }
@@ -245,6 +246,9 @@ impl CanonicalDigitalPlan {
         }
         for site in &mut self.system_calls {
             site.origin = locate(site.span);
+        }
+        for property in &mut self.properties {
+            property.origin = locate(property.span);
         }
         for check in &mut self.delays.checks {
             check.origin = locate(check.span);
@@ -364,6 +368,7 @@ impl CanonicalDigitalPlan {
 
     fn validate_structure(&self) -> IrValidationResult {
         self.timing.validate().map_err(error)?;
+        super::digital_properties::validate(self).map_err(error)?;
         let mut parameter_names = HashSet::new();
         for parameter in &self.elaboration_parameters {
             if parameter.value.width() == 0

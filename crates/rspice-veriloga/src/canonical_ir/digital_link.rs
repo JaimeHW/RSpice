@@ -838,6 +838,13 @@ pub fn link_digital_plans(
             parameter.scope = DigitalScopeId(parameter.scope.0 + layout.tables.scopes);
             plan.dump_parameters.push(parameter);
         }
+        for property in &source.properties {
+            let mut property = property.clone();
+            property.scope.0 += layout.tables.scopes;
+            property.remap(&layout.map.signals);
+            relocate_span(&mut property.span, &layout.map);
+            plan.properties.push(property);
+        }
         for site in &source.system_calls {
             let mut site = site.clone();
             site.id = DigitalSystemCallId(site.id.0 + layout.tables.sites);

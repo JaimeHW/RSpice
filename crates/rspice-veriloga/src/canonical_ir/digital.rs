@@ -1851,6 +1851,9 @@ pub struct CanonicalDigitalPlan {
     /// host evaluates in the monitor region rather than at the call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub observers: Vec<DigitalObserver>,
+    /// Bounded concurrent assertions, evaluated after the active regions settle.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<super::digital_properties::DigitalProperty>,
     /// Every task and function of the design, per instance, in elaboration
     /// order. A call names its entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2636,6 +2639,11 @@ impl DigitalSourceOrigins {
             signals
                 .chain(processes)
                 .chain(calls)
+                .chain(
+                    plan.properties
+                        .iter()
+                        .map(|property| (property.span, &property.origin)),
+                )
                 .filter(|(span, _)| span.source_file_id == 0)
                 .map(|(span, origin)| (span.start, origin.clone()))
                 .collect(),

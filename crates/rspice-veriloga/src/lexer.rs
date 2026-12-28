@@ -314,6 +314,8 @@ pub enum TokenKind {
     Dot,                    // .
     Hash,                   // #
     DoubleHash,             // ##
+    OverlappedImplication,
+    NonoverlappedImplication,
     /// `::`, the class scope resolution operator of IEEE 1800-2017 section
     /// 26.3 (`p::x`). Lexed only under the SystemVerilog keyword set.
     ColonColon,
@@ -630,6 +632,8 @@ impl TokenKind {
             TokenKind::Dot => "'.'",
             TokenKind::Hash => "'#'",
             TokenKind::DoubleHash => "'##'",
+            TokenKind::OverlappedImplication => "'|->'",
+            TokenKind::NonoverlappedImplication => "'|=>'",
             TokenKind::Directive => "a compiler directive",
             TokenKind::Eof => "end of file",
             TokenKind::Error => "an invalid token",
@@ -1024,6 +1028,20 @@ impl<'a> Lexer<'a> {
                 } else {
                     TokenKind::BitAnd
                 }
+            }
+            '|' if self.keywords == crate::keyword_sets::KeywordSet::SystemVerilog2017
+                && self.source[self.pos..].starts_with("->") =>
+            {
+                self.advance();
+                self.advance();
+                TokenKind::OverlappedImplication
+            }
+            '|' if self.keywords == crate::keyword_sets::KeywordSet::SystemVerilog2017
+                && self.source[self.pos..].starts_with("=>") =>
+            {
+                self.advance();
+                self.advance();
+                TokenKind::NonoverlappedImplication
             }
             '|' => {
                 if self.peek_char() == Some('|') {

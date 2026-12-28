@@ -325,6 +325,11 @@ impl Parser<'_> {
             TokenKind::Specify => {
                 return Err(self.unsupported_current("generate block item"));
             }
+            _ if self.assertion_follows() || self.labeled_assertion_follows() => {
+                return Err(
+                    self.unsupported_current("concurrent assertion inside a generate block")
+                );
+            }
             _ if self.check_identifier_text("specparam") => {
                 return Err(self.unsupported_current("generate block item"));
             }

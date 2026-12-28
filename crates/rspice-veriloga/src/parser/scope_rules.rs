@@ -22,6 +22,25 @@ pub(super) fn reject_block_name_collisions(module: &Module) -> Result<(), ParseE
     if generated.is_empty() && !sv {
         return Ok(());
     }
+    let names = || {
+        let mut declared = module.declared_names();
+        declared.extend(module.digital_routines.iter().map(|r| r.name.clone()));
+        declared.extend(module.typedefs.iter().map(|t| t.name.clone()));
+        declared
+    };
+    let mut labels = None;
+    for property in &module.properties {
+        if let Some(label) = &property.label
+            && (generated.contains(label)
+                || !labels.get_or_insert_with(names).insert(label.clone()))
+        {
+            return Err(ParseError::expected(
+                "a unique assertion label in this scope",
+                format!("duplicate declaration of `{label}`"),
+                property.span,
+            ));
+        }
+    }
     let mut pending = Vec::new();
     let mut nested = Vec::new();
     check_blocks(
@@ -30,12 +49,7 @@ pub(super) fn reject_block_name_collisions(module: &Module) -> Result<(), ParseE
         &mut nested,
         sv,
         &generated,
-        || {
-            let mut declared = module.declared_names();
-            declared.extend(module.digital_routines.iter().map(|r| r.name.clone()));
-            declared.extend(module.typedefs.iter().map(|t| t.name.clone()));
-            declared
-        },
+        || labels.clone().unwrap_or_else(names),
     )?;
     if sv {
         let generated = HashSet::new();

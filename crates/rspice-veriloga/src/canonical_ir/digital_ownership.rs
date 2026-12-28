@@ -687,6 +687,14 @@ pub(super) fn validate(plan: &CanonicalDigitalPlan) -> IrValidationResult {
     for process in &plan.processes {
         writers.walk(Writer::process(process), &process.function)?;
     }
+    for property in &plan.properties {
+        if let super::digital_properties::PropertyFailure::Assign(id, _) = property.failure {
+            writers.claim(
+                WritePrefix::whole(plan, id),
+                Writer::ordinary("assertion action", property.span),
+            );
+        }
+    }
     for check in &plan.delays.checks {
         if let Some(signal) = check.notifier {
             writers.claim(

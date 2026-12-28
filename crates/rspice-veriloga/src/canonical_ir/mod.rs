@@ -37,6 +37,7 @@ pub mod digital_link;
 pub mod digital_lower;
 mod digital_ownership;
 pub mod digital_progress;
+pub mod digital_properties;
 mod digital_sensitivity;
 mod digital_validate;
 pub mod digital_value;

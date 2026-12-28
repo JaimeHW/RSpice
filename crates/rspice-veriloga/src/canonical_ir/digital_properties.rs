@@ -1,0 +1,178 @@
+//! Bounded, single-clock concurrent assertions. Signal references in the
+//! operand programs name the same elaborated storage as ordinary RTL.
+use super::diagnostic::SourceSpanRef;
+use super::digital::{CanonicalDigitalPlan, DigitalEdge, DigitalScopeId, DigitalSourceLine};
+use super::ids::DigitalSignalId;
+use serde::{Deserialize, Serialize};
+use smol_str::SmolStr;
+
+pub const MAX_OPERATIONS: usize = 128;
+/// Upper bound on the sum of simultaneously live attempts and sampled
+/// values, counting duplicate operands separately before runtime sharing.
+const MAX_CELLS: usize = 1 << 20;
+
+pub(super) fn validate(plan: &CanonicalDigitalPlan) -> Result<(), &'static str> {
+    let mut remaining = MAX_CELLS;
+    for property in &plan.properties {
+        property.validate(plan)?;
+        let reads = property
+            .antecedent
+            .iter()
+            .chain(&property.consequent)
+            .map(|op| match op {
+                PropertyOp::Read(_, sample) => sample.history(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        let cells = 1 + usize::from(property.window.1) + reads;
+        remaining = remaining
+            .checked_sub(cells)
+            .ok_or("assertion history and delay windows exceed 1048576 cells")?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Sample {
+    Current,
+    Past(u16),
+    Rose,
+    Fell,
+    Stable,
+}
+
+impl Sample {
+    pub fn history(self) -> usize {
+        match self {
+            Self::Current => 0,
+            Self::Past(n) => usize::from(n),
+            Self::Rose | Self::Fell | Self::Stable => 1,
+        }
+    }
+}
+
+/// Postfix operations on one-bit integral operands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropertyOp {
+    Read(DigitalSignalId, Sample),
+    Constant(bool),
+    Not,
+    And,
+    Or,
+    Equal,
+    CaseEqual,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PropertyFailure {
+    Error(SmolStr),
+    Assign(DigitalSignalId, bool),
+    Silent,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigitalProperty {
+    pub scope: DigitalScopeId,
+    pub label: Option<SmolStr>,
+    pub clock: DigitalSignalId,
+    pub edge: DigitalEdge,
+    /// A live one-bit signal and the value that disables the property.
+    pub disable: Option<(DigitalSignalId, bool)>,
+    /// Empty for a direct assertion with no implication.
+    pub antecedent: Vec<PropertyOp>,
+    pub consequent: Vec<PropertyOp>,
+    pub window: (u16, u16),
+    pub failure: PropertyFailure,
+    pub span: SourceSpanRef,
+    pub origin: Option<DigitalSourceLine>,
+}
+
+impl DigitalProperty {
+    pub(crate) fn remap(&mut self, signals: &[DigitalSignalId]) {
+        let update = |id: &mut DigitalSignalId| *id = signals[usize::from(*id)];
+        update(&mut self.clock);
+        if let Some((id, _)) = &mut self.disable {
+            update(id)
+        }
+        for op in self.antecedent.iter_mut().chain(&mut self.consequent) {
+            if let PropertyOp::Read(id, _) = op {
+                update(id)
+            }
+        }
+        if let PropertyFailure::Assign(id, _) = &mut self.failure {
+            update(id)
+        }
+    }
+
+    pub(crate) fn validate(&self, plan: &CanonicalDigitalPlan) -> Result<(), &'static str> {
+        let signal = |id| {
+            plan.signal(id)
+                .filter(|s| {
+                    !s.kind.is_real()
+                        && s.width == 1
+                        && !s.event
+                        && s.local.is_none()
+                        && s.sv_layout.is_none()
+                })
+                .ok_or("assertion requires a single-bit integral signal")
+        };
+        signal(self.clock)?;
+        if let Some((id, _)) = self.disable {
+            signal(id)?;
+        }
+        if let PropertyFailure::Assign(id, _) = self.failure {
+            let s = signal(id)?;
+            if !s.procedurally_assignable || s.input_variable {
+                return Err("assertion assignment needs a writable variable");
+            }
+        }
+        let (low, high) = self.window;
+        if low > high
+            || high > crate::ast::MAX_PROPERTY_DELAY
+            || (self.antecedent.is_empty() && high != 0)
+            || self.scope.0 as usize >= plan.scopes.len()
+        {
+            return Err("invalid assertion scope or delay window");
+        }
+        if self.consequent.is_empty() {
+            return Err("assertion requires a consequent");
+        }
+        for ops in [&self.antecedent, &self.consequent] {
+            if ops.is_empty() {
+                continue;
+            }
+            if ops.len() > MAX_OPERATIONS {
+                return Err("assertion operand program is too large");
+            }
+            let mut depth = 0usize;
+            for op in ops {
+                match *op {
+                    PropertyOp::Read(id, sample) => {
+                        signal(id)?;
+                        if matches!(sample, Sample::Past(0))
+                            || sample.history() > usize::from(crate::ast::MAX_PROPERTY_DELAY)
+                        {
+                            return Err("invalid assertion history depth");
+                        }
+                        depth += 1;
+                    }
+                    PropertyOp::Constant(_) => depth += 1,
+                    PropertyOp::Not if depth > 0 => {}
+                    PropertyOp::And
+                    | PropertyOp::Or
+                    | PropertyOp::Equal
+                    | PropertyOp::CaseEqual
+                        if depth >= 2 =>
+                    {
+                        depth -= 1
+                    }
+                    _ => return Err("missing assertion operand"),
+                }
+            }
+            if depth != 1 {
+                return Err("invalid assertion operand stack");
+            }
+        }
+        Ok(())
+    }
+}

@@ -1,4 +1,4 @@
-//! IEEE 1800-2017 section 16.3. Simple immediate assertions run in the
+//! IEEE 1800-2017 sections 16.3 and 16.5. Simple immediate assertions run in the
 //! current process. Reuse normal condition truth, action scheduling,
 //! and the existing source-mapped severity task for implicit failures.
 use super::*;
@@ -31,6 +31,133 @@ impl Parser<'_> {
             },
             self.current_span(),
         )
+    }
+
+    fn property_error(&self, reason: &str) -> ParseError {
+        ParseError::new(
+            ParseErrorKind::UnsupportedConstruct {
+                context: "single-clock concurrent assertion".into(),
+                found: reason.into(),
+            },
+            self.current_span(),
+        )
+    }
+
+    fn property_delay(&mut self) -> Result<u16, ParseError> {
+        if self.check(TokenKind::IntegerLiteral)
+            && let Some(text) = self.current().text.as_deref()
+            && let Ok(delay) = text.replace('_', "").parse::<u16>()
+            && delay <= crate::ast::MAX_PROPERTY_DELAY
+        {
+            self.advance();
+            return Ok(delay);
+        }
+        Err(self.property_error("expected a finite decimal delay in 0..=4096"))
+    }
+
+    pub(super) fn parse_concurrent_assertion(
+        &mut self,
+        module: &mut Module,
+    ) -> Result<(), ParseError> {
+        let start = self.current_span();
+        let label = if self.labeled_assertion_follows() {
+            let name = self.expect_identifier("assertion label")?;
+            self.expect(TokenKind::Colon)?;
+            Some(name.into())
+        } else {
+            None
+        };
+        if self.current().text.as_deref() != Some("assert") {
+            return Err(self.property_error("only assert property is supported at module scope"));
+        }
+        self.advance();
+        if !self.check(TokenKind::SvReserved) || self.current().text.as_deref() != Some("property")
+        {
+            return Err(self.property_error("expected property at module scope"));
+        }
+        self.advance();
+        self.expect(TokenKind::LParen)?;
+        if !self.match_token(TokenKind::At) {
+            return Err(self.property_error("expected one explicit clock"));
+        }
+        self.expect(TokenKind::LParen)?;
+        let edge = if self.match_token(TokenKind::Posedge) {
+            EdgeKind::Posedge
+        } else if self.match_token(TokenKind::Negedge) {
+            EdgeKind::Negedge
+        } else {
+            return Err(self.property_error("expected posedge or negedge"));
+        };
+        let clock = Identifier {
+            span: self.current_span(),
+            name: self.expect_identifier("property clock")?.into(),
+        };
+        self.expect(TokenKind::RParen)?;
+        let disable = if self.match_token(TokenKind::Disable) {
+            if !self.check(TokenKind::SvReserved) || self.current().text.as_deref() != Some("iff") {
+                return Err(self.property_error("expected iff after disable"));
+            }
+            self.advance();
+            self.expect(TokenKind::LParen)?;
+            let expr = self.parse_expression()?;
+            self.expect(TokenKind::RParen)?;
+            Some(expr)
+        } else {
+            None
+        };
+        let first = self.parse_expression()?;
+        let (antecedent, window, consequent) = if matches!(
+            self.current().kind,
+            TokenKind::OverlappedImplication | TokenKind::NonoverlappedImplication
+        ) {
+            let offset = u16::from(self.check(TokenKind::NonoverlappedImplication));
+            self.advance();
+            let (min, max) = if !self.match_token(TokenKind::DoubleHash) {
+                (0, 0)
+            } else if self.match_token(TokenKind::LBracket) {
+                let min = self.property_delay()?;
+                self.expect(TokenKind::Colon)?;
+                let max = self.property_delay()?;
+                if min > max {
+                    return Err(self.property_error("reversed clock delay range"));
+                }
+                self.expect(TokenKind::RBracket)?;
+                (min, max)
+            } else {
+                let delay = self.property_delay()?;
+                (delay, delay)
+            };
+            if max + offset > crate::ast::MAX_PROPERTY_DELAY {
+                return Err(self.property_error("combined delay exceeds 4096 clock ticks"));
+            }
+            (
+                Some(first),
+                (min + offset, max + offset),
+                self.parse_expression()?,
+            )
+        } else {
+            (None, (0, 0), first)
+        };
+        self.expect(TokenKind::RParen)?;
+        let failure = if self.match_token(TokenKind::Else) {
+            Some(self.parse_digital_statement()?)
+        } else if self.match_token(TokenKind::Semicolon) {
+            None
+        } else {
+            return Err(self.property_error("only failure actions are supported"));
+        };
+        module.properties.push(crate::ast::ConcurrentAssertion {
+            label,
+            clock,
+            edge,
+            disable,
+            antecedent,
+            consequent,
+            window,
+            failure,
+            span: start.extend(self.previous_span()),
+        });
+        Ok(())
     }
 
     pub(super) fn parse_assertion(&mut self) -> Result<DigitalStatement, ParseError> {

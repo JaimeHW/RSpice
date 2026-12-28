@@ -100,6 +100,7 @@ mod indexed_updates;
 mod local_arrays;
 mod local_storage;
 mod overrides;
+mod properties;
 mod qualified;
 mod real_resolvers;
 pub(crate) use real_resolvers::matches_resolver_type;
@@ -917,6 +918,7 @@ fn lower_with_analog_variables(
     // its own scope and constants.
     let mut paths = Vec::new();
     let mut timing_checks = Vec::new();
+    let mut properties = Vec::new();
     let mut timing_sites = Vec::new();
     let frames = std::iter::once((
         (&digital.paths, &digital.timing_checks, ""),
@@ -950,6 +952,17 @@ fn lower_with_analog_variables(
         // Translate frame numbers to module scopes after generate scopes
         // have been inserted into the hierarchy below.
         let owner = DigitalScopeId(frame as u32);
+        let declarations = if frame == 0 {
+            &digital.properties
+        } else {
+            &digital.instances[frame - 1].properties
+        };
+        for declaration in declarations {
+            properties.push(
+                properties::lower(declaration, owner, scope, &signals)
+                    .map_err(|diagnostic| vec![diagnostic])?,
+            );
+        }
         if frame != 0 {
             for (pin, parent, direction) in &digital.instances[frame - 1].sdf_pins {
                 let (Some(&source), Some(&local)) = (
@@ -1994,6 +2007,7 @@ fn lower_with_analog_variables(
         scopes: calls.scopes,
         system_calls: calls.sites,
         observers: calls.observers,
+        properties,
         routines: plan_routines,
         overrides: calls.overrides,
         analog_event_expressions,

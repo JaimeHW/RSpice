@@ -512,6 +512,7 @@ pub struct Module {
     /// The timing checks of its `specify` blocks (section 15), in
     /// declaration order.
     pub timing_checks: Vec<SpecifyTimingCheck>,
+    pub(crate) properties: Vec<ConcurrentAssertion>,
     /// Discrete-domain variable declarations (`reg`), in declaration order
     pub digital_variables: Vec<DigitalVariableDecl>,
     /// Continuous assignments (`assign`), in declaration order
@@ -759,6 +760,7 @@ impl Module {
             && self.analog_initial.is_none()
             && self.analog_final.is_none())
             || !self.timing_checks.is_empty()
+            || !self.properties.is_empty()
             || !self.digital_nets.is_empty()
             || !self.digital_variables.is_empty()
             || !self.continuous_assigns.is_empty()
@@ -803,6 +805,7 @@ impl Module {
             specify_pulse_limits: Vec::new(),
             specify_pulse_styles: Vec::new(),
             timing_checks: Vec::new(),
+            properties: Vec::new(),
             digital_variables: Vec::new(),
             continuous_assigns: Vec::new(),
             gate_arrays: Vec::new(),
@@ -4319,6 +4322,23 @@ pub struct EventTerm {
 pub enum EdgeKind {
     Posedge,
     Negedge,
+}
+
+pub(crate) const MAX_PROPERTY_DELAY: u16 = 4096;
+
+/// A single-clock concurrent assertion. Delay bounds count clock ticks
+/// from the start of each attempt, including any non-overlap offset.
+#[derive(Debug, Clone)]
+pub(crate) struct ConcurrentAssertion {
+    pub label: Option<SmolStr>,
+    pub clock: Identifier,
+    pub edge: EdgeKind,
+    pub disable: Option<Expression>,
+    pub antecedent: Option<Expression>,
+    pub consequent: Expression,
+    pub window: (u16, u16),
+    pub failure: Option<DigitalStatement>,
+    pub span: Span,
 }
 
 impl EdgeKind {

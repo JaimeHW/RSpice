@@ -886,6 +886,7 @@ impl DigitalElaborator<'_> {
             bit_aliases,
             paths: child.digital.paths.clone(),
             timing_checks: child.digital.timing_checks.clone(),
+            properties: child.digital.properties.clone(),
             constants: child.digital.constants.clone(),
             span: instance.span,
         });
