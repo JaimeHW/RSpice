@@ -143,17 +143,18 @@ fn a_cancelled_save_copying_its_results_leaves_the_project_file_and_its_unsaved_
     std::fs::remove_dir_all(&folder).unwrap();
     let mut reopened = AppState::default();
     assert!(reopened.load_project_from_path(&file));
-    let missing = format!(
-        "The results of {label} (its results store {digest}.rsr is missing: it was deleted or \
-         moved outside RSpice) cannot be read."
+    let refused = format!("The results of {label} cannot be read.");
+    let cause = format!(
+        "{label}: its results store {digest}.rsr is missing: it was deleted or moved outside \
+         RSpice."
     );
     assert!(
         reopened
             .model
             .log_buffer
             .entries()
-            .any(|entry| entry.message.contains(&missing)),
-        "{missing}: {:?}",
+            .any(|entry| entry.message.contains(&refused) && entry.message.contains(&cause)),
+        "{refused} {cause}: {:?}",
         reopened
             .model
             .log_buffer
