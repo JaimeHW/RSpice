@@ -9,26 +9,20 @@
 //! there. A change is one undo step, and nothing changes unless every
 //! instance accepts its new value.
 
-use std::collections::HashMap;
-
 use egui::Context;
 
 use crate::properties::PropertyEditorSchema;
-use crate::properties::property_bridge::{
-    apply_properties_to_component, collect_properties_from_component, get_primary_property_name,
-    property_value_to_string, validate_component_properties,
-};
-use crate::state::{CellViewRef, Component, ComponentType, PropertyValue};
-use crate::workbench::app::actions::property_edit::component_property_sheet;
+use crate::state::{CellViewRef, Component, ComponentType};
+use crate::workbench::app::actions::property_edit::{FieldReader, component_property_sheet};
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::schematic::instance_catalog::instance_catalog;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::workbench::app_state::parts_index::{PartUser, by_drawing};
 use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
-use rspice_design::properties::component::{
-    apply_properties_with_sheet, collect_properties_with_sheet,
-};
+use rspice_design::properties::component::get_primary_property_name;
+use rspice_design::properties::field_edit::{FieldEdit, field_text};
+use rspice_vocabulary::quantity::UiNumberLocale;
 
 /// Use the compiled contract of the selected cell, never a cached sheet
 /// from the last instance edited in the modal.
@@ -164,11 +158,6 @@ pub(crate) fn shared_fields(
     let Some(sheet) = sheets.first() else {
         return Vec::new();
     };
-    let values: Vec<HashMap<String, PropertyValue>> = components
-        .iter()
-        .zip(&sheets)
-        .map(|(component, sheet)| collect_properties_with_sheet(component, Some(sheet)))
-        .collect();
     sheet
         .iter()
         .filter(|definition| {
@@ -189,14 +178,9 @@ pub(crate) fn shared_fields(
             })
         })
         .map(|definition| {
-            let texts: Vec<String> = values
+            let texts: Vec<String> = components
                 .iter()
-                .map(|properties| {
-                    properties
-                        .get(&definition.name)
-                        .map(property_value_to_string)
-                        .unwrap_or_default()
-                })
+                .map(|component| field_text(component, &definition.name))
                 .collect();
             let common = texts
                 .iter()
@@ -211,27 +195,6 @@ pub(crate) fn shared_fields(
         .collect()
 }
 
-/// The edited text as the value a field of `current`'s type takes.
-fn retyped(current: &PropertyValue, text: &str) -> PropertyValue {
-    match current {
-        PropertyValue::String(_) => PropertyValue::String(text.to_owned()),
-        PropertyValue::Number { .. } | PropertyValue::Expression(_) => {
-            PropertyValue::Expression(text.to_owned())
-        }
-        PropertyValue::Enum { options, .. } => PropertyValue::Enum {
-            selected: text.to_owned(),
-            options: options.clone(),
-        },
-        PropertyValue::Boolean(value) => {
-            PropertyValue::Boolean(match text.trim().to_ascii_lowercase().as_str() {
-                "true" | "yes" | "on" | "1" => true,
-                "false" | "no" | "off" | "0" => false,
-                _ => *value,
-            })
-        }
-    }
-}
-
 /// What the edited fields of `fields` make of every instance in `ids`: each
 /// one as it stands and as they leave it, or which one refuses and why.
 pub(crate) fn shared_edits(
@@ -241,54 +204,27 @@ pub(crate) fn shared_edits(
     model: &Model,
     workbench: &WorkbenchSession,
 ) -> Result<Vec<(Component, Component)>, String> {
-    let edited: Vec<&SharedField> = fields.iter().filter(|field| field.edited()).collect();
-    if edited.is_empty() {
+    let typed: Vec<FieldEdit> = fields
+        .iter()
+        .filter(|field| field.edited())
+        .map(|field| FieldEdit::new(&field.key, &field.text))
+        .collect();
+    if typed.is_empty() {
         return Ok(Vec::new());
     }
-    let mut edits = Vec::new();
-    for expected in instances(model, ids) {
-        let sheet = shared_sheet(registry, model, expected)
-            .ok_or_else(|| format!("{} has no current property sheet.", expected.name))?;
-        let mut properties = collect_properties_with_sheet(expected, Some(&sheet));
-        for field in &edited {
-            let definition = sheet
-                .get(&field.key)
-                .ok_or_else(|| format!("{} no longer declares {}.", expected.name, field.key))?;
-            if expected.kind == ComponentType::CellInstance {
-                let value =
-                    crate::workbench::design::inspector::inline_instance::parameter_source_value(
-                        model,
-                        workbench,
-                        definition,
-                        &field.text,
-                    )
-                    .map_err(|error| format!("{} {}: {error}", expected.name, field.key))?;
-                match value {
-                    Some(value) => {
-                        properties.insert(field.key.clone(), value);
-                    }
-                    None => {
-                        properties.remove(&field.key);
-                    }
-                }
-                continue;
-            }
-            let current = properties
-                .get(&field.key)
-                .unwrap_or(&definition.default_value);
-            properties.insert(field.key.clone(), retyped(current, &field.text));
-        }
-        let mut candidate = expected.clone();
-        apply_properties_with_sheet(&mut candidate, &properties, Some(&sheet))
-            .map_err(|error| format!("{}: {error}", expected.name))?;
-        if let Some((field, error)) = validate_component_properties(&candidate, Some(&sheet))
-            .into_iter()
-            .next()
-        {
-            return Err(format!("{} {field}: {error}", expected.name));
-        }
-        edits.push((expected.clone(), candidate));
-    }
+    let reader = FieldReader {
+        registry,
+        locale: workbench.number_locale,
+    };
+    let edits = instances(model, ids)
+        .into_iter()
+        .map(|expected| {
+            let candidate = reader
+                .edited(model, expected, &typed)
+                .map_err(|error| format!("{}: {error}", expected.name))?;
+            Ok((expected.clone(), candidate))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
     if edits.len() != ids.len() {
         return Err("A selected instance no longer exists.".to_owned());
     }
@@ -422,7 +358,7 @@ pub(crate) fn open_choose_model_across(
             .components
             .iter()
             .map(|component| (component.id, component))
-            .collect::<HashMap<_, _>>();
+            .collect::<std::collections::HashMap<_, _>>();
         components.extend(
             group
                 .iter()
@@ -778,23 +714,19 @@ fn with_model(
     library: &str,
     chosen: &str,
 ) -> Result<Component, String> {
-    let mut properties = collect_properties_from_component(expected, registry);
-    properties.insert("model".to_owned(), PropertyValue::String(chosen.to_owned()));
-    properties.insert(
-        "model_library".to_owned(),
-        PropertyValue::String(library.to_owned()),
-    );
-    let mut candidate = expected.clone();
-    apply_properties_to_component(&mut candidate, &properties, registry)
-        .map_err(|error| format!(": {error}"))?;
-    let sheet = component_property_sheet(registry, model, &candidate);
-    match validate_component_properties(&candidate, sheet)
-        .into_iter()
-        .next()
-    {
-        Some((field, error)) => Err(format!(" {field}: {error}")),
-        None => Ok(candidate),
-    }
+    // A model's name is no number, so it reads alike however numbers are
+    // written.
+    let reader = FieldReader {
+        registry,
+        locale: UiNumberLocale::default(),
+    };
+    let edits = [
+        FieldEdit::new("model", chosen),
+        FieldEdit::new("model_library", library),
+    ];
+    reader
+        .edited(model, expected, &edits)
+        .map_err(|error| format!(": {error}"))
 }
 
 #[cfg(test)]
@@ -864,9 +796,7 @@ mod tests {
             .iter()
             .find(|component| component.id == id)
             .expect("the instance");
-        collect_properties_from_component(component, &state.design.property_registry)
-            .get(key)
-            .map(property_value_to_string)
+        Some(field_text(component, key)).filter(|text| !text.is_empty())
     }
 
     /// The keys shared by the parts with these ids, selected.

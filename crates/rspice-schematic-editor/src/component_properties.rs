@@ -20,6 +20,7 @@ pub use form::{
     section_band, source_functions,
 };
 
+use rspice_design::schematic::component::Component;
 use rspice_design::schematic::component_type::ComponentType;
 use rspice_vocabulary::property::{
     DisplayMode, PropertyDefinition, PropertySheet, PropertyType, PropertyValue,
@@ -29,6 +30,8 @@ use std::collections::{HashMap, HashSet};
 
 use crate::property_values::{editor_source_text, numeric_source_text};
 use crate::pwl_editor::PwlEditorState;
+use rspice_design::properties::component::property_value_to_string;
+use rspice_design::properties::field_edit::FieldEdit;
 use rspice_design::schematic::electronic_load;
 
 /// Editable values and lossless text for one component property sheet.
@@ -79,7 +82,7 @@ pub struct ComponentPropertyDraft {
     /// Validated field delta prepared for the host's next atomic component
     /// mutation. Kept private so unvalidated draft values can never be
     /// mistaken for an authorized commit.
-    prepared_commit: HashMap<String, PropertyValue>,
+    prepared_commit: Vec<FieldEdit>,
 
     /// PWL editor state (for PWL sources)
     pub pwl_editor: PwlEditorState,
@@ -233,24 +236,19 @@ impl ComponentPropertyDraft {
         quantity_policy: QuantityPresentationPolicy,
         number_locale: UiNumberLocale,
     ) {
-        let prior = std::mem::replace(&mut self.original_values, values);
+        self.original_values = values;
         self.values.retain(|name, _| self.modified.contains(name));
         for (name, value) in &self.original_values {
             if !self.modified.contains(name) {
                 self.values.insert(name.clone(), value.clone());
             }
         }
-        for def in sheet.iter().filter(|def| {
-            matches!(
-                def.prop_type,
-                PropertyType::Number | PropertyType::Expression
-            ) && prior.get(&def.name) != self.original_values.get(&def.name)
-        }) {
-            let value = self
+        for def in sheet.iter().filter(|def| is_numeric(def)) {
+            let text = self
                 .original_values
                 .get(&def.name)
-                .unwrap_or(&def.default_value);
-            let text = editor_source_text(def, value, quantity_policy, number_locale);
+                .map(|value| editor_source_text(def, value, quantity_policy, number_locale))
+                .unwrap_or_default();
             self.original_numeric_text_drafts
                 .insert(def.name.clone(), text.clone());
             if !self.modified.contains(&def.name) {
@@ -273,23 +271,79 @@ impl ComponentPropertyDraft {
             self.refresh_validation_summary();
             return;
         }
-        let is_modified = self
-            .original_values
-            .get(name)
-            .map(|orig| orig != &value)
-            .unwrap_or(true);
-
-        if is_modified {
-            self.modified.insert(name.to_string());
-        } else {
-            self.modified.remove(name);
-        }
-
         self.values.insert(name.to_string(), value);
+        self.track_modification(name);
         self.validation_errors.remove(name);
         self.settle_load_refusals();
         self.commit_error = None;
         self.refresh_validation_summary();
+    }
+
+    /// Mark `name` modified while its value or its text differs from what the
+    /// part holds.
+    ///
+    /// A parameter the instance never authored is absent from both maps. That
+    /// is the schema default, not an edit.
+    fn track_modification(&mut self, name: &str) {
+        let same_value = match (self.values.get(name), self.original_values.get(name)) {
+            (Some(value), Some(original)) => same_formula(value, original),
+            (value, original) => value.is_none() && original.is_none(),
+        };
+        if same_value && !self.text_differs(name) {
+            self.modified.remove(name);
+        } else {
+            self.modified.insert(name.to_owned());
+        }
+    }
+
+    /// Whether the text in a number field is not the one it opened with.
+    fn text_differs(&self, name: &str) -> bool {
+        let text = |texts: &HashMap<String, String>| {
+            texts
+                .get(name)
+                .map(|text| text.trim().to_owned())
+                .unwrap_or_default()
+        };
+        text(&self.numeric_text_drafts) != text(&self.original_numeric_text_drafts)
+    }
+
+    /// The fields the draft changes, each with what is typed in it. A field
+    /// whose text cannot be read yet stands at the last value it held.
+    ///
+    /// A part that takes another function starts empty, so every field the
+    /// draft holds is one of them.
+    pub fn edits(&self) -> Vec<FieldEdit> {
+        let whole = self.changes_kind();
+        self.values
+            .iter()
+            .filter(|(name, _)| whole || self.modified.contains(*name))
+            .map(|(name, value)| {
+                let typed = self
+                    .numeric_text_drafts
+                    .get(name)
+                    .filter(|_| {
+                        self.text_differs(name) && !self.numeric_draft_errors.contains_key(name)
+                    })
+                    .cloned()
+                    .unwrap_or_else(|| property_value_to_string(value));
+                FieldEdit::new(name, typed)
+            })
+            .collect()
+    }
+
+    /// `part` as the draft's edits find it: one that takes another function
+    /// starts with nothing set but its name.
+    pub fn edited_from(&self, part: &Component) -> Component {
+        let mut part = part.clone();
+        if self.changes_kind()
+            && let Some(kind) = self.component_type
+        {
+            part.kind = kind;
+            part.value.clear();
+            part.params.clear();
+            part.symbol_variant = None;
+        }
+        part
     }
 
     /// A load's refusals are read across its fields when Apply is pressed,
@@ -352,19 +406,7 @@ impl ComponentPropertyDraft {
             if source_changed {
                 self.validation_errors.remove(name);
             }
-            // A parameter the instance never authored is absent from both
-            // maps. That is the schema default, not an edit: treating the
-            // missing pair as a difference marked every unauthored field
-            // modified the instant the editor opened.
-            let is_modified = match (self.values.get(name), self.original_values.get(name)) {
-                (None, None) => false,
-                (value, original) => value != original,
-            };
-            if is_modified {
-                self.modified.insert(name.to_owned());
-            } else {
-                self.modified.remove(name);
-            }
+            self.track_modification(name);
         }
 
         if source_changed {
@@ -583,12 +625,7 @@ impl ComponentPropertyDraft {
             return false;
         }
 
-        for name in &self.modified {
-            if let Some(value) = self.values.get(name) {
-                self.prepared_commit.insert(name.clone(), value.clone());
-            }
-        }
-
+        self.prepared_commit = self.edits();
         if self.prepared_commit.is_empty() && !self.changes_kind() {
             self.global_error = Some("No modified properties to apply".to_owned());
             return false;
@@ -597,7 +634,7 @@ impl ComponentPropertyDraft {
     }
 
     /// Transfer the already validated field delta to the component host.
-    pub fn take_prepared_commit(&mut self) -> HashMap<String, PropertyValue> {
+    pub fn take_prepared_commit(&mut self) -> Vec<FieldEdit> {
         std::mem::take(&mut self.prepared_commit)
     }
 
@@ -680,13 +717,36 @@ impl ComponentPropertyDraft {
     }
 }
 
-/// The footer line for fields the sheet rejects: what is wrong, counted, in
-/// the words a reader would use. It used to read "2 validation error(s)".
+/// Whether `def`'s field is typed as a number or a formula.
+fn is_numeric(def: &PropertyDefinition) -> bool {
+    matches!(
+        def.prop_type,
+        PropertyType::Number | PropertyType::Expression
+    )
+}
+
+/// Whether `value` is what the part holds, a formula in braces or not.
+fn same_formula(value: &PropertyValue, held: &PropertyValue) -> bool {
+    let bare = |value: &PropertyValue| match value {
+        PropertyValue::Expression(text) => {
+            let text = text.trim();
+            let inner = text
+                .strip_prefix('{')
+                .and_then(|inner| inner.strip_suffix('}'));
+            Some(inner.unwrap_or(text).trim().to_owned())
+        }
+        _ => None,
+    };
+    value == held || bare(value).is_some_and(|value| Some(value) == bare(held))
+}
+
 /// Whether `value` is empty text: a field left empty.
 fn is_blank(value: &PropertyValue) -> bool {
     matches!(value, PropertyValue::String(text) | PropertyValue::Expression(text) if text.trim().is_empty())
 }
 
+/// The footer line for fields the sheet rejects: what is wrong, counted, in
+/// the words a reader would use.
 fn fields_need_fixing(invalid: usize) -> String {
     if invalid == 1 {
         "1 field needs fixing".to_owned()
@@ -695,7 +755,8 @@ fn fields_need_fixing(invalid: usize) -> String {
     }
 }
 
-/// The same count after a partial apply, as the second half of a sentence.
+/// Why the field cannot hold the formula it is given, if it cannot. A formula
+/// that reaches the draft is one the simulator reads, as the part stores it.
 fn validate_property_expression(
     definition: &PropertyDefinition,
     value: &PropertyValue,
@@ -718,20 +779,13 @@ fn validate_property_expression(
             Ok(())
         };
     }
-    rspice_design::properties::value::parse_expression_source(
-        definition,
-        source,
-        QuantityPresentationPolicy::default(),
-        UiNumberLocale::default(),
-    )
-    .map(drop)
+    rspice_design::properties::value::parse_stored_source(definition, source).map(drop)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rspice_design::properties::{PropertyCatalog, component::collect_properties_with_sheet};
-    use rspice_design::schematic::component::Component;
     use rspice_design_model::Point;
 
     fn numeric(value: f64) -> PropertyValue {
@@ -963,10 +1017,27 @@ mod tests {
         state.update_numeric_text_draft("gain", "2".to_owned(), None);
         state.set_value("gain", numeric(2.0));
         assert!(state.prepare_commit(&sheet));
-        assert_eq!(
-            state.take_prepared_commit().get("gain"),
-            Some(&numeric(2.0))
+        assert_eq!(state.take_prepared_commit(), [FieldEdit::new("gain", "2")]);
+    }
+
+    /// Renaming a source writes its name alone, and one level typed in it
+    /// that level: its times keep the text they were given.
+    #[test]
+    fn a_commit_writes_only_the_edited_fields() {
+        let registry = PropertyCatalog::new();
+        let kind = ComponentType::VoltageSourcePulse;
+        let sheet = registry.get(kind).unwrap();
+        let mut source = Component::new(3, kind, Point::origin()).with_name_value("V1", "0");
+        source.params = "v2=3.3 td=10n tr=1n tf=1n pw=5u per=10u".to_owned();
+        let mut draft = ComponentPropertyDraft::default();
+        draft.reset(
+            kind,
+            sheet,
+            collect_properties_with_sheet(&source, Some(sheet)),
         );
+        draft.set_value("name", PropertyValue::String("V2".to_owned()));
+        assert!(draft.prepare_commit(sheet));
+        assert_eq!(draft.take_prepared_commit(), [FieldEdit::new("name", "V2")]);
     }
 
     /// One invalid field holds back the valid one beside it, and the invalid
@@ -1131,9 +1202,6 @@ mod tests {
         draft.reset(component.kind, sheet, authored);
         draft.set_value("m", PropertyValue::Expression(String::new()));
         assert!(draft.prepare_commit(sheet), "emptied, the value is unset");
-        assert_eq!(
-            draft.take_prepared_commit().get("m"),
-            Some(&PropertyValue::Expression(String::new()))
-        );
+        assert_eq!(draft.take_prepared_commit(), [FieldEdit::new("m", "")]);
     }
 }

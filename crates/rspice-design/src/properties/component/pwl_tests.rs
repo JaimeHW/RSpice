@@ -51,26 +51,3 @@ fn a_number_field_authored_with_its_unit_stays_a_number() {
 
     assert_eq!(parsed.as_number(), Some(1e-3));
 }
-
-#[test]
-fn property_round_trip_retains_flags_quoted_extensions_and_expression_groups() {
-    let registry = PropertyCatalog::new();
-    let mut component = Component::new(
-        1,
-        ComponentType::Diode,
-        rspice_design_model::Point::origin(),
-    );
-    component.params = r#"off note="[\"a  b\" \"C:\\my data\"]" expr={V(a,b) + 1}"#.to_owned();
-    let original = parse_params_string(&component.params);
-    let mut properties = collect_properties_with_sheet(&component, registry.get(component.kind));
-    properties.insert("name".to_owned(), PropertyValue::String("D9".to_owned()));
-    let sheet = registry.get(component.kind);
-    apply_properties_with_sheet(&mut component, &properties, sheet).unwrap();
-    assert_eq!(component.name, "D9");
-    let round_trip = parse_params_string(&component.params);
-    for (key, value) in original {
-        assert_eq!(round_trip.get(&key), Some(&value), "{key}");
-    }
-    let values = collect_properties_with_sheet(&component, registry.get(component.kind));
-    assert_eq!(values.get("note"), properties.get("note"));
-}

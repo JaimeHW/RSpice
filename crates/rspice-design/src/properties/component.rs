@@ -1,12 +1,11 @@
-//! Component field mapping, exact property serialization, and source contracts.
+//! Component field mapping and what the fields of a part refuse.
 
 use std::collections::HashMap;
 
 use super::{PropertySheet, PropertyValue};
-use crate::parameters::{format_params_string, parse_params_string};
+use crate::parameters::parse_params_string;
 use crate::schematic::component::{Component, InstanceMultiplicity};
 use crate::schematic::component_type::ComponentType;
-use crate::schematic::ground_glyph::GroundGlyph;
 
 /// Returns the primary property name for a given component type.
 ///
@@ -264,149 +263,69 @@ pub fn component_source_contract(
     crate::properties::source_contract_findings(component.kind, &fields)
 }
 
-/// Why this source's fields may not be committed to the design, if they may not.
-///
-/// Every path that writes a source parameter asks this one function: the modal
-/// component editor's commit, and the inspector's inline field editor. A
-/// refusal only one of them enforces is not a refusal — the `TD=-1n` the dialog
-/// turned away was going in through the inline field beside it.
-pub fn source_commit_refusal(
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-    sheet: &crate::properties::PropertySheet,
-) -> Option<String> {
-    component_source_contract(component, values, sheet)
-        .into_iter()
-        .find(|finding| finding.strength == crate::properties::ContractStrength::Refusal)
-        .map(|finding| finding.message)
+/// A reason a part's fields may not be committed to the design, and the
+/// fields it is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRefusal {
+    pub fields: Vec<&'static str>,
+    pub message: String,
 }
 
-/// Applies properties from a PropertyValue HashMap back to a Component.
+/// Why this part's fields may not be committed to the design: what the engine
+/// refuses in an independent source, and a pair of limits the wrong way round.
 ///
-/// This is the "write" direction of the bridge - saving edited properties
-/// from the property dialog back to the Component struct.
-///
-/// # Process
-/// 1. Update `component.name` from "name" property
-/// 2. Update `component.value` from primary property (r/c/l/dc/etc.)
-/// 3. Serialize remaining properties to `component.params`
-///
-/// # Arguments
-/// * `component` - The component to update
-/// * `properties` - HashMap of edited property values
-/// * `sheet` - The component's authoritative schema, used for default filtering
-///
-/// Malformed or duplicate existing parameters return an error before any
-/// field changes, so a property-map round trip cannot discard authored text.
-pub fn apply_properties_with_sheet(
-    component: &mut Component,
-    properties: &HashMap<String, PropertyValue>,
-    sheet: Option<&PropertySheet>,
-) -> Result<(), String> {
-    crate::parameters::validate_parameter_text(&component.params)?;
-    let primary_prop = get_primary_property_name(component.kind);
-
-    // Update instance name
-    if let Some(PropertyValue::String(name)) = properties.get("name") {
-        // Validation is performed against the normalized reference; persist
-        // that same identity so whitespace cannot create visually identical
-        // but electrically distinct instance names.
-        component.name = name.trim().to_owned();
-    }
-
-    // Update primary value
-    if let Some(prop_value) = properties.get(primary_prop) {
-        component.value = property_value_to_string(prop_value);
-    }
-
-    if component.kind != ComponentType::CellInstance
-        && let Some(PropertyValue::Enum { selected, .. }) = properties.get("symbol")
-    {
-        let variant = (!selected.is_empty() && selected != "default").then(|| selected.clone());
-        // A chosen skin replaces the glyph a ground was imported with, so
-        // choosing the default afterwards draws RSpice's own.
-        if variant != component.symbol_variant {
-            component.ground_glyph = GroundGlyph::Native;
-        }
-        component.symbol_variant = variant;
-    }
-
-    // `m` returns to the typed field it was read from. A value the field
-    // cannot hold, and the plain 1 that means "stands for itself", both leave
-    // the instance carrying no multiplier at all rather than a stored default
-    // the netlist would then have to emit.
-    if component.kind == ComponentType::CellInstance {
-        component.multiplicity = properties
-            .get(InstanceMultiplicity::PARAMETER_NAME)
-            .map(property_value_to_string)
-            .and_then(|authored| InstanceMultiplicity::parse(&authored).ok())
-            .filter(|multiplicity| multiplicity.value() != 1.0);
-    }
-
-    // Collect secondary parameters
-    let mut secondary_params: HashMap<String, String> = if component.kind == ComponentType::Port {
-        // Port contracts can coexist with future/extension metadata. Preserve
-        // fields unknown to this property sheet instead of erasing them while
-        // upgrading a legacy contract.
-        parse_params_string(&component.params)
-    } else {
-        HashMap::new()
+/// Every path that writes a part's fields asks this one function, through
+/// [`edited_part`](super::field_edit::edited_part) or for itself: a refusal
+/// only one of them enforces is not a refusal.
+pub fn commit_refusals(
+    component: &Component,
+    values: &HashMap<String, PropertyValue>,
+    sheet: &PropertySheet,
+) -> Vec<FieldRefusal> {
+    let params = parse_params_string(&component.params);
+    let number = |name: &str| {
+        crate::properties::SourceFields::new(values, sheet, &params)
+            .with_primary(get_primary_property_name(component.kind), &component.value)
+            .number(name)
     };
-
-    for (key, value) in properties {
-        // Skip name and primary property, and the reserved multiplicity that
-        // the typed field above already took: on a cell instance `m` is never
-        // free-text parameter text.
-        if key == "name"
-            || key == primary_prop
-            || (key == "symbol" && component.kind != ComponentType::CellInstance)
-            || (component.kind == ComponentType::CellInstance
-                && key == InstanceMultiplicity::PARAMETER_NAME)
-        {
-            continue;
+    let resistances = |part: &str| {
+        let refused = matches!(
+            (number("ron"), number("roff")),
+            (Some(on), Some(off)) if on <= 0.0 || off <= on
+        );
+        refused.then(|| FieldRefusal {
+            fields: vec!["ron", "roff"],
+            message: format!("{part} resistance requires 0 < on resistance < off resistance"),
+        })
+    };
+    let limits = |lower: &'static str, upper: &'static str, limit: &str| {
+        let refused = matches!(
+            (number(lower), number(upper)),
+            (Some(lower), Some(upper)) if lower > upper
+        );
+        refused.then(|| FieldRefusal {
+            fields: vec![lower, upper],
+            message: format!("{limit} minimum must not exceed its maximum"),
+        })
+    };
+    let pair = match component.kind {
+        ComponentType::VSwitch | ComponentType::ISwitch | ComponentType::GenericSwitch => {
+            resistances("switch")
         }
-
-        // Skip empty values
-        let string_value = property_value_to_string(value);
-        if string_value.is_empty() {
-            continue;
-        }
-
-        // The map contains authored fields only. A numeric zero can override
-        // a model coefficient even when the sheet's own default is zero.
-        // Port order alone uses zero as a sentinel for document order.
-        if component.kind == ComponentType::Port
-            && key == "interface_order"
-            && sheet
-                .and_then(|s| s.get(key))
-                .is_some_and(|def| property_values_equal(value, &def.default_value))
-        {
-            secondary_params.remove(key);
-        } else {
-            secondary_params.insert(parameter_key(component.kind, key).to_owned(), string_value);
-        }
-    }
-
-    if component.kind == ComponentType::Port
-        && let Some(contract) = component.port_contract()
-    {
-        secondary_params
-            .entry("dir".to_owned())
-            .or_insert_with(|| contract.direction.keyword().to_owned());
-        secondary_params
-            .entry("signal_type".to_owned())
-            .or_insert_with(|| contract.signal_type.keyword().to_owned());
-        secondary_params
-            .entry("discipline".to_owned())
-            .or_insert_with(|| contract.discipline.keyword().to_owned());
-        secondary_params
-            .entry("documentation".to_owned())
-            .or_insert(contract.documentation);
-    }
-
-    // Format secondary parameters into params string
-    component.params = format_params_string(&secondary_params);
-    Ok(())
+        ComponentType::Memristor => resistances("memristor"),
+        ComponentType::Vcvs | ComponentType::Ccvs => limits("vmin", "vmax", "output-voltage limit"),
+        ComponentType::Vccs | ComponentType::Cccs => limits("imin", "imax", "output-current limit"),
+        _ => None,
+    };
+    component_source_contract(component, values, sheet)
+        .into_iter()
+        .filter(|finding| finding.strength == crate::properties::ContractStrength::Refusal)
+        .map(|finding| FieldRefusal {
+            fields: vec![finding.field],
+            message: finding.message,
+        })
+        .chain(pair)
+        .collect()
 }
 
 fn is_port_contract_property(key: &str) -> bool {
@@ -448,39 +367,17 @@ fn property_value_from_schema(
     }
 }
 
-/// Converts a PropertyValue to its string representation.
-///
-/// Used for serialization to SPICE netlist format.
+/// The text of `value` as a part stores it, which is the text a netlist
+/// carries: a number whole, never rounded as a reader's is.
 pub fn property_value_to_string(value: &PropertyValue) -> String {
     match value {
-        // Rust's finite-f64 display is the shortest decimal that round-trips
-        // to the same binary value. This boundary feeds the durable SPICE
-        // model, so presentation-oriented engineering formatting (which may
-        // round) must never be used here.
-        PropertyValue::Number { value, .. } => value.to_string(),
+        PropertyValue::Number { value, .. } => {
+            rspice_vocabulary::quantity::exact_engineering_value(*value)
+        }
         PropertyValue::String(s) => s.clone(),
         PropertyValue::Expression(expr) => expr.clone(),
         PropertyValue::Enum { selected, .. } => selected.clone(),
         PropertyValue::Boolean(b) => if *b { "1" } else { "0" }.to_string(),
-    }
-}
-
-/// Compares two PropertyValues for equality (ignoring units in numbers).
-///
-/// Used to detect if a value has been modified from the default.
-fn property_values_equal(a: &PropertyValue, b: &PropertyValue) -> bool {
-    match (a, b) {
-        (PropertyValue::Number { value: va, .. }, PropertyValue::Number { value: vb, .. }) => {
-            va == vb || (va.is_nan() && vb.is_nan())
-        }
-        (PropertyValue::String(sa), PropertyValue::String(sb)) => sa == sb,
-        (PropertyValue::Expression(ea), PropertyValue::Expression(eb)) => ea == eb,
-        (PropertyValue::Enum { selected: sa, .. }, PropertyValue::Enum { selected: sb, .. }) => {
-            sa == sb
-        }
-        (PropertyValue::Boolean(ba), PropertyValue::Boolean(bb)) => ba == bb,
-        // Different types are not equal
-        _ => false,
     }
 }
 

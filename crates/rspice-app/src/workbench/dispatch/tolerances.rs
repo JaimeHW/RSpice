@@ -2,9 +2,6 @@
 //! component in a drawing, shared by all the drawing's occurrences.
 
 use crate::workbench::{AppState, RSpiceApp};
-use rspice_app_state::state::bulk_edit::{
-    SelectionBulkProperty, SelectionBulkUnsetBehavior, mutate_component, validate_bulk_value,
-};
 use rspice_app_state::state::{CellViewRef, Component, InstancePath};
 use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_workbench::workbench::app::reveal::component_drawn_in;
@@ -13,7 +10,11 @@ use rspice_app_workbench::workbench::framework::requests::{
 };
 use rspice_design::hierarchy::ConfigurationExecutionPlan;
 use rspice_design::library::folder::LibraryFile;
-use rspice_design::schematic::tolerance::{PartTolerance, supports_tolerance};
+use rspice_design::properties::PropertyCatalog;
+use rspice_design::properties::field_edit::{FieldEdit, NumberInput, edited_part};
+use rspice_design::schematic::tolerance::{
+    DISTRIBUTION_KEY, PartTolerance, TOLERANCE_KEY, parse_tolerance_percent, supports_tolerance,
+};
 use std::collections::BTreeMap;
 
 #[cfg(test)]
@@ -174,29 +175,22 @@ fn writable(model: &Model, reference: &CellViewRef) -> Result<(), String> {
     Ok(())
 }
 
+/// `part` with `tolerance`, or with none.
 fn edited(part: &Component, tolerance: Option<PartTolerance>) -> Result<Component, String> {
-    use SelectionBulkProperty::{Tolerance, ToleranceDistribution};
-    let (percent, distribution, unset) = match tolerance {
-        Some(value) => (
-            value.percent.to_string(),
-            value.distribution.keyword(),
-            SelectionBulkUnsetBehavior::SetExplicitValue,
-        ),
-        None => (
-            String::new(),
-            "",
-            SelectionBulkUnsetBehavior::RestoreInheritedValue,
-        ),
+    let (percent, distribution) = match tolerance {
+        Some(value) => {
+            let percent = value.percent.to_string();
+            parse_tolerance_percent(&percent)?;
+            (percent, value.distribution.keyword())
+        }
+        None => Default::default(),
     };
-    let mut next = part.clone();
-    for (key, value) in [
-        (Tolerance, percent.as_str()),
-        (ToleranceDistribution, distribution),
-    ] {
-        let normalized = validate_bulk_value(key, value, unset, None)?;
-        mutate_component(&mut next, key, &normalized, unset, None)?;
-    }
-    Ok(next)
+    let edits = [
+        FieldEdit::new(TOLERANCE_KEY, percent),
+        FieldEdit::new(DISTRIBUTION_KEY, distribution),
+    ];
+    let sheet = PropertyCatalog::shared().get(part.kind);
+    edited_part(part, sheet, &edits, NumberInput::default())
 }
 
 struct DrawingEdits {

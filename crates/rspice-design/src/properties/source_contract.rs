@@ -210,11 +210,7 @@ impl<'a> SourceFields<'a> {
 fn property_value_as_number(value: &PropertyValue) -> Option<f64> {
     value.as_number().or_else(|| {
         let displayed = value.display_string();
-        let literal = displayed
-            .strip_prefix('{')
-            .and_then(|displayed| displayed.strip_suffix('}'))
-            .unwrap_or(&displayed);
-        rspice_vocabulary::quantity::parse_engineering_value(literal).ok()
+        super::value::constant_value(&displayed)
     })
 }
 

@@ -1434,22 +1434,16 @@ fn exact_numeric_constant(definition: &PropertyDefinition, value: &PropertyValue
         return None;
     };
 
-    // Reuse the production property editor parser (quantity policy,
-    // expression grammar, and unit normalization) while temporarily removing
-    // the range itself. This reveals a definite numeric constant without
-    // relying on validator error strings; symbolic expressions remain unknown.
+    // Read the text as the simulator does, without the range itself. This
+    // reveals a definite numeric constant without relying on validator error
+    // strings; symbolic expressions remain unknown.
     let mut unconstrained = definition.clone();
     unconstrained.min_value = None;
     unconstrained.max_value = None;
-    crate::properties::value::parse_expression_source(
-        &unconstrained,
-        source,
-        rspice_vocabulary::quantity::QuantityPresentationPolicy::default(),
-        rspice_vocabulary::quantity::UiNumberLocale::default(),
-    )
-    .ok()
-    .and_then(|value| value.as_number())
-    .filter(|value| value.is_finite())
+    crate::properties::value::parse_stored_source(&unconstrained, source)
+        .ok()
+        .and_then(|value| value.as_number())
+        .filter(|value| value.is_finite())
 }
 
 /// Render the bus-family diagnostics the extraction raised.

@@ -217,7 +217,7 @@ pub fn parse_params_string(params: &str) -> HashMap<String, String> {
     result
 }
 
-fn decode_parameter_value(raw: &str) -> String {
+pub(crate) fn decode_parameter_value(raw: &str) -> String {
     let Some(quote @ ('\'' | '"')) = raw.chars().next() else {
         return raw.to_owned();
     };
@@ -238,9 +238,13 @@ fn decode_parameter_value(raw: &str) -> String {
 }
 
 fn encode_parameter_value(value: &str) -> String {
-    let needs_quotes = value
-        .chars()
-        .any(|ch| ch.is_whitespace() || matches!(ch, ',' | '=' | '\'' | '"'))
+    // Braces hold a formula together, spaces and all, and the simulator reads
+    // no formula in double quotes.
+    let grouped = value.starts_with('{');
+    let needs_quotes = !grouped
+        && value
+            .chars()
+            .any(|ch| ch.is_whitespace() || matches!(ch, ',' | '=' | '\'' | '"'))
         || value_end(value, 0) != Ok(value.len());
     if needs_quotes {
         format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))

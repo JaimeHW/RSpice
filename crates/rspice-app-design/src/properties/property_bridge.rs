@@ -4,12 +4,10 @@ use super::PropertyEditorSchema;
 use crate::state::{Component, PropertySheet, PropertyValue};
 use std::collections::HashMap;
 
+use rspice_design::properties::component::collect_properties_with_sheet;
 pub use rspice_design::properties::component::get_primary_property_name;
-use rspice_design::properties::component::{
-    apply_properties_with_sheet, collect_properties_with_sheet,
-};
 pub use rspice_design::properties::component::{
-    component_source_contract, property_value_to_string, source_commit_refusal,
+    component_source_contract, property_value_to_string,
 };
 
 /// Collects properties from a Component into a PropertyValue HashMap.
@@ -34,19 +32,6 @@ pub fn collect_properties_from_component(
     registry: &PropertyEditorSchema,
 ) -> HashMap<String, PropertyValue> {
     collect_properties_with_sheet(component, registry.get(component.kind))
-}
-
-/// Apply the current transaction's schema to its component field map, then
-/// redraw a gate with the input count the transaction sets.
-pub fn apply_properties_to_component(
-    component: &mut Component,
-    properties: &HashMap<String, PropertyValue>,
-    registry: &PropertyEditorSchema,
-) -> Result<(), String> {
-    let sheet = registry.get(component.kind);
-    apply_properties_with_sheet(component, properties, sheet)?;
-    crate::state::conform_functional_inputs(component)?;
-    rspice_design::schematic::redrawn_pins::conform(component)
 }
 
 /// Run the same complete schema, expression, numeric-draft, and PWL checks
@@ -84,6 +69,25 @@ mod tests {
     use super::*;
     use crate::state::parse_params_string;
     use crate::state::{ComponentType, Point};
+    use rspice_design::properties::field_edit::{FieldEdit, NumberInput, edited_part};
+
+    /// `part` with `fields` typed into it.
+    fn typed(
+        part: &Component,
+        registry: &PropertyEditorSchema,
+        fields: &[(&str, &str)],
+    ) -> Result<Component, String> {
+        let edits: Vec<_> = fields
+            .iter()
+            .map(|&(field, text)| FieldEdit::new(field, text))
+            .collect();
+        edited_part(
+            part,
+            registry.get(part.kind),
+            &edits,
+            NumberInput::default(),
+        )
+    }
 
     #[test]
     fn detached_validation_uses_the_production_property_contract() {
@@ -102,6 +106,19 @@ mod tests {
     }
 
     #[test]
+    fn a_part_whose_parameters_do_not_read_says_so() {
+        let registry = PropertyEditorSchema::new();
+        for source in ["note='unterminated", "temp=27 TEMP=85"] {
+            let mut component = Component::new(1, ComponentType::Resistor, Point::origin());
+            component.params = source.to_owned();
+            assert_eq!(
+                validate_component_properties(&component, registry.get(component.kind))[0].0,
+                "parameters"
+            );
+        }
+    }
+
+    #[test]
     fn typed_port_property_edit_preserves_order_and_updates_the_complete_contract() {
         let registry = PropertyEditorSchema::new();
         let mut state = crate::state::SchematicState::default();
@@ -115,30 +132,16 @@ mod tests {
         let id = state
             .place_pending_port(Point::origin(), pending)
             .expect("typed port places");
-        let mut component = state
+        let component = state
             .document()
             .components
             .iter()
             .find(|component| component.id == id)
             .expect("port exists")
             .clone();
-        let mut properties = collect_properties_from_component(&component, &registry);
-        properties.insert(
-            "discipline".to_owned(),
-            PropertyValue::enumeration(
-                "thermal",
-                ["electrical", "logic", "wreal", "thermal"]
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect(),
-            ),
-        );
-        properties.insert(
-            "documentation".to_owned(),
-            PropertyValue::String("Thermal monitor output".to_owned()),
-        );
-
-        apply_properties_to_component(&mut component, &properties, &registry).unwrap();
+        let documentation = "Thermal monitor output";
+        let fields = [("discipline", "thermal"), ("documentation", documentation)];
+        let component = typed(&component, &registry, &fields).unwrap();
 
         let contract = component.port_contract().expect("typed contract remains");
         assert_eq!(contract.direction, crate::state::PortDirection::Out);
@@ -149,9 +152,7 @@ mod tests {
     }
 
     /// The interface position is editable after placement, and clearing it
-    /// really does return the port to document order — the Port branch seeds
-    /// its parameter map from the existing params, so a defaulted field has to
-    /// be removed rather than merely left uninserted.
+    /// returns the port to document order.
     #[test]
     fn interface_order_is_editable_and_clears_back_to_document_order() {
         let registry = PropertyEditorSchema::new();
@@ -174,15 +175,14 @@ mod tests {
             .expect("port exists")
             .clone();
 
-        let mut properties = collect_properties_from_component(&component, &registry);
+        let properties = collect_properties_from_component(&component, &registry);
         assert_eq!(
             properties.get("interface_order"),
             Some(&PropertyValue::number(1.0)),
             "a placed port shows the position placement gave it"
         );
 
-        properties.insert("interface_order".to_owned(), PropertyValue::number(4.0));
-        apply_properties_to_component(&mut component, &properties, &registry).unwrap();
+        component = typed(&component, &registry, &[("interface_order", "4")]).unwrap();
         assert_eq!(
             component.port_contract().expect("contract").netlist_order,
             Some(4)
@@ -196,8 +196,7 @@ mod tests {
             Some("4")
         );
 
-        properties.insert("interface_order".to_owned(), PropertyValue::number(0.0));
-        apply_properties_to_component(&mut component, &properties, &registry).unwrap();
+        component = typed(&component, &registry, &[("interface_order", "0")]).unwrap();
         assert_eq!(
             component.port_contract().expect("contract").netlist_order,
             None
@@ -207,32 +206,5 @@ mod tests {
             "clearing the position removes the entry: {}",
             component.params
         );
-    }
-}
-
-#[cfg(test)]
-mod pwl_tests {
-    use super::*;
-    use crate::state::ComponentType;
-
-    #[test]
-    fn property_application_refuses_malformed_or_ambiguous_text_before_any_mutation() {
-        let registry = PropertyEditorSchema::new();
-        for source in ["note='unterminated", "temp=27 TEMP=85"] {
-            let mut component =
-                Component::new(1, ComponentType::Resistor, crate::state::Point::origin());
-            component.params = source.to_owned();
-            let original = component.clone();
-            let values = HashMap::from([
-                ("name".to_owned(), PropertyValue::String("R9".to_owned())),
-                ("r".to_owned(), PropertyValue::Expression("2k".to_owned())),
-            ]);
-            assert!(apply_properties_to_component(&mut component, &values, &registry).is_err());
-            assert_eq!(component, original);
-            assert_eq!(
-                validate_component_properties(&component, registry.get(component.kind))[0].0,
-                "parameters"
-            );
-        }
     }
 }

@@ -4,14 +4,12 @@
 //! `PropertyEditorSchema`. Inline inspection lives in the workbench inspector
 //! (`crate::workbench::docks::inspector`).
 
-use std::collections::HashMap;
-
 use crate::properties::{
     ComponentPropertyContext, PropertyEditorSchema, TabbedPropertyDialogState,
     render_tabbed_property_dialog,
 };
-use crate::state::{Component, ComponentType, PropertySheet, PropertyValue};
-use crate::workbench::app::actions::property_edit::component_property_sheet;
+use crate::state::Component;
+use crate::workbench::app::actions::property_edit::{FieldReader, component_property_sheet};
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app::dialogs::design_request::DesignRequest;
 use crate::workbench::app::dialogs::selection::shared_properties::copied_into_project;
@@ -21,6 +19,8 @@ use crate::workbench::app::dialogs::stimulus_link::{
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_workbench::workbench::app::parts_table::keep_library_folders_read;
+use rspice_design::properties::component::property_value_to_string;
+use rspice_design::properties::field_edit::{FieldEdit, NumberInput, part_with_fields};
 use rspice_schematic_editor::component_properties::{
     ComponentEditorContext, ComponentPropertyDialogResult, SourceFollows, StimulusEditorContext,
 };
@@ -108,13 +108,7 @@ impl PropertyDialog<'_> {
                 self.dialog.session_error = Some(error);
                 return ComponentPropertyDialogResult::None;
             }
-            let committed = self.dialog.draft.take_prepared_commit();
-            let committed_names: Vec<String> = committed.keys().cloned().collect();
-            // The bridge serializes the full component property map. Merge the
-            // validated delta onto the last committed baseline so a rejected
-            // partial field cannot erase an unrelated existing parameter.
-            let mut values = self.dialog.draft.original_values.clone();
-            values.extend(committed);
+            let edits = self.dialog.draft.take_prepared_commit();
             let Some(component) = self
                 .model
                 .schematic
@@ -130,50 +124,28 @@ impl PropertyDialog<'_> {
                 );
                 return ComponentPropertyDialogResult::None;
             };
-            // A follower is edited as it drives, so the draft's values land on
-            // the values the form showed.
-            let mut candidate = self
+            // A follower is edited as it drives, so what is typed lands on the
+            // values the form showed.
+            let driven = self
                 .model
                 .workspace
                 .content
                 .stimulus_library
-                .driven(component)
-                .into_owned();
-            // A function chosen in the draft goes with the rest of it: the
-            // part becomes the new function's, every value the draft's.
-            if self.dialog.draft.changes_kind()
-                && let Some(kind) = self.dialog.draft.component_type
-            {
-                candidate.kind = kind;
-                candidate.value.clear();
-                candidate.params.clear();
-                candidate.symbol_variant = None;
-            }
-            // A converter's or an S-parameter block's settings are refused in
-            // its own words, before the redraw they would ask for.
-            if let Some(refusal) = redrawn_part_refusal(&candidate, &values) {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error =
-                    Some(format!("The component was not changed: {refusal}"));
-                return ComponentPropertyDialogResult::None;
-            }
-            if let Err(error) = crate::properties::property_bridge::apply_properties_to_component(
-                &mut candidate,
-                &values,
-                self.registry,
-            ) {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error = Some(format!(
-                    "The component was not changed: {error} Correct its Parameters text in the inspector."
-                ));
-                return ComponentPropertyDialogResult::None;
-            }
-            if let Err(refusal) = self.model.read_nport_ports(&mut candidate) {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error =
-                    Some(format!("The component was not changed: {refusal}"));
-                return ComponentPropertyDialogResult::None;
-            }
+                .driven(component);
+            let reader = FieldReader {
+                registry: self.registry,
+                locale: number_locale,
+            };
+            let mut candidate =
+                match reader.edited(self.model, &self.dialog.draft.edited_from(&driven), &edits) {
+                    Ok(candidate) => candidate,
+                    Err(refusal) => {
+                        self.dialog.open = true;
+                        self.dialog.draft.commit_error =
+                            Some(format!("The component was not changed: {refusal}"));
+                        return ComponentPropertyDialogResult::None;
+                    }
+                };
             if let Err(error) = validate_component_identity(self.model, comp_id, &candidate) {
                 self.dialog.open = true;
                 self.dialog
@@ -182,22 +154,6 @@ impl PropertyDialog<'_> {
                     .insert("name".to_owned(), error);
                 self.dialog.draft.commit_error =
                     Some("Correct the instance reference before applying.".to_owned());
-                return ComponentPropertyDialogResult::None;
-            }
-            let Some(property_sheet) =
-                component_property_sheet(self.registry, self.model, &candidate)
-            else {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error = Some(
-                    "The component was not changed because its property schema is unavailable."
-                        .to_owned(),
-                );
-                return ComponentPropertyDialogResult::None;
-            };
-            if let Err(error) = validate_component_contract(&candidate, &values, property_sheet) {
-                self.dialog.open = true;
-                self.dialog.draft.commit_error =
-                    Some(format!("The component was not changed: {error}"));
                 return ComponentPropertyDialogResult::None;
             }
             if candidate.kind == crate::state::ComponentType::Port
@@ -269,7 +225,8 @@ impl PropertyDialog<'_> {
                 self.dialog.source = Some(crate::workbench::app::schematic_editor_request_source(
                     &*self.model,
                 ));
-                self.dialog.draft.mark_fields_applied(committed_names);
+                let applied = edits.into_iter().map(|edit| edit.field);
+                self.dialog.draft.mark_fields_applied(applied);
                 self.dialog.draft.rebase_applied_values(
                     values,
                     component_property_sheet(self.registry, self.model, &component)
@@ -433,132 +390,6 @@ fn refresh_nport_notes(dialog: &mut TabbedPropertyDialogState, model: &Model) {
     }
 }
 
-/// Why the draft of a part that redraws its pins cannot be committed, if it
-/// cannot.
-fn redrawn_part_refusal(
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-) -> Option<String> {
-    converter_commit_refusal(component, values).or_else(|| nport_commit_refusal(component, values))
-}
-
-/// Why an S-parameter block's draft cannot be committed, if it cannot: more
-/// ports than a symbol draws, or a number the block cannot run with.
-fn nport_commit_refusal(
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-) -> Option<String> {
-    use rspice_design::schematic::nport_catalog::{nport_shape, validate_nport_settings};
-    let block = component
-        .library_cell
-        .as_ref()
-        .and_then(|binding| binding.builtin_nport.as_ref())?;
-    let params = drafted_params(component, values);
-    nport_shape(&params, block.shape.ports)
-        .and_then(|_| validate_nport_settings(&params))
-        .err()
-}
-
-/// `component`'s parameters with the draft's `values` in place of its own.
-fn drafted_params(
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-) -> HashMap<String, String> {
-    let mut params = crate::state::parse_params_string(&component.params);
-    for (name, value) in values {
-        params.insert(
-            name.to_ascii_lowercase(),
-            crate::properties::property_bridge::property_value_to_string(value),
-        );
-    }
-    params
-}
-
-/// Why a converter's draft cannot be committed, if it cannot: Bits outside
-/// what the part draws, a range upside down, or a negative time.
-fn converter_commit_refusal(
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-) -> Option<String> {
-    use rspice_design::schematic::converter_catalog::{
-        converter_shape, validate_converter_binding, validate_converter_settings,
-    };
-    let (descriptor, _) = component
-        .library_cell
-        .as_ref()
-        .filter(|binding| binding.builtin_converter.is_some())
-        .and_then(|binding| validate_converter_binding(binding).ok())?;
-    let params = drafted_params(component, values);
-    converter_shape(descriptor.kind, &params)
-        .and_then(|_| validate_converter_settings(descriptor.kind, &params))
-        .err()
-}
-
-fn validate_component_contract(
-    component: &Component,
-    values: &HashMap<String, PropertyValue>,
-    sheet: &PropertySheet,
-) -> Result<(), String> {
-    let params = crate::state::parse_params_string(&component.params);
-    let number = |name: &str| {
-        values
-            .get(name)
-            .or_else(|| sheet.get(name).map(|definition| &definition.default_value))
-            .and_then(property_value_as_number)
-            .or_else(|| {
-                params
-                    .get(name)
-                    .and_then(|value| crate::quantity::parse_engineering_value(value).ok())
-            })
-    };
-    let ordered = |lower: &str, upper: &str, label: &str| -> Result<(), String> {
-        if let (Some(lower), Some(upper)) = (number(lower), number(upper))
-            && lower > upper
-        {
-            return Err(format!("{label} minimum must not exceed its maximum"));
-        }
-        Ok(())
-    };
-    // Independent sources state their contract in one place, at two strengths,
-    // and the gate that reads the refusals is shared with the inspector's
-    // inline field editor, so the two commit paths cannot disagree about what
-    // a field means. The advisories are surfaced beside the fields by
-    // `refresh_source_contract_advisories` without blocking anything.
-    if let Some(refusal) =
-        crate::properties::property_bridge::source_commit_refusal(component, values, sheet)
-    {
-        return Err(refusal);
-    }
-    match component.kind {
-        ComponentType::VSwitch | ComponentType::ISwitch | ComponentType::GenericSwitch => {
-            if let (Some(on), Some(off)) = (number("ron"), number("roff"))
-                && (on <= 0.0 || off <= on)
-            {
-                return Err(
-                    "switch resistance requires 0 < on resistance < off resistance".to_owned(),
-                );
-            }
-        }
-        ComponentType::Memristor => {
-            if let (Some(on), Some(off)) = (number("ron"), number("roff"))
-                && (on <= 0.0 || off <= on)
-            {
-                return Err(
-                    "memristor resistance requires 0 < on resistance < off resistance".to_owned(),
-                );
-            }
-        }
-        ComponentType::Vcvs | ComponentType::Ccvs => {
-            ordered("vmin", "vmax", "output-voltage limit")?;
-        }
-        ComponentType::Vccs | ComponentType::Cccs => {
-            ordered("imin", "imax", "output-current limit")?;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
 /// Recompute the open editor's advisories against the current draft.
 ///
 /// This runs every frame the dialog is open rather than on commit, because an
@@ -602,17 +433,6 @@ fn refresh_source_contract_advisories(
         })
         .unwrap_or_default();
     dialog.source_advisories = advisories;
-}
-
-fn property_value_as_number(value: &PropertyValue) -> Option<f64> {
-    value.as_number().or_else(|| {
-        let displayed = value.display_string();
-        let literal = displayed
-            .strip_prefix('{')
-            .and_then(|displayed| displayed.strip_suffix('}'))
-            .unwrap_or(&displayed);
-        crate::quantity::parse_engineering_value(literal).ok()
-    })
 }
 
 fn component_editor_context(
@@ -680,16 +500,14 @@ fn draft_model_is_subcircuit(
 ) -> bool {
     let chosen = ["model", "model_library"]
         .into_iter()
-        .filter_map(|name| Some((name.to_owned(), dialog.draft.get_value(name)?.clone())))
-        .collect();
-    let mut candidate = component.clone();
-    crate::properties::property_bridge::apply_properties_to_component(
-        &mut candidate,
-        &chosen,
-        registry,
-    )
-    .is_ok()
-        && model.is_kit_transistor(&candidate)
+        .filter_map(|name| {
+            let value = dialog.draft.get_value(name)?;
+            Some(FieldEdit::new(name, property_value_to_string(value)))
+        })
+        .collect::<Vec<_>>();
+    let sheet = registry.get(component.kind);
+    part_with_fields(component, sheet, &chosen, NumberInput::default())
+        .is_ok_and(|candidate| model.is_kit_transistor(&candidate))
 }
 
 /// Where this instance stands with the project's stimulus library.
@@ -787,33 +605,4 @@ pub fn component_property_session_error(
     crate::state::params_string::validate_parameter_text(&current.params)
         .err()
         .map(|error| format!("Parameters text needs correction: {error} Close Object properties and correct it in the inspector."))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::state::{Component, ComponentType, Point, PropertyValue};
-
-    #[test]
-    fn cross_field_validation_includes_unserialized_schema_defaults() {
-        let registry = crate::properties::PropertyEditorSchema::new();
-        let sheet = registry
-            .get(ComponentType::Memristor)
-            .expect("memristor schema");
-        let mut component =
-            Component::new(1, ComponentType::Memristor, Point::origin()).with_name_value("MR1", "");
-        let values =
-            HashMap::from([("ron".to_owned(), PropertyValue::Expression("2k".to_owned()))]);
-        crate::properties::property_bridge::apply_properties_to_component(
-            &mut component,
-            &values,
-            &registry,
-        )
-        .unwrap();
-
-        assert_eq!(
-            validate_component_contract(&component, &values, sheet),
-            Err("memristor resistance requires 0 < on resistance < off resistance".to_owned())
-        );
-    }
 }

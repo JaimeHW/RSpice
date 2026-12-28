@@ -868,11 +868,9 @@ fn an_inline_source_edit_is_refused_by_the_gate_the_editor_commits_through() {
         &committed,
         &state.design.property_registry,
     );
-    let editor =
-        crate::properties::property_bridge::source_commit_refusal(&committed, &values, sheet)
-            .expect("the editor refuses the same value");
+    let editor = rspice_design::properties::component::commit_refusals(&committed, &values, sheet);
 
-    assert_eq!(inline, editor, "one refusal, two surfaces");
+    assert_eq!(inline, editor[0].message, "one refusal, two surfaces");
     assert!(inline.contains("TD cannot be negative"), "was {inline}");
     assert!(
         field_rejection(

@@ -913,10 +913,8 @@ mod tests {
     fn a_zero_tc1_survives_a_rename_and_clearing_it_restores_the_temperature_sweep() {
         use rspice_core::engine::{Engine, SimulationConfig};
         use rspice_core::netlist::Netlist;
-        use rspice_design::properties::{
-            PropertyCatalog, PropertyValue,
-            component::{apply_properties_with_sheet, collect_properties_with_sheet},
-        };
+        use rspice_design::properties::PropertyCatalog;
+        use rspice_design::properties::field_edit::{FieldEdit, edited_part};
         let schematic = Schematic::default();
         let mut generator =
             NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
@@ -948,12 +946,13 @@ mod tests {
             original.iter().all(|v| (v - 1.0).abs() < 1e-6),
             "{original:?}"
         );
-        let mut values = collect_properties_with_sheet(&part, sheet);
-        values.insert("name".into(), PropertyValue::string("R2"));
-        apply_properties_with_sheet(&mut part, &values, sheet).unwrap();
+        let typed = |part: &Component, field: &str, text: &str| {
+            let edits = [FieldEdit::new(field, text)];
+            edited_part(part, sheet, &edits, Default::default()).unwrap()
+        };
+        part = typed(&part, "name", "R2");
         assert_eq!(original, sweep(&part));
-        values.insert("tc1".into(), PropertyValue::expression(""));
-        apply_properties_with_sheet(&mut part, &values, sheet).unwrap();
+        part = typed(&part, "tc1", "");
         let restored = sweep(&part);
         for (measured, expected) in restored.into_iter().zip([1.0, 1.1, 1.2]) {
             assert!((measured - expected).abs() < 1e-6, "{restored:?}");

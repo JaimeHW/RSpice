@@ -2152,15 +2152,19 @@ fn setting_artwork(
     params: &str,
 ) -> Option<&'static SettingArtwork> {
     let artwork = descriptor.artwork?;
-    let value = crate::parameters::parse_params_string(params)
-        .get(&artwork.parameter.to_ascii_lowercase())?
-        .trim()
-        .trim_matches(['"', '\''])
-        .to_owned();
+    let parsed = crate::parameters::parse_params_string(params);
+    if !parsed.contains_key(&artwork.parameter.to_ascii_lowercase()) {
+        return None;
+    }
+    let selector = descriptor
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name.eq_ignore_ascii_case(artwork.parameter))?;
+    let held = held_choice(&parsed, selector)?;
     artwork
         .settings
         .iter()
-        .find(|drawn| drawn.label.eq_ignore_ascii_case(&value))
+        .find(|drawn| drawn.label.eq_ignore_ascii_case(held.label))
 }
 
 /// The setting's artwork `binding` draws; None when it draws the part's.

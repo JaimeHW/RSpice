@@ -8,6 +8,29 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::ids;
 use rspice_app_workbench::workbench::state::console_views::InlineEditField;
 
+/// The Value row reads a decimal comma as the reader's computer writes it,
+/// and stores a number the simulator reads as the same one.
+#[test]
+fn a_value_typed_with_a_comma_is_stored_as_the_number_it_means() {
+    let mut editor = Editor::new();
+    editor
+        .app
+        .state
+        .workbench
+        .set_number_locale(rspice_vocabulary::quantity::UiNumberLocale {
+            decimal_separator: Some(','),
+        });
+    for (typed, stored) in [("3,3", "3.3"), ("1,8 V", "1.8V"), ("500 m", "500m")] {
+        editor.edit("Value", typed);
+        editor.pass(vec![key(egui::Key::Enter, egui::Modifiers::NONE)]);
+        assert_eq!(
+            editor.app.state.model.schematic.document().components[0].value,
+            stored,
+            "{typed}"
+        );
+    }
+}
+
 #[test]
 fn switching_fields_in_either_render_order_commits_each_edit_once() {
     for order in [

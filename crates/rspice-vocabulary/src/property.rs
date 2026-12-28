@@ -79,6 +79,8 @@ impl PropertyValue {
                 }
             }
             PropertyValue::String(s) => s.clone(),
+            // A formula a part stores has its braces already.
+            PropertyValue::Expression(e) if e.starts_with('{') && e.ends_with('}') => e.clone(),
             PropertyValue::Expression(e) => format!("{{{}}}", e),
             PropertyValue::Enum { selected, .. } => selected.clone(),
             PropertyValue::Boolean(b) => if *b { "yes" } else { "no" }.to_string(),

@@ -3402,16 +3402,70 @@ mod independent_source_lowering_tests {
         }
     }
 
+    /// A value typed with a decimal comma, a space before its scale, its unit
+    /// or in resistor code is solved as the value it means: the divider
+    /// 10 kohm over 4.7 kohm on 3.3 V.
+    #[test]
+    fn a_typed_value_is_solved_as_the_value_it_means() {
+        use rspice_design::properties::PropertyCatalog;
+        use rspice_design::properties::field_edit::{FieldEdit, NumberInput, edited_part};
+
+        let input = NumberInput {
+            locale: rspice_vocabulary::quantity::UiNumberLocale {
+                decimal_separator: Some(','),
+            },
+            ..Default::default()
+        };
+        let typed = |kind: ComponentType, name: &str, field: &str, text: &str| {
+            let part = Component::new(9, kind, Point::origin()).with_name_value(name, "1");
+            edited_part(
+                &part,
+                PropertyCatalog::shared().get(kind),
+                &[FieldEdit::new(field, text)],
+                input,
+            )
+            .unwrap_or_else(|error| panic!("{text}: {error}"))
+        };
+        for (level, upper, lower) in [
+            ("3,3", "10 k", "4,7k"),
+            ("3,3 V", "10 k\u{3a9}", "4k7"),
+            ("3300 mV", "0,01 Meg", "4,7 k\u{3a9}"),
+        ] {
+            let schematic = Schematic::default();
+            let mut generator =
+                NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());
+            let source = typed(ComponentType::VoltageSource, "V1", "dc", level);
+            let nodes = |positive: &str, negative: &str| [positive, negative].map(str::to_owned);
+            let source = generator
+                .generate_independent_source(&source, &nodes("in", "0"), "V1")
+                .expect("a source line");
+            let upper = typed(ComponentType::Resistor, "R1", "r", upper);
+            let upper = generator.passive_line(&upper, &nodes("in", "out"), "R1");
+            let lower = typed(ComponentType::Resistor, "R2", "r", lower);
+            let lower = generator.passive_line(&lower, &nodes("out", "0"), "R2");
+            let deck = format!("divider\n{source}\n{upper}\n{lower}\n.end\n");
+            let netlist = rspice_core::netlist::parse_netlist(&deck)
+                .unwrap_or_else(|error| panic!("{error}\n{deck}"));
+            let solved = rspice_core::Engine::default()
+                .run_dc_op(&netlist)
+                .unwrap_or_else(|error| panic!("{error:?}\n{deck}"));
+            let out = solved
+                .try_voltage_named("out")
+                .expect("the divider's output");
+            assert!(
+                (out - 3.3 * 4.7 / 14.7).abs() < 1e-6,
+                "{out} V from\n{deck}"
+            );
+        }
+    }
+
     /// A DC level typed into a waveform source's Properties is written, 0
     /// included; left empty, the line carries no DC term, so an operating
     /// point takes the waveform's value at t = 0.
     #[test]
     fn a_dc_level_typed_as_zero_is_written_and_an_empty_one_is_not() {
         use rspice_design::properties::PropertyCatalog;
-        use rspice_design::properties::component::{
-            apply_properties_with_sheet, collect_properties_with_sheet,
-        };
-        use rspice_vocabulary::property::PropertyValue;
+        use rspice_design::properties::field_edit::{FieldEdit, edited_part};
 
         let catalog = PropertyCatalog::new();
         let line = |typed: Option<&str>| {
@@ -3420,11 +3474,11 @@ mod independent_source_lowering_tests {
                     .with_name_value("V1", "0");
             component.params = "v2=1".to_owned();
             let sheet = catalog.get(component.kind);
-            let mut values = collect_properties_with_sheet(&component, sheet);
             if let Some(level) = typed {
-                values.insert("dc".to_owned(), PropertyValue::expression(level));
+                let edits = [FieldEdit::new("dc", level)];
+                component =
+                    edited_part(&component, sheet, &edits, Default::default()).expect("a DC level");
             }
-            apply_properties_with_sheet(&mut component, &values, sheet).expect("it applies");
             let schematic = Schematic::default();
             let mut generator =
                 NetlistGenerator::new(&schematic, crate::netlist_gen::NetlistSourceData::fixture());

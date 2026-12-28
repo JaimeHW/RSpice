@@ -12,6 +12,8 @@ use crate::ui::widgets::{CanvasEntry, CanvasEntryChoice};
 use crate::workbench::app::dialogs::selection::rename::{
     RenameSelectionTarget, RenameValidation, apply_commit, validate_draft,
 };
+use crate::workbench::design::inspector::inline_instance::prepare_field_edit;
+use crate::workbench::state::InlineEditField;
 use rspice_design::schematic::label_position::InstanceText;
 use rspice_schematic_editor::view::instance_text::instance_texts_at;
 use rspice_vocabulary::quantity::engineering::parse_engineering_value;
@@ -105,7 +107,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut CanvasParts<'_>) {
     };
     let (label, refusal) = match open.text {
         InstanceText::Name => ("Name", name_refusal(state, open)),
-        InstanceText::Value => ("Value", None),
+        InstanceText::Value => ("Value", value_refusal(state, open)),
     };
     let field = egui::Id::new("schematic.instance-text-entry");
     let Some(entry) = state.design.interaction.text_entry.as_mut() else {
@@ -172,6 +174,29 @@ fn name_refusal(state: &CanvasParts<'_>, entry: &InstanceTextEntry) -> Option<St
     }
 }
 
+/// The part with the typed value, as the inspector's value field makes it.
+fn part_with_value(
+    state: &CanvasParts<'_>,
+    entry: &InstanceTextEntry,
+) -> Result<Component, String> {
+    prepare_field_edit(
+        state.design,
+        state.model,
+        state.workbench,
+        &entry.expected,
+        &InlineEditField::Value,
+        &entry.draft,
+    )
+}
+
+/// Why the typed value cannot be the part's. An empty entry only waits.
+fn value_refusal(state: &CanvasParts<'_>, entry: &InstanceTextEntry) -> Option<String> {
+    if entry.draft.trim().is_empty() {
+        return None;
+    }
+    part_with_value(state, entry).err()
+}
+
 /// Commit what the entry holds as one edit, and say what changed.
 fn commit(state: &mut CanvasParts<'_>, entry: InstanceTextEntry) {
     let typed = entry.draft.trim().to_owned();
@@ -182,6 +207,7 @@ fn commit(state: &mut CanvasParts<'_>, entry: InstanceTextEntry) {
     if typed == previous {
         return;
     }
+    let mut stored = typed.clone();
     let outcome = match entry.text {
         InstanceText::Name => match validate_draft(
             &state.model.schematic,
@@ -193,21 +219,20 @@ fn commit(state: &mut CanvasParts<'_>, entry: InstanceTextEntry) {
             RenameValidation::Invalid(message) => Err(message),
             RenameValidation::Unchanged => Ok(false),
         },
-        InstanceText::Value => {
-            let mut candidate = entry.expected.clone();
-            candidate.value.clone_from(&typed);
+        InstanceText::Value => part_with_value(state, &entry).and_then(|candidate| {
+            stored.clone_from(&candidate.value);
             state
                 .model
                 .edit_component_transaction(&entry.expected, candidate, "edit value")
-        }
+        }),
     };
     match outcome {
         Ok(true) => {
             state.sync_active_schematic_to_workspace();
             let what = match entry.text {
-                InstanceText::Name => format!("Renamed {previous} to {typed}."),
+                InstanceText::Name => format!("Renamed {previous} to {stored}."),
                 InstanceText::Value => {
-                    format!("{}: value {previous} is now {typed}.", entry.expected.name)
+                    format!("{}: value {previous} is now {stored}.", entry.expected.name)
                 }
             };
             state.prompt(what);

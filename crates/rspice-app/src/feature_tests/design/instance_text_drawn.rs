@@ -180,6 +180,14 @@ fn hand_the_keyboard_back(fixture: &mut Fixture) {
     }
 }
 
+/// Long enough that egui counts the next two clicks as a double-click of their
+/// own, not as the third and fourth of a triple-click.
+fn wait_out_the_double_click(fixture: &mut Fixture) {
+    for _ in 0..40 {
+        fixture.frame(vec![], true);
+    }
+}
+
 #[test]
 fn a_double_click_on_a_value_edits_it_where_it_stands_as_one_undo_step() {
     let mut fixture = Fixture::new(false);
@@ -209,6 +217,38 @@ fn a_double_click_on_a_value_edits_it_where_it_stands_as_one_undo_step() {
     assert!(!fixture.app.state.model.schematic.can_undo());
 }
 
+/// The value's entry reads what is typed as every other field does: a number
+/// with a decimal comma or a space is the number it means, and one the
+/// simulator would take for another is refused where it stands.
+#[test]
+fn a_value_typed_on_the_canvas_is_stored_as_the_number_it_means() {
+    let mut fixture = Fixture::new(false);
+    fixture
+        .app
+        .state
+        .workbench
+        .set_number_locale(rspice_vocabulary::quantity::UiNumberLocale {
+            decimal_separator: Some(','),
+        });
+    for (typed, stored) in [("3,3", "3.3"), ("10 k", "10k"), ("4k7", "4.7k")] {
+        double_click(&mut fixture, InstanceText::Value);
+        fixture.frame(vec![Event::Text(typed.to_owned())], true);
+        fixture.frame(vec![key(egui::Key::Enter)], true);
+        assert_eq!(part(&fixture).value, stored, "{typed}");
+        wait_out_the_double_click(&mut fixture);
+    }
+
+    let before = part(&fixture);
+    double_click(&mut fixture, InstanceText::Value);
+    fixture.frame(vec![Event::Text("10M".to_owned())], true);
+    fixture.frame(vec![key(egui::Key::Enter)], true);
+    assert_eq!(part(&fixture), before, "a value it refuses changes nothing");
+    assert!(
+        fixture.app.state.design.interaction.text_entry_open(),
+        "the refused text stays in its entry"
+    );
+}
+
 #[test]
 fn a_double_click_on_a_name_renames_the_part_and_escape_leaves_it() {
     let mut fixture = Fixture::new(false);
@@ -221,11 +261,7 @@ fn a_double_click_on_a_name_renames_the_part_and_escape_leaves_it() {
     assert!(!fixture.app.state.design.interaction.text_entry_open());
     assert_eq!(part(&fixture), before, "Escape leaves the name as it was");
 
-    // Long enough that egui counts the next two clicks as a double-click of
-    // their own, not as the third and fourth of a triple-click.
-    for _ in 0..40 {
-        fixture.frame(vec![], true);
-    }
+    wait_out_the_double_click(&mut fixture);
     double_click(&mut fixture, InstanceText::Name);
     assert!(
         fixture.app.state.design.interaction.text_entry_open(),

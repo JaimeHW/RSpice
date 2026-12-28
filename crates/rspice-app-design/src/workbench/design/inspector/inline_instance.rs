@@ -1,14 +1,15 @@
 //! Editing an instance's fields in place, from the inspector.
 //!
 //! An inline edit is committed against the design, not against the widget that
-//! shows it: the field reads its value from the component every frame, and a
-//! commit is refused rather than coerced when the text does not parse to the
-//! field's type. That is why the parse and the commit are separate steps here
-//! — a coerced value would persist a number the operator never typed.
+//! shows it: the field reads its value from the component every frame, and
+//! what is typed goes through the same reading as every other field of a part,
+//! which refuses text that does not fit the field.
 
 use super::*;
+use crate::workbench::app::actions::property_edit::{FieldReader, typed_parameters};
 use crate::workbench::framework::command_registry::ids;
-use rspice_vocabulary::property::{deck_list_spelling, deck_number_spelling};
+use rspice_design::properties::component::{get_primary_property_name, parameter_field};
+use rspice_design::properties::field_edit::FieldEdit;
 
 /// Whether `key` is the choice of symbol a family part is drawn with, which
 /// the part holds as its symbol variant.
@@ -55,16 +56,6 @@ pub fn field_value(component: &Component, field: &InlineEditField) -> String {
 
 /// Why `candidate` cannot be applied to `field`, if it cannot.
 ///
-/// Reference designators obey SPICE identity rules. Declared instance
-/// parameters reuse their property-sheet type, quantity, enum, and range
-/// contract; unknown extension parameters remain losslessly editable.
-///
-/// A field of an independent source is then put through
-/// [`source_commit_refusal`](crate::properties::property_bridge::source_commit_refusal)
-/// — the same gate the modal component editor commits through — because a
-/// value the engine refuses is refused wherever it was typed. Until this ran
-/// here, `TD=-1n` was turned away by the editor and accepted by the inline
-/// field beside it.
 #[cfg(test)]
 pub(super) fn field_rejection(
     design: &DesignState,
@@ -77,20 +68,7 @@ pub(super) fn field_rejection(
     prepare_field_edit(design, model, wb, component, field, candidate).err()
 }
 
-/// The property an inline field edits: a parameter its own, the part's value
-/// its sheet's primary property; the name and the parameter line none.
-fn field_property<'a>(field: &'a InlineEditField, component: &Component) -> Option<&'a str> {
-    match field {
-        InlineEditField::Parameter(key) => Some(
-            rspice_design::properties::component::parameter_field(component.kind, key),
-        ),
-        InlineEditField::Value => {
-            Some(crate::properties::property_bridge::get_primary_property_name(component.kind))
-        }
-        InlineEditField::Instance | InlineEditField::Parameters => None,
-    }
-}
-
+/// `component` once `source` is typed into `field`, or why it cannot be.
 pub fn prepare_field_edit(
     design: &DesignState,
     model: &Model,
@@ -100,52 +78,21 @@ pub fn prepare_field_edit(
     source: &str,
 ) -> Result<Component, String> {
     let registry = &design.property_registry;
-    let mut authored = source.to_owned();
-    let mut typed_value = None;
-    // The part's value is its sheet's primary property, and is held to that
-    // property's type and range as the component editor holds it; it keeps
-    // the text it was typed in, which the deck reads as written.
-    let key = field_property(field, component);
-    if let Some(key) = key
-        && let Some(sheet) = crate::workbench::app::authoritative_component_property_sheet(
-            registry, model, component,
-        )?
-        && let Some(definition) = sheet.get(key)
-    {
-        let mut source = if definition.verilog_numbers {
-            deck_number_spelling(source)
-        } else {
-            source.to_owned()
-        };
-        // A value in resistor code is stored as the number it stands for:
-        // `4k7` is kept as `4.7k`, which the deck reads, where it would read
-        // `4k7` as 4k.
-        if matches!(
-            definition.prop_type,
-            PropertyType::Number | PropertyType::Expression
-        ) && parameter_source_value(model, wb, definition, &source).is_err()
-            && let Some(spelled) =
-                rspice_schematic_editor::property_values::resistor_code_spelling(&source)
-            && parameter_source_value(model, wb, definition, &spelled).is_ok()
-        {
-            source = spelled;
+    let property = match field {
+        InlineEditField::Parameters => {
+            return typed_parameters(registry, model, component, source);
         }
-        typed_value = parameter_source_value(model, wb, definition, &source)?;
-        authored = match field {
-            InlineEditField::Value => source.trim().to_owned(),
-            _ => typed_value
-                .as_ref()
-                .map(|value| parameter_source_text(definition, &source, value))
-                .unwrap_or_default(),
-        };
-    }
-    let mut candidate = edited_component(component, field, &authored)?;
-    model.read_nport_ports(&mut candidate)?;
-    if let Some(refusal) =
-        source_contract_rejection(registry, &candidate, field, typed_value.as_ref())
-    {
-        return Err(refusal);
-    }
+        InlineEditField::Instance => "name",
+        // The part's value is its sheet's primary property.
+        InlineEditField::Value => get_primary_property_name(component.kind),
+        InlineEditField::Parameter(key) => parameter_field(component.kind, key),
+    };
+    let edits = [FieldEdit::new(property, source)];
+    let reader = FieldReader {
+        registry,
+        locale: wb.number_locale,
+    };
+    let candidate = reader.edited(model, component, &edits)?;
     let InlineEditField::Instance = field else {
         return Ok(candidate);
     };
@@ -171,210 +118,6 @@ pub fn prepare_field_edit(
     Ok(candidate)
 }
 
-/// Why committing `candidate` into `field` would break this source's waveform
-/// contract, if it would.
-///
-/// The candidate is written onto a copy of the instance first, so the gate
-/// reads the fields as they will stand *after* the commit rather than as they
-/// stand now: an inline edit moves exactly one field, and a rule that spans two
-/// of them has to see the new value in place. The copy is built by the same
-/// `edited_component` preparation the commit uses, so the gate can never judge a string the
-/// commit would not have written.
-fn source_contract_rejection(
-    registry: &crate::properties::PropertyEditorSchema,
-    component: &Component,
-    field: &InlineEditField,
-    typed_value: Option<&PropertyValue>,
-) -> Option<String> {
-    let sheet = registry.get(component.kind)?;
-    if matches!(field, InlineEditField::Instance) {
-        // The reference designator is not a waveform field, and re-reading the
-        // contract on a rename would refuse a rename for a value the rename
-        // did not touch.
-        return None;
-    }
-    let mut values =
-        crate::properties::property_bridge::collect_properties_from_component(component, registry);
-    // The edited field is presented as the *typed* value it commits as, which
-    // is what the modal editor's own commit hands the gate. Without this the
-    // gate saw the raw parameter text, and the waveform rules read that with a
-    // bare engineering parser: `td=-1ns` carries its unit into the parameter
-    // string, fails that parse, and became a field the contract could not see.
-    let key = field_property(field, component);
-    if let Some(key) = key
-        && let Some(value) = typed_value
-    {
-        values.insert(key.to_owned(), value.clone());
-    }
-    crate::properties::property_bridge::source_commit_refusal(component, &values, sheet)
-}
-
-/// The text a committed value is stored as. A number stays as it was typed,
-/// so long as the deck reads the same value from that text: a pulse width
-/// typed `49n` reaches the netlist as `49n`, not `0.000000049`. A spelling
-/// the deck cannot read as one token (`49 ns`, `1µs`) is stored as the
-/// number it means.
-fn parameter_source_text(
-    definition: &PropertyDefinition,
-    typed: &str,
-    value: &PropertyValue,
-) -> String {
-    let typed = typed.trim();
-    if let PropertyValue::Number { value: number, .. } = value {
-        let read = if definition.verilog_numbers {
-            rspice_vocabulary::quantity::engineering::parse_engineering_value(typed).ok()
-        } else {
-            rspice_results::spice_value::parse_spice_value_checked(typed).ok()
-        };
-        if read.is_some_and(|read| (read - number).abs() <= 1e-12 * number.abs()) {
-            return typed.to_owned();
-        }
-    }
-    crate::properties::property_bridge::property_value_to_string(value)
-}
-
-/// The typed value `candidate` commits as, or why it cannot commit.
-///
-/// One parse, two readers: the field's own type contract refuses from here, and
-/// the source-contract gate is handed the value this produced rather than
-/// re-reading the raw text. `Ok(None)` is an empty secondary parameter, which
-/// means "inherit the model or property-sheet default" and is not the same
-/// transaction as authoring an empty value.
-pub(crate) fn parameter_source_value(
-    model: &Model,
-    wb: &WorkbenchSession,
-    definition: &PropertyDefinition,
-    candidate: &str,
-) -> Result<Option<PropertyValue>, String> {
-    let candidate = candidate.trim();
-    if candidate.is_empty() {
-        return if definition.required {
-            Err(format!("{} is required.", definition.display_name))
-        } else {
-            Ok(None)
-        };
-    }
-    let value = match definition.prop_type {
-        PropertyType::Number | PropertyType::Expression => {
-            return rspice_design::properties::value::parse_expression_source(
-                definition,
-                candidate,
-                model.preferences.quantity_presentation_policy(),
-                wb.number_locale,
-            )
-            .map(Some);
-        }
-        // A list is stored as one spelling however it was typed.
-        PropertyType::String if definition.value_list.is_some() => {
-            PropertyValue::String(deck_list_spelling(candidate))
-        }
-        PropertyType::String => PropertyValue::String(candidate.to_owned()),
-        PropertyType::Boolean => match candidate.to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" | "on" => PropertyValue::Boolean(true),
-            "false" | "0" | "no" | "off" => PropertyValue::Boolean(false),
-            _ => {
-                return Err(format!(
-                    "{} must be yes/no, true/false, on/off, or 1/0",
-                    definition.display_name
-                ));
-            }
-        },
-        PropertyType::Enum => {
-            let PropertyValue::Enum { options, .. } = &definition.default_value else {
-                return Err(format!(
-                    "{} has an invalid enumerated property contract",
-                    definition.display_name
-                ));
-            };
-            let Some(selected) = options
-                .iter()
-                .find(|option| option.eq_ignore_ascii_case(candidate))
-            else {
-                return Err(format!(
-                    "{} must be one of: {}",
-                    definition.display_name,
-                    options.join(", ")
-                ));
-            };
-            PropertyValue::Enum {
-                selected: selected.clone(),
-                options: options.clone(),
-            }
-        }
-    };
-    definition.validate(&value)?;
-    Ok(Some(value))
-}
-
-/// Build the complete component candidate without publishing draft text.
-fn edited_component(
-    component: &Component,
-    field: &InlineEditField,
-    candidate: &str,
-) -> Result<Component, String> {
-    let mut component = component.clone();
-    match field {
-        InlineEditField::Instance => component.name = candidate.trim().to_owned(),
-        InlineEditField::Value => component.value = candidate.to_owned(),
-        InlineEditField::Parameters => {
-            crate::state::params_string::validate_parameter_text(candidate)?;
-            component.params = candidate.trim().to_owned();
-        }
-        // The multiplicity goes back to the typed field it is read from, and
-        // the plain 1 that means "stands for itself" is no multiplier at all,
-        // as the component editor stores it.
-        InlineEditField::Parameter(key)
-            if crate::workbench::app_state::model::is_instance_multiplicity(&component, key) =>
-        {
-            component.multiplicity = if candidate.trim().is_empty() {
-                None
-            } else {
-                Some(crate::state::InstanceMultiplicity::parse(candidate)?)
-                    .filter(|multiplicity| multiplicity.value() != 1.0)
-            };
-        }
-        InlineEditField::Parameter(key) if is_symbol_choice(&component, key) => {
-            let chosen = candidate.trim();
-            let variant = (!chosen.is_empty() && chosen != "default").then(|| chosen.to_owned());
-            // A chosen skin replaces the glyph a ground was imported with, as
-            // the component editor's choice does.
-            if variant != component.symbol_variant {
-                component.ground_glyph =
-                    rspice_design::schematic::ground_glyph::GroundGlyph::Native;
-            }
-            component.symbol_variant = variant;
-        }
-        InlineEditField::Parameter(key) => {
-            component.params = crate::state::params_string::set_parameter_value(
-                &component.params,
-                key,
-                candidate,
-            )?;
-            // Choosing a functional part's preset fills its parameters in.
-            if let Some(descriptor) = component
-                .library_cell
-                .as_ref()
-                .filter(|binding| binding.is_builtin_functional())
-                .and_then(|binding| crate::state::validate_builtin_functional_binding(binding).ok())
-                .filter(|descriptor| {
-                    descriptor
-                        .preset
-                        .is_some_and(|preset| preset.name.eq_ignore_ascii_case(key))
-                })
-            {
-                component.params = crate::state::apply_functional_preset(
-                    descriptor,
-                    &component.params,
-                    candidate.trim(),
-                )?;
-            }
-        }
-    }
-    // A gate is redrawn with the input count its parameters now set.
-    crate::state::conform_functional_inputs(&mut component)?;
-    rspice_design::schematic::redrawn_pins::conform(&mut component)?;
-    Ok(component)
-}
 /// Finish the previous field before opening a draft against the live component.
 ///
 /// A previous field whose text is refused is set aside, outlined with its
@@ -484,10 +227,9 @@ fn edit_description(field: &InlineEditField) -> String {
 
 /// One editable instance row.
 ///
-/// The row applies each keystroke to the design so the canvas, connectivity,
-/// and netlist track the edit as it is typed, but the undo history records a
-/// single entry when the field loses focus. Illegal text is held in the
-/// session buffer, outlined and explained, and never written to the design.
+/// What is typed stays in the session's draft, outlined and explained while
+/// it is refused, and goes to the design as one undo step when the field loses
+/// focus.
 pub(super) fn edit_row(
     ui: &mut Ui,
     cx: &mut Cx<'_, DesignFeature>,

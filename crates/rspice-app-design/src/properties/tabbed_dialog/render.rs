@@ -8,6 +8,7 @@ use crate::state::{Component, ComponentType, PropertyValue};
 use egui::Ui;
 use rspice_app_state::workbench::app_state::parts_index::Catalog;
 use rspice_app_workbench::workbench::app::dialogs::choose_model::ChooseModelState;
+use rspice_design::properties::field_edit::{NumberInput, part_with_fields};
 use rspice_schematic_editor::component_properties::{
     ComponentPropertyDialogResult, ComponentPropertyDialogView, ComponentPropertyDraft,
     ComponentPropertyServices, PropertyBrowseRequest, render_component_property_dialog,
@@ -65,6 +66,10 @@ pub fn render_tabbed_property_dialog(
             occurrence: &state.preview_occurrence,
             stimulus_library,
             registry,
+            input: NumberInput {
+                policy: quantity_policy,
+                locale: number_locale,
+            },
             significant_digits,
         },
     };
@@ -153,6 +158,8 @@ struct ComponentPreview<'a> {
     /// run draws a noise train for.
     occurrence: &'a crate::state::InstancePath,
     registry: &'a PropertyEditorSchema,
+    /// How the reader writes numbers.
+    input: NumberInput,
     /// The reader's significant digits, which the values a preview was drawn
     /// with are spelled in.
     significant_digits: usize,
@@ -295,26 +302,26 @@ fn source_preview_card(
 
 /// The instance as the draft currently describes it.
 ///
-/// Built from the editor's live values rather than from the baseline, so the
-/// curve follows the field being typed into; built through the property bridge
-/// rather than field by field, and settled against the stimulus a follower
-/// follows, so it is the same component a commit would write: a follower
-/// whose drive the draft has not changed still reads its stimulus, and one
-/// whose drive it has changed is previewed as the local copy it would become.
+/// Built from what the editor's fields hold rather than from the baseline, so
+/// the curve follows the field being typed into; typed into the part as a
+/// commit types it, and settled against the stimulus a follower follows, so it
+/// is the same component a commit would write: a follower whose drive the
+/// draft has not changed still reads its stimulus, and one whose drive it has
+/// changed is previewed as the local copy it would become.
 fn preview_component(
     draft: &ComponentPropertyDraft,
     preview: &ComponentPreview<'_>,
 ) -> Option<Component> {
-    let mut component = preview.baseline.cloned().or_else(|| {
+    let baseline = preview.baseline.cloned().or_else(|| {
         preview
             .component_id
             .map(|id| crate::state::Component::new(id, preview.kind, crate::state::Point::origin()))
     })?;
-    component.kind = preview.kind;
-    crate::properties::property_bridge::apply_properties_to_component(
-        &mut component,
-        &draft.values,
-        preview.registry,
+    let mut component = part_with_fields(
+        &draft.edited_from(&baseline),
+        preview.registry.get(preview.kind),
+        &draft.edits(),
+        preview.input,
     )
     .ok()?;
     preview.stimulus_library.settle_edit(&mut component);
@@ -615,6 +622,7 @@ mod tests {
             occurrence: &state.preview_occurrence,
             stimulus_library: &NO_STIMULI,
             registry,
+            input: NumberInput::default(),
             significant_digits: 4,
         }
     }

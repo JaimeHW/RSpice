@@ -17,6 +17,11 @@ use crate::workbench::app_state::model::{
 };
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::veriloga_library::{builtin_parameter_meaning, builtin_parameter_range};
+use rspice_design::properties::field_edit::{
+    FieldEdit, NumberInput, edited_part, part_with_parameters,
+};
+use rspice_vocabulary::quantity::UiNumberLocale;
+use std::borrow::Cow;
 
 /// Resolve the exact persistent parameter contract owned by a placed cell's
 /// library master. Returning `None` is intentional for legacy and explicitly
@@ -207,6 +212,60 @@ pub fn authoritative_component_property_sheet(
     } else {
         Ok(component_property_sheet(registry, model, component).cloned())
     }
+}
+
+/// The sheet a part's fields are read by, lent where the catalog holds it.
+fn sheet_of<'a>(
+    registry: &'a PropertyEditorSchema,
+    model: &Model,
+    part: &Component,
+) -> Result<Option<Cow<'a, PropertySheet>>, String> {
+    Ok(if part.kind == ComponentType::CellInstance {
+        authoritative_cell_instance_sheet(model, part)?.map(Cow::Owned)
+    } else {
+        component_property_sheet(registry, model, part).map(Cow::Borrowed)
+    })
+}
+
+/// What reads text typed into a part's fields: the property sheets, and how
+/// the reader's computer writes numbers. Every field, form and entry that
+/// changes a placed part goes through here.
+#[derive(Clone, Copy)]
+pub struct FieldReader<'a> {
+    pub registry: &'a PropertyEditorSchema,
+    pub locale: UiNumberLocale,
+}
+
+impl FieldReader<'_> {
+    /// `part` once `edits` are typed into its fields, or why it cannot be.
+    pub fn edited(
+        self,
+        model: &Model,
+        part: &Component,
+        edits: &[FieldEdit],
+    ) -> Result<Component, String> {
+        let input = NumberInput {
+            policy: model.preferences.quantity_presentation_policy(),
+            locale: self.locale,
+        };
+        let sheet = sheet_of(self.registry, model, part)?;
+        let mut edited = edited_part(part, sheet.as_deref(), edits, input)?;
+        model.read_nport_ports(&mut edited)?;
+        Ok(edited)
+    }
+}
+
+/// `part` with `line` as its whole parameter text, or why it cannot be.
+pub(crate) fn typed_parameters(
+    registry: &PropertyEditorSchema,
+    model: &Model,
+    part: &Component,
+    line: &str,
+) -> Result<Component, String> {
+    let sheet = sheet_of(registry, model, part)?;
+    let mut edited = part_with_parameters(part, sheet.as_deref(), line)?;
+    model.read_nport_ports(&mut edited)?;
+    Ok(edited)
 }
 
 /// The form `component` is edited in, for every part but a cell instance,
