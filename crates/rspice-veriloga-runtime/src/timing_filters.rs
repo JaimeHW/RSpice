@@ -813,8 +813,7 @@ struct SlewState {
     initialized: bool,
 }
 
-/// What an output may be short of its input by and still have reached it, in
-/// ulps of the values and of the time: the window a crossing is resolved in.
+/// How many ulps of the signal a crossing may be short of its input.
 /// An input that ramps at exactly the slew rate stays within it. Without the
 /// window rounding alone decides at every point whether such an output is
 /// limited, and each time it is, puts the next corner an ulp ahead.
@@ -824,26 +823,51 @@ impl SlewState {
     /// Which edge of its window holds the output at `time`, and its value
     /// there: `Greater` for an input above the window, `Less` for one below
     /// it, `Equal` where the output reaches the input.
+    #[inline]
     fn reach(&self, input: f64, time: f64, rates: SlewRateMagnitudes) -> (Ordering, f64) {
         let step = time - self.prev_time;
-        let rate = (input - self.output) / step;
-        let (side, slope) = if rate > rates.rise {
+        let (side, slope) = if input > self.output {
             (Ordering::Greater, rates.rise)
-        } else if rate < -rates.fall {
+        } else if input < self.output {
             (Ordering::Less, -rates.fall)
         } else {
             return (Ordering::Equal, input);
         };
-        let edge = self.output + slope * step;
-        let scale = self.output.abs() + edge.abs() + slope.abs() * time.abs();
-        if (input - edge).abs() <= CAUGHT_UP_ULPS * f64::EPSILON * scale {
+        // Compare the input to the reachable edge directly. A finite edge
+        // can have an unrepresentable displacement across zero.
+        let delta = slope * step;
+        let edge = if delta.is_finite() {
+            self.output + delta
+        } else {
+            slope.mul_add(step, self.output)
+        };
+        if (input <= edge && side == Ordering::Greater) || (input >= edge && side == Ordering::Less)
+        {
+            return (Ordering::Equal, input);
+        }
+        let gap = (input - edge).abs();
+        let scale = self.output.abs().max(edge.abs());
+        // Time rounding can hide a catch-up only if it lands on this
+        // very tick. A tolerance proportional to the absolute epoch
+        // could otherwise swallow a complete, resolvable ramp.
+        if gap <= CAUGHT_UP_ULPS * f64::EPSILON * scale
+            || (gap <= (f64::EPSILON * time) * slope.abs() && time + gap / slope.abs() == time)
+        {
             return (Ordering::Equal, input);
         }
         (side, edge)
     }
 
     fn input_slope_to(&self, input: f64, time: f64) -> f64 {
-        (input - self.input) / (time - self.prev_time)
+        let change = input - self.input;
+        let step = time - self.prev_time;
+        if change == 0.0 {
+            change
+        } else if change.is_finite() {
+            change / step
+        } else {
+            crate::arithmetic::exact_sum_div(&[input, -self.input], step)
+        }
     }
 
     /// When an output held at `edge` on `side` at `time` reaches its input.
@@ -855,6 +879,7 @@ impl SlewState {
     /// already, or moved half as fast before. An instant already announced
     /// then stays, and no new one is added: it only gets later, and once the
     /// input slows down its slope tells.
+    #[inline]
     fn catch_up(
         &self,
         input: f64,
@@ -862,13 +887,14 @@ impl SlewState {
         time: f64,
         side: Ordering,
         rates: SlewRateMagnitudes,
+        input_slope: f64,
     ) -> Option<f64> {
         let (away, rate) = match side {
             Ordering::Greater => (1.0, rates.rise),
             Ordering::Less => (-1.0, rates.fall),
             Ordering::Equal => return None,
         };
-        let slope = away * self.input_slope_to(input, time);
+        let slope = away * input_slope;
         let closing = if slope < rate {
             rate - slope
         } else if away * (self.input - self.output) > 0.0 || 2.0 * away * self.input_slope >= slope
@@ -877,9 +903,22 @@ impl SlewState {
         } else {
             rate
         };
-        // A catch-up nearer than `time` can resolve rounds onto `time`.
-        Some(time + (input - edge).abs() / closing)
-            .filter(|corner| corner.is_finite() && *corner > time)
+        let gap = (input - edge).abs();
+        let duration = if gap.is_finite() && closing.is_finite() {
+            gap / closing
+        } else if slope < rate {
+            // Multiply both sides of gap / (rate - slope) by the
+            // observed step before either difference overflows.
+            let step = time - self.prev_time;
+            crate::arithmetic::sum_products_ratio(
+                [(away * input, step), (-away * edge, step)].into_iter(),
+                [(rate, step), (-away, input), (away, self.input)].into_iter(),
+            )
+            .ok()?
+        } else {
+            crate::arithmetic::exact_sum_div(&[input, -edge], rate).abs()
+        };
+        Some(time + duration).filter(|corner| corner.is_finite() && *corner > time)
     }
 }
 
@@ -1094,11 +1133,22 @@ impl SlewFilter {
         }
 
         let (side, output) = state.reach(input, time, rates);
-        let next_corner_time = state.catch_up(input, output, time, side, rates);
+        let input_slope = state.input_slope_to(input, time);
+        let next_corner_time = if side == Ordering::Equal {
+            None
+        } else {
+            state.catch_up(input, output, time, side, rates, input_slope)
+        };
         state = SlewState {
             output,
             input,
-            input_slope: state.input_slope_to(input, time),
+            // Only the next step's ramp-versus-jump comparison uses this
+            // history. A steeper jump still needs a finite checkpoint.
+            input_slope: if input_slope.is_infinite() {
+                f64::MAX.copysign(input_slope)
+            } else {
+                input_slope
+            },
             prev_time: time,
             next_corner_time,
             initialized: true,
@@ -1797,6 +1847,69 @@ mod tests {
         let candidate = slew.eval_with_input_coefficient(10.0, 0.25, TEST_SLEW_RATES);
         assert_eq!(candidate.output, 5.125);
         assert_eq!(candidate.input_coefficient, 0.0);
+    }
+
+    #[test]
+    fn a_short_slew_at_a_late_time_keeps_its_resolvable_steps() {
+        let tick = f64::EPSILON;
+        let rate = 1. / (32. * tick);
+        let rates = SlewRateMagnitudes {
+            rise: rate,
+            fall: rate,
+        };
+        for input in [-1., 1.] {
+            let mut slew = SlewFilter::default();
+            slew.eval_operating_point(0., 1.);
+            slew.promote_operating_point_candidate();
+            for step in 1..=8 {
+                let time = 1. + (step * 4) as f64 * tick;
+                let sample = slew.eval_with_input_coefficient(input, time, rates);
+                assert_eq!(sample.output, input * step as f64 / 8.);
+                let gain = f64::from(step == 8);
+                assert_eq!(sample.input_coefficient, gain);
+                assert_eq!(slew.eval_derivative(input, 1., 0., 0., time, rates), gain);
+                slew.validate_commit(time).unwrap();
+                slew.commit();
+                assert_eq!(
+                    slew.next_corner_time(time),
+                    (step < 8).then_some(1. + 32. * tick)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn slew_keeps_finite_edges_and_corners_across_overflowing_intermediates() {
+        let scale = 2_f64.powi(1023);
+        let rates = SlewRateMagnitudes {
+            rise: scale,
+            fall: scale,
+        };
+        for sign in [-1., 1.] {
+            let mut slew = SlewFilter::default();
+            // The change of input and the product of rate and step overflow.
+            slew.eval_operating_point(-sign * scale, 0.);
+            slew.promote_operating_point_candidate();
+            assert_eq!(slew.eval(sign * 1.5 * scale, 2., rates), sign * scale);
+            slew.validate_commit(2.).unwrap();
+            slew.commit();
+            assert_eq!(slew.next_corner_time(2.), Some(2.5));
+            assert_eq!(slew.checkpoint().input_slope, sign * 1.25 * scale);
+
+            // Even when the slope itself overflows, the approaching
+            // input meets the limited output at a representable instant.
+            slew.eval_operating_point(0., 2.);
+            slew.promote_operating_point_candidate();
+            for (at, input, expected, next) in [(2.5, 1.5, 0.5, 3.5), (2.625, 1.125, 0.625, 2.75)] {
+                assert_eq!(
+                    slew.eval(sign * input * scale, at, rates),
+                    sign * expected * scale
+                );
+                slew.validate_commit(at).unwrap();
+                slew.commit();
+                assert_eq!(slew.next_corner_time(at), Some(next));
+            }
+        }
     }
 
     #[test]

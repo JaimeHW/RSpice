@@ -580,6 +580,22 @@ fn slew_limit() {
     let (y, g, ..) = sample!(dynamic, 4., 0.5, 0.5, be(0.5), false);
     check(y, 1.);
     check(g, 0.125);
+    // A 32-tick ramp at t=1 must still stamp the rate-limited branch.
+    let mut short = limited::Instance::new(&[1, 2]);
+    let tick = f64::EPSILON;
+    sample!(short, 0., 1., 0., be(0.), false);
+    short.validate_advance_state().unwrap();
+    short.apply_validated_advance_state();
+    let dt = 4. * tick;
+    let (y, g, ..) = sample!(short, 64. * tick, 1. + dt, dt, be(dt), false);
+    assert_eq!((y, g), (2. * dt, 0.));
+    short.validate_advance_state().unwrap();
+    short.apply_validated_advance_state();
+    assert_eq!(
+        short.next_filter_event_time(1. + dt).unwrap(),
+        Some(1. + 32. * tick)
+    );
+
     let mut fresh = limited::Instance::new(&[1, 2]);
     let (_, _, re, im) = sample!(fresh, 4., 0., 0., be(0.), true);
     check(re, 1.);
