@@ -77,6 +77,54 @@ fn signed_axes_keep_direction_shape_and_cross_word_slices() {
 }
 
 #[test]
+fn dynamic_coordinates_shadow_module_constants_in_reads_and_writes() {
+    let source = r#"module m;
+        localparam i=1;
+        logic [1:0][3:0] data;
+        logic [7:0] copies;
+        logic [3:0] called;
+        function automatic logic [3:0] row(input int i);
+            return data[i+0];
+        endfunction
+        initial begin
+            data=0;
+            foreach (data[i]) data[i]=i+1;
+            copies=0;
+            for (int i=0; i<2; i++) copies=(copies<<4)|data[i];
+            called=row(0);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["data", "copies", "called"]),
+        ["00100001", "00010010", "0001"]
+    );
+}
+
+#[test]
+fn two_state_row_updates_and_task_results_write_the_selected_storage() {
+    let source = r#"module m;
+        bit [1:0][3:0] data;
+        logic [3:0] old, next, invalid;
+        integer i;
+        task automatic transfer(output logic [3:0] dst, inout logic [3:0] src);
+            dst=src; src=src+1;
+        endtask
+        initial begin
+            data=8'h23; i=0;
+            old=data[i++]++;
+            next=++data[i];
+            transfer(data[1], data[0]);
+            i=2;
+            invalid=data[i]++;
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["data", "old", "next", "invalid"]),
+        ["01000101", "0011", "0011", "0000"]
+    );
+}
+
+#[test]
 fn two_state_rows_keep_their_width_and_invalid_elements_read_zero() {
     let src = r#"module m;
         bit [1:0][3:0] x;

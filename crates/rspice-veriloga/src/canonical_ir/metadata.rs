@@ -347,7 +347,8 @@ use smol_str::SmolStr;
 /// Version 232 tracks driven AC poles and both terms of tiny quotient derivatives.
 /// Version 235 includes packed word layouts, indexed origins and interface bindings.
 /// Version 236 records integral user-defined net storage and port bindings.
-pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 236;
+/// Version 237 binds packed coordinates and routine defaults in their lexical scopes.
+pub const CANONICAL_IR_SCHEMA_VERSION: u32 = 237;
 
 /// Collision-resistant identity of one exact preprocessed source closure.
 pub fn source_identity(source_text: &str) -> String {

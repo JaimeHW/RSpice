@@ -545,6 +545,14 @@ pub(crate) fn expression_as_lvalue(expression: &Expression) -> Option<DigitalLVa
         Expression::Digital(DigitalExpr::ArraySelect(select)) => {
             DigitalLValue::ArraySelect(select.clone())
         }
+        // Flattening supplies this conversion for reads of a packed bit
+        // array. The selected element itself remains writable. Authored
+        // casts are still expressions and cannot designate storage.
+        Expression::Digital(DigitalExpr::IntegralCast(cast))
+            if matches!(cast.target, IntegralCastTarget::TwoStateElement) =>
+        {
+            return expression_as_lvalue(&cast.operand);
+        }
         Expression::Digital(DigitalExpr::IndexedPartSelect(select)) => {
             DigitalLValue::IndexedPartSelect(select.clone())
         }

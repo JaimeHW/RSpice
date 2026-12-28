@@ -642,7 +642,8 @@ use super::*;
 // Version 231 rebuilds guarded integrators and subnormal quotient derivatives.
 // Version 234 refreshes variable drivers, packed layouts and specialized port bindings.
 // Version 235 distinguishes user-defined net bindings and directional port copies.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 235;
+// Version 236 rebuilds digital plans with corrected packed indices and default arguments.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 236;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

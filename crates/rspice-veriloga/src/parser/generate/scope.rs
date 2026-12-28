@@ -177,8 +177,12 @@ impl Unroller<'_> {
         names
             .into_iter()
             .map(|name| {
-                let scoped = if self.package_name.is_some() || self.calls.is_some() {
-                    // Remember a lexical shadow of a package or default expression.
+                let scoped = if self.package_name.is_some()
+                    || self.calls.is_some()
+                    || !self.packed.is_empty()
+                {
+                    // Remember lexical shadows for package names, default
+                    // expressions and packed coordinate folding.
                     self.scoped_names.insert(name.clone(), name.clone())
                 } else {
                     self.scoped_names.remove(&name)
@@ -198,7 +202,7 @@ impl Unroller<'_> {
             }
             if let Some(scoped) = scoped {
                 self.scoped_names.insert(name.clone(), scoped);
-            } else if self.package_name.is_some() || self.calls.is_some() {
+            } else {
                 self.scoped_names.remove(&name);
             }
             if let Some(string) = string {

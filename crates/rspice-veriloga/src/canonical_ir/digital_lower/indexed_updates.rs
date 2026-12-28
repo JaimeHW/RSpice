@@ -74,7 +74,14 @@ impl ProcessLowerer<'_> {
             (left, next)
         } else {
             let width = shape.width;
-            let left = self.expression(block, &read);
+            let mut left = self.expression(block, &read);
+            // The lvalue strips the internal element cast. Restore it
+            // on the captured read, so an invalid bit index reads zero.
+            if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = operand
+                && matches!(cast.target, crate::ast::IntegralCastTarget::TwoStateElement)
+            {
+                left = self.convert_two_state(block, left);
+            }
             let right = self.builder.push_leaf(
                 CfgValueType::FourState { width },
                 CfgValueKind::FourStateConstant(FourStateValue::from_u64(width, 1)),

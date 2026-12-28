@@ -281,7 +281,21 @@ impl Unroller<'_> {
         if selection.depth() <= shape.unpacked && selection.single() {
             return None;
         }
-        let bound = |value: &Expression| bound(value, &self.constants, self.time_scale);
+        let bound = |value: &Expression| {
+            // Locals keep their source spelling. Never turn a coordinate
+            // such as a[i+1] into a fixed offset using a hidden parameter i.
+            if !self.scoped_names.is_empty() && !self.constants.definitions.is_empty() {
+                let mut local = false;
+                crate::ast::visit_expression(value, &mut |expr| {
+                    local |= super::default_read(expr)
+                        .is_some_and(|name| self.scoped_names.contains_key(name));
+                });
+                if local {
+                    return Err(error(value.span(), "a local coordinate is not constant"));
+                }
+            }
+            bound(value, &self.constants, self.time_scale)
+        };
         match shape.selection(name, selection, span, bound) {
             Ok(value) => Some(value),
             Err(error) => {
