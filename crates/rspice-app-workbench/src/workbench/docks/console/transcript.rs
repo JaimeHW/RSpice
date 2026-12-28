@@ -104,13 +104,13 @@ pub fn console(ui: &mut Ui, state: &mut impl ConsoleHost) {
         && let Err(error) =
             file_exchange::save_file(ui.ctx(), save_id(), LOG_FILE, name, text.into_bytes())
     {
-        state.workbench_mut().prompt(error);
+        state.workbench_mut().prompt_warning(error);
     }
     if let Some(anchor) = intent.follow {
         state.jump_to_log_anchor(anchor);
     }
     if let Some(refusal) = intent.refused {
-        state.workbench_mut().prompt(refusal);
+        state.workbench_mut().prompt_warning(refusal);
     }
     if let Some(route) = intent.open {
         state.model_mut().diagnostics.request_route(route);
@@ -162,7 +162,7 @@ pub fn save_shown(ctx: &egui::Context, state: &mut impl ConsoleHost) {
     state.workbench_mut().console_view = view;
     if let Err(error) = file_exchange::save_file(ctx, save_id(), LOG_FILE, name, text.into_bytes())
     {
-        state.workbench_mut().prompt(error);
+        state.workbench_mut().prompt_warning(error);
     }
 }
 

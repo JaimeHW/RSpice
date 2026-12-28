@@ -43,7 +43,7 @@ pub struct Button<'a> {
     /// show the reader, such as a check's findings.
     problem: Option<Problem>,
     /// Why the button is greyed: its disabled hover, and what a press on it
-    /// says on the status bar.
+    /// says in a notice.
     refusal: Option<String>,
     /// Whether its label takes the warning tone.
     warn: bool,
@@ -126,7 +126,7 @@ impl<'a> Button<'a> {
 
     /// The same button greyed for `reason`, when there is one. The reason
     /// is the greyed button's hover, and a press on it, a tap included,
-    /// hands it to the status bar, so it never lives only under a pointer.
+    /// hands it to the shell to say, so it never lives only under a pointer.
     #[must_use]
     pub fn unavailable<S: Into<String>>(mut self, reason: Option<S>) -> Self {
         self.refusal = reason.map(Into::into);
@@ -841,9 +841,9 @@ mod tests {
     }
 
     /// A greyed button pressed hands the reason it was greyed for to the
-    /// status bar, and one pressed while live hands nothing.
+    /// shell, and one pressed while live hands nothing.
     #[test]
-    fn a_greyed_button_pressed_hands_its_reason_to_the_status_bar() {
+    fn a_greyed_button_pressed_hands_its_reason_to_the_shell() {
         let ctx = egui::Context::default();
         crate::Theme::default().apply(&ctx);
         let press = |reason: Option<&str>| {

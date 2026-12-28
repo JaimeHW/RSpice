@@ -374,7 +374,7 @@ fn render_close_blocked_by_run(
         DialogChoice::Primary if can_stop => {
             if let Err(error) = app.model_mut().simulation.request_abort_active_run() {
                 app.workbench_mut()
-                    .prompt(format!("The run was not stopped: {error}."));
+                    .prompt_warning(format!("The run was not stopped: {error}."));
             }
         }
         DialogChoice::Primary | DialogChoice::Ghost | DialogChoice::Cancelled => {

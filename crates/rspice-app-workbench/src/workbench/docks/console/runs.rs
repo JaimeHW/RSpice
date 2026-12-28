@@ -788,7 +788,7 @@ pub fn show_task(model: &mut Model, row: &TaskRow) {
 /// Open the deck the engine read for `row`'s task in the Netlist workspace.
 pub fn open_netlist(app: &mut impl WorkbenchHost, row: &TaskRow) {
     if let Some(refusal) = netlist_refusal(app.model(), row) {
-        app.workbench_mut().prompt(refusal);
+        app.workbench_mut().prompt_warning(refusal);
         return;
     }
     app.workbench_mut().outbox.push(RevealExecutedDeck {
@@ -838,7 +838,7 @@ pub fn open_log(app: &mut impl WorkbenchHost, row: &TaskRow) {
 /// Open `row`'s task in Results: its run, on its analysis.
 pub fn open_in_results(app: &mut impl WorkbenchHost, row: &TaskRow) {
     if let Some(refusal) = results_refusal(app.model(), row) {
-        app.workbench_mut().prompt(refusal);
+        app.workbench_mut().prompt_warning(refusal);
         return;
     }
     show_task(app.model_mut(), row);
@@ -1014,7 +1014,7 @@ fn ask_to_run_again(
     rows: &[TaskRow],
 ) {
     if let Some(refusal) = command.refusal(app.model(), Some(row), rows) {
-        app.workbench_mut().prompt(refusal);
+        app.workbench_mut().prompt_warning(refusal);
         return;
     }
     let Some(index) = run_index(app.model(), row.task) else {
@@ -1065,7 +1065,7 @@ pub fn act_on_selected(app: &mut impl WorkbenchHost, command: RunsCommand) {
         Some(row) => act(app, command, &row, &rows, None),
         None => app
             .workbench_mut()
-            .prompt("That task's run is no longer retained.".to_owned()),
+            .prompt_warning("That task's run is no longer retained.".to_owned()),
     }
 }
 
@@ -1312,7 +1312,7 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
                 .enabled(refusal.is_none())
                 .show(ui);
             match refusal {
-                // A greyed command pressed says why in the status bar.
+                // A greyed command pressed says why in a notice.
                 Some(reason) => {
                     if pressed_while_disabled(ui, &response) {
                         refused = Some(reason.clone());
@@ -1337,7 +1337,7 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
         pressed
     });
     if let Some(reason) = refused {
-        app.workbench_mut().prompt(reason);
+        app.workbench_mut().prompt_warning(reason);
     }
     let view = &mut app.workbench_mut().runs_view;
     view.filter = query;
@@ -1435,7 +1435,7 @@ pub fn page(ui: &mut Ui, app: &mut impl WorkbenchHost) {
     });
     match menu_row {
         Some((row, Ok(command))) => act(app, command, &row, &rows, Some(&page)),
-        Some((_, Err(reason))) => app.workbench_mut().prompt(reason),
+        Some((_, Err(reason))) => app.workbench_mut().prompt_warning(reason),
         None => {}
     }
     ui.advance_cursor_after_rect(area);

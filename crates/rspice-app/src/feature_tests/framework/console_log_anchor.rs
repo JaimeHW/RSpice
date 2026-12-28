@@ -269,7 +269,7 @@ fn a_run_line_opens_its_log_and_refuses_once_the_run_is_gone() {
     assert_eq!(refused.as_deref(), Some(refusal.as_str()));
 }
 
-/// A run's line followed once the run is gone says why on the status line,
+/// A run's line followed once the run is gone says why in a notice,
 /// the sentence its hover gives, and opens nothing.
 #[test]
 fn a_gone_runs_line_followed_says_why_on_the_status_line() {

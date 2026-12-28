@@ -117,55 +117,33 @@ fn prompt_spoken(
         .collect()
 }
 
-/// A refusal outlasts the lifetime information has: it is heard as a
-/// warning and stays until the reader's next key or pointer press. The press
-/// in the frame that first shows it is the one that raised it, so it does
-/// not take it away.
+/// A refusal is never the bar's to say: it is raised as a warning notice,
+/// under its first sentence, and the bar stays quiet.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_refusal_stays_until_the_next_press() {
+fn a_refusal_is_a_notice_and_not_on_the_bar() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
     app.state.workbench.activate(Workspace::Netlist);
-    app.state.workbench.prompt_warning(
-        "Run cancelled. Check the deck and its include paths before running again.",
-    );
-    app.state
-        .workbench
-        .prompt
-        .as_mut()
-        .expect("the refusal is held")
-        .issued = rspice_app_state::time_compat::Instant::now()
-        .checked_sub(
-            rspice_app_workbench::workbench::state::workbench_session::StatusPrompt::LIFETIME,
-        )
-        .expect("the session clock reaches back one prompt lifetime");
+    let refusal = "Run cancelled. Check the deck and its include paths before running again.";
+    app.state.workbench.prompt_warning(refusal);
     let ctx = egui::Context::default();
     rspice_app_workbench::ui::Theme::default().apply(&ctx);
     ctx.enable_accesskit();
-    let press = |pressed| egui::Event::PointerButton {
-        pos: egui::pos2(700.0, 400.0),
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    let spoken = vec![
-        "Warning: Run cancelled. Check the deck and its include paths before running again."
-            .to_owned(),
-    ];
 
-    assert_eq!(prompt_spoken(&ctx, &mut app, vec![press(true)]), spoken);
-    assert_eq!(prompt_spoken(&ctx, &mut app, vec![press(false)]), spoken);
-    assert_eq!(prompt_spoken(&ctx, &mut app, Vec::new()), spoken);
-    let key = egui::Event::Key {
-        key: egui::Key::ArrowDown,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::NONE,
-    };
-    assert!(prompt_spoken(&ctx, &mut app, vec![key]).is_empty());
-    assert!(app.state.workbench.prompt.is_none());
+    assert!(prompt_spoken(&ctx, &mut app, Vec::new()).is_empty());
+    app.state.drain_notices(&ctx);
+    assert!(prompt_spoken(&ctx, &mut app, Vec::new()).is_empty());
+
+    let raised = app.state.workbench.toasts.queued();
+    let raised: Vec<_> = raised
+        .iter()
+        .map(|toast| (toast.kind(), toast.title()))
+        .collect();
+    assert_eq!(
+        raised,
+        [(rspice_app_workbench::ui::widgets::ToastKind::Warn, refusal)]
+    );
 }
 
 /// The segment states the same count wherever the reader is standing.

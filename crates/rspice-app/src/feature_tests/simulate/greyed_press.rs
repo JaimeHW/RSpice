@@ -1,4 +1,4 @@
-//! A greyed control pressed says why in the status bar, the sentence its
+//! A greyed control pressed says why in a notice, the sentence its
 //! hover gives, so the reason never lives only under a hovering pointer: the
 //! run menu's entries, Stop, the run chip, the Runs tab's bar and every
 //! greyed button of a page's bar.
@@ -106,7 +106,7 @@ fn a_run_held_for_memory_greys_run_and_names_the_question() {
     );
 }
 
-/// A page's greyed bar button pressed says why on the status line: Sweep…
+/// A page's greyed bar button pressed says why in a notice: Sweep…
 /// with no variable selected.
 #[test]
 fn a_greyed_bar_button_pressed_says_why() {

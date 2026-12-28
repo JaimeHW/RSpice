@@ -114,6 +114,21 @@ impl Toast {
         let expires = self.expires?;
         Some(((expires - now) / lifetime).clamp(0.0, 1.0) as f32)
     }
+
+    /// Its heading and the detail under it. A notice that is one text has its
+    /// first sentence for a heading, so a long one is not a bold paragraph.
+    fn said(&self) -> (&str, &str) {
+        if !self.message.is_empty() {
+            return (&self.title, &self.message);
+        }
+        let ends = self.title.match_indices(". ").find(|(end, _)| {
+            let next = self.title[end + 2..].chars().next();
+            next.is_some_and(|next| !next.is_lowercase())
+        });
+        ends.map_or((self.title.as_str(), ""), |(end, _)| {
+            (&self.title[..end], &self.title[end + 2..])
+        })
+    }
 }
 
 /// What a test reads of a queued notice.
@@ -274,6 +289,18 @@ impl Toasts {
         message: impl Into<String>,
     ) {
         self.enqueue(ctx, kind, title, message, None, true);
+    }
+
+    /// Queue a notice that is one text, the answer to what the reader just
+    /// did. An earlier one that says the same, alone or with more, leaves for
+    /// it, so a sentence stands once on the stack.
+    pub fn answer(&mut self, ctx: &Context, kind: ToastKind, text: impl Into<String>) {
+        let text = text.into();
+        self.queue.retain(|toast| {
+            !toast.message.is_empty()
+                || !(text.contains(&toast.title) || toast.title.contains(&text))
+        });
+        self.notify_with_title(ctx, kind, text, "");
     }
 
     /// Queue a titled notice that also offers somewhere to go.
@@ -492,16 +519,15 @@ impl Toasts {
                         // reader's focus: a confirmation waits for a pause,
                         // a warning or a failure interrupts.
                         node.set_live(toast_live(toast.kind));
-                        node.set_label(format!(
-                            "{}: {}. {}",
-                            toast.kind.label(),
-                            toast.title,
-                            toast.message
-                        ));
+                        let (title, message) = toast.said();
+                        let title = title.trim_end_matches('.');
+                        let label = format!("{}: {title}. {message}", toast.kind.label());
+                        node.set_label(label.trim_end());
                     });
                     if cut && !control_hovered {
                         // What the card cut short is a hover away, in full.
-                        toast_response.on_hover_text(format!("{}\n{}", toast.title, toast.message));
+                        let (title, message) = toast.said();
+                        toast_response.on_hover_text(format!("{title}\n{message}"));
                     }
                 }
             });
@@ -662,13 +688,14 @@ fn toast_contents(ui: &mut Ui, toast: &Toast, large_targets: bool) -> ToastOutco
             ui.set_min_width(content_width);
             ui.set_max_width(content_width);
             ui.spacing_mut().item_spacing.y = 2.0;
+            let (title, message) = toast.said();
             ui.label(
-                egui::RichText::new(&toast.title)
+                egui::RichText::new(title)
                     .font(theme::sans(tokens::FS_1, FontWeight::SemiBold))
                     .color(t.color.text),
             );
-            if !toast.message.is_empty() {
-                let message = message_galley(ui, &toast.message, content_width);
+            if !message.is_empty() {
+                let message = message_galley(ui, message, content_width);
                 cut = message.elided;
                 ui.label(message);
             }
@@ -723,6 +750,32 @@ mod tests {
         assert_eq!(toasts.queue[0].kind, ToastKind::Success);
         assert_eq!(toasts.queue[0].message, "Revision 13 is durable.");
         assert_eq!(toasts.queue[1].kind, ToastKind::Warn);
+    }
+
+    /// A click and the save after it are refused for one field: the sentence
+    /// stands once, in the later answer. A notice of something else stays.
+    #[test]
+    fn an_answer_said_again_with_more_stands_once() {
+        let ctx = Context::default();
+        let mut toasts = Toasts::default();
+        toasts.warn_with_title(&ctx, "Results not written", "The disk is full.");
+        toasts.answer(&ctx, ToastKind::Warn, "Trials must be a whole number.");
+        let saved = "Saved amp. Trials must be a whole number.";
+        toasts.answer(&ctx, ToastKind::Warn, saved);
+
+        let titles = |toasts: &Toasts| -> Vec<String> {
+            toasts
+                .queue
+                .iter()
+                .map(|toast| toast.title.clone())
+                .collect()
+        };
+        assert_eq!(titles(&toasts), ["Results not written", saved]);
+        toasts.answer(&ctx, ToastKind::Warn, "Trials must be a whole number.");
+        assert_eq!(
+            titles(&toasts),
+            ["Results not written", "Trials must be a whole number."]
+        );
     }
 
     /// An outcome the reader was not watching stays until it is answered

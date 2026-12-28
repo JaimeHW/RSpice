@@ -69,7 +69,7 @@ pub fn component_drawn_in(
     name: &str,
 ) {
     let Some(component) = model.component_drawn_in(cell_view, id) else {
-        wb.prompt(format!("{name} is not in {} any more.", cell_view.cell));
+        wb.prompt_warning(format!("{name} is not in {} any more.", cell_view.cell));
         return;
     };
     let sheet = model

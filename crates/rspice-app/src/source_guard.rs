@@ -687,10 +687,12 @@ mod tests {
     /// status bar.
     #[test]
     fn no_console_line_or_prompt_is_formatted_with_debug() {
-        const VERBS: [&str; 5] = [
+        const VERBS: [&str; 7] = [
             ".record(",
             ".record_anchored(",
             ".prompt(",
+            ".prompt_warning(",
+            ".prompt_error(",
             ".run_line(",
             "write_run_line(",
         ];

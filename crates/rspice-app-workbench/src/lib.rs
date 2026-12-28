@@ -102,7 +102,7 @@ pub mod workbench {
         };
         pub use rspice_app_state::workbench::workspace::Workspace;
         pub use workbench_session::{
-            ConsolePage, DesignDockPage, Drawer, PromptStay, ReferencesIn, RunTask, RunTaskFilter,
+            ConsolePage, DesignDockPage, Drawer, PromptPlace, ReferencesIn, RunTask, RunTaskFilter,
             RunsView, SourceReference, SourceReferences, StatusPrompt, WidthClass,
             WorkbenchSession, WorkspaceDocumentId, WorkspaceLayoutState, default_console_height,
         };

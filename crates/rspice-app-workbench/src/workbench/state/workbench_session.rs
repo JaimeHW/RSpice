@@ -599,31 +599,32 @@ impl SourceReferences {
     }
 }
 
-/// The status bar's answer to the gesture just made.
+/// The answer to the gesture just made.
 ///
-/// Feedback, not a record: it is never logged and never notified, and the
-/// next prompt replaces it. Information is gone [`StatusPrompt::LIFETIME`]
-/// after it was given. A refusal or a failure stays until the reader's next
-/// key or pointer press, so it is not gone before it is read.
+/// Feedback, not a record: it is never logged, and the next prompt replaces
+/// it. Information is on the status bar, and gone [`StatusPrompt::LIFETIME`]
+/// after it was given. A refusal or a failure never stands there: it is said
+/// where [`PromptPlace`] has it.
 #[derive(Debug, Clone)]
 pub struct StatusPrompt {
     pub text: String,
     pub issued: crate::time_compat::Instant,
-    /// What the message reports: `None` for information; a warning for a
-    /// refusal, a failure for something that went wrong.
-    pub problem: Option<crate::ui::widgets::Problem>,
-    /// The frame pass the bar first showed it in. A press in that pass is
-    /// the one that raised it, not the next.
-    shown_in: Option<u64>,
+    pub place: PromptPlace,
 }
 
-/// How long a prompt stays on the bar.
+/// Where a message is said.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromptStay {
-    /// Information, for what is left of its lifetime.
-    For(std::time::Duration),
-    /// A refusal or a failure, until the reader's next key or pointer press.
-    UntilNextPress,
+pub enum PromptPlace {
+    /// On the status bar: what was done, or what to do next.
+    Bar,
+    /// In a notice the shell raises, by what it reports: a warning for a
+    /// refusal, a failure for something that went wrong.
+    Notice(crate::ui::widgets::Problem),
+    /// Beside the pointer, by the surface under it, or in a warning notice
+    /// when the pass after `asked` begins and no surface has.
+    Pointer { asked: Option<u64> },
+    /// Beside the pointer, where the surface under it has said it.
+    Said,
 }
 
 impl StatusPrompt {
@@ -633,18 +634,12 @@ impl StatusPrompt {
     /// one restated from a frame loop.
     const REPEAT_AFTER: std::time::Duration = std::time::Duration::from_millis(400);
 
-    /// How long the prompt stays on the bar as of frame pass `pass`, in
-    /// which the reader pressed a key or a pointer button when `pressed`; `None`
-    /// once it has gone.
-    pub fn stay(&mut self, pass: u64, pressed: bool) -> Option<PromptStay> {
-        if self.problem.is_none() {
-            return Self::LIFETIME
-                .checked_sub(self.issued.elapsed())
-                .filter(|remaining| !remaining.is_zero())
-                .map(PromptStay::For);
-        }
-        let shown_in = *self.shown_in.get_or_insert(pass);
-        (!pressed || pass == shown_in).then_some(PromptStay::UntilNextPress)
+    /// How much longer information stays on the bar; `None` once it has gone.
+    #[must_use]
+    pub fn remaining(&self) -> Option<std::time::Duration> {
+        Self::LIFETIME
+            .checked_sub(self.issued.elapsed())
+            .filter(|remaining| !remaining.is_zero())
     }
 }
 
@@ -782,7 +777,7 @@ pub struct WorkbenchSession {
     /// Stable object IDs ensure a reordered run history or analysis plan does
     /// not silently retarget a restored tab.
     pub documents: WorkspaceDocumentRegistry,
-    /// The status bar's feedback on the gesture just made.
+    /// The answer to the gesture just made.
     pub prompt: Option<StatusPrompt>,
     /// Where each workspace's navigator tree is unfolded, and what its filter
     /// box narrows the listing to. Runtime-only.
@@ -955,14 +950,21 @@ impl WorkbenchSession {
     /// [`AppState::prompt`](crate::workbench::app_state::AppState::prompt)
     /// states it.
     pub fn prompt(&mut self, text: impl Into<String>) {
-        self.say(text.into(), None);
+        self.say(text.into(), PromptPlace::Bar);
     }
 
     /// [`Self::prompt`] a refusal: what the gesture asked for was not done.
-    /// It stays on the bar, marked as a warning, until the reader's next key
-    /// or pointer press.
+    /// It is raised as a warning notice, not put on the status bar.
     pub fn prompt_warning(&mut self, text: impl Into<String>) {
-        self.say(text.into(), Some(crate::ui::widgets::Problem::Warning));
+        let warning = crate::ui::widgets::Problem::Warning;
+        self.say(text.into(), PromptPlace::Notice(warning));
+    }
+
+    /// [`Self::prompt_warning`] a gesture that the surface it was made on
+    /// answers beside the pointer. It is a notice only when the surface
+    /// cannot, because the pointer is elsewhere.
+    pub fn prompt_at_pointer(&mut self, text: impl Into<String>) {
+        self.say(text.into(), PromptPlace::Pointer { asked: None });
     }
 
     /// [`Self::prompt_warning`] that the text of a field was refused, for
@@ -978,17 +980,18 @@ impl WorkbenchSession {
     }
 
     /// [`Self::prompt`] a failure: what the gesture asked for went wrong. It
-    /// stays on the bar, marked as a failure, until the reader's next key or
-    /// pointer press.
+    /// is raised as an error notice, not put on the status bar.
     pub fn prompt_error(&mut self, text: impl Into<String>) {
-        self.say(text.into(), Some(crate::ui::widgets::Problem::Failure));
+        let failure = crate::ui::widgets::Problem::Failure;
+        self.say(text.into(), PromptPlace::Notice(failure));
     }
 
-    fn say(&mut self, mut text: String, problem: Option<crate::ui::widgets::Problem>) {
+    fn say(&mut self, mut text: String, place: PromptPlace) {
         // The status line is a live region, and a live region only speaks
         // when its words change. The same words given again later are a new
         // answer, so they carry a no-break space the eye cannot see.
-        if let Some(last) = &self.prompt
+        if place == PromptPlace::Bar
+            && let Some(last) = &self.prompt
             && last.text == text
             && last.issued.elapsed() >= StatusPrompt::REPEAT_AFTER
         {
@@ -997,9 +1000,45 @@ impl WorkbenchSession {
         self.prompt = Some(StatusPrompt {
             text,
             issued: crate::time_compat::Instant::now(),
-            problem,
-            shown_in: None,
+            place,
         });
+    }
+
+    /// Raise the refusal or failure the gesture was answered with, if it was
+    /// one, as a notice, and so the reason of a greyed control the reader
+    /// pressed. A refusal that stands beside the pointer is not said a second
+    /// time.
+    pub fn raise_refusals(&mut self, ctx: &egui::Context) {
+        use crate::ui::widgets::{PointerRefusal, Problem, ToastKind};
+
+        if let Some(reason) = crate::ui::widgets::take_refused_press(ctx) {
+            self.prompt_warning(reason);
+        }
+        let Some(prompt) = &mut self.prompt else {
+            return;
+        };
+        let kind = match prompt.place {
+            PromptPlace::Bar | PromptPlace::Said => return,
+            PromptPlace::Notice(Problem::Failure) => ToastKind::Error,
+            PromptPlace::Notice(Problem::Warning) => ToastKind::Warn,
+            PromptPlace::Pointer { .. } if PointerRefusal::take_painted(ctx, &prompt.text) => {
+                prompt.place = PromptPlace::Said;
+                return;
+            }
+            PromptPlace::Pointer { asked } => {
+                let pass = ctx.cumulative_pass_nr();
+                if asked.is_none_or(|asked| asked == pass) {
+                    prompt.place = PromptPlace::Pointer { asked: Some(pass) };
+                    ctx.request_repaint();
+                    return;
+                }
+                ToastKind::Warn
+            }
+        };
+        if let Some(refused) = self.prompt.take() {
+            self.toasts.answer(ctx, kind, refused.text);
+            ctx.request_repaint();
+        }
     }
 
     /// Bring the reader to the findings a pass or a check just filed: the

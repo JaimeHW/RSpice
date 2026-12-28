@@ -50,9 +50,9 @@ use crate::workbench::diagnostic_routes::open_specification;
 pub struct StatusReadings {
     /// The pass the frame is painting, which the checks list is read in.
     pass: u64,
-    /// The prompt still showing, and the problem it reports, if any. One
-    /// that has gone was dropped as this was read.
-    prompt: Option<(String, Option<Problem>)>,
+    /// The prompt still showing. One that has gone was dropped as this was
+    /// read.
+    prompt: Option<String>,
     /// The view the Results instrument shows, while Results is showing.
     results_view: Option<SharedXStatus>,
     /// The engine's state, read once so the engine cell's text and what
@@ -75,11 +75,6 @@ pub(super) fn status_readings(
     let results_view = (state.workbench.workspace == Workspace::Results)
         .then(|| active_shared_x_status(&t, &mut state.results_parts()))
         .flatten();
-    // A greyed kit button pressed since the last frame says why here: a
-    // refusal, which stays until the next press.
-    if let Some(reason) = rspice_app_workbench::ui::widgets::take_refused_press(ctx) {
-        state.workbench.prompt_warning(reason);
-    }
     // The caret the editor holds, as it published it when it last drew;
     // none with every tab of the page closed, where no editor draws.
     let caret = (state.workbench.workspace == Workspace::Netlist
@@ -350,13 +345,8 @@ fn stimulus_import_cell<'a>(app: &RSpiceApp, _: &'a StatusReadings) -> Option<St
     .map(|name| StatusText::label(format!("Importing {name}")))
 }
 
-/// The prompt, behind the mark of the refusal or failure it reports.
 fn prompt_cell<'a>(_: &RSpiceApp, readings: &'a StatusReadings) -> Option<StatusText<'a>> {
-    let (text, problem) = readings.prompt.as_ref()?;
-    Some(StatusText {
-        mark: problem.map_or(StatusMark::None, StatusMark::Problem),
-        ..StatusText::label(text.as_str())
-    })
+    readings.prompt.as_deref().map(StatusText::label)
 }
 
 /// With no prompt showing, the armed tool's next step: the symbol drawing

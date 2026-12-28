@@ -145,6 +145,10 @@ impl RunHost for RunView<'_, '_> {
         self.wb.prompt(text);
     }
 
+    fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.wb.prompt_warning(text);
+    }
+
     fn slot_facts(&self) -> SlotFacts {
         self.runs.slot_facts()
     }
@@ -279,6 +283,9 @@ impl RunHost for FrozenRun {
 
     /// Nobody reads a frozen copy's status bar.
     fn prompt(&mut self, _text: impl Into<String>) {}
+
+    /// Nor its notices.
+    fn prompt_warning(&mut self, _text: impl Into<String>) {}
 
     fn slot_facts(&self) -> SlotFacts {
         self.runs.slot_facts()

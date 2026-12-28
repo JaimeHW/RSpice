@@ -111,6 +111,11 @@ struct HeldRefusal {
 /// with [`PointerRefusal::show`].
 pub struct PointerRefusal;
 
+/// Where the refusal last painted beside the pointer is kept.
+fn painted_id() -> Id {
+    Id::new("rspice.pointer-refusal-painted")
+}
+
 impl PointerRefusal {
     /// How many seconds a refusal stays when the reader does nothing.
     pub const LIFETIME: f64 = 4.0;
@@ -164,7 +169,20 @@ impl PointerRefusal {
         }
         let left = Self::LIFETIME - (ctx.input(|input| input.time) - held.raised_at);
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0)));
+        ctx.accesskit_node_builder(id, |node| {
+            node.set_role(egui::accesskit::Role::Status);
+            node.set_live(egui::accesskit::Live::Assertive);
+            node.set_label(held.reason.as_str());
+        });
+        ctx.data_mut(|data| data.insert_temp(painted_id(), held.reason.clone()));
         paint_pointer_note(painter, held.anchor, held.reason, PointerNoteTone::Refused);
+    }
+
+    /// Whether `reason` was painted beside the pointer since this was last
+    /// asked. Its reader has it where they look, and needs no notice of it.
+    pub fn take_painted(ctx: &Context, reason: &str) -> bool {
+        ctx.data_mut(|data| data.remove_temp::<String>(painted_id()))
+            .is_some_and(|painted| painted == reason)
     }
 
     /// The refusal `id` holds, dropped first when the reader has moved on.

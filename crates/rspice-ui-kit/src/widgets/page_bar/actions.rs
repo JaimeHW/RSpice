@@ -121,7 +121,7 @@ fn fitting(widths: &[Option<f32>], gap: f32, room: f32, more: f32) -> usize {
 
 /// An action pressed to act: a button on the bar, a row of the More menu.
 /// Greyed for `unavailable`'s reason, which a press on it hands to the
-/// status bar.
+/// shell to say.
 pub fn bar_button(
     ui: &mut Ui,
     place: ActionPlace,
@@ -166,8 +166,8 @@ pub fn bar_menu(
     }
 }
 
-/// A greyed row of the More menu says why beside the menu and, pressed, on
-/// the status bar, as the greyed button on the bar does.
+/// A greyed row of the More menu says why beside the menu and, pressed, in a
+/// notice, as the greyed button on the bar does.
 fn refused_row(ui: &Ui, response: Response, unavailable: Option<&str>) -> Response {
     let Some(reason) = unavailable else {
         return response;

@@ -13,6 +13,7 @@ use crate::workbench::framework::host::{
     Host, StatusCell, StatusControl, StatusKey, StatusMark, StatusText, StatusZone,
 };
 use crate::workbench::framework::workbench_host::WorkbenchHost;
+use crate::workbench::state::{PromptPlace, StatusPrompt};
 
 use super::super::layout::LayoutSpec;
 
@@ -366,39 +367,20 @@ fn paint_status_cell<H: Host>(
     }
 }
 
-/// The prompt the bar shows this frame, and the problem it reports, if any.
-/// One that has gone is dropped here. Information that has not asks for the
-/// frame that will drop it, because an idle window paints no frame of its
-/// own; a refusal or a failure goes with the reader's next key or pointer
-/// press, which paints one.
-pub fn current_prompt(
-    ctx: &egui::Context,
-    slot: &mut Option<crate::workbench::state::StatusPrompt>,
-) -> Option<(String, Option<Problem>)> {
-    let prompt = slot.as_mut()?;
-    let pressed = ctx.input(|input| {
-        input.events.iter().any(|event| {
-            matches!(
-                event,
-                egui::Event::Key {
-                    pressed: true,
-                    repeat: false,
-                    ..
-                } | egui::Event::PointerButton { pressed: true, .. }
-            )
-        })
-    });
-    match prompt.stay(ctx.cumulative_pass_nr(), pressed) {
-        Some(stay) => {
-            if let crate::workbench::state::PromptStay::For(remaining) = stay {
-                ctx.request_repaint_after(remaining);
-            }
-            Some((prompt.text.clone(), prompt.problem))
-        }
-        None => {
-            *slot = None;
-            None
-        }
+/// The prompt the bar shows this frame. One that has expired is dropped here,
+/// and one that has not asks for the frame that will drop it, because an idle
+/// window paints no frame of its own. A refusal or a failure is not the bar's
+/// to show: it is left for the shell, which raises it as a notice.
+pub fn current_prompt(ctx: &egui::Context, slot: &mut Option<StatusPrompt>) -> Option<String> {
+    let prompt = slot
+        .as_ref()
+        .filter(|prompt| prompt.place == PromptPlace::Bar)?;
+    if let Some(remaining) = prompt.remaining() {
+        ctx.request_repaint_after(remaining);
+        Some(prompt.text.clone())
+    } else {
+        *slot = None;
+        None
     }
 }
 

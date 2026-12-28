@@ -1248,7 +1248,7 @@ pub fn render_command_palette(app: &mut impl WorkbenchHost, ctx: &Context) {
             recent.truncate(MAX_RECENT);
         }
         if let Err(error) = entry.execute(app) {
-            app.workbench_mut().prompt(error);
+            app.workbench_mut().prompt_warning(error);
         }
     }
 }

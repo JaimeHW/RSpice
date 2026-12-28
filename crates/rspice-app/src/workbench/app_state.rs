@@ -193,12 +193,18 @@ impl AppState {
 
     /// Answer the gesture just made, on the status bar.
     ///
-    /// For a refusal or transient feedback: "The schematic is read-only.",
-    /// "Select a retained result first." It is shown until the next prompt
-    /// replaces it or it expires, and it is never logged or notified, because
-    /// it is about the gesture, not an event in the session.
+    /// For transient feedback: "Renamed R1 to R2.", "Nothing moved." It is
+    /// shown until the next prompt replaces it or it expires, and it is never
+    /// logged, because it is about the gesture, not an event in the session.
     pub fn prompt(&mut self, text: impl Into<String>) {
         self.workbench.prompt(text);
+    }
+
+    /// Say that what the gesture asked for was refused, and why: "The
+    /// schematic is read-only.", "Select a retained result first." It is
+    /// raised as a warning notice, not put on the status bar.
+    pub fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.workbench.prompt_warning(text);
     }
 
     /// Take the step the F6 keys asked for, once every pane has drawn. The
@@ -347,7 +353,8 @@ impl AppState {
         self.workbench.show_problem_findings();
     }
 
-    /// Raise every reported notice as a toast, in the order reported.
+    /// Raise every reported notice as a toast, in the order reported, then
+    /// what the last gesture was refused for.
     ///
     /// The one way a notice reaches the toasts. The shell calls it at the start
     /// of the frame and before anything that shows the toasts or reads what
@@ -382,6 +389,7 @@ impl AppState {
                 action,
             );
         }
+        self.workbench.raise_refusals(ctx);
     }
 
     pub fn clear_primary_log(&mut self) {
@@ -401,12 +409,24 @@ impl AppState {
     }
 }
 
-/// The prompt on `workbench`'s status bar, if one is showing.
+/// What `workbench` last answered a gesture with: its status bar's prompt,
+/// else the refusal it raised as a notice.
 #[cfg(test)]
 pub(crate) fn prompt_text(
     workbench: &rspice_app_workbench::workbench::state::workbench_session::WorkbenchSession,
 ) -> Option<&str> {
-    workbench.prompt.as_ref().map(|prompt| prompt.text.as_str())
+    let refused = || {
+        let raised = workbench.toasts.queued().iter().rev();
+        raised
+            .filter(|toast| toast.message().is_empty())
+            .map(|toast| toast.title())
+            .next()
+    };
+    workbench
+        .prompt
+        .as_ref()
+        .map(|prompt| prompt.text.as_str())
+        .or_else(refused)
 }
 
 #[cfg(test)]
