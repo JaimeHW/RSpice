@@ -93,6 +93,43 @@ pub(in crate::engine) struct BjtAcBlocks {
     pub active: bool,
 }
 
+/// Keep the original frequency for delay phase. Rounding through omega
+/// and back can change the fractional cycle over a long propagation time.
+#[derive(Clone, Copy)]
+pub(super) struct SmallSignalFrequency {
+    pub(super) omega: Value,
+    hertz: Value,
+}
+
+impl SmallSignalFrequency {
+    pub(super) fn from_hz(hertz: Value) -> Self {
+        Self {
+            omega: 2.0 * PI * hertz,
+            hertz,
+        }
+    }
+
+    pub(super) fn from_omega(omega: Value) -> Self {
+        Self {
+            omega,
+            hertz: omega / (2.0 * PI),
+        }
+    }
+}
+
+/// Argument of exp(-jωτ). Reduce the high and low halves of the cycle
+/// count separately before converting to radians.
+pub(crate) fn delay_phase(frequency: Value, delay: Value) -> Value {
+    let cycles = frequency * delay;
+    // Even an exact product of two f64s has at most 106 significant bits.
+    // An overflowing product of finite operands is therefore integral.
+    if delay == 0.0 || (cycles.is_infinite() && frequency.is_finite() && delay.is_finite()) {
+        return 0.0;
+    }
+    let tail = frequency.mul_add(delay, -cycles);
+    -std::f64::consts::TAU * ((cycles - cycles.round()) + (tail - tail.round()))
+}
+
 /// Physical Verilog-A identity of a frequency-domain small-signal operator.
 ///
 /// AC and noise share the same complex matrix assembly, but they are distinct
@@ -2465,14 +2502,17 @@ impl Engine {
         circuit: &CircuitData,
         ac_matrix: &mut ComplexMatrix,
         op_voltages: &[Value],
-        omega: Value,
+        frequency: SmallSignalFrequency,
         physical_analysis: SmallSignalAnalysisKind,
         include_reduced_dynamic_stamps: bool,
         include_vbic_delay_branches: bool,
     ) -> Result<(), SimulationError> {
         circuit.resistors.validate_ac_overrides()?;
         let has_nonlinear = circuit.has_nonlinear_devices();
-        let frequency_hz = omega / (2.0 * PI);
+        let SmallSignalFrequency {
+            omega,
+            hertz: frequency_hz,
+        } = frequency;
         ac_matrix.clear_values();
 
         // Stamp resistors (real conductance)
@@ -2563,7 +2603,8 @@ impl Engine {
                 ))
             })?;
             let y0 = Complex64::new(tline.z0.recip(), 0.0);
-            let propagation = Complex64::from_polar(tline.attenuation(), -omega * tline.td);
+            let propagation =
+                Complex64::from_polar(tline.attenuation(), delay_phase(frequency_hz, tline.td));
             Self::stamp_line_waves(ac_matrix, tline, br1, br2, y0, propagation);
         }
 
@@ -2581,7 +2622,7 @@ impl Engine {
                 });
                 continue;
             }
-            let scattering = port.scattering(omega / std::f64::consts::TAU);
+            let scattering = port.scattering(frequency_hz);
             let (dv, di) = port.branch_rows(&scattering);
             circuit.nport_entries(port, &dv, &di, |row, col, value| {
                 ac_matrix.add(row, col, value);
@@ -3177,7 +3218,7 @@ impl Engine {
             circuit,
             &mut ac_matrix,
             op_voltages,
-            omega,
+            SmallSignalFrequency::from_omega(omega),
             SmallSignalAnalysisKind::Ac,
             true,
             true,
@@ -3216,7 +3257,7 @@ impl Engine {
             circuit,
             &mut ac_matrix,
             op_voltages,
-            omega,
+            SmallSignalFrequency::from_omega(omega),
             SmallSignalAnalysisKind::Ac,
             false,
             true,

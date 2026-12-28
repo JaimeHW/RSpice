@@ -271,7 +271,8 @@ impl AcLinearization {
         if circuit.matrix_size() == 0 {
             return Ok(());
         }
-        circuit.refuse_translated_transfers_at(2.0 * PI * frequency)?;
+        let point = SmallSignalFrequency::from_hz(frequency);
+        circuit.refuse_translated_transfers_at(point.omega)?;
         circuit
             .prepare_behavioral_small_signal_at_frequency(&self.bias, frequency)
             .map_err(SimulationError::Circuit)?;
@@ -279,7 +280,7 @@ impl AcLinearization {
             circuit,
             ac_matrix,
             &self.bias,
-            2.0 * PI * frequency,
+            point,
             SmallSignalAnalysisKind::Ac,
             true,
             true,

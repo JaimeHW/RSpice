@@ -57,7 +57,7 @@ use super::{DISCRETE_ITERATIONS, EVENT_CARRIER, boundary, hertz};
 use crate::abort_signal::AbortSignal;
 use crate::analysis::pac::{PacConfig, PacResult};
 use crate::circuit::ConductanceReader;
-use crate::engine::ac::SmallSignalAnalysisKind;
+use crate::engine::ac::{SmallSignalAnalysisKind, SmallSignalFrequency};
 use crate::engine::transient::state_capture::{
     AcceptedPointObserver, AcceptedStep, CapturedTransientState,
 };
@@ -927,7 +927,7 @@ impl<'a> Linearizer<'a> {
             circuit,
             &mut self.matrix,
             solution,
-            omega,
+            SmallSignalFrequency::from_omega(omega),
             SmallSignalAnalysisKind::Ac,
             true,
             true,

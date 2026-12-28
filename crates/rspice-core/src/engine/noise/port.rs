@@ -395,8 +395,8 @@ impl PortNoiseLinearization {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let omega = 2.0 * PI * frequency;
-        circuit.refuse_translated_transfers_at(omega)?;
+        let point = super::super::ac::SmallSignalFrequency::from_hz(frequency);
+        circuit.refuse_translated_transfers_at(point.omega)?;
         circuit
             .prepare_veriloga_frequency_analysis_point(3, final_step)
             .map_err(SimulationError::Circuit)?;
@@ -407,7 +407,7 @@ impl PortNoiseLinearization {
             circuit,
             &mut workspace.ac_matrix,
             &self.bias,
-            omega,
+            point,
             super::super::ac::SmallSignalAnalysisKind::Noise,
             true,
             true,
@@ -467,7 +467,7 @@ impl PortNoiseLinearization {
                     let recovered = Engine::bjt_noise_adjoint(
                         &circuit.bjts.devices[index],
                         &self.bias,
-                        Complex64::new(0.0, omega),
+                        Complex64::new(0.0, point.omega),
                         &workspace.port_adjoint[start..start + self.bias.len()],
                     )?;
                     let first = start

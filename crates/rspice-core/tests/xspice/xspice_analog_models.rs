@@ -2658,6 +2658,27 @@ Rload out 0 1k noiseless
 }
 
 #[test]
+fn delay_phase_keeps_fractional_cycles_beyond_the_precision_of_the_product() {
+    // The exact product ends in 0.25 cycles. Even a round trip from hertz to
+    // radians per second and back would shift it by 1.5 cycles.
+    for (frequency, td, expected) in [
+        (85_445_661.0, 100_663_296.25, Complex64::new(0.0, -1.0)),
+        (1e50, 1e300, Complex64::new(1.0, 0.0)),
+    ] {
+        for law in [
+            format!("A1 in out ctl x\n.model x delay(has_delay_cnt=true delmax={td:e})"),
+            format!("A1 in out null x\n.model x delay(delay={td:e})"),
+            format!("Vtd td 0 {td:e}\nB1 out 0 V=delay(V(in),V(td))"),
+            format!("B1 out 0 V=delay(V(in),{td:e})"),
+        ] {
+            let deck = format!("* delay\nVin in 0 1 AC 1\nVc ctl 0 1\n{law}\nR1 out 0 1k\n.end\n");
+            let actual = ac_voltage_at(&deck, "out", frequency);
+            assert!((actual - expected).norm() < 1e-12, "{law}: {actual}");
+        }
+    }
+}
+
+#[test]
 fn controlled_delay_keeps_history_when_the_control_increases_after_adaptive_steps() {
     let probe = |buffer: &str| {
         let net = Netlist::parse(&format!(

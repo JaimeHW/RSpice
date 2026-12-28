@@ -41,7 +41,7 @@
 
 use super::{PssCircuit, PssJacobianProbe, PssStateTrace, PssTraversal};
 use crate::abort_signal::AbortSignal;
-use crate::engine::ac::SmallSignalAnalysisKind;
+use crate::engine::ac::{SmallSignalAnalysisKind, SmallSignalFrequency};
 use crate::engine::{Engine, SimulationError};
 use crate::solver::{
     ComplexMatrix, FactorizationRequest, NumericFactorizationPolicy, StaticMatrix,
@@ -202,7 +202,7 @@ impl Engine {
                 &linearized,
                 &mut operator,
                 solution,
-                1.0,
+                SmallSignalFrequency::from_omega(1.0),
                 SmallSignalAnalysisKind::Ac,
                 true,
                 true,

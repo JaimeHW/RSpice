@@ -34,7 +34,6 @@ use crate::analysis::stb::{
     CircuitPoleEvidence, CircuitPoleFailure, StbAnalysisError, StbAnalyzer, StbConfig, StbResult,
 };
 use crate::{Complex64, Netlist, Value};
-use std::f64::consts::PI;
 
 pub(super) mod loop_gain;
 
@@ -279,8 +278,8 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let omega = 2.0 * PI * freq;
-            circuit.refuse_translated_transfers_at(omega)?;
+            let point = super::ac::SmallSignalFrequency::from_hz(freq);
+            circuit.refuse_translated_transfers_at(point.omega)?;
             circuit
                 .prepare_behavioral_small_signal_at_frequency(&dc_solution, freq)
                 .map_err(SimulationError::Circuit)?;
@@ -288,7 +287,7 @@ impl Engine {
                 &circuit,
                 &mut ac_matrix,
                 &dc_solution,
-                omega,
+                point,
                 super::ac::SmallSignalAnalysisKind::Ac,
                 true,
                 true,

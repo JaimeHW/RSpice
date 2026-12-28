@@ -41,7 +41,6 @@ use crate::{CircuitData, Complex64, Netlist, Value};
 #[cfg(any(test, feature = "veriloga", feature = "veriloga-builtins-base"))]
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::PI;
 
 impl CircuitData {
     /// The builder records both model and instance NOISELESS by the authored
@@ -3908,8 +3907,8 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            let omega = 2.0 * PI * freq;
-            circuit.refuse_translated_transfers_at(omega)?;
+            let point = super::ac::SmallSignalFrequency::from_hz(freq);
+            circuit.refuse_translated_transfers_at(point.omega)?;
             circuit
                 .prepare_veriloga_frequency_analysis_point(3, final_step)
                 .map_err(SimulationError::Circuit)?;
@@ -3920,7 +3919,7 @@ impl Engine {
                 circuit,
                 ac_matrix,
                 &dc_solution,
-                omega,
+                point,
                 super::ac::SmallSignalAnalysisKind::Noise,
                 true,
                 true,
@@ -4008,7 +4007,7 @@ impl Engine {
                 let recovered = Self::bjt_noise_adjoint(
                     &circuit.bjts.devices[index],
                     &dc_solution,
-                    Complex64::new(0.0, omega),
+                    Complex64::new(0.0, point.omega),
                     &transfer_solution[..dc_solution.len()],
                 )?;
                 transfer_solution.extend_from_slice(&recovered);
@@ -4303,7 +4302,7 @@ impl Engine {
             } else {
                 (
                     ac_solution[..num_nodes].to_vec(),
-                    circuit.ac_branch_currents(ac_solution, omega),
+                    circuit.ac_branch_currents(ac_solution, point.omega),
                 )
             };
 
@@ -6044,7 +6043,7 @@ r1 a 0 rmod
             &circuit,
             &mut ac_matrix,
             &dc_solution,
-            2.0 * std::f64::consts::PI * 1.0e-2,
+            crate::engine::ac::SmallSignalFrequency::from_hz(1.0e-2),
             crate::engine::ac::SmallSignalAnalysisKind::Noise,
             true,
             true,
