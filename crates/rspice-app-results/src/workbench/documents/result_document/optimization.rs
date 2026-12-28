@@ -21,7 +21,9 @@ use rspice_simulation_contract::effective_variables::VariableScope;
 use std::sync::Arc;
 
 use super::frame_work::{self, DatasetWalk};
-use super::{AnalysisPresentationKey, OptimizationSelection, ResultsParts, ResultsReads};
+use super::{
+    AnalysisPresentationKey, OptimizationSelection, ResultIdentity, ResultsParts, ResultsReads,
+};
 
 use rspice_results::optimization::history::{OptimizationIndices, OptimizationView};
 
@@ -454,10 +456,11 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         .collect::<Vec<_>>();
     let variable_units =
         variable_units(&*state.model, view.variables.iter().map(|(name, _)| *name));
+    let result = ResultIdentity::new(analysis_key, state.results.samples_generation);
     let response = presentation::show(
         ui,
         presentation::OptimizationPlot {
-            analysis_id: analysis.id,
+            result,
             label: &analysis.label,
             selected: state
                 .results

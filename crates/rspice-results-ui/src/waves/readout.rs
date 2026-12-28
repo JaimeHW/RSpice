@@ -1081,7 +1081,7 @@ pub fn trace_interval_statistics(
         (a.min(b).to_bits(), a.max(b).to_bits())
     });
     let key = (
-        trace_key(model, trace),
+        trace_key(model, trace).value(),
         a_bits,
         b_bits,
         branch.unwrap_or(usize::MAX),

@@ -9,6 +9,7 @@
 use super::tests::{NS, fixture};
 use super::*;
 use rspice_results::events::DigitalEventPointEvidence;
+use rspice_results::result_presentation::ResultPart;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale};
 use rspice_ui_kit::raster::{self, Canvas};
 
@@ -170,7 +171,7 @@ fn render() -> Render {
             vec2(ui.available_width(), stack_height(&rows)),
         );
         show_lanes(ui, &input);
-        let step = real_step_trace(&w, END, step_color, 7);
+        let step = real_step_trace(&w, END, step_color, ResultPart::fixture(7));
         let mut spec = PlotSpec::new(
             Axis::linear(0.0, END, "s"),
             XScale::Linear,

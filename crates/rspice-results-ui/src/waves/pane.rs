@@ -8,7 +8,7 @@ use super::{
 };
 use egui::Ui;
 use rspice_results::family_projection::FamilyTraceStyle;
-use rspice_results::result_presentation::{MarkerKind, WaveformPresentationKey};
+use rspice_results::result_presentation::{MarkerKind, ResultPart, WaveformPresentationKey};
 use rspice_results::visualization_document::TraceStyle;
 use rspice_results::waveform::SharedWaveformValues;
 use rspice_ui_kit::palette::TRACE_HUES;
@@ -33,7 +33,7 @@ pub struct ResolvedExpr {
     /// trace's: an expression over a reverse sweep is still a reverse sweep.
     pub shape: Arc<SweepShape>,
     pub color: egui::Color32,
-    pub cache_key: u64,
+    pub cache_key: ResultPart,
     pub label: String,
     pub y_extremes: Option<(f64, f64)>,
     pub family_style: Option<FamilyTraceStyle>,

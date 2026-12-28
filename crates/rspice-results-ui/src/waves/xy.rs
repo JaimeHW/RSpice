@@ -13,9 +13,10 @@
 
 use super::pane::ResolvedExpr;
 use super::stack::{StackHost, StripFrame};
-use super::{StripModel, StripTrace, TraceKind, UnitPane, stable_hash, trace_key};
+use super::{StripModel, StripTrace, TraceKind, UnitPane, trace_key};
 use crate::presentation::well_hint;
 use egui::Ui;
+use rspice_results::result_presentation::ResultPart;
 use rspice_results::visualization_document::Abscissa;
 use rspice_results::waveform::{Fetched, SharedWaveformValues};
 use rspice_ui_kit::plot::sample::sample_at_with;
@@ -51,7 +52,7 @@ pub struct AbscissaSeries {
     pub values: SharedWaveformValues,
     /// Identity of these values for the resampling memo; it changes when
     /// they are evaluated again.
-    pub cache_key: u64,
+    pub cache_key: ResultPart,
 }
 
 /// An abscissa resolved against one strip.
@@ -420,7 +421,7 @@ struct Curve {
     width_ratio: f32,
     data: Arc<XyCurve>,
     range: Range<usize>,
-    cache_key: u64,
+    cache_key: ResultPart,
 }
 
 impl Curve {
@@ -725,16 +726,16 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
     }
     let derived = &mut host.session_mut().derived;
     let mut pair = |name: &str,
-                    key: u64,
+                    key: ResultPart,
                     series: Option<&AbscissaSeries>,
                     (grid, values): (&SharedWaveformValues, &SharedWaveformValues)|
-     -> Option<(Arc<XyCurve>, u64)> {
+     -> Option<(Arc<XyCurve>, ResultPart)> {
         let Some(series) = series else {
             refusals.push(format!("{name} has no {} to pair with", abscissa.text()));
             return None;
         };
-        let memo = stable_hash(&("xy", key, series.cache_key, interpolation as u8));
-        let paired = match derived.xy_curve(memo) {
+        let memo = key.part(("xy", series.cache_key, interpolation as u8));
+        let paired = match derived.xy_curve(memo.value()) {
             Some(paired) => paired,
             None => {
                 // Pairing two operands on one grid reads every sample of both, the merged grid
@@ -754,7 +755,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
                         }
                     }
                 }
-                derived.xy_curve_or(memo, || {
+                derived.xy_curve_or(memo.value(), || {
                     resample((&held[0], &held[1]), (&held[2], &held[3]), interpolation)
                 })
             }
@@ -1086,7 +1087,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
     }
     for index in order.iter().copied().filter(|index| !faint(*index)) {
         let curve = &curves[index];
-        let window_key = stable_hash(&(curve.cache_key, curve.range.start, curve.range.end));
+        let window_key = curve.cache_key.part((curve.range.start, curve.range.end));
         let styled = super::pane::apply_family_trace_style(
             Trace::new(curve.x(), curve.y(), shade(index))
                 .width(trace_width * curve.width_ratio)

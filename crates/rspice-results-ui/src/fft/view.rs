@@ -2,6 +2,7 @@
 //! trace with harmonic markers, its phase on a strip of its own when asked;
 //! the figures, the harmonics and the peaks live in the right panel.
 
+use rspice_results::result_presentation::ResultIdentity;
 use std::sync::Arc;
 
 use egui::Ui;
@@ -301,10 +302,6 @@ fn record_length(fft_size: usize) -> String {
     format!("{fft_size} samples")
 }
 
-fn trace_cache_key(revision: u64) -> u64 {
-    0x0FF7_0001_0000_0000_u64 ^ revision.rotate_left(17)
-}
-
 fn resolution_bandwidth(data: &crate::fft::data::FftData) -> Option<f64> {
     let bandwidth = data.resolution_bandwidth();
     (bandwidth.is_finite() && bandwidth > 0.0).then_some(bandwidth)
@@ -330,6 +327,7 @@ pub fn show(
     presentation: ReadoutPolicy,
     pin: &mut Option<f64>,
     kind_tag: &str,
+    result: ResultIdentity,
 ) -> FftViewResponse {
     let digits = usize::from(presentation.displayed_significant_digits().get());
     let mut out = FftViewResponse::default();
@@ -414,7 +412,7 @@ pub fn show(
     spec.traces.push(
         Trace::new(&model.frequency, &model.level, c.traces[0])
             .thin()
-            .cache_key(trace_cache_key(model.revision)),
+            .cache_key(result.part(("spectrum", model.revision))),
     );
 
     let harmonics_from = usize::from(model.fundamental.is_some());
@@ -474,7 +472,7 @@ pub fn show(
         phase_spec.traces.push(
             Trace::new(&model.frequency, &model.phase, c.traces[1])
                 .thin()
-                .cache_key(trace_cache_key(model.revision) ^ 0x5048),
+                .cache_key(result.part(("spectrum-phase", model.revision))),
         );
         plot::show(ui, &phase_spec, cache, None, Some(&readout));
         out.plot = Some(response);
@@ -1030,11 +1028,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn spectrum_revisions_never_share_a_trace_cache_identity() {
-        assert_ne!(trace_cache_key(41), trace_cache_key(42));
-    }
-
     /// The record's length is the transform length, not the count of points
     /// drawn — a 1024-sample transform plots 513 bins. The sheet once called
     /// it "points", which is the one reading the number does not have.
@@ -1094,6 +1087,7 @@ mod tests {
                             ReadoutPolicy::default(),
                             &mut None,
                             "TR",
+                            ResultIdentity::fixture(),
                         )
                     });
             },

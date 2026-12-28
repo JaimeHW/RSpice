@@ -368,7 +368,7 @@ pub(crate) struct Running {
 /// A difference's tolerance band, `None` where none can be drawn, with the
 /// evaluation of the difference it was read from.
 type DrawnBand = (
-    u64,
+    rspice_results::result_presentation::ResultPart,
     Option<Arc<rspice_results_ui::waves::pane::ToleranceBand>>,
 );
 

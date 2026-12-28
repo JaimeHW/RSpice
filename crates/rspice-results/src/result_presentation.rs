@@ -554,6 +554,85 @@ impl SourceWaveformPresentationKey {
     }
 }
 
+/// The result a sheet draws: one analysis of one dataset, with its samples as
+/// they stood when `samples` was counted.
+///
+/// A plot keeps its curves and a table the order of its rows from one frame
+/// to the next, each under a key. The key of anything drawn from a result is
+/// a [`ResultPart`], which only this makes, so none can leave out whose
+/// samples it keeps: a key made of a sheet's name, a row count or a place in a
+/// list finds one run's curve again when another run is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResultIdentity {
+    analysis: AnalysisPresentationKey,
+    samples: u64,
+}
+
+impl ResultIdentity {
+    /// `analysis`, at the generation `samples` of the samples read of it. A
+    /// key that is dropped whenever samples change may leave the generation
+    /// at zero.
+    pub const fn new(analysis: AnalysisPresentationKey, samples: u64) -> Self {
+        Self { analysis, samples }
+    }
+
+    /// A result of its own for a fixture's sheet.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fixture() -> Self {
+        Self::new(
+            AnalysisPresentationKey {
+                dataset_id: DatasetId::new(),
+                source: AnalysisPresentationSource::Legacy(1),
+            },
+            0,
+        )
+    }
+
+    pub const fn analysis(self) -> AnalysisPresentationKey {
+        self.analysis
+    }
+
+    /// One curve or table of the result: `part` tells it from every other,
+    /// with whatever the reader chose that changes what it holds.
+    pub fn part(self, part: impl std::hash::Hash) -> ResultPart {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self, &part).hash(&mut hasher);
+        ResultPart(hasher.finish())
+    }
+}
+
+/// The key of one curve or table drawn from a result; see [`ResultIdentity`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ResultPart(u64);
+
+impl ResultPart {
+    pub const fn value(self) -> u64 {
+        self.0
+    }
+
+    /// The key of `part` of this one: a curve drawn in one of its forms, or
+    /// over one stretch of it.
+    pub fn part(self, part: impl std::hash::Hash) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (self, &part).hash(&mut hasher);
+        Self(hasher.finish())
+    }
+
+    /// The key of one of a fixture's curves.
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn fixture(part: u64) -> Self {
+        Self(part)
+    }
+}
+
+impl From<ResultPart> for u64 {
+    fn from(part: ResultPart) -> Self {
+        part.0
+    }
+}
+
 /// Stable identity of a non-waveform quantity retained by one immutable
 /// analysis: scalar evidence, an exact array, an event stream, a contribution
 /// table, or family metadata. `canonical_name` is producer-authored inventory

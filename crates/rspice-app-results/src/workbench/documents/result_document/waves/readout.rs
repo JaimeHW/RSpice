@@ -185,7 +185,7 @@ fn expression_rows(
                 overlay: false,
                 // Its evaluation's key, so a reading cached for one
                 // evaluation is never served for the next.
-                presentation_key: expr.cache_key,
+                presentation_key: expr.cache_key.value(),
                 family_group_ordinal: (expr.presentation_key != 0).then_some(0),
                 family_style: expr.family_style,
                 family_visibility_key: None,

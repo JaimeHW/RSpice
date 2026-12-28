@@ -389,7 +389,7 @@ pub fn pane_trace_extremes(
         // A stored trace's extent comes from its tiles, never its whole
         // column; past the frame's share, from tiles read away from it.
         if trace.y.is_stored() {
-            let key = trace_key(model, trace);
+            let key = trace_key(model, trace).value();
             match derived.stored_extent(key, window, (&trace.x, &trace.y), &mut here) {
                 StoredExtent::Measured(Some(extent)) => {
                     extremes.absorb(Extremes {
@@ -422,7 +422,7 @@ pub fn pane_trace_extremes(
             reading = true;
             continue;
         };
-        let index = derived.extrema_or(trace_key(model, trace), &y, &mut note_samples);
+        let index = derived.extrema_or(trace_key(model, trace).value(), &y, &mut note_samples);
         extremes.absorb(match window {
             Some(window) => index.window(&x, &y, &trace.shape, window),
             None => index.whole(),
@@ -445,7 +445,7 @@ fn expression_extremes(
     let Some((x, y)) = super::held_pair(&expression.x, &expression.y) else {
         return Extremes::default();
     };
-    let index = derived.extrema_or(expression.cache_key, &y, |_| {});
+    let index = derived.extrema_or(expression.cache_key.value(), &y, |_| {});
     match window {
         Some(window) => index.window(&x, &y, &expression.shape, window),
         None => index.whole(),

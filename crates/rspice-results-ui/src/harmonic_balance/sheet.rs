@@ -189,17 +189,19 @@ fn extent(curves: &[Curve<'_>]) -> Option<(f64, f64)> {
 
 /// A curve's identity in the decimation cache: its trace, what it draws and
 /// how, so a change of scale never serves the arrays of the last one.
-fn curve_key(trace: &HarmonicTrace, form: SignalForm, settings: &CoefficientSettings) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    trace.cache_key.hash(&mut hasher);
-    form.hash(&mut hasher);
-    if form == SignalForm::Magnitude {
-        (settings.scale as u8).hash(&mut hasher);
-        (settings.amplitude as u8).hash(&mut hasher);
-        settings.reference_ohms.to_bits().hash(&mut hasher);
-    }
-    hasher.finish()
+fn curve_key(
+    trace: &HarmonicTrace,
+    form: SignalForm,
+    settings: &CoefficientSettings,
+) -> rspice_results::result_presentation::ResultPart {
+    let scaled = (form == SignalForm::Magnitude).then(|| {
+        (
+            settings.scale as u8,
+            settings.amplitude as u8,
+            settings.reference_ohms.to_bits(),
+        )
+    });
+    trace.cache_key.part((form, scaled))
 }
 
 /// Draw every strip, each on the viewport kept under its index.

@@ -221,7 +221,15 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             return;
         }
     };
+    let Some(result) = loop_gain_source(state.results_reads())
+        .zip(state.model.simulation.active_run())
+        .and_then(|(source, run)| run.analyses.get(source.analysis))
+        .and_then(|analysis| super::result_of(state.results_reads(), analysis))
+    else {
+        return;
+    };
     let source = NyquistPlot {
+        result,
         curve: &derived.locus,
         drawn: &derived.drawn,
         real: &derived.real,

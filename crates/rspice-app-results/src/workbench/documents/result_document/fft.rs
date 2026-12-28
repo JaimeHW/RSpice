@@ -115,6 +115,9 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let mut pin = super::readout_pins::pinned(state.results_reads(), ResultViewer::Fft);
     let pinned = pin;
     let kind_tag = super::active_kind_tag(state.results_reads());
+    let Some(result) = super::shown_result(state.results_reads()) else {
+        return;
+    };
     let out = view::show(
         ui,
         &mut state.analysis.fft_state,
@@ -125,6 +128,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         presentation,
         &mut pin,
         &kind_tag,
+        result,
     );
     if pin != pinned {
         super::readout_pins::keep(state, ResultViewer::Fft, pin);

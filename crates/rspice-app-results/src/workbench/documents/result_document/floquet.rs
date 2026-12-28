@@ -108,6 +108,7 @@ fn digits(state: ResultsReads<'_>) -> usize {
 
 pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let data = data(state.results_reads());
+    let result = super::shown_result(state.results_reads());
     let quantity_policy = state.model.preferences.quantity_presentation_policy();
     let digits = digits(state.results_reads());
     let viewer = ResultViewer::Floquet;
@@ -116,7 +117,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let mut pin = results.session.rf_pin.get(&viewer).copied();
     let Some(response) = view::show(
         ui,
-        data.as_ref(),
+        result.zip(data.as_ref()),
         &mut plot_view,
         &mut pin,
         &mut results.session.cache,

@@ -8,6 +8,7 @@
 //! [`rspice_results::population`].
 
 use egui::Ui;
+use rspice_results::result_presentation::ResultIdentity;
 
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{
@@ -843,13 +844,13 @@ fn paint_hover_card(
 /// Correlation register and the brushed trial list.
 pub fn right_panel(
     ui: &mut Ui,
-    population: Option<&PopulationData>,
+    population: Option<(ResultIdentity, &PopulationData)>,
     state: &mut ScatterSheetState,
     members: &mut Vec<usize>,
     significant_digits: usize,
 ) {
     section_header(ui, "Correlation", None);
-    let Some(plan) = population else {
+    let Some((result, plan)) = population else {
         crate::presentation::panel_note(
             ui,
             "Correlation appears once a Monte Carlo population is loaded.",
@@ -891,7 +892,7 @@ pub fn right_panel(
     // Every row, at the table's own height: the pane scrolls, not the table.
     brushed_table(
         ui,
-        plan,
+        (result, plan),
         &points,
         &selection,
         (x_column, y_column),
@@ -927,7 +928,7 @@ fn column_head(column: &PopulationColumn) -> String {
 /// a hundred trials lists a hundred.
 fn brushed_table(
     ui: &mut Ui,
-    plan: &PopulationData,
+    (result, plan): (ResultIdentity, &PopulationData),
     points: &[(usize, f64, f64)],
     selection: &[usize],
     (x_column, y_column): (&PopulationColumn, &PopulationColumn),
@@ -1014,14 +1015,13 @@ fn brushed_table(
             },
         ],
     );
-    let revision = egui::Id::new((
-        "scatter-brushed",
+    let revision = result.part((
+        "brushed",
         &x_column.name,
         &y_column.name,
         selection,
         significant_digits,
-    ))
-    .value();
+    ));
     crate::presentation::with_table_state(ui, "scatter-brushed", |ui, state| {
         DataTable::new("rspice.results.scatter.brushed", &columns, rows.len())
             .state(state)
@@ -1438,7 +1438,13 @@ mod tests {
                 rspice_ui_kit::raster::display_input(egui::vec2(420.0, 2400.0), 1.0),
                 |root| {
                     egui::CentralPanel::default().show(root, |ui| {
-                        right_panel(ui, Some(&plan), &mut sheet, &mut members, 4);
+                        right_panel(
+                            ui,
+                            Some((ResultIdentity::fixture(), &plan)),
+                            &mut sheet,
+                            &mut members,
+                            4,
+                        );
                     });
                 },
             );

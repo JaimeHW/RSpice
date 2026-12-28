@@ -365,7 +365,7 @@ fn measurement_cache_keeps_only_the_latest_window_per_trace_branch() {
         .derived
         .stats_or(
             (
-                trace_key(model, &model.traces[0]),
+                trace_key(model, &model.traces[0]).value(),
                 0.0_f64.to_bits(),
                 1.0_f64.to_bits(),
                 0,

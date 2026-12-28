@@ -1,6 +1,7 @@
 //! Nyquist locus rendering and stability readout over explicit retained data.
 
 use egui::Ui;
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_column_reading};
 use rspice_ui_kit::tokens::Tokens;
@@ -24,6 +25,7 @@ pub struct NyquistStability {
 /// corresponding coordinate of every point of `drawn`; `mirror` is the
 /// negated imaginary column, the branch for negative frequencies.
 pub struct NyquistPlot<'a> {
+    pub result: ResultIdentity,
     /// The retained samples.
     pub curve: &'a NyquistData,
     /// The locus as drawn, on the interpolant the margins are read from.
@@ -205,18 +207,6 @@ fn criterion_note(count: EncirclementCount) -> String {
     format!("N = {n}: {verdict} if the open loop has no right-half-plane poles.")
 }
 
-/// Viewer-scoped base for this sheet's entries in the workspace-wide derived
-/// and decimation caches; the series ordinals below separate its own arrays.
-/// Composed through [`plot::trace_cache_key`], which moves the ordinal clear
-/// of the base instead of folding it in where the base already has bits.
-pub const NYQUIST_CACHE_BASE: u64 = 0x917_0000;
-/// Real-coordinate entry in the host derived-series cache.
-pub const REAL_SERIES: usize = 0;
-/// Imaginary-coordinate entry in the host derived-series cache.
-pub const IMAGINARY_SERIES: usize = 1;
-const LOCUS_SERIES: usize = 2;
-const MIRROR_SERIES: usize = 3;
-
 /// Render a retained locus using host-selected data and local interaction state.
 /// The host owns cache invalidation and applies the returned axes to its inspector.
 #[allow(clippy::too_many_arguments)]
@@ -237,6 +227,7 @@ pub fn show(
         return None;
     };
     let NyquistPlot {
+        result,
         curve,
         drawn,
         real: re,
@@ -289,7 +280,7 @@ pub fn show(
         // Re L(jω) is a coordinate, not an ordering — the locus encircles.
         Trace::new(re, im, c.traces[0])
             .parametric()
-            .cache_key(plot::trace_cache_key(NYQUIST_CACHE_BASE, LOCUS_SERIES)),
+            .cache_key(result.part("locus")),
     );
     // The branch for negative frequencies closes the contour the
     // encirclements are counted round, so it is drawn, dashed.
@@ -298,7 +289,7 @@ pub fn show(
             .parametric()
             .dashed()
             .thin()
-            .cache_key(plot::trace_cache_key(NYQUIST_CACHE_BASE, MIRROR_SERIES)),
+            .cache_key(result.part("mirror")),
     );
 
     // Critical point.
@@ -619,19 +610,6 @@ mod tests {
         assert!(note.contains("-1.00 turns"), "{note}");
         assert!(note.contains("real axis"), "{note}");
         assert!(!note.contains("stable"), "{note}");
-    }
-
-    /// The three arrays this sheet caches must not collide with each other,
-    /// and the composition is the plot engine's, not a bitwise fold.
-    #[test]
-    fn the_cached_series_keys_stay_distinct() {
-        let keys = [REAL_SERIES, IMAGINARY_SERIES, LOCUS_SERIES, MIRROR_SERIES]
-            .map(|series| plot::trace_cache_key(NYQUIST_CACHE_BASE, series));
-
-        assert_eq!(
-            keys.iter().collect::<std::collections::HashSet<_>>().len(),
-            4
-        );
     }
 
     /// The sheet opens on the critical point and the unit circle whatever

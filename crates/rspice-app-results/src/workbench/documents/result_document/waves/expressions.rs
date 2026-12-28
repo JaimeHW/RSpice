@@ -10,6 +10,7 @@
 use super::*;
 use crate::state::ComplexExpressionPolicy;
 use crate::workbench::documents::result_document::{ExpressionJob, ResultsParts};
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_results_ui::waves::cache::apply_waveform_visibility;
 use rspice_results_ui::waves::expression_editor::Action;
 use rspice_results_ui::waves::lanes::EventLaneLayout;
@@ -264,8 +265,8 @@ pub(super) fn resolve_strip_exprs(
             continue;
         };
         let base_color = expr_color(tokens, expr_palette_slot(model, slot));
-        let base_cache_key =
-            (expr_cache_key(model.analysis_key, &expr.text) ^ evaluated.rotate_left(7)) | (1 << 63);
+        let evaluation =
+            ResultIdentity::new(model.analysis_key, evaluated).part(("expression", &expr.text));
         for output in outputs {
             let group = match output.source {
                 ExpressionSource::Analysis | ExpressionSource::SelectedSamples => None,
@@ -291,9 +292,8 @@ pub(super) fn resolve_strip_exprs(
             let x = output.waveform.data.x;
             let y = output.waveform.data.y;
             let family_style = group.map(|group| group.style);
-            let cache_key =
-                base_cache_key ^ group.map_or(0, |group| group.stable_key.rotate_left(19));
-            // The evaluated version is folded into the memo key: an expression
+            let cache_key = evaluation.part(group.map_or(0, |group| group.stable_key));
+            // The evaluated version is part of the memo key: an expression
             // re-evaluated against a new family selection produces different
             // coordinates at the same data version, and a shape held over from
             // the previous selection would route the reduction by a sweep that
@@ -302,7 +302,7 @@ pub(super) fn resolve_strip_exprs(
                 .results
                 .session
                 .derived
-                .shape_or(cache_key, || SweepShape::of_values(&x));
+                .shape_or(cache_key.value(), || SweepShape::of_values(&x));
             // Cached beside the shape, under the same identity: the pane's
             // automatic fit wants an expression's bounds on every frame, and
             // resolving a strip happens twice per frame, so scanning for them
@@ -311,7 +311,7 @@ pub(super) fn resolve_strip_exprs(
                 .results
                 .session
                 .derived
-                .range_or(cache_key, || super::super::finite_extremes(&y));
+                .range_or(cache_key.value(), || super::super::finite_extremes(&y));
             resolved.push(ResolvedExpr {
                 slot,
                 x,
@@ -616,7 +616,7 @@ pub(super) fn resolve_abscissa_expression(
                 .and_then(|analysis| expression_unit(text, analysis, &model.x_unit).ok())
         })
         .unwrap_or_default();
-    let base_key = expr_cache_key(model.analysis_key, text) ^ evaluated.rotate_left(7);
+    let evaluation = ResultIdentity::new(model.analysis_key, evaluated).part(("expression", text));
     let mut series = Vec::new();
     for output in outputs {
         if output.waveform.complex.is_some() {
@@ -647,7 +647,7 @@ pub(super) fn resolve_abscissa_expression(
             },
             grid: output.waveform.data.x,
             values: output.waveform.data.y,
-            cache_key: base_key ^ presentation_key.rotate_left(19),
+            cache_key: evaluation.part(presentation_key),
         });
     }
     Ok(ResolvedAbscissa { unit, series })
@@ -859,15 +859,6 @@ pub(super) fn remove_strip_expression(
     }
     state.results.analysis_expr_cache.remove(&key);
     state.model.workspace.content.visualization_documents_dirty = true;
-}
-
-/// Stable decimation-cache identity for an expression trace. The high bit
-/// keeps it out of the waveform trace_key space.
-pub(super) fn expr_cache_key(analysis: AnalysisPresentationKey, text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (analysis, text).hash(&mut hasher);
-    hasher.finish() | (1 << 63)
 }
 
 /// Whether a source waveform is drawn: as the open saved pane says when it

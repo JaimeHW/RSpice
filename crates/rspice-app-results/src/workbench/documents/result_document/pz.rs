@@ -53,12 +53,13 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let digits = usize::from(presentation.displayed_significant_digits().get());
     let viewer = super::ResultViewer::PoleZero;
     let logarithmic = super::sheet_settings::logarithmic_plane(state.results_reads());
+    let result = super::shown_result(state.results_reads());
     let results = &mut state.results;
     let mut plot_view = results.session.plot_view(viewer, 0);
     let mut pin = results.session.rf_pin.get(&viewer).copied();
     if let Some(response) = view::show(
         ui,
-        data.as_ref(),
+        result.zip(data.as_ref()),
         &mut plot_view,
         &mut pin,
         &mut results.session.cache,

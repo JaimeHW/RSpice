@@ -18,6 +18,7 @@ use super::pane::ResolvedExpr;
 use super::readout::{READOUT_ABSENT, ReadoutRow};
 use super::{LaneTraceKind, StripModel, UnitPane, stable_hash};
 use crate::derived::DerivedSeries;
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::plot::CursorPair;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -510,8 +511,7 @@ pub fn real_step_traces(
                 .x_range
                 .map(|range| range.1)
                 .or_else(|| lane.x.ends().map(|(_, last)| last))?;
-            let key = stable_hash(&(
-                model.analysis_key,
+            let key = ResultIdentity::new(model.analysis_key, 0).part((
                 &lane.source_waveform_name,
                 "step",
                 window_bits(&lanes),

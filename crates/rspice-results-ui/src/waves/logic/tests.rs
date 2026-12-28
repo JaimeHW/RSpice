@@ -8,6 +8,7 @@ use rspice_results::events::{
     DigitalBusEvidence, DigitalBusSourceEvidence, DigitalEventPointEvidence,
     DigitalEventTraceEvidence, RealEventTraceEvidence,
 };
+use rspice_results::result_presentation::ResultPart;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(super) const NS: f64 = 1.0e-9;
@@ -518,7 +519,7 @@ fn the_real_step_holds_then_steps_and_never_slopes() {
         );
     }
 
-    let trace = real_step_trace(&lane, 13.0 * NS, Color32::WHITE, 9);
+    let trace = real_step_trace(&lane, 13.0 * NS, Color32::WHITE, ResultPart::fixture(9));
     assert_eq!(trace.label, "E(w)");
     assert_eq!(trace.y_extremes, Some((0.0, 0.75)));
     assert_eq!(trace.x.in_memory().unwrap(), x);

@@ -6,14 +6,13 @@ use egui::Ui;
 use num_complex::Complex64;
 use rspice_results::network_matrix::trace_identity;
 use rspice_results::network_matrix::two_port::TwoPortSweep;
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_results::smith::{network_term_opens_drawn, network_term_order};
 use rspice_results::waveform::{HeldColumn, SharedWaveformValues};
 
 use super::{ResultsParts, ResultsReads};
 use crate::results::visualization_document::{SheetSettingValue, SmithMarker};
-use crate::state::{
-    ActiveViewer, SpecializedViewerAnalysisIdentity, SpecializedViewerCacheProvenance,
-};
+use crate::state::{ActiveViewer, SpecializedViewerCacheProvenance};
 #[cfg(test)]
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 
@@ -248,34 +247,6 @@ fn held(values: SharedWaveformValues) -> HeldColumn {
     values.fetch_whole().ready().unwrap_or_default()
 }
 
-/// The cache owner of the selected result: the key every derived column of
-/// this sheet carries, so selecting another analysis of the same run never
-/// hands it the previous one's samples.
-fn owner_key(state: &ResultsParts<'_>) -> u64 {
-    state
-        .model
-        .active_specialized_viewer_cache_provenance()
-        .map_or(0, |provenance| {
-            use std::hash::{Hash, Hasher};
-            let mut hasher = std::collections::hash_map::DefaultHasher::new();
-            provenance.dataset_id.hash(&mut hasher);
-            match provenance.analysis_identity {
-                SpecializedViewerAnalysisIdentity::Prepared(id) => {
-                    id.hash(&mut hasher);
-                }
-                SpecializedViewerAnalysisIdentity::LegacyResultId(id) => id.hash(&mut hasher),
-            }
-            hasher.finish()
-        })
-}
-
-fn text_key(text: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut hasher);
-    hasher.finish()
-}
-
 /// An evaluated locus: frequencies, then the real and imaginary components.
 type EvaluatedLocus = (Vec<f64>, Vec<f64>, Vec<f64>);
 
@@ -289,12 +260,12 @@ fn evaluate_expression(
     rspice_results::calculator::retained::complex_locus(&analysis.waveforms, text)
 }
 
-/// The two-port of the selected analysis, resolved once per owner. A stored sweep the reader
+/// The two-port of the selected analysis, resolved once for its samples. A stored sweep the reader
 /// service is still reading has none yet and is asked again on a later frame.
-fn two_port(state: &mut ResultsParts<'_>, owner: u64) -> Option<Arc<TwoPortSweep>> {
+fn two_port(state: &mut ResultsParts<'_>, result: ResultIdentity) -> Option<Arc<TwoPortSweep>> {
     let sheet = &mut state.results.session.smith;
-    if let Some((cached_owner, sweep)) = &sheet.two_port_cache
-        && *cached_owner == owner
+    if let Some((held, sweep)) = &sheet.two_port_cache
+        && *held == result
     {
         return sweep.clone();
     }
@@ -307,7 +278,7 @@ fn two_port(state: &mut ResultsParts<'_>, owner: u64) -> Option<Arc<TwoPortSweep
         rspice_results::waveform::Fetched::Pending => return None,
         rspice_results::waveform::Fetched::Refused(_) => None,
     };
-    state.results.session.smith.two_port_cache = Some((owner, sweep.clone()));
+    state.results.session.smith.two_port_cache = Some((result, sweep.clone()));
     sweep
 }
 
@@ -336,8 +307,10 @@ fn undrawn_terms(
 
 /// The sheet's controls, left-aligned in its bar.
 pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
-    let owner = owner_key(state);
-    let sweep = two_port(state, owner);
+    let Some(result) = super::shown_result(state.results_reads()) else {
+        return false;
+    };
+    let sweep = two_port(state, result);
     let retained = state
         .analysis
         .smith_chart_state
@@ -433,6 +406,14 @@ fn stored_markers(state: ResultsReads<'_>) -> Vec<SmithMarker> {
     }
 }
 
+/// A column kept of a locus.
+#[derive(Clone, Copy, Hash)]
+enum Column {
+    Frequency,
+    Real,
+    Imaginary,
+}
+
 /// Build the frame's traces from the drawing cache and the reader's list,
 /// with every Γ column cached under a key that names what it means.
 fn prepare<'a>(
@@ -440,7 +421,7 @@ fn prepare<'a>(
     sheet: &'a rspice_results_ui::smith_chart::SmithSheetState,
     derived: &mut rspice_results_ui::derived::DerivedSeries,
     analysis: Option<&crate::state::AnalysisResult>,
-    owner: u64,
+    result: ResultIdentity,
     sweep: Option<&TwoPortSweep>,
     stored: &[SmithMarker],
 ) -> Prepared<'a> {
@@ -449,10 +430,7 @@ fn prepare<'a>(
     // Network coefficients: every retained term, in the inventory's order.
     //
     // The cache and the traces live in disjoint halves of the session, so the
-    // arrays are built by reference. The key carries the cache's owning result
-    // as well as the trace ordinal: selecting another analysis of the same run
-    // reloads the loci without moving the data version, and a bare ordinal
-    // would hand the new selection the previous one's coefficients.
+    // arrays are built by reference.
     for (index, trace) in smith
         .traces
         .iter()
@@ -460,18 +438,19 @@ fn prepare<'a>(
         .filter(|(_, trace)| !trace.response && !trace.points.is_empty())
     {
         let points = &trace.points;
-        let key = owner ^ ((index as u64) << 8);
-        let frequencies = derived.get_or(key ^ 0x501_0002, || {
+        let term = result.part(("term", index));
+        let column = |column: Column| term.part(column).value();
+        let frequencies = derived.get_or(column(Column::Frequency), || {
             points
                 .iter()
                 .map(|p| p.frequency)
                 .collect::<Vec<_>>()
                 .into()
         });
-        let real = derived.get_or(key ^ 0x501_0000, || {
+        let real = derived.get_or(column(Column::Real), || {
             points.iter().map(|p| p.s.re).collect::<Vec<_>>().into()
         });
-        let imaginary = derived.get_or(key ^ 0x501_0001, || {
+        let imaginary = derived.get_or(column(Column::Imaginary), || {
             points.iter().map(|p| p.s.im).collect::<Vec<_>>().into()
         });
         traces.push(SmithPlotTrace {
@@ -483,15 +462,15 @@ fn prepare<'a>(
             reference_impedance_ohm: trace.reference_impedance_ohm,
             visible: draws_term(trace, sheet),
             removable: false,
-            cache_key: rspice_ui_kit::plot::trace_cache_key(0x501_00F0, index),
+            cache_key: term,
         });
     }
     // Responses the reader listed, read through the pane's reading and Z₀.
     let reading = sheet.reading;
     let reference = sheet.reference_ohm;
-    let reading_key = ((reading.index() as u64) << 56) ^ reference.to_bits().rotate_left(17);
     for (position, text) in sheet.responses.iter().enumerate() {
-        let key = owner ^ text_key(text).rotate_left(9);
+        let response = result.part(("response", text));
+        let column = |column: Column| response.part(column).value();
         let retained = smith
             .traces
             .iter()
@@ -499,23 +478,23 @@ fn prepare<'a>(
         let (frequencies, raw_real, raw_imag) = if let Some(trace) = retained {
             let points = &trace.points;
             (
-                derived.get_or(key ^ 0x502_0002, || {
+                derived.get_or(column(Column::Frequency), || {
                     points
                         .iter()
                         .map(|p| p.frequency)
                         .collect::<Vec<_>>()
                         .into()
                 }),
-                derived.get_or(key ^ 0x502_0000, || {
+                derived.get_or(column(Column::Real), || {
                     points.iter().map(|p| p.s.re).collect::<Vec<_>>().into()
                 }),
-                derived.get_or(key ^ 0x502_0001, || {
+                derived.get_or(column(Column::Imaginary), || {
                     points.iter().map(|p| p.s.im).collect::<Vec<_>>().into()
                 }),
             )
         } else {
             let mut stash = None;
-            let frequencies = derived.get_or(key ^ 0x503_0002, || {
+            let frequencies = derived.get_or(column(Column::Frequency), || {
                 match analysis.map(|analysis| evaluate_expression(analysis, text)) {
                     Some(Ok((frequencies, real, imag))) => {
                         stash = Some((real, imag));
@@ -541,8 +520,8 @@ fn prepare<'a>(
                     })
                     .unwrap_or_default()
             };
-            let real = derived.get_or(key ^ 0x503_0000, || evaluated(0).into());
-            let imag = derived.get_or(key ^ 0x503_0001, || evaluated(1).into());
+            let real = derived.get_or(column(Column::Real), || evaluated(0).into());
+            let imag = derived.get_or(column(Column::Imaginary), || evaluated(1).into());
             (frequencies, real, imag)
         };
         if frequencies.is_empty()
@@ -563,9 +542,10 @@ fn prepare<'a>(
                     .collect::<Vec<_>>(),
             )
         };
-        let mapped = key ^ reading_key;
-        let real = derived.get_or(mapped ^ 0x504_0000, || gamma(0).into());
-        let imaginary = derived.get_or(mapped ^ 0x504_0001, || gamma(1).into());
+        // The locus is the response through the reading and its reference.
+        let locus = response.part((reading.index(), reference.to_bits()));
+        let real = derived.get_or(locus.part(Column::Real).value(), || gamma(0).into());
+        let imaginary = derived.get_or(locus.part(Column::Imaginary).value(), || gamma(1).into());
         let index = smith.traces.len() + position;
         traces.push(SmithPlotTrace {
             index,
@@ -576,10 +556,7 @@ fn prepare<'a>(
             reference_impedance_ohm: Some(reference),
             visible: true,
             removable: true,
-            cache_key: rspice_ui_kit::plot::trace_cache_key(
-                0x501_00F1 ^ (mapped as u32 as u64),
-                index,
-            ),
+            cache_key: locus,
         });
     }
     // The circles follow the last marker's frequency, else the sweep's middle.
@@ -609,7 +586,9 @@ fn prepare<'a>(
 
 /// The traces the chart draws, each with the samples the reader marked.
 pub(super) fn drawn(state: &mut ResultsParts<'_>) -> Vec<rspice_results_ui::sheet_view::Locus> {
-    let owner = owner_key(state);
+    let Some(result) = super::shown_result(state.results_reads()) else {
+        return Vec::new();
+    };
     let stored = stored_markers(state.results_reads());
     let analysis = state.model.simulation.active_analysis();
     let session = &mut state.results.session;
@@ -618,7 +597,7 @@ pub(super) fn drawn(state: &mut ResultsParts<'_>) -> Vec<rspice_results_ui::shee
         &session.smith,
         &mut session.derived,
         analysis,
-        owner,
+        result,
         None,
         &stored,
     );
@@ -661,8 +640,10 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let quantity_policy = state.model.preferences.quantity_presentation_policy();
     let presentation = state.results_reads().presentation_policy();
     let digits = usize::from(presentation.displayed_significant_digits().get());
-    let owner = owner_key(state);
-    let sweep = two_port(state, owner);
+    let Some(result) = super::shown_result(state.results_reads()) else {
+        return;
+    };
+    let sweep = two_port(state, result);
     let viewer = super::ResultViewer::Smith;
     let stored = stored_markers(state.results_reads());
     let kind_tag = super::active_kind_tag(state.results_reads());
@@ -674,7 +655,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         &session.smith,
         &mut session.derived,
         analysis,
-        owner,
+        result,
         sweep.as_deref(),
         &stored,
     );
@@ -749,8 +730,13 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     let presentation = state.results_reads().presentation_policy();
     let quantity_policy = state.model.preferences.quantity_presentation_policy();
     let digits = usize::from(presentation.displayed_significant_digits().get());
-    let owner = owner_key(state);
-    let sweep = two_port(state, owner);
+    // The panel is drawn before the page, so on the first frame of another
+    // run it is the panel that reads that run's loci.
+    synchronize_active_analysis(state);
+    let Some(result) = super::shown_result(state.results_reads()) else {
+        return;
+    };
+    let sweep = two_port(state, result);
     let stored = stored_markers(state.results_reads());
     let analysis = state.model.simulation.active_analysis();
     let source = chart_source(analysis, &state.analysis.smith_chart_state);
@@ -760,7 +746,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         &session.smith,
         &mut session.derived,
         analysis,
-        owner,
+        result,
         sweep.as_deref(),
         &stored,
     );
@@ -895,7 +881,7 @@ mod tests {
             &session.smith,
             &mut session.derived,
             analysis,
-            1,
+            ResultIdentity::fixture(),
             None,
             &[],
         );
@@ -938,8 +924,8 @@ mod tests {
         let mut state = host_with(analysis);
         assert!(synchronize_active_analysis(&mut state.results_parts()));
         let mut parts = state.results_parts();
-        let owner = owner_key(&parts);
-        let sweep = two_port(&mut parts, owner).expect("a two-port");
+        let result = super::super::shown_result(parts.results_reads()).expect("a shown analysis");
+        let sweep = two_port(&mut parts, result).expect("a two-port");
         parts.results.session.smith.circles.stability = true;
         let analysis = parts.model.simulation.active_analysis();
         let session = &mut parts.results.session;
@@ -948,7 +934,7 @@ mod tests {
             &session.smith,
             &mut session.derived,
             analysis,
-            owner,
+            result,
             Some(&sweep),
             &[],
         );
@@ -962,7 +948,7 @@ mod tests {
             &session.smith,
             &mut session.derived,
             analysis,
-            owner,
+            result,
             Some(&sweep),
             &[SmithMarker {
                 trace: "S11".to_owned(),
@@ -1030,31 +1016,17 @@ mod tests {
         assert!((second + 0.6).abs() < 1.0e-12, "{second}");
 
         // The cached component array has to have moved with the selection.
-        let owner = state
-            .model
-            .active_specialized_viewer_cache_provenance()
-            .expect("the reloaded cache names its owner");
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        {
-            use std::hash::Hash as _;
-            owner.dataset_id.hash(&mut hasher);
-            match owner.analysis_identity {
-                SpecializedViewerAnalysisIdentity::Prepared(id) => {
-                    id.hash(&mut hasher);
-                }
-                SpecializedViewerAnalysisIdentity::LegacyResultId(id) => id.hash(&mut hasher),
-            }
-        }
-        let key = {
-            use std::hash::Hasher as _;
-            hasher.finish()
-        };
+        let key = super::super::shown_result(state.results_reads())
+            .expect("the shown analysis")
+            .part(("term", 0_usize))
+            .part(Column::Real)
+            .value();
         let cached = state
             .results
             .results
             .session
             .derived
-            .get_or(key ^ 0x501_0000, || Vec::new().into());
+            .get_or(key, || Vec::new().into());
         assert_eq!(
             cached.sample(0),
             Some(-0.6),

@@ -12,6 +12,7 @@ use rspice_results::histogram::display::{HistogramDisplay, hist_axis};
 use rspice_results::histogram::{Histogram, HistogramDisplayMode, SampleMoments};
 use rspice_results::monte_carlo::{MonteCarloMeanConfidence, MonteCarloMeanInterval};
 use rspice_results::population::{self, ProbabilityPlot};
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::panels::{
     panel_body, panel_inset, property_row_control_columns, property_row_height,
@@ -97,6 +98,8 @@ impl YieldCount {
 
 /// One source-qualified population and its cached display projection.
 pub struct HistogramPlot<'a> {
+    /// The analysis the population was measured on.
+    pub result: ResultIdentity,
     pub histogram: &'a Histogram,
     pub display: Result<&'a HistogramDisplay, &'static str>,
     pub moments: Option<SampleMoments>,
@@ -618,8 +621,9 @@ fn show_bars(
     }
     cache.ensure_source(model.source);
     if let Some(cdf) = &display.cdf {
-        spec.traces
-            .push(plot::Trace::new(&cdf.x, &cdf.y, accent).cache_key(0x4849_5354_4344_4600));
+        spec.traces.push(
+            plot::Trace::new(&cdf.x, &cdf.y, accent).cache_key(model.result.part("cumulative")),
+        );
     }
     if let Some((xs, ys)) = &fit {
         spec.traces.push(plot::Trace::new(xs, ys, c.text).thin());
@@ -860,7 +864,7 @@ fn show_probability(
     spec.traces.push(
         plot::Trace::new(&quantiles, &samples, c.traces[0])
             .draw(plot::DrawMode::Points)
-            .cache_key(0x4849_5354_5150_5000),
+            .cache_key(model.result.part("quantiles")),
     );
     if let Some(limits) = limits {
         for (limit, name) in [(limits.lower, "LSL"), (limits.upper, "USL")] {
@@ -1370,6 +1374,7 @@ mod tests {
                         let out = show(
                             ui,
                             Ok(HistogramPlot {
+                                result: ResultIdentity::fixture(),
                                 histogram: &histogram,
                                 display: Ok(&display),
                                 moments: None,

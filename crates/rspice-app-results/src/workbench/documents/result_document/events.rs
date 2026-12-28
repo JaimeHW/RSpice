@@ -1,6 +1,6 @@
 //! Event source validation, history cache lifetime and selection recovery.
 
-use super::{AnalysisPresentationKey, ResultsParts, ResultsReads};
+use super::{AnalysisPresentationKey, ResultIdentity, ResultsParts, ResultsReads};
 use crate::state::{AnalysisResult, AnalysisResultPayload, RunHistoryRevision};
 #[cfg(test)]
 use crate::state::{AnalysisType, RetainedTrace};
@@ -181,6 +181,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         return;
     }
     let numbers = event_numbers(state);
+    let result = ResultIdentity::new(analysis_key, state.results.samples_generation);
     let response = if messages_only {
         // A run that kept no events and whose checks reported messages is
         // its Messages list alone.
@@ -193,10 +194,10 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         let messages = viewer::event_messages(&analysis.data.checks, axis);
         viewer::show_message_list(
             ui,
-            &analysis.data,
             &messages,
             &state.results.session.event_filter,
             numbers,
+            result,
         )
     } else {
         let Some(cache) = event_order(state) else {
@@ -214,7 +215,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         viewer::show(
             ui,
             &viewer::EventView {
-                analysis_key,
+                result,
                 analysis: &analysis.data,
                 order: &cache,
                 origin: active_event_origin(state.results_reads()),

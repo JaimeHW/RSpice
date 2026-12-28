@@ -2,7 +2,7 @@
 //! once as a table and kept while the retained runs and the shown analysis
 //! stay as they are.
 
-use super::{AnalysisPresentationKey, ResultViewer, ResultsReads, SheetContext};
+use super::{AnalysisPresentationKey, ResultIdentity, ResultViewer, ResultsReads, SheetContext};
 use crate::state::{RunHistoryRevision, SimulationState};
 use egui::Ui;
 use rspice_results::sweep_table::{self, OutputKind, SweepTable};
@@ -128,6 +128,7 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
         .map_or_else(String::new, |analysis| {
             analysis.analysis_type.short_label().to_uppercase()
         });
+    let samples = context.results.samples_generation;
     let session = &mut context.results.session;
     let pinned = session.plot_view(ResultViewer::Sweep, 0);
     let state = (*session.sweep).clone();
@@ -138,7 +139,7 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) {
             values: &values,
             state: &state,
             plot_view: pinned,
-            cache_key: egui::Id::new(("sweep", plan.analysis)).value(),
+            result: ResultIdentity::new(plan.analysis, samples),
             significant_digits: context.significant_digits,
             kind_tag: &kind_tag,
         }),

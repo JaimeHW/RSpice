@@ -11,6 +11,7 @@ use rspice_results::phase_noise::{
     CycleJitter, IntegratedPhaseNoise, cycle_jitter, integrate_phase_noise, spot_level_at,
     timing_density_from_phase_noise,
 };
+use rspice_results::result_presentation::ResultPart;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale};
 use rspice_ui_kit::plot::{fmt_column_reading, fmt_si_significant};
@@ -27,7 +28,7 @@ pub struct PhaseNoiseTrace<'a> {
     pub carrier_frequency_hz: f64,
     pub offset_hz: &'a [f64],
     pub level_dbc_per_hz: &'a [f64],
-    pub cache_key: u64,
+    pub cache_key: ResultPart,
 }
 
 impl PhaseNoiseTrace<'_> {

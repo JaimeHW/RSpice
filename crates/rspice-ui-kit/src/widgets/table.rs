@@ -2179,8 +2179,8 @@ impl<'a> DataTable<'a> {
     /// per revision, sort and filter rather than on every frame, so a table
     /// of a run's events costs only its viewport while the reader looks at
     /// it. A page that gives none is read again each frame it is sorted.
-    pub fn revision(mut self, revision: u64) -> Self {
-        self.revision = Some(revision);
+    pub fn revision(mut self, revision: impl Into<u64>) -> Self {
+        self.revision = Some(revision.into());
         self
     }
 

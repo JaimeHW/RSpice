@@ -107,10 +107,10 @@ pub struct SmithSheetState {
     /// The Q field's text while it is being edited.
     pub q_draft: Option<String>,
     /// The two-port the sheet resolved for the analysis it last drew, keyed
-    /// by that analysis' cache owner, so a frame does not re-resolve four
+    /// by that analysis' samples, so a frame does not re-resolve four
     /// retained columns to place its circles.
     pub two_port_cache: Option<(
-        u64,
+        rspice_results::result_presentation::ResultIdentity,
         Option<std::sync::Arc<rspice_results::network_matrix::two_port::TwoPortSweep>>,
     )>,
 }

@@ -607,7 +607,7 @@ fn show_picture<'s, 'a: 's>(
         .iter()
         .zip(&looks)
         .map(|(trace, look)| {
-            let (Some(look), Some(trace_key)) = (look, trace.cache_key) else {
+            let (Some(look), Some(trace_key)) = (look, trace.cache_key.map(u64::from)) else {
                 return None;
             };
             let view = geometry.view(look.y);
@@ -738,7 +738,7 @@ fn source_of(
     owned_source(trace).unwrap_or_else(|| Source::Held {
         envelope: cache
             .series(
-                trace.cache_key.unwrap_or_default(),
+                trace.cache_key.map_or(0, u64::from),
                 trace.x,
                 trace.y,
                 geometry.view(look.y),
@@ -755,7 +755,7 @@ fn source_of(
 /// samples it only borrows; an axis read from a store is borrowed for one
 /// frame only.
 fn owned_source(trace: &Trace<'_>) -> Option<Source> {
-    let key = trace.cache_key.unwrap_or_default();
+    let key = trace.cache_key.map_or(0, u64::from);
     if let Some(stored) = trace.stored {
         return Some(Source::Stored {
             key,
@@ -796,10 +796,13 @@ impl MadeOffFrame {
                     continue;
                 };
                 let view = geometry.view(look.y);
-                let key = trace.cache_key.map(|key| match trace.stored {
-                    Some(_) => EnvelopeKey::stored(key, view),
-                    None => EnvelopeKey::series(key, view, trace.parametric, trace.shape),
-                });
+                let key = trace
+                    .cache_key
+                    .map(u64::from)
+                    .map(|key| match trace.stored {
+                        Some(_) => EnvelopeKey::stored(key, view),
+                        None => EnvelopeKey::series(key, view, trace.parametric, trace.shape),
+                    });
                 let held = key
                     .and_then(|key| self.held.iter().rev().find_map(|kept| Kept::get(kept, key)));
                 let source = match held {
@@ -856,11 +859,12 @@ fn build_on_frame(
         let envelope = match (held.map(|(_, envelope)| envelope), trace.stored) {
             (Some(envelope), _) => Some(envelope),
             (None, Some(stored)) => {
-                let (envelope, done) = cache.stored_series_read(trace.cache_key, stored, view);
+                let (envelope, done) =
+                    cache.stored_series_read(trace.cache_key.map(u64::from), stored, view);
                 complete &= done;
                 Some(envelope.into())
             }
-            (None, None) => trace.cache_key.map(|key| {
+            (None, None) => trace.cache_key.map(u64::from).map(|key| {
                 cache
                     .series(key, trace.x, trace.y, view, trace.parametric, trace.shape)
                     .into()

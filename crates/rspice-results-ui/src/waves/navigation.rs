@@ -869,7 +869,7 @@ fn overview_miniature(
     };
     // The lane's vertical fit is the trace's own finite extremes, which the
     // pane axis above it already holds under this very key.
-    let range = derived.range_or(trace_key(model, trace), || match &stored {
+    let range = derived.range_or(trace_key(model, trace).value(), || match &stored {
         Some((range, _)) => *range,
         None => {
             output.extrema_samples_read = trace.y.len();
@@ -884,7 +884,7 @@ fn overview_miniature(
         (None, Some(x), Some(y)) => {
             let samples = x.len().min(y.len());
             let (x, y) = (&x[..samples], &y[..samples]);
-            let indices = derived.overview_indices_or(trace_key(model, trace), || {
+            let indices = derived.overview_indices_or(trace_key(model, trace).value(), || {
                 output.overview_samples_read = samples.saturating_mul(2);
                 rspice_results::waveform::display_sample_indices(y, SHARED_X_OVERVIEW_POINTS)
             });

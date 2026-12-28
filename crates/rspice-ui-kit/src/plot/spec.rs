@@ -258,7 +258,7 @@ pub struct Trace<'a> {
     /// Stable identity for the decimation cache. Must be globally unique
     /// per trace — the renderer mixes nothing in, so two traces sharing a
     /// key would serve each other's envelopes. `None` disables caching.
-    pub cache_key: Option<u64>,
+    pub cache_key: Option<rspice_results::result_presentation::ResultPart>,
     /// This curve is a locus: X is a coordinate, not an ordering.
     ///
     /// Smith and Nyquist sweep a path that revisits X values, so the
@@ -444,8 +444,8 @@ impl<'a> Trace<'a> {
         self
     }
 
-    /// Set the decimation-cache identity (globally unique per trace).
-    pub fn cache_key(mut self, key: u64) -> Self {
+    /// Set the identity this curve's reduced samples are kept under.
+    pub fn cache_key(mut self, key: rspice_results::result_presentation::ResultPart) -> Self {
         self.cache_key = Some(key);
         self
     }
@@ -474,19 +474,6 @@ impl<'a> Trace<'a> {
         self.shape = Some(shape);
         self
     }
-}
-
-/// Compose a per-trace decimation cache key from a viewer-scoped base and a
-/// trace ordinal.
-///
-/// The ordinal moves into bits the base cannot occupy. Folding it in with a
-/// bitwise OR — the obvious spelling — silently aliases as soon as the ordinal
-/// reaches a bit the base already sets, and two traces sharing a key serve
-/// each other's envelopes: one curve drawn in another's place, with nothing to
-/// show that anything went wrong.
-#[must_use]
-pub fn trace_cache_key(base: u64, index: usize) -> u64 {
-    (base & 0xFFFF_FFFF) | ((index as u64) << 32)
 }
 
 /// How a [`Marker`] draws.
@@ -851,36 +838,5 @@ impl<'a> PlotSpec<'a> {
     pub fn with_log_y(mut self) -> Self {
         self.y_scale = XScale::Log10;
         self
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A viewer composing a per-trace cache key from a viewer-scoped base and
-    /// a trace ordinal must not fold the ordinal into bits the base already
-    /// occupies: two traces sharing a key serve each other's envelopes, which
-    /// draws one curve in another's place. Smith's base ends in 0xF0, so the
-    /// bitwise OR it used aliased from the seventeenth trace onwards — well
-    /// inside a four-port sheet.
-    #[test]
-    fn trace_cache_keys_stay_distinct_past_sixteen_traces() {
-        let keys = (0..64usize)
-            .map(|index| trace_cache_key(0x501_00F0, index))
-            .collect::<std::collections::HashSet<_>>();
-
-        assert_eq!(keys.len(), 64, "trace cache keys aliased");
-    }
-
-    /// Two viewers must not collide either, at any ordinal.
-    #[test]
-    fn trace_cache_keys_separate_their_viewers() {
-        let smith = (0..32usize).map(|index| trace_cache_key(0x501_00F0, index));
-        let nyquist = (0..32usize)
-            .map(|index| trace_cache_key(0x419_0000, index))
-            .collect::<std::collections::HashSet<_>>();
-
-        assert!(smith.into_iter().all(|key| !nyquist.contains(&key)));
     }
 }

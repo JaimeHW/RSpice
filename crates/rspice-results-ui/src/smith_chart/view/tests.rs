@@ -2,6 +2,7 @@ use super::*;
 use crate::smith_chart::circles::TwoPortFigures;
 use crate::smith_chart::state::SmithCircleSet;
 use rspice_results::network_matrix::two_port::{TwoPortNoiseParameters, TwoPortScattering};
+use rspice_results::result_presentation::ResultPart;
 use rspice_ui_kit::raster::{self, Canvas};
 use std::sync::Arc;
 
@@ -83,7 +84,7 @@ impl OwnedTrace {
             reference_impedance_ohm: self.reference,
             visible: true,
             removable: false,
-            cache_key: plot::trace_cache_key(0x5EED, index),
+            cache_key: ResultPart::fixture(index as u64),
         }
     }
 }

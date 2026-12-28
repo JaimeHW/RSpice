@@ -12,6 +12,7 @@ use crate::waves::ReadoutPolicy;
 use egui::Ui;
 use rspice_results::harmonic_spectrum::lines::CoefficientLine;
 use rspice_results::harmonic_spectrum::settings::{CoefficientQuantity, CoefficientSettings};
+use rspice_results::result_presentation::ResultPart;
 use rspice_results::waveform::HeldColumn;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, DrawMode, PlotSpec, Trace, XScale, fmt_column_reading};
@@ -35,7 +36,7 @@ pub struct HarmonicTrace {
     /// keeps them: the phase, the levels and the waveform are read here.
     pub lines: Arc<[CoefficientLine]>,
     pub color: egui::Color32,
-    pub cache_key: u64,
+    pub cache_key: ResultPart,
 }
 
 impl HarmonicTrace {
@@ -470,7 +471,7 @@ mod tests {
                 magnitude: HeldColumn::from(magnitude),
                 lines,
                 color: egui::Color32::WHITE,
-                cache_key: 1,
+                cache_key: ResultPart::fixture(1),
             }
         };
         HarmonicBalanceModel {

@@ -146,6 +146,7 @@ pub(super) fn build_model(
     tokens: &Tokens,
 ) -> Option<HarmonicBalanceModel> {
     let analysis = selected_hb_analysis(state)?;
+    let result = super::result_of(state, analysis)?;
 
     let palette = &tokens.color.traces;
     let mut traces = Vec::new();
@@ -190,7 +191,7 @@ pub(super) fn build_model(
             frequency: frequencies,
             magnitude: magnitudes,
             color: palette[traces.len() % palette.len()],
-            cache_key: harmonic_trace_cache_key(analysis.id, waveform_index),
+            cache_key: result.part(("coefficients", waveform_index)),
         });
     }
 
@@ -220,10 +221,6 @@ pub(super) fn build_model(
         },
         smallest_positive_magnitude,
     })
-}
-
-const fn harmonic_trace_cache_key(analysis_id: u64, waveform_index: usize) -> u64 {
-    0x48B0_0000_0000_0000_u64 ^ analysis_id.rotate_left(23) ^ (waveform_index as u64).rotate_left(7)
 }
 
 fn active_incomplete_fft(state: ResultsReads<'_>) -> Option<String> {
@@ -447,18 +444,6 @@ mod tests {
         assert_eq!(
             kept_settings(state.results_reads()).1,
             CoefficientSettings::default()
-        );
-    }
-
-    #[test]
-    fn trace_cache_identity_survives_visibility_filtering() {
-        assert_ne!(
-            harmonic_trace_cache_key(7, 0),
-            harmonic_trace_cache_key(7, 1)
-        );
-        assert_ne!(
-            harmonic_trace_cache_key(7, 0),
-            harmonic_trace_cache_key(8, 0)
         );
     }
 }

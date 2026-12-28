@@ -1,6 +1,6 @@
 //! Scatter source resolution and displayed-axis ownership at the application boundary.
 
-use super::{SheetContext, population};
+use super::{ResultIdentity, SheetContext, population};
 use egui::Ui;
 use rspice_results_ui::scatter as view;
 
@@ -60,6 +60,7 @@ pub fn show(ui: &mut Ui, context: &mut SheetContext<'_>) -> Option<String> {
 
 pub fn right_panel(ui: &mut Ui, context: &mut SheetContext<'_>) {
     let plan = population::plan(context);
+    let samples = context.results.samples_generation;
     let session = &mut context.results.session;
     let mut scratch = Vec::new();
     let members = plan
@@ -67,7 +68,8 @@ pub fn right_panel(ui: &mut Ui, context: &mut SheetContext<'_>) {
         .map_or(&mut scratch, |plan| session.members.on(plan.analysis()));
     view::right_panel(
         ui,
-        plan.as_deref().map(|plan| &**plan),
+        plan.as_deref()
+            .map(|plan| (ResultIdentity::new(plan.analysis(), samples), &**plan)),
         &mut session.scatter,
         members,
         context.significant_digits,

@@ -860,6 +860,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         })
         .unwrap_or_default();
     let significant_digits = significant_digits(state.results_reads());
+    let result = super::shown_result(state.results_reads());
     let settings = &state.analysis.histogram_state;
     let (normal_fit, normal_quantile) = (settings.normal_fit, settings.normal_quantile);
     let model = match &plan {
@@ -869,8 +870,10 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         Some(plan) => plan
             .histogram
             .as_deref()
+            .zip(result)
             .ok_or(HistogramUnavailable::Invalid)
-            .map(|histogram| HistogramPlot {
+            .map(|(histogram, result)| HistogramPlot {
+                result,
                 histogram,
                 display: plan
                     .display

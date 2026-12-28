@@ -7,6 +7,7 @@
 
 use super::model::RealLane;
 use crate::waves::pane::ResolvedExpr;
+use rspice_results::result_presentation::ResultPart;
 use rspice_ui_kit::plot::sample::SweepShape;
 use std::sync::Arc;
 
@@ -15,7 +16,7 @@ pub fn real_step_trace(
     lane: &RealLane,
     end: f64,
     color: egui::Color32,
-    cache_key: u64,
+    cache_key: ResultPart,
 ) -> ResolvedExpr {
     let (x, y) = lane.step_polyline(end);
     let y_extremes = y.iter().copied().filter(|value| value.is_finite()).fold(

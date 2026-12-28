@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use num_complex::Complex64;
+use rspice_results::result_presentation::ResultPart;
 use rspice_results::smith::smith_trace_inks;
 use rspice_results::{network_matrix::impedance_from_gamma, waveform::HeldColumn};
 use rspice_ui_kit::panels::section_header;
@@ -38,7 +39,7 @@ pub struct SmithPlotTrace<'a> {
     /// A response the reader added, which the legend offers to remove.
     pub removable: bool,
     /// Decimation-cache key; it changes whenever the columns' meaning does.
-    pub cache_key: u64,
+    pub cache_key: ResultPart,
 }
 
 /// What one frame of the chart draws: the listed traces, the reader's

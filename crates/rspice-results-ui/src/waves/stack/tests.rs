@@ -36,7 +36,7 @@ fn an_expression_past_the_curves_is_drawn_inside_the_fit() {
         y: rspice_results::waveform::WaveformValues::from(y.clone()),
         shape: Arc::new(rspice_ui_kit::plot::sample::SweepShape::of(&x)),
         color: egui::Color32::RED,
-        cache_key: 7,
+        cache_key: rspice_results::result_presentation::ResultPart::fixture(7),
         label: "V(a) - V(b)".to_owned(),
         y_extremes: Some((-0.5001, -0.5)),
         family_style: None,

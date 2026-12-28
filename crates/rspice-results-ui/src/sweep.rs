@@ -11,6 +11,7 @@
 use crate::presentation::{PlotView, table_row_menu, well_hint, with_table_state};
 use crate::strip::{LegendChip, LegendGlyph, StripHeader};
 use egui::Ui;
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_results::sweep_table::{OutputKind, SweepCurve, SweepTable};
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, fmt_si_significant};
 use rspice_ui_kit::tokens::Tokens;
@@ -192,8 +193,7 @@ pub struct SweepView<'a> {
     pub values: &'a [Option<f64>],
     pub state: &'a SweepSheetState,
     pub plot_view: PlotView,
-    /// Distinguishes this table's traces in the decimation cache.
-    pub cache_key: u64,
+    pub result: ResultIdentity,
     /// The reader's displayed significant digits.
     pub significant_digits: usize,
     /// The analysis the sheet draws, as its strip header names it: `DCS`.
@@ -413,11 +413,14 @@ fn draw_plot(
     .accessible_detail(
         "Each point's value against the swept quantity, a curve per value of the others.",
     );
+    // What is drawn is one output against one quantity, read where the reader
+    // asked: another choice is another curve.
+    let chosen = (&column.name, &axis.name, view.state.at.map(f64::to_bits));
     for (index, (curve, (xs, ys))) in curves.iter().zip(&points).enumerate() {
         let color = curve_color(ui, curve.levels.first().copied().unwrap_or(0));
         let mut trace = Trace::new(xs, ys, color)
             .show_single_point()
-            .cache_key(plot::trace_cache_key(view.cache_key, 2 * index));
+            .cache_key(view.result.part(("curve", chosen, index)));
         if let Some(&dash) = curve.levels.get(1) {
             trace = trace.dash_style(dash);
         }
@@ -431,7 +434,7 @@ fn draw_plot(
             Trace::new(xs, ys, color)
                 .draw(plot::DrawMode::Points)
                 .width(4.0)
-                .cache_key(plot::trace_cache_key(view.cache_key, 2 * index + 1)),
+                .cache_key(view.result.part(("points", chosen, index))),
         );
     }
     let readout = |at: f64| {
@@ -598,14 +601,12 @@ fn points_table(ui: &mut Ui, view: &SweepView<'_>, output: Option<usize>, height
         }
         None => Cell::absent(),
     };
-    let revision = egui::Id::new((
-        "sweep",
-        view.cache_key,
+    let revision = view.result.part((
+        "points-table",
         drawn_signal,
         view.state.at.map(f64::to_bits),
         digits,
-    ))
-    .value();
+    ));
     let asked = with_table_state(ui, "sweep", |ui, state| {
         DataTable::new("rspice.results.sweep", &columns, table.rows.len())
             .state(state)

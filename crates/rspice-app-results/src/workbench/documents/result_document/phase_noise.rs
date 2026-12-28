@@ -9,14 +9,14 @@ use egui::Ui;
 #[cfg(test)]
 use rspice_results::phase_noise::retained_measurement;
 use rspice_results::phase_noise::{retained_device_noise_shares, retained_phase_noise_carrier};
+use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity, ResultPart};
 use rspice_results::visualization_document::SheetSettingValue;
 use rspice_results::waveform::HeldColumn;
 use rspice_results_ui::phase_noise as view;
 
 /// One phase-noise waveform of the active immutable run.
 struct PhaseNoiseSource {
-    analysis_index: usize,
-    waveform_index: usize,
+    key: ResultPart,
     label: String,
     carrier_frequency_hz: f64,
     offset_hz: HeldColumn,
@@ -39,9 +39,7 @@ impl PhaseNoiseModel {
                 carrier_frequency_hz: source.carrier_frequency_hz,
                 offset_hz: &source.offset_hz,
                 level_dbc_per_hz: &source.level_dbc_per_hz,
-                cache_key: 0x504E_0000_u64
-                    | ((source.analysis_index as u64) << 16)
-                    | source.waveform_index as u64,
+                cache_key: source.key,
             })
             .collect()
     }
@@ -111,7 +109,7 @@ fn phase_noise_analysis_indices(state: ResultsReads<'_>) -> Vec<usize> {
 /// The renderable phase-noise traces of one analysis, each read whole once
 /// it has arrived; `several` names each by its analysis as well.
 fn sources_of(
-    analysis_index: usize,
+    result: ResultIdentity,
     analysis: &AnalysisResult,
     several: bool,
 ) -> Vec<PhaseNoiseSource> {
@@ -130,8 +128,7 @@ fn sources_of(
         .filter(|(_, waveform)| phase_noise_waveform_is_renderable(waveform))
         .filter_map(|(waveform_index, waveform)| {
             Some(PhaseNoiseSource {
-                analysis_index,
-                waveform_index,
+                key: result.part(("phase-noise", waveform_index)),
                 label: if several {
                     format!("{} · {}", analysis.label, waveform.name)
                 } else {
@@ -147,12 +144,18 @@ fn sources_of(
         .collect()
 }
 
-fn model_from_analyses(analyses: &[AnalysisResult], indices: &[usize]) -> Option<PhaseNoiseModel> {
+/// The sheet's model of the analyses at `indices`, each drawn under what
+/// `result` names it by.
+fn model_from_analyses(
+    analyses: &[AnalysisResult],
+    indices: &[usize],
+    result: impl Fn(&AnalysisResult) -> ResultIdentity,
+) -> Option<PhaseNoiseModel> {
     let several = indices.len() > 1;
     let sources: Vec<PhaseNoiseSource> = indices
         .iter()
-        .filter_map(|&index| Some((index, analyses.get(index)?)))
-        .flat_map(|(index, analysis)| sources_of(index, analysis, several))
+        .filter_map(|&index| analyses.get(index))
+        .flat_map(|analysis| sources_of(result(analysis), analysis, several))
         .collect();
     let analysis_index = *indices.first()?;
     (!sources.is_empty()).then_some(PhaseNoiseModel {
@@ -163,7 +166,17 @@ fn model_from_analyses(analyses: &[AnalysisResult], indices: &[usize]) -> Option
 
 fn build_model(state: ResultsReads<'_>) -> Option<PhaseNoiseModel> {
     let run = state.model.simulation.active_run()?;
-    model_from_analyses(&run.analyses, &phase_noise_analysis_indices(state))
+    let samples = state.results.samples_generation;
+    model_from_analyses(
+        &run.analyses,
+        &phase_noise_analysis_indices(state),
+        |analysis| {
+            ResultIdentity::new(
+                AnalysisPresentationKey::new(run.dataset_id, analysis),
+                samples,
+            )
+        },
+    )
 }
 
 fn active_periodic_noise_without_phase_trace(state: ResultsReads<'_>) -> bool {
@@ -400,11 +413,17 @@ mod tests {
         let ordinary = AnalysisResult::new(1, AnalysisType::Pnoise, "PNOISE")
             .with_waveforms(vec![waveform("onoise")]);
         assert!(!phase_noise_is_renderable(&ordinary));
-        assert!(model_from_analyses(std::slice::from_ref(&ordinary), &[0]).is_none());
+        assert!(
+            model_from_analyses(std::slice::from_ref(&ordinary), &[0], |_| {
+                ResultIdentity::fixture()
+            })
+            .is_none()
+        );
 
         let phase = phase_result(2, AnalysisType::Pnoise, "PNOISE phase");
         let analyses = [ordinary.clone(), phase.clone()];
-        let model = model_from_analyses(&analyses, &[1]).expect("explicit phase trace renders");
+        let model = model_from_analyses(&analyses, &[1], |_| ResultIdentity::fixture())
+            .expect("explicit phase trace renders");
         assert_eq!(model.analysis_index, 1);
         assert_eq!(model.sources[0].label, "phase_noise");
         assert!(phase_noise_is_renderable(&phase));
@@ -431,7 +450,12 @@ mod tests {
         failed.success = false;
 
         assert!(!phase_noise_is_renderable(&failed));
-        assert!(model_from_analyses(std::slice::from_ref(&failed), &[0]).is_none());
+        assert!(
+            model_from_analyses(std::slice::from_ref(&failed), &[0], |_| {
+                ResultIdentity::fixture()
+            })
+            .is_none()
+        );
     }
 
     #[test]

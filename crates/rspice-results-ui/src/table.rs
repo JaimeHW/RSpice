@@ -21,7 +21,7 @@ use crate::{
 use egui::Ui;
 use rspice_results::{
     analysis_payload::AnalysisResultPayload,
-    result_presentation::{AnalysisPresentationKey, TracePresentationKey},
+    result_presentation::{AnalysisPresentationKey, ResultIdentity, TracePresentationKey},
     waveform::RetainedTrace,
 };
 use rspice_ui_kit::{
@@ -357,6 +357,7 @@ pub fn show_operating_point_table(
     ui: &mut Ui,
     analysis: &AnalysisResult,
     row_count: usize,
+    result: ResultIdentity,
     quantity_policy: &QuantityPresentationPolicy,
 ) {
     let rows: Vec<Vec<Cell>> = (0..row_count)
@@ -384,17 +385,11 @@ pub fn show_operating_point_table(
         &OPERATING_POINT_HEADS.map(|(head, align)| (head, align, true)),
         &rows,
     );
-    let revision = egui::Id::new((
-        "rspice.results.table.operating-point",
-        analysis.id,
-        row_count,
-    ))
-    .value();
     let response = with_table_state(ui, "operating-point", |ui, state| {
         DataTable::new("rspice.results.table.operating-point", &columns, row_count)
             .state(state)
             .freeze(1)
-            .revision(revision)
+            .revision(result.part("operating-point"))
             .max_height(ui.available_height())
             .show(ui, |row| rows[row].clone())
     });
@@ -414,6 +409,7 @@ pub fn show_artifact(
     title: &str,
     text: &Result<String, String>,
     lines: &[(usize, usize)],
+    result: ResultIdentity,
 ) {
     let exact = match text.as_ref() {
         Ok(exact) => exact,
@@ -455,7 +451,7 @@ pub fn show_artifact(
         &[("Line", Align::Right, true), ("Text", Align::Left, true)],
         &sizing,
     );
-    let revision = egui::Id::new(("rspice.results.table.artifact", title, lines.len())).value();
+    let revision = result.part(("artifact", title));
     let response = with_table_state(ui, "artifact", |ui, state| {
         DataTable::new("rspice.results.table.artifact", &columns, lines.len())
             .state(state)

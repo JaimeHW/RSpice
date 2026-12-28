@@ -3491,8 +3491,10 @@ mod tests {
             XScale::Linear,
             Axis::linear(min, max, "V"),
         );
-        spec.traces
-            .push(Trace::new(x, y, egui::Color32::WHITE).cache_key(1));
+        spec.traces.push(
+            Trace::new(x, y, egui::Color32::WHITE)
+                .cache_key(rspice_results::result_presentation::ResultPart::fixture(1)),
+        );
         spec
     }
 

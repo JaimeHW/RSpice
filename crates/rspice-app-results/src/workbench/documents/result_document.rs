@@ -208,7 +208,7 @@ use rspice_app_state::workbench::app_state::model::Model;
 use rspice_app_workbench::workbench::app_state::session::shortcuts::runtime_command_platform;
 use rspice_results::family_projection::SourceSampleSelection;
 use rspice_results::result_presentation::{
-    ResultArtifactPresentationKey, SourceWaveformPresentationKey,
+    ResultArtifactPresentationKey, ResultIdentity, SourceWaveformPresentationKey,
 };
 use rspice_results_ui::chrome;
 use rspice_results_ui::chrome::instrument::ResultPlotTool;
@@ -2825,6 +2825,21 @@ pub fn prepare_viewer_state(state: &mut ResultsParts<'_>) {
     reconcile_active_viewer(state);
 }
 
+/// What a sheet names everything it keeps of drawing `analysis`, one of the
+/// shown run's, by.
+fn result_of(state: ResultsReads<'_>, analysis: &AnalysisResult) -> Option<ResultIdentity> {
+    let run = state.model.simulation.active_run()?;
+    Some(ResultIdentity::new(
+        AnalysisPresentationKey::new(run.dataset_id, analysis),
+        state.results.samples_generation,
+    ))
+}
+
+/// [`result_of`] the shown analysis.
+fn shown_result(state: ResultsReads<'_>) -> Option<ResultIdentity> {
+    result_of(state, state.model.simulation.active_analysis()?)
+}
+
 /// Show a saved document's viewer, keeping the quick view's to put back when
 /// the quick view is shown again. A document wrote its viewer over the quick
 /// view's, so a Bode pane in one window turned the quick view in another
@@ -3930,5 +3945,7 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
+#[cfg(test)]
+mod another_run_tests;
 #[cfg(test)]
 mod availability_tests;

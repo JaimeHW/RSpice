@@ -14,7 +14,7 @@ use rspice_results::{
         BusRadix, BusTimeline, EventOrder, EventRow, EventSelectionSource, EventValue, bus_notes,
         bus_subtitle, event_row_at_name, event_row_from_entry,
     },
-    result_presentation::AnalysisPresentationKey,
+    result_presentation::{AnalysisPresentationKey, ResultIdentity},
     waveform::RetainedWaveform,
 };
 use rspice_ui_kit::{
@@ -535,7 +535,7 @@ fn set_status(ui: &Ui, count: String, rest: String) {
 }
 
 pub struct EventView<'a, W: AsRef<RetainedWaveform>> {
-    pub analysis_key: AnalysisPresentationKey,
+    pub result: ResultIdentity,
     pub analysis: &'a AnalysisResult<W>,
     pub order: &'a EventOrder,
     pub origin: EventOrigin<'a>,
@@ -561,6 +561,7 @@ fn show_current_impulses(
     history: &rspice_results::current_impulses::CurrentImpulseHistoryEvidence,
     order: &EventOrder,
     numbers: EventNumbers,
+    result: ResultIdentity,
 ) {
     section_header(ui, "Current impulses", None);
     panel_note(
@@ -583,13 +584,14 @@ fn show_current_impulses(
     if !history.delivery_complete {
         panel_note(ui, "This preview kept only part of the impulse history.");
     }
-    show_current_impulse_tables(ui, history, order, numbers);
+    show_current_impulse_tables(ui, history, order, numbers, result);
 }
 fn show_current_impulse_tables(
     ui: &mut Ui,
     history: &rspice_results::current_impulses::CurrentImpulseHistoryEvidence,
     order: &EventOrder,
     numbers: EventNumbers,
+    result: ResultIdentity,
 ) {
     ui.collapsing("Current coverage", |ui| {
         let columns = [
@@ -654,7 +656,7 @@ fn show_current_impulse_tables(
         .multi_select()
         .freeze(1)
         .max_height(height)
-        .revision(egui::Id::new(("current-impulses", order.current_rows().len())).value())
+        .revision(result.part("current-impulses"))
         .show(ui, |row| {
             let (point, name) = point(row);
             vec![
@@ -695,7 +697,7 @@ fn mono(ui: &mut Ui, text: &str) -> egui::Response {
     )
 }
 pub fn show<W: AsRef<RetainedWaveform>>(ui: &mut Ui, source: &EventView<'_, W>) -> EventResponse {
-    let analysis_key = source.analysis_key;
+    let analysis_key = source.result.analysis();
     let analysis = source.analysis;
     let cache = source.order;
     let radix = source.radix;
@@ -705,26 +707,22 @@ pub fn show<W: AsRef<RetainedWaveform>>(ui: &mut Ui, source: &EventView<'_, W>) 
     let filter = source.filter;
     let exact = cache.exact();
     if filter.page == EventPage::Messages && !source.messages.is_empty() {
-        return show_messages(ui, analysis, source.messages, filter, numbers);
+        return show_message_list(ui, source.messages, filter, numbers, source.result);
     }
     // The rows the search and the window keep, found again only when the
     // rows' words or the filter change.
-    let revision = egui::Id::new((
-        "events",
-        analysis_key,
-        cache.rows().len(),
-        bus_radix_index(radix),
-        expanded,
-    ))
-    .value();
-    let kept_key = egui::Id::new((
-        revision,
-        filter.search.trim(),
-        filter.from.map(f64::to_bits),
-        filter.to.map(f64::to_bits),
-        numbers.significant_digits,
-    ))
-    .value();
+    let kept_key = source
+        .result
+        .part((
+            "events",
+            bus_radix_index(radix),
+            expanded,
+            filter.search.trim(),
+            filter.from.map(f64::to_bits),
+            filter.to.map(f64::to_bits),
+            numbers.significant_digits,
+        ))
+        .value();
     let kept = match ui.data(|data| data.get_temp::<(u64, Arc<KeptEvents>)>(kept_id())) {
         Some((key, kept)) if key == kept_key => kept,
         _ => {
@@ -755,7 +753,7 @@ pub fn show<W: AsRef<RetainedWaveform>>(ui: &mut Ui, source: &EventView<'_, W>) 
         ..
     }) = analysis.result_payload.as_ref()
     {
-        show_current_impulses(ui, history, cache, numbers);
+        show_current_impulses(ui, history, cache, numbers, source.result);
         if cache.rows().is_empty() {
             return EventResponse::default();
         }
@@ -876,22 +874,12 @@ fn severity_tone(severity: &str) -> rspice_ui_kit::widgets::table::Tone {
 /// search and the window keep. A click puts the cursor on its time; opening
 /// a row, or Show in Waves, goes there on the waveform sheet.
 /// The Messages list of a run that kept no events, which is the whole sheet.
-pub fn show_message_list<W: AsRef<RetainedWaveform>>(
+pub fn show_message_list(
     ui: &mut Ui,
-    analysis: &AnalysisResult<W>,
     messages: &[EventMessage],
     filter: &EventFilter,
     numbers: EventNumbers,
-) -> EventResponse {
-    show_messages(ui, analysis, messages, filter, numbers)
-}
-
-fn show_messages<W: AsRef<RetainedWaveform>>(
-    ui: &mut Ui,
-    analysis: &AnalysisResult<W>,
-    messages: &[EventMessage],
-    filter: &EventFilter,
-    numbers: EventNumbers,
+    result: ResultIdentity,
 ) -> EventResponse {
     let kept: Vec<usize> = messages
         .iter()
@@ -958,13 +946,7 @@ fn show_messages<W: AsRef<RetainedWaveform>>(
         ],
         &rows,
     );
-    let revision = egui::Id::new((
-        "rspice.results.event-messages",
-        analysis.id,
-        &kept,
-        numbers.significant_digits,
-    ))
-    .value();
+    let revision = result.part(("messages", &kept, numbers.significant_digits));
     let response = with_table_state(ui, "event-messages", |ui, state| {
         DataTable::new("rspice.results.event-messages", &columns, kept.len())
             .state(state)
@@ -1507,7 +1489,7 @@ mod tests {
             requested = show(
                 ui,
                 &EventView {
-                    analysis_key,
+                    result: ResultIdentity::new(analysis_key, 0),
                     analysis,
                     order,
                     origin: EventOrigin::Native,
@@ -1649,7 +1631,7 @@ mod tests {
                 response = show(
                     ui,
                     &EventView {
-                        analysis_key: key,
+                        result: ResultIdentity::new(key, 0),
                         analysis: &analysis,
                         order: &order,
                         origin: EventOrigin::Native,

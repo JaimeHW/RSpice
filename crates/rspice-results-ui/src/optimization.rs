@@ -5,6 +5,7 @@ use crate::session::DrawnPlot;
 use crate::strip::StripHeader;
 use egui::Ui;
 use rspice_results::optimization::OptimizationObjectiveGoal;
+use rspice_results::result_presentation::{ResultIdentity, ResultPart};
 use rspice_results::waveform::{HeldColumn, RetainedTrace};
 use rspice_results::{analysis_result::AnalysisResult, optimization::history::OptimizationView};
 use rspice_ui_kit::panels::section_header;
@@ -16,7 +17,7 @@ use std::collections::BTreeMap;
 
 /// History and display inputs qualified for the host's active analysis.
 pub struct OptimizationPlot<'a> {
-    pub analysis_id: u64,
+    pub result: ResultIdentity,
     pub label: &'a str,
     pub history: OptimizationView<'a>,
     pub selected: Option<usize>,
@@ -219,7 +220,7 @@ pub fn show(
     cache: &mut plot::DecimationCache,
 ) -> OptimizationResponse {
     let OptimizationPlot {
-        analysis_id,
+        result,
         label,
         history: view,
         selected,
@@ -354,7 +355,8 @@ pub fn show(
             best_index,
             selected,
             color: tokens.color.traces[index % tokens.color.traces.len()],
-            cache_key: 0x4F50_5400_u64 ^ analysis_id.rotate_left(17) ^ index as u64,
+            line: result.part(("history", index)),
+            dots: result.part(("candidates", index)),
             digits,
         })
         .collect::<Vec<_>>();
@@ -435,7 +437,7 @@ pub fn show(
                     variables: &variables,
                     units: variable_units,
                     selected,
-                    analysis_id,
+                    result,
                     digits,
                 },
                 table_area.height(),
@@ -443,9 +445,11 @@ pub fn show(
                 requested = Some(index);
             }
         }
-        OptimizationTable::Goals => goals_table(&mut table_ui, &view, table_area.height(), digits),
+        OptimizationTable::Goals => {
+            goals_table(&mut table_ui, &view, table_area.height(), digits, result);
+        }
         OptimizationTable::Constraints => {
-            constraints_table(&mut table_ui, &view, table_area.height(), digits);
+            constraints_table(&mut table_ui, &view, table_area.height(), digits, result);
         }
     }
     ui.advance_cursor_after_rect(area);
@@ -492,7 +496,9 @@ struct HistoryStrip<'a> {
     best_index: usize,
     selected: Option<usize>,
     color: egui::Color32,
-    cache_key: u64,
+    /// The history's curve, and its candidates' dots.
+    line: ResultPart,
+    dots: ResultPart,
     digits: usize,
 }
 
@@ -526,15 +532,14 @@ fn history_spec<'s>(ui: &Ui, strip: &HistoryStrip<'s>, accessible_name: &'s str)
     .accessible_detail("Exact value at each evaluated candidate.")
     .with_x_bounds(strip.x_bounds);
     if strip.values.len() == strip.iterations.len() {
-        spec.traces.push(
-            Trace::new(strip.iterations, strip.values, strip.color).cache_key(strip.cache_key),
-        );
+        spec.traces
+            .push(Trace::new(strip.iterations, strip.values, strip.color).cache_key(strip.line));
         // Each candidate is a dot where it was evaluated.
         spec.traces.push(
             Trace::new(strip.iterations, strip.values, strip.color)
                 .draw(plot::DrawMode::Points)
                 .width(4.0)
-                .cache_key(strip.cache_key.rotate_left(1)),
+                .cache_key(strip.dots),
         );
     }
     if let Some(&best) = strip.iterations.get(strip.best_index) {
@@ -617,7 +622,7 @@ struct CandidateRows<'a, 'v> {
     /// Each variable's unit, by name.
     units: &'a BTreeMap<String, &'a str>,
     selected: Option<usize>,
-    analysis_id: u64,
+    result: ResultIdentity,
     digits: usize,
 }
 
@@ -631,7 +636,7 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
         variables,
         units,
         selected,
-        analysis_id,
+        result,
         digits,
     } = *rows;
     let cost_at = |index: usize| cost.get(index).copied().unwrap_or(f64::NAN);
@@ -653,7 +658,7 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
     columns.push(Column::name("Disposition", 96.0));
     let candidates = view.iterations.len();
     let best_index = view.best_index;
-    let revision = egui::Id::new(("optimization", analysis_id, candidates, digits)).value();
+    let revision = result.part(("candidates-table", digits));
     let mut requested = None;
     with_table_state(ui, "optimization", |ui, state| {
         if state.selected_row() != selected {
@@ -708,7 +713,13 @@ fn candidates_table(ui: &mut Ui, rows: &CandidateRows<'_, '_>, height: f32) -> O
 
 /// Each goal as the best candidate met it: what it measures, what it asks,
 /// the value reached and what that cost.
-fn goals_table(ui: &mut Ui, view: &OptimizationView<'_>, height: f32, digits: usize) {
+fn goals_table(
+    ui: &mut Ui,
+    view: &OptimizationView<'_>,
+    height: f32,
+    digits: usize,
+    result: ResultIdentity,
+) {
     let columns = [
         Column::name("Measurement", 96.0),
         Column::name("Goal", 80.0),
@@ -719,7 +730,7 @@ fn goals_table(ui: &mut Ui, view: &OptimizationView<'_>, height: f32, digits: us
         Column::name("Cost", 64.0).align(Align::Right),
     ];
     let goals = view.best_objectives;
-    let revision = egui::Id::new(("optimization-goals", goals.len(), digits)).value();
+    let revision = result.part(("goals-table", digits));
     with_table_state(ui, "optimization-goals", |ui, state| {
         DataTable::new("rspice.results.optimization-goals", &columns, goals.len())
             .state(state)
@@ -751,7 +762,13 @@ fn goals_table(ui: &mut Ui, view: &OptimizationView<'_>, height: f32, digits: us
 
 /// Each constraint as the best candidate held it: its limits, the value
 /// reached and by how much it broke them.
-fn constraints_table(ui: &mut Ui, view: &OptimizationView<'_>, height: f32, digits: usize) {
+fn constraints_table(
+    ui: &mut Ui,
+    view: &OptimizationView<'_>,
+    height: f32,
+    digits: usize,
+    result: ResultIdentity,
+) {
     let columns = [
         Column::name("Measurement", 96.0),
         Column::name("Value", 72.0).align(Align::Right),
@@ -762,7 +779,7 @@ fn constraints_table(ui: &mut Ui, view: &OptimizationView<'_>, height: f32, digi
         Column::name("Violation", 64.0).align(Align::Right),
     ];
     let constraints = view.best_constraints;
-    let revision = egui::Id::new(("optimization-constraints", constraints.len(), digits)).value();
+    let revision = result.part(("constraints-table", digits));
     with_table_state(ui, "optimization-constraints", |ui, state| {
         DataTable::new(
             "rspice.results.optimization-constraints",

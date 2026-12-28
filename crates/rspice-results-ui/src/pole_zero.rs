@@ -9,6 +9,7 @@ use rspice_results::pole_zero::{
     data::{ComplexRoot, PoleZeroData},
     metrics::{pole_stability, summarize_roots},
 };
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::{
     panels::section_header,
     plot::{self, Axis, PlotSpec, XScale, fmt_column_reading},
@@ -365,7 +366,7 @@ fn root_card_rows(
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
-    data: Option<&PoleZeroData>,
+    data: Option<(ResultIdentity, &PoleZeroData)>,
     view: &mut PlotView,
     pin: &mut Option<(usize, usize)>,
     cache: &mut plot::DecimationCache,
@@ -376,7 +377,7 @@ pub fn show(
     let t = Tokens::get(ui.ctx());
     let c = t.color;
 
-    let Some(data) = data else {
+    let Some((result, data)) = data else {
         well_hint(ui, "No root data — run a pole-zero analysis");
         return None;
     };
@@ -604,7 +605,7 @@ pub fn show(
     );
     pin_changed |= root_table(
         &mut table_ui,
-        data,
+        (result, data),
         pin,
         quantity_policy,
         significant_digits,
@@ -619,14 +620,13 @@ pub fn show(
 /// whether the reader selected another root, or none, in the table.
 fn root_table(
     ui: &mut Ui,
-    data: &PoleZeroData,
+    (result, data): (ResultIdentity, &PoleZeroData),
     pin: &mut Option<(usize, usize)>,
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
 ) -> bool {
     let names = root_names(data);
     let columns = root_columns(quantity_policy.frequency_axis_transform().2);
-    let revision = egui::Id::new(("pole-zero-roots", &data.name, data.roots.len(), digits)).value();
     with_table_state(ui, "pole-zero-roots", |ui, state| {
         let pinned = pin
             .map(|(_, index)| index)
@@ -640,7 +640,7 @@ fn root_table(
         let response = DataTable::new("rspice.results.pole-zero.roots", &columns, data.roots.len())
             .state(state)
             .freeze(1)
-            .revision(revision)
+            .revision(result.part(("roots", digits)))
             .max_height(ui.available_height())
             .show(ui, |index| {
                 root_cells(&names[index], &data.roots[index], quantity_policy, digits)
@@ -816,6 +816,88 @@ mod tests {
         );
         let real = row_text("p2", &ComplexRoot::pole(-natural, 0.0));
         assert_eq!(real[4..], ["", ""], "a real root has no ζ or Q");
+    }
+
+    /// A run's roots stand in their own order: sorted by σ, the table of a
+    /// second run with as many roots never keeps the order of the first's,
+    /// and going back to the first finds its order again.
+    #[test]
+    fn a_sorted_table_orders_the_roots_of_the_run_it_shows() {
+        use rspice_ui_kit::raster::HeadlessContext as _;
+        use rspice_ui_kit::widgets::table::{Sort, SortDirection};
+        let data = |sigmas: [f64; 3]| {
+            let mut data = PoleZeroData::new("three roots");
+            data.roots = sigmas.map(|sigma| ComplexRoot::pole(sigma, 0.0)).to_vec();
+            data
+        };
+        let runs = [
+            data([-1.0e3, -2.0e3, -3.0e3]),
+            data([-6.0e3, -4.0e3, -5.0e3]),
+        ];
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let policy = QuantityPresentationPolicy::default();
+        let results = [ResultIdentity::fixture(), ResultIdentity::fixture()];
+        let mut sorted = false;
+        for (run, names) in [
+            (0, ["p3", "p2", "p1"]),
+            (1, ["p1", "p3", "p2"]),
+            (0, ["p3", "p2", "p1"]),
+        ] {
+            let mut drawn = Vec::new();
+            for _ in 0..3 {
+                let output = ctx.run_headless(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(700.0, 400.0),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        egui::CentralPanel::default().show(ctx, |ui| {
+                            if !std::mem::replace(&mut sorted, true) {
+                                with_table_state(ui, "pole-zero-roots", |_, state| {
+                                    state.sort = Some(Sort {
+                                        column: 1,
+                                        direction: SortDirection::Ascending,
+                                    });
+                                });
+                            }
+                            root_table(ui, (results[run], &runs[run]), &mut None, &policy, 4);
+                        });
+                    },
+                );
+                drawn = root_names_painted(&output.shapes);
+            }
+            assert_eq!(drawn, names, "the roots of run {}", run + 1);
+        }
+    }
+
+    /// The root names painted, from the top row down.
+    fn root_names_painted(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn collect(shape: &egui::Shape, into: &mut Vec<(f32, String)>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, into)),
+                egui::Shape::Text(text) => {
+                    let word = text.galley.text();
+                    let mut letters = word.chars();
+                    if letters.next() == Some('p')
+                        && !letters.as_str().is_empty()
+                        && letters.all(|letter| letter.is_ascii_digit())
+                    {
+                        into.push((text.pos.y, word.to_owned()));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in shapes {
+            collect(&clipped.shape, &mut found);
+        }
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.into_iter().map(|(_, word)| word).collect()
     }
 
     /// The logarithmic plane keeps each root's angle, so its half-plane

@@ -1,7 +1,7 @@
 //! Retained table source/cache selection and shared cursor action ownership.
 
 use super::{
-    ResultsState, exact_result_artifact_text,
+    ResultIdentity, ResultsState, exact_result_artifact_text,
     frame_work::{self, DatasetWalk},
     waves::cached_models,
 };
@@ -182,7 +182,10 @@ fn show_operating_point_table(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool
         return false;
     }
     let quantity_policy = state.model.preferences.quantity_presentation_policy();
-    viewer::show_operating_point_table(ui, &analysis.data, row_count, &quantity_policy);
+    let Some(result) = super::shown_result(state.results_reads()) else {
+        return false;
+    };
+    viewer::show_operating_point_table(ui, &analysis.data, row_count, result, &quantity_policy);
     true
 }
 
@@ -193,7 +196,8 @@ fn show_selected_result_artifact_table(ui: &mut Ui, state: &mut ResultsParts<'_>
     let Some(plan) = artifact_text(state, &key) else {
         return false;
     };
-    viewer::show_artifact(ui, key.canonical_name(), &plan.text, &plan.lines);
+    let result = ResultIdentity::new(key.analysis(), state.results.samples_generation);
+    viewer::show_artifact(ui, key.canonical_name(), &plan.text, &plan.lines, result);
     true
 }
 

@@ -64,7 +64,9 @@ fn frame_over(
             for index in 0..curves {
                 spec.traces.push(
                     Trace::new(x, y, COLOR)
-                        .cache_key(index as u64)
+                        .cache_key(rspice_results::result_presentation::ResultPart::fixture(
+                            index as u64,
+                        ))
                         .shared(curve.0, curve.1),
                 );
             }
@@ -361,7 +363,9 @@ fn copies<'a>(curve: (&'a WaveformValues, &'a WaveformValues), curves: usize) ->
     (0..curves)
         .map(|index| {
             Trace::new(x, y, COLOR)
-                .cache_key(index as u64)
+                .cache_key(rspice_results::result_presentation::ResultPart::fixture(
+                    index as u64,
+                ))
                 .shared(curve.0, curve.1)
         })
         .collect()

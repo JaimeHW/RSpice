@@ -7,6 +7,7 @@ use crate::presentation::{PlotView, angle_readout, well_hint, with_table_state};
 use crate::strip::{self, LegendChip};
 use egui::Ui;
 use rspice_results::floquet::{FloquetOrbitKindEvidence, FloquetStabilityVerdictEvidence};
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, XScale, fmt_column_reading};
 use rspice_ui_kit::tokens::Tokens;
@@ -167,7 +168,7 @@ pub struct FloquetResponse {
 /// `pin`.
 pub fn show(
     ui: &mut Ui,
-    data: Option<&FloquetData>,
+    data: Option<(ResultIdentity, &FloquetData)>,
     view: &mut PlotView,
     pin: &mut Option<(usize, usize)>,
     cache: &mut plot::DecimationCache,
@@ -176,7 +177,7 @@ pub fn show(
 ) -> Option<FloquetResponse> {
     let t = Tokens::get(ui.ctx());
     let c = t.color;
-    let Some(data) = data else {
+    let Some((result, data)) = data else {
         well_hint(ui, "No Floquet multipliers — run a PSS");
         return None;
     };
@@ -379,7 +380,7 @@ pub fn show(
             .max_rect(table_area)
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    pin_changed |= mode_table(&mut table_ui, data, pin, quantity_policy, digits);
+    pin_changed |= mode_table(&mut table_ui, (result, data), pin, quantity_policy, digits);
     Some(FloquetResponse {
         plot: response,
         pin_changed,
@@ -434,7 +435,7 @@ fn rate(value: f64, digits: usize) -> Cell {
 /// Returns whether the reader selected another mode, or none.
 fn mode_table(
     ui: &mut Ui,
-    data: &FloquetData,
+    (result, data): (ResultIdentity, &FloquetData),
     pin: &mut Option<(usize, usize)>,
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
@@ -521,7 +522,6 @@ fn mode_table(
             }
         })
         .collect();
-    let revision = egui::Id::new(("floquet-modes", &data.label, data.modes.len(), digits)).value();
     with_table_state(ui, "floquet-modes", |ui, state| {
         let pinned = pin
             .map(|(_, index)| index)
@@ -535,7 +535,7 @@ fn mode_table(
         let response = DataTable::new("rspice.results.floquet.modes", &columns, data.modes.len())
             .state(state)
             .freeze(1)
-            .revision(revision)
+            .revision(result.part(("modes", digits)))
             .max_height(ui.available_height())
             .show(ui, |index| rows[index].clone());
         if response.selection_changed {
