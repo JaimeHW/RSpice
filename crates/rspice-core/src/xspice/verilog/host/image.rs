@@ -31,6 +31,7 @@ impl Clone for DigitalHost {
             charge,
             pending,
             checks,
+            properties,
             annotations,
             check_timer,
             drops,
@@ -81,6 +82,7 @@ impl Clone for DigitalHost {
             charge: charge.clone(),
             pending: pending.clone(),
             checks: checks.clone(),
+            properties: properties.clone(),
             annotations: annotations.clone(),
             check_timer: *check_timer,
             drops: *drops,
@@ -143,6 +145,7 @@ impl Clone for DigitalHost {
             charge,
             pending,
             checks,
+            properties,
             annotations,
             check_timer,
             drops,
@@ -193,6 +196,7 @@ impl Clone for DigitalHost {
             charge: source_charge,
             pending: source_pending,
             checks: source_checks,
+            properties: source_properties,
             annotations: source_annotations,
             check_timer: source_check_timer,
             drops: source_drops,
@@ -244,6 +248,7 @@ impl Clone for DigitalHost {
         charge.clone_from(source_charge);
         pending.clone_from(source_pending);
         checks.clone_from(source_checks);
+        properties.clone_from(source_properties);
         annotations.clone_from(source_annotations);
         *check_timer = *source_check_timer;
         *drops = *source_drops;

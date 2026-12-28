@@ -187,6 +187,7 @@ impl DigitalHost {
             charge: _,
             pending: _,
             checks: _,
+            properties: _,
             annotations: _,
             check_timer: _,
             drops: _,
@@ -231,6 +232,7 @@ impl DigitalHost {
             host.charge.is_none()
                 && host.pending.is_none()
                 && host.checks.is_none()
+                && host.properties.is_none()
                 && host.annotations.is_none()
                 && host.event_updates.is_empty()
                 && host.expression_updates.is_empty()

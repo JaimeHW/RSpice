@@ -79,6 +79,8 @@ pub struct HostCheckpoint {
     /// keeps.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     specify: Option<SpecifySection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    properties: Option<super::properties::Image>,
     /// Present for a design that can annotate, even before the first call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sdf: Option<SdfSection>,
@@ -93,6 +95,9 @@ impl DigitalHost {
     pub(crate) fn periodic_state(&self, time: f64) -> Result<PeriodicHostState, String> {
         self.validate_checkpoint_time(time)?;
         let mut image = self.checkpoint(HostCheckpointLimits::default())?;
+        if image.properties.is_some() {
+            return Err("concurrent assertion history has no periodic boundary".into());
+        }
         if image.specify.is_some() || image.sdf.is_some() {
             return Err("specify and SDF timing histories have no periodic boundary".into());
         }
@@ -376,6 +381,9 @@ impl DigitalHost {
     #[doc(hidden)]
     pub fn checkpoint(&self, limits: HostCheckpointLimits) -> Result<HostCheckpoint, String> {
         self.checkpoint_boundary()?;
+        if self.properties.as_ref().is_some_and(|p| !p.idle()) {
+            return Err("host has an unevaluated clocked property".into());
+        }
         if self.store.has_charge_changes() {
             return Err("host has unscheduled charge decays".into());
         }
@@ -395,6 +403,7 @@ impl DigitalHost {
                 .chain([
                     self.event_updates.len(),
                     self.expression_updates.len(),
+                    self.properties.as_ref().map_or(0, |p| p.image().cells()),
                     self.charge
                         .as_ref()
                         .map_or(0, charge::ChargeTimers::decay_count),
@@ -485,6 +494,7 @@ impl DigitalHost {
                     .as_ref()
                     .map_or_else(Vec::new, |state| state.requests.clone()),
             }),
+            properties: self.properties.as_ref().map(|p| p.image().clone()),
             specify: {
                 let path_changes = self
                     .pending
@@ -593,6 +603,10 @@ impl DigitalHost {
                     image.events.len(),
                     image.expressions.len(),
                     image
+                        .properties
+                        .as_ref()
+                        .map_or(0, super::properties::Image::cells),
+                    image
                         .pending_drives
                         .as_ref()
                         .map_or(0, |section| section.updates.len()),
@@ -698,6 +712,14 @@ impl DigitalHost {
         restored.store = self
             .store
             .restored_checkpoint(&image.store, forces, &mut reader)?;
+        match (&image.properties, &mut restored.properties) {
+            (None, None) => {}
+            (Some(image), Some(properties)) => {
+                properties.restore(image, &restored.plan, restored.store.read_clock())?;
+                properties.watch(&mut restored.store);
+            }
+            _ => return Err("host assertion section and design disagree".into()),
+        }
         match &image.strength {
             Some(section) if section.version != STRENGTH_SECTION_VERSION => {
                 return Err("host strength section version differs".into());
@@ -1255,6 +1277,140 @@ endmodule
     }
     fn transport(image: &HostCheckpoint) -> HostCheckpoint {
         serde_json::from_slice(&serde_json::to_vec(image).unwrap()).unwrap()
+    }
+
+    fn property_host(source: &str) -> DigitalHost {
+        let compiler = rspice_veriloga::VerilogACompiler::default();
+        let unit = compiler
+            .prepare_testbench_roots(
+                &[("checks.sv".into(), source.into())],
+                rspice_veriloga::ast::SourceLanguage::SystemVerilog,
+                None,
+            )
+            .unwrap();
+        let plan = unit.compile(Some("tb")).unwrap().digital;
+        assert!(!plan.properties.is_empty());
+        DigitalHost::new(
+            &plan,
+            TimeResolution::new(-9).unwrap(),
+            SchedulerLimits::default(),
+        )
+    }
+
+    #[test]
+    fn pending_implications_and_sampled_history_resume_once_after_retry() {
+        let mut accepted = property_host(
+            r#"`timescale 1ns/1ns
+            module tb;
+                logic clk, req, d;
+                old: assert property (@(posedge clk) req |-> ##2 $past(d,2));
+                initial begin
+                    clk=0; req=1; d=0;
+                    #1 clk=1;
+                    #1 clk=0; d=1;
+                    #1 clk=1;
+                    #1 clk=0; req=0;
+                    #1 clk=1;
+                    #1 clk=0;
+                    #1 clk=1;
+                end
+            endmodule"#,
+        );
+        accepted.start().unwrap();
+        accepted.advance_to(3).unwrap();
+        let saved = transport(&image(&accepted));
+        let limits = HostCheckpointLimits {
+            max_updates: 2,
+            ..Default::default()
+        };
+        assert!(accepted.checkpoint(limits).is_err());
+        assert!(
+            accepted
+                .fresh()
+                .restored_checkpoint(&saved, limits)
+                .is_err()
+        );
+        let mut retry = accepted.clone();
+        retry.advance_to(7).unwrap();
+        assert_eq!(retry.hdl_severities().errors, 1);
+        retry.clone_from(&accepted);
+        assert_eq!(retry.hdl_severities().errors, 0);
+        assert!(retry.drain_hdl_output().is_empty());
+        let mut restored = accepted
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for host in [&mut accepted, &mut retry, &mut restored] {
+            host.advance_to(7).unwrap();
+            host.end_hdl_run(7, 7e-9);
+            host.end_hdl_run(7, 7e-9);
+            let records = host.drain_hdl_output();
+            assert_eq!(records.len(), 1, "{records:?}");
+            assert_eq!(records[0].tick, 5);
+            assert!(records[0].text.contains("from tick 1"));
+            assert!(records[0].text.contains("$past(d,2)=0"), "{records:?}");
+        }
+        for field in ["history", "pending"] {
+            let mut value = serde_json::to_value(&saved).unwrap();
+            let state = &mut value["properties"]["states"][0];
+            if field == "history" {
+                state["history"][0] = json!([]);
+            } else {
+                state["pending"][1]["sample"] = json!(1);
+            }
+            let invalid: HostCheckpoint = serde_json::from_value(value).unwrap();
+            assert!(
+                accepted
+                    .fresh()
+                    .restored_checkpoint(&invalid, Default::default())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn physical_clock_crossings_at_the_same_tick_have_distinct_samples() {
+        let mut host = property_host(
+            r#"`timescale 1ns/1ns
+            module tb;
+                logic clk, d;
+                p: assert property (@(posedge clk) d);
+                prior: assert property (@(posedge clk) d |-> !$past(d));
+                initial begin clk=0;d=0; end
+            endmodule"#,
+        );
+        host.start().unwrap();
+        host.advance_to(0).unwrap();
+        let (clk, d) = (signal(&host, "clk"), signal(&host, "d"));
+        let crossing = |host: &mut DigitalHost, time, level, data| {
+            host.force_many_from_analog_at(
+                &[
+                    (clk, FourStateValue::from_u64(1, level)),
+                    (d, FourStateValue::from_u64(1, data)),
+                ],
+                1,
+                time,
+                0.95e-9,
+                &mut NoActiveParticipant,
+            )
+            .unwrap();
+        };
+        crossing(&mut host, 0.55e-9, 1, 1);
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        for h in [&mut host, &mut restored] {
+            crossing(h, 0.65e-9, 0, 1);
+            crossing(h, 0.85e-9, 1, 0);
+            let failures = h.drain_hdl_output();
+            assert_eq!(failures.len(), 1, "{failures:?}");
+            assert_eq!(failures[0].tick, 1);
+            assert_eq!(failures[0].seconds, 0.55e-9);
+            assert!(failures[0].text.contains(" d=0"));
+        }
     }
 
     #[test]

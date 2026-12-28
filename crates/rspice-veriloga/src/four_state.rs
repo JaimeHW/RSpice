@@ -49,7 +49,7 @@ impl LiteralBase {
 }
 
 /// One bit of a four-state value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FourStateBit {
     Zero,
     One,

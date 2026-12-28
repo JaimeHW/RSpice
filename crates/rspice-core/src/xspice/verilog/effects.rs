@@ -705,6 +705,44 @@ impl HdlEffects {
         });
     }
 
+    /// Record in the same journal as immediate assertions so a rejected
+    /// coupled trial cannot leak diagnostics or increment accepted counts.
+    pub(super) fn report_property(
+        &mut self,
+        plan: &CanonicalDigitalPlan,
+        property: &rspice_veriloga::canonical_ir::digital_properties::DigitalProperty,
+        clock: DigitalClock,
+        failed: bool,
+        detail: String,
+    ) {
+        let scope = &plan.scopes[property.scope.index()];
+        let severity = if failed {
+            self.severities.errors = self.severities.errors.saturating_add(1);
+            HdlSeverity::Error
+        } else {
+            HdlSeverity::Info
+        };
+        let label = property.label.as_deref().unwrap_or("<unnamed>");
+        self.journal.push(HdlOutputRecord {
+            point: HdlPoint::Transient {
+                time: clock.absolute_seconds,
+            },
+            tick: clock.tick,
+            seconds: clock.absolute_seconds,
+            stream: HdlStream::Diagnostic { severity },
+            text: format!("assert property {label} {detail}"),
+            origin: HdlOrigin {
+                scope: scope.path.to_string(),
+                file: property
+                    .origin
+                    .as_ref()
+                    .map_or_else(String::new, |o| o.file.to_string()),
+                line: property.origin.as_ref().map_or(0, |o| o.line),
+                card: None,
+            },
+        });
+    }
+
     /// A warning record no call site wrote: the dump's own failures.
     pub(crate) fn warn_unsited(&mut self, clock: Option<DigitalClock>, message: &str) {
         self.warn_at(clock, message, None);

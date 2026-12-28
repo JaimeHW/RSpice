@@ -71,6 +71,7 @@ mod delta_tests;
 mod image;
 mod oscillation;
 mod paths;
+mod properties;
 mod repetition;
 mod sdf;
 mod threads;
@@ -590,6 +591,7 @@ pub struct DigitalHost {
     /// The timing checks (IEEE 1364-2005 section 15); `None` for a design
     /// with none, or a run that leaves them out.
     checks: Option<checks::TimingChecks>,
+    properties: Option<Box<properties::Properties>>,
     /// Absent until a successful `$sdf_annotate`. Forks share the overlays.
     annotations: Option<Arc<sdf::State>>,
     /// The wakeup at the earliest deadline of the timer-based `$timeskew`
@@ -895,6 +897,7 @@ impl DigitalHost {
             charge,
             pending,
             checks,
+            properties: None,
             annotations: None,
             check_timer,
             drops: delays::Drops::default(),
@@ -941,6 +944,10 @@ impl DigitalHost {
             holds_monitor_region: false,
             plan,
         };
+        host.properties = properties::Properties::for_plan(&host.plan, &host.store);
+        if let Some(properties) = &host.properties {
+            properties.watch(&mut host.store)
+        }
         host.sync_change_observers();
         host
     }
@@ -1089,17 +1096,21 @@ impl DigitalHost {
 
     /// Finalize outputs once the last time point has been accepted.
     pub(crate) fn end_hdl_run(&mut self, tick: u64, seconds: f64) {
-        let clock = Some(rspice_veriloga::canonical_ir::DigitalClock {
+        let clock = rspice_veriloga::canonical_ir::DigitalClock {
             tick,
             absolute_seconds: seconds,
-        });
-        self.effects.report_coverage(&self.plan, clock);
-        self.effects.dump_run_end(&self.plan, clock);
+        };
+        if let Some(properties) = &mut self.properties {
+            properties.finish(&self.plan, &mut self.effects, clock);
+        }
+        self.effects.report_coverage(&self.plan, Some(clock));
+        self.effects.dump_run_end(&self.plan, Some(clock));
     }
 
     /// Whether [`Self::end_hdl_run`] has any work to do.
     pub(crate) fn needs_hdl_run_end(&self) -> bool {
-        self.effects.coverage_pending()
+        self.properties.is_some()
+            || self.effects.coverage_pending()
             || self.effects.dump_open_at_run_end()
             || self.finals_pending()
     }
@@ -2137,11 +2148,21 @@ impl DigitalHost {
                 promoted = true;
             }
 
+            // Observed and Reactive occur after the last NBA and before
+            // postponed observers. A reactive write starts another active
+            // pass while preserving the original preponed sample.
+            if region == DigitalSchedulingRegion::Monitor
+                && let Some(properties) = &mut self.properties
+                && !properties.idle()
+            {
+                if properties.observe(&self.plan, &mut self.store, &mut self.effects)? {
+                    self.dispatch(tick)?;
+                    return Ok(true);
+                }
+            }
             // IEEE 1364-2005 sections 17.1.2 and 17.1.3: `$strobe` and
-            // `$monitor` print here, after every other region of the step
-            // has drained. They only read, so nothing they do wakes anything.
-            // A held region waits for time to leave the tick, unless the
-            // design has finished at it.
+            // `$monitor` print after the other regions have drained. A held
+            // region waits for time to leave the tick or the design to finish.
             if region == DigitalSchedulingRegion::Monitor
                 && self.effects.monitor_region_pending()
                 && !(self.holds_monitor_region
@@ -2760,6 +2781,7 @@ impl DigitalHost {
         let net = usize::from(signal);
         if self.pending.is_some()
             || self.checks.is_some()
+            || self.properties.is_some()
             || self.effects.observes_changes()
             || !change.expressions.is_empty()
             || !self.event_waiters[net].is_empty()
@@ -2844,6 +2866,17 @@ impl DigitalHost {
             self.note_path_changes(drained, tick);
             // A timing check's events (IEEE 1364-2005 section 15).
             self.note_timing_checks(drained, tick)?;
+            if let Some(properties) = &mut self.properties {
+                let clock = self
+                    .store
+                    .read_clock()
+                    .filter(|now| now.tick == tick)
+                    .unwrap_or_else(|| rspice_veriloga::canonical_ir::DigitalClock {
+                        tick,
+                        absolute_seconds: Instant::from_tick(tick, self.resolution).seconds(),
+                    });
+                properties.changed(&self.plan, clock, drained)?;
+            }
             let observed = self.effects.observes_changes();
             if observed {
                 self.effects
