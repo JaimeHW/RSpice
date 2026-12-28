@@ -160,7 +160,8 @@ impl VcdDocument {
                         .name
                         .strip_suffix(&suffix)
                         .is_some_and(|name| name.trim_end() == word.name);
-                    if !matches && !(word.range == (0, 0) && variable.name == word.name) {
+                    let scalar = word.range == (0, 0) && variable.name == word.name;
+                    if !(matches || scalar) {
                         return Err(invalid("declared name or range does not match"));
                     }
                 }
