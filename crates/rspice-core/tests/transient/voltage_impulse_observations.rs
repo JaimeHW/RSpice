@@ -625,6 +625,49 @@ fn pattern_and_exponential_corners_keep_regular_and_impulsive_capacitor_currents
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn modulated_carriers_drive_clamped_capacitors_through_startup_and_delay() {
+    use std::f64::consts::{FRAC_PI_4, TAU};
+    for (source, final_voltage, jump) in [
+        (
+            "SFFM(0 1 200meg 0.5 100meg 1n 0 0)",
+            (TAU * 0.4 + 0.5 * (TAU * 0.2).sin()).sin(),
+            None,
+        ),
+        (
+            "AM(0 0.5 2 20meg 1g 1n 45 90)",
+            0.5 + 2.0 * (FRAC_PI_4 + TAU * 0.02).sin(),
+            Some(0.5 + 2.0 * FRAC_PI_4.sin()),
+        ),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "modulated source\nV1 a 0 {source}\nC1 a 0 1p\nR1 a 0 1k\n.tran 100p 2n\n.end"
+        ))
+        .unwrap();
+        let run = Engine::default().run_tran(&deck, 2e-9, 100e-12).unwrap();
+        let voltage = run.try_voltage_waveform_named("a").unwrap();
+        action_close(*voltage.last().unwrap(), final_voltage);
+        let current = run.try_branch_current_waveform_named("C1").unwrap();
+        assert!(current.iter().any(|i| i.abs() > 1e-3));
+        if let Some(jump) = jump {
+            for (branch, sign) in [("C1", 1.0), ("V1", -1.0)] {
+                let trace = action_current(&run, branch);
+                assert_eq!(trace.points.len(), 1);
+                assert_eq!(trace.points[0].time, 1e-9);
+                action_close(trace.points[0].charge_coulombs, sign * jump * 1e-12);
+            }
+        } else {
+            assert!(
+                run.current_impulses
+                    .iter()
+                    .flatten()
+                    .all(|trace| trace.points.is_empty())
+            );
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_series_resistor_prevents_a_forced_capacitor_jump() {
     let deck = Netlist::parse(
         "finite charging current\nV1 in 0 PWL(0 0 1n 0 1n 1)\nR1 in a 1k\nC1 a 0 1p\n\

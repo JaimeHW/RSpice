@@ -804,6 +804,15 @@ impl<'a> TimeDerivatives<'a> {
         if depth != 1 {
             return Err(TimeDerivativeError::Unsupported);
         }
+        Self::check_workspace(order, maximum, max_values)?;
+        Ok(Self {
+            program,
+            order,
+            stack_capacity: maximum,
+        })
+    }
+
+    fn check_workspace(order: usize, maximum: usize, max_values: usize) -> Result<()> {
         // Include stack headers and the maximum simultaneous intermediate jets
         // used by composed functions, before allocating any coefficient array.
         let words = order
@@ -823,11 +832,56 @@ impl<'a> TimeDerivatives<'a> {
                 limit: max_values,
             }))?;
         ResourceLimitError::ensure(ResourceKind::ResultValues, words, max_values)?;
-        Ok(Self {
-            program,
-            order,
-            stack_capacity: maximum,
-        })
+        Ok(())
+    }
+
+    /// Regular order-`order` derivative of (a + b sin m) sin(c + d sin m).
+    /// Supply carrier and modulation phases in radians, with their rates.
+    #[doc(hidden)]
+    pub fn modulated_sine_derivative(
+        carrier: [Value; 2],
+        modulation: [Value; 2],
+        [a, b, d]: [Value; 3],
+        order: usize,
+        max_values: usize,
+        abort: &dyn AbortSignal,
+    ) -> Result<Value> {
+        Self::check_workspace(order, 3, max_values)?;
+        let ops = Operations {
+            count: order + 1,
+            abort,
+        };
+        ops.check(0)?;
+        let phase = |[angle, rate]: [Value; 2]| {
+            let mut jet = ops.constant(angle);
+            if order != 0 {
+                jet.coefficients[1] = S::new(rate);
+                jet.constant = rate == 0.0;
+            }
+            jet
+        };
+        let modulation = ops.sine_cosine(&phase(modulation), false)?.0;
+        let mut carrier = phase(carrier);
+        if d != 0.0 {
+            carrier = ops.add(&carrier, &ops.scale(modulation.clone(), d)?, false)?;
+        }
+        let sine = ops.sine_cosine(&carrier, false)?.0;
+        let mut result = if b == 0.0 {
+            sine.coefficients[order].multiply(S::new(a))
+        } else {
+            let mut envelope = ops.scale(modulation, b)?;
+            envelope.coefficients[0] = envelope.coefficients[0].plus(S::new(a));
+            ops.multiply(&envelope, &sine)?.coefficients[order]
+        };
+        for k in 2..=order {
+            ops.check(k)?;
+            result = result.multiply(S::new(k as Value));
+        }
+        let value = result.binary64();
+        if !value.is_finite() || (value == 0.0 && !result.is_zero()) {
+            return Err(TimeDerivativeError::NonFinite);
+        }
+        Ok(value)
     }
 
     #[doc(hidden)]
@@ -1295,6 +1349,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn time_taylor_modulated_sine_checks_workspace_and_higher_orders() {
+        // (1 + 2 sin t) sin 2t = sin 2t + cos t - cos 3t.
+        let derivative = |order, limit, abort: &dyn AbortSignal| {
+            TimeDerivatives::modulated_sine_derivative(
+                [0.0, 2.0],
+                [0.0, 1.0],
+                [1.0, 2.0, 0.0],
+                order,
+                limit,
+                abort,
+            )
+        };
+        let expected = 1.0 - 3.0_f64.powi(12);
+        let value = derivative(12, 100_000, &NoAbort).unwrap();
+        assert!((value - expected).abs() <= 2e-13 * expected.abs());
+        assert!(matches!(
+            derivative(usize::MAX, usize::MAX, &NoAbort),
+            Err(TimeDerivativeError::Resource(_))
+        ));
+        assert!(matches!(
+            derivative(128, 100_000, &CountingAbort::new(8)),
+            Err(TimeDerivativeError::Aborted)
+        ));
     }
 
     #[test]

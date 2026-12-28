@@ -282,6 +282,28 @@ fn exp_values_and_slopes_preserve_small_starts_and_close_tails() {
     }
 }
 
+fn check_derivatives(
+    pair: &(VoltageSources, CurrentSources),
+    time: Value,
+    order: usize,
+    values: [Value; 2],
+) {
+    for (side, expected) in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
+        .into_iter()
+        .zip(values)
+    {
+        for got in [
+            pair.0.time_derivative_at_on_side(0, time, order, side),
+            pair.1.time_derivative_at_on_side(0, time, order, side),
+        ] {
+            assert!(
+                (got.unwrap() - expected).abs() <= 2e-13 * expected.abs(),
+                "{time} {side:?} {order} {got:?} != {expected}"
+            );
+        }
+    }
+}
+
 #[test]
 fn physical_exp_derivatives_keep_regular_curvature_separate_from_steps() {
     use crate::netlist::ExpTimingRule::{Dialect, Ltspice, Qspice};
@@ -302,48 +324,32 @@ fn physical_exp_derivatives_keep_regular_curvature_separate_from_steps() {
             SpiceDialect::Xyce,
         )
     };
-    let check = |pair: &(VoltageSources, CurrentSources), time, order, values: [Value; 2]| {
-        for (side, expected) in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit]
-            .into_iter()
-            .zip(values)
-        {
-            for got in [
-                pair.0.time_derivative_at_on_side(0, time, order, side),
-                pair.1.time_derivative_at_on_side(0, time, order, side),
-            ] {
-                assert!(
-                    (got.unwrap() - expected).abs() <= 2e-13 * expected.abs(),
-                    "{time} {side:?} {order} {got:?} != {expected}"
-                );
-            }
-        }
-    };
     let regular = make(1.0, Dialect, [1.0, 0.25, 2.0, 0.5]);
-    check(&regular, 1.0, 2, [0.0, -16.0]);
+    check_derivatives(&regular, 1.0, 2, [0.0, -16.0]);
     let rise = 64.0 * (-4.0_f64).exp();
-    check(&regular, 2.0, 3, [rise, rise - 8.0]);
+    check_derivatives(&regular, 2.0, 3, [rise, rise - 8.0]);
     assert_eq!(regular.0.time_derivative_at(0, 1.0, 2), None);
-    check(&make(1.0, Dialect, [1.0, 0.0, 2.0, 0.5]), 1.0, 2, [0.0; 2]);
-    check(
+    check_derivatives(&make(1.0, Dialect, [1.0, 0.0, 2.0, 0.5]), 1.0, 2, [0.0; 2]);
+    check_derivatives(
         &make(1.0, Ltspice, [2.0, 1.0, 1.0, 0.5]),
         1.0,
         2,
         [0.0, 4.0],
     );
     let early = -(-1.0_f64).exp();
-    check(
+    check_derivatives(
         &make(1.0, Qspice, [1.0, 1.0, 1.0, 0.5]),
         2.0,
         2,
         [early, early + 4.0],
     );
-    check(
+    check_derivatives(
         &make(1e18, Dialect, [0.0, 1.0, 1e-18, 1.0]),
         1.0,
         2,
         [-early; 2],
     );
-    check(
+    check_derivatives(
         &make(1e-300, Dialect, [0.0, 1e-200, 1.0, 1.0]),
         0.0,
         2,
@@ -400,6 +406,7 @@ fn physical_source_slopes_separate_exp_impulses_from_regular_tails() {
 
 #[test]
 fn physical_source_slopes_select_delayed_analytic_carriers_and_wrappers() {
+    use std::f64::consts::PI;
     let inner = SourceSpec::Sin {
         offset: 1.0,
         amplitude: 2.0,
@@ -418,21 +425,28 @@ fn physical_source_slopes_select_delayed_analytic_carriers_and_wrappers() {
         SpiceDialect::Ngspice,
     );
     check_slopes(&pair, 1.0, [0.0, expected]);
-    let pair = sources(
-        SourceSpec::Sffm {
-            offset: 1.0,
-            amplitude: 1.0,
-            carrier_freq: 1.0,
-            modulation_index: 1.0,
-            signal_freq: 0.5,
-            delay: 1.0,
-            phase_modulation: 0.0,
-            phase_carrier: 0.0,
-        },
-        SpiceDialect::Ngspice,
-    );
-    check_slopes(&pair, 1.0, [0.0, 3.0 * std::f64::consts::PI]);
+    let fm = |phase_modulation, phase_carrier| SourceSpec::Sffm {
+        offset: 1.0,
+        amplitude: 1.0,
+        carrier_freq: 1.0,
+        modulation_index: 1.0,
+        signal_freq: 0.5,
+        delay: 1.0,
+        phase_modulation,
+        phase_carrier,
+    };
+    let pair = sources(fm(0.0, 0.0), SpiceDialect::Ngspice);
+    check_slopes(&pair, 1.0, [0.0, 3.0 * PI]);
     assert!(pair.0.time_derivative_at(0, 1.0, 1).unwrap().is_nan());
+    assert_eq!(pair.0.time_derivative_at(0, 1.0, 2), None);
+    // sin(2πt + sin(πt)) has third derivative -π³ - (3π)³ at the origin.
+    check_derivatives(&pair, 1.0, 2, [0.0; 2]);
+    check_derivatives(&pair, 1.0, 3, [0.0, -28.0 * PI.powi(3)]);
+    for dialect in [SpiceDialect::BestAvailable, SpiceDialect::Xyce] {
+        // These dialects ignore delay and both phases.
+        let pair = sources(fm(30.0, 90.0), dialect);
+        check_derivatives(&pair, 0.0, 3, [-28.0 * PI.powi(3); 2]);
+    }
     let pair = sources(
         SourceSpec::Am {
             offset: 1.0,
@@ -446,7 +460,9 @@ fn physical_source_slopes_select_delayed_analytic_carriers_and_wrappers() {
         },
         SpiceDialect::Ngspice,
     );
-    check_slopes(&pair, 1.0, [0.0, 4.0 * std::f64::consts::PI]);
+    check_slopes(&pair, 1.0, [0.0, 4.0 * PI]);
+    check_derivatives(&pair, 1.0, 2, [0.0, 4.0 * PI.powi(2)]);
+    check_derivatives(&pair, 1.0, 3, [0.0, -16.0 * PI.powi(3)]);
 }
 
 #[test]

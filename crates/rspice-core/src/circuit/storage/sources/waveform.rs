@@ -118,6 +118,33 @@ impl VoltageSources {
             let value = scaled.binary64();
             (value.is_finite() && (value != 0.0 || scaled.is_zero())).then_some(value)
         };
+        // Differentiate the active analytic branch only. A delayed carrier
+        // has zero regular derivatives on its incoming side even at a jump.
+        let modulated = |[fc, fm]: [Value; 2], timing: Option<[Value; 3]>, coefficients| {
+            let [elapsed, phase_c, phase_m] = match timing {
+                Some([delay, _, _])
+                    if time < delay || (time == delay && side == SourceTimeSide::LeftLimit) =>
+                {
+                    return Some(0.0);
+                }
+                Some([delay, c, m]) => [time - delay, c, m],
+                None => [time, 0.0, 0.0],
+            };
+            let clock = |frequency, phase: Value| {
+                let rate = std::f64::consts::TAU * frequency;
+                [rate * elapsed + phase.to_radians(), rate]
+            };
+            let limits = context.map(|ctx| ctx.resource_limits).unwrap_or_default();
+            crate::expr::TimeDerivatives::modulated_sine_derivative(
+                clock(fc, phase_c),
+                clock(fm, phase_m),
+                coefficients,
+                order,
+                limits.max_result_values,
+                &crate::abort_signal::NoAbort,
+            )
+            .ok()
+        };
         match spec {
             SourceSpec::Dc(_) | SourceSpec::Ac { .. } | SourceSpec::DcAc { .. } => Some(0.0),
             SourceSpec::Distortion { inner, .. } => {
@@ -203,6 +230,45 @@ impl VoltageSources {
                     [(base, 1.0), (drive, 1.0)].into_iter(),
                 )
                 .ok()
+            }
+            SourceSpec::Sffm {
+                amplitude,
+                carrier_freq,
+                modulation_index,
+                signal_freq,
+                delay,
+                phase_modulation,
+                phase_carrier,
+                ..
+            } if side != SourceTimeSide::Published => {
+                let (fc, fm, mdi) =
+                    Self::sffm_parameters(*carrier_freq, *modulation_index, *signal_freq, context);
+                modulated(
+                    [fc, fm],
+                    Self::sffm_reads_delay(context).then_some([
+                        *delay,
+                        *phase_carrier,
+                        *phase_modulation,
+                    ]),
+                    [*amplitude, 0.0, mdi],
+                )
+            }
+            SourceSpec::Am {
+                modulation_offset,
+                modulation_amplitude,
+                modulating_freq,
+                carrier_freq,
+                delay,
+                phase_modulation,
+                phase_carrier,
+                ..
+            } if side != SourceTimeSide::Published => {
+                let (fm, fc) = Self::am_frequencies(*modulating_freq, *carrier_freq, context);
+                modulated(
+                    [fc, fm],
+                    Some([*delay, *phase_carrier, *phase_modulation]),
+                    [*modulation_offset, *modulation_amplitude, 0.0],
+                )
             }
             // PAT segments are affine. Validate the selected pattern and
             // segment before assigning it zero regular curvature.
