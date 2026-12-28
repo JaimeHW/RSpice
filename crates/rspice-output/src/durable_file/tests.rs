@@ -1816,27 +1816,36 @@ fn a_save_by_plain_renames_cut_short_at_any_step_is_taken_back() {
 }
 
 /// The first save of a file, cut short while the file has both its names,
-/// is taken back too.
+/// is taken back too, also where the project is next opened over a disk that
+/// has the flag.
 #[test]
 fn a_first_save_by_plain_renames_cut_short_is_taken_back() {
-    let root = unique_temp_dir("plain-interrupted-new");
-    let target = internal_target(&root);
-    let staged = root.join("staged.json");
-    let _disk = on_disk(TestDisk::WithoutFlags);
-    std::fs::write(&staged, b"successor").expect("write successor");
-    let (_, backup) = unix_recovery::prepare_unix_recovery(
-        &staged,
-        &target,
-        None,
-        Sha256::digest(b"successor").into(),
-    )
-    .expect("prepare");
-    std::fs::hard_link(&backup, &target).expect("stop between the names");
+    for opened_on in [
+        TestDisk::WithoutFlags,
+        TestDisk::WithoutFlagsOrLinks,
+        TestDisk::Complete,
+    ] {
+        let root = unique_temp_dir("plain-interrupted-new");
+        let target = internal_target(&root);
+        let staged = root.join("staged.json");
+        let saved_on = on_disk(TestDisk::WithoutFlags);
+        std::fs::write(&staged, b"successor").expect("write successor");
+        let (_, backup) = unix_recovery::prepare_unix_recovery(
+            &staged,
+            &target,
+            None,
+            Sha256::digest(b"successor").into(),
+        )
+        .expect("prepare");
+        std::fs::hard_link(&backup, &target).expect("stop between the names");
+        drop(saved_on);
 
-    unix_recovery::reconcile_unix_recovery_slots(&target).expect("take the save back");
+        let _disk = on_disk(opened_on);
+        unix_recovery::reconcile_unix_recovery_slots(&target).expect("take the save back");
 
-    assert_eq!(std::fs::read_dir(&root).expect("read fixture").count(), 0);
-    std::fs::remove_dir_all(root).expect("remove fixture");
+        assert_eq!(std::fs::read_dir(&root).expect("read fixture").count(), 0);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
 }
 
 /// Every way a project is written works on a disk that refuses a flagged

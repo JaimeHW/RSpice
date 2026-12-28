@@ -294,14 +294,26 @@ pub(super) fn reconcile_unix_recovery_slots(target: &Path) -> Result<(), Publica
         {
             return settle_prepared_unix_abort(target, &active);
         }
-        // Both names hold it where the move between them stopped halfway.
         if matches!(target_role, ObservedFileRole::Replacement)
             && matches!(
                 backup_role,
                 ObservedFileRole::Missing | ObservedFileRole::Replacement
             )
         {
-            move_no_replace_checked(target, &backup, active.record.successor_digest)?;
+            if matches!(backup_role, ObservedFileRole::Replacement) {
+                // The move by plain steps stopped with the file at both
+                // names. The disk may be one that has the flag by now, and
+                // its rename would refuse the name that is taken.
+                std::fs::remove_file(target).map_err(|error| {
+                    unix_recovery_blocked(
+                        target,
+                        &active,
+                        format!("the new file could not be taken back: {error}"),
+                    )
+                })?;
+            } else {
+                move_no_replace_checked(target, &backup, active.record.successor_digest)?;
+            }
             sync_parent_of(target).map_err(|error| {
                 unix_recovery_blocked(
                     target,
