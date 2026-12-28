@@ -26,13 +26,13 @@
 //! [`rspice_veriloga::vm::PeriodicOperatorRecord`]), the input row holds
 //! `u - x(v, y) = 0` for the input `x` the module computes,
 //! and a [`super::ExactPeriodicNetwork::StatefulOperator`] holds
-//! `Y - T(jω) U = 0` at every harmonic: `1/(jω)` for `idt`, whose DC output
-//! its initial condition fixes instead, `H(jω)` for a Laplace filter,
+//! `Y - T(jω) U = 0` at every harmonic: `1/(jω)` for `idt`, whose DC row
+//! holds its input's mean at zero instead, `H(jω)` for a Laplace filter,
 //! `e^{-jωτ}` for a delay and `jω` for a `ddt`. The other `ddt` sites keep
-//! the charge path above. An `idt` whose initial condition depends on the
-//! circuit's unknowns holds its input's mean at zero in the periodic solve,
-//! and its output at that condition only at the DC operating point that
-//! seeds it, as LRM 2.4 section 4.5.4 has it in DC.
+//! the charge path above. An `idt`'s initial condition holds its output only
+//! at the DC operating point that seeds the periodic solve, as LRM 2.4
+//! section 4.5.4 has it in DC, and is the value it starts from where nothing
+//! in the circuit answers it (see `super::held_charges`).
 //!
 //! An `idtmod` keeps its unwrapped integral `θ` as such a pair: over a period
 //! `θ` advances `k` whole moduli, so `θ(t) = k·M·t/T + y(t)` with `y`
@@ -72,11 +72,10 @@ struct HbOperatorPorts {
     input: usize,
     /// Zero-based augmented row of the output `y`.
     output: usize,
-    /// An `idt`'s initial condition, or an `absdelay`'s delay.
+    /// An `absdelay`'s delay.
     parameter: Option<Value>,
-    /// An `idt` whose initial condition depends on the circuit's unknowns:
-    /// its DC row holds its input's mean at zero instead.
-    mean_free: bool,
+    /// An `idt`'s initial condition, where it is a constant.
+    condition: Option<Value>,
     /// An `idtmod`'s wrap and the rate of its whole turns.
     wrap: Option<Wrap>,
     /// The operator as a message names it.
@@ -122,9 +121,12 @@ pub(super) struct HbVerilogADevice {
     /// its own instant.
     reads_time: bool,
     /// Whether the samples are the DC operating point that seeds the
-    /// periodic solve, where a mean-free `idt`'s output is its initial
+    /// periodic solve, where an `idt`'s output is its initial
     /// condition (see [`Self::set_operating_point`]).
     operating_point: bool,
+    /// Whether a constant initial condition is an `idt`'s mean over the
+    /// period.
+    means_from_conditions: bool,
 }
 
 /// `error` of evaluating the Verilog-A device `name`.
@@ -212,6 +214,7 @@ impl HbVerilogADevice {
             operators: Vec::new(),
             reads_time,
             operating_point: false,
+            means_from_conditions: false,
         };
         let networks = device.try_bind_operators(&sites, ports, unknowns)?;
         if reads_time {
@@ -261,22 +264,14 @@ impl HbVerilogADevice {
                     "harmonic balance cannot carry {label} of Verilog-A device '{name}': {reason}"
                 ))
             };
-            // An `idt` whose initial condition depends on the unknowns
-            // takes the periodic reading the generated route takes: its DC
-            // row holds its input's mean at zero.
-            let mean_free =
-                site.kind == PeriodicOperatorKind::Integral && record.dependent_parameters[index];
-            if record.dependent_parameters[index] && !mean_free {
+            if record.dependent_parameters[index] && site.kind != PeriodicOperatorKind::Integral {
                 return Err(refuse(match site.kind {
-                    PeriodicOperatorKind::Delay => {
-                        "its delay depends on the circuit's unknowns, so no fixed e^(-jwt) carries it"
-                    }
                     PeriodicOperatorKind::WrappedIntegral => {
                         "its modulus depends on the circuit's unknowns, so its phase has no fixed \
                          number of turns per period"
                     }
                     _ => {
-                        "its initial condition depends on the circuit's unknowns, so it fixes no DC value"
+                        "its delay depends on the circuit's unknowns, so no fixed e^(-jwt) carries it"
                     }
                 }));
             }
@@ -304,14 +299,11 @@ impl HbVerilogADevice {
                     });
                     (None, HbOperatorTransfer::MeanFreeIntegral)
                 }
-                PeriodicOperatorKind::Integral if mean_free => {
-                    (None, HbOperatorTransfer::MeanFreeIntegral)
-                }
                 PeriodicOperatorKind::Integral => {
-                    let ic = record.initial_conditions[index]
-                        .filter(|ic| ic.is_finite())
-                        .ok_or_else(|| refuse("its initial condition was not evaluated"))?;
-                    (Some(ic), HbOperatorTransfer::Integral)
+                    if !record.initial_conditions[index].is_some_and(Value::is_finite) {
+                        return Err(refuse("its initial condition was not evaluated"));
+                    }
+                    (None, HbOperatorTransfer::MeanFreeIntegral)
                 }
                 PeriodicOperatorKind::Laplace => {
                     let filter = self
@@ -346,7 +338,10 @@ impl HbVerilogADevice {
                 input,
                 output,
                 parameter,
-                mean_free,
+                condition: record.initial_conditions[index].filter(|_| {
+                    site.kind == PeriodicOperatorKind::Integral
+                        && !record.dependent_parameters[index]
+                }),
                 wrap,
                 label,
             });
@@ -584,8 +579,19 @@ impl HbVerilogADevice {
         &self.framed.device().name
     }
 
+    /// Stamp each constant initial condition of an `idt` as its mean over the
+    /// period, and give the output rows of those `idt`s.
+    pub(super) fn take_means_from_initial_conditions(&mut self) -> Vec<usize> {
+        self.means_from_conditions = true;
+        self.operators
+            .iter()
+            .filter(|ports| ports.condition.is_some())
+            .map(|ports| ports.output)
+            .collect()
+    }
+
     /// Stamp the DC operating point that seeds the periodic solve, or the
-    /// periodic solve itself. At the operating point a mean-free `idt`'s
+    /// periodic solve itself. At the operating point an `idt`'s
     /// output row holds its output at its initial condition, with the
     /// condition's partials, the meaning LRM 2.4 section 4.5.4 gives the
     /// condition in DC; the solver's operating-point network stamps that
@@ -715,26 +721,36 @@ impl HbVerilogADevice {
         };
         let inputs = self.framed.input_partials(record);
         for (index, ports) in self.operators.iter().enumerate() {
-            if record.dependent_parameters[index] && !ports.mean_free {
+            if record.dependent_parameters[index]
+                && ports.site.kind != PeriodicOperatorKind::Integral
+            {
                 return Err(fail(
                     &ports.label,
                     if ports.wrap.is_some() {
                         "its modulus changes over the period"
                     } else {
-                        "its initial condition or delay changes over the period"
+                        "its delay changes over the period"
                     },
                 ));
             }
             let input = record.inputs[index]
                 .ok_or_else(|| fail(&ports.label, "its input was not evaluated"))?;
             match ports.site.kind {
-                PeriodicOperatorKind::Integral if ports.mean_free => {
-                    if self.operating_point {
+                PeriodicOperatorKind::Integral => {
+                    let mean = ports.condition.filter(|_| self.means_from_conditions);
+                    if self.operating_point || mean.is_some() {
                         let ic = record.initial_conditions[index]
                             .filter(|ic| ic.is_finite())
                             .ok_or_else(|| {
                                 fail(&ports.label, "its initial condition was not evaluated")
                             })?;
+                        if mean.is_some_and(|mean| mean != ic || record.dependent_parameters[index])
+                        {
+                            return Err(fail(
+                                &ports.label,
+                                "its initial condition changes over the period",
+                            ));
+                        }
                         f.stamp_rhs(ports.output + 1, ic);
                         for (&(site, axis), &value) in &record.initial_condition_partials {
                             if site == index
@@ -744,16 +760,6 @@ impl HbVerilogADevice {
                             }
                         }
                     }
-                }
-                PeriodicOperatorKind::Integral => {
-                    let ic = record.initial_conditions[index];
-                    if ic != ports.parameter {
-                        return Err(fail(
-                            &ports.label,
-                            "its initial condition changes over the period",
-                        ));
-                    }
-                    f.stamp_rhs(ports.output + 1, ports.parameter.unwrap_or(0.0));
                 }
                 PeriodicOperatorKind::Delay => {
                     if record.delays[index] != ports.parameter {

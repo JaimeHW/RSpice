@@ -169,7 +169,7 @@ fn runtime_continuation_seeds_phase_zero_charge_and_integral_output() {
                 let wrc = omega * 1e-6;
                 (sin - wrc * cos) / (1. + wrc * wrc)
             } else {
-                0.25 - 1e6 * cos / omega + 1e-7 * omega * sin * cos
+                0.25 + 1e6 * (1. - cos) / omega + 1e-7 * omega * sin * cos
             };
             assert!(
                 (actual - expected).abs() < 0.01,

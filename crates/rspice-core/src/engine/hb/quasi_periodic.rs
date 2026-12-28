@@ -351,6 +351,7 @@ impl Engine {
             circuit.num_nodes(),
             BehavioralBasis::QuasiPeriodic(grid),
         )?;
+        solver.take_means_from_initial_conditions();
         Ok(solver)
     }
 

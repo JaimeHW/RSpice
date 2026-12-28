@@ -91,8 +91,8 @@ const DRIVEN: &str = "V(c) + V(s)";
 /// its own frequency.
 const PHASE: &str = "y = 6.283185307179586 * idtmod(1.0e6, 0.25, 1.0);";
 const OWN: &str = "cos(y) + sin(y)";
-/// `y = 0.25 − cos θ`: the integral of `ω·sin θ`, whose mean its initial
-/// condition fixes. The module's own equation reads it.
+/// `y = 1.25 − cos θ`: the integral of `ω·sin θ` from its initial condition
+/// 0.25 at `θ = 0`. The module's own equation reads it.
 const INTEGRAL: &str = "y = idt(6.283185307179586e6 * V(s), 0.25); I(s) <+ 1.0e-9 * y;";
 /// `y = cos θ`, a derivative only the noise reads.
 const DERIVATIVE: &str = "y = ddt(V(s)) / 6.283185307179586e6;";
@@ -118,7 +118,7 @@ fn a_noise_power_reads_each_operator_over_the_period() {
             INTEGRAL,
             "2.0 + y",
             DRIVEN,
-            [2.25, -1.0, 0.0, 0.0],
+            [3.25, -1.0, 0.0, 0.0],
         ),
         (
             "va_power_idtmod",
@@ -188,7 +188,8 @@ fn a_noise_power_reads_each_operator_over_the_period() {
 /// The gain a process reaches its branch through follows the same operators:
 /// a gain `g(θ)` gives the intensity `S0·g²`. With `g = 0.25 ± cos θ` that is
 /// `S0·(0.0625 + 1/2 ± 0.5·cos θ + cos(2θ)/2)`, and `cos 2θ` has no part in
-/// `l²`. At its operating-point value the `ddt` leaves a gain of 0.25.
+/// `l²`. The integral's gain is `1.25 − cos θ`. At its operating-point value
+/// the `ddt` leaves a gain of 0.25.
 #[test]
 fn a_noise_gain_reads_each_operator_over_the_period() {
     // A quarter period late, sin θ is −cos θ.
@@ -199,7 +200,7 @@ fn a_noise_gain_reads_each_operator_over_the_period() {
             INTEGRAL,
             "y",
             DRIVEN,
-            [0.5625, -0.5, 0.0, 0.0],
+            [2.0625, -2.5, 0.0, 0.0],
         ),
         (
             "va_gain_idtmod",

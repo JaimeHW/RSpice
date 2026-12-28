@@ -39,6 +39,34 @@ impl HbSolver {
         seed
     }
 
+    /// Have every module `idt` whose initial condition is a constant take it
+    /// for its mean, in an analysis that knows no start to integrate from.
+    pub(crate) fn take_means_from_initial_conditions(&mut self) {
+        let held = std::iter::empty::<usize>();
+        #[cfg(feature = "veriloga")]
+        let held = held.chain(
+            self.veriloga_nonlinear_devices
+                .iter_mut()
+                .flat_map(HbVerilogADevice::take_means_from_initial_conditions),
+        );
+        #[cfg(feature = "veriloga-builtins-base")]
+        let held = held.chain(
+            self.generated_nonlinear_devices
+                .iter_mut()
+                .flat_map(HbGeneratedDevice::take_means_from_initial_conditions),
+        );
+        let held: Vec<usize> = held.collect();
+        for network in &mut self.exact_periodic_networks {
+            if let ExactPeriodicNetwork::StatefulOperator {
+                output, transfer, ..
+            } = network
+                && held.contains(output)
+            {
+                *transfer = HbOperatorTransfer::Integral;
+            }
+        }
+    }
+
     /// Have every sampler stamp the DC operating point's integral rows, or
     /// the periodic solve's.
     pub(super) fn set_operating_point_integrals(&mut self, operating_point: bool) {

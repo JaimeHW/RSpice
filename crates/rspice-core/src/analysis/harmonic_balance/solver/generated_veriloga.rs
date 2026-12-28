@@ -36,13 +36,12 @@
 //! every other site's `∂u/∂y`.
 //!
 //! Every `idt` is carried the same way with `Y = U/(jkω)` at each harmonic,
-//! as the runtime route carries one: its initial condition fixes its DC
-//! output, and an orbit in which its input has a mean over the period is
-//! refused after the solve. One whose initial condition depends on the
-//! circuit's unknowns (PSP's non-quasi-static charges) holds its input's
-//! mean at zero instead, and its output at that condition only at the DC
+//! as the runtime route carries one: its DC row holds its input's mean at
+//! zero, and its initial condition (PSP's non-quasi-static charges make it
+//! depend on the circuit's unknowns) holds its output only at the DC
 //! operating point that seeds the solve, as LRM 2.4 section 4.5.4 has it in
-//! DC.
+//! DC. Where nothing in the circuit answers its output, the condition is the
+//! value it starts from (see `super::held_charges`).
 
 use super::HbOperatorTransfer;
 use super::native_bjt::NativeStamp;
@@ -80,13 +79,11 @@ struct HbGeneratedOperator {
     input: usize,
     /// Zero-based augmented row of the output `y`.
     output: usize,
-    /// An `idt`'s initial condition, read at setup, which fixes its DC
-    /// output; `None` for a `ddt`, an `idt` the model does not evaluate, or
-    /// a mean-free one.
-    initial_condition: Option<Value>,
-    /// An `idt` whose initial condition depends on the circuit's unknowns:
-    /// its DC row holds its input's mean at zero instead.
+    /// Whether this is an `idt` the model evaluates, whose DC row holds its
+    /// input's mean at zero. One it does not evaluate has a zero output.
     mean_free: bool,
+    /// An `idt`'s initial condition, where it is a constant.
+    condition: Option<Value>,
     /// The input row's divisor: the input's magnitude at the reference
     /// evaluation, at least one. PSP's NQS charge rates run near 1e5 against
     /// node voltages near a volt; unscaled, those rows swamp the Krylov
@@ -147,9 +144,12 @@ pub(super) struct HbGeneratedDevice {
     stamped_rows: Vec<usize>,
     scratch: HbOperatorScratch,
     /// Whether the samples are the DC operating point that seeds the
-    /// periodic solve, where a mean-free `idt`'s output is its initial
+    /// periodic solve, where an `idt`'s output is its initial
     /// condition (see [`Self::set_operating_point`]).
     operating_point: bool,
+    /// Whether a constant initial condition is an `idt`'s mean over the
+    /// period.
+    means_from_conditions: bool,
 }
 
 impl Clone for HbGeneratedDevice {
@@ -171,6 +171,7 @@ impl Clone for HbGeneratedDevice {
             stamped_rows: self.stamped_rows.clone(),
             scratch: self.scratch.clone(),
             operating_point: self.operating_point,
+            means_from_conditions: self.means_from_conditions,
         }
     }
 }
@@ -261,8 +262,8 @@ impl HbGeneratedDevice {
                 kind,
                 input,
                 output,
-                initial_condition: None,
                 mean_free: false,
+                condition: None,
                 row_scale: 1.0,
             })
             .collect();
@@ -310,6 +311,7 @@ impl HbGeneratedDevice {
             operators,
             stamped_rows,
             operating_point: false,
+            means_from_conditions: false,
         };
         if !sampler.operators.is_empty() {
             sampler.static_probe.install_periodic_frame();
@@ -389,8 +391,19 @@ impl HbGeneratedDevice {
         self.operators.iter().map(|operator| operator.output)
     }
 
+    /// Stamp each constant initial condition of an `idt` as its mean over the
+    /// period, and give the output rows of those `idt`s.
+    pub(super) fn take_means_from_initial_conditions(&mut self) -> Vec<usize> {
+        self.means_from_conditions = true;
+        self.operators
+            .iter()
+            .filter(|operator| operator.condition.is_some())
+            .map(|operator| operator.output)
+            .collect()
+    }
+
     /// Stamp the DC operating point that seeds the periodic solve, or the
-    /// periodic solve itself. At the operating point a mean-free `idt`'s
+    /// periodic solve itself. At the operating point an `idt`'s
     /// output row holds its output at its initial condition, with the
     /// condition's partials, the meaning LRM 2.4 section 4.5.4 gives the
     /// condition in DC; the solver's operating-point network stamps that
@@ -566,18 +579,15 @@ impl HbGeneratedDevice {
         Ok(())
     }
 
-    /// Keep each `idt`'s initial condition from the reference evaluation.
+    /// Find each `idt` the model evaluates.
     ///
     /// LRM 2.4 section 4.5.4 gives an `idt` initial condition a meaning in
-    /// DC and at the start of a transient only. One that depends on the
-    /// circuit's unknowns (PSP's NQS charges, whose condition is the
-    /// quasi-static charge at the present bias) cannot fix a periodic DC
-    /// term, and a periodic orbit has no start time for it to act at: that
-    /// site's output DC term is left to the rest of the circuit, and its
-    /// DC row holds its input's mean at zero, the condition a bounded
-    /// periodic integral meets in any case. At a constant bias the input
-    /// vanishes exactly where the output takes the condition's value, so the
-    /// two readings agree on the operating point.
+    /// DC and at the start of a transient only, so it cannot fix a periodic
+    /// DC term: that site's output DC term is left to the rest of the
+    /// circuit, and its DC row holds its input's mean at zero, the condition
+    /// a bounded periodic integral meets in any case. At a constant bias the
+    /// input vanishes exactly where the output takes the condition's value,
+    /// so the two readings agree on the operating point.
     fn read_initial_conditions(&mut self) {
         let Some(frame) = self.static_probe.periodic_frame() else {
             return;
@@ -590,36 +600,12 @@ impl HbGeneratedDevice {
                 1.0
             };
             if matches!(operator.kind, GeneratedPeriodicKind::Integral) {
-                operator.mean_free = frame.initial_condition_is_dependent(site);
-                operator.initial_condition = Some(frame.initial_condition(site))
-                    .filter(|ic| !ic.is_nan() && !operator.mean_free);
+                let condition = frame.initial_condition(site);
+                operator.mean_free = !condition.is_nan();
+                operator.condition = Some(condition)
+                    .filter(|_| operator.mean_free && !frame.initial_condition_is_dependent(site));
             }
         }
-    }
-
-    /// Stamp an evaluated `idt`'s DC output, which its initial condition
-    /// fixes, refusing one whose initial condition the orbit moves. A
-    /// mean-free `idt` stamps nothing: its DC row is its input's mean.
-    fn stamp_integral_dc(
-        frame: &rspice_veriloga_runtime::GeneratedPeriodicFrame,
-        site: usize,
-        operator: &HbGeneratedOperator,
-        f: &mut NativeStamp,
-    ) -> Result<(), &'static str> {
-        let ic = frame.initial_condition(site);
-        if ic.is_nan() || operator.mean_free {
-            return Ok(());
-        }
-        if frame.initial_condition_is_dependent(site) {
-            return Err(
-                "its initial condition depends on the circuit's unknowns, so it fixes no DC value",
-            );
-        }
-        if operator.initial_condition.map(Value::to_bits) != Some(ic.to_bits()) {
-            return Err("its initial condition changes over the period");
-        }
-        f.stamp_rhs(operator.output + 1, ic);
-        Ok(())
     }
 
     pub(super) fn integral_inputs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
@@ -722,12 +708,18 @@ impl HbGeneratedDevice {
                     (input - solution[operator.input]) * scale,
                 );
                 f.stamp(operator.input + 1, operator.input + 1, scale);
-                if matches!(operator.kind, GeneratedPeriodicKind::Integral) {
-                    Self::stamp_integral_dc(frame, site, operator, f)
-                        .map_err(|reason| refuse(site, operator.kind, reason))?;
-                }
-                if self.operating_point && operator.mean_free {
+                let mean = operator.condition.filter(|_| self.means_from_conditions);
+                if self.operating_point && operator.mean_free || mean.is_some() {
                     let ic = frame.initial_condition(site);
+                    if mean.is_some_and(|mean| {
+                        mean != ic || frame.initial_condition_is_dependent(site)
+                    }) {
+                        return Err(refuse(
+                            site,
+                            operator.kind,
+                            "its initial condition changes over the period",
+                        ));
+                    }
                     if ic.is_finite() {
                         f.stamp_rhs(operator.output + 1, ic);
                         frame.initial_condition_partials(

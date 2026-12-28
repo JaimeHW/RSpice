@@ -539,8 +539,8 @@ fn assert_spectrum(case: &str, actual: &[Complex64], expected: &[Complex64]) {
     }
 }
 
-/// `idt(V(in), ic)` of `sin(ωt)` is `-cos(ωt)/ω` at the fundamental, with
-/// its initial condition as the DC term, to 1e-9.
+/// `idt(V(in), ic)` of `sin(ωt)` is `ic + (1 - cos(ωt))/ω`, to 1e-9: it starts
+/// from its initial condition, which is not its mean.
 #[test]
 fn an_idt_with_an_initial_condition_integrates_one_tone() {
     let (model, deck) = operator_deck("integrator", "SIN(0 1 1meg)", "1.0e6 * idt(V(in), 2.5e-7)");
@@ -552,7 +552,7 @@ fn an_idt_with_an_initial_condition_integrates_one_tone() {
         "idt",
         &node(&result, "out"),
         &[
-            Complex64::new(0.25, 0.0),
+            Complex64::new(0.25 + 1.0e6 / omega, 0.0),
             Complex64::new(-1.0e6 / omega, 0.0),
         ],
     );
@@ -662,24 +662,17 @@ fn two_root_idt_with_matched_or_implicit_bias_agrees_with_a_transient_start() {
     let _ = std::fs::remove_file(model);
 }
 
+/// Both starts sit on the double root, where the loop has no gradient and
+/// nothing settles the integral. It is held where it starts until it does.
 #[test]
-fn two_root_idt_respects_explicit_zero_and_dc_strategies() {
+fn two_root_idt_leaves_an_explicit_zero_or_dc_start() {
     let (model, deck) = two_root_deck("two_root_explicit");
-    for (mode, start) in [(0, "zero"), (2, "the DC operating point")] {
+    for mode in [0, 2] {
         let deck = deck.replace(".end", &format!(".options hbint tahb={mode}\n.end"));
-        let error = Engine::new(SimulationConfig::default())
-            .run_hb(
-                &Netlist::parse(&deck).unwrap(),
-                HbConfig::new(F0).with_harmonics(4),
-            )
-            .expect_err("neither explicit start can leave the double root here");
-        let SimulationError::MixedConvergenceFailed { context, .. } = &error else {
-            panic!("expected a convergence failure, got {error}");
-        };
-        assert!(
-            context.contains(&format!("started Newton's method from {start}")),
-            "{error}"
-        );
+        let result = run_hb(&deck, 16);
+        assert!(result.converged);
+        let mean = node(&result, "out")[0].re;
+        assert!((mean - 0.5000902323).abs() < 1e-6, "tahb={mode}: {mean}");
     }
     let _ = std::fs::remove_file(model);
 }
