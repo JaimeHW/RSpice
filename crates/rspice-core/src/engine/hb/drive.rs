@@ -322,7 +322,7 @@ impl Engine {
                 width,
                 period,
                 pulse_count,
-                width_defaults_to_zero: _,
+                ..
             } => {
                 let mut spectrum = Self::hb_pulse_source_spectrum(
                     *v1,

@@ -2668,6 +2668,7 @@ impl XyceTestRunner {
                     period,
                     pulse_count,
                     width_defaults_to_zero,
+                    timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
                 }) => {
                     if pulse.is_some()
                         || element.nodes.len() != 2
@@ -3248,6 +3249,7 @@ impl XyceTestRunner {
                         period,
                         pulse_count,
                         width_defaults_to_zero,
+                        timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
                     }),
                 ) if nodes == ["1", "0"]
                     && !*width_defaults_to_zero
@@ -5077,6 +5079,7 @@ impl XyceTestRunner {
                     period,
                     pulse_count,
                     width_defaults_to_zero,
+                    timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
                 }) if nodes.len() == 2
                     && [v1, v2, delay, rise, fall, width, period, pulse_count]
                         .iter()

@@ -1771,16 +1771,8 @@ impl VoltageSources {
             | SourceSpec::DcAcTransient { transient, .. } => {
                 Self::xyce_source_max_timestep_at(transient, time, context)
             }
-            SourceSpec::Pulse {
-                delay,
-                rise,
-                fall,
-                width,
-                period,
-                ..
-            } => {
-                let (delay, _, _, _, period) =
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+            SourceSpec::Pulse { .. } => {
+                let (delay, _, _, _, period) = Self::resolve_pulse_timing(spec, context);
                 Some(0.1 * if time < delay { delay } else { period })
             }
             SourceSpec::Sin { frequency, .. } => {
@@ -2158,23 +2150,77 @@ impl VoltageSources {
 
     #[inline]
     fn resolve_pulse_timing(
-        delay: Value,
-        rise: Value,
-        fall: Value,
-        width: Value,
-        period: Value,
+        spec: &crate::netlist::SourceSpec,
         context: Option<TransientSourceContext>,
     ) -> (Value, Value, Value, Value, Value) {
-        Self::resolve_pulse_timing_with_defaults(
+        Self::resolve_source_pulse_timing_with_defaults(
+            spec,
+            Self::pulse_step_default(context),
+            Self::pulse_stop_default(context),
+            Self::source_rules(context),
+        )
+        .expect("PULSE source")
+    }
+
+    /// Resolve a PULSE card's TD, TR, TF, PW and PER, including its own
+    /// input profile. Non-pulse specifications return `None`.
+    #[inline]
+    pub fn resolve_source_pulse_timing_with_defaults(
+        spec: &crate::netlist::SourceSpec,
+        step_default: Value,
+        stop_default: Value,
+        rules: impl Into<crate::netlist::SourceRules>,
+    ) -> Option<(Value, Value, Value, Value, Value)> {
+        use crate::netlist::{PulseTimingRule, SourceSpec};
+        let SourceSpec::Pulse {
             delay,
             rise,
             fall,
             width,
             period,
-            Self::pulse_step_default(context),
-            Self::pulse_stop_default(context),
-            Self::source_rules(context),
-        )
+            timing_rule,
+            ..
+        } = spec
+        else {
+            return None;
+        };
+        let (td, mut tr, mut tf, pw, mut per) = Self::resolve_pulse_timing_with_defaults(
+            *delay,
+            *rise,
+            *fall,
+            *width,
+            *period,
+            step_default,
+            stop_default,
+            rules,
+        );
+        if *timing_rule == PulseTimingRule::Qspice && (*rise == 0.0 || *fall == 0.0) {
+            // With an omitted width the step is ideal. With PW supplied,
+            // QSPICE limits an automatic edge to 0.01% of the run, 1% of
+            // the high interval and 0.5% of the authored period. A zero PW
+            // or PER imposes no cap.
+            let mut edge = if width.is_nan() {
+                0.0
+            } else {
+                stop_default / 10_000.0
+            };
+            if *width > 0.0 {
+                edge = edge.min(*width / 100.0);
+            }
+            if *period > 0.0 {
+                edge = edge.min(*period / 200.0);
+            }
+            if *rise == 0.0 {
+                tr = edge;
+            }
+            if *fall == 0.0 {
+                tf = edge;
+            }
+            if *period >= 0.0 {
+                per = period.max(tr + pw + tf);
+            }
+        }
+        Some((td, tr, tf, pw, per))
     }
 
     /// `PULSE` timing with defaults substituted for omitted fields, against
@@ -3814,6 +3860,7 @@ mod tests {
             period,
             pulse_count,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         }
     }
 
@@ -4535,6 +4582,7 @@ mod tests {
             period: Value::NAN,
             pulse_count: 0.0,
             width_defaults_to_zero: true,
+            timing_rule: Default::default(),
         };
 
         for ctx in [
@@ -4806,6 +4854,7 @@ mod tests {
             period: Value::NAN,
             pulse_count: 0.0,
             width_defaults_to_zero: true,
+            timing_rule: Default::default(),
         };
 
         let ctx = ngspice_transient_context(1.0e-8, 1.0e-7);

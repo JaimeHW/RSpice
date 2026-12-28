@@ -609,28 +609,16 @@ impl Engine {
             // Every pulse holds V1 before TD. Equal levels have no edges,
             // including a QSPICE pulse with an explicit nonpositive NP.
             SourceSpec::Pulse { v1, v2, .. } if v1 == v2 => {}
-            SourceSpec::Pulse {
-                delay,
-                rise,
-                fall,
-                width,
-                period,
-                pulse_count,
-                ..
-            } => {
-                // Same resolution as the waveform runtime, so breakpoints
-                // land exactly on the edges the source actually produces.
+            SourceSpec::Pulse { pulse_count, .. } => {
+                // Use the same card and analysis defaults as waveform evaluation.
                 let (td, tr, tf, pw, per) =
-                    crate::circuit::VoltageSources::resolve_pulse_timing_with_defaults(
-                        *delay,
-                        *rise,
-                        *fall,
-                        *width,
-                        *period,
+                    crate::circuit::VoltageSources::resolve_source_pulse_timing_with_defaults(
+                        spec,
                         defaults.tstep.max(1e-18),
                         defaults.tstop.max(1e-18),
                         rules,
-                    );
+                    )
+                    .expect("PULSE source");
 
                 let per_valid = per.is_finite() && per > 0.0;
                 // Xyce applies its modulo path for every nonzero period.  A
@@ -2091,6 +2079,7 @@ mod tests {
             period,
             pulse_count,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         }
     }
 
@@ -2415,6 +2404,7 @@ mod tests {
             period: Value::NAN,
             pulse_count: 0.0,
             width_defaults_to_zero: true,
+            timing_rule: Default::default(),
         };
         let times = source_breakpoints(
             1.0e-21,

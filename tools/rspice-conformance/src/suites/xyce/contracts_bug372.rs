@@ -169,6 +169,7 @@ impl XyceTestRunner {
                 period,
                 pulse_count,
                 width_defaults_to_zero,
+                timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
             } if pulse_count.to_bits() == 0.0f64.to_bits() && !width_defaults_to_zero => {
                 Some((*v1, *v2, *delay, *rise, *fall, *width, *period))
             }

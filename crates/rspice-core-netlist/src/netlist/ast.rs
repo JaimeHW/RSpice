@@ -2737,6 +2737,17 @@ pub struct SourceDistortionTone {
     pub phase: Value,
 }
 
+/// Timing policy that stays with the card when a library uses a different
+/// input profile from the surrounding transient.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PulseTimingRule {
+    /// Resolve authored durations under the analysis dialect.
+    #[default]
+    Dialect,
+    /// QSPICE resolves authored zero edges against the transient stop time.
+    Qspice,
+}
+
 /// Source specification (DC, AC, or transient waveforms)
 #[derive(Debug, Clone)]
 pub enum SourceSpec {
@@ -2818,6 +2829,8 @@ pub enum SourceSpec {
         /// or the checked-in oracles are produced in.
         pulse_count: Value,
         width_defaults_to_zero: bool,
+        /// How to interpret the authored timing values during analysis.
+        timing_rule: PulseTimingRule,
     },
 
     /// Sinusoidal source: SIN(vo va freq td theta phase [ncycles])

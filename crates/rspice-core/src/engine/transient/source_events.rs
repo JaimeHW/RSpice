@@ -174,25 +174,15 @@ fn continuous(
         // Every ramp takes a positive time, and ramps that overlap add and
         // clamp, which keeps the level continuous.
         SourceSpec::Prbs(_) => true,
-        SourceSpec::Pulse {
-            delay,
-            rise,
-            fall,
-            width,
-            period,
-            pulse_count,
-            ..
-        } => {
-            let (_, rise, fall, width, period) = VoltageSources::resolve_pulse_timing_with_defaults(
-                *delay,
-                *rise,
-                *fall,
-                *width,
-                *period,
-                basis.tstep.max(1e-18),
-                basis.tstop.max(1e-18),
-                rules,
-            );
+        SourceSpec::Pulse { pulse_count, .. } => {
+            let (_, rise, fall, width, period) =
+                VoltageSources::resolve_source_pulse_timing_with_defaults(
+                    spec,
+                    basis.tstep.max(1e-18),
+                    basis.tstop.max(1e-18),
+                    rules,
+                )
+                .expect("PULSE source");
             rise > 0.0
                 && fall > 0.0
                 && width >= 0.0

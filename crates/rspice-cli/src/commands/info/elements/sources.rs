@@ -125,6 +125,7 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             period,
             pulse_count,
             width_defaults_to_zero,
+            ..
         } => numeric_record!(
             "pulse",
             [v1, v2, delay, rise, fall, width, period, pulse_count],

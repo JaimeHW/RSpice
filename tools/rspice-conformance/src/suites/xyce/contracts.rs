@@ -5723,6 +5723,7 @@ impl XyceTestRunner {
                         period,
                         pulse_count,
                         width_defaults_to_zero: false,
+                        timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
                     }) if v1.to_bits() == 0.0f64.to_bits()
                         && v2.to_bits() == 1.0f64.to_bits()
                         && delay.to_bits() == 0.0f64.to_bits()
@@ -6213,6 +6214,7 @@ impl XyceTestRunner {
                     period,
                     pulse_count,
                     width_defaults_to_zero: false,
+                    timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
                 }) if v1.to_bits() == 0.0f64.to_bits()
                     && v2.to_bits() == 5.0f64.to_bits()
                     && delay.to_bits() == 0.0f64.to_bits()

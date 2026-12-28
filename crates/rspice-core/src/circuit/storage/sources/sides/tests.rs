@@ -69,6 +69,7 @@ fn pulse(timing: [Value; 5], count: Value) -> SourceSpec {
         period,
         pulse_count: count,
         width_defaults_to_zero: false,
+        timing_rule: Default::default(),
     }
 }
 

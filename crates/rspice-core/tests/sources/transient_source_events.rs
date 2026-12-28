@@ -53,6 +53,107 @@ fn repeating_pwl_events_preserve_distinct_authored_times_at_small_scales() {
 }
 
 #[test]
+fn qspice_auto_edges_follow_the_card_and_the_original_stop_time() {
+    use rspice_core::engine::{TransientCheckpoint, TransientCheckpointEncoding};
+    use rspice_core::netlist::NetlistParseOptions;
+
+    // The root only selects omission defaults. The library has the full
+    // QSPICE profile, including inside wrappers and deferred subcircuits.
+    let deck = "mixed profiles\n.options rspice_source=qspice\n.inc pulse.inc\n\
+        Vroot root 0 PULSE(0 1 1n 0 0 7n 10n)\nR0 root 0 1k\n\
+        X1 i 0 driver width=7n\nR1 i 0 1k\nR2 v 0 1k\n.param edge=0\n.tran 1n 40n\n.end";
+    let library = ".options rspice_dialect=qspice\n\
+        V1 v 0 DC .4 AC 2 PULSE(.2 1 1n {edge} 0 7n 10n)\n\
+        .subckt driver p n params: width=5n\n\
+        I1 n p PULSE(.2m 1m 1n 0 0 {width} 10n)\n.ends\n";
+    let dir = std::env::temp_dir().join("rspice-mixed-pulse-profiles");
+    let netlist = Netlist::parse_with_editor_sources_and_abort(
+        deck,
+        &dir.join("root.cir"),
+        &[],
+        &dir,
+        &[(dir.join("pulse.inc"), library.into())],
+        NetlistParseOptions::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let events = engine
+        .transient_source_event_times_with_abort(&netlist, 40e-9, 1e-9, &[], &NoAbort)
+        .unwrap();
+    for clock in [1.004e-9, 8.004e-9, 8.008e-9, 2e-9] {
+        assert!(
+            contains_time(&events, clock),
+            "{clock:e} missing from {events:?}"
+        );
+    }
+
+    let (_, end) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 40e-9, 1e-9, &NoAbort)
+        .unwrap();
+    let packed = end
+        .into_checkpoint()
+        .unwrap()
+        .to_bytes(TransientCheckpointEncoding::Packed)
+        .unwrap();
+    let checkpoint = TransientCheckpoint::from_bytes(&packed).unwrap();
+    let (tail, _) = engine
+        .run_tran_resume_with_abort(&netlist, &checkpoint, 95e-9, 2e-9, &NoAbort)
+        .unwrap();
+    for clock in [41.004e-9, 48.004e-9, 48.008e-9] {
+        assert!(
+            contains_time(&tail.time, clock),
+            "missing resumed clock {clock:e}"
+        );
+    }
+    for node in ["v", "i"] {
+        let values = tail.try_voltage_waveform_named(node).unwrap();
+        for (&t, &v) in tail.time.iter().zip(values) {
+            let phase = (t - 1e-9).rem_euclid(10e-9);
+            let ramp = phase.min(7.008e-9 - phase) / 4e-12;
+            let expected = 0.2 + 0.8 * ramp.clamp(0., 1.);
+            assert!((v - expected).abs() < 1e-8, "{node} at {t:e} = {v}");
+        }
+    }
+}
+
+#[test]
+fn qspice_zero_edges_are_limited_by_width_and_period() {
+    use rspice_core::circuit::VoltageSources;
+    use rspice_core::netlist::{ElementKind, SourceRules};
+
+    for (args, rise_ps, fall_ps, period_ps) in [
+        ("0 0 7n 10n", 4., 4., 10000.),
+        ("0 1n 100p 10n", 1., 1000., 10000.),
+        ("1n 0 0 400p", 1000., 2., 1002.),
+        ("0 0 0 0", 4., 4., 8.),
+        ("0 0 7n", 4., 4., 40000.),
+        ("0 0", 0., 0., 40000.),
+    ] {
+        let deck = format!(
+            "edge caps\n.options rspice_dialect=qspice\nV1 v 0 PULSE(0 1 -1n {args})\n.end"
+        );
+        let netlist = Netlist::parse(&deck).unwrap();
+        let ElementKind::VoltageSource(spec) = &netlist.elements[0].kind else {
+            unreachable!()
+        };
+        let (td, tr, tf, _, per) = VoltageSources::resolve_source_pulse_timing_with_defaults(
+            spec,
+            1e-9,
+            40e-9,
+            SourceRules::default(),
+        )
+        .unwrap();
+        for (actual, expected) in [(td, -1000.), (tr, rise_ps), (tf, fall_ps), (per, period_ps)] {
+            assert!(
+                (actual * 1e12 - expected).abs() < 1e-9,
+                "{args}: {actual:e}"
+            );
+        }
+    }
+}
+
+#[test]
 fn qspice_nonpositive_pulse_counts_hold_the_initial_level_without_clocks() {
     use rspice_core::netlist::{NetlistParseOptions, ParameterOverride};
 

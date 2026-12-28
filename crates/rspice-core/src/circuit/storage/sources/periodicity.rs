@@ -200,19 +200,13 @@ impl VoltageSources {
             SourceSpec::Pulse {
                 v1,
                 v2,
-                delay,
-                rise,
-                fall,
-                width,
-                period,
                 pulse_count,
                 ..
             } => {
                 if v1 == v2 {
                     return SteadyDrive::Constant;
                 }
-                let (delay, rise, fall, width, period) =
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+                let (delay, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
                 if !(period.is_finite() && period > 0.0) {
                     SteadyDrive::Settles {
                         at: delay + rise + width + fall,
@@ -406,18 +400,8 @@ impl VoltageSources {
                 transient: inner, ..
             }
             | SourceSpec::RfPort { inner, .. } => Self::minimum_pss_interval(inner, context, pwl),
-            SourceSpec::Pulse {
-                v1,
-                v2,
-                delay,
-                rise,
-                fall,
-                width,
-                period,
-                ..
-            } if v1 != v2 => {
-                let (_, rise, fall, width, period) =
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+            SourceSpec::Pulse { v1, v2, .. } if v1 != v2 => {
+                let (_, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
                 if rise <= 0.0 && fall <= 0.0 && width <= 0.0 {
                     return None;
                 }
@@ -734,18 +718,8 @@ impl VoltageSources {
                 transient: inner, ..
             }
             | SourceSpec::RfPort { inner, .. } => Self::jumps_as_it_repeats(inner, context, pwl),
-            SourceSpec::Pulse {
-                v1,
-                v2,
-                delay,
-                rise,
-                fall,
-                width,
-                period,
-                ..
-            } => {
-                let (_, rise, fall, width, period) =
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+            SourceSpec::Pulse { v1, v2, .. } => {
+                let (_, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
                 v1 != v2 && !(rise > 0.0 && fall > 0.0 && rise + width + fall <= period)
             }
             SourceSpec::Pwl {
@@ -786,18 +760,8 @@ impl VoltageSources {
                 transient: inner, ..
             }
             | SourceSpec::RfPort { inner, .. } => Self::pulse_span(inner, context),
-            SourceSpec::Pulse {
-                v1,
-                v2,
-                delay,
-                rise,
-                fall,
-                width,
-                period,
-                ..
-            } if v1 != v2 => {
-                let (_, rise, fall, width, _) =
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+            SourceSpec::Pulse { v1, v2, .. } if v1 != v2 => {
+                let (_, rise, fall, width, _) = Self::resolve_pulse_timing(spec, context);
                 Some(rise + width + fall)
             }
             _ => None,
@@ -862,25 +826,14 @@ impl VoltageSources {
             SourceSpec::Pulse {
                 v1,
                 v2,
-                delay,
-                rise,
-                fall,
-                width,
-                period: source_period,
                 pulse_count,
                 ..
             } => {
                 if v1 == v2 {
                     return true;
                 }
-                let (delay, rise, fall, width, source_period) = Self::resolve_pulse_timing(
-                    *delay,
-                    *rise,
-                    *fall,
-                    *width,
-                    *source_period,
-                    context,
-                );
+                let (delay, rise, fall, width, source_period) =
+                    Self::resolve_pulse_timing(spec, context);
                 // A pulse wider than its period jumps at the wrap. A finite
                 // train has a stop event and does not repeat indefinitely.
                 (!require_continuity

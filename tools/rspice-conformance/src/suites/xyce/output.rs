@@ -811,6 +811,7 @@ impl XyceTestRunner {
                 period,
                 pulse_count,
                 width_defaults_to_zero,
+                timing_rule: rspice_core::netlist::PulseTimingRule::Dialect,
             } if [
                 *v1,
                 *v2,

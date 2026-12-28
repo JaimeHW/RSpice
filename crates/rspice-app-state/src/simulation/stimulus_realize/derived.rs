@@ -1469,27 +1469,12 @@ fn is_one_triangle(width: f64, period: f64, timing: PreviewTiming) -> bool {
 
 /// The `PULSE` timing this transient resolves, in card order.
 fn pulse_timing(spec: &SourceSpec, timing: PreviewTiming) -> Option<(f64, f64, f64, f64, f64)> {
-    let SourceSpec::Pulse {
-        delay,
-        rise,
-        fall,
-        width,
-        period,
-        ..
-    } = spec
-    else {
-        return None;
-    };
-    Some(VoltageSources::resolve_pulse_timing_with_defaults(
-        *delay,
-        *rise,
-        *fall,
-        *width,
-        *period,
+    VoltageSources::resolve_source_pulse_timing_with_defaults(
+        spec,
         timing.tstep,
         timing.tstop,
         timing.rules,
-    ))
+    )
 }
 
 /// The `EXP` timing this transient resolves, in card order: TD1, TAU1, TD2,

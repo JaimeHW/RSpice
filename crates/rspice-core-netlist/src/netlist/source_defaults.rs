@@ -687,6 +687,7 @@ mod tests {
             period,
             pulse_count: 0.0,
             width_defaults_to_zero: rise.is_finite() && fall.is_finite() && width.is_nan(),
+            timing_rule: Default::default(),
         }
     }
 

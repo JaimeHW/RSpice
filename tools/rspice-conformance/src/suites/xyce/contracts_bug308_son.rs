@@ -202,7 +202,7 @@ impl XyceTestRunner {
             || !matches!(&sources[0].kind, ElementKind::VoltageSource(SourceSpec::Dc(value))
                 if sources[0].name.eq_ignore_ascii_case("Vdd") && Self::nodes_match(&sources[0].nodes, &["E1", "0"])
                     && value.to_bits() == 5.0f64.to_bits())
-            || !matches!(&sources[1].kind, ElementKind::VoltageSource(SourceSpec::Pulse { v1, v2, delay, rise, fall, width, period, pulse_count, width_defaults_to_zero })
+            || !matches!(&sources[1].kind, ElementKind::VoltageSource(SourceSpec::Pulse { v1, v2, delay, rise, fall, width, period, pulse_count, width_defaults_to_zero, timing_rule: rspice_core::netlist::PulseTimingRule::Dialect })
                 if sources[1].name.eq_ignore_ascii_case("Va") && Self::nodes_match(&sources[1].nodes, &["A", "0"])
                     && v1.to_bits() == 0.0f64.to_bits() && v2.to_bits() == 5.0f64.to_bits()
                     && delay.to_bits() == 0.0f64.to_bits() && rise.to_bits() == 0.1e-9f64.to_bits()

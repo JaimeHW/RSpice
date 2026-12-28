@@ -3654,6 +3654,7 @@ mod tests {
             period: 100.0e-6,
             pulse_count: 0.0,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         };
         let spectrum = Engine::hb_source_spectrum(
             1.0,
@@ -3710,6 +3711,7 @@ mod tests {
             period: 1.0e-6,
             pulse_count: 0.0,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         };
         let spectrum =
             Engine::hb_source_spectrum(0.0, Some(&pulse), &config, &[1], SpiceDialect::Xyce)
@@ -3766,6 +3768,7 @@ mod tests {
             period: 0.5e-6,
             pulse_count: 0.0,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         };
 
         let spectrum =
@@ -3820,6 +3823,7 @@ mod tests {
             period: 0.5e-6,
             pulse_count: 0.0,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         };
         let aliased = HbConfig::multi_tone(vec![
             crate::analysis::harmonic_balance::HbTone::new(2.0e6, 2),
@@ -3876,6 +3880,7 @@ mod tests {
             period: 0.5e-6,
             pulse_count: 0.0,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         }
     }
 
@@ -3972,6 +3977,7 @@ mod tests {
             period: 1.0e-6,
             pulse_count: 0.0,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         };
 
         let ordinary_spectrum =

@@ -243,16 +243,21 @@ impl VoltageSources {
                 transient: inner, ..
             } => Self::source_needs_time_basis(inner, rules),
             SourceSpec::Pulse {
-                delay,
+                timing_rule,
                 rise,
                 fall,
                 width,
-                period,
                 ..
             } => {
-                let resolved = contexts.map(|context| {
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context)
-                });
+                // The PW and PER caps can hide the dependence on TSTOP
+                // at both probe times for a short pulse.
+                if *timing_rule == crate::netlist::PulseTimingRule::Qspice
+                    && !width.is_nan()
+                    && (*rise == 0.0 || *fall == 0.0)
+                {
+                    return true;
+                }
+                let resolved = contexts.map(|context| Self::resolve_pulse_timing(spec, context));
                 resolved[0] != resolved[1]
             }
             SourceSpec::Sin { frequency, .. } => {
@@ -539,18 +544,12 @@ impl VoltageSources {
             SourceSpec::Pulse {
                 v1,
                 v2,
-                delay,
-                rise,
-                fall,
-                width,
-                period,
                 pulse_count,
                 ..
             } => {
                 let xyce_boundaries =
                     Self::pulse_dialect(context) == crate::config::SpiceDialect::Xyce;
-                let (delay, rise, fall, width, period) =
-                    Self::resolve_pulse_timing(*delay, *rise, *fall, *width, *period, context);
+                let (delay, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
                 if side != SourceTimeSide::Published {
                     return Self::pulse_limit::<DERIVATIVE>(
                         [*v1, *v2],
@@ -1018,6 +1017,7 @@ mod tests {
                 period: 1.0,
                 pulse_count: 0.0,
                 width_defaults_to_zero: false,
+                timing_rule: Default::default(),
             }),
             port: crate::netlist::SourceRfPort {
                 portnum: 1,
@@ -1138,6 +1138,7 @@ mod tests {
             period: 12.0,
             pulse_count: Value::NAN,
             width_defaults_to_zero: false,
+            timing_rule: Default::default(),
         };
         for (time, expected) in [
             (0.5, 0.0),

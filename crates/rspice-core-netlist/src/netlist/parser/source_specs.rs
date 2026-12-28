@@ -1347,6 +1347,11 @@ fn parse_pulse_spec(
         period,
         pulse_count,
         width_defaults_to_zero,
+        timing_rule: if params.source_profile == Some(Qspice) {
+            crate::netlist::PulseTimingRule::Qspice
+        } else {
+            crate::netlist::PulseTimingRule::Dialect
+        },
     })
 }
 
