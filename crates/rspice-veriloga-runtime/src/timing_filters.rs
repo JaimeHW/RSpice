@@ -34,13 +34,15 @@ pub struct PendingTransitionCheckpoint {
     pub fall_time: f64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct TransitionState {
     input: f64,
     output: f64,
     time: f64,
     active: Option<TransitionSegmentCheckpoint>,
-    pending: Arc<VecDeque<PendingTransitionCheckpoint>>,
+    // Most Newton trials have no delayed edges. Keep that case free of
+    // allocations and reference counting. A present queue is nonempty.
+    pending: Option<Arc<VecDeque<PendingTransitionCheckpoint>>>,
     initialized: bool,
 }
 
@@ -54,16 +56,10 @@ pub struct TransitionCheckpoint {
     pub initialized: bool,
 }
 
-impl Default for TransitionState {
-    fn default() -> Self {
-        Self {
-            input: 0.0,
-            output: 0.0,
-            time: 0.0,
-            active: None,
-            pending: Arc::new(VecDeque::new()),
-            initialized: false,
-        }
+impl TransitionState {
+    fn pending(&self) -> &VecDeque<PendingTransitionCheckpoint> {
+        static EMPTY: VecDeque<PendingTransitionCheckpoint> = VecDeque::new();
+        self.pending.as_deref().unwrap_or(&EMPTY)
     }
 }
 
@@ -197,7 +193,7 @@ impl TransitionFilter {
             && rise_time == 0.0
             && fall_time == 0.0
             && state.active.is_none()
-            && state.pending.is_empty()
+            && state.pending.is_none()
             && state.output == state.input;
         Ok(StatefulEvaluation {
             output: if direct { input } else { state.output },
@@ -306,7 +302,7 @@ impl TransitionFilter {
             && rise_time == 0.0
             && fall_time == 0.0
             && state.active.is_none()
-            && state.pending.is_empty()
+            && state.pending.is_none()
             && state.output == input
         {
             1.0
@@ -339,12 +335,10 @@ impl TransitionFilter {
             };
             state.input = input;
             if start_time == state.time {
-                if !state.pending.is_empty() {
-                    Arc::make_mut(&mut state.pending).clear();
-                }
+                state.pending = None;
                 input_coefficient = Self::apply_transition(&mut state, event)?;
             } else {
-                let pending = Arc::make_mut(&mut state.pending);
+                let pending = Arc::make_mut(state.pending.get_or_insert_with(Arc::default));
                 while pending
                     .back()
                     .is_some_and(|scheduled| scheduled.start_time >= start_time)
@@ -367,7 +361,7 @@ impl TransitionFilter {
             Self::advance_to(&mut state, time)?;
             // The new edge is last in the queue. An earlier ramp may have
             // the same destination but cannot depend on this trial's input.
-            input_coefficient = if !state.pending.is_empty() {
+            input_coefficient = if state.pending.is_some() {
                 0.0
             } else if let Some(active) = state.active {
                 // On interruption the effective origin moves with the new
@@ -449,9 +443,15 @@ impl TransitionFilter {
     }
 
     fn advance_to(state: &mut TransitionState, time: f64) -> Result<(), String> {
-        while let Some(event) = state.pending.front().copied() {
+        while let Some(queue) = &mut state.pending {
+            let event = queue[0];
             if event.start_time > time {
                 break;
+            }
+            if queue.len() == 1 {
+                state.pending = None;
+            } else {
+                Arc::make_mut(queue).pop_front();
             }
             state.output = Self::output_at(state, event.start_time);
             state.time = event.start_time;
@@ -461,7 +461,6 @@ impl TransitionFilter {
             {
                 state.active = None;
             }
-            Arc::make_mut(&mut state.pending).pop_front();
             Self::apply_transition(state, event)?;
         }
 
@@ -577,9 +576,7 @@ impl TransitionFilter {
         self.candidate.output = input;
         self.candidate.time = time;
         self.candidate.active = None;
-        if !self.candidate.pending.is_empty() {
-            self.candidate.pending = Arc::new(VecDeque::new());
-        }
+        self.candidate.pending = None;
         self.candidate.initialized = true;
         self.candidate_refinement = None;
         self.candidate_valid = true;
@@ -618,7 +615,7 @@ impl TransitionFilter {
             state.time,
             state.initialized,
             state.active,
-            state.pending.iter(),
+            state.pending().iter(),
         )?;
         if self.candidate.time != accepted_time {
             return Err(format!(
@@ -647,7 +644,7 @@ impl TransitionFilter {
             output: state.output,
             time: state.time,
             active: state.active,
-            pending: state.pending.iter().copied().collect(),
+            pending: state.pending().iter().copied().collect(),
             initialized: state.initialized,
         }
     }
@@ -659,7 +656,7 @@ impl TransitionFilter {
 
     fn next_corner(state: &TransitionState, time: f64) -> Option<f64> {
         let pending = state
-            .pending
+            .pending()
             .front()
             .map(|event| event.start_time)
             .filter(|event| *event > time);
@@ -748,7 +745,8 @@ impl TransitionFilter {
             output: checkpoint.output,
             time: checkpoint.time,
             active: checkpoint.active,
-            pending: Arc::new(checkpoint.pending.iter().copied().collect()),
+            pending: (!checkpoint.pending.is_empty())
+                .then(|| Arc::new(checkpoint.pending.iter().copied().collect())),
             initialized: checkpoint.initialized,
         };
         self.candidate = self.committed.clone();
@@ -1259,19 +1257,34 @@ mod tests {
     };
 
     #[test]
-    fn empty_transition_queue_is_shared_across_newton_retries() {
+    fn empty_transition_queue_needs_no_storage_across_newton_retries() {
         let mut filter = TransitionFilter::new();
-        let queue = filter.candidate.pending.clone();
         for x in [1., 2., 0.] {
             filter.eval_operating_point(x, 0., 0., 1., 1.).unwrap();
-            assert!(std::sync::Arc::ptr_eq(&queue, &filter.candidate.pending));
+            assert!(filter.candidate.pending.is_none());
         }
         filter.promote_operating_point_candidate();
         for x in [0., 1., 2.] {
             filter.eval(x, 1., 0., 1., 1.).unwrap();
             filter.validate_commit(1.).unwrap();
-            assert!(std::sync::Arc::ptr_eq(&queue, &filter.candidate.pending));
+            assert!(filter.candidate.pending.is_none());
         }
+    }
+
+    #[test]
+    fn a_speculative_last_edge_leaves_the_accepted_queue_intact() {
+        let mut filter = seeded_transition(0.);
+        filter.eval(1., 1., 1., 1., 1.).unwrap();
+        filter.commit();
+        let accepted = filter.committed.pending.clone().unwrap();
+        filter.eval(1., 2., 1., 1., 1.).unwrap();
+        assert!(filter.candidate.pending.is_none());
+        assert_eq!(filter.next_event_time(1.), Some(2.));
+        filter.eval(1., 1.5, 1., 1., 1.).unwrap();
+        assert!(std::sync::Arc::ptr_eq(
+            &accepted,
+            filter.candidate.pending.as_ref().unwrap()
+        ));
     }
 
     #[test]
