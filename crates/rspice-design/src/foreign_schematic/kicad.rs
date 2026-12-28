@@ -1117,7 +1117,7 @@ impl Reader {
 
     fn text(&mut self, node: &Node, symbol_frame: bool) -> Option<Text> {
         Some(Text {
-            text: node.arg(0)?.to_owned(),
+            text: shown_text(node.arg(0)?),
             at: node.point("at", symbol_frame)?,
             angle: text_angle(node),
             effects: effects(node),
@@ -1172,7 +1172,7 @@ impl Reader {
             .and_then(|width| width.length(0))
             .is_none_or(|width| width >= 0);
         Some(TextBox {
-            text: node.arg(0).unwrap_or_default().to_owned(),
+            text: shown_text(node.arg(0).unwrap_or_default()),
             at,
             size,
             angle: text_angle(node),
@@ -1255,7 +1255,7 @@ impl Reader {
         };
         Some(Label {
             kind,
-            text: node.arg(0).unwrap_or_default().to_owned(),
+            text: net_name(node.arg(0).unwrap_or_default()),
             at: node.point("at", false)?,
             angle: node.angle(),
             effects: effects(node),
@@ -1286,7 +1286,7 @@ impl Reader {
             .children("pin")
             .filter_map(|pin| {
                 Some(SheetPin {
-                    name: pin.arg(0)?.to_owned(),
+                    name: net_name(pin.arg(0)?),
                     shape: shape_word(pin.arg(1).unwrap_or("passive")),
                     at: pin.point("at", false)?,
                     angle: pin.angle(),
@@ -1436,11 +1436,56 @@ fn effects(node: &Node) -> Effects {
     effects
 }
 
+/// `text` with each character KiCad writes as a word in braces, one its
+/// files or its netlists read a meaning in: `VPP{slash}MCLR` is the name
+/// KiCad shows as `VPP/MCLR`. Any other word in braces stays as it is. KiCad
+/// shows the names and numbers of pins as they are written.
+pub(super) fn shown_text(text: &str) -> String {
+    let mut shown = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        shown.push_str(&rest[..open]);
+        rest = &rest[open..];
+        let written = rest[1..].split_once('}').and_then(|(word, after)| {
+            let character = match word {
+                "slash" => '/',
+                "backslash" => '\\',
+                "space" => ' ',
+                "colon" => ':',
+                "comma" => ',',
+                "bar" => '|',
+                "dollar" => '$',
+                "lt" => '<',
+                "gt" => '>',
+                "quote" => '\'',
+                "dblquote" => '"',
+                "brace" => '{',
+                "tab" => '\t',
+                "return" => '\n',
+                _ => return None,
+            };
+            Some((character, after))
+        });
+        let (character, after) = written.unwrap_or(('{', &rest[1..]));
+        shown.push(character);
+        rest = after;
+    }
+    shown.push_str(rest);
+    shown
+}
+
+/// The net that a label, a sheet pin or a power symbol naming `text` is on,
+/// as KiCad's SPICE netlist writes it: a space or a comma, which would end
+/// the name there, is an underscore.
+pub(super) fn net_name(text: &str) -> String {
+    shown_text(text).replace([' ', ',', '\t', '\n'], "_")
+}
+
 fn property(node: &Node, symbol_frame: bool) -> Option<Property> {
     let effects = effects(node);
     Some(Property {
         name: node.arg(0)?.to_owned(),
-        value: node.arg(1).unwrap_or_default().to_owned(),
+        value: shown_text(node.arg(1).unwrap_or_default()),
         at: node.point("at", symbol_frame).unwrap_or_default(),
         angle: text_angle(node),
         // Before 2025-10-28 a hidden field said so in its effects; since,

@@ -237,7 +237,7 @@ impl KicadSchematic {
                 {
                     "0".to_owned()
                 } else {
-                    value.to_owned()
+                    super::net_name(value)
                 };
                 // The name stands where the symbol letters its value.
                 let shown = symbol
@@ -851,11 +851,10 @@ pub(super) fn foreign_symbol(
             }),
     );
     ForeignSymbol {
-        symbol: symbol
-            .lib_id
-            .split_once(':')
-            .map_or(symbol.lib_id.as_str(), |(_, name)| name)
-            .to_owned(),
+        symbol: symbol.lib_id.split_once(':').map_or_else(
+            || super::shown_text(&symbol.lib_id),
+            |(_, name)| super::shown_text(name),
+        ),
         position: symbol.at,
         orientation,
         attributes,

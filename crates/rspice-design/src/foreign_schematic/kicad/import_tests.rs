@@ -275,6 +275,33 @@ fn every_turn_and_mirror_lands_the_pins_where_kicad_puts_them() {
     }
 }
 
+/// KiCad writes a slash in a name as `{slash}`, and older files hold the
+/// slash itself: both are one net, named as KiCad shows it. A space, which
+/// would end the name in a netlist, is the underscore KiCad writes there.
+#[test]
+fn a_name_reads_as_kicad_shows_it() {
+    let label = |name: &str, at: &str| {
+        format!(
+            "(label \"{name}\" (at {at} 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"
+        )
+    };
+    let imported = import(&schematic(&[
+        placed("Device:R", "R1", "1{slash}2", "50.8 50.8 0"),
+        placed("Device:R", "R2", "1k", "76.2 50.8 0"),
+        label("VPP{slash}MCLR", "50.8 46.99"),
+        label("VPP/MCLR", "76.2 46.99"),
+        label("a{space}b", "50.8 54.61"),
+        "(text \"a{slash}b ~{c}\" (at 100 100 0) (effects (font (size 1.27 1.27))))".to_owned(),
+    ]));
+    let terminals = terminals(&imported);
+    let net = |part: &str, pin: &str| terminals[&(part.to_owned(), pin.to_owned())].0.clone();
+    assert_eq!(net("R1", "+"), "VPP/MCLR");
+    assert_eq!(net("R2", "+"), "VPP/MCLR");
+    assert_eq!(net("R1", "-"), "a_b");
+    assert_eq!(imported.document.components[0].value, "{1/2}");
+    assert_eq!(imported.document.design_notes[0].text, "a/b ~{c}");
+}
+
 #[test]
 fn a_kicad_text_starting_with_a_dot_is_a_directive_and_others_are_notes() {
     let text = schematic(&[
