@@ -34,12 +34,9 @@ impl VoltageSources {
         let first_plateau = 0.5 * if first == b'1' { rise } else { fall };
         let last_plateau = duration - 0.5 * if last == b'1' { fall } else { rise };
         let initial_hold = before(time, delay + first_plateau, side);
-        let final_hold = repeat_count >= 0
-            && !before(
-                time,
-                (delay + Value::from(repeat_count) * duration) + last_plateau,
-                side,
-            );
+        let (origin, final_start) = Self::pat_cycle_bounds(delay, duration, repeat_count);
+        let final_hold = !before(time, final_start + last_plateau, side);
+        let delay = if time < 0.0 { delay } else { origin };
 
         // Bounded neighbouring-cycle lookup avoids advancing the query time
         // or enumerating every earlier pattern. Keep the addition order used

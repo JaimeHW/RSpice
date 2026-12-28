@@ -2655,12 +2655,14 @@ impl VoltageSources {
             return if DERIVATIVE { 0.0 } else { first_value };
         }
 
-        if repeat_count >= 0
-            && source_time >= repeat_count as Value * pattern_duration + second_last_time
-        {
+        let (origin, final_start) = Self::pat_cycle_bounds(delay, pattern_duration, repeat_count);
+        if time >= final_start + second_last_time {
             return if DERIVATIVE { 0.0 } else { second_last_value };
         }
 
+        if time >= 0.0 && origin != delay {
+            source_time = time - origin;
+        }
         if source_time > pattern_duration {
             source_time -= pattern_duration;
             source_time -= pattern_duration * (source_time / pattern_duration).floor();
@@ -2811,6 +2813,26 @@ impl VoltageSources {
                 },
             );
         }
+    }
+
+    /// First PAT cycle that may touch the transient and the start of the
+    /// final authored cycle. R counts repeats after the original pattern.
+    #[doc(hidden)]
+    pub fn pat_cycle_bounds(delay: Value, duration: Value, repeat_count: i32) -> (Value, Value) {
+        let origin = Self::first_pulse_event_cycle(delay, duration, duration);
+        let final_start = if repeat_count < 0 {
+            Value::INFINITY
+        } else {
+            // Finite train counts fit in i32, so when a cycle remains the
+            // number skipped is also representable as an exact integer.
+            let skipped = if origin == delay {
+                0.0
+            } else {
+                ((origin - delay) / duration).round()
+            };
+            origin + (Value::from(repeat_count) - skipped) * duration
+        };
+        (origin, final_start)
     }
 
     pub(crate) fn pat_pattern_duration(data: &str, sample: Value) -> Option<Value> {

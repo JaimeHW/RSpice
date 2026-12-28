@@ -886,13 +886,6 @@ impl Engine {
                     return Ok(());
                 }
 
-                for &source_time in &source_times {
-                    Self::add_source_clock_if_in_range(breakpoints, *delay + source_time, tstop);
-                }
-
-                if *repeat_count == 0 {
-                    return Ok(());
-                }
                 let Some(pattern_duration) =
                     crate::circuit::VoltageSources::pat_pattern_duration(data, *sample)
                 else {
@@ -902,33 +895,50 @@ impl Engine {
                     return Ok(());
                 }
 
-                let requested_cycles = if *repeat_count < 0 {
-                    (((tstop - *delay).max(0.0) / pattern_duration).ceil() as usize)
-                        .saturating_add(1)
-                } else {
-                    *repeat_count as usize
-                };
+                let (origin, final_start) = crate::circuit::VoltageSources::pat_cycle_bounds(
+                    *delay,
+                    pattern_duration,
+                    *repeat_count,
+                );
+                let minimum = source_times.iter().copied().fold(0.0, Value::min);
+                let maximum = source_times.iter().copied().fold(0.0, Value::max);
+                let mut cycle = ((breakpoints.minimum_clock() - origin - maximum)
+                    / pattern_duration)
+                    .floor()
+                    .max(0.0);
+                let first = origin + cycle * pattern_duration;
+                let last = (tstop - minimum).min(final_start);
+                if first > last {
+                    return Ok(());
+                }
                 Self::check_periodic_source_schedule(
-                    requested_cycles as Value,
+                    (last - first) / pattern_duration,
                     source_times.len(),
                     max_points,
                 )?;
 
-                for cycle in 1..=requested_cycles {
-                    if cycle % 1024 == 0 {
+                let mut previous = None;
+                for index in 0usize.. {
+                    if index.is_multiple_of(1024) {
                         Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;
                     }
-                    let offset = cycle as Value * pattern_duration;
-                    if *delay + offset > tstop && source_times[0] >= 0.0 {
+                    let start = origin + cycle * pattern_duration;
+                    if start > last {
                         break;
                     }
-                    for &source_time in &source_times {
-                        Self::add_source_clock_if_in_range(
-                            breakpoints,
-                            *delay + offset + source_time,
-                            tstop,
-                        );
+                    if !start.is_finite() || previous.is_some_and(|prior| start <= prior) {
+                        return Err(SimulationError::Circuit(format!(
+                            "transient PAT period {pattern_duration:.17e} cannot advance a represented source-event clock near {start:.17e}"
+                        )));
                     }
+                    previous = Some(start);
+                    for &source_time in &source_times {
+                        Self::add_source_clock_if_in_range(breakpoints, start + source_time, tstop);
+                    }
+                    if start == last {
+                        break;
+                    }
+                    cycle += 1.0;
                 }
             }
             SourceSpec::ExpTrain(train) => {

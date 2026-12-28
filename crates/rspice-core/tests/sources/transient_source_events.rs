@@ -402,6 +402,56 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
 }
 
 #[test]
+fn pat_schedules_only_the_cycles_that_touch_the_window() {
+    let sample = 2.0_f64.powi(-39);
+    let edge = sample / 4.;
+    let stop = 4.5 * sample;
+    let count = 2_000_000_000;
+    for (delay, repeats, clocks) in [
+        (1., count, 0),
+        (-3600., count, 0),
+        (-2. * sample * f64::from(count), count, 6),
+        (-3600., -1, 12),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "advanced pattern\nV1 v 0 PAT(1 0 {delay:e} {edge:e} {edge:e} {sample:e} b10) R={repeats}\n\
+             R1 v 0 1k\n.tran 0 {stop:e}\n.end"
+        )).unwrap();
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_result_values = 16;
+        let events = Engine::new(config)
+            .transient_source_event_times_with_abort(&netlist, stop, edge, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(events.len(), clocks, "{delay}: {events:?}");
+        let run = Engine::default().run_tran(&netlist, stop, edge).unwrap();
+        for (&time, &v) in run
+            .time
+            .iter()
+            .zip(run.try_voltage_waveform_named("v").unwrap())
+        {
+            let phase = (time / sample).rem_euclid(2.);
+            let expected = if delay > 0. {
+                1.
+            } else if repeats >= 0
+                && time >= delay + 2. * sample * f64::from(repeats) + 1.875 * sample
+            {
+                0.
+            } else if phase < 0.125 {
+                0.5 + 4. * phase
+            } else if phase > 1.875 {
+                4. * (phase - 1.875)
+            } else {
+                (4. * (1.125 - phase)).clamp(0., 1.)
+            };
+            assert!(
+                (v - expected).abs() < 1e-8,
+                "delay={delay} t={time:e} v={v}"
+            );
+        }
+    }
+}
+
+#[test]
 fn exact_pwl_events_do_not_budget_repetitions_before_activation() {
     // A lossless line requests physical clocks. Only the final few ns
     // of the window can contain repetitions, if any.
