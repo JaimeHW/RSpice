@@ -214,6 +214,58 @@ fn a_formula_is_solved_as_the_value_it_comes_to() {
     assert!(primary.abs() < 1e-6, "{primary} V across an ideal winding");
 }
 
+/// A new saturable inductor has the inductance written on it for small
+/// currents, and its core levels off near the flux density of its sheet.
+#[test]
+fn a_saturable_inductor_has_its_inductance_and_levels_off() {
+    let bench = Bench::default().place(
+        ComponentType::SaturableInductor,
+        ["L1", "1m", ""],
+        &["a", "0"],
+    );
+    let deck = bench.deck();
+    let (title, body) = deck.split_once('\n').expect("a title line");
+    let solve = |drive: &str| {
+        let deck = format!("{title}\n{drive}\n{body}");
+        Netlist::parse(&deck).unwrap_or_else(|error| panic!("{error}\n{deck}"))
+    };
+    let small = Engine::default()
+        .run_ac(&solve("I1 0 a DC 0 AC 1"), &[1e3])
+        .expect("solves")
+        .remove(0);
+    let index = small
+        .node_names
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case("a"))
+        .expect("the driven net");
+    let inductance = small.voltages[index].im / (std::f64::consts::TAU * 1e3);
+    assert!((inductance - 1e-3).abs() < 1e-9, "{inductance} H");
+
+    // The core's sheet: 0.4 T, 1 cm2 and, for this inductance, 121 turns.
+    // A current of 10 A magnetizes it 60 times past its knee.
+    let ramp = Engine::default()
+        .run_tran(&solve("I1 0 a PWL(0 0 10m 10)"), 10e-3, 10e-6)
+        .expect("converges");
+    let voltage = ramp
+        .try_voltage_waveform_named("a")
+        .expect("the driven net");
+    let mut flux = 0.0;
+    let mut halfway = 0.0;
+    for step in 1..ramp.time.len() {
+        flux += 0.5 * (voltage[step] + voltage[step - 1]) * (ramp.time[step] - ramp.time[step - 1]);
+        if ramp.time[step] <= 5e-3 {
+            halfway = flux;
+        }
+    }
+    let density = flux / (121.0 * 1e-4);
+    assert!((0.38..0.43).contains(&density), "{density} T");
+    assert!(
+        flux - halfway < 0.05 * flux,
+        "the second 5 A add {} of {flux} Wb",
+        flux - halfway
+    );
+}
+
 /// A transformer's windings have the resistance typed for them.
 #[test]
 fn a_transformers_winding_resistance_is_in_its_windings() {

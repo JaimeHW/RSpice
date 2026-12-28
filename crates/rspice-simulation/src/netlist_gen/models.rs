@@ -337,11 +337,12 @@ impl<'a> NetlistGenerator<'a> {
             let alpha = Self::get_param_owned(&params, "alpha", "", "1e-4");
             let area = Self::get_param_owned(&params, "area", "", "1e-4");
             let length = Self::get_param_owned(&params, "length", "", "0.1");
-            let turns = Self::get_param_owned(&params, "n", "", "100");
+            // Without turns the engine fits them to the inductance.
+            let turns = optional_model_param(&params, "n", "N");
             self.models.insert(
                 model_name.clone(),
                 format!(
-                    ".MODEL {} CORE (MS={} A={} K={} C={} ALPHA={} AREA={} LENGTH={} N={})",
+                    ".MODEL {} CORE (MS={} A={} K={} C={} ALPHA={} AREA={} LENGTH={}{})",
                     model_name, ms, a, k, c, alpha, area, length, turns
                 ),
             );

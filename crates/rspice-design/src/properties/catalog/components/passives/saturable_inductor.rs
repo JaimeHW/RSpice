@@ -116,11 +116,10 @@ impl PropertyCatalog {
         sheet.add(
             PropertyDefinition::new("n")
                 .with_display_name("Turns")
-                .with_description(
-                    "Winding turns count; when omitted the turns are fitted to the inductance",
-                )
-                .with_type(PropertyType::Number)
-                .with_default(PropertyValue::number(100.0))
+                .with_description("Winding turns; left empty, as many as give the inductance")
+                .with_type(PropertyType::Expression)
+                .with_default(PropertyValue::expression(""))
+                .with_default_hint("fitted to the inductance")
                 .with_order(32)
                 .with_category("Geometry"),
         );
