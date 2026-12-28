@@ -379,3 +379,55 @@ fn closing_a_declared_bus_keeps_its_members_plotted() {
         );
     }
 }
+
+#[test]
+fn unticking_a_bit_or_bus_survives_redrawing_the_saved_lanes() {
+    use rspice_results_ui::waves::lanes::{BusView, EventLaneLayout, LaneKey, UserLaneBus};
+
+    let mut host = ResultsTestHost::default();
+    host.model.simulation.start_run().add_analysis(
+        crate::workbench::documents::result_document::test_fixtures::events_analysis(),
+    );
+    let run = host.model.simulation.active_run().unwrap();
+    let analysis = &run.analyses[0];
+    let names = lanes::EventNames::of(analysis, None).unwrap();
+    let source = crate::workbench::documents::result_document::create_document::source_reference(
+        run,
+        analysis,
+        digest(0x54),
+    )
+    .unwrap();
+    let both = ["D(addr[1])", "D(addr[0])"];
+    for (label, expanded) in [("addr[1:0]", false), ("addr[1:0]", true), ("RX", true)] {
+        let mut document = VisualizationDocument::new("Waves", vec![source.clone()]).unwrap();
+        let pane = document.panes()[0].id;
+        let mut layout = EventLaneLayout::default();
+        layout.buses.insert(
+            label.to_owned(),
+            BusView {
+                expanded,
+                ..BusView::default()
+            },
+        );
+        if label == "RX" {
+            layout.user_buses.push(UserLaneBus {
+                name: label.to_owned(),
+                members: both.map(str::to_owned).to_vec(),
+            });
+        }
+        for plotted in [&both[..], &both[..1], &both[..], &both[1..], &both[..], &[]] {
+            // The tick arrives while the last frame still shows the whole bus.
+            layout.order = vec![LaneKey::Bus(label.to_owned())];
+            let edits = lanes::lane_edits(&document, pane, &names, &layout, plotted);
+            document.transact(document.revision(), edits).unwrap();
+            let listed = lanes::plotted_history_nets(&document, pane, &names).unwrap_or_default();
+            assert_eq!(
+                listed,
+                plotted.iter().map(|net| (*net).to_owned()).collect()
+            );
+            layout = lanes::projected_layout(&document, pane, &names, None);
+            assert_eq!(layout.bus_view(label).expanded, expanded);
+            assert!(lanes::lane_edits(&document, pane, &names, &layout, plotted).is_empty());
+        }
+    }
+}

@@ -142,6 +142,23 @@ impl EventNames {
             .iter()
             .any(|(declared, columns)| declared == label && columns == members)
     }
+
+    /// What each bus row would plot. A saved bus definition also holds
+    /// radix, expansion and value names while its row is off the plot.
+    fn bus_members<'a>(
+        &'a self,
+        buses: impl Iterator<Item = &'a UserBus>,
+    ) -> HashMap<&'a str, &'a [String]> {
+        self.buses
+            .iter()
+            .map(|(label, members)| (label.as_str(), members.as_slice()))
+            .chain(
+                buses
+                    .filter(|bus| !bus.nets.is_empty())
+                    .map(|bus| (bus.name.as_str(), bus.nets.as_slice())),
+            )
+            .collect()
+    }
 }
 
 /// The column a document trace was provisioned from.
@@ -228,7 +245,7 @@ pub(in crate::workbench::documents::result_document) fn projected_layout(
 }
 
 /// The history-only nets the document has on `pane`: those its order lists
-/// and the members of the buses it groups or orders. `None` while the pane
+/// and the members of the buses in that order. `None` while the pane
 /// records no lanes at all, when the reader's own choice stands.
 pub(in crate::workbench::documents::result_document) fn plotted_history_nets(
     document: &VisualizationDocument,
@@ -244,22 +261,18 @@ pub(in crate::workbench::documents::result_document) fn plotted_history_nets(
     if order.is_empty() && buses.is_empty() {
         return None;
     }
-    let mut plotted: HashSet<String> = buses
-        .iter()
-        .flat_map(|bus| bus.nets.iter().cloned())
-        .collect();
+    let members = names.bus_members(buses.into_iter());
+    let mut plotted = HashSet::new();
     for lane in order {
         match lane {
             EventLaneRef::Net { name } => {
                 plotted.insert(name.clone());
             }
-            EventLaneRef::Bus { name } => plotted.extend(
-                names
-                    .buses
-                    .iter()
-                    .filter(|(label, _)| label == name)
-                    .flat_map(|(_, members)| members.iter().cloned()),
-            ),
+            EventLaneRef::Bus { name } => {
+                if let Some(nets) = members.get(name.as_str()) {
+                    plotted.extend(nets.iter().cloned());
+                }
+            }
             EventLaneRef::Trace { .. } => {}
         }
     }
@@ -361,16 +374,7 @@ pub(in crate::workbench::documents::result_document) fn lane_edits(
             name: gone.name.clone(),
         });
     }
-    let grouped: HashSet<String> = desired
-        .iter()
-        .flat_map(|bus| bus.nets.iter().cloned())
-        .collect();
-    for wanted in desired {
-        if !held.iter().any(|held| **held == wanted) {
-            edits.push(DocumentEdit::DefineUserBus(wanted));
-        }
-    }
-
+    let members = names.bus_members(desired.iter());
     let mut order: Vec<EventLaneRef> = layout
         .order
         .iter()
@@ -383,7 +387,16 @@ pub(in crate::workbench::documents::result_document) fn lane_edits(
             LaneKey::Signal(signal) => trace_of(signal)
                 .filter(|trace| logic.contains(&trace.id))
                 .map(|trace| EventLaneRef::Trace { trace_id: trace.id }),
-            LaneKey::Bus(name) => Some(EventLaneRef::Bus { name: name.clone() }),
+            // The browser may have unticked a bit since the last draw.
+            // A stale bus row would plot it again on the next projection.
+            // Keep the remaining bits as individual rows below.
+            LaneKey::Bus(name) => members
+                .get(name.as_str())
+                .is_none_or(|nets| {
+                    nets.iter()
+                        .all(|net| !history_only(net) || on_plot.contains(net.as_str()))
+                })
+                .then(|| EventLaneRef::Bus { name: name.clone() }),
         })
         .collect();
     // A net ticked since the lanes were last drawn has no row yet. It is
@@ -395,11 +408,10 @@ pub(in crate::workbench::documents::result_document) fn lane_edits(
         .flat_map(|lane| -> Vec<&str> {
             match lane {
                 EventLaneRef::Net { name } => vec![name.as_str()],
-                EventLaneRef::Bus { name } => names
-                    .buses
-                    .iter()
-                    .filter(|(label, _)| label == name)
-                    .flat_map(|(_, members)| members.iter().map(String::as_str))
+                EventLaneRef::Bus { name } => members
+                    .get(name.as_str())
+                    .into_iter()
+                    .flat_map(|nets| nets.iter().map(String::as_str))
                     .collect(),
                 EventLaneRef::Trace { .. } => Vec::new(),
             }
@@ -407,14 +419,17 @@ pub(in crate::workbench::documents::result_document) fn lane_edits(
         .collect();
     let unlisted: Vec<EventLaneRef> = plotted
         .iter()
-        .filter(|name| {
-            name.starts_with("D(") && !in_rows.contains(**name) && !grouped.contains(**name)
-        })
+        .filter(|name| name.starts_with("D(") && !in_rows.contains(**name))
         .map(|name| EventLaneRef::Net {
             name: (*name).to_owned(),
         })
         .collect();
     order.extend(unlisted);
+    for wanted in desired {
+        if !held.iter().any(|held| **held == wanted) {
+            edits.push(DocumentEdit::DefineUserBus(wanted));
+        }
+    }
     // A plotted real net is a step trace, in no row, and is listed after
     // the rows so the document still knows it is on the pane.
     order.extend(
