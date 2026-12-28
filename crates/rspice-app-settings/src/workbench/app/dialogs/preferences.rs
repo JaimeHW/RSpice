@@ -88,6 +88,12 @@ impl PreferencesDialogs<'_> {
         self.workbench.prompt(text);
     }
 
+    /// Say that what the gesture asked for was refused, and why: raised as
+    /// a warning notice, not put on the status bar.
+    fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.workbench.prompt_warning(text);
+    }
+
     /// Record an event in the Console, as
     /// [`AppState::record`](crate::workbench::app_state::AppState::record) does.
     fn record(&mut self, severity: LogSeverity, source: LogSource, text: impl Into<String>) -> u64 {
@@ -336,7 +342,7 @@ impl PreferencesDialogs<'_> {
             SETTINGS_FILE,
             MAX_SETTINGS_FILE_BYTES,
         ) {
-            self.prompt(refusal);
+            self.prompt_warning(refusal);
         }
     }
 

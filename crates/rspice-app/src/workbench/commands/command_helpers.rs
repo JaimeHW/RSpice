@@ -374,7 +374,7 @@ pub(in crate::workbench) fn carry_out_code_hand_off(app: &mut RSpiceApp, hand_of
                 )
             {
                 app.state
-                    .prompt(format!("Net {net} is not on {} any more.", schematic.cell));
+                    .prompt_warning(format!("Net {net} is not on {} any more.", schematic.cell));
             }
         }
         CodeHandOff::ShowDirectiveNote {
@@ -420,7 +420,7 @@ fn open_cell_instance(
     // The schematic that holds the instance comes to the front in
     // Design, and only then is the instance selected and centred: its
     // id names an instance in that schematic and nowhere else. A
-    // schematic that cannot be opened has said why on the status bar.
+    // schematic that cannot be opened has said why in a notice.
     app.state.open_workspace_view(usage.schematic.clone());
     if app.state.model.workspace.content.active_view == usage.schematic {
         // A line generated before the instance was deleted still
@@ -443,7 +443,7 @@ fn open_cell_instance(
             );
         } else {
             activate_workspace(app, Workspace::Design);
-            app.state.prompt(format!(
+            app.state.prompt_warning(format!(
                 "{} is not on {} any more.",
                 usage.instance, usage.schematic.cell
             ));
@@ -633,7 +633,7 @@ pub(in crate::workbench) fn import_foreign_schematic(
             )
         {
             app.state
-                .prompt(format!("The schematic cannot be imported: {refusal}."));
+                .prompt_warning(format!("The schematic cannot be imported: {refusal}."));
         }
     }
 }

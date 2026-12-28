@@ -13,7 +13,7 @@ impl AppState {
     /// picks, as a job the status bar shows.
     pub(crate) fn pack_project_with_results(&mut self) {
         if self.platform.project_pack.is_some() {
-            self.prompt("A pack is being written or opened already.");
+            self.prompt_warning("A pack is being written or opened already.");
             return;
         }
         let Some(project) = self
@@ -22,7 +22,7 @@ impl AppState {
             .canonical_native_path()
             .map(Path::to_path_buf)
         else {
-            self.prompt(
+            self.prompt_warning(
                 "Save the project first: a pack holds the project file and the results beside it.",
             );
             return;

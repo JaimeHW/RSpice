@@ -180,7 +180,7 @@ impl AppState {
             || self.code.held_source_save.is_some()
             || self.shell.project_save.is_some()
         {
-            self.prompt(
+            self.prompt_warning(
                 self.workbench
                     .messages()
                     .text(MessageId::NetlistSaveInProgress),
@@ -299,7 +299,7 @@ impl AppState {
                     false
                 }
                 Some(_) => {
-                    self.prompt(
+                    self.prompt_warning(
                         self.workbench
                             .messages()
                             .text(MessageId::NetlistSaveInProgress),
@@ -407,17 +407,16 @@ impl AppState {
                     &mut code.netlist_open_documents,
                     *id,
                 );
-                let notice = match deck_files::remove_deck(
+                let removed = deck_files::remove_deck(
                     &mut self.model,
                     &mut code.netlist,
                     &mut code.netlist_open_documents,
                     *id,
                     messages,
-                ) {
-                    Ok(name) => messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)]),
-                    Err(why) => why,
-                };
-                self.prompt(notice);
+                );
+                let _ = self.workbench.report(removed.map(|name| {
+                    messages.format(MessageId::NetlistDeckRemoved, &[("name", &name)])
+                }));
                 true
             }
         }

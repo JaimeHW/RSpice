@@ -67,7 +67,7 @@ pub(crate) fn dispatch_file_menu_action(
             #[cfg(not(target_arch = "wasm32"))]
             state.pack_project_with_results();
             #[cfg(target_arch = "wasm32")]
-            state.prompt(
+            state.prompt_warning(
                 "Pack with results needs RSpice for desktop: the browser keeps no results folder.",
             );
         }

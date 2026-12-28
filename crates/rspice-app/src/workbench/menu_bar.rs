@@ -18,6 +18,6 @@ use crate::workbench::app_state::AppState;
 pub(crate) fn open_dataset_export_picker(state: &mut AppState) {
     match waveform_export::dataset_export_picker(state.results_reads()) {
         Ok(picker) => state.results.dataset_export = Some(picker),
-        Err(message) => state.prompt(message),
+        Err(message) => state.prompt_warning(message),
     }
 }

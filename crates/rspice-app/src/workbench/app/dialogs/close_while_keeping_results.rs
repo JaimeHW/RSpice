@@ -74,7 +74,7 @@ impl RSpiceApp {
         {
             self.state.shell.exit_once_run_stops = false;
             self.state
-                .prompt(format!("The run was not stopped: {error}."));
+                .prompt_warning(format!("The run was not stopped: {error}."));
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }

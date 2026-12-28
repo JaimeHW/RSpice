@@ -206,7 +206,7 @@ pub fn open_hardcopy_workflow(parts: &mut HardcopyParts<'_>, workflow: HardcopyW
         Err(error) => {
             parts
                 .workbench
-                .prompt(format!("{} is unavailable: {error}.", workflow.title()));
+                .prompt_warning(format!("{} is unavailable: {error}.", workflow.title()));
             return;
         }
     };

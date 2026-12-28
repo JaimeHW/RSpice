@@ -160,7 +160,7 @@ pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
             Err(reason) => match committed {
                 Some(committed) => committed.refused(ui, reason),
                 None if logo => panel.model.report_failure("Logo not used", reason),
-                None => panel.workbench.prompt(reason),
+                None => panel.workbench.prompt_warning(reason),
             },
         }
     }

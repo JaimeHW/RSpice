@@ -210,7 +210,7 @@ impl RSpiceApp {
             // The save path has already recorded why the save did not
             // complete; this answers only for the action that waited on it.
             if event.failure_message().is_some() {
-                self.state.prompt(
+                self.state.prompt_warning(
                     "The pending action did not continue because the project was not saved.",
                 );
             }

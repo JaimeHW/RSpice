@@ -101,7 +101,7 @@ impl AppState {
         dialog: &NewProjectDialogState,
     ) -> Result<(), String> {
         if let Err(refusal) = dialog.creatable() {
-            self.prompt(format!("New project not created. {refusal}"));
+            self.prompt_warning(format!("New project not created. {refusal}"));
             return Err(refusal);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -111,7 +111,7 @@ impl AppState {
         {
             Ok(place) => place,
             Err(refusal) => {
-                self.prompt(format!("New project not created. {refusal}"));
+                self.prompt_warning(format!("New project not created. {refusal}"));
                 return Err(refusal);
             }
         };
@@ -742,7 +742,7 @@ fn close_project_discard(state: &mut AppState, destination: ProjectCloseDestinat
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Err(error) = project_lifecycle::keep_results_before_leaving(state) {
-        state.prompt(format!(
+        state.prompt_warning(format!(
             "The project stays open because its latest results could not be written: {error}"
         ));
         return false;
@@ -1214,7 +1214,7 @@ impl AppState {
                 .workbench
                 .messages()
                 .text(rspice_app_workbench::workbench::localization::MessageId::NetlistRevertProjectWithEditedFiles);
-            self.prompt(refusal);
+            self.prompt_warning(refusal);
             return false;
         }
         match rspice_app_services::workbench::lifecycle::project_lifecycle::prepare_revert_active_document(self) {
@@ -1320,7 +1320,7 @@ impl AppState {
             || self.code.held_source_save.is_some()
         {
             let message = ProjectLifecycleError::TransactionInProgress.to_string();
-            self.prompt(message.clone());
+            self.prompt_warning(message.clone());
             return SaveRequestOutcome::Failed(message);
         }
         // Text the inspector refuses stays in its field, and everything else
@@ -1622,7 +1622,7 @@ impl AppState {
     pub(crate) fn save_project_as(&mut self) -> bool {
         let _ = self.commit_inline_component_edit();
         if let Some(message) = project_workflow::live_mirror_save_block(&self.model, true) {
-            self.prompt(message);
+            self.prompt_warning(message);
             return false;
         }
         let default_name =
@@ -1683,7 +1683,7 @@ impl AppState {
     pub(crate) fn save_project_copy(&mut self) -> bool {
         let _ = self.commit_inline_component_edit();
         if let Some(message) = project_workflow::live_mirror_save_block(&self.model, true) {
-            self.prompt(message);
+            self.prompt_warning(message);
             return false;
         }
 
@@ -2135,7 +2135,7 @@ fn open_example(state: &mut AppState, name: &str) {
     if let Some(example) = EXAMPLES.into_iter().find(|example| example.name == name)
         && let Err(error) = create_example_project(state, example)
     {
-        state.prompt(error);
+        state.prompt_warning(error);
     }
 }
 
@@ -2156,7 +2156,7 @@ pub(crate) fn request_example(state: &mut AppState, example: Example) {
         .is_dirty(&state.model.workspace.content.configuration_sets)
     {
         show_configuration_page(state);
-        state.prompt("Apply or discard the configuration edits before opening an example.");
+        state.prompt_warning("Apply or discard the configuration edits before opening an example.");
         return;
     }
     let unsaved =

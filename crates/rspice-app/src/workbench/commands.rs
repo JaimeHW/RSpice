@@ -268,7 +268,7 @@ impl ShellCommand {
                 Some(spec) if app.command_key_enabled(spec.key) => {
                     app.execute_command_key(spec.key);
                 }
-                Some(spec) => app.state.prompt(format!(
+                Some(spec) => app.state.prompt_warning(format!(
                     "{} cannot run here, so it was not repeated.",
                     spec.label
                 )),

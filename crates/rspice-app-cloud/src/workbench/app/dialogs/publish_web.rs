@@ -495,9 +495,9 @@ fn submit_publish(
     let imported_models_acknowledged = parts.dialog.imported_models_acknowledged;
     let imported_model_sources = imported_model_source_count(parts.model, include_netlist);
     if imported_model_sources > 0 && !imported_models_acknowledged {
-        parts
-            .workbench
-            .prompt("Publish stopped: confirm that imported model source text may be uploaded.");
+        parts.workbench.prompt_warning(
+            "Publish stopped: confirm that imported model source text may be uploaded.",
+        );
         return;
     }
     let dialog = &*parts.dialog;

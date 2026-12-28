@@ -64,7 +64,7 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
                     diagnostic_id,
                 )
             {
-                app.state.prompt(error);
+                app.state.prompt_warning(error);
             }
         }
         DiagnosticRoute::CodeDocument {
@@ -90,7 +90,7 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
                     (include.as_deref(), line, column),
                 )
             {
-                state.prompt(error);
+                state.prompt_warning(error);
             }
         }
         DiagnosticRoute::Repair(remediation) => apply_remediation(app, remediation),
@@ -175,13 +175,13 @@ fn update_symbol_pins(app: &mut RSpiceApp, symbol: &CellViewRef) {
         return;
     }
     let facts = state.slot_facts();
-    let said = rspice_app_design::workbench::app::actions::workspace::symbol_document::update_active_symbol_pins_and_check(
+    let updated = rspice_app_design::workbench::app::actions::workspace::symbol_document::update_active_symbol_pins_and_check(
         &mut state.design.symbol,
         &mut state.model,
         &mut state.workbench,
         facts,
     );
-    state.prompt(said);
+    let _ = state.workbench.report(updated);
 }
 
 /// Open `cell_view` on the sheet of the part `component_id` and mark its
@@ -207,7 +207,8 @@ fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_i
         .iter()
         .find(|component| component.id == component_id)
     else {
-        app.state.prompt("That part is no longer in the drawing.");
+        app.state
+            .prompt_warning("That part is no longer in the drawing.");
         return;
     };
     let part = if component.name.trim().is_empty() {
@@ -222,7 +223,9 @@ fn mark_pin_no_connect(app: &mut RSpiceApp, cell_view: &CellViewRef, component_i
     }) {
         format!("Marked pin {part}.{pin} no-connect.")
     } else {
-        format!("{} is read-only.", cell_view.display_path())
+        let refusal = format!("{} is read-only.", cell_view.display_path());
+        app.state.prompt_warning(refusal);
+        return;
     };
     app.state.prompt(notice);
 }
@@ -331,7 +334,8 @@ fn open_code_document(
     let messages = app.state.workbench.messages();
     let said = |id| messages.format(id, &[("file", logical_path)]);
     let Some(owner) = owner else {
-        app.state.prompt(said(MessageId::ProblemRouteSourceGone));
+        app.state
+            .prompt_warning(said(MessageId::ProblemRouteSourceGone));
         return;
     };
     match &owner {
@@ -340,7 +344,8 @@ fn open_code_document(
             app.execute_command_key(ShellCommand::OpenWorkspace(Workspace::Design).key());
         }
         ProjectSourceOwner::ProjectWide => {
-            app.state.prompt(said(MessageId::ProblemRouteNoEditor));
+            app.state
+                .prompt_warning(said(MessageId::ProblemRouteNoEditor));
             return;
         }
     }
@@ -368,7 +373,7 @@ fn open_code_document(
     .is_none()
     {
         app.state
-            .prompt(said(MessageId::ProblemRouteSourceReplaced));
+            .prompt_warning(said(MessageId::ProblemRouteSourceReplaced));
         return;
     }
     if let Some(line) = line {
@@ -441,11 +446,11 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
         // it: the choice is dropped as a step of the test's own Undo, the
         // reader is told so, and the page the choices are made on opens.
         PreflightRemediation::DropTestStimulus { source } => {
-            let said = app.state.model.clear_test_choice(&source).map_or_else(
-                |refusal| refusal,
-                |done| format!("{done} Undo brings the choice back."),
-            );
-            app.state.prompt(said);
+            let cleared = app.state.model.clear_test_choice(&source);
+            let _ = app
+                .state
+                .workbench
+                .report(cleared.map(|done| format!("{done} Undo brings the choice back.")));
             app.execute_command_key(SimulateCommand::Page(SimulationPage::Excitations).key());
         }
         PreflightRemediation::NetlistSource { line } => {
@@ -474,7 +479,7 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
                     .workbench
                     .messages()
                     .text(MessageId::ProblemRouteNoGeneratedNetlist);
-                app.state.prompt(notice);
+                app.state.prompt_warning(notice);
             }
             // The parser numbers the deck from 1 and the buffer indexes it
             // from 0, so a line that survived from the failure is converted
@@ -490,7 +495,7 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
                 None,
                 cursor,
             ) {
-                app.state.prompt(error);
+                app.state.prompt_warning(error);
             }
         }
         PreflightRemediation::RuleSetup => app.execute_command_key(DesignCommand::RuleSetup.key()),
@@ -558,7 +563,7 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
                             ("object", object.name()),
                         ],
                     );
-                    app.state.prompt(refusal);
+                    app.state.prompt_warning(refusal);
                 }
             }
         }
@@ -616,7 +621,7 @@ fn open_analysis(
                 .workbench
                 .messages()
                 .text(MessageId::ProblemRouteAnalysisGone);
-            app.state.prompt(refusal);
+            app.state.prompt_warning(refusal);
         }
     }
     app.execute_command_key(SimulateCommand::Page(SimulationPage::Analyses).key());
@@ -662,7 +667,7 @@ pub(crate) fn open_in_verify(
             &check,
         )
     {
-        app.state.prompt(problem);
+        app.state.prompt_warning(problem);
     }
     if let Some(measurement) = measurement {
         let row = app
@@ -683,7 +688,7 @@ pub(crate) fn open_in_verify(
                     MessageId::ProblemRouteNoSpecification,
                     &[("measurement", &measurement)],
                 );
-                app.state.prompt(refusal);
+                app.state.prompt_warning(refusal);
             }
             Some(Some(row)) => app.state.simulate.selected_specification = Some(row),
             None => app.state.simulate.selected_specification = Some(measurement),

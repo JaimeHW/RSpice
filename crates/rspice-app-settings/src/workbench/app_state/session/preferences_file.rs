@@ -740,7 +740,7 @@ impl PreferencesFileParts<'_> {
             // Show file is greyed saying so; this is the shortcut's way here.
             let Some(folder) = self.file.folder() else {
                 self.workbench
-                    .prompt("Preferences are not kept in a file on this machine.");
+                    .prompt_warning("Preferences are not kept in a file on this machine.");
                 return;
             };
             if let Err(error) = show_folder(&folder) {

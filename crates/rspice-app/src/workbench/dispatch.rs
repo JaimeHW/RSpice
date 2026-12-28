@@ -626,7 +626,7 @@ impl RSpiceApp {
                 if let Err(refusal) =
                     (state.project).open_copy_builtin_model_dialog(&state.model, registry_name)
                 {
-                    state.workbench.prompt(refusal);
+                    state.workbench.prompt_warning(refusal);
                 }
             },
         );
@@ -929,7 +929,7 @@ pub(crate) fn open_task_deck(
             ("reason", rspice_app_state::state::absent_deck_reason()),
         ],
     );
-    state.prompt(text);
+    state.prompt_warning(text);
     false
 }
 
