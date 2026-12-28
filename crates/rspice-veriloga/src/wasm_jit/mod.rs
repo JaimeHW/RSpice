@@ -3409,6 +3409,50 @@ endmodule
     }
 
     #[test]
+    fn wasm_function_array_arguments_copy_in_and_out() {
+        use super::abi::FRAME_RESULT_OFFSET;
+        let source = r#"
+module arrays(p, n);
+ inout p, n; electrical p, n;
+ real c[0:2], moved[2:0], unused; integer k;
+ analog function real poly; input a, x; real a[0:2], x; integer i;
+  for (i = 2; i >= 0; i = i - 1) poly = poly * x + a[i];
+ endfunction
+ analog function real turn; input a; output b; real a[0:2], b[0:2];
+  begin b[0] = a[1]; b[1] = a[2]; b[2] = a[0]; end
+ endfunction
+ analog function real entry; input t, i; real t[0:2]; integer i; entry = t[i]; endfunction
+ analog begin
+  c[0] = V(p, n); c[1] = 2; c[2] = 3; k = V(p, n) > 1 ? 2 : 0;
+  unused = turn(c, moved);
+  I(p, n) <+ poly(moved, V(p, n)) + 10 * entry(c, k);
+ end
+endmodule
+"#;
+        for postfix in [false, true] {
+            let mut harness = FusedKernelHarness::for_source_with_plan(source, "arrays", postfix);
+            harness.reset();
+            let value = harness.stamp_value_export(0);
+            let jacobian = harness.jacobian_export(0, 0);
+            for (x, picked, slope) in [(0.5, 0.5, 10.0), (2.0, 3.0, 0.0)] {
+                harness.write_f64(FusedKernelHarness::VOLTAGES as usize, x);
+                harness.call_assignments();
+                harness.call_prelude();
+                assert_eq!(harness.call(&value), 0);
+                assert_eq!(
+                    harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                    2.0 + 3.0 * x + x * x * x + 10.0 * picked
+                );
+                assert_eq!(harness.call(&jacobian), 0);
+                assert_eq!(
+                    harness.read_f64(FRAME_RESULT_OFFSET as usize),
+                    3.0 + 3.0 * x * x + slope
+                );
+            }
+        }
+    }
+
+    #[test]
     fn static_dae_wasm_edges_preserve_trajectories_and_algebraic_paths() {
         use super::abi::FRAME_RESULT_OFFSET;
         use crate::vm::VerilogAEvaluationMode as Mode;

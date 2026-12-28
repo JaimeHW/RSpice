@@ -94,6 +94,61 @@ endmodule"#,
     }
 }
 
+/// A polynomial that takes its coefficients as an array: with 1k in series,
+/// 1 - v = v + 2 v^2 gives v = (sqrt(3) - 1) / 2 and a total conductance of
+/// 2 sqrt(3) mS. Its charge and its noise pass arrays too, one of them set by
+/// digital code.
+#[test]
+fn array_arguments_match_hand_analysis_in_dc_ac_and_noise() {
+    let model = Model::new(
+        r#"`include "disciplines.vams"
+module poly_load(p, n); inout p, n; electrical p, n;
+    real c[0:2], q[0:2]; parameter real s[0:2] = '{1e-20, 0, 1e-20};
+    analog function real poly; input a, x; real a[0:2], x; integer i;
+        for (i = 2; i >= 0; i = i - 1) poly = poly * x + a[i];
+    endfunction
+    initial begin q[0] = 0; q[1] = 1e-9; q[2] = 2e-9; end
+    analog begin
+        c[0] = 0; c[1] = 1m; c[2] = 2m;
+        I(p, n) <+ poly(c, V(p, n)) + ddt(poly(q, V(p, n)));
+        I(p, n) <+ white_noise(poly(s, V(p, n)), "poly");
+    end
+endmodule"#,
+    );
+    let deck = netlist(
+        &model,
+        "V1 in 0 dc 1 ac 1\nR1 in a 1k\nX1 a 0 poly_load\n.op\n",
+    );
+    let voltage = (3_f64.sqrt() - 1.0) / 2.0;
+    let conductance = 2e-3 * 3_f64.sqrt();
+    let capacitance = 1e-9 * (1.0 + 4.0 * voltage);
+    let engine = Engine::default();
+    let point = engine.run_dc_op(&deck).unwrap();
+    let found = point.try_voltage_named("a").unwrap();
+    assert!((found - voltage).abs() < 1e-9, "DC: {found} for {voltage}");
+    let frequencies = [1.0, 1e6];
+    for (gain, frequency) in ac(&deck, &frequencies, "a").iter().zip(frequencies) {
+        let expected = 1e-3 / Complex64::new(conductance, 2.0 * PI * frequency * capacitance);
+        assert!(
+            (gain - expected).norm() < 1e-8,
+            "at {frequency} Hz: {gain} for {expected}"
+        );
+    }
+    let node = engine
+        .build_circuit(&deck)
+        .unwrap()
+        .get_node_by_name("a")
+        .unwrap();
+    let noise = engine.run_noise(&deck, node, &[1.0], 300.15).unwrap();
+    let thermal = 4.0 * rspice_core::constants::K_BOLTZMANN * 300.15 * 1e-3;
+    let expected = (thermal + 1e-20 * (1.0 + voltage * voltage)) / conductance.powi(2);
+    let found = noise[0].output_noise_density;
+    assert!(
+        (found / expected - 1.0).abs() < 1e-6,
+        "output noise: {found} for {expected}"
+    );
+}
+
 /// The textbook RC ladder, one section per pass of a genvar loop with `ddt`
 /// in its body, against the same ladder in R and C and against its ABCD
 /// closed form.

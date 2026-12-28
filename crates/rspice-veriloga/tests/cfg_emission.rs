@@ -1400,6 +1400,36 @@ endmodule
 "#,
         ),
         (
+            "function array arguments",
+            r#"
+module arrays(p, n);
+    inout p, n;
+    electrical p, n;
+    real gains[0:3], c[0:2], moved[2:0], unused;
+    integer k;
+    analog function real poly;
+        input a, x; real a[0:2], x; integer i;
+        for (i = 2; i >= 0; i = i - 1) poly = poly * x + a[i];
+    endfunction
+    analog function real turn;
+        input a; output b; inout s; real a[0:2], b[0:2], s[0:0];
+        begin b[0] = a[1]; b[1] = a[2]; b[2] = a[0]; s[0] = s[0] + a[0]; end
+    endfunction
+    analog function real entry;
+        input t, i; real t[0:3]; integer i;
+        entry = t[i];
+    endfunction
+    analog begin
+        gains = '{1.0e-3, 2.0e-3, 4.0e-3, 8.0e-3};
+        c[0] = V(p, n); c[1] = 2.0; c[2] = 3.0 * V(p, n);
+        k = V(p, n) > 0.2 ? 3 : 1;
+        unused = turn(c, moved, '{c[1]});
+        I(p, n) <+ entry(gains, k) * poly(moved, V(p, n)) + 1.0e-3 * c[1];
+    end
+endmodule
+"#,
+        ),
+        (
             "internal node",
             r#"
 module series(p, n);
