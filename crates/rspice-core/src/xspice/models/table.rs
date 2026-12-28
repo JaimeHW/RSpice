@@ -976,7 +976,16 @@ fn table_order(ctx: &CmContext) -> CmResult<usize> {
     if !order.is_finite() || (order.round() - order).abs() > 1.0e-12 {
         return Err(invalid_table_param("order", "must be a finite integer"));
     }
-    Ok(order.round().max(2.0) as usize)
+    let order = order.round().max(2.0) as usize;
+    // Every ENO grid check first computes 2 * order - 2. Reject an
+    // unaddressable window before computing it or opening the table.
+    if order > usize::MAX / 2 {
+        return Err(invalid_table_param(
+            "order",
+            "interpolation window is too large",
+        ));
+    }
+    Ok(order)
 }
 
 fn table_scale_param(ctx: &CmContext, name: &str) -> CmResult<Value> {
@@ -2399,6 +2408,22 @@ mod tests {
         assert!(fast.derivative.is_finite());
         assert_eq!(fast.value, expected.value);
         assert_eq!(fast.derivative, expected.derivative);
+    }
+
+    #[test]
+    fn table_order_rejects_unaddressable_windows_before_grid_checks() {
+        let mut ctx = CmContext::new();
+        for order in [(usize::MAX / 2 + 1) as Value, 1e30, Value::MAX] {
+            ctx.set_param("order", order);
+            for model in [&Table2D as &dyn CodeModel, &Table3D] {
+                let error = model.init(&mut ctx).unwrap_err();
+                assert!(matches!(error, CmError::InvalidParameter { name, .. } if name == "order"));
+            }
+        }
+        ctx.set_param("order", 1.0);
+        assert_eq!(table_order(&ctx).unwrap(), 2);
+        ctx.set_param("order", 3.0);
+        assert_eq!(table_order(&ctx).unwrap(), 3);
     }
 
     #[test]
