@@ -142,6 +142,15 @@ fn display_options_rows(
             _ => SchematicAnnotationVisibility::OperatingPoint,
         };
     }
+    if matches!(
+        draft.annotations,
+        SchematicAnnotationVisibility::OperatingPoint
+            | SchematicAnnotationVisibility::TransientVoltages
+    ) {
+        rows.derived(
+            "A net with no room beside it shows its voltage when you select it or point at it.",
+        );
+    }
 
     let back_annotation = rows.select(
         "Back-annotation",
