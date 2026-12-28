@@ -52,6 +52,10 @@ pub(crate) struct ShellState {
     /// its tab in front saying it is reading.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) opening_deck: Option<crate::workbench::session::deck_transactions::OpeningDeck>,
+    /// The form that asks what a schematic being imported leaves open.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) import_form:
+        Option<crate::workbench::workflows::foreign_schematic_workflow::question::ImportForm>,
     /// The comparison of the open deck's text, edited back, with the text it
     /// was last saved with.
     #[cfg(not(target_arch = "wasm32"))]

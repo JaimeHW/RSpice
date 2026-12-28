@@ -17,6 +17,7 @@
 
 use rspice_app_state::diagnostics::display_source_path;
 mod plan;
+pub(in crate::workbench) mod question;
 mod sheet;
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,7 @@ use rspice_design::schematic::document::SchematicDocument;
 use rspice_design_model::design_management::{DesignManagementCatalog, DrawingSheetTitleFieldId};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::design_variable_quantity::DesignVariableQuantity;
+use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_simulation_contract::run_set::RunSetState;
 use rspice_vocabulary::product::ModelSections;
 
@@ -44,9 +46,7 @@ use crate::workbench::app_state::AppState;
 use rspice_app_project::workbench::workflows::file_workflow::{
     SchematicLoadOrigin, cell_name_from_file,
 };
-use rspice_app_services::io::native_window::{
-    FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel,
-};
+use rspice_app_services::io::native_window::FileDialog;
 use rspice_app_services::workbench::slots::platform::foreign_import_refusal_in;
 use rspice_app_state::diagnostics::{LogSeverity, LogSource};
 use rspice_app_state::state::model_library::{ModelFileChoice, ModelLibraryManager, ModelSource};
@@ -55,6 +55,8 @@ use rspice_app_state::workbench::app_state::import_report::ImportRefusal;
 use rspice_app_state::workbench::app_state::model::definitions_on_sheet;
 
 use plan::{ForeignPlan, block_directive_cards, plan_from_cards};
+pub(crate) use question::ImportAnswer;
+use question::{ImportForm, ImportQuestion, ImportTopic};
 use sheet::{OwnSheet, StatedSheet, drawing_centre, sheet_for};
 
 /// The file-picker filter and the gesture's name, per source program.
@@ -66,7 +68,8 @@ const fn picker(tool: ForeignTool) -> (&'static str, &'static str, &'static str)
     }
 }
 
-/// Asks for a schematic file and imports it.
+/// Asks for a schematic file and imports it, asking first what the drawing
+/// leaves open.
 pub(crate) fn import_foreign_schematic_with_dialog(app: &mut RSpiceApp, tool: ForeignTool) {
     let (filter, extension, title) = picker(tool);
     let Some(path) = FileDialog::new()
@@ -77,48 +80,25 @@ pub(crate) fn import_foreign_schematic_with_dialog(app: &mut RSpiceApp, tool: Fo
     else {
         return;
     };
-    if let Err(error) = import_foreign_schematic_file(app, &path, tool, &mut ask_natively) {
+    if let Err(error) = import_or_ask(app, path, tool) {
         app.state.report_failure("Schematic not imported", error);
     }
 }
 
-/// Asks the plan question in a native dialog. Closing it keeps the plan the
-/// project runs, which changes nothing the reader has not agreed to.
-fn ask_natively(question: &PlanQuestion) -> PlanAnswer {
-    let replace = "Replace";
-    let answer = MessageDialog::new()
-        .set_level(MessageLevel::Info)
-        .set_title(&question.title)
-        .set_description(&question.description)
-        .set_buttons(MessageButtons::OkCancelCustom(
-            replace.to_owned(),
-            question.keep.clone(),
-        ))
-        .show();
-    match answer {
-        MessageDialogResult::Ok => PlanAnswer::Replace,
-        MessageDialogResult::Custom(label) if label == replace => PlanAnswer::Replace,
-        _ => PlanAnswer::Keep,
+/// Imports the schematic at `path`, or opens the form that asks what it
+/// leaves open, which imports it once it is answered.
+pub(crate) fn import_or_ask(
+    app: &mut RSpiceApp,
+    path: PathBuf,
+    tool: ForeignTool,
+) -> Result<(), String> {
+    let drawing = read_whole_drawing(app, &path, tool)?;
+    if drawing.questions.is_empty() {
+        join_project(app, &path, tool, drawing, &mut |_| ImportAnswer::Schematic)?;
+    } else {
+        app.state.shell.import_form = Some(ImportForm::new(path, tool, drawing.questions));
     }
-}
-
-/// What an import asks before the drawing's analyses replace the plan the
-/// project runs: what would be replaced, and the two ways to answer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PlanQuestion {
-    pub(crate) title: String,
-    pub(crate) description: String,
-    /// The label of the answer that keeps the active plan.
-    pub(crate) keep: String,
-}
-
-/// The answer to a [`PlanQuestion`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlanAnswer {
-    /// The drawing's analyses become the active plan.
-    Replace,
-    /// The active plan stays; the drawing's analyses are a plan beside it.
-    Keep,
+    Ok(())
 }
 
 /// The reason the import cannot run now, if any.
@@ -266,20 +246,53 @@ struct DirectiveBlock {
     cards: Vec<String>,
 }
 
+/// A schematic file read whole and what it brings worked out, with nothing of
+/// it in the project yet.
+struct WholeDrawing {
+    /// The file, as sentences name it.
+    source: String,
+    /// The library its cells join.
+    library: String,
+    tree: ImportedTree,
+    plan: ForeignPlan,
+    analyses: SimulationPlan,
+    models: DrawingModels,
+    /// The definitions of the drawing's own model files a part must name,
+    /// because the project looks in another file first.
+    definitions: Vec<OwnDefinition>,
+    notices: Vec<(ForeignNoticeSeverity, String)>,
+    /// The project's top cell draws nothing, so the project simulates the
+    /// drawing without being asked.
+    adopted: bool,
+    questions: Vec<ImportQuestion>,
+}
+
 /// Imports the schematic at `path` into the open project, or into a new one
 /// named after the file when none is open, and opens it,
 /// saying on the status line what came across and how much did not; when
 /// something did not, the Problems page opens on a row for each. Returns
 /// that sentence.
 ///
-/// When the project goes on simulating another design, `ask` is asked
-/// whether the drawing's analyses replace the active plan.
+/// `ask` answers what the drawing leaves open: which definition its parts use
+/// of a name that both it and the project define, and, when the project goes
+/// on simulating another design, whether its analyses become the active test.
 pub(crate) fn import_foreign_schematic_file(
     app: &mut RSpiceApp,
     path: &Path,
     tool: ForeignTool,
-    ask: &mut dyn FnMut(&PlanQuestion) -> PlanAnswer,
+    ask: &mut dyn FnMut(&ImportQuestion) -> ImportAnswer,
 ) -> Result<String, String> {
+    let drawing = read_whole_drawing(app, path, tool)?;
+    join_project(app, path, tool, drawing, ask)
+}
+
+/// Reads the schematic at `path` with every file it names, for the open
+/// project or for a new one named after the file when none is open.
+fn read_whole_drawing(
+    app: &mut RSpiceApp,
+    path: &Path,
+    tool: ForeignTool,
+) -> Result<WholeDrawing, String> {
     if let Some(refusal) = foreign_import_refusal(&app.state) {
         return Err(format!("The schematic cannot be imported: {refusal}."));
     }
@@ -362,7 +375,70 @@ pub(crate) fn import_foreign_schematic_file(
         &includes,
         &mut notices,
     );
-    read_own_definitions(&models, &mut tree, &mut notices);
+    let definitions = own_definitions(&models, &tree);
+    let mut analyses = SimulationPlan::empty();
+    for (card, draft) in &plan.analyses {
+        let id = rspice_vocabulary::product::AnalysisInstanceId::new();
+        let position = analyses.instances().len();
+        if let Err(error) = analyses.insert_draft_with_id(id, draft.clone(), true, position) {
+            notices.push((
+                ForeignNoticeSeverity::Refusal,
+                format!("`{}` could not join the test: {error}", card.text),
+            ));
+        }
+    }
+    let adopted = simulates_nothing(&app.state);
+    let mut questions = Vec::new();
+    questions.extend(definitions_question(&definitions));
+    if !adopted && !analyses.instances().is_empty() {
+        questions.push(active_test_question(app, &analyses));
+    }
+    Ok(WholeDrawing {
+        source,
+        library,
+        tree,
+        plan,
+        analyses,
+        models,
+        definitions,
+        notices,
+        adopted,
+        questions,
+    })
+}
+
+/// Makes a drawing part of the open project and opens it, `ask` answering
+/// each of its questions.
+fn join_project(
+    app: &mut RSpiceApp,
+    path: &Path,
+    tool: ForeignTool,
+    drawing: WholeDrawing,
+    ask: &mut dyn FnMut(&ImportQuestion) -> ImportAnswer,
+) -> Result<String, String> {
+    let WholeDrawing {
+        source,
+        library,
+        mut tree,
+        plan,
+        analyses,
+        models,
+        definitions,
+        mut notices,
+        adopted,
+        questions,
+    } = drawing;
+    let keeps_the_projects = questions
+        .iter()
+        .filter(|question| ask(question) == ImportAnswer::Project)
+        .map(|question| question.topic)
+        .collect::<Vec<_>>();
+    name_own_definitions(
+        &definitions,
+        keeps_the_projects.contains(&ImportTopic::Definitions),
+        &mut tree,
+        &mut notices,
+    );
     share_cells_of_the_project(&app.state, &library, &mut tree)?;
 
     let mut own_sheets = add_symbol_cells(&mut app.state, &library, &mut tree.cells)?;
@@ -391,20 +467,20 @@ pub(crate) fn import_foreign_schematic_file(
         tree.stated.title_block.as_ref(),
         &mut notices,
     );
-    let adopted = adopt_as_top_cell(&mut app.state, &reference);
+    if adopted {
+        let project = &mut app.state.model.workspace.content.project;
+        project.root_library.clone_from(&reference.library);
+        project.top_cell.clone_from(&reference.cell);
+        project.top_view.clone_from(&reference.view);
+    }
     let model_files = models.add_to(&mut app.state, &mut notices);
-    let asking = (!adopted).then(|| Asking {
-        title: format!("Import {} Schematic", tool.label()),
-        source: &source,
-        drawing: &reference,
-        ask,
-    });
     let (plan, replaced) = commit_plan(
         app,
         &reference.cell,
         &plan,
+        analyses,
         model_files,
-        asking,
+        adopted || !keeps_the_projects.contains(&ImportTopic::ActiveTest),
         &mut notices,
     );
     if !adopted {
@@ -1432,31 +1508,23 @@ fn spice_view(
     Ok(view)
 }
 
-/// A project whose top cell draws nothing simulates the imported cell; any
-/// other keeps its top cell until the plan question is answered. Says
-/// whether the project now simulates the imported cell.
-fn adopt_as_top_cell(state: &mut AppState, reference: &CellViewRef) -> bool {
+/// Whether the project's top cell draws nothing. The project then simulates
+/// the imported cell; any other keeps its top cell until the reader says
+/// which test runs.
+fn simulates_nothing(state: &AppState) -> bool {
     let content = &state.model.workspace.content;
-    let top_is_empty = state
-        .model
-        .workspace
-        .simulation_root_schematic(&content.active_view, &state.model.schematic)
-        .is_none_or(|schematic| schematic.design.document().components.is_empty());
-    if content.configuration_sets.active().is_none() && top_is_empty {
-        let project = &mut state.model.workspace.content.project;
-        project.root_library.clone_from(&reference.library);
-        project.top_cell.clone_from(&reference.cell);
-        project.top_view.clone_from(&reference.view);
-        true
-    } else {
-        false
-    }
+    content.configuration_sets.active().is_none()
+        && state
+            .model
+            .workspace
+            .simulation_root_schematic(&content.active_view, &state.model.schematic)
+            .is_none_or(|schematic| schematic.design.document().components.is_empty())
 }
 
-/// After the plan question, for a drawing the project did not adopt: a
-/// replaced plan simulates the imported cell, which becomes the project's
-/// top cell, as an ADE test runs the design it names; a kept one leaves the
-/// project on its design, and the log says how to simulate the import.
+/// For a drawing the project did not adopt: a replaced plan simulates the
+/// imported cell, which becomes the project's top cell, as an ADE test runs
+/// the design it names; a kept one leaves the project on its design, and the
+/// log says how to simulate the import.
 fn simulate_on_replace(
     state: &mut AppState,
     reference: &CellViewRef,
@@ -1676,17 +1744,27 @@ fn free_model_file_name(files: &ModelLibraryManager, wanted: &str) -> String {
         .expect("an unbounded suffix range finds a free name")
 }
 
-/// Has each part of the drawing name the drawing's own model file, where a
-/// file the project looks in before it defines the same name otherwise: the
-/// part runs as its drawing says, and every other part as it did. The files
-/// the part's own sheet names come before those of the other sheets. A part
-/// whose definition stands on its sheet or on the top one, or that reads its
-/// file through its cell, needs no name.
-fn read_own_definitions(
-    models: &DrawingModels,
-    tree: &mut ImportedTree,
-    notices: &mut Vec<(ForeignNoticeSeverity, String)>,
-) {
+/// A name a part of the drawing takes from a model file of the drawing's,
+/// where a file the project looks in before it defines the same name
+/// otherwise.
+struct OwnDefinition {
+    /// The part, by the place of its drawing in the tree, the top one first,
+    /// and its id there.
+    part: (usize, u64),
+    name: String,
+    /// The drawing's file, and the one the project looks in first.
+    own: String,
+    first: String,
+    /// The drawing itself names the first file too, for another of its sheets,
+    /// so there is nothing to ask.
+    both_the_drawings: bool,
+}
+
+/// Every part that has to name the model file its drawing takes a definition
+/// from. The files the part's own sheet names come before those of the other
+/// sheets. A part whose definition stands on its sheet or on the top one, or
+/// that reads its file through its cell, needs no name.
+fn own_definitions(models: &DrawingModels, tree: &ImportedTree) -> Vec<OwnDefinition> {
     let files = &models.files;
     let lookup = files.model_lookup(&models.choices, &ModelSections::chosen());
     let alike = |kind, name: &str, one: &ModelSource, other: &ModelSource| {
@@ -1701,21 +1779,23 @@ fn read_own_definitions(
         own.is_some() && own == text(other)
     };
     let on_top = definitions_on_sheet(&tree.document);
-    // The names defined twice, by the drawing's file and the project's.
-    let mut clashes = BTreeMap::<(String, String), BTreeSet<String>>::new();
     let blocks = tree
         .cells
-        .iter_mut()
-        .filter_map(|(_, block)| block.as_mut())
-        .map(|block| (&mut block.document, &block.files));
-    for (document, own_files) in std::iter::once((&mut tree.document, &tree.files)).chain(blocks) {
+        .iter()
+        .filter_map(|(_, block)| block.as_ref())
+        .map(|block| (&block.document, &block.files));
+    let mut definitions = Vec::new();
+    for (place, (document, own_files)) in std::iter::once((&tree.document, &tree.files))
+        .chain(blocks)
+        .enumerate()
+    {
         let on_sheet = definitions_on_sheet(document);
         let in_order = own_files
             .iter()
             .filter_map(|path| models.names.get(path))
             .chain(models.choices.iter().map(|choice| &choice.file))
             .collect::<Vec<_>>();
-        for component in &mut document.components {
+        for component in &document.components {
             let through_its_cell = component
                 .library_cell
                 .as_ref()
@@ -1733,42 +1813,125 @@ fn read_own_definitions(
                 let own = own.found?;
                 (own.name().eq_ignore_ascii_case(file)).then_some((kind, own))
             });
-            let run = lookup
+            let first = lookup
                 .find_as(definition.named_as, &definition.name, None)
                 .1
                 .found;
-            let (Some((kind, own)), Some(run)) = (own, run) else {
+            let (Some((kind, own)), Some(first)) = (own, first) else {
                 continue;
             };
-            if own == run || alike(kind, &definition.name, &own, &run) {
-                continue;
+            if own != first && !alike(kind, &definition.name, &own, &first) {
+                definitions.push(OwnDefinition {
+                    part: (place, component.id),
+                    both_the_drawings: in_order
+                        .iter()
+                        .any(|file| file.eq_ignore_ascii_case(first.name())),
+                    name: definition.name,
+                    own: own.name().to_owned(),
+                    first: first.name().to_owned(),
+                });
             }
-            match set_parameter_value(&component.params, "model_library", own.name()) {
-                Ok(params) => component.params = params,
-                Err(error) => {
-                    notices.push((
-                        ForeignNoticeSeverity::Refusal,
-                        format!(
-                            "{} cannot name the model file \u{201c}{}\u{201d}: {error}",
-                            component.name,
-                            own.name()
-                        ),
-                    ));
-                    continue;
-                }
-            }
-            clashes
-                .entry((own.name().to_owned(), run.name().to_owned()))
-                .or_default()
-                .insert(definition.name);
         }
     }
-    for ((own, run), names) in clashes {
+    definitions
+}
+
+/// The names of `definitions` by the two files that define each.
+fn names_by_files<'a>(
+    definitions: impl Iterator<Item = &'a OwnDefinition>,
+) -> impl Iterator<Item = (&'a str, &'a str, String)> {
+    let mut pairs = BTreeMap::<(&str, &str), BTreeSet<&str>>::new();
+    for definition in definitions {
+        pairs
+            .entry((&definition.own, &definition.first))
+            .or_default()
+            .insert(&definition.name);
+    }
+    pairs.into_iter().map(|((own, first), names)| {
         let names = names.into_iter().collect::<Vec<_>>().join(", ");
+        (own, first, names)
+    })
+}
+
+/// Which definition the drawing's parts use, of each name that a file of the
+/// project's own defines otherwise than the drawing's; none where no name is.
+fn definitions_question(definitions: &[OwnDefinition]) -> Option<ImportQuestion> {
+    let facts = names_by_files(definitions.iter().filter(|one| !one.both_the_drawings))
+        .map(|(own, first, names)| {
+            format!(
+                "The schematic's model file \u{201c}{own}\u{201d} and the project's \
+                 \u{201c}{first}\u{201d} define {names} differently."
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!facts.is_empty()).then(|| ImportQuestion {
+        topic: ImportTopic::Definitions,
+        label: "Its parts use",
+        answers: [
+            "The schematic's definitions".to_owned(),
+            "The project's definitions".to_owned(),
+        ],
+        facts,
+    })
+}
+
+/// Has each part of `definitions` name the drawing's own model file, so it
+/// runs as its drawing says and every other part as it did. With
+/// `the_projects`, the parts take the definitions the project has.
+fn name_own_definitions(
+    definitions: &[OwnDefinition],
+    the_projects: bool,
+    tree: &mut ImportedTree,
+    notices: &mut Vec<(ForeignNoticeSeverity, String)>,
+) {
+    let named = |one: &&OwnDefinition| one.both_the_drawings || !the_projects;
+    let blocks = tree
+        .cells
+        .iter_mut()
+        .filter_map(|(_, block)| block.as_mut())
+        .map(|block| &mut block.document);
+    for (place, document) in std::iter::once(&mut tree.document)
+        .chain(blocks)
+        .enumerate()
+    {
+        for definition in definitions
+            .iter()
+            .filter(named)
+            .filter(|one| one.part.0 == place)
+        {
+            let Some(component) = document
+                .components
+                .iter_mut()
+                .find(|component| component.id == definition.part.1)
+            else {
+                continue;
+            };
+            match set_parameter_value(&component.params, "model_library", &definition.own) {
+                Ok(params) => component.params = params,
+                Err(error) => notices.push((
+                    ForeignNoticeSeverity::Refusal,
+                    format!(
+                        "{} cannot name the model file \u{201c}{}\u{201d}: {error}",
+                        component.name, definition.own
+                    ),
+                )),
+            }
+        }
+    }
+    for (own, first, names) in names_by_files(definitions.iter().filter(named)) {
         notices.push((
             ForeignNoticeSeverity::Notice,
             format!(
-                "The project's model file \u{201c}{run}\u{201d} defines {names} otherwise than the schematic's \u{201c}{own}\u{201d}. The schematic's parts name \u{201c}{own}\u{201d}; every other part runs as before."
+                "The model files \u{201c}{first}\u{201d} and \u{201c}{own}\u{201d} define {names} differently. The schematic's parts name \u{201c}{own}\u{201d}, which came with it; every other part runs as before."
+            ),
+        ));
+    }
+    for (own, first, names) in names_by_files(definitions.iter().filter(|one| !named(one))) {
+        notices.push((
+            ForeignNoticeSeverity::Notice,
+            format!(
+                "The model files \u{201c}{first}\u{201d} and \u{201c}{own}\u{201d} define {names} differently. The schematic's parts run what the project's \u{201c}{first}\u{201d} says, not what came with the schematic."
             ),
         ));
     }
@@ -1817,44 +1980,21 @@ fn read_in_active_test(
     }
 }
 
-/// Whom an import asks before its analyses replace the active plan, and
-/// what it names in the question.
-struct Asking<'a> {
-    /// The gesture's name, the question's title.
-    title: String,
-    /// The file imported, as the question names it.
-    source: &'a str,
-    /// The imported cell, which a replaced plan simulates.
-    drawing: &'a CellViewRef,
-    ask: &'a mut dyn FnMut(&PlanQuestion) -> PlanAnswer,
-}
-
-/// Activates a simulation plan named after the cell holding the drawing's
-/// analyses, options, temperature, design variables, run-set axes and
+/// Makes a simulation plan named after the cell, holding the drawing's
+/// `analyses`, options, temperature, design variables, run-set axes and
 /// measurements. A drawing with no analysis leaves the active plan as it is.
-/// With `asking`, the active plan is replaced only when the answer says so;
-/// otherwise the drawing's plan joins the project beside it. Returns what the
-/// import's summary says of the plan, if it made one, and whether the
-/// answer replaced the active plan.
+/// The new plan is the active one when `replace` says so; otherwise it joins
+/// the project beside it. Returns what the import's summary says of the plan,
+/// if it made one, and whether it is the active plan.
 fn commit_plan(
     app: &mut RSpiceApp,
     cell: &str,
     plan: &ForeignPlan,
+    analyses: SimulationPlan,
     model_files: Vec<ModelFileChoice>,
-    asking: Option<Asking<'_>>,
+    replace: bool,
     notices: &mut Vec<(ForeignNoticeSeverity, String)>,
 ) -> (Option<String>, bool) {
-    let mut analyses = rspice_simulation_contract::plan_model::SimulationPlan::empty();
-    for (card, draft) in &plan.analyses {
-        let id = rspice_vocabulary::product::AnalysisInstanceId::new();
-        let position = analyses.instances().len();
-        if let Err(error) = analyses.insert_draft_with_id(id, draft.clone(), true, position) {
-            notices.push((
-                ForeignNoticeSeverity::Refusal,
-                format!("`{}` could not join the test: {error}", card.text),
-            ));
-        }
-    }
     if analyses.instances().is_empty() {
         notices.push((
             ForeignNoticeSeverity::Notice,
@@ -1867,15 +2007,9 @@ fn commit_plan(
     let stated = analyses.instances().len();
     let name = free_plan_name(app, cell);
     let active = app.state.model.sim_setup.active_plan_name().to_string();
-    let asked = asking.is_some();
-    let replace = asking.is_none_or(|asking| {
-        let question = plan_question(app, &asking, &analyses, &name);
-        (asking.ask)(&question) == PlanAnswer::Replace
-    });
-    // A replaced plan runs the imported cell, which becomes the top cell;
-    // with a configuration marked for runs it runs the top cell regardless.
-    let design = if asked
-        && replace
+    // An active plan runs the imported cell, which becomes the top cell; with
+    // a configuration marked for runs it runs the top cell regardless.
+    let design = if replace
         && app
             .state
             .model
@@ -2012,15 +2146,10 @@ fn free_plan_name(app: &RSpiceApp, cell: &str) -> String {
         .expect("an unbounded suffix range finds a free name")
 }
 
-/// What the import asks before the drawing's `analyses` replace the active
-/// plan: both plans' analyses, and where the drawing's go when it is kept.
-fn plan_question(
-    app: &RSpiceApp,
-    asking: &Asking<'_>,
-    analyses: &rspice_simulation_contract::plan_model::SimulationPlan,
-    name: &str,
-) -> PlanQuestion {
-    let listed = |plan: &rspice_simulation_contract::plan_model::SimulationPlan| {
+/// Whether the drawing's `analyses` become the test the project runs, which
+/// then simulates the drawing, or join it as another test.
+fn active_test_question(app: &RSpiceApp, analyses: &SimulationPlan) -> ImportQuestion {
+    let listed = |plan: &SimulationPlan| {
         let names = (0..plan.instances().len())
             .filter_map(|index| plan.instance_list_label(index))
             .collect::<Vec<_>>();
@@ -2031,8 +2160,7 @@ fn plan_question(
         }
     };
     let setup = &app.state.model.sim_setup;
-    let active = setup.active_plan_name().to_string();
-    let theirs = listed(analyses);
+    let active = setup.active_plan_name();
     let ours = setup
         .stable_analysis_plan()
         .map_or_else(|_| "its analyses".to_owned(), listed);
@@ -2042,17 +2170,19 @@ fn plan_question(
         .workspace
         .content
         .simulation_root_reference();
-    PlanQuestion {
-        title: asking.title.clone(),
-        description: format!(
-            "The analyses of {} ({theirs}) would replace the active test \u{201c}{active}\u{201d} \
-             ({ours}), and the project would simulate {} in place of {}. Replace them, or keep \
-             them and add the analyses as the test \u{201c}{name}\u{201d}?",
-            asking.source,
-            asking.drawing.display_path(),
+    ImportQuestion {
+        topic: ImportTopic::ActiveTest,
+        label: "The project runs",
+        answers: [
+            "The schematic's test".to_owned(),
+            format!("\u{201c}{active}\u{201d}, as it does now"),
+        ],
+        facts: format!(
+            "The schematic's test runs {} on the schematic. \u{201c}{active}\u{201d} runs {ours} \
+             on {}. The project keeps both tests.",
+            listed(analyses),
             top.display_path()
         ),
-        keep: format!("Keep \u{201c}{active}\u{201d}"),
     }
 }
 
@@ -2062,7 +2192,7 @@ fn plan_question(
 fn commit_plan_document(
     app: &mut RSpiceApp,
     name: &str,
-    analysis_plan: rspice_simulation_contract::plan_model::SimulationPlan,
+    analysis_plan: SimulationPlan,
     reference_pvt: rspice_app_state::workbench::app_state::sim_setup::ReferencePvtPoint,
     options: rspice_simulation_contract::options::SimulationOptions,
     run_set: RunSetState,

@@ -485,6 +485,13 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
             features::render_dialog(app, ctx, DialogKey("project.pending_library_deletions"))
         },
     },
+    #[cfg(not(target_arch = "wasm32"))]
+    DialogSpec {
+        key: DialogKey("shell.import_schematic"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| state.shell.import_form.is_some()),
+        render: crate::workbench::workflows::foreign_schematic_workflow::question::render,
+    },
     DialogSpec {
         key: DialogKey("shell.quit_while_saving"),
         modality: Modality::Dialog,

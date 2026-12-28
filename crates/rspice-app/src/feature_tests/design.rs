@@ -67,6 +67,7 @@ mod renumber;
 mod replace_instance_drawn;
 mod rule_setup_drawn;
 mod scene;
+mod schematic_import;
 mod schematic_pick;
 mod selection_after_undo;
 mod selection_drag;

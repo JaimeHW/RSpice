@@ -14,10 +14,9 @@ use super::plan::{ForeignPlan, plan_from_cards};
 use super::*;
 use rspice_simulation_contract::run_set::RunSetDimensionKind;
 
-/// The answer of a reader who lets an imported drawing's analyses replace
-/// the active plan.
-fn replace(_: &PlanQuestion) -> PlanAnswer {
-    PlanAnswer::Replace
+/// The answer of a reader who has an imported drawing run as its file says.
+fn as_the_file_says(_: &ImportQuestion) -> ImportAnswer {
+    ImportAnswer::Schematic
 }
 
 fn card(role: ForeignCardRole, text: &str) -> ForeignCard {
@@ -671,7 +670,7 @@ fn an_imported_schematic_is_project_content_a_run_reads() {
         &mut app,
         &folder.join("filter.asc"),
         ForeignTool::Ltspice,
-        &mut replace,
+        &mut as_the_file_says,
     )
     .expect("the schematic imports");
     assert!(summary.contains("LTspice"), "{summary}");
@@ -810,7 +809,7 @@ fn a_model_file_a_part_reads_is_bound_once_and_nothing_is_said_against_it() {
         &mut app,
         &folder.join("filter.asc"),
         ForeignTool::Ltspice,
-        &mut replace,
+        &mut as_the_file_says,
     )
     .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
@@ -966,8 +965,13 @@ fn each_drawing_runs_as_it_says(drawings: &[(&str, String, &str, f64); 2], files
             std::fs::write(beside.join("parts.lib"), parts).expect("model file");
             let file = beside.join(format!("{name}.asc"));
             std::fs::write(&file, text).expect("schematic");
-            import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
-                .expect("the schematic imports");
+            import_foreign_schematic_file(
+                &mut app,
+                &file,
+                ForeignTool::Ltspice,
+                &mut as_the_file_says,
+            )
+            .expect("the schematic imports");
             plans.push(
                 app.state
                     .model
@@ -1044,7 +1048,7 @@ fn a_blocks_own_parameters_and_models_act_inside_the_block() {
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
 
@@ -1159,7 +1163,7 @@ fn drawings_that_call_different_cells_by_one_name_each_run_their_own() {
             app,
             &folder.join("top.asc"),
             ForeignTool::Ltspice,
-            &mut replace,
+            &mut as_the_file_says,
         )
         .expect("the schematic imports");
         run_the_active_plan(app);
@@ -1209,7 +1213,7 @@ fn a_directive_blocks_analysis_goes_to_the_plan_and_the_rest_is_a_spice_directiv
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("imports");
     std::fs::remove_dir_all(&folder).ok();
     let model = &app.state.model;
@@ -1260,7 +1264,7 @@ fn an_imported_initial_condition_starts_the_transient_where_it_says() {
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("imports");
     std::fs::remove_dir_all(&folder).ok();
     let notes = app
@@ -1345,7 +1349,7 @@ fn imported_notes_and_log(
     std::fs::write(&file, drawing).expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("imports");
     std::fs::remove_dir_all(&folder).ok();
     let model = &app.state.model;
@@ -1440,8 +1444,9 @@ fn a_card_left_as_text_and_words_left_out_are_counted_as_not_come_across() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
 
-    let said = import_foreign_schematic_file(&mut app, &path, ForeignTool::Ltspice, &mut replace)
-        .expect("the drawing imports");
+    let said =
+        import_foreign_schematic_file(&mut app, &path, ForeignTool::Ltspice, &mut as_the_file_says)
+            .expect("the drawing imports");
     std::fs::remove_dir_all(&folder).ok();
     let drawing = app.state.model.workspace.content.active_view.clone();
     assert_eq!(
@@ -1500,8 +1505,13 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
 
-    let said = import_foreign_schematic_file(&mut app, &clean, ForeignTool::Ltspice, &mut replace)
-        .expect("the clean drawing imports");
+    let said = import_foreign_schematic_file(
+        &mut app,
+        &clean,
+        ForeignTool::Ltspice,
+        &mut as_the_file_says,
+    )
+    .expect("the clean drawing imports");
     let drawing = app.state.model.workspace.content.active_view.clone();
     assert_eq!(
         said,
@@ -1516,9 +1526,13 @@ fn an_import_says_what_came_across_and_problems_lists_what_did_not() {
         "nothing to read there"
     );
 
-    let said =
-        import_foreign_schematic_file(&mut app, &partial, ForeignTool::Ltspice, &mut replace)
-            .expect("the partial drawing imports");
+    let said = import_foreign_schematic_file(
+        &mut app,
+        &partial,
+        ForeignTool::Ltspice,
+        &mut as_the_file_says,
+    )
+    .expect("the partial drawing imports");
     std::fs::remove_dir_all(&folder).ok();
     let drawing = app.state.model.workspace.content.active_view.clone();
     assert_eq!(
@@ -1659,21 +1673,23 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         ForeignTool::Ltspice,
         &mut |question| {
             asked.push(question.clone());
-            PlanAnswer::Keep
+            ImportAnswer::Project
         },
     )
     .expect("the second drawing imports");
     assert_eq!(
         asked,
-        [PlanQuestion {
-            title: "Import LTspice Schematic".to_owned(),
-            description: format!(
-                "The analyses of two.asc (Transient) would replace the active test \
-                 \u{201c}one\u{201d} (Operating point), and the project would simulate \
-                 {library}/two/schematic in place of {library}/one/schematic. Replace them, or \
-                 keep them and add the analyses as the test \u{201c}two\u{201d}?"
+        [ImportQuestion {
+            topic: ImportTopic::ActiveTest,
+            label: "The project runs",
+            answers: [
+                "The schematic's test".to_owned(),
+                "\u{201c}one\u{201d}, as it does now".to_owned(),
+            ],
+            facts: format!(
+                "The schematic's test runs Transient on the schematic. \u{201c}one\u{201d} runs \
+                 Operating point on {library}/one/schematic. The project keeps both tests."
             ),
-            keep: "Keep \u{201c}one\u{201d}".to_owned(),
         }]
     );
     assert_eq!(
@@ -1698,7 +1714,7 @@ fn an_import_asks_before_its_analyses_replace_the_active_plan() {
         &mut app,
         &folder.join("three.asc"),
         ForeignTool::Ltspice,
-        &mut |_| PlanAnswer::Replace,
+        &mut as_the_file_says,
     )
     .expect("the third drawing imports");
     std::fs::remove_dir_all(&folder).ok();
@@ -1736,8 +1752,13 @@ fn an_import_with_no_project_open_makes_a_project_named_after_the_file() {
     app.state.close_project_session();
     assert!(!app.state.platform.project_lifecycle.is_open());
 
-    import_foreign_schematic_file(&mut app, &broken, ForeignTool::Ltspice, &mut replace)
-        .expect_err("a file that is no drawing is refused");
+    import_foreign_schematic_file(
+        &mut app,
+        &broken,
+        ForeignTool::Ltspice,
+        &mut as_the_file_says,
+    )
+    .expect_err("a file that is no drawing is refused");
     assert!(
         !app.state.platform.project_lifecycle.is_open(),
         "the landing stays"
@@ -1785,7 +1806,7 @@ SYMATTR Value 1k
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("imports");
     std::fs::remove_dir_all(&folder).ok();
     let card = app.state.model.sim_setup.options_block();
@@ -1834,7 +1855,7 @@ SYMATTR Value 1k
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("imports");
     std::fs::remove_dir_all(&folder).ok();
     let plan = app
@@ -1924,7 +1945,7 @@ fn an_imported_sheet_draws_the_same_with_its_source_gone() {
         &mut app,
         &folder.join("filter.asc"),
         ForeignTool::Ltspice,
-        &mut replace,
+        &mut as_the_file_says,
     )
     .expect("the schematic imports");
     let resistor = app
@@ -1971,7 +1992,7 @@ fn import_onto_sheet(name: &str, drawing: &str) -> (String, bool, bool) {
     std::fs::write(&file, drawing).expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Ltspice, &mut as_the_file_says)
         .expect("imports");
     std::fs::remove_dir_all(&folder).ok();
     let model = &mut app.state.model;
@@ -2100,8 +2121,9 @@ fn an_imported_qspice_schematic_is_the_project_s_cell_and_plan() {
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
 
-    let said = import_foreign_schematic_file(&mut app, &file, ForeignTool::Qspice, &mut replace)
-        .expect("the schematic imports");
+    let said =
+        import_foreign_schematic_file(&mut app, &file, ForeignTool::Qspice, &mut as_the_file_says)
+            .expect("the schematic imports");
     let _ = std::fs::remove_dir_all(&folder);
 
     assert!(said.contains("QSPICE"), "{said}");
@@ -2176,8 +2198,9 @@ fn a_kicad_schematic_imports_as_a_cell_and_a_plan_run_as_ngspice_runs_it() {
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    let summary = import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
-        .expect("the schematic imports");
+    let summary =
+        import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut as_the_file_says)
+            .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
     assert!(
         summary.contains("KiCad schematic divider.kicad_sch"),
@@ -2232,7 +2255,7 @@ fn a_kicad_control_block_stays_text_and_is_named_once_as_not_come_across() {
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut as_the_file_says)
         .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
 
@@ -2302,7 +2325,7 @@ fn a_kicad_schematic_keeps_its_paper_place_and_title_block() {
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut as_the_file_says)
         .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
     let model = &mut app.state.model;
@@ -2420,7 +2443,7 @@ fn a_kicad_sheet_used_twice_is_one_cell_placed_per_sheet() {
         &mut app,
         &folder.join("top.kicad_sch"),
         ForeignTool::Kicad,
-        &mut replace,
+        &mut as_the_file_says,
     )
     .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
@@ -2528,7 +2551,7 @@ fn an_imported_drawing_opens_framed_whole_with_its_lettering() {
     .expect("schematic");
     let mut app = RSpiceApp::test_instance();
     app.state.open_project_session();
-    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut replace)
+    import_foreign_schematic_file(&mut app, &file, ForeignTool::Kicad, &mut as_the_file_says)
         .expect("the schematic imports");
     std::fs::remove_dir_all(&folder).ok();
 
