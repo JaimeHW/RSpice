@@ -83,7 +83,7 @@ impl<'a> StatedUnit<'a> {
             }
             _ => text,
         };
-        parse_ui_quantity(source, kind, policy, locale).map(|value| self.from_si(value))
+        parse_ui_quantity(source, kind, policy, locale).map(|value| self.convert_from_si(value))
     }
 
     /// What `text` says, in this unit, in a field that is compared with
@@ -140,7 +140,7 @@ impl<'a> StatedUnit<'a> {
     }
 
     /// `value`, in the SI unit [`parse_ui_quantity`] returns, in this unit.
-    fn from_si(self, value: f64) -> f64 {
+    fn convert_from_si(self, value: f64) -> f64 {
         let converted = match self.unit {
             "°" | "deg" => value.to_degrees(),
             "°C" if !self.difference => value - 273.15,
