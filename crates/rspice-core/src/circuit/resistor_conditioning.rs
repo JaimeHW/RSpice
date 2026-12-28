@@ -73,10 +73,27 @@ struct VoltageBounds {
     weak_plates: Vec<(NodeId, Value)>,
 }
 
+/// Drives that share one resistor layout. Sensitivity keys are the
+/// flattened element names copied into the circuit at construction.
+#[derive(Clone, Copy)]
+pub(crate) enum DcSourceSweep<'a> {
+    Single(&'a str, &'a [Value]),
+    Bias(&'a std::collections::HashMap<&'a str, [Value; 3]>),
+}
+
+impl<'a> DcSourceSweep<'a> {
+    fn points(self, source: &str) -> Option<&'a [Value]> {
+        match self {
+            Self::Single(name, points) => name.eq_ignore_ascii_case(source).then_some(points),
+            Self::Bias(levels) => levels.get(source).map(|values| values.as_slice()),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Excitation<'a> {
     Dc {
-        sweep: Option<(&'a str, &'a [Value])>,
+        sweep: Option<DcSourceSweep<'a>>,
         initial: &'a [(NodeId, NodeId, Value)],
         current_abstol: Value,
     },
@@ -518,7 +535,7 @@ impl CircuitData {
     fn dc_drive_levels(
         &self,
         current_abstol: Value,
-        sweep: Option<(&str, &[Value])>,
+        sweep: Option<DcSourceSweep<'_>>,
         initial: &[(NodeId, NodeId, Value)],
         max: Value,
         abort: &dyn AbortSignal,
@@ -555,11 +572,11 @@ impl CircuitData {
             }
             let mut level = voltage.abs();
             let mut bound = true;
-            if let Some((name, points)) = sweep {
-                if v.names[i].eq_ignore_ascii_case(name) {
-                    scan_magnitudes(points, abort, |v| level = level.max(v))?;
-                }
-            } else if let Some(spec) = &v.source_specs[i] {
+            if let Some(points) = sweep.and_then(|s| s.points(&v.names[i])) {
+                scan_magnitudes(points, abort, |v| level = level.max(v))?;
+            } else if !matches!(sweep, Some(DcSourceSweep::Single(..)))
+                && let Some(spec) = &v.source_specs[i]
+            {
                 bound = waveform_levels(spec, abort, |v| level = level.max(v.abs()))?;
             }
             let (p, n) = (v.node_pos[i], v.node_neg[i]);
@@ -704,7 +721,7 @@ impl CircuitData {
                     || loads.source_specs[i]
                         .as_ref()
                         .is_some_and(|s| !s.is_constant_in_transient())
-                    || matches!(excitation, Excitation::Dc { sweep: Some((name, _)), .. } if name.eq_ignore_ascii_case(&loads.names[i])))
+                    || matches!(excitation, Excitation::Dc { sweep: Some(sweep), .. } if sweep.points(&loads.names[i]).is_some()))
             {
                 contacts[p] |= CURRENT_LOAD;
                 contacts[n] |= CURRENT_LOAD;
@@ -744,7 +761,7 @@ impl CircuitData {
                     && v.source_specs[i]
                         .as_ref()
                         .is_none_or(SourceSpec::is_constant_in_transient)
-                    && !matches!(excitation, Excitation::Dc { sweep: Some((name, _)), .. } if name.eq_ignore_ascii_case(&v.names[i]))
+                    && !matches!(excitation, Excitation::Dc { sweep: Some(sweep), .. } if sweep.points(&v.names[i]).is_some())
                 {
                     count_link(&mut contacts, p, n);
                 }
@@ -911,29 +928,13 @@ impl CircuitData {
                 (peak, VoltageBounds::default(), &loads.ac_magnitudes)
             }
         };
-        let mut swept_load = None;
         if let Excitation::Dc {
-            sweep: Some((name, points)),
-            current_abstol,
+            sweep: Some(DcSourceSweep::Single(name, points)),
             ..
         } = excitation
+            && loads.index_by_name(name).is_none()
         {
-            if let Some(index) = loads.index_by_name(name) {
-                // Sweep points are per copy, but the stamped RHS uses M copies.
-                let m = loads.dc_multipliers.get(&index).copied().unwrap_or(1.);
-                let mut load = Value::INFINITY;
-                for chunk in points.chunks(4096) {
-                    if abort.is_aborted() {
-                        return Err(SimulationError::Aborted);
-                    }
-                    for &i in chunk {
-                        load = load.min(load_scale(i * m, current_abstol));
-                    }
-                }
-                swept_load = Some((index, load));
-            } else {
-                scan_magnitudes(points, abort, |v| voltage = voltage.max(v))?;
-            }
+            scan_magnitudes(points, abort, |v| voltage = voltage.max(v))?;
         }
         if controlled {
             // A G source can put its transconductance directly on a weak
@@ -1004,8 +1005,14 @@ impl CircuitData {
                 return Err(SimulationError::Aborted);
             }
             let (p, n) = (loads.node_pos[index], loads.node_neg[index]);
+            let swept = match excitation {
+                Excitation::Dc {
+                    sweep: Some(sweep), ..
+                } => sweep.points(&loads.names[index]),
+                _ => None,
+            };
             if combine && p != n {
-                let varies = swept_load.is_some_and(|(k, _)| k == index)
+                let varies = swept.is_some()
                     || loads.source_specs[index]
                         .as_ref()
                         .is_some_and(|s| !s.is_constant_in_transient());
@@ -1025,21 +1032,30 @@ impl CircuitData {
             } else {
                 current.abs()
             };
-            if let Some((swept, scale)) = swept_load
-                && swept == index
-            {
-                load = load.min(scale);
-            }
             if let Excitation::Dc {
-                sweep: None,
+                sweep,
                 current_abstol,
                 ..
             } = excitation
-                && let Some(spec) = &loads.source_specs[index]
             {
-                waveform_levels(spec, abort, |i| {
-                    load = load.min(load_scale(i, current_abstol))
-                })?;
+                if let Some(points) = swept {
+                    // Sweep points are per copy, but the RHS uses M copies.
+                    let m = loads.dc_multipliers.get(&index).copied().unwrap_or(1.);
+                    for chunk in points.chunks(4096) {
+                        if abort.is_aborted() {
+                            return Err(SimulationError::Aborted);
+                        }
+                        for &i in chunk {
+                            load = load.min(load_scale(i * m, current_abstol));
+                        }
+                    }
+                } else if !matches!(sweep, Some(DcSourceSweep::Single(..)))
+                    && let Some(spec) = &loads.source_specs[index]
+                {
+                    waveform_levels(spec, abort, |i| {
+                        load = load.min(load_scale(i, current_abstol))
+                    })?;
+                }
             }
             if !load.is_finite() {
                 continue;
@@ -1514,7 +1530,7 @@ impl CircuitData {
 
     pub(crate) fn condition_resistors(
         &mut self,
-        sweep: Option<(&str, &[Value])>,
+        sweep: Option<DcSourceSweep<'_>>,
         initial: &[(NodeId, NodeId, Value)],
         current_abstol: Value,
         max_unknowns: usize,

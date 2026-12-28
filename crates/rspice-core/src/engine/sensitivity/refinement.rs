@@ -11,6 +11,13 @@ const RELATIVE_AGREEMENT: Value = 1e-4;
 const MAX_REFINEMENTS: usize = 12;
 const ARITHMETIC_ROUNDOFF: Value = 64.0 * Value::EPSILON;
 
+/// Smallest and largest magnitudes the refinement can visit around zero.
+/// Conditioning also needs zero itself for the absolute current tolerance.
+pub(super) fn zero_bias_levels(step: Value) -> [Value; 3] {
+    let span = (1usize << MAX_REFINEMENTS) as Value;
+    [0., step / span, step * span]
+}
+
 struct Sample {
     coordinate: Value,
     values: Vec<Complex64>,

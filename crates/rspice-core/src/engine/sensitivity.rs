@@ -24,6 +24,7 @@ use crate::analysis::sensitivity::{
     ElementType, Sensitivity, SensitivityAnalysisError, SensitivityAnalyzer, SensitivityResult,
     SensitivityValue,
 };
+use crate::circuit::DcSourceSweep;
 use crate::netlist::{ElementKind, ParametricValue, SourceSpec};
 use crate::solver::SimulationResult;
 use crate::{CircuitData, Complex64, Netlist, Value};
@@ -1195,7 +1196,7 @@ impl Engine {
                     Ok(vec![Complex64::new(value, 0.0)])
                 }
                 Some(frequencies) => self
-                    .ac_sensitivity_sweep(&perturbed, output, frequencies, abort)
+                    .ac_sensitivity_sweep(&perturbed, output, frequencies, None, abort)
                     .map(|(_, values)| values),
             }
         };
@@ -2943,9 +2944,10 @@ impl Engine {
         netlist: &Netlist,
         output: &AcSensitivityOutput,
         frequencies: &[Value],
+        sweep: Option<DcSourceSweep<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<(String, Vec<Complex64>), SimulationError> {
-        self.ac_probe_sweep(netlist, output, frequencies, abort, |element| {
+        self.ac_probe_sweep(netlist, output, frequencies, sweep, abort, |element| {
             SimulationError::Circuit(format!(
                 "Sensitivity branch-current output I({element}) is unavailable; the element must own an AC MNA branch"
             ))
@@ -2959,10 +2961,12 @@ impl Engine {
         netlist: &Netlist,
         output: &AcSensitivityOutput,
         frequencies: &[Value],
+        sweep: Option<DcSourceSweep<'_>>,
         abort: &dyn AbortSignal,
         missing_current: impl Fn(&str) -> SimulationError + Sync,
     ) -> Result<(String, Vec<Complex64>), SimulationError> {
-        let results = self.run_ac_observing(netlist, frequencies, None, false, abort, |point| {
+        let observation = super::ac::AcObservation::Probe(sweep);
+        let results = self.run_ac_observing(netlist, frequencies, observation, abort, |point| {
             let value = match output {
                 AcSensitivityOutput::Voltage { positive, negative } => {
                     let nodes = [*positive, negative.unwrap_or(0)];
@@ -3652,6 +3656,8 @@ impl Engine {
         // The nominal sweep already passed admission above. Sharing its
         // solution with the grouped adjoint still charges both runs.
         let mut runs = 1;
+        let mut levels;
+        let mut sweep = None;
         let (output_name, nominal_output, mut linear_rows) = if let Some(batch) = self
             .linear_device_sensitivities(
                 &flat,
@@ -3663,7 +3669,29 @@ impl Engine {
             )? {
             (batch.output, batch.nominal, batch.derivatives)
         } else {
-            let (name, nominal) = self.ac_sensitivity_sweep(&flat, &output, frequencies, abort)?;
+            // A zero bias can make a source disappear during resistor
+            // conditioning. Reuse one layout for the nominal and every
+            // trial so a change of coordinates cannot mimic a response.
+            levels = HashMap::new();
+            for (index, target) in targets.iter().enumerate() {
+                if index.is_multiple_of(4096) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                if target.nominal_value == 0.
+                    && let AcSensitivityLocation::SourceDc { element_index } = target.location
+                {
+                    let step = Self::complete_sensitivity_step(target);
+                    levels.insert(
+                        flat.elements[element_index].name.as_str(),
+                        refinement::zero_bias_levels(step),
+                    );
+                }
+            }
+            if !levels.is_empty() {
+                sweep = Some(DcSourceSweep::Bias(&levels));
+            }
+            let (name, nominal) =
+                self.ac_sensitivity_sweep(&flat, &output, frequencies, sweep, abort)?;
             (name, nominal, HashMap::new())
         };
         let mut sensitivities = Vec::with_capacity(targets.len());
@@ -3699,9 +3727,9 @@ impl Engine {
                         &mut runs,
                         abort,
                         |candidate| {
-                            let mut perturbed = flat.clone();
-                            Self::apply_ac_sensitivity_target(&mut perturbed, &target, candidate)?;
-                            self.ac_sensitivity_sweep(&perturbed, &output, frequencies, abort)
+                            let mut trial = flat.clone();
+                            Self::apply_ac_sensitivity_target(&mut trial, &target, candidate)?;
+                            self.ac_sensitivity_sweep(&trial, &output, frequencies, sweep, abort)
                                 .map(|(_, values)| values)
                         },
                     )?

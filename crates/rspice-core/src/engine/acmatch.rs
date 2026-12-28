@@ -165,7 +165,7 @@ impl Engine {
         frequencies: &[Value],
         abort: &dyn AbortSignal,
     ) -> Result<Vec<Complex64>, SimulationError> {
-        self.ac_probe_sweep(netlist, output, frequencies, abort, |_| {
+        self.ac_probe_sweep(netlist, output, frequencies, None, abort, |_| {
             SimulationError::Circuit(format!(
                 "{CARD} output {label} names no element that carries an AC branch current in \
                  this design"

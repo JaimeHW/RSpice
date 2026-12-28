@@ -592,6 +592,14 @@ struct AcKept {
     unlisted_labels: Arc<[bool]>,
 }
 
+pub(super) enum AcObservation<'a> {
+    Sweep {
+        operating_point: Option<&'a mut Vec<(String, Value)>>,
+        keep_saves: bool,
+    },
+    Probe(Option<crate::circuit::DcSourceSweep<'a>>),
+}
+
 /// The public point and its underlying equations, still available before
 /// the frequency workspace is reused. A probe can read a small voltage
 /// drop that is lost on rounding the two public node voltages.
@@ -3437,8 +3445,10 @@ impl Engine {
         self.run_ac_observing(
             netlist,
             frequencies,
-            operating_point,
-            keep_saves,
+            AcObservation::Sweep {
+                operating_point,
+                keep_saves,
+            },
             abort,
             |point| Ok(point.result),
         )
@@ -3448,8 +3458,7 @@ impl Engine {
         &self,
         netlist: &Netlist,
         frequencies: &[Value],
-        operating_point: Option<&mut Vec<(String, Value)>>,
-        keep_saves: bool,
+        observation: AcObservation<'_>,
         abort: &dyn AbortSignal,
         observe: impl Fn(SolvedAcPoint<'_>) -> Result<T, SimulationError> + Sync,
     ) -> Result<Vec<T>, SimulationError> {
@@ -3461,6 +3470,13 @@ impl Engine {
         let run_scope = crate::abort_signal::ModelRunSignal::if_needed(abort);
         let abort: &dyn AbortSignal = run_scope.as_ref().map_or(abort, |scope| scope);
         Self::ensure_model_run_active(abort)?;
+        let (operating_point, keep_saves, sweep) = match observation {
+            AcObservation::Sweep {
+                operating_point,
+                keep_saves,
+            } => (operating_point, keep_saves, None),
+            AcObservation::Probe(sweep) => (None, false, sweep),
+        };
         let PreparedAc {
             mut circuit,
             mut matrix,
@@ -3470,6 +3486,7 @@ impl Engine {
             netlist,
             super::CapabilityAnalysis::Ac,
             frequencies,
+            sweep,
             abort,
         )?;
         let dc_solution = &linearization.bias;

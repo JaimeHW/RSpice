@@ -130,9 +130,19 @@ impl Engine {
         netlist: &Netlist,
         analysis: CapabilityAnalysis,
         frequencies: &[Value],
+        sweep: Option<crate::circuit::DcSourceSweep<'_>>,
         abort: &dyn AbortSignal,
     ) -> Result<PreparedAc, SimulationError> {
-        let circuit = self.build_circuit_with_abort(netlist, abort)?;
+        let circuit = self
+            .build_circuit_for_analysis(
+                netlist,
+                &[],
+                None,
+                None,
+                sweep.map(crate::engine::builder::BranchRequest::DcSweep),
+                abort,
+            )?
+            .circuit;
         self.prepare_ac_circuit(netlist, circuit, analysis, frequencies, abort)
     }
 

@@ -127,6 +127,58 @@ fn ac_replay_keeps_the_differential_probe_for_nominal_and_trials() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn ac_bias_replay_keeps_one_resistor_layout_across_sources() {
+    // Each current drive changes a bridge resistor from nodal to branch
+    // form as soon as its DC bias leaves zero. TC selects the replay path.
+    let r = 1000. * 3300. / 6500.;
+    for bias in [0., 1e-3] {
+        let body = format!(
+            "Bridge pair\nI1 a b {bias} AC 1\nI2 c d 0 AC 1 M=2\n\
+             R1 a b 3300\nR2 a 0 1000 TC=0\nR3 b 0 2200\n\
+             R4 c d 3300\nR5 c 0 1000\nR6 d 0 2200\n"
+        );
+        let SensitivityCardResult::Ac(ac) = run(
+            &body,
+            "V(a,c)",
+            "I1:DC I2:DC I1_AC_MAG I2_AC_MAG",
+            " AC LIN 2 1 1000",
+        ) else {
+            unreachable!()
+        };
+        for i in 0..2 {
+            close(ac.output_values[i], r.into());
+            for (field, slope) in [("I1", 0.), ("I2", 0.), ("I1_AC_MAG", -r), ("I2_AC_MAG", r)] {
+                close(ac.get(field).unwrap().absolute[i], slope.into());
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn ac_bias_replay_retains_the_nonlinear_response_at_zero_bias() {
+    // At zero diode bias R = 1/(1 mS + g), dg/dv = g/Vt. The DC
+    // voltage changes by R per ampere and by R/1000 per volt.
+    let body = "Diode bias\nV1 b 0 0\nR1 b out 1k\nI1 0 out 0 AC 1\n\
+                D1 out 0 dm\n.model dm d(is=1e-5 n=1)\n";
+    let SensitivityCardResult::Ac(ac) = run(body, "V(out)", "I1:DC V1:DC", " AC LIN 1 1 1") else {
+        unreachable!()
+    };
+    let vt = rspice_core::constants::thermal_voltage(300.15);
+    let g = 1e-5 / vt;
+    let r = (0.001 + g).recip();
+    let slope = -g * r.powi(3) / vt;
+    for (field, value) in [("I1", slope), ("V1", slope * 0.001)] {
+        let actual = ac.get(field).unwrap().absolute[0];
+        assert!(
+            (actual / value - 1.).norm() < 1e-6,
+            "{field}: {actual} vs {value}"
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn ac_differential_adjoint_retry_charges_one_sweep_for_active_loading() {
     // At the port G1 looks weak, but E1 makes it a 1e10 S load.
     // Restoring the branch feedthrough would subtract nearly equal terms.

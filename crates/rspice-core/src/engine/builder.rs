@@ -6568,7 +6568,7 @@ fn rebuilt<T>(mut device: Box<T>, step: impl FnOnce(T) -> T) -> Box<T> {
 /// An analysis that needs a particular branch layout before the matrix is built.
 #[derive(Clone, Copy)]
 pub(super) enum BranchRequest<'a> {
-    DcSweep(&'a str, &'a [Value]),
+    DcSweep(crate::circuit::DcSourceSweep<'a>),
     TerminalCurrent(&'a str),
 }
 
@@ -12561,7 +12561,7 @@ impl Engine {
         .collect::<Vec<_>>();
         let conductive_links = circuit.condition_resistors(
             match request {
-                Some(BranchRequest::DcSweep(name, points)) => Some((name, points)),
+                Some(BranchRequest::DcSweep(sweep)) => Some(sweep),
                 _ => None,
             },
             &initial,

@@ -2671,8 +2671,7 @@ impl Engine {
             None,
             None,
             Some(super::builder::BranchRequest::DcSweep(
-                source_name,
-                sweep_points,
+                crate::circuit::DcSourceSweep::Single(source_name, sweep_points),
             )),
             abort,
         )?;

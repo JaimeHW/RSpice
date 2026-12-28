@@ -125,6 +125,7 @@ mod part_ties;
 mod passive_leads;
 pub(crate) use part_ties::PartTie;
 mod resistor_conditioning;
+pub(crate) use resistor_conditioning::DcSourceSweep;
 mod scheduler;
 pub(crate) use scheduler::{Activation, ActivationLanes, AnalogEventLanding, ModelDiscontinuity};
 mod xspice_dispatch;
