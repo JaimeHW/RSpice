@@ -806,8 +806,8 @@ fn refuse(
         ),
     };
     // A run that needs more memory than the machine has is said of the deck:
-    // in short on the status line, whole in the log, and in the band above
-    // the deck until it is edited or pressed again.
+    // whole in the log, and in the band above the deck until it is edited or
+    // pressed again.
     if let Some(&shortfall) = error.memory_shortfall() {
         show_run_deck(cx);
         let whole = messages.format(
@@ -817,13 +817,8 @@ fn refuse(
                 ("error", &shortfall.message_of(RunOf::Deck)),
             ],
         );
-        let short = messages.format(
-            without_line,
-            &[("name", name), ("error", &shortfall.status())],
-        );
         cx.model
             .record(LogSeverity::Error, LogSource::Netlist, whole);
-        cx.wb.prompt_error(short);
         cx.state.netlist.memory_refusal = Some(MemoryRefusal {
             revision: text.revision(),
             shortfall,

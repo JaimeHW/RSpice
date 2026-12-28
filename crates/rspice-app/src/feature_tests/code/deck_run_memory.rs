@@ -3,9 +3,8 @@
 //! a run being prepared waits, for Run anyway or Stop, its numbers on the
 //! status line and in the band above the deck, which says when no autosave
 //! keeps the unsaved work first; one that needs more than is installed is
-//! refused before it runs, in short on the status line and whole in the band
-//! until the deck is edited or run again; and the check of a deck is held to
-//! the limits its run is held to.
+//! refused before it runs, in the band until the deck is edited or run
+//! again; and the check of a deck is held to the limits its run is held to.
 
 #![cfg(not(target_arch = "wasm32"))]
 
@@ -273,10 +272,9 @@ fn stop_drops_a_run_held_for_memory() {
 }
 
 /// A machine with less memory installed than the run needs: Run refuses the
-/// deck before anything runs. The status line says in short what it needs
-/// and what the machine has; the band above the deck says it of the deck in
-/// a whole sentence, and the log keeps the whole refusal. The band goes once
-/// the deck is edited, and once it runs again.
+/// deck before anything runs. The band above the deck says what it needs and
+/// what the machine has, no notice repeats it, and the log keeps the whole
+/// refusal. The band goes once the deck is edited, and once it runs again.
 #[test]
 fn a_run_needing_more_than_is_installed_is_refused_before_it_runs() {
     let small = MachineMemory {
@@ -292,10 +290,7 @@ fn a_run_needing_more_than_is_installed_is_refused_before_it_runs() {
     let shortfall = refused(&replay.app).expect("the band says the run was refused");
     assert_eq!(shortfall.devices, 601);
     assert_eq!(shortfall.installed_bytes, MB);
-    assert_eq!(
-        replay.app.state.prompt_text().unwrap_or_default(),
-        format!("chain.cir did not run: {}", shortfall.status())
-    );
+    assert_eq!(replay.app.state.prompt_text(), None, "no notice repeats it");
     let band = shortfall.numbers_of(RunOf::Deck);
     assert!(
         band.starts_with("This deck's 601 devices need about ")

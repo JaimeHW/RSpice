@@ -443,16 +443,6 @@ impl MemoryShortfall {
             memory_words(self.installed_bytes)
         )
     }
-
-    /// The same in the few words a status line has room for.
-    #[must_use]
-    pub fn status(&self) -> String {
-        format!(
-            "Needs about {} of memory · {} installed",
-            memory_words(self.needed_bytes),
-            memory_words(self.installed_bytes)
-        )
-    }
 }
 
 /// What one task of a run whose flattened deck holds `devices` needs at its
