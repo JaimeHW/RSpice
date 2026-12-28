@@ -258,6 +258,28 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
             .waveform_visibility(key, dataset_default)
     }
 
+    fn drawn_signals<'a>(
+        &'a self,
+        dataset: crate::product::DatasetId,
+        analysis: &'a crate::state::AnalysisResult,
+    ) -> Box<dyn Iterator<Item = (usize, &'a crate::state::RetainedTrace)> + 'a> {
+        use rspice_results::result_presentation::{AnalysisPresentationKey, ResultViewer};
+        let session = &self.results.session;
+        let signals = analysis.waveforms.iter().enumerate();
+        match session.viewer {
+            // The sheet draws every phase noise the analysis has.
+            ResultViewer::PhaseNoise => Box::new(signals),
+            ResultViewer::Polar => {
+                let drawn = rspice_results_ui::polar::drawn_signals(analysis, &session.polar);
+                Box::new(signals.filter(move |(at, _)| drawn.contains(at)))
+            }
+            _ => {
+                let key = AnalysisPresentationKey::new(dataset, analysis);
+                Box::new(signals.filter(move |(_, signal)| session.is_ticked(key, signal)))
+            }
+        }
+    }
+
     fn strip_markers(
         &self,
         analysis: rspice_results::result_presentation::AnalysisPresentationKey,

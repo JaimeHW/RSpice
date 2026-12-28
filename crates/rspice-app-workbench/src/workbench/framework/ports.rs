@@ -19,10 +19,10 @@ use rspice_results_ui::presentation::PlotView;
 use rspice_results_ui::selection::SelectedResultTrace;
 use rspice_results_ui::session::MarkerView;
 use rspice_ui_kit::plot::CursorPair;
-use rspice_vocabulary::product::ResultDocumentId;
+use rspice_vocabulary::product::{DatasetId, ResultDocumentId};
 
 use crate::simulation::ViewerReading;
-use crate::state::{RunEvent, SpecializedViewerCacheProvenance};
+use crate::state::{AnalysisResult, RetainedTrace, RunEvent, SpecializedViewerCacheProvenance};
 use crate::workbench::framework::command_registry::Registry;
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_runs::workbench::app_state::run_preflight::PreflightDialogState;
@@ -106,6 +106,15 @@ pub trait ResultsPort {
         key: &SourceWaveformPresentationKey,
         dataset_default: bool,
     ) -> bool;
+    /// The signals of `analysis`, a result of `dataset`, the sheet shown
+    /// draws, each with its place among them: those a page taken of the sheet
+    /// holds. A sheet of one signal the reader picks, a spectrum or an eye,
+    /// answers with those ticked, as a strip does.
+    fn drawn_signals<'a>(
+        &'a self,
+        dataset: DatasetId,
+        analysis: &'a AnalysisResult,
+    ) -> Box<dyn Iterator<Item = (usize, &'a RetainedTrace)> + 'a>;
     /// The markers the strip of `analysis` shows, quick ones first.
     fn strip_markers(&self, analysis: AnalysisPresentationKey) -> Vec<MarkerView<'_>>;
     /// The trace the reader selected, while the model's active run still

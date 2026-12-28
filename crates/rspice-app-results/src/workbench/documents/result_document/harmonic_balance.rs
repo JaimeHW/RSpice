@@ -7,6 +7,7 @@ use crate::ui::tokens::Tokens;
 use egui::Ui;
 use rspice_results::harmonic_spectrum::lines::CoefficientLine;
 use rspice_results::harmonic_spectrum::settings::CoefficientSettings;
+use rspice_results::result_presentation::AnalysisPresentationKey;
 use rspice_results_ui::harmonic_balance::{
     self as view, HarmonicBalanceModel, HarmonicTrace, recorded_fft,
 };
@@ -147,6 +148,8 @@ pub(super) fn build_model(
 ) -> Option<HarmonicBalanceModel> {
     let analysis = selected_hb_analysis(state)?;
     let result = super::result_of(state, analysis)?;
+    let run = state.model.simulation.active_run()?;
+    let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
 
     let palette = &tokens.color.traces;
     let mut traces = Vec::new();
@@ -160,7 +163,9 @@ pub(super) fn build_model(
         .waveforms
         .iter()
         .enumerate()
-        .filter(|(_, waveform)| waveform.visible && spectrum_trace_is_renderable(waveform))
+        .filter(|(_, waveform)| {
+            state.results.session.is_ticked(key, waveform) && spectrum_trace_is_renderable(waveform)
+        })
     {
         let (waveform_index, waveform) = waveform;
         // The spectrum's lines are listed whole: a stored spectrum is read off the frame and
@@ -249,6 +254,8 @@ fn absence(state: ResultsReads<'_>) -> view::SpectrumAbsence<'_> {
         view::SpectrumAbsence::Failed(error)
     } else if let Some(sentence) = active_incomplete_fft(state) {
         view::SpectrumAbsence::IncompleteHistory(sentence)
+    } else if selected_hb_analysis(state).is_some() {
+        view::SpectrumAbsence::NothingPlotted
     } else {
         view::SpectrumAbsence::Unavailable
     }

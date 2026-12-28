@@ -214,6 +214,15 @@ impl ResultsPort for NullPorts {
         dataset_default
     }
 
+    fn drawn_signals<'a>(
+        &'a self,
+        _dataset: rspice_vocabulary::product::DatasetId,
+        analysis: &'a crate::state::AnalysisResult,
+    ) -> Box<dyn Iterator<Item = (usize, &'a crate::state::RetainedTrace)> + 'a> {
+        let signals = analysis.waveforms.iter().enumerate();
+        Box::new(signals.filter(|(_, signal)| signal.visible))
+    }
+
     fn strip_markers(&self, _analysis: AnalysisPresentationKey) -> Vec<MarkerView<'_>> {
         Vec::new()
     }

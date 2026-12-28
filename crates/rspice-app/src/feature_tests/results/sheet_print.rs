@@ -13,7 +13,7 @@ use rspice_hardcopy_contract::HardcopyScope;
 
 /// The active run printed as File > Print takes it from the Results
 /// workspace.
-fn printed(state: &AppState) -> ResolvedHardcopyDocument {
+pub(super) fn printed(state: &AppState) -> ResolvedHardcopyDocument {
     let dataset_id = state
         .model
         .simulation

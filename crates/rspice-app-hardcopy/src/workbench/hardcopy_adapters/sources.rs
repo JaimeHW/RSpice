@@ -31,11 +31,11 @@ use crate::state::{
 
 use crate::workbench::SurfaceId;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
+use rspice_results::fft::source::named_signal;
 use rspice_results::renderability::{
     analysis_supports_viewer, bode_analysis_is_renderable, harmonic_spectrum_is_renderable,
     ordinary_noise_spectrum_is_renderable, phase_noise_is_renderable,
     qpnoise_spectrum_is_renderable, selected_noise_analysis_index, smith_analysis_is_renderable,
-    transient_waveform_is_renderable,
 };
 // The persisted source-set records and the validation they share with these
 // adapters are owned one layer down, where `state` can reach them.
@@ -628,17 +628,30 @@ pub fn prepare_retained_hardcopy_resolution(
             let prepared_run = if rspice_results::result_presentation::viewer_uses_wave_stack(
                 viewer,
             ) {
-                if displayed.analysis_indices.len() > MAX_HARDCOPY_SOURCE_SET_MEMBERS {
+                // A strip with nothing plotted leaves no page of its own.
+                let mut strips = displayed.analysis_indices.clone();
+                if strips_of(viewer).is_some() {
+                    strips.retain(|&index| {
+                        run.analyses
+                            .get(index)
+                            .is_none_or(|analysis| draws_a_curve(reads.results, run, analysis))
+                    });
+                    if strips.is_empty() {
+                        return Err(HardcopySourceError::InvalidVisualizationSource(
+                            "no signal is plotted".to_owned(),
+                        ));
+                    }
+                }
+                if strips.len() > MAX_HARDCOPY_SOURCE_SET_MEMBERS {
                     return Err(HardcopySourceError::InvalidVisualizationSource(format!(
                         "{} displays {} analyses, exceeding the {}-sheet hardcopy limit; maximize one strip before exporting",
                         viewer.label(),
-                        displayed.analysis_indices.len(),
+                        strips.len(),
                         MAX_HARDCOPY_SOURCE_SET_MEMBERS,
                     )));
                 }
                 let mut prepared_run = run.clone();
-                prepared_run.analyses = displayed
-                    .analysis_indices
+                prepared_run.analyses = strips
                     .iter()
                     .map(|&index| {
                         run.analyses.get(index).cloned().ok_or_else(|| {
@@ -669,7 +682,7 @@ pub fn prepare_retained_hardcopy_resolution(
                 RetainedHardcopySourceInput::Results {
                     source_key: source_key.to_owned(),
                     project_id,
-                    run: capture_hardcopy_run(prepared_run),
+                    run: capture_hardcopy_run(reads.results, prepared_run),
                     presentation: capture_results_quick_view_presentation(reads)?,
                     scope,
                 },
@@ -733,12 +746,20 @@ fn prepare_schematic_resolution(
     })
 }
 
-fn capture_hardcopy_run(run: SimulationRun) -> HardcopyRun {
+/// `run` as its page reads it, each signal marked by whether the sheet draws
+/// it.
+fn capture_hardcopy_run(results: &dyn ResultsPort, run: SimulationRun) -> HardcopyRun {
+    let dataset = run.dataset_id;
     run.data.map_analyses(|analysis| {
+        let mut drawn = vec![false; analysis.waveforms.len()];
+        for (at, _) in results.drawn_signals(dataset, &analysis) {
+            drawn[at] = true;
+        }
+        let mut drawn = drawn.into_iter();
         analysis.data.map_waveforms(|waveform| HardcopyWaveform {
             data: waveform.data,
             color: waveform.color,
-            visible: waveform.visible,
+            visible: drawn.next().unwrap_or(false),
         })
     })
 }
@@ -795,6 +816,16 @@ pub fn quick_result_availability(
         ));
     }
     let viewer = results.result_viewer();
+    if let Some(of_strips) = strips_of(viewer) {
+        let drawn = |analysis: &AnalysisResult| {
+            draws_a_curve(results, run, analysis) && of_strips(analysis)
+        };
+        return if run.analyses.iter().any(drawn) {
+            RetainedHardcopySourceAvailability::Available
+        } else {
+            unavailable("no signal is plotted".to_owned())
+        };
+    }
     let Some(index) = quick_result_analysis_index(model, run, viewer) else {
         return unavailable(format!(
             "no saved analysis has results for {}",
@@ -810,26 +841,22 @@ pub fn quick_result_availability(
             analysis.id
         ));
     }
-    let visible_waveforms = || {
-        analysis
-            .waveforms
-            .iter()
-            .filter(|waveform| waveform.visible)
+    // A spectrum and an eye are made of one record of so many samples.
+    let one_record = |least: usize| {
+        let named = results.fft_settings().selected_source.as_deref();
+        named_signal(&analysis.waveforms, named)
+            .is_some_and(|signal| signal.x.len() >= least && signal.x.len() == signal.y.len())
     };
-    let has_waveform = || {
-        visible_waveforms()
-            .any(|waveform| !waveform.x.is_empty() && waveform.x.len() == waveform.y.len())
-    };
+    let drawn_signals = || results.drawn_signals(run.dataset_id, analysis);
     let available = match viewer {
-        ResultViewer::Waves | ResultViewer::DcSweep | ResultViewer::Bode => has_waveform(),
-        ResultViewer::Fft => visible_waveforms().any(|waveform| {
-            waveform.x.len() >= rspice_results_ui::fft::MIN_FFT_SAMPLES
-                && waveform.x.len() == waveform.y.len()
-        }),
-        ResultViewer::HarmonicBalance => harmonic_spectrum_is_renderable(analysis, |_| {}),
+        // Answered above, strip by strip.
+        ResultViewer::Waves | ResultViewer::DcSweep | ResultViewer::Bode => false,
+        ResultViewer::Fft => one_record(rspice_results_ui::fft::MIN_FFT_SAMPLES),
+        ResultViewer::HarmonicBalance => {
+            drawn_signals().next().is_some() && harmonic_spectrum_is_renderable(analysis, |_| {})
+        }
         ResultViewer::PhaseNoise => phase_noise_is_renderable(analysis, |_| {}),
-        ResultViewer::Eye => visible_waveforms()
-            .any(|waveform| waveform.x.len() >= 8 && waveform.x.len() == waveform.y.len()),
+        ResultViewer::Eye => one_record(8),
         ResultViewer::Hist => matches!(
             analysis.family_metadata.as_ref(),
             Some(AnalysisResultFamilyMetadata::MonteCarlo { variables, .. })
@@ -850,7 +877,7 @@ pub fn quick_result_availability(
             analysis_supports_viewer(viewer, analysis, |_| {})
                 && results.sheet_table_is_printable(model)
         }
-        ResultViewer::Polar => visible_waveforms().any(|waveform| {
+        ResultViewer::Polar => drawn_signals().any(|(_, waveform)| {
             waveform.complex.as_ref().is_some_and(|complex| {
                 !complex.real.is_empty() && complex.real.len() == complex.imag.len()
             })
@@ -919,12 +946,31 @@ pub fn quick_result_availability(
     if available {
         RetainedHardcopySourceAvailability::Available
     } else {
-        unavailable(format!(
-            "active analysis {} has no results for {}",
-            analysis.id,
-            viewer.label()
-        ))
+        unavailable(format!("{} shows nothing to draw", viewer.label()))
     }
+}
+
+/// Which analyses the strips of `viewer` stand for, on a sheet of strips that
+/// draw the signals plotted; `None` for any other sheet.
+fn strips_of(viewer: ResultViewer) -> Option<fn(&AnalysisResult) -> bool> {
+    match viewer {
+        ResultViewer::Waves => Some(|analysis| analysis.analysis_type.is_time_domain()),
+        ResultViewer::DcSweep => Some(|analysis| analysis.analysis_type == AnalysisType::DcSweep),
+        ResultViewer::Bode => Some(|analysis| bode_analysis_is_renderable(analysis, |_| {})),
+        _ => None,
+    }
+}
+
+/// Whether the sheet draws a curve of `analysis`.
+fn draws_a_curve(
+    results: &dyn ResultsPort,
+    run: &SimulationRun,
+    analysis: &AnalysisResult,
+) -> bool {
+    analysis.success
+        && results
+            .drawn_signals(run.dataset_id, analysis)
+            .any(|(_, signal)| !signal.x.is_empty() && signal.x.len() == signal.y.len())
 }
 
 pub fn quick_result_analysis_index(
@@ -942,17 +988,6 @@ pub fn quick_result_analysis_index(
     .then_some(model.simulation.view.active_analysis_idx)
     .flatten();
     match viewer {
-        ResultViewer::Waves => globally_selected
-            .filter(|&index| {
-                run.analyses
-                    .get(index)
-                    .is_some_and(|analysis| transient_waveform_is_renderable(analysis))
-            })
-            .or_else(|| {
-                run.analyses
-                    .iter()
-                    .position(|analysis| transient_waveform_is_renderable(analysis))
-            }),
         // The one binding the sheet uses, so the page and the screen name the
         // same analysis. `filter` + `or_else` is not that binding: it steps to
         // the next renderable result whenever the reader's own selection is a
@@ -961,17 +996,6 @@ pub fn quick_result_analysis_index(
         ResultViewer::NoiseContrib => {
             selected_noise_analysis_index(globally_selected, &run.analyses, |_| {})
         }
-        ResultViewer::DcSweep => globally_selected
-            .filter(|&index| {
-                run.analyses
-                    .get(index)
-                    .is_some_and(|analysis| analysis.analysis_type == AnalysisType::DcSweep)
-            })
-            .or_else(|| {
-                run.analyses
-                    .iter()
-                    .position(|analysis| analysis.analysis_type == AnalysisType::DcSweep)
-            }),
         // The sheet's binding: the selected analysis when it measured a loop
         // gain, else the run's first that did. A run that measured none
         // prints the selected complex response.

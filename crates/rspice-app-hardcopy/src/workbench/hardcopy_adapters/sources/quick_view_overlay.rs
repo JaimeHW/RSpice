@@ -3,7 +3,6 @@
 use super::*;
 use crate::state::result_presentation::{AnalysisPresentationKey, MarkerKind};
 use crate::workbench::preferences::CursorInterpolation;
-use rspice_results::result_presentation::SourceWaveformPresentationKey;
 
 pub(super) fn capture_quick_view_overlays(
     reads: SourceReads<'_>,
@@ -26,16 +25,10 @@ fn capture_quick_view_overlay(
     analysis: &AnalysisResult,
 ) -> Result<RetainedQuickViewOverlay, HardcopySourceError> {
     let analysis_key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-    let visible_traces = analysis
-        .waveforms
-        .iter()
-        .filter(|waveform| {
-            reads.results.waveform_visibility(
-                &SourceWaveformPresentationKey::new(analysis_key, &waveform.name),
-                waveform.visible,
-            )
-        })
-        .map(|waveform| waveform.name.clone())
+    let visible_traces = reads
+        .results
+        .drawn_signals(run.dataset_id, analysis)
+        .map(|(_, signal)| signal.name.clone())
         .collect();
     // One read path with the screen: `strip_markers` unions the quick and
     // document stores and verifies the overlay against the live pane

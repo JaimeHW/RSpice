@@ -80,6 +80,8 @@ impl HarmonicBalanceModel {
 pub enum SpectrumAbsence<'a> {
     Failed(&'a str),
     IncompleteHistory(String),
+    /// It has spectra, and the reader plots none of them.
+    NothingPlotted,
     Unavailable,
 }
 
@@ -96,6 +98,10 @@ pub fn show_absent(ui: &mut Ui, reason: SpectrumAbsence<'_>) {
             well_hint(ui, &format!("Spectrum execution failed: {error}"))
         }
         SpectrumAbsence::IncompleteHistory(sentence) => well_hint(ui, &sentence),
+        SpectrumAbsence::NothingPlotted => well_hint(
+            ui,
+            "Nothing plotted \u{2014} tick a signal in the data browser",
+        ),
         SpectrumAbsence::Unavailable => {
             well_hint(ui, "This analysis kept no complex coefficient spectrum")
         }
@@ -373,6 +379,9 @@ pub fn right_panel(
                 ),
                 SpectrumAbsence::IncompleteHistory(sentence) => {
                     crate::presentation::panel_note(ui, &sentence)
+                }
+                SpectrumAbsence::NothingPlotted => {
+                    crate::presentation::panel_note(ui, "Nothing plotted.")
                 }
                 SpectrumAbsence::Unavailable => {
                     crate::presentation::panel_note(ui, "No harmonic-balance result in this run.")

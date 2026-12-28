@@ -724,6 +724,25 @@ pub fn resolve_overlays(analysis: &AnalysisResult, sheet: &PolarSheetState) -> V
         .collect()
 }
 
+/// The signals of `analysis` the sheet draws, by their place among them: the
+/// locus and those laid over it.
+#[must_use]
+pub fn drawn_signals(analysis: &AnalysisResult, sheet: &PolarSheetState) -> Vec<usize> {
+    let quantities = quantities(analysis);
+    let primary = quantities.get(selected_index(&quantities, sheet));
+    let overlays = sheet
+        .overlays
+        .iter()
+        .filter_map(|name| quantities.iter().find(|quantity| quantity.name == *name))
+        .filter(|quantity| primary.is_none_or(|primary| primary.name != quantity.name))
+        .take(MAX_OVERLAYS);
+    primary
+        .into_iter()
+        .chain(overlays)
+        .map(|quantity| quantity.waveform_index)
+        .collect()
+}
+
 /// What the reader is told when the run carries no complex response at all.
 const ABSENT_STATE: &str = "No complex response in this run — run an AC, SP, or HB analysis";
 

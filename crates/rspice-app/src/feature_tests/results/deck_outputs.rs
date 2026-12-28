@@ -12,8 +12,10 @@ use std::time::{Duration, Instant};
 use egui::accesskit::{Role, Toggled, TreeUpdate};
 use egui::{Context, Pos2, Rect, vec2};
 
+use super::sheet_print::printed;
 use crate::workbench::RSpiceApp;
 use rspice_app_code::workbench::documents::netlist_document::edit_deck_file;
+use rspice_app_hardcopy::workbench::hardcopy::commands::HardcopyCommand;
 use rspice_app_results::workbench::chrome::document_bar::results::show_run;
 use rspice_app_results::workbench::docks::navigator::results_actions::select_result_analysis;
 use rspice_app_results::workbench::documents::result_document::frame_work::{
@@ -28,6 +30,8 @@ use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
 use rspice_app_state::results::visualization_document::TraceColor;
 use rspice_app_state::state::{AnalysisResult, AnalysisType, SimulationRun};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::framework::requests::ExportFigure;
+use rspice_hardcopy::sources::HardcopySemanticDocument;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
 
 const DECK: &str = "* outputs\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nR2 b 0 1k\n.tran 10u 2m\n";
@@ -530,4 +534,53 @@ fn a_decks_spectrum_and_eye_are_of_the_voltage_it_plots() {
     };
     sheets_of("OUT", "V", 0.95..1.05);
     sheets_of("I(C1)", "A", 0.001..0.05);
+}
+
+/// A deck that names no output plots nothing, so there is nothing to print,
+/// copy or export, and a figure asked for says so. Its reader ticks one
+/// signal: all three are offered, and the page holds that curve and no other.
+#[test]
+fn a_deck_prints_copies_and_exports_what_its_reader_plots() {
+    let root = unique_temp_dir("deck-page");
+    let deck = root.join("outputs.cir");
+    std::fs::write(&deck, DECK).expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.results();
+    let offered = |window: &Window| {
+        [
+            HardcopyCommand::PrintHardcopy,
+            HardcopyCommand::ExportActiveView,
+            HardcopyCommand::CopyAsImage,
+        ]
+        .map(|command| {
+            let availability = window.app.command_availability(command.key());
+            availability.is_available()
+        })
+    };
+    assert_eq!(offered(&window), [false; 3]);
+    window.app.state.workbench.outbox.push(ExportFigure);
+    window.frame();
+    assert_eq!(
+        window.app.state.prompt_text(),
+        Some("Export is unavailable: no signal is plotted.")
+    );
+
+    let (run, tran) = window.shown(AnalysisType::Transient);
+    let output =
+        SourceWaveformPresentationKey::new(AnalysisPresentationKey::new(run.dataset_id, tran), "B");
+    let session = &mut window.app.state.results.results.session;
+    session.waveform_visibility.insert(output, true);
+    window.results();
+    assert_eq!(offered(&window), [true; 3]);
+    let page = printed(&window.app.state);
+    let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+        panic!("the strip prints as a plot")
+    };
+    let drawn: Vec<_> = plot
+        .traces
+        .iter()
+        .map(|trace| trace.label.as_str())
+        .collect();
+    assert_eq!(drawn, ["B"]);
 }

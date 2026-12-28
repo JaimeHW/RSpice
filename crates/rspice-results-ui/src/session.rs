@@ -1612,6 +1612,22 @@ impl ResultViewerState {
             .unwrap_or(dataset_default)
     }
 
+    /// Whether the reader plots `signal` of `analysis`, by its tick or, until
+    /// it has one, as its run plots it.
+    pub fn is_ticked(
+        &self,
+        analysis: AnalysisPresentationKey,
+        signal: &rspice_results::waveform::RetainedTrace,
+    ) -> bool {
+        if self.waveform_visibility.is_empty() {
+            return signal.visible;
+        }
+        self.waveform_visibility(
+            &SourceWaveformPresentationKey::new(analysis, &signal.name),
+            signal.visible,
+        )
+    }
+
     /// Show a document pane's expressions, with the units declared for
     /// them, on its analysis' strip.
     pub fn project_document_expressions(

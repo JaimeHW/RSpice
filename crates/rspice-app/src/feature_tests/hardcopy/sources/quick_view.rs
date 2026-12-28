@@ -1049,3 +1049,85 @@ fn a_pane_ordinate_does_not_bound_a_page_that_merges_every_pane() {
         "the volt trace is still on the page"
     );
 }
+
+/// Every signal of the run is saved unticked. The polar sheet draws the one
+/// chosen on it and the phase-noise sheet every phase noise, whatever is
+/// ticked; the harmonic sheet draws those ticked. Each page holds what its
+/// sheet draws.
+#[test]
+fn a_page_of_any_sheet_holds_the_signals_the_sheet_draws() {
+    let complex = |name: &str| {
+        let mut signal = RetainedTrace::new(
+            format!("|{name}|"),
+            vec![1.0e6, 2.0e6, 3.0e6],
+            vec![1.0, 0.5, 0.25],
+            "#ffbd2e",
+        )
+        .with_complex_components(name, vec![1.0, 0.5, 0.25], vec![0.0, 0.0, 0.0]);
+        signal.visible = false;
+        signal
+    };
+    let labels = |state: &AppState| {
+        let page = resolve_quick_view(state).expect("the sheet prints");
+        let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+            panic!("the sheet prints as a plot")
+        };
+        plot.traces
+            .iter()
+            .filter(|trace| !trace.companion)
+            .map(|trace| trace.label.clone())
+            .collect::<Vec<_>>()
+    };
+    let offered = |state: &AppState| {
+        let run = state.model.simulation.active_run().unwrap();
+        quick_result_availability(&state.model, &*state.results, run).is_available()
+    };
+
+    let mut polar = quick_view_state(
+        AnalysisResult::new(1, AnalysisType::Ac, "AC")
+            .with_waveforms(vec![complex("V(in)"), complex("V(out)")]),
+        ResultViewer::Polar,
+    );
+    polar.results.results.session.polar.quantity = Some("|V(out)|".to_owned());
+    assert!(offered(&polar));
+    assert_eq!(labels(&polar), ["|V(out)|"]);
+
+    let mut noise = RetainedTrace::new(
+        "phase_noise",
+        vec![1.0, 1.0e3, 1.0e6],
+        vec![-72.0, -103.0, -132.0],
+        "#ffbd2e",
+    );
+    noise.visible = false;
+    let noise = quick_view_state(
+        AnalysisResult::new(1, AnalysisType::Pnoise, "PNOISE")
+            .with_waveforms(vec![noise])
+            .with_family_metadata(super::phase_noise_metadata()),
+        ResultViewer::PhaseNoise,
+    );
+    assert!(offered(&noise));
+    assert_eq!(labels(&noise), ["phase_noise"]);
+
+    let mut harmonics = quick_view_state(
+        AnalysisResult::new(1, AnalysisType::HarmonicBalance, "HB")
+            .with_waveforms(vec![complex("V(in)"), complex("V(out)")]),
+        ResultViewer::HarmonicBalance,
+    );
+    assert!(!offered(&harmonics), "nothing is ticked");
+    let run = harmonics.model.simulation.active_run().unwrap();
+    let key = rspice_results::result_presentation::SourceWaveformPresentationKey::new(
+        rspice_results::result_presentation::AnalysisPresentationKey::new(
+            run.dataset_id,
+            &run.analyses[0],
+        ),
+        "|V(out)|",
+    );
+    harmonics
+        .results
+        .results
+        .session
+        .waveform_visibility
+        .insert(key, true);
+    assert!(offered(&harmonics));
+    assert_eq!(labels(&harmonics), ["V(out)"]);
+}

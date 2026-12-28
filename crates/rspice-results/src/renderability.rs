@@ -164,7 +164,7 @@ fn raw_frequency_curve_is_renderable(
     waveform: &RetainedTrace,
     note: &mut impl FnMut(EvidenceScan),
 ) -> bool {
-    if !waveform.visible || waveform.x.len() != waveform.y.len() || waveform.x.len() < 2 {
+    if waveform.x.len() != waveform.y.len() || waveform.x.len() < 2 {
         return false;
     }
     note(EvidenceScan::RawFrequencyCurve);
@@ -370,16 +370,6 @@ pub fn event_history_is_renderable(
                 note(EvidenceScan::EventProjection);
             })
         }))
-}
-
-/// Whether one analysis is a time-domain result with a visible, paired
-/// waveform to plot.
-pub fn transient_waveform_is_renderable(analysis: &Analysis) -> bool {
-    analysis.success
-        && analysis.analysis_type.is_time_domain()
-        && analysis.waveforms.iter().any(|waveform| {
-            waveform.visible && !waveform.x.is_empty() && waveform.x.len() == waveform.y.len()
-        })
 }
 
 /// How one retained waveform is a quantity the polar sheet draws.

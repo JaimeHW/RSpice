@@ -33,7 +33,9 @@ use crate::workbench::hardcopy_adapters::print::{
 use crate::workbench::hardcopy_adapters::print::{
     HardcopyCancellationToken, PrinterCapabilitySnapshot,
 };
-use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
+use crate::workbench::hardcopy_adapters::sources::{
+    ResolvedHardcopyDocument, RetainedHardcopySourceAvailability,
+};
 use crate::workbench::workflows::export_workflow::{
     ObservedExportDestination, SaveDialogConfig, export_completion_message,
 };
@@ -200,13 +202,22 @@ enum SourceResolutionPurpose {
     Publish,
 }
 
+/// The notice that `workflow` cannot start, and why.
+fn unavailable(workflow: HardcopyWorkflow, reason: &str) -> String {
+    format!(
+        "{} is unavailable: {}.",
+        workflow.title(),
+        reason.trim_end_matches('.')
+    )
+}
+
 pub fn open_hardcopy_workflow(parts: &mut HardcopyParts<'_>, workflow: HardcopyWorkflow) {
     let (source_key, scope) = match active_retained_source_selection(parts) {
         Ok(selection) => selection,
         Err(error) => {
             parts
                 .workbench
-                .prompt_warning(format!("{} is unavailable: {error}.", workflow.title()));
+                .prompt_warning(unavailable(workflow, &error));
             return;
         }
     };
@@ -222,7 +233,7 @@ pub fn open_hardcopy_workflow(parts: &mut HardcopyParts<'_>, workflow: HardcopyW
             Err(error) => {
                 parts.model.report_failure(
                     workflow.not_done_title(),
-                    format!("{} is unavailable: {error}.", workflow.title()),
+                    unavailable(workflow, &error.to_string()),
                 );
                 return;
             }
@@ -713,8 +724,8 @@ pub fn active_retained_source_selection(
         _ => None,
     }
     .ok_or_else(|| "The active surface has no retained hardcopy source.".to_owned())?;
-    if !selected.availability.is_available() {
-        return Err("The active hardcopy source is not currently available.".to_owned());
+    if let RetainedHardcopySourceAvailability::Unavailable { reason } = &selected.availability {
+        return Err(reason.clone());
     }
     let scope = selected
         .allowed_scopes
