@@ -364,6 +364,8 @@ impl Engine {
     }
 
     /// Run DC operating-point sensitivity using the linearized MNA system.
+    /// Slopes use effective resistance after scaling and temperature adjustment
+    /// (see [`Self::run_sensitivity_dc_complete_with_abort`] for authored resistor fields).
     pub fn run_sensitivity_linearized(
         &self,
         netlist: &Netlist,
@@ -375,6 +377,8 @@ impl Engine {
 
     /// Run adjoint DC sensitivity with cooperative cancellation of its
     /// operating-point solve.
+    /// Slopes use effective resistance (see [`Self::run_sensitivity_dc_complete_with_abort`]
+    /// for authored resistor fields).
     pub fn run_sensitivity_linearized_with_abort(
         &self,
         netlist: &Netlist,
