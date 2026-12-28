@@ -159,11 +159,11 @@ impl Parser<'_> {
             TokenKind::SystemIdentifier if text == "$unit" => {
                 NettypeData::Alias(self.parse_type_ref()?)
             }
+            _ if self.at_record() => NettypeData::Integral(self.parse_record()?),
             TokenKind::SvReserved if matches!(text.as_str(), "struct" | "union") => {
-                return Err(self.error(ParseErrorKind::SvRefused(format!(
-                    "a nettype of `{text}` data: nettypes of struct data are not supported yet; \
-                     this compiler reads `nettype real` (IEEE 1800-2017 section 6.6.7)"
-                ))));
+                return Err(self.error(ParseErrorKind::SvRefused(
+                    "only fixed unpacked struct data is supported here".into(),
+                )));
             }
             TokenKind::SvReserved if matches!(text.as_str(), "shortreal") => {
                 return Err(self.error(ParseErrorKind::SvRefused(

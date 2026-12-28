@@ -28,7 +28,11 @@ pub(crate) fn matches_resolver_type(
     data: &crate::ast::SvPackedType,
     ty: &crate::ast::DigitalRoutineType,
 ) -> bool {
+    if data.record != ty.record {
+        return false;
+    }
     let expected = crate::ast::DigitalRoutineType {
+        record: None,
         named: None,
         kind: crate::ast::DigitalRoutineValueKind::Integral(data.integral),
         signedness: data.signedness,

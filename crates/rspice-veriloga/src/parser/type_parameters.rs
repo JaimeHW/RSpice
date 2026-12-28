@@ -44,6 +44,7 @@ impl Parser<'_> {
                 // The declaration prototype needs a shape. Binding rejects
                 // an omitted argument before this placeholder can execute.
                 SvTypeSpec::Integral(Box::new(SvPackedType {
+                    record: None,
                     integral: SvIntegralType::Logic,
                     signedness: Signedness::Unsigned,
                     range: None,

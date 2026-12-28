@@ -27,6 +27,7 @@ mod membership;
 mod packages;
 mod paramset;
 mod port_mappings;
+mod records;
 mod scope_rules;
 mod specify;
 mod time_declarations;

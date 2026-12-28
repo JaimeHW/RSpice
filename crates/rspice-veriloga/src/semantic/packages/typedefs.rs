@@ -443,6 +443,7 @@ fn resolve_signature<'a>(
                 target.span,
             ));
         }
+        ty.record = data.record.clone();
         ty.kind = DigitalRoutineValueKind::Integral(data.integral);
         ty.signedness = data.signedness;
         ty.range = data.range.clone();

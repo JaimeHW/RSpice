@@ -569,6 +569,41 @@ fn integral_nettypes_accept_packed_ranges_atoms_and_named_data() {
 }
 
 #[test]
+fn fixed_unpacked_records_allow_real_and_integral_members() {
+    let files = Sources::new();
+    files.write(
+        "record.sv",
+        "module m;
+       typedef struct {real voltage, resistance; bit active; logic [3:0] tag;} source_t;
+       nettype source_t link_t;
+       nettype struct {real voltage; bit active;} probe_t;
+       link_t n;
+       probe_t p;
+     endmodule\n",
+    );
+    files.compiles(&["record.sv"], "m");
+    for (decl, expected) in [
+        ("typedef struct packed {real v;} bad;", "unpacked struct"),
+        (
+            "typedef struct {real v; bit v;} bad;",
+            "duplicate record member",
+        ),
+        (
+            "nettype struct {real v[1:0];} bad;",
+            "unpacked arrays inside records",
+        ),
+    ] {
+        files.write("bad.sv", &format!("module m; {decl} endmodule\n"));
+        let refusal = files.refusal(&["bad.sv"], "m");
+        assert!(
+            refusal.message.contains(expected),
+            "{decl}: {}",
+            refusal.message
+        );
+    }
+}
+
+#[test]
 fn constructs_outside_the_subset_are_refused_by_name() {
     let files = Sources::new();
     let refusal = |name: &str, source: &str| {
@@ -577,7 +612,7 @@ fn constructs_outside_the_subset_are_refused_by_name() {
     };
     let structured = refusal(
         "struct.sv",
-        "module m;\n  nettype struct { real v; } s;\nendmodule\n",
+        "module m;\n  nettype struct packed { real v; } s;\nendmodule\n",
     );
     assert!(
         structured.message.contains("struct data"),

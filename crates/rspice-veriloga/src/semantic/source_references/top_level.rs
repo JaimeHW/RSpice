@@ -171,6 +171,7 @@ impl Resolver {
                 None => None,
             };
             Ok(DigitalRoutineType {
+                record: ty.record.clone(),
                 named: None,
                 kind: ty.kind,
                 signedness: ty.signedness,

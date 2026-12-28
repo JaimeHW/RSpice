@@ -416,6 +416,7 @@ impl Parser<'_> {
         };
         self.advance();
         Some(DigitalRoutineType {
+            record: None,
             named: None,
             kind,
             signedness,
@@ -429,6 +430,7 @@ impl Parser<'_> {
         let span = self.current_span();
         if self.language == SourceLanguage::SystemVerilog && self.named_port_type_follows() {
             return Ok(DigitalRoutineType {
+                record: None,
                 named: Some(Box::new(self.parse_type_ref()?)),
                 kind: DigitalRoutineValueKind::Reg,
                 signedness: Signedness::Unsigned,
@@ -438,6 +440,7 @@ impl Parser<'_> {
         if let Some(ty) = self.take_sv_variable_type() {
             let (signedness, range) = self.sv_integral_shape(ty, span)?;
             return Ok(DigitalRoutineType {
+                record: None,
                 named: None,
                 kind: DigitalRoutineValueKind::Integral(ty),
                 signedness,
@@ -451,6 +454,7 @@ impl Parser<'_> {
         let signedness = self.parse_signedness();
         let range = self.parse_optional_vector_range()?;
         Ok(DigitalRoutineType {
+            record: None,
             named: None,
             kind: DigitalRoutineValueKind::Reg,
             signedness,
@@ -888,6 +892,7 @@ fn type_arguments(
                 return true;
             };
             arguments[index].ty = DigitalRoutineType {
+                record: None,
                 named: None,
                 kind,
                 signedness: Signedness::Signed,
@@ -922,6 +927,7 @@ fn type_arguments(
                 return true;
             };
             arguments[index].ty = DigitalRoutineType {
+                record: None,
                 named: None,
                 kind: if time {
                     DigitalRoutineValueKind::Time

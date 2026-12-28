@@ -24,6 +24,11 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut names = std::collections::HashSet::new();
         loop {
+            if self.check(TokenKind::Real) {
+                return Err(self.error(ParseErrorKind::SvRefused(
+                    "real members require unpacked struct data".into(),
+                )));
+            }
             let ty = self.parse_named_data_type()?;
             loop {
                 let span = self.current_span();
@@ -50,6 +55,7 @@ impl Parser<'_> {
         }
         let span = start.extend(self.previous_span());
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            record: None,
             aggregate: Some(std::sync::Arc::new(SvAggregate {
                 union,
                 fields,

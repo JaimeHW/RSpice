@@ -239,6 +239,9 @@ pub enum SvTypeSpec {
 
 #[derive(Debug, Clone)]
 pub struct SvPackedType {
+    /// An unpacked record uses a single atomic backing word. Its field
+    /// layout makes this storage opaque to integral expressions.
+    pub record: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
     pub aggregate: Option<std::sync::Arc<SvAggregate>>,
     /// The defining enum is nominal. Aliases of it share the same origin.
     pub enumeration: Option<std::sync::Arc<SvEnumeration>>,
@@ -3904,6 +3907,7 @@ pub enum DigitalRoutineKind {
 /// The value type of a routine argument, local or function result.
 #[derive(Debug, Clone)]
 pub struct DigitalRoutineType {
+    pub record: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
     /// Resolved at the declaration, before routine analysis and lowering.
     pub named: Option<Box<TypeRef>>,
     pub kind: DigitalRoutineValueKind,

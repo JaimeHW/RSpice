@@ -15,6 +15,8 @@ impl Parser<'_> {
         self.advance();
         let data = if self.at_enum() {
             self.parse_enum_type(parameters)?
+        } else if self.at_record() {
+            SvTypeSpec::Integral(self.parse_record()?)
         } else if self.at_aggregate() {
             self.parse_packed_aggregate()?
         } else {
@@ -43,6 +45,7 @@ impl Parser<'_> {
                     self.parse_signedness()
                 };
                 return Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+                    record: None,
                     aggregate: None,
                     enumeration: None,
                     integral: SvIntegralType::Logic,
@@ -61,6 +64,7 @@ impl Parser<'_> {
         self.advance();
         let (signedness, range) = self.sv_integral_shape(integral, span)?;
         Ok(SvTypeSpec::Integral(Box::new(SvPackedType {
+            record: None,
             aggregate: None,
             enumeration: None,
             integral,
