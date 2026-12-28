@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use super::super::data::{FftData, SpectrumAnalysis};
+use super::super::data::SpectrumAnalysis;
 use super::super::pipeline::{
     FftInputError, FftInputOptions, MAX_REFERENCE_RESAMPLE_POINTS, MIN_FFT_SAMPLES,
     PreparedFftInput,
@@ -11,7 +11,7 @@ use super::*;
 impl FftState {
     /// Load and analyze calibrated spectrum fixtures for viewer integration tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn load_data(&mut self, mut data: FftData) {
+    pub fn load_data(&mut self, mut data: super::super::data::FftData) {
         data.convert_normalization(self.normalization)
             .expect("finite imported FFT fixture normalization");
         let analysis = SpectrumAnalysis::analyze(&data, self.num_harmonics)
