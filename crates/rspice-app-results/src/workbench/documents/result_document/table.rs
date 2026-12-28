@@ -323,6 +323,7 @@ pub fn inline_actions(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             cursor_strip: state.results.session.cursor_strip,
             cursor_a: state.results.session.cursors.a,
             status: state.results.session.table_status.as_deref(),
+            quantities: state.model.preferences.quantity_presentation_policy(),
         },
         &mut state.results.session.table,
         |name| {

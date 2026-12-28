@@ -4,6 +4,7 @@ use crate::{
     chrome::bars::bar_label,
     fft::view::columns::fitted_to,
     presentation::{panel_note, stat_table, table_row_menu, well_hint, with_table_state},
+    quantity_field::{QuantityField, RowRefusal},
     waves::logic::RunMarkers,
 };
 use egui::{RichText, Ui};
@@ -14,6 +15,7 @@ use rspice_results::{
         BusRadix, BusTimeline, EventOrder, EventRow, EventSelectionSource, EventValue, bus_notes,
         bus_subtitle, event_row_at_name, event_row_from_entry,
     },
+    number_format::typed::FieldUnit,
     result_presentation::{AnalysisPresentationKey, ResultIdentity},
     waveform::RetainedWaveform,
 };
@@ -27,10 +29,7 @@ use rspice_ui_kit::{
         table::{Align, Cell, Column, DataTable, SortKey},
     },
 };
-use rspice_vocabulary::quantity::{
-    EngineeringPrecision, QuantityPresentationPolicy, format_engineering_value_with,
-    parse_engineering_value,
-};
+use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 use std::{collections::BTreeSet, sync::Arc};
 
 /// The reader's significant digits and copied-value format, for every time,
@@ -1164,21 +1163,9 @@ fn display_menu(ui: &mut Ui, filter: &mut EventFilter, radix: Option<&mut BusRad
                 .spacing([12.0, 6.0])
                 .show(ui, |ui| {
                     bar_label(ui, "From");
-                    ui.horizontal(|ui| {
-                        if let Some(from) =
-                            time_field(ui, "rspice.results.events.from", filter.from)
-                        {
-                            filter.from = from;
-                        }
-                    });
-                    ui.end_row();
+                    window_field(ui, filter, true);
                     bar_label(ui, "To");
-                    ui.horizontal(|ui| {
-                        if let Some(to) = time_field(ui, "rspice.results.events.to", filter.to) {
-                            filter.to = to;
-                        }
-                    });
-                    ui.end_row();
+                    window_field(ui, filter, false);
                     if let Some(radix) = radix {
                         bar_label(ui, "Radix");
                         let mut index = bus_radix_index(*radix);
@@ -1197,39 +1184,35 @@ fn display_menu(ui: &mut Ui, filter: &mut EventFilter, radix: Option<&mut BusRad
         });
 }
 
-/// A time typed in engineering notation, in seconds: `Some(None)` for an
-/// emptied field, `Some(Some(time))` for a time read, `None` while nothing
-/// was committed.
-fn time_field(ui: &mut Ui, id: &str, value: Option<f64>) -> Option<Option<f64>> {
-    let shown = value.map_or_else(String::new, |value| {
-        format_engineering_value_with(value, EngineeringPrecision::UpTo(6))
-    });
-    let id = ui.make_persistent_id(id);
-    let mut text = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| shown.clone());
-    let response = ui.add_sized(
-        [TIME_FIELD_WIDTH, ui.spacing().interact_size.y],
-        egui::TextEdit::singleline(&mut text)
-            .font(theme::field_mono())
-            .hint_text("open"),
-    );
-    bar_label(ui, "s");
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, text));
-        return None;
+/// One end of the time window, which is open while its field is empty.
+fn window_field(ui: &mut Ui, filter: &mut EventFilter, from: bool) {
+    let (id, label, value) = if from {
+        ("rspice.results.events.from", "Window start", filter.from)
+    } else {
+        ("rspice.results.events.to", "Window end", filter.to)
+    };
+    let window = |typed: Option<f64>| {
+        if from {
+            (typed, filter.to)
+        } else {
+            (filter.from, typed)
+        }
+    };
+    let unit = FieldUnit::new("s");
+    let output = QuantityField::new(egui::Id::new(id), label, value, &unit, TIME_FIELD_WIDTH)
+        .may_be_empty("open")
+        .show(ui, |typed| match window(typed) {
+            (Some(from), Some(to)) if from > to => {
+                Err("The window has to start before it ends.".to_owned())
+            }
+            _ => Ok(()),
+        });
+    let mut refused = RowRefusal::default();
+    if let Some(typed) = refused.note(output) {
+        (filter.from, filter.to) = window(typed);
     }
-    ui.data_mut(|data| data.remove::<String>(id));
-    if !response.lost_focus() || text == shown {
-        return None;
-    }
-    if text.trim().is_empty() {
-        return Some(None);
-    }
-    parse_engineering_value(text.trim())
-        .ok()
-        .filter(|time| time.is_finite())
-        .map(Some)
+    ui.end_row();
+    refused.in_grid(ui);
 }
 
 const EVENT_SELECTION_NO_DATASET: &str = "No dataset is open, so the selected event has nothing to resolve against. \

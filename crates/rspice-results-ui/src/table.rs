@@ -21,6 +21,7 @@ use crate::{
 use egui::Ui;
 use rspice_results::{
     analysis_payload::AnalysisResultPayload,
+    number_format::typed::FieldUnit,
     result_presentation::{AnalysisPresentationKey, ResultIdentity, TracePresentationKey},
     waveform::{HeldColumn, RetainedTrace},
 };
@@ -167,6 +168,7 @@ pub struct TableControls<'a> {
     pub cursor_strip: Option<usize>,
     pub cursor_a: Option<f64>,
     pub status: Option<&'a str>,
+    pub quantities: QuantityPresentationPolicy,
 }
 
 /// Rows read from each end of the selection to size the columns: a value
@@ -1242,7 +1244,12 @@ pub fn inline_actions(
             .size()
             .x
     });
-    search_and_go_to(ui, status_width);
+    // Go to reads a frequency in the unit the X column prints it in.
+    let x_unit = FieldUnit::shown(
+        samples.map_or("", |samples| samples.model.x_unit.as_str()),
+        source.quantities,
+    );
+    search_and_go_to(ui, &x_unit, status_width);
 
     if let Some(status) = source.status {
         ui.label(
@@ -1261,11 +1268,11 @@ const GO_TO_WIDTH: f32 = 96.0;
 /// The bar's search, which keeps the rows that contain what was typed, and
 /// Go to, which selects the row nearest the X value typed: in the bar when
 /// it holds them and `reserve` beside them, else behind Find.
-fn search_and_go_to(ui: &mut Ui, reserve: f32) {
+fn search_and_go_to(ui: &mut Ui, x_unit: &FieldUnit, reserve: f32) {
     let spacing = ui.spacing().item_spacing.x;
     let room = ui.clip_rect().right() - ui.cursor().min.x;
     if room >= SEARCH_WIDTH + GO_TO_WIDTH + 3.0 * spacing + reserve {
-        search_fields(ui);
+        search_fields(ui, x_unit);
         return;
     }
     let find = rspice_ui_kit::widgets::Button::new("Find")
@@ -1275,11 +1282,11 @@ fn search_and_go_to(ui: &mut Ui, reserve: f32) {
     rspice_ui_kit::widgets::menu_popup(&find)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
-            ui.horizontal(search_fields);
+            ui.horizontal(|ui| search_fields(ui, x_unit));
         });
 }
 
-fn search_fields(ui: &mut Ui) {
+fn search_fields(ui: &mut Ui, x_unit: &FieldUnit) {
     // The fields stand at the bar's control height, their words on its centre.
     let height = crate::chrome::RESULT_BARS.instrument_control;
     let mut search = ui
@@ -1296,9 +1303,11 @@ fn search_fields(ui: &mut Ui) {
         ui.data_mut(|data| data.insert_temp(search_id(), search));
     }
 
+    // The text stays when it was gone to, and a text that names no X says
+    // why until it is changed.
     let draft = ui.id().with("rspice.results.table.go-to-draft");
-    let mut text = ui
-        .data(|data| data.get_temp::<String>(draft))
+    let (mut text, mut refused) = ui
+        .data(|data| data.get_temp::<(String, bool)>(draft))
         .unwrap_or_default();
     let field = ui.add_sized(
         [GO_TO_WIDTH, height],
@@ -1307,14 +1316,21 @@ fn search_fields(ui: &mut Ui) {
             .vertical_align(egui::Align::Center)
             .hint_text("Go to X…"),
     );
-    let committed = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
-    if committed
-        && let Ok(x) = rspice_vocabulary::quantity::parse_engineering_value(text.trim())
-        && x.is_finite()
-    {
-        ui.data_mut(|data| data.insert_temp(go_to_id(), x));
+    if field.changed() {
+        refused = false;
     }
-    ui.data_mut(|data| data.insert_temp(draft, text));
+    if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        match x_unit.read(&text) {
+            Ok(x) => {
+                ui.data_mut(|data| data.insert_temp(go_to_id(), x));
+            }
+            Err(_) => refused = !text.trim().is_empty(),
+        }
+    }
+    if refused && let Err(reason) = x_unit.read(&text) {
+        rspice_ui_kit::widgets::bar_field_refusal(ui, field.rect, &reason);
+    }
+    ui.data_mut(|data| data.insert_temp(draft, (text, refused)));
 }
 
 /// What the bar states over a table of operating-point values: a status in

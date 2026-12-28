@@ -1,11 +1,12 @@
 //! Network-matrix controls, exact cell display and sampled diagnostic presentation.
 
 use crate::presentation::with_table_state;
+use crate::quantity_field::RowRefusal;
 use egui::Ui;
 use rspice_results::engine_evidence::{
     MAX_NETWORK_DIAGNOSTIC_PORTS, NoAbort, SampledPassivity, network_quality_with_abort,
 };
-use rspice_results::number_format::SharedReading;
+use rspice_results::number_format::{SharedReading, typed::FieldUnit};
 use rspice_results::waveform::{HeldColumn, RetainedTrace, WaveformValues};
 use rspice_results::{
     analysis_result::AnalysisResult,
@@ -20,7 +21,7 @@ use rspice_ui_kit::plot::{fmt_column_reading, fmt_si_significant};
 use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable};
-use rspice_ui_kit::widgets::{Button, IconButton, SegmentedWidth, segmented, select};
+use rspice_ui_kit::widgets::{Button, EntryField, IconButton, SegmentedWidth, segmented, select};
 use rspice_vocabulary::quantity::AngleDisplay;
 
 /// Disposable local controls for one source-qualified matrix session.
@@ -269,37 +270,6 @@ fn form_absence(form: NetworkForm) -> &'static str {
         NetworkForm::Abcd => "no chain matrix at this frequency (S21 is zero)",
         NetworkForm::S => "the coefficients have not arrived",
     }
-}
-
-/// A frequency as a reader types it: a number, an SI prefix as the readout
-/// prints them (`k`, `M` for mega, `G`, `m` for milli, `u` or `µ`), and `Hz`
-/// if they like. `meg` reads as mega too, as a deck writes it.
-pub fn parse_frequency(text: &str) -> Option<f64> {
-    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let body = compact
-        .strip_suffix("Hz")
-        .or_else(|| compact.strip_suffix("hz"))
-        .or_else(|| compact.strip_suffix("HZ"))
-        .unwrap_or(&compact);
-    let split = body
-        .char_indices()
-        .find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+' | 'e' | 'E')))
-        .map_or(body.len(), |(index, _)| index);
-    let (number, prefix) = body.split_at(split);
-    let scale = match prefix {
-        "" => 1.0,
-        "T" => 1e12,
-        "G" => 1e9,
-        "M" | "meg" | "Meg" | "MEG" => 1e6,
-        "k" | "K" => 1e3,
-        "m" => 1e-3,
-        "u" | "µ" | "μ" => 1e-6,
-        "n" => 1e-9,
-        "p" => 1e-12,
-        _ => return None,
-    };
-    let value = number.parse::<f64>().ok()? * scale;
-    value.is_finite().then_some(value)
 }
 
 /// The sample of the ascending `grid` nearest `frequency`.
@@ -608,6 +578,14 @@ pub fn domain_bar(
     ui.data_mut(|data| data.insert_temp(measures_id, (drawn_form, measured)));
 }
 
+/// The stepper's readout while a frequency is typed into it.
+#[derive(Clone, Copy, PartialEq)]
+enum Typing {
+    /// It was clicked: the next frame gives it the keyboard.
+    Opens,
+    Open,
+}
+
 /// The frequency as a stepper: the arrows move one sample, the readout
 /// between them names the frequency, dragging it scrubs the samples, and a
 /// click types a frequency, which lands on the nearest sample.
@@ -639,25 +617,50 @@ fn frequency_stepper(
     let widest = fmt_column_reading(8.888_888_888_888_89e8, "MHz", significant_digits);
     let width = text_width(ui, &widest, &mono).max(text_width(ui, &readout(0), &mono))
         + 2.0 * ui.spacing().button_padding.x;
-    ui.scope(|ui| {
-        ui.spacing_mut().interact_size.x = width;
-        ui.style_mut().override_font_id = Some(mono);
-        ui.add_enabled(
-            count > 0,
-            egui::DragValue::new(&mut controls.sample)
-                .range(0..=last)
-                .speed(0.1)
-                .custom_formatter(move |sample, _| readout(sample as usize))
-                .custom_parser(move |text| {
-                    let grid = grid?;
-                    parse_frequency(text).map(|frequency| nearest_sample(grid, frequency) as f64)
-                }),
-        )
-        .on_hover_text(format!(
-            "Frequency: drag to scrub, or click and type one (2.4G, 900 MHz); \
-             it lands on the nearest of the {count} samples"
-        ));
-    });
+    // A click on the readout opens it for typing.
+    let typing_id = ui.id().with("rspice.results.network.typing");
+    let typing = ui.data(|data| data.get_temp::<Typing>(typing_id));
+    if let (Some(typing), Some(grid)) = (typing, grid) {
+        let shown = readout(controls.sample);
+        let field = egui::Id::new("rspice.results.network.frequency");
+        let output = EntryField::new(field, "Frequency", &shown, width)
+            .opened(typing == Typing::Opens)
+            .show(ui, |text| FieldUnit::new("Hz").read(text));
+        let open = output.response.has_focus() || output.refusal.is_some();
+        let mut refused = RowRefusal::default();
+        if let Some(frequency) = refused.note(output) {
+            controls.sample = nearest_sample(grid, frequency);
+        }
+        refused.on_bar(ui);
+        ui.data_mut(|data| {
+            if open {
+                data.insert_temp(typing_id, Typing::Open);
+            } else {
+                data.remove::<Typing>(typing_id);
+            }
+        });
+    } else {
+        ui.scope(|ui| {
+            ui.spacing_mut().interact_size.x = width;
+            ui.style_mut().override_font_id = Some(mono);
+            let response = ui
+                .add_enabled(
+                    count > 0,
+                    egui::DragValue::new(&mut controls.sample)
+                        .range(0..=last)
+                        .speed(0.1)
+                        .custom_formatter(move |sample, _| readout(sample as usize)),
+                )
+                .on_hover_text(format!(
+                    "Frequency: drag to scrub, or click and type one (2.4G, 900 MHz); \
+                     it lands on the nearest of the {count} samples"
+                ));
+            if response.clicked() || response.has_focus() {
+                ui.data_mut(|data| data.insert_temp(typing_id, Typing::Opens));
+                ui.ctx().request_repaint();
+            }
+        });
+    }
     if IconButton::new(Icon::ChevronRight)
         .size(STEP_WIDTH, height)
         .enabled(controls.sample < last)
@@ -1153,19 +1156,6 @@ mod tests {
             line,
             "At 1 GHz: passive (largest singular value 0.9), not reciprocal (residual 0.9)"
         );
-    }
-
-    #[test]
-    fn a_typed_frequency_reads_as_the_readout_prints_it() {
-        assert_eq!(parse_frequency("2.4G"), Some(2.4e9));
-        assert_eq!(parse_frequency("900 MHz"), Some(900e6));
-        assert_eq!(parse_frequency("1.5meg"), Some(1.5e6));
-        assert_eq!(parse_frequency("10 kHz"), Some(10e3));
-        assert_eq!(parse_frequency("250m"), Some(0.25));
-        assert_eq!(parse_frequency("3e9"), Some(3e9));
-        assert_eq!(parse_frequency("12 µHz"), Some(12e-6));
-        assert_eq!(parse_frequency("fast"), None);
-        assert_eq!(parse_frequency("1 X"), None);
     }
 
     #[test]
