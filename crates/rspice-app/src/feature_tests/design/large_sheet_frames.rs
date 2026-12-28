@@ -1,13 +1,21 @@
 //! What a frame of the Design page does on a sheet of 2,000 parts, counted.
 //!
-//! A frame that works out the sheet's connections again draws exactly what one
-//! that does not draws. So these count: a frame in which nothing changed works
-//! out no connections.
+//! A frame that works out the sheet's connections again, or searches the
+//! drawing once for every selected object, draws exactly what one that does
+//! neither draws. So these count: a frame in which nothing changed works out
+//! no connections, and a menu's rows all answer from one look at the
+//! selection.
 
+use rspice_app_design::schematic::view::context_menu::{
+    action_availability, context_menu_view, select_context_target,
+};
 use rspice_app_design::schematic::view::frame_cost::{COLUMNS, ROWS, scale_fixture_of};
+use rspice_app_design::schematic::view::schematic_symbol_context;
 use rspice_app_state::state::{Component, ComponentType, Point};
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_design_model::work_tally;
+use rspice_schematic_editor::view::context_menu::ContextAction;
+use rspice_schematic_editor::view::pointer_target::PointerTarget;
 use rspice_simulation_contract::cost_probe::{Derivation, count, reset};
 
 use super::app_state_of;
@@ -71,4 +79,29 @@ fn a_navigator_frame_works_the_connections_out_only_after_an_edit() {
     panel.app.state.model.schematic.begin_operation("Move");
     set_value(&mut panel, "VIN", "3.4");
     assert_eq!(work_of_a_frame(&mut panel), (0, 0));
+}
+
+/// Every row of the menu answers from one look at the selection, however
+/// much is selected.
+#[test]
+fn a_menu_over_everything_selected_looks_at_the_selection_once() {
+    let mut app = large_design();
+    let state = &mut app.state;
+    let document = state.model.schematic.document();
+    let parts: Vec<u64> = document.components.iter().map(|part| part.id).collect();
+    let wires: Vec<u64> = document.wires.iter().map(|wire| wire.id).collect();
+    let selection = &mut state.model.schematic.session.editor.selection;
+    selection.components.extend(&parts);
+    selection.wires.extend(wires);
+    let over = Some(PointerTarget::Component(parts[0]));
+    let target = select_context_target(&mut state.canvas_parts(), over);
+    state.design.interaction.context_target = Some((target, (400, 400)));
+    let symbols = schematic_symbol_context(state);
+
+    reset();
+    let menu = context_menu_view(&state.canvas_facts(), &symbols, &egui::Context::default());
+
+    assert_eq!(count(Derivation::SelectedObjects), 1);
+    assert!(menu.is_some_and(|menu| menu.entries.len() > 10));
+    assert!(action_availability(ContextAction::Copy, &state.canvas_facts()).0);
 }

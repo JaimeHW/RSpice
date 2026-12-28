@@ -71,15 +71,19 @@ impl Model {
     /// them a part of this writable schematic and none an interface port.
     fn selected_instances_extractable(&self) -> bool {
         let selection = &self.schematic.session.editor.selection;
+        let extractable = |component: &&Component| {
+            component.kind != ComponentType::Port && selection.has_component(component.id)
+        };
         !self.schematic_edit_read_only()
             && !selection.components.is_empty()
-            && selection.components.iter().all(|id| {
-                self.schematic
-                    .document()
-                    .components
-                    .iter()
-                    .any(|component| component.id == *id && component.kind != ComponentType::Port)
-            })
+            && self
+                .schematic
+                .document()
+                .components
+                .iter()
+                .filter(extractable)
+                .count()
+                == selection.components.len()
     }
 
     /// What Create hierarchy takes out of the open drawing: the selected

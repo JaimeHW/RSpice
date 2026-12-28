@@ -6,6 +6,8 @@
 //! with an explanation, and only one that could never apply to the kind of
 //! object selected is left out (`menu_entries`).
 
+use std::collections::HashSet;
+
 use egui::{Context, Response};
 use rspice_simulation_contract::save_blocks::{
     BlockAt, SaveBlockKeep, SaveBlockTarget, keeps_block, rule_for, rule_in_force, with_rule,
@@ -1629,179 +1631,106 @@ fn changes_the_view(action: ContextAction) -> bool {
     )
 }
 
+/// What the selection holds, worked out once for all the rows of a menu.
+/// Components, complete wires and junctions are clipboard and deletion
+/// objects; wire segments and vertices stay edit handles.
+struct SelectedObjects {
+    /// Whether a selected part is on the drawing.
+    part: bool,
+    /// Whether any whole object is, a junction among them.
+    any: bool,
+    /// Whether one other than a junction is.
+    beside_junctions: bool,
+    /// Whether whole objects are all that is selected, and every one of them
+    /// is still on the drawing.
+    whole: bool,
+}
+
+impl SelectedObjects {
+    fn of(state: &CanvasFacts<'_>) -> Self {
+        #[cfg(any(test, feature = "test-support"))]
+        rspice_simulation_contract::cost_probe::record(
+            rspice_simulation_contract::cost_probe::Derivation::SelectedObjects,
+        );
+        let selection = &state.model.schematic.session.editor.selection;
+        let document = state.model.schematic.document();
+        // The selected objects of each kind on the drawing, beside how many
+        // of the kind are selected: one pass over each list.
+        fn on_drawing<T>(objects: &[T], selected: impl Fn(&T) -> bool) -> usize {
+            objects.iter().filter(|object| selected(object)).count()
+        }
+        let part = on_drawing(&document.components, |part| {
+            selection.has_component(part.id)
+        });
+        let others = [
+            (
+                on_drawing(&document.wires, |wire| selection.has_wire(wire.id)),
+                selection.wires.len(),
+            ),
+            (
+                on_drawing(&document.buses, |bus| selection.has_bus(bus.id)),
+                selection.buses.len(),
+            ),
+            (
+                on_drawing(&document.bus_taps, |tap| selection.has_bus_tap(tap.id)),
+                selection.bus_taps.len(),
+            ),
+            (
+                on_drawing(&document.net_labels, |label| {
+                    selection.has_net_label(label.id)
+                }),
+                selection.net_labels.len(),
+            ),
+            (
+                on_drawing(&document.probes, |probe| selection.has_probe(probe.id)),
+                selection.probes.len(),
+            ),
+            (
+                on_drawing(&document.design_notes, |note| {
+                    selection.has_design_note(note.id)
+                }),
+                selection.design_notes.len(),
+            ),
+            (
+                on_drawing(&document.documentation_shapes, |shape| {
+                    selection.has_documentation_shape(shape.id)
+                }),
+                selection.documentation_shapes.len(),
+            ),
+        ];
+        let dots: HashSet<Point> = if selection.junctions.is_empty() {
+            HashSet::new()
+        } else {
+            document.junctions.iter().map(|dot| dot.pos).collect()
+        };
+        let junctions = on_drawing(&selection.junctions, |dot| dots.contains(&dot.pos));
+        let beside_junctions = part > 0 || others.iter().any(|(found, _)| *found > 0);
+        let any = beside_junctions || junctions > 0;
+        Self {
+            part: part > 0,
+            any,
+            beside_junctions,
+            whole: any
+                && part == selection.components.len()
+                && others.iter().all(|(found, selected)| found == selected)
+                && junctions == selection.junctions.len()
+                && selection.wire_segments.is_empty()
+                && selection.wire_vertices.is_empty(),
+        }
+    }
+}
+
+/// Whether `action` can act on the selection, and why not.
 pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (bool, &'static str) {
-    let selection = &state.model.schematic.session.editor.selection;
-    // Components, complete wires, and explicit junctions are clipboard and
-    // deletion objects. Wire segments and vertices remain edit handles.
-    let has_live_component = state
-        .model
-        .schematic
-        .document()
-        .components
-        .iter()
-        .any(|component| selection.has_component(component.id));
-    let has_live_wire = state
-        .model
-        .schematic
-        .document()
-        .wires
-        .iter()
-        .any(|wire| selection.has_wire(wire.id));
-    let has_live_junction = state
-        .model
-        .schematic
-        .document()
-        .junctions
-        .iter()
-        .any(|junction| selection.has_junction(junction.pos));
-    let has_live_bus = state
-        .model
-        .schematic
-        .document()
-        .buses
-        .iter()
-        .any(|bus| selection.has_bus(bus.id));
-    let has_live_bus_tap = state
-        .model
-        .schematic
-        .document()
-        .bus_taps
-        .iter()
-        .any(|tap| selection.has_bus_tap(tap.id));
-    let has_live_net_label = state
-        .model
-        .schematic
-        .document()
-        .net_labels
-        .iter()
-        .any(|label| selection.has_net_label(label.id));
-    let has_live_probe = state
-        .model
-        .schematic
-        .document()
-        .probes
-        .iter()
-        .any(|probe| selection.has_probe(probe.id));
-    let has_live_design_note = state
-        .model
-        .schematic
-        .document()
-        .design_notes
-        .iter()
-        .any(|note| selection.has_design_note(note.id));
-    let has_live_documentation_shape = state
-        .model
-        .schematic
-        .document()
-        .documentation_shapes
-        .iter()
-        .any(|shape| selection.has_documentation_shape(shape.id));
-    let has_copyable_object = has_live_component
-        || has_live_wire
-        || has_live_junction
-        || has_live_bus
-        || has_live_bus_tap
-        || has_live_net_label
-        || has_live_probe
-        || has_live_design_note
-        || has_live_documentation_shape;
-    let all_whole_object_ids_are_live = selection.components.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .components
-            .iter()
-            .any(|component| component.id == *id)
-    }) && selection.wires.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .wires
-            .iter()
-            .any(|wire| wire.id == *id)
-    }) && selection.buses.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .buses
-            .iter()
-            .any(|bus| bus.id == *id)
-    }) && selection.bus_taps.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .bus_taps
-            .iter()
-            .any(|tap| tap.id == *id)
-    }) && selection.net_labels.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .net_labels
-            .iter()
-            .any(|label| label.id == *id)
-    }) && selection.probes.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .probes
-            .iter()
-            .any(|probe| probe.id == *id)
-    }) && selection.design_notes.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .design_notes
-            .iter()
-            .any(|note| note.id == *id)
-    }) && selection.documentation_shapes.iter().all(|id| {
-        state
-            .model
-            .schematic
-            .document()
-            .documentation_shapes
-            .iter()
-            .any(|shape| shape.id == *id)
-    });
-    let all_junctions_are_live = selection.junctions.iter().all(|selected| {
-        state
-            .model
-            .schematic
-            .document()
-            .junctions
-            .iter()
-            .any(|junction| junction.pos == selected.pos)
-    });
-    let has_wire_sub_object =
-        !selection.wire_segments.is_empty() || !selection.wire_vertices.is_empty();
-    let copyable_objects_only = has_copyable_object
-        && all_whole_object_ids_are_live
-        && all_junctions_are_live
-        && !has_wire_sub_object;
-    // Junction-only paste requires a separately chosen valid intersection, so
-    // fixed-offset Duplicate intentionally stays unavailable for that case.
-    let duplicable_objects_only = (has_live_component
-        || has_live_wire
-        || has_live_bus
-        || has_live_bus_tap
-        || has_live_net_label
-        || has_live_probe
-        || has_live_design_note
-        || has_live_documentation_shape)
-        && all_whole_object_ids_are_live
-        && all_junctions_are_live
-        && !has_wire_sub_object;
-    let deletable_objects_only = (has_copyable_object || has_live_junction)
-        && all_whole_object_ids_are_live
-        && all_junctions_are_live
-        && !has_wire_sub_object;
+    availability(action, state, &SelectedObjects::of(state))
+}
+
+/// [`action_availability`] with what the selection holds already worked out.
+fn availability(
+    action: ContextAction,
+    state: &CanvasFacts<'_>,
+    selected: &SelectedObjects,
+) -> (bool, &'static str) {
     let writable = !state.model.schematic.session.read_only && !state.active_view_read_only();
     // A read-only view is why every row that would change it is off, whatever
     // the selection or the clipboard holds.
@@ -1824,13 +1753,13 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         // While a part is being placed, or Move carries the selection, these
         // turn what floats, as R and M do (G-12: a finger has no R or M).
         ContextAction::Rotate | ContextAction::Mirror | ContextAction::MirrorVertical => (
-            writable && (has_copyable_object || something_floats(state)),
+            writable && (selected.any || something_floats(state)),
             "Select at least one editable object",
         ),
         ContextAction::Arrange => (
             ARRANGE_ENTRIES.iter().any(|entry| {
                 matches!(entry, ContextEntry::Command(command)
-                    if action_availability(command.action, state).0)
+                    if availability(command.action, state, selected).0)
             }),
             "Select at least one editable object",
         ),
@@ -1846,7 +1775,7 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
                 Err(refusal) => (false, refusal.message()),
             },
             None => (
-                writable && (has_copyable_object || something_floats(state)),
+                writable && (selected.any || something_floats(state)),
                 "Select at least one editable object",
             ),
         },
@@ -1866,20 +1795,22 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
         | ContextAction::SaveStimulus
         | ContextAction::OpenStimulusDefinition => stimulus::availability(action, state),
         ContextAction::Cut => (
-            writable && copyable_objects_only,
+            writable && selected.whole,
             "Select at least one editable component, wire, bus, tap, junction, net label, probe, design note, or documentation shape",
         ),
         ContextAction::Copy => (
-            copyable_objects_only,
+            selected.whole,
             "Select at least one component, wire, bus, tap, junction, net label, probe, design note, or documentation shape",
         ),
         ContextAction::Paste => (writable, READ_ONLY_VIEW),
         ContextAction::Duplicate => (
-            writable && duplicable_objects_only,
+            // A junction alone pastes only onto an intersection chosen for it,
+            // which a fixed offset does not choose.
+            writable && selected.whole && selected.beside_junctions,
             "Select at least one editable component, wire, bus, tap, net label, probe, design note, or documentation shape",
         ),
         ContextAction::Delete => (
-            writable && deletable_objects_only,
+            writable && selected.whole,
             "Select at least one editable component, wire, bus, tap, junction, net label, probe, design note, or documentation shape",
         ),
         ContextAction::DescendHierarchy => (
@@ -1988,7 +1919,7 @@ pub fn action_availability(action: ContextAction, state: &CanvasFacts<'_>) -> (b
             (true, "")
         }
         ContextAction::ExcludeFromSimulation => (
-            writable && has_live_component,
+            writable && selected.part,
             "Select at least one editable part",
         ),
         // A read-only drawing is refused above, as every edit of it is; the
@@ -2682,10 +2613,11 @@ pub fn context_menu_view(
         &state.model.schematic,
         &selected_part_ids(state),
     ) == rspice_ui_kit::widgets::CheckState::On;
+    let selected = SelectedObjects::of(state);
     let resolve = |entries: &[ContextEntry]| {
         entries
             .iter()
-            .map(|entry| resolve_entry(state, ctx, *entry, (pin_marked, kept, excluded)))
+            .map(|entry| resolve_entry(state, ctx, *entry, &selected, (pin_marked, kept, excluded)))
             .collect::<Vec<_>>()
     };
     Some(ContextMenuView {
@@ -2724,12 +2656,13 @@ fn resolve_entry(
     state: &CanvasFacts<'_>,
     ctx: &Context,
     entry: ContextEntry,
+    selected: &SelectedObjects,
     (pin_marked, kept, excluded): (bool, Option<SaveBlockKeep>, bool),
 ) -> context_surface::ContextEntry {
     let ContextEntry::Command(command) = entry else {
         return context_surface::ContextEntry::Separator;
     };
-    let (enabled, disabled_reason) = action_availability(command.action, state);
+    let (enabled, disabled_reason) = availability(command.action, state, selected);
     let shortcut = command.shortcut_command.map_or_else(
         || canvas_key(command.action).map_or_else(String::new, |key| key.name().to_owned()),
         |product_command| {

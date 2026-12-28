@@ -340,13 +340,11 @@ fn settle_left_shared_values(cx: &mut Cx<'_, DesignFeature>) {
     }
     let read_only = cx.model.drawing_in_front_read_only();
     let components = &cx.model.schematic.document().components;
+    let drawn: HashSet<u64> = components.iter().map(|component| component.id).collect();
     cx.wb.inline_edit.retain_shared(|edit| {
         !read_only
             && is_of_the_drawing_in_front(cx.model, &edit.authority)
-            && edit
-                .parts
-                .iter()
-                .all(|part| components.iter().any(|component| component.id == *part))
+            && edit.parts.iter().all(|part| drawn.contains(part))
     });
     let selected = selected_instances(&cx.state.property_registry, cx.model);
     let left = cx

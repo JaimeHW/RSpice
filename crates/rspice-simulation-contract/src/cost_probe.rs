@@ -39,10 +39,13 @@ pub enum Derivation {
     StimulusUses,
     /// Parsing a data file's table: its every row read into points.
     TableParse,
+    /// Reading what the drawing's selection holds: a pass over every object
+    /// of the drawing. A menu's rows all answer from one.
+    SelectedObjects,
 }
 
 /// How many derivations are counted.
-const SLOTS: usize = 7;
+const SLOTS: usize = 8;
 
 thread_local! {
     static COUNTS: Cell<[usize; SLOTS]> = const { Cell::new([0; SLOTS]) };
@@ -57,6 +60,7 @@ const fn slot(derivation: Derivation) -> usize {
         Derivation::SourceLine => 4,
         Derivation::StimulusUses => 5,
         Derivation::TableParse => 6,
+        Derivation::SelectedObjects => 7,
     }
 }
 
