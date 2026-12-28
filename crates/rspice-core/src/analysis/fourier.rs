@@ -1522,7 +1522,11 @@ fn uniform_grid(
         }
         let (t0, t1) = (window_time[segment], window_time[segment + 1]);
         let (v0, v1) = (window_values[segment], window_values[segment + 1]);
-        grid_values.push(v0 + (v1 - v0) * ((at - (t0 - start)) / (t1 - t0)));
+        grid_values.push(crate::numerics::interpolate_segment(
+            (t0 - start, v0),
+            (t1 - start, v1),
+            at,
+        ));
     }
     Ok((grid_time, grid_values))
 }
@@ -1830,8 +1834,11 @@ fn interpolated_boundary(
     upper: usize,
     boundary: Value,
 ) -> Result<Value, FourierError> {
-    let fraction = (boundary - time[lower]) / (time[upper] - time[lower]);
-    let interpolated = (1.0 - fraction).mul_add(values[lower], fraction * values[upper]);
+    let interpolated = crate::numerics::interpolate_segment(
+        (time[lower], values[lower]),
+        (time[upper], values[upper]),
+        boundary,
+    );
     ensure_finite_coefficient(interpolated, 0, "interpolated window boundary")?;
     Ok(interpolated)
 }

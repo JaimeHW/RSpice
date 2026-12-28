@@ -399,6 +399,29 @@ fn a_coarsely_sampled_window_is_computed_by_each_dialect_s_rule() {
 }
 
 #[test]
+fn resampling_opposite_extremes_preserves_a_representable_triangle_spectrum() {
+    // The first ramp crosses the window boundary. The span of the two
+    // levels overflows, although the samples and every coefficient fit.
+    let time = [0., 0.5, 1.25];
+    for method in [
+        FourierMethod::LinearGrid,
+        FourierMethod::SplineGrid,
+        FourierMethod::Interpolant,
+    ] {
+        let four = FourierAnalysis::new(FourierConfig::new(1.).with_method(method));
+        let unit = four.analyze(&time, &[-1., 1., -1.]).unwrap();
+        let large = four.analyze(&time, &[-1e308, 1e308, -1e308]).unwrap();
+        for (a, b) in unit.harmonics.iter().zip(&large.harmonics) {
+            assert!(
+                (a.magnitude - b.magnitude / 1e308).abs() < 1e-13,
+                "{method:?} {b:?}"
+            );
+        }
+        assert!((unit.thd.unwrap() - large.thd.unwrap()).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn nonfinite_computed_coefficients_are_errors_not_placeholder_results() {
     let (time, _) = full_period_fixture();
     // A full-scale square wave has a fundamental coefficient 4*MAX/pi,
