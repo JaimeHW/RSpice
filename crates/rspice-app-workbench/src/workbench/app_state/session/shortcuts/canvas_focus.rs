@@ -4,6 +4,7 @@
 //! canvas and another in a text field.
 
 use egui::{Id, Response};
+use rspice_ui_kit::widgets::canvas_entry_closed;
 
 use crate::state::ViewType;
 use crate::workbench::state::Workspace;
@@ -97,7 +98,8 @@ pub fn report_engineering_canvas_focus(
             }
             Some(_) | None => false,
         }
-    }) && response.ctx.memory(|memory| memory.focused().is_none());
+    }) && response.ctx.memory(|memory| memory.focused().is_none())
+        || canvas_entry_closed(&response.ctx);
     let view = Id::new(view_key);
     let arrived = response
         .ctx

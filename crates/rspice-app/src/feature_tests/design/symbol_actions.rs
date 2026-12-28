@@ -347,7 +347,6 @@ fn placing_text_is_one_edit_and_a_stale_request_places_nothing() {
     let draft = || SymbolTextDraft {
         anchor: Point::new(0, -30),
         text: "GAIN".to_owned(),
-        caret_placed: true,
     };
     app.state.design.symbol.editor.tool = SymbolTool::Text;
     app.state.design.symbol.editor.text_draft = Some(draft());

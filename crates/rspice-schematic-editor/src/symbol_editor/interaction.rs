@@ -1239,7 +1239,6 @@ fn place_next_pin(edit: &mut CanvasEdit<'_>, document: &mut SymbolDocument, poin
     edit.session.pin_name_draft = Some(SymbolPinNameDraft {
         pin: name.clone(),
         text: name,
-        caret_placed: false,
     });
     true
 }
@@ -1437,7 +1436,6 @@ fn open_text_draft(edit: &mut CanvasEdit<'_>, point: Point) -> bool {
     edit.session.text_draft = Some(SymbolTextDraft {
         anchor: point,
         text: String::new(),
-        caret_placed: false,
     });
     false
 }

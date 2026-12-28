@@ -148,3 +148,55 @@ fn a_rail_switch_to_the_schematic_hands_the_keyboard_to_the_canvas() {
         "W reached the canvas right after the rail"
     );
 }
+
+/// N, a click on a wire, a name and Enter place a net label with no other
+/// click: the name box opened without the caret, so the name went nowhere,
+/// and after Enter nothing held the keyboard, so W did nothing.
+#[test]
+fn a_net_label_is_named_without_a_click_in_its_box_and_the_canvas_keys_act_after_it() {
+    use crate::feature_tests::engineer::Engineer;
+    use rspice_app_state::state::{Point, Tool};
+
+    for leaves_by in [Key::Enter, Key::Escape] {
+        let mut engineer = Engineer::new_project("label-keys");
+        engineer.top_sheet();
+        let ends = vec![Point::new(100, 100), Point::new(200, 100)];
+        let schematic = &mut engineer.replay.app.state.model.schematic;
+        schematic.add_wire(ends).expect("a wire to name");
+        engineer.tap(Point::new(100, 200));
+        engineer.key(Key::N, Modifiers::NONE);
+        engineer.tap(Point::new(150, 100));
+        engineer.type_text("vout");
+        engineer.step(Vec::new());
+        assert_eq!(
+            engineer.replay.app.state.design.net_label_placement.name, "vout",
+            "the box has the caret as it opens"
+        );
+        engineer.key(leaves_by, Modifiers::NONE);
+        for _ in 0..2 {
+            engineer.step(Vec::new());
+        }
+        let labels = engineer
+            .replay
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .net_labels
+            .iter();
+        let placed = labels.map(|label| label.name.as_str()).collect::<Vec<_>>();
+        if leaves_by == Key::Enter {
+            assert_eq!(placed, ["vout"]);
+        } else {
+            assert!(placed.is_empty(), "{placed:?}");
+        }
+        engineer.key(Key::W, Modifiers::NONE);
+        let editor = &engineer.replay.app.state.model.schematic.session.editor;
+        assert_eq!(
+            editor.tool,
+            Tool::Wire,
+            "W reached the canvas after {leaves_by:?}"
+        );
+    }
+}

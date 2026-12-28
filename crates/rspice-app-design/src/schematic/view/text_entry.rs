@@ -29,7 +29,6 @@ pub struct InstanceTextEntry {
     pub(crate) draft: String,
     /// Where on the screen the double-click was.
     pub(crate) anchor: egui::Pos2,
-    caret_placed: bool,
 }
 
 /// Whether a double-click on `part`'s value edits it where it stands: the
@@ -99,7 +98,6 @@ pub(crate) fn open(
         text,
         draft,
         anchor: at,
-        caret_placed: false,
     });
 }
 
@@ -116,7 +114,6 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut CanvasParts<'_>) {
     let Some(entry) = state.design.interaction.text_entry.as_mut() else {
         return;
     };
-    let take_caret = !std::mem::replace(&mut entry.caret_placed, true);
     let choice = CanvasEntry::new("instance-text", label, entry.anchor)
         .commit_enabled(refusal.is_none() && !entry.draft.trim().is_empty())
         .status(refusal.as_deref().map_or(Ok(None), Err))
@@ -139,26 +136,14 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut CanvasParts<'_>) {
             crate::workbench::app_state::report_escape_owner(&response);
             Some(field)
         });
-    if take_caret {
-        ctx.memory_mut(|memory| memory.request_focus(field));
-        let mut edit = egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
-        edit.cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(entry.draft.chars().count()),
-            )));
-        edit.store(ctx, field);
-    }
     match choice {
         CanvasEntryChoice::Commit => {
             if let Some(entry) = state.design.interaction.text_entry.take() {
                 commit(state, entry);
             }
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         }
         CanvasEntryChoice::Cancelled => {
             state.design.interaction.text_entry = None;
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         }
         CanvasEntryChoice::None => {}
     }

@@ -448,11 +448,18 @@ impl<'a> CanvasEntry<'a> {
         });
 
         // The caret belongs in the first field from the frame the entry opens,
-        // so the reader types a name rather than hunting for where to.
+        // so the reader types a name rather than hunting for where to. The
+        // click that opened the entry has just given the keyboard to what was
+        // under it, so on that frame it is taken from whoever holds it, with
+        // the words already in the field selected for typing to replace.
+        let opened = mark_shown(ctx, area_id);
         if let Some(field) = focus_target
-            && ctx.memory(|memory| memory.focused()).is_none()
+            && (opened || ctx.memory(|memory| memory.focused()).is_none())
         {
             ctx.memory_mut(|memory| memory.request_focus(field));
+            if opened {
+                select_all(ctx, field);
+            }
         }
         if let (Some(field), Err(message)) = (focus_target, status) {
             let message = message.to_owned();
@@ -467,16 +474,19 @@ impl<'a> CanvasEntry<'a> {
         // its own — Escape closes it, Enter picks from it — and neither has
         // anything to say about the entry behind it.
         if pressed != CanvasEntryChoice::None {
+            ctx.request_repaint();
             return pressed;
         }
         let dropdown_open = ctx.any_popup_open();
         if !dropdown_open && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
+            ctx.request_repaint();
             return CanvasEntryChoice::Cancelled;
         }
         let entered =
             !dropdown_open && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter));
         if entered && self.commit_enabled {
+            ctx.request_repaint();
             return CanvasEntryChoice::Commit;
         }
         // A press anywhere else is the reader going back to the drawing. A
@@ -491,6 +501,58 @@ impl<'a> CanvasEntry<'a> {
         }
         CanvasEntryChoice::None
     }
+}
+
+/// The entry on screen, and the pass that last drew it.
+#[derive(Debug, Clone, Copy)]
+struct ShownEntry {
+    entry: Id,
+    pass: u64,
+}
+
+const SHOWN_ENTRY_ID: &str = "rspice.canvas-entry.shown";
+
+/// How many passes after an entry closed a canvas may still take the
+/// keyboard back: a canvas drawn later is one the reader went to for
+/// something else.
+const CLOSED_PASSES: u64 = 4;
+
+/// Record that `entry` is drawn on this pass. Whether it has just opened.
+fn mark_shown(ctx: &Context, entry: Id) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let before = ctx.data_mut(|data| {
+        let id = Id::new(SHOWN_ENTRY_ID);
+        let before = data.get_temp::<ShownEntry>(id);
+        data.insert_temp(id, ShownEntry { entry, pass });
+        before
+    });
+    before.is_none_or(|before| before.entry != entry || before.pass + 1 < pass)
+}
+
+/// Whether an entry has closed that nobody has taken the keyboard over from
+/// yet, said once. The canvas asks as it is drawn, so its own keys act again
+/// however the entry was left.
+pub fn canvas_entry_closed(ctx: &Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let closed = ctx.data_mut(|data| {
+        let id = Id::new(SHOWN_ENTRY_ID);
+        let shown = data.get_temp::<ShownEntry>(id)?;
+        // One drawn on the last pass may be drawn again on this one.
+        (shown.pass + 1 < pass).then(|| data.remove::<ShownEntry>(id))?;
+        Some(shown.pass)
+    });
+    closed.is_some_and(|last| pass <= last + 1 + CLOSED_PASSES)
+        && ctx.memory(|memory| memory.focused()).is_none()
+}
+
+fn select_all(ctx: &Context, field: Id) {
+    use egui::text::{CCursor, CCursorRange};
+    let mut edit = egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
+    edit.cursor.set_char_range(Some(CCursorRange::two(
+        CCursor::new(0),
+        CCursor::new(usize::MAX),
+    )));
+    edit.store(ctx, field);
 }
 
 /// Where the card sits: beside the click, pulled back inside the screen when

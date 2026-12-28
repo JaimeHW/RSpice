@@ -469,7 +469,6 @@ impl Engineer {
     pub(super) fn label(&mut self, at: Point, net: &str) {
         self.command("Place net label");
         self.tap(at);
-        self.press("Name", Role::TextInput);
         // The label takes its name on the frame after the typing.
         self.type_text(net);
         self.key(Key::Enter, Modifiers::NONE);

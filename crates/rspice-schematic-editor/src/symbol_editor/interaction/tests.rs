@@ -558,7 +558,6 @@ fn the_text_tool_opens_a_draft_and_places_nothing() {
         Some(SymbolTextDraft {
             anchor: Point::new(10, -20),
             text: String::new(),
-            caret_placed: false,
         })
     );
 }

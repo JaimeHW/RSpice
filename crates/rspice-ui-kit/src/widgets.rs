@@ -97,7 +97,7 @@ pub use advisory_band::{
 };
 pub use anchored_panel::AnchoredPanel;
 pub use button::{Button, IconButton, compact_height, control_height};
-pub use canvas_entry::{CanvasEntry, CanvasEntryChoice, CanvasEntryRows};
+pub use canvas_entry::{CanvasEntry, CanvasEntryChoice, CanvasEntryRows, canvas_entry_closed};
 pub use check_box::{
     CHECK_BOX_SIDE, CheckState, paint_accent_radio_mark, paint_check_box, paint_radio_mark,
 };

@@ -93,9 +93,6 @@ pub(super) fn show_text_entry(
     };
     let field = egui::Id::new("symbol-editor.text-entry");
     let anchor = viewport.world_to_screen(draft.anchor);
-    // The canvas takes the keyboard on the click that opened the entry; the
-    // entry takes it back once, so the reader can type at once.
-    let take_caret = !std::mem::replace(&mut draft.caret_placed, true);
     let refusal = text_refusal(&draft.text);
     let escaped = ctx.input(|input| input.key_pressed(egui::Key::Escape));
     let choice = CanvasEntry::new("symbol-text", "Text", anchor)
@@ -105,9 +102,6 @@ pub(super) fn show_text_entry(
             rows.text("Text", field, &mut draft.text, "");
             Some(field)
         });
-    if take_caret {
-        ctx.memory_mut(|memory| memory.request_focus(field));
-    }
     let typed = text_refusal(&draft.text).is_none() && !draft.text.trim().is_empty();
     let place = match choice {
         CanvasEntryChoice::None => return,
@@ -128,7 +122,6 @@ pub(super) fn show_text_entry(
             request,
         );
     }
-    crate::workbench::app_state::request_engineering_canvas_focus(ctx);
 }
 
 /// The name entry the Pin tool opens at the pin it has just placed. The
@@ -149,7 +142,6 @@ pub(super) fn show_pin_name_entry(
         return;
     };
     let field = egui::Id::new("symbol-editor.pin-name-entry");
-    let take_caret = !std::mem::replace(&mut draft.caret_placed, true);
     let refusal = (draft.text != draft.pin)
         .then(|| pin_name_refusal(document, &draft.pin, &draft.text))
         .flatten();
@@ -160,16 +152,6 @@ pub(super) fn show_pin_name_entry(
             rows.text("Name", field, &mut draft.text, "");
             Some(field)
         });
-    if take_caret {
-        ctx.memory_mut(|memory| memory.request_focus(field));
-        let mut edit = egui::text_edit::TextEditState::load(ctx, field).unwrap_or_default();
-        edit.cursor
-            .set_char_range(Some(egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(draft.text.chars().count()),
-            )));
-        edit.store(ctx, field);
-    }
     match choice {
         CanvasEntryChoice::Commit => {
             if let Some(request) =
@@ -184,11 +166,9 @@ pub(super) fn show_pin_name_entry(
                     request,
                 );
             }
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         }
         CanvasEntryChoice::Cancelled => {
             state.design.symbol.editor.pin_name_draft = None;
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         }
         CanvasEntryChoice::None => {}
     }

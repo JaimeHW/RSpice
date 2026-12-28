@@ -258,7 +258,6 @@ fn changed_symbol_scope_discards_drafts_and_read_only_input_cannot_publish() {
     state.design.symbol.editor.text_draft = Some(SymbolTextDraft {
         anchor: Point::origin(),
         text: "GAIN".to_owned(),
-        caret_placed: true,
     });
     state.design.symbol.editor.marquee_start = Some(Point::origin());
     state.design.symbol.editor.dragging_origin = true;

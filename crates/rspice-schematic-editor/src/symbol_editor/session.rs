@@ -90,8 +90,6 @@ pub fn bearing(center: rspice_design_model::Point, point: rspice_design_model::P
 pub struct SymbolTextDraft {
     pub anchor: rspice_design_model::Point,
     pub text: String,
-    /// Whether the entry has taken the caret, which it does once, on opening.
-    pub caret_placed: bool,
 }
 
 /// The name of the pin the Pin tool has just placed, open for typing where
@@ -102,8 +100,6 @@ pub struct SymbolPinNameDraft {
     /// The pin's name in the document.
     pub pin: String,
     pub text: String,
-    /// Whether the entry has taken the caret, which it does once, on opening.
-    pub caret_placed: bool,
 }
 
 /// What is carried with the pointer while no button is held: the copy Paste
@@ -1010,14 +1006,12 @@ mod tests {
         session.text_draft = Some(SymbolTextDraft {
             anchor: Point::origin(),
             text: String::new(),
-            caret_placed: false,
         });
         assert_eq!(session.draft_activity(), Some("text is being typed"));
         session.clear_draft();
         session.pin_name_draft = Some(SymbolPinNameDraft {
             pin: "PIN1".to_owned(),
             text: "PIN1".to_owned(),
-            caret_placed: false,
         });
         assert_eq!(session.draft_activity(), Some("a pin is being named"));
     }

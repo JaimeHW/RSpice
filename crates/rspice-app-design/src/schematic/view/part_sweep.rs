@@ -374,7 +374,6 @@ pub(crate) fn show(
                 run: false,
             });
         }
-        crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         return;
     }
     match choice {
@@ -388,11 +387,9 @@ pub(crate) fn show(
                     run: true,
                 });
             }
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         }
         CanvasEntryChoice::Cancelled => {
             state.design.interaction.part_sweep = None;
-            crate::workbench::app_state::request_engineering_canvas_focus(ctx);
         }
         CanvasEntryChoice::None => {}
     }

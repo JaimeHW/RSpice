@@ -47,7 +47,6 @@ fn with_every_draft(tool: SymbolTool) -> SymbolEditorSession {
         text_draft: Some(super::super::session::SymbolTextDraft {
             anchor: Point::origin(),
             text: "GAIN".to_owned(),
-            caret_placed: true,
         }),
         ..SymbolEditorSession::default()
     }
@@ -117,7 +116,6 @@ fn placing_text_puts_the_typed_text_at_the_anchor() {
     session.text_draft = Some(super::super::session::SymbolTextDraft {
         anchor: Point::origin(),
         text: "  ".to_owned(),
-        caret_placed: true,
     });
     let outcome = apply_edit(
         &mut session,
@@ -189,7 +187,6 @@ fn the_name_typed_for_a_placed_pin_renames_it() {
         session.pin_name_draft = Some(crate::symbol_editor::session::SymbolPinNameDraft {
             pin: "PIN1".to_owned(),
             text: name.to_owned(),
-            caret_placed: true,
         });
         let outcome = apply_edit(
             session,
