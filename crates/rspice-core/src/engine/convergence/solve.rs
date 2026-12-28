@@ -553,41 +553,42 @@ impl Engine {
             }
             Ok(Default::default())
         };
-        if self.tries_zero_dc_nodal_floor(circuit) {
-            loop {
+        let last_err = loop {
+            let try_zero = self.tries_zero_dc_nodal_floor(circuit);
+            let roundoff = if try_zero {
                 // Mark this assembly just like the nonlinear bias attempt.
                 // Extra rounding protection for open resistive islands
                 // belongs to the bias only, never the transient companion.
                 circuit.zero_dc_nodal_floor = true;
                 let assembled = assemble(circuit, matrix, &mut rhs, 0.0);
                 circuit.zero_dc_nodal_floor = false;
-                let roundoff = assembled?;
-                let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs, roundoff);
-                if abort.is_aborted() {
-                    return Err(SimulationError::Aborted);
-                }
-                let error = match direct_result {
-                    Ok(solution) => return Ok(solution),
-                    Err(error) => SimulationError::Solver(error),
-                };
-                if !self.hold_nodes_without_dc_path(circuit, matrix, &error) {
-                    self.retain_dc_nodal_floor(circuit, matrix, &error);
-                    break;
-                }
+                assembled?
+            } else {
+                let floor = self.dc_nodal_gmin_floor(circuit);
+                assemble(circuit, matrix, &mut rhs, floor)?
+            };
+            let result = Self::solve_linear_bias(circuit, matrix, &rhs, roundoff);
+            if abort.is_aborted() {
+                return Err(SimulationError::Aborted);
             }
-        }
-        let gmin_floor = self.dc_nodal_gmin_floor(circuit);
-        let roundoff = assemble(circuit, matrix, &mut rhs, gmin_floor)?;
-
-        let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs, roundoff);
-        if abort.is_aborted() {
-            return Err(SimulationError::Aborted);
-        }
-        if let Ok(sol) = direct_result {
-            return Ok(sol);
-        }
-
-        let last_err = direct_result.expect_err("checked Err branch");
+            // A physical return can be far weaker than the numerical
+            // shunt. Retry a failed certificate with the exact stamp sums
+            // before adding that shunt, just as in the nonlinear solve.
+            if matches!(result, Err(SolverError::InaccurateSolution(_)))
+                && !matrix.extends_unsettled_solves()
+            {
+                matrix.extend_unsettled_solves();
+                continue;
+            }
+            let error = match result {
+                Ok(solution) => return Ok(solution),
+                Err(error) if !try_zero => break error,
+                Err(error) => SimulationError::Solver(error),
+            };
+            if !self.hold_nodes_without_dc_path(circuit, matrix, &error) {
+                self.retain_dc_nodal_floor(circuit, matrix, &error);
+            }
+        };
         if matches!(last_err, SolverError::SingularMatrix) && rhs.iter().all(|&value| value == 0.0)
         {
             // Floating LU may round a small Schur pivot to zero in a regular

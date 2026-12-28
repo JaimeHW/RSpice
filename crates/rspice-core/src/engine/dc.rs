@@ -3760,6 +3760,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn linear_bias_preserves_a_weak_bridge_before_adding_gmin() {
+        // With both 1-ohm links, I(R4) = -1/(2 + 5H/3) and Va = H I(R4)/3.
+        for h in [1e16, 1e18, 1e20] {
+            let deck = format!(
+                "Weak bridge\nI1 a b 1\nR1 a b 1\nR2 a c {h:e}\nR3 b d {h:e}\n\
+                 R4 c d 1\nR5 a 0 {h:e}\nR6 c 0 {h:e}\n.op\n.end\n"
+            );
+            let result = Engine::default()
+                .run_dc_op(&Netlist::parse(&deck).unwrap())
+                .unwrap();
+            let current = -1. / (2. + 5. * h / 3.);
+            let va = result.try_voltage_named("A").unwrap();
+            let measured = result.branch_current_named("R4").unwrap();
+            assert!((va - h * current / 3.).abs() < 1e-13, "H={h:e}, Va={va}");
+            assert!(
+                (measured / current - 1.).abs() < 1e-12,
+                "H={h:e}, I={measured:e}"
+            );
+        }
+    }
+
     /// `.OPTIONS RSHUNT` supplies the missing path as a real element, so the
     /// deck runs and lands on the value that shunt implies.
     #[test]
