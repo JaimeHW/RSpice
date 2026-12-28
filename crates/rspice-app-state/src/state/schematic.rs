@@ -128,8 +128,8 @@ pub use selection::{
 pub use snap::{SnapEngine, SnapResult};
 pub use state::{
     ActiveSheetTopology, DragRubberBand, MoveSelectionMode, PendingStimulusPlacement,
-    SchematicState, SheetDocuments, SheetMembership, StretchOrthogonalPolicy, StretchTarget, SymbolChange,
-    UnfollowedWiring,
+    SchematicState, SheetDocuments, SheetMembership, StretchOrthogonalPolicy, StretchTarget,
+    SymbolChange, UnfollowedWiring,
 };
 pub(crate) use state::{
     InterfaceRefusal, SchematicEditorMut, SchematicEditorRef, SchematicSession, master_interface_of,

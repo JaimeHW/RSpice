@@ -64,7 +64,9 @@ impl SchematicState {
         &mut self,
         replacement: &rspice_design::schematic::find_replace::Replacement,
     ) -> Result<usize, String> {
-        let (design, changed) = self.design.replaced_names_reference_candidate(replacement)?;
+        let (design, changed) = self
+            .design
+            .replaced_names_reference_candidate(replacement)?;
         self.design = design;
         Ok(changed)
     }
