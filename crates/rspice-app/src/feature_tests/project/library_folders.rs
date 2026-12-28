@@ -1210,8 +1210,12 @@ fn relink_with_a_view_of_the_library_open_shows_the_picked_folders_drawing() {
     let (mut app, folders) = kept_in_a_folder("library-relink-open-view");
     let copy = folders.root.join("copy").join(LIBRARY);
     copied(&folders.folder, &copy);
+    let ctx = offscreen();
     open(&mut app, "amp");
+    app_frame(&ctx, &mut app, Vec::new());
     assert!(draw(&mut app), "the cellview is editable");
+    // Let the editor reconcile the sheet and claim the edited view before Save.
+    app_frame(&ctx, &mut app, Vec::new());
     assert!(
         app.state.save_project_to_path(&folders.project),
         "the wire is saved to the library's folder"
@@ -1225,12 +1229,6 @@ fn relink_with_a_view_of_the_library_open_shows_the_picked_folders_drawing() {
     ));
 
     relink_to(&mut app, &copy);
-    // The shell records the catalog change on a following frame.
-    paint_until_recorded(
-        &offscreen(),
-        &mut app,
-        &format!("Relinked library '{LIBRARY}'"),
-    );
     let amp = CellViewRef::new(LIBRARY, "amp", "schematic");
     assert!(
         logged(
