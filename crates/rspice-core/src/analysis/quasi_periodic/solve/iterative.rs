@@ -215,6 +215,9 @@ impl Workspace<'_> {
                 divisors[row] = divisors[row].max(magnitude);
             }
         }
+        for (row, _, _, value) in &evaluation.origin {
+            divisors[*row] = divisors[*row].max(value.norm());
+        }
         Ok(divisors)
     }
 
@@ -435,6 +438,10 @@ impl Workspace<'_> {
                 *bound = bound.max(value.norm());
             }
         }
+        for &(_, col, line, value) in &evaluation.origin {
+            let bound = &mut columns[col * entries + dc + line];
+            *bound = bound.max(value.norm());
+        }
         if empty(&columns) {
             return Ok(None);
         }
@@ -460,6 +467,10 @@ impl Workspace<'_> {
                 let bound = &mut rows[row * entries + k];
                 *bound = bound.max(value.norm() / columns[col * entries + k]);
             }
+        }
+        for &(row, col, line, value) in &evaluation.origin {
+            let bound = &mut rows[row * entries + dc];
+            *bound = bound.max(value.norm() / columns[col * entries + dc + line]);
         }
         if empty(&rows) {
             return Ok(None);

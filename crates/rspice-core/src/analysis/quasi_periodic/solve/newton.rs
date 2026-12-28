@@ -64,6 +64,7 @@ impl Workspace<'_> {
             .saturating_mul(entries)
             .saturating_mul(entries)
             .saturating_add((pairs.len() - varying).saturating_mul(2 * entries))
+            .saturating_add(evaluation.origin.len().saturating_mul(2))
             .saturating_add(self.unknowns.saturating_mul(entries)))
     }
 

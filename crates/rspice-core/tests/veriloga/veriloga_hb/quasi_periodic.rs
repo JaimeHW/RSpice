@@ -41,6 +41,8 @@ fn runtime_filters_and_charges_follow_the_signed_two_tone_lattice() {
         .position(|n| n.eq_ignore_ascii_case("out"))
         .unwrap();
 
+    // The integral of a sine that starts at zero has its amplitude for a mean.
+    let rise = 1e6 / (std::f64::consts::TAU * 1e6) + 0.5e6 / (std::f64::consts::TAU * 1.3e6);
     // x = sin(t1) + 0.5 sin(t2).  Combine the exact signed coefficients
     // of x and x², using x dx/dt = 1/2 d(x²)/dt on the mixing lines.
     let mut active = 0;
@@ -51,7 +53,7 @@ fn runtime_filters_and_charges_follow_the_signed_two_tone_lattice() {
             std::f64::consts::TAU * (f64::from(a) * 1e6 + f64::from(b) * 1.3e6),
         );
         let expected = match (a.abs(), b.abs()) {
-            (0, 0) => Complex64::new(0.25 + 0.25 * 0.625, 0.0),
+            (0, 0) => Complex64::new(0.25 + rise + 0.25 * 0.625, 0.0),
             (1, 0) | (0, 1) => {
                 let x = Complex64::new(0., -0.5 * f64::from(a) - 0.25 * f64::from(b));
                 x * (1e-7 * s + 1e6 / s + 1.0 / (1.0 + 1e-7 * s) + (-1e-7 * s).exp())

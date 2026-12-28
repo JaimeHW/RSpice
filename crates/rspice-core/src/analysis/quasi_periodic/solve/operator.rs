@@ -142,6 +142,10 @@ impl Workspace<'_> {
                 output[row][k] += value * spectra[col][k];
             }
         }
+        let dc = self.grid.dc_index();
+        for &(row, col, line, value) in &evaluation.origin {
+            output[row][dc].re += (value * spectra[col][dc + line]).re;
+        }
         if output.iter().flatten().any(|value| !finite(*value)) {
             return Err(Error::Numerical(
                 "quasi-periodic Jacobian projection overflowed".into(),
@@ -279,6 +283,9 @@ impl Workspace<'_> {
                     *value *= 2.0;
                 }
             }
+        }
+        for &(row, col, line, value) in &evaluation.origin {
+            output[col][dc + line] += value.conj() * direction[row * entries];
         }
         if output.iter().flatten().any(|value| !finite(*value)) {
             return Err(Error::Numerical(

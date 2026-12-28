@@ -304,7 +304,8 @@ impl Engine {
             &bounded,
         )
         .map_err(numerical_error)?;
-        let solver = engine.qpss_circuit_solver(&circuit, &grid, false)?;
+        let mut solver = engine.qpss_circuit_solver(&circuit, &grid, false)?;
+        solver.take_means_from_initial_conditions();
         solver
             .validate_spectral_envelope_circuit()
             .map_err(numerical_error)?;

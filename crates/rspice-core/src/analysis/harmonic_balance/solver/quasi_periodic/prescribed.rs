@@ -1,5 +1,6 @@
 //! Zero-origin primitives on the signed independent-tone lattice.
 use super::*;
+use crate::analysis::harmonic_balance::solver::held_charges::growth_refusal;
 use crate::analysis::harmonic_balance::solver::integrals::forced::coordinate_group;
 use crate::analysis::quasi_periodic::{QuasiPeriodicSampleSpectrum, QuasiPeriodicTransform};
 use crate::{ResourceKind, ResourceLimitError};
@@ -17,6 +18,9 @@ pub(in crate::analysis::harmonic_balance::solver) struct QuasiPrescribedIntegral
     grid: Arc<QuasiPeriodicGrid>,
     // Some(empty) marks a prescribed coordinate in retained mode.
     primitives: Vec<Option<Primitive>>,
+    /// The primitives that the solve finds with the circuit instead; none past
+    /// the end.
+    left: Vec<bool>,
     retained: bool,
     scale: Value,
 }
@@ -25,6 +29,8 @@ pub(in crate::analysis::harmonic_balance::solver) struct QuasiPrescribedIntegral
 struct Primitive {
     spectrum: QuasiPeriodicSampleSpectrum,
     samples: Vec<Value>,
+    /// Whether its rate is read from the circuit, not from the clocks alone.
+    driven: bool,
 }
 
 fn primitive_value(spectrum: &QuasiPeriodicSampleSpectrum, phases: &[Value]) -> Value {
@@ -49,7 +55,37 @@ fn primitive_value(spectrum: &QuasiPeriodicSampleSpectrum, phases: &[Value]) -> 
 
 impl QuasiPrescribedIntegrals {
     pub(in crate::analysis::harmonic_balance::solver) fn known_input(&self, index: usize) -> bool {
-        !self.retained && self.primitives.get(index).is_some_and(Option::is_some)
+        !self.retained
+            && self.primitives.get(index).is_some_and(Option::is_some)
+            && !self.is_left(index)
+    }
+
+    fn is_left(&self, index: usize) -> bool {
+        self.left.get(index) == Some(&true)
+    }
+
+    /// Leave the integral `index` to the solve.
+    pub(in crate::analysis::harmonic_balance::solver) fn solve_for(&mut self, index: usize) {
+        if self.left.len() <= index {
+            self.left.resize(index + 1, false);
+        }
+        self.left[index] = true;
+    }
+
+    /// Leave the integrals `left` to the solve, and no other.
+    pub(in crate::analysis::harmonic_balance::solver) fn leave(&mut self, left: Vec<bool>) {
+        self.left = left;
+    }
+
+    /// Leave every integral that the circuit drives to the solve, and give
+    /// those that were left before.
+    pub(in crate::analysis::harmonic_balance::solver) fn leave_driven(&mut self) -> Vec<bool> {
+        let driven = self
+            .primitives
+            .iter()
+            .map(|primitive| primitive.as_ref().is_some_and(|primitive| primitive.driven))
+            .collect();
+        std::mem::replace(&mut self.left, driven)
     }
 
     /// The circuit coordinate contains retained modes, even when the complete
@@ -104,7 +140,8 @@ impl QuasiPrescribedIntegrals {
             .iter()
             .enumerate()
             .map(|(i, primitive)| {
-                primitive.as_ref().map(|primitive| {
+                let primitive = primitive.as_ref().filter(|_| !self.is_left(i));
+                primitive.map(|primitive| {
                     (
                         if self.retained {
                             integrals[i]
@@ -529,6 +566,7 @@ impl HbSolver {
                         coefficients: Vec::new(),
                     },
                     samples: Vec::new(),
+                    driven: false,
                 }));
                 continue;
             }
@@ -591,10 +629,8 @@ impl HbSolver {
             let dc = spectrum.coefficients.len() / 2;
             let roundoff = 64.0 * Value::EPSILON * (grid.sample_count() as Value).log2().max(1.0);
             if rate_scale > 0.0 && spectrum.coefficients[dc].norm() / rate_scale > roundoff {
-                return Err(Error::InvalidCircuit(format!(
-                    "prescribed integral '{}' has nonzero mean input {:e}; its zero-origin primitive cannot be quasiperiodic",
-                    plan.name, spectrum.coefficients[dc].re,
-                )));
+                let row = self.integral_columns().start + primitives.len();
+                return Err(growth_refusal(&self.charge_name(row)));
             }
             for k in 0..dc {
                 check_abort(abort)?;
@@ -639,7 +675,17 @@ impl HbSolver {
                 .as_mut()
                 .expect("allocated transform")
                 .complete_real_samples_with_abort(&spectrum, abort)?;
-            primitives.push(Some(Primitive { spectrum, samples }));
+            let driven = plan.dependencies().is_none()
+                || dependencies.iter().any(|&index| {
+                    primitives[index]
+                        .as_ref()
+                        .is_some_and(|primitive| primitive.driven)
+                });
+            primitives.push(Some(Primitive {
+                spectrum,
+                samples,
+                driven,
+            }));
         }
         let mut remaining = *limits;
         if primitives.iter().any(Option::is_some) {
@@ -653,6 +699,7 @@ impl HbSolver {
                     .fold(Value::INFINITY, Value::min),
                 grid,
                 primitives,
+                left: Vec::new(),
                 retained,
             });
         }

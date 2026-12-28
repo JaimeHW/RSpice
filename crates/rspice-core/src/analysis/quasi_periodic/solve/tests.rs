@@ -145,6 +145,11 @@ fn quasi_periodic_certificate_keeps_dc_out_of_small_ac_tolerance() {
 }
 
 struct CoupledPolynomial;
+impl CoupledPolynomial {
+    fn at_origin(spectra: &[Vec<Complex64>]) -> [Value; 2] {
+        [0, 1].map(|row| spectra[row].iter().map(|line| line.re).sum())
+    }
+}
 impl Circuit for CoupledPolynomial {
     fn unknowns(&self) -> usize {
         2
@@ -163,6 +168,24 @@ impl Circuit for CoupledPolynomial {
                 Complex64::new(0.0, std::f64::consts::TAU * frequency * 0.01),
             ),
         ])
+    }
+    /// `0.3 - x0·x1`, where every phase is zero, in the DC equation of row 1.
+    fn origin_terms(
+        &mut self,
+        spectra: &[Vec<Complex64>],
+    ) -> Result<Vec<(usize, Value, Value)>, Error> {
+        let [x, y] = Self::at_origin(spectra);
+        Ok(vec![(1, 0.3 - x * y, 0.3 + (x * y).abs())])
+    }
+    fn origin_entries(&mut self, spectra: &[Vec<Complex64>]) -> Result<Vec<OriginEntry>, Error> {
+        let [x, y] = Self::at_origin(spectra);
+        Ok((0..=spectra[0].len() / 2)
+            .flat_map(|line| {
+                let peak = if line == 0 { 1.0 } else { 2.0 };
+                [(1, 0, line, y * peak), (1, 1, line, x * peak)]
+            })
+            .map(|(row, column, line, value)| (row, column, line, Complex64::new(value, 0.0)))
+            .collect())
     }
     fn sample(&mut self, x: &[Value], jacobian: bool) -> Result<Sample, Error> {
         Ok(Sample {
@@ -348,7 +371,8 @@ fn a_krylov_correction_stalled_on_its_floor_still_steps_and_a_far_miss_refuses()
 }
 
 /// Varying and constant conductances and capacitances over the test
-/// lattice, beside a complex linear network, at a zero residual.
+/// lattice, beside a complex linear network and DC equations that read other
+/// lines, at a zero residual.
 fn coupled_evaluation(work: &mut Workspace<'_>) -> evaluation::Evaluation {
     work.unknowns = 2;
     work.voltage_rows = vec![false, true];
@@ -376,6 +400,13 @@ fn coupled_evaluation(work: &mut Workspace<'_>) -> evaluation::Evaluation {
         residual: vec![],
         charge: vec![],
         jacobian,
+        origin: vec![
+            (1, 0, 0, Complex64::new(0.4, 0.0)),
+            (1, 1, 1, Complex64::new(-0.7, 0.2)),
+            (0, 0, 2, Complex64::new(0.3, -0.6)),
+            (0, 1, 2, Complex64::new(0.1, 0.0)),
+        ],
+        sizes: vec![],
         merit: 0.0,
     }
 }

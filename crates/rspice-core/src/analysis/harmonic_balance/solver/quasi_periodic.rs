@@ -4,6 +4,7 @@ mod integral_tests;
 mod noise_sources;
 pub(super) mod prescribed;
 
+use super::held_charges::PhaseSolve;
 use super::*;
 use crate::ResourceLimits;
 use crate::analysis::quasi_periodic::{
@@ -11,13 +12,14 @@ use crate::analysis::quasi_periodic::{
     QuasiPeriodicAutonomousConfig, QuasiPeriodicError as Error, QuasiPeriodicGrid,
     QuasiPeriodicLinearConfig, QuasiPeriodicNoiseConfig, QuasiPeriodicNoisePoint,
     QuasiPeriodicNoiseSource, QuasiPeriodicSolution, QuasiPeriodicSolveConfig,
-    solve::{self, Circuit, LinearEntry, Sample},
+    solve::{self, Circuit, LinearEntry, OriginEntry, Sample},
 };
 use std::sync::Arc;
 
-fn device_error(error: HbError) -> Error {
+pub(super) fn device_error(error: HbError) -> Error {
     match error {
         HbError::Aborted => Error::Aborted,
+        HbError::InvalidCircuit(reason) => Error::InvalidCircuit(reason),
         // A state some device cannot evaluate is a trial the Newton step
         // proposed, not a defect of the circuit: the step search rejects it
         // and halves the step, as .HB's line search does.
@@ -99,9 +101,28 @@ impl HbSolver {
             None,
             abort,
         )?;
+        self.held_charges.clear();
         let solution = solve::solve_autonomous_with_abort(
-            self, grid, config, oscillator, sources, seed, &limits, abort,
+            self,
+            grid.clone(),
+            config,
+            oscillator,
+            sources,
+            seed,
+            &limits,
+            abort,
         )?;
+        // An oscillator is as well at any point of its orbit where the other
+        // tones start, so it starts no charge at one value.
+        if let Some(name) = self
+            .charge_open_around(solution.grid(), solution.spectra(), abort)
+            .map_err(device_error)?
+        {
+            return Err(Error::InvalidCircuit(format!(
+                "nothing in the circuit settles {name}, and an oscillator has no start that gives \
+                 its value. Give it a DC path, for example a large resistor to ground."
+            )));
+        }
         self.check_quasi_periodic_integrals(&solution, config)?;
         Ok(solution)
     }
@@ -158,30 +179,23 @@ impl HbSolver {
             limits,
             abort,
         )?;
-        let result = if preparation_iterations == 0 {
-            solve::solve_with_abort(
-                self,
-                grid,
-                config,
-                sources,
-                prepared.as_deref().or(seed),
-                &limits,
-                abort,
-            )
-        } else {
-            solve::solve_with_iteration_budget(
-                self,
-                grid,
-                config,
-                sources,
-                prepared.as_deref().or(seed),
-                &limits,
-                config.max_iterations.saturating_sub(preparation_iterations),
-                abort,
-            )
+        let problem = PhaseSolve {
+            grid: &grid,
+            config,
+            sources,
+            limits: &limits,
+            abort,
         };
-        let solution = result
-            .map(|solution| solution.with_preparation_iterations(preparation_iterations))
+        let solution = self
+            .solve_with_held_charges(
+                &problem,
+                prepared.as_deref().or(seed),
+                config.max_iterations.saturating_sub(preparation_iterations),
+            )
+            .map(|solution| {
+                let iterations = solution.iterations() + preparation_iterations;
+                solution.with_iterations(iterations)
+            })
             .map_err(|error| match error {
                 Error::ConvergenceFailed { iterations, merit } => Error::ConvergenceFailed {
                     iterations: iterations + preparation_iterations,
@@ -806,6 +820,21 @@ impl Circuit for HbSolver {
                     |row, col, value| entries.push((row, col, value)),
                 )
                 .map_err(device_error)?;
+        }
+        Ok(entries)
+    }
+
+    fn origin_terms(
+        &mut self,
+        spectra: &[Vec<Complex64>],
+    ) -> Result<Vec<(usize, Value, Value)>, Error> {
+        self.held_phase_terms(spectra).map_err(device_error)
+    }
+
+    fn origin_entries(&mut self, spectra: &[Vec<Complex64>]) -> Result<Vec<OriginEntry>, Error> {
+        let mut entries = self.held_phase_entries(spectra).map_err(device_error)?;
+        for (_, _, _, value) in &mut entries {
+            *value = -*value;
         }
         Ok(entries)
     }

@@ -131,8 +131,8 @@ impl QuasiPeriodicSolution {
     pub(crate) fn into_spectra(self) -> Vec<Vec<Complex64>> {
         self.spectra
     }
-    pub(crate) fn with_preparation_iterations(mut self, iterations: usize) -> Self {
-        self.iterations += iterations;
+    pub(crate) fn with_iterations(mut self, iterations: usize) -> Self {
+        self.iterations = iterations;
         self
     }
     pub fn iterations(&self) -> usize {
@@ -147,6 +147,10 @@ impl QuasiPeriodicSolution {
 
 pub(crate) type LinearEntry = (usize, usize, Complex64);
 pub(crate) type JacobianEntry = (usize, usize, Value);
+/// The row whose DC equation reads an unknown where every phase is zero, that
+/// unknown, one of its lines from DC on, and the coefficient of which the real
+/// part of the product with that line's phasor is read.
+pub(crate) type OriginEntry = (usize, usize, usize, Complex64);
 
 /// Delivered F/Q terms have the negative sign of the physical equations;
 /// Jacobians have the positive physical sign. Term order and rows remain
@@ -199,6 +203,18 @@ pub(crate) trait Circuit {
             ))
         }
     }
+    /// What the state where every phase is zero adds to the DC equation of a
+    /// row, and the size of that. It has the sign of a source.
+    fn origin_terms(
+        &mut self,
+        _spectra: &[Vec<Complex64>],
+    ) -> Result<Vec<(usize, Value, Value)>, Error> {
+        Ok(Vec::new())
+    }
+    /// The derivatives of [`Self::origin_terms`], with the sign of a load.
+    fn origin_entries(&mut self, _spectra: &[Vec<Complex64>]) -> Result<Vec<OriginEntry>, Error> {
+        Ok(Vec::new())
+    }
     fn sample(&mut self, state: &[Value], jacobian: bool) -> Result<Sample, Error>;
     fn sample_at_phases(
         &mut self,
@@ -242,7 +258,48 @@ pub(crate) enum NewtonStepPolicy {
     },
 }
 
-impl Workspace<'_> {
+impl<'a> Workspace<'a> {
+    fn prepare(
+        circuit: &impl Circuit,
+        grid: Arc<QuasiPeriodicGrid>,
+        config: &'a QuasiPeriodicSolveConfig,
+        limits: &ResourceLimits,
+        abort: &dyn AbortSignal,
+    ) -> Result<Self, Error> {
+        let unknowns = circuit.unknowns();
+        let (base_values, value_limit) = check_workload(unknowns, &grid, &config.linear, limits)?;
+        let transform = QuasiPeriodicTransform::new_with_abort(grid.clone(), abort)?;
+        let mut workspace = Workspace {
+            grid,
+            transform,
+            config,
+            unknowns,
+            linear: Vec::new(),
+            voltage_rows: (0..unknowns)
+                .map(|row| circuit.voltage_equation(row))
+                .collect(),
+            base_values,
+            value_limit,
+        };
+        for &frequency in workspace.grid.frequencies_hz() {
+            super::check_abort(abort)?;
+            let entries = circuit.linear_entries(frequency)?;
+            for &(row, column, value) in &entries {
+                if row >= unknowns || column >= unknowns || !super::finite(value) {
+                    return Err(Error::InvalidCircuit(
+                        "invalid frequency-domain MNA entry".into(),
+                    ));
+                }
+            }
+            workspace.base_values = workspace
+                .base_values
+                .saturating_add(entries.len().saturating_mul(4));
+            workspace.budget(0)?;
+            workspace.linear.push(entries);
+        }
+        Ok(workspace)
+    }
+
     fn budget(&self, extra: usize) -> Result<(), Error> {
         ResourceLimitError::ensure(
             ResourceKind::ResultValues,
@@ -410,39 +467,33 @@ pub(crate) fn solve_with_step_policy(
     bounded.max_iterations = remaining_iterations;
     let config = &bounded;
     let unknowns = circuit.unknowns();
-    let (base_values, value_limit) = check_workload(unknowns, &grid, &config.linear, limits)?;
+    check_workload(unknowns, &grid, &config.linear, limits)?;
     coordinates::validate(sources, unknowns, &grid, "source", abort)?;
     if let Some(seed) = seed {
         coordinates::validate(seed, unknowns, &grid, "initial state", abort)?;
     }
-    let transform = QuasiPeriodicTransform::new_with_abort(grid.clone(), abort)?;
-    let mut workspace = Workspace {
-        grid,
-        transform,
-        config,
-        unknowns,
-        linear: Vec::new(),
-        voltage_rows: (0..unknowns)
-            .map(|row| circuit.voltage_equation(row))
-            .collect(),
-        base_values,
-        value_limit,
-    };
-    for &frequency in workspace.grid.frequencies_hz() {
-        super::check_abort(abort)?;
-        let entries = circuit.linear_entries(frequency)?;
-        for &(row, column, value) in &entries {
-            if row >= unknowns || column >= unknowns || !super::finite(value) {
-                return Err(Error::InvalidCircuit(
-                    "invalid frequency-domain MNA entry".into(),
-                ));
-            }
-        }
-        workspace.base_values = workspace
-            .base_values
-            .saturating_add(entries.len().saturating_mul(4));
-        workspace.budget(0)?;
-        workspace.linear.push(entries);
-    }
-    workspace.newton(circuit, sources, seed, steps, abort)
+    Workspace::prepare(circuit, grid, config, limits, abort)?
+        .newton(circuit, sources, seed, steps, abort)
+}
+
+/// What the DC equation of every row leaves in the state `spectra`, and the
+/// size of the terms of all its equations.
+pub(crate) fn mean_residuals(
+    circuit: &mut impl Circuit,
+    grid: Arc<QuasiPeriodicGrid>,
+    config: &QuasiPeriodicSolveConfig,
+    sources: &[Vec<Complex64>],
+    spectra: &[Vec<Complex64>],
+    limits: &ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<Vec<(Value, Value)>, Error> {
+    let dc = grid.dc_index();
+    let evaluation = Workspace::prepare(circuit, grid, config, limits, abort)?
+        .evaluate(circuit, spectra, sources, false, abort)?;
+    Ok(evaluation
+        .residual
+        .iter()
+        .zip(evaluation.sizes)
+        .map(|(residual, size)| (residual[dc].re, size))
+        .collect())
 }

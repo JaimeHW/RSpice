@@ -275,19 +275,34 @@ impl Engine {
                 abort,
             )
         } else {
-            solver.solve_quasi_periodic_with_abort(
-                grid,
-                &config.solver,
-                &sources,
-                seed.as_deref(),
-                &engine.config.resource_limits,
-                abort,
-            )
+            let solve = |solver: &mut HbSolver| {
+                solver.solve_quasi_periodic_with_abort(
+                    grid.clone(),
+                    &config.solver,
+                    &sources,
+                    seed.as_deref(),
+                    &engine.config.resource_limits,
+                    abort,
+                )
+            };
+            let solved = solve(&mut solver);
+            if solver.start_is_missing() {
+                let start =
+                    engine.qpss_start(netlist, &grid, dc_seed, &node_names, &solver, abort)?;
+                solver.set_start_solution(start);
+                solve(&mut solver)
+            } else {
+                solved
+            }
         }
         .map_err(|error| match error {
-            QuasiPeriodicError::LinearSolve(crate::solver::SolverError::SingularMatrix) => engine
-                .open_charge_refusal(&circuit, abort)
-                .unwrap_or_else(|| numerical_error(error)),
+            QuasiPeriodicError::LinearSolve(crate::solver::SolverError::SingularMatrix)
+                if config.oscillator.is_some() =>
+            {
+                engine
+                    .open_charge_refusal(&circuit, abort)
+                    .unwrap_or_else(|| numerical_error(error))
+            }
             other => numerical_error(other),
         })?;
         check_abort(abort)?;
@@ -304,7 +319,49 @@ impl Engine {
         )
     }
 
-    /// Which charge leaves the equations of `circuit` singular, if one does.
+    /// The unknowns of `solver` where a transient starts: every tone at phase
+    /// zero. A circuit without such a start has its operating point's.
+    fn qpss_start(
+        &self,
+        netlist: &Netlist,
+        grid: &QuasiPeriodicGrid,
+        dc_seed: Option<&crate::engine::PeriodicDcOperatingPointSeed>,
+        nodes: &[String],
+        solver: &HbSolver,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, SimulationError> {
+        let slowest = grid
+            .config()
+            .frequencies_hz
+            .iter()
+            .copied()
+            .fold(Value::INFINITY, Value::min);
+        let start = self.hb_transient_start(
+            netlist,
+            crate::circuit::SourceTimeBasis {
+                tstep: grid.highest_frequency_hz().recip() / 2.0,
+                tstop: slowest.recip(),
+            },
+            abort,
+        );
+        let (names, solution) = match (start, dc_seed) {
+            (Err(SimulationError::Aborted), _) => return Err(SimulationError::Aborted),
+            (Err(_), Some(seed)) => (
+                (seed.node_names().to_vec(), seed.branch_names().to_vec()),
+                seed.solution().to_vec(),
+            ),
+            (start, _) => start?,
+        };
+        let branches = &solver.exact_mna_branch_names()[..solver.physical_branch_count()];
+        Ok(super::start::named_values(
+            (&names.0, &names.1),
+            &solution,
+            (nodes, branches),
+        ))
+    }
+
+    /// Which charge leaves the equations of the oscillator `circuit` singular,
+    /// if one does.
     fn open_charge_refusal(
         &self,
         circuit: &CircuitData,
@@ -313,8 +370,8 @@ impl Engine {
         let open = self.open_charges_of(circuit, (1.0, 1), &[(0.0, Vec::new())], &[], abort)?;
         let name = open.names.first()?;
         Some(invalid(format!(
-            "nothing in the circuit settles {name}, and a quasi-periodic analysis does not know \
-             what value it starts from. Give it a DC path, for example a large resistor to ground."
+            "nothing in the circuit settles {name}, and an oscillator has no start that gives its \
+             value. Give it a DC path, for example a large resistor to ground."
         )))
     }
 
@@ -370,7 +427,7 @@ impl Engine {
             circuit.num_nodes(),
             BehavioralBasis::QuasiPeriodic(grid),
         )?;
-        solver.take_means_from_initial_conditions();
+        solver.set_node_names(self.hb_build_node_names(circuit, circuit.num_nodes()));
         Ok(solver)
     }
 

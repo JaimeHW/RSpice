@@ -10,8 +10,12 @@
 
 use super::integrals::prescribed::PrescribedIntegral;
 use super::*;
+use crate::analysis::quasi_periodic::QuasiPeriodicGrid;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
+
+mod independent_phases;
+pub(super) use independent_phases::{PhaseSolve, growth_refusal};
 
 /// What terms that cancel may leave, against their size.
 const ROUNDING: Value = 1e-13;
@@ -20,6 +24,19 @@ const MAX_PASSES: usize = 4;
 
 /// Rows of the balances that a sum adds, each with its weight.
 type WeightedBalances = Vec<(usize, Value)>;
+
+/// What an orbit repeats over.
+#[derive(Clone, Copy)]
+enum Basis<'a> {
+    /// The period of the solver's fundamental.
+    Period,
+    /// The phases of independent tones, all zero where a transient starts.
+    Phases(&'a QuasiPeriodicGrid),
+}
+
+/// The spectrum of every unknown from DC on, with half of each other line,
+/// whose conjugate is the other half.
+type Lines<'a> = Vec<&'a [Complex64]>;
 
 /// A sum of charges that the circuit neither fills nor drains.
 #[derive(Debug, Clone)]
@@ -31,7 +48,7 @@ pub(super) struct HeldCharge {
     /// The balances whose sum holds whatever the state is.
     balances: WeightedBalances,
     /// The charge that is linear in the unknowns: a coefficient for every
-    /// harmonic, or one for all of them.
+    /// line of the spectrum, or one for all of them.
     linear: Vec<(usize, Vec<Complex64>)>,
     /// Whether devices add charge that has to be sampled.
     sampled: bool,
@@ -52,6 +69,29 @@ impl HeldCharge {
             !self.sampled && stored.clone().all(|phase| phase),
             stored.any(|phase| phase),
         )
+    }
+
+    /// The balance that names the charge, and what fills it, where that is
+    /// more than rounding. `balance` gives the mean that each row leaves of an
+    /// orbit sampled at so many `points`, and the size of all its terms: the
+    /// mean of a wave carries the rounding of the wave.
+    fn growth(
+        &self,
+        balance: impl Fn(usize) -> (Value, Value),
+        tolerance: Value,
+        points: usize,
+    ) -> Option<(usize, Value)> {
+        let mut mean = 0.0;
+        let mut size = 0.0;
+        for &(row, weight) in &self.balances {
+            let (value, terms) = balance(row);
+            mean += weight * value;
+            size += weight.abs() * terms;
+        }
+        // A sum that is not exact reads unknowns that the solve settled to its
+        // tolerance.
+        let least = if self.exact { 0.0 } else { tolerance * size };
+        (mean.abs() > least && grows(mean, size, points)).then_some((self.stores, mean))
     }
 
     fn replaces(&self, other: &Self) -> bool {
@@ -129,6 +169,15 @@ impl Storage {
     }
 }
 
+/// Leave out the integrals of rates that are known before the solve: they are
+/// no unknowns.
+fn forget_known(known: &BTreeSet<usize>, balances: &mut Balances, storage: &mut Storage) {
+    if !known.is_empty() {
+        balances.retain(|(row, column), _| !known.contains(row) && !known.contains(column));
+        storage.linear.retain(|(row, _), _| !known.contains(row));
+    }
+}
+
 /// How a solve starts to hold charges.
 pub(super) struct Opening {
     /// Whether the solution has to be asked which charges it leaves open.
@@ -153,6 +202,13 @@ struct OpenCharges {
     counts: Vec<usize>,
     /// A balance of a sum whose charge cannot be stated.
     beyond: Option<usize>,
+}
+
+/// Whether a mean of terms of this size is more than the rounding of a wave
+/// of so many points. A tolerance of the solve is no licence for a value that
+/// grows.
+fn grows(mean: Value, size: Value, points: usize) -> bool {
+    mean.abs() > 64.0 * Value::EPSILON * (points as Value).log2().max(1.0) * size
 }
 
 fn check_abort(abort: &dyn AbortSignal) -> Result<(), HbError> {
@@ -379,9 +435,33 @@ impl HbSolver {
         self.num_nodes + self.exact_mna_branches().len()
     }
 
+    fn lines(state: &HbSolverState) -> Lines<'_> {
+        state
+            .x
+            .iter()
+            .chain(&state.mna_branch_currents)
+            .map(Vec::as_slice)
+            .collect()
+    }
+
+    /// The angular frequency of every line of a spectrum from DC on.
+    fn line_rates(&self, basis: Basis<'_>) -> Vec<Value> {
+        let fundamental = 2.0 * PI * self.config.fundamental_freq;
+        match basis {
+            Basis::Period => (0..=self.num_harmonics)
+                .map(|harmonic| harmonic as Value * fundamental)
+                .collect(),
+            Basis::Phases(grid) => grid.frequencies_hz()[grid.dc_index()..]
+                .iter()
+                .map(|frequency| TAU * frequency)
+                .collect(),
+        }
+    }
+
     /// What the linear part of every balance reads at DC and stores.
-    fn linear_balances(&self) -> Result<(Balances, Storage), HbError> {
+    fn linear_balances(&self, basis: Basis<'_>) -> Result<(Balances, Storage), HbError> {
         let n = self.circuit_unknowns();
+        let rates = self.line_rates(basis);
         let mut balances = Balances::new();
         self.visit_periodic_linear_entries(0.0, false, |row, column, value| {
             if value != Complex64::ZERO {
@@ -416,22 +496,17 @@ impl HbSolver {
             }
             let mut stored: BTreeMap<(usize, usize), Vec<Complex64>> = BTreeMap::new();
             let mut linear = !matches!(network, ExactPeriodicNetwork::ScalarLtra { .. });
-            for harmonic in 0..=self.num_harmonics {
+            for (line, &rate) in rates.iter().enumerate() {
                 let visit = |row, column, value| {
                     let spectrum = stored
                         .entry((row, column))
-                        .or_insert_with(|| vec![Complex64::ZERO; self.num_harmonics + 1]);
-                    spectrum[harmonic] += value;
+                        .or_insert_with(|| vec![Complex64::ZERO; rates.len()]);
+                    spectrum[line] += value;
                 };
-                linear &= if harmonic == 0 {
+                linear &= if line == 0 {
                     network.try_visit_frequency_derivative_entries(0.0, n, visit)
                 } else {
-                    network.try_visit_frequency_difference_entries(
-                        0.0,
-                        harmonic as Value * omega0,
-                        n,
-                        visit,
-                    )
+                    network.try_visit_frequency_difference_entries(0.0, rate, n, visit)
                 }
                 .is_ok();
             }
@@ -456,7 +531,7 @@ impl HbSolver {
                     Complex64::ZERO
                 };
                 if entry.len() == 1 {
-                    *entry = vec![constant; self.num_harmonics + 1];
+                    *entry = vec![constant; rates.len()];
                 }
                 for (total, value) in entry.iter_mut().zip(spectrum) {
                     *total += value;
@@ -466,12 +541,10 @@ impl HbSolver {
         Ok((balances, storage))
     }
 
-    /// The unknowns at the start of the period.
-    fn state_at_origin(state: &HbSolverState) -> Vec<Value> {
-        state
-            .x
+    /// The unknowns where a transient starts.
+    fn state_at_origin(lines: &Lines<'_>) -> Vec<Value> {
+        lines
             .iter()
-            .chain(&state.mna_branch_currents)
             .map(|spectrum| {
                 spectrum.first().map_or(0.0, |dc| dc.re)
                     + 2.0 * spectrum.iter().skip(1).map(|value| value.re).sum::<Value>()
@@ -480,7 +553,7 @@ impl HbSolver {
     }
 
     /// The columns of the expression integrals.
-    fn integral_columns(&self) -> std::ops::Range<usize> {
+    pub(super) fn integral_columns(&self) -> std::ops::Range<usize> {
         self.num_nodes + self.physical_branch_count()..self.num_nodes + self.capacitor_rate_start()
     }
 
@@ -498,12 +571,12 @@ impl HbSolver {
         if !self.l_matrix.is_empty() || retained {
             return Ok(OpenCharges::default());
         }
-        let (mut balances, mut storage) = self.linear_balances()?;
+        let (mut balances, mut storage) = self.linear_balances(Basis::Period)?;
         if self.has_nonlinear_devices() {
             // An integral of a rate that is known beforehand is no unknown.
             // One that the circuit drives is, however it is solved for.
             let prescribed = std::mem::take(&mut self.prescribed_integrals);
-            let origin = Self::state_at_origin(state);
+            let origin = Self::state_at_origin(&Self::lines(state));
             let spectra = self.conductance_spectra(state, self.num_harmonics, false);
             let sample = self.periodic_sample_selected(&origin, 0.0, &[], true, None, false);
             self.prescribed_integrals = prescribed;
@@ -522,15 +595,12 @@ impl HbSolver {
                     *storage.sampled.entry((row, column)).or_insert(0.0) += value;
                 }
             }
-            let known: BTreeSet<usize> = integrals
+            let known = integrals
                 .zip(&self.prescribed_integrals)
                 .filter(|(_, row)| matches!(row, Some(PrescribedIntegral::Primitive(_))))
                 .map(|(column, _)| column)
                 .collect();
-            if !known.is_empty() {
-                balances.retain(|(row, column), _| !known.contains(row) && !known.contains(column));
-                storage.linear.retain(|(row, _), _| !known.contains(row));
-            }
+            forget_known(&known, &mut balances, &mut storage);
         }
         self.charges_left_open(balances, &storage, abort)
     }
@@ -542,40 +612,16 @@ impl HbSolver {
         states: &[(Value, Vec<Value>)],
         abort: &dyn AbortSignal,
     ) -> Result<OpenChargeReport, HbError> {
-        let (mut balances, mut storage) = self.linear_balances()?;
-        for coefficient in balances.values_mut() {
-            coefficient.spectrum = vec![coefficient.at(0); states.len()];
-        }
-        if self.has_nonlinear_devices() {
-            let prescribed = std::mem::take(&mut self.prescribed_integrals);
-            let samples = states
+        let prescribed = std::mem::take(&mut self.prescribed_integrals);
+        let read = self.sampled_balances(
+            Basis::Period,
+            states
                 .iter()
-                .map(|(time, state)| {
-                    check_abort(abort)?;
-                    self.periodic_sample_selected(state, *time, &[], true, None, false)
-                        .map_err(|error| HbError::InvalidCircuit(error.to_string()))
-                })
-                .collect::<Result<Vec<_>, _>>();
-            self.prescribed_integrals = prescribed;
-            let integrals = self.integral_columns();
-            for (index, sample) in samples?.into_iter().enumerate() {
-                for (row, column, value) in sample.conductance {
-                    balances
-                        .entry((row, column))
-                        .or_default()
-                        .add(index, Complex64::new(value, 0.0));
-                }
-                if index == 0 {
-                    for (row, column, value) in sample.capacitance {
-                        if integrals.contains(&row) {
-                            storage.add(row, column, value);
-                        } else if value != 0.0 {
-                            *storage.sampled.entry((row, column)).or_insert(0.0) += value;
-                        }
-                    }
-                }
-            }
-        }
+                .map(|(time, state)| (*time, &[][..], state.as_slice())),
+            abort,
+        );
+        self.prescribed_integrals = prescribed;
+        let (balances, storage) = read?;
         let open = self.charges_left_open(balances, &storage, abort)?;
         let unstated = open
             .beyond
@@ -595,6 +641,45 @@ impl HbSolver {
                 .collect(),
             unstated,
         })
+    }
+
+    /// What every balance reads at each of `states`, the unknowns at a time
+    /// or at some phases, and stores at the first one.
+    fn sampled_balances<'a>(
+        &mut self,
+        basis: Basis<'_>,
+        states: impl ExactSizeIterator<Item = (Value, &'a [Value], &'a [Value])>,
+        abort: &dyn AbortSignal,
+    ) -> Result<(Balances, Storage), HbError> {
+        let (mut balances, mut storage) = self.linear_balances(basis)?;
+        for coefficient in balances.values_mut() {
+            coefficient.spectrum = vec![coefficient.at(0); states.len()];
+        }
+        if self.has_nonlinear_devices() {
+            let integrals = self.integral_columns();
+            for (index, (time, phases, state)) in states.enumerate() {
+                check_abort(abort)?;
+                let sample = self
+                    .periodic_sample_selected(state, time, phases, true, None, false)
+                    .map_err(|error| HbError::InvalidCircuit(error.to_string()))?;
+                for (row, column, value) in sample.conductance {
+                    balances
+                        .entry((row, column))
+                        .or_default()
+                        .add(index, Complex64::new(value, 0.0));
+                }
+                if index == 0 {
+                    for (row, column, value) in sample.capacitance {
+                        if integrals.contains(&row) {
+                            storage.add(row, column, value);
+                        } else if value != 0.0 {
+                            *storage.sampled.entry((row, column)).or_insert(0.0) += value;
+                        }
+                    }
+                }
+            }
+        }
+        Ok((balances, storage))
     }
 
     fn charges_left_open(
@@ -789,8 +874,8 @@ impl HbSolver {
         let Some(start) = self.start_solution.clone() else {
             self.start_is_missing = true;
             return Err(HbError::InvalidCircuit(format!(
-                "nothing in the circuit settles {}, and harmonic balance has no operating point \
-                 to take its value from",
+                "nothing in the circuit settles {}, and there is no operating point to take its \
+                 value from",
                 self.charge_name(needed.stores)
             )));
         };
@@ -827,9 +912,9 @@ impl HbSolver {
         {
             // At the operating point each `idt` states its initial condition.
             self.set_operating_point_integrals(true);
-            let sample = self.periodic_sample_selected(&read, 0.0, &[], false, None, false);
+            let sample = self.sample_at_origin(&read, false);
             self.set_operating_point_integrals(false);
-            let sample = sample.map_err(|error| HbError::InvalidCircuit(error.to_string()))?;
+            let sample = sample?;
             for &output in &operators {
                 origin[output] = sample
                     .current
@@ -844,7 +929,7 @@ impl HbSolver {
             if !value.is_finite() {
                 return Err(HbError::InvalidCircuit(format!(
                     "nothing in the circuit settles {}, and its value at the start of a \
-                     transient is not known to harmonic balance",
+                     transient is not known",
                     self.charge_name(held.stores)
                 )));
             }
@@ -876,15 +961,24 @@ impl HbSolver {
         Ok((value, size))
     }
 
+    /// The devices at `unknowns` where a transient starts.
+    fn sample_at_origin(
+        &mut self,
+        unknowns: &[Value],
+        jacobian: bool,
+    ) -> Result<crate::analysis::quasi_periodic::solve::Sample, HbError> {
+        let phases = vec![0.0; self.behavioral_phase_dimensions];
+        self.periodic_sample_selected(unknowns, 0.0, &phases, jacobian, None, false)
+            .map_err(|error| HbError::InvalidCircuit(error.to_string()))
+    }
+
     fn device_charge(
         &mut self,
         held: &HeldCharge,
         unknowns: &[Value],
     ) -> Result<Vec<Value>, HbError> {
         let integrals = self.integral_columns();
-        let sample = self
-            .periodic_sample_selected(unknowns, 0.0, &[], false, None, false)
-            .map_err(|error| HbError::InvalidCircuit(error.to_string()))?;
+        let sample = self.sample_at_origin(unknowns, false)?;
         // The sample delivers charge, so it has the sign of what leaves.
         Ok(sample
             .charge
@@ -900,22 +994,17 @@ impl HbSolver {
             .collect())
     }
 
-    /// The charge at the start of the period of `state`, and the size of its
+    /// The charge where a transient of an orbit starts, and the size of its
     /// terms.
     fn charge_at_origin(
         &mut self,
         held: &HeldCharge,
-        state: &HbSolverState,
+        lines: &Lines<'_>,
     ) -> Result<(Value, Value), HbError> {
         let mut value = 0.0;
         let mut size = 0.0;
         for (column, coefficient) in &held.linear {
-            let spectrum = if *column < self.num_nodes {
-                &state.x[*column]
-            } else {
-                &state.mna_branch_currents[*column - self.num_nodes]
-            };
-            for (harmonic, line) in spectrum.iter().enumerate() {
+            for (harmonic, line) in lines[*column].iter().enumerate() {
                 let peak = if harmonic == 0 { 1.0 } else { 2.0 };
                 let term = peak * coefficient[harmonic.min(coefficient.len() - 1)] * line;
                 value += term.re;
@@ -923,7 +1012,7 @@ impl HbSolver {
             }
         }
         if held.sampled {
-            let origin = Self::state_at_origin(state);
+            let origin = Self::state_at_origin(lines);
             for term in self.device_charge(held, &origin)? {
                 value += term;
                 size += term.abs();
@@ -941,31 +1030,49 @@ impl HbSolver {
         if self.held_charges.is_empty() {
             return Ok(());
         }
-        let held = std::mem::take(&mut self.held_charges);
-        let rate = 2.0 * PI * self.config.fundamental_freq;
-        let result = held.iter().try_for_each(|held| -> Result<(), HbError> {
-            let (value, size) = self.charge_at_origin(held, state)?;
-            let start = source_scale * held.start;
-            let (residual, scale) = if held.row < self.num_nodes {
+        for (row, away, size) in self.held_charge_terms(&Self::lines(state), source_scale)? {
+            let (residual, scale) = if row < self.num_nodes {
                 (
-                    &mut state.residual[held.row][0],
-                    &mut state.residual_scale[held.row][0],
+                    &mut state.residual[row][0],
+                    &mut state.residual_scale[row][0],
                 )
             } else {
-                let branch = held.row - self.num_nodes;
+                let branch = row - self.num_nodes;
                 (
                     &mut state.mna_branch_residual[branch][0],
                     &mut state.mna_branch_residual_scale[branch][0],
                 )
             };
-            *residual += rate * (start - value);
-            *scale += rate * (start.abs() + size);
-            Ok(())
-        });
-        self.held_charges = held;
-        result?;
+            *residual += away;
+            *scale += size;
+        }
         state.compute_residual_norm();
         Ok(())
+    }
+
+    /// How far each held charge is from the value it starts from, and the size
+    /// of its terms, both as what the balance that it stands beside sums.
+    fn held_charge_terms(
+        &mut self,
+        lines: &Lines<'_>,
+        source_scale: Value,
+    ) -> Result<Vec<(usize, Value, Value)>, HbError> {
+        let held = std::mem::take(&mut self.held_charges);
+        let rate = 2.0 * PI * self.config.fundamental_freq;
+        let terms = held
+            .iter()
+            .map(|held| {
+                let (value, size) = self.charge_at_origin(held, lines)?;
+                let start = source_scale * held.start;
+                Ok((
+                    held.row,
+                    rate * (start - value),
+                    rate * (start.abs() + size),
+                ))
+            })
+            .collect();
+        self.held_charges = held;
+        terms
     }
 
     /// The held charges' entries in the Jacobian: the balance, the unknown,
@@ -975,7 +1082,7 @@ impl HbSolver {
         state: &HbSolverState,
     ) -> Result<Vec<(usize, usize, usize, Complex64)>, HbError> {
         let held = std::mem::take(&mut self.held_charges);
-        let entries = self.entries_of(&held, state);
+        let entries = self.entries_of(&held, &Self::lines(state));
         self.held_charges = held;
         entries
     }
@@ -983,13 +1090,14 @@ impl HbSolver {
     fn entries_of(
         &mut self,
         charges: &[HeldCharge],
-        state: &HbSolverState,
+        lines: &Lines<'_>,
     ) -> Result<Vec<(usize, usize, usize, Complex64)>, HbError> {
         let rate = 2.0 * PI * self.config.fundamental_freq;
+        let count = lines.first().map_or(0, |spectrum| spectrum.len());
         let mut entries = Vec::new();
         for held in charges {
             let mut add = |column: usize, coefficient: &[Complex64]| {
-                for harmonic in 0..=self.num_harmonics {
+                for harmonic in 0..count {
                     let peak = if harmonic == 0 { 1.0 } else { 2.0 };
                     let value = coefficient[harmonic.min(coefficient.len() - 1)];
                     if value != Complex64::ZERO {
@@ -1001,11 +1109,8 @@ impl HbSolver {
                 add(*column, coefficient);
             }
             if held.sampled {
-                let origin = Self::state_at_origin(state);
                 let integrals = self.integral_columns();
-                let sample = self
-                    .periodic_sample_selected(&origin, 0.0, &[], true, None, false)
-                    .map_err(|error| HbError::InvalidCircuit(error.to_string()))?;
+                let sample = self.sample_at_origin(&Self::state_at_origin(lines), true)?;
                 let mut totals: BTreeMap<usize, Value> = BTreeMap::new();
                 for (row, column, value) in sample.capacitance {
                     if !integrals.contains(&row)
@@ -1015,17 +1120,7 @@ impl HbSolver {
                     }
                 }
                 for (column, value) in totals {
-                    for harmonic in 0..=self.num_harmonics {
-                        let peak = if harmonic == 0 { 1.0 } else { 2.0 };
-                        if value != 0.0 {
-                            entries.push((
-                                held.row,
-                                column,
-                                harmonic,
-                                Complex64::new(-rate * peak * value, 0.0),
-                            ));
-                        }
-                    }
+                    add(column, &[Complex64::new(value, 0.0)]);
                 }
             }
         }
@@ -1065,11 +1160,7 @@ impl HbSolver {
         // charge already.
         let integrals = self.integral_columns();
         let prescribed = |solver: &Self, column: usize| {
-            integrals.contains(&column)
-                && solver
-                    .prescribed_integrals
-                    .get(column - integrals.start)
-                    .is_some_and(Option::is_some)
+            integrals.contains(&column) && solver.is_prescribed(column - integrals.start)
         };
         charges.retain(|held| {
             !held
@@ -1082,7 +1173,9 @@ impl HbSolver {
         for &(row, _) in charges.iter().flat_map(|held| &held.balances) {
             if integrals.contains(&row) {
                 let index = row - integrals.start;
-                if let Some(primitive) = self
+                if let Some(primitives) = &mut self.quasi_prescribed_integrals {
+                    primitives.solve_for(index);
+                } else if let Some(primitive) = self
                     .prescribed_integrals
                     .get_mut(index)
                     .and_then(Option::take)
@@ -1093,6 +1186,14 @@ impl HbSolver {
         }
         self.held_charges = charges;
         Ok(primitives)
+    }
+
+    /// Whether the rate of an integral is known before the solve.
+    fn is_prescribed(&self, index: usize) -> bool {
+        match &self.quasi_prescribed_integrals {
+            Some(primitives) => primitives.known_input(index),
+            None => matches!(self.prescribed_integrals.get(index), Some(Some(_))),
+        }
     }
 
     /// Whether the charges held for the solution `state` are those it leaves
@@ -1108,31 +1209,40 @@ impl HbSolver {
         if let Some(row) = open.beyond {
             return Err(self.unsettled_refusal(row));
         }
+        if self.hold_again(open.held, pass)? {
+            self.refuse_growing_charges(state)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Hold `charges`, and tell whether they are the ones held before.
+    fn hold_again(&mut self, charges: Vec<HeldCharge>, pass: usize) -> Result<bool, HbError> {
         let before = std::mem::take(&mut self.held_charges);
-        self.hold(open.held)?;
+        self.hold(charges)?;
         let same = before.len() == self.held_charges.len()
             && before
                 .iter()
                 .zip(&self.held_charges)
                 .all(|(a, b)| a.replaces(b));
-        if same {
-            self.refuse_growing_charges(state)?;
-            return Ok(true);
-        }
-        if pass >= MAX_PASSES {
+        if !same && pass >= MAX_PASSES {
             let row = before
                 .iter()
                 .chain(&self.held_charges)
                 .map(|held| held.stores)
                 .next()
                 .unwrap_or(0);
-            return Err(HbError::InvalidCircuit(format!(
-                "the circuit settles {} over a part of the period only, so harmonic balance \
-                 cannot tell what value it takes. Run a transient until it repeats instead.",
-                self.charge_name(row)
-            )));
+            return Err(self.partly_settled_refusal(row));
         }
-        Ok(false)
+        Ok(same)
+    }
+
+    fn partly_settled_refusal(&self, row: usize) -> HbError {
+        HbError::InvalidCircuit(format!(
+            "the circuit settles {} over a part of its orbit only, so nothing tells what value it \
+             takes. Run a transient until it repeats instead.",
+            self.charge_name(row)
+        ))
     }
 
     /// Refuse a charge that the sources fill or drain in every period.
@@ -1154,9 +1264,7 @@ impl HbSolver {
         let held = std::mem::take(&mut self.held_charges);
         let balance = self.compute_full_residual_with_gmin(state, 0.0, 1.0);
         let growing = held.iter().find_map(|held| {
-            let mut mean = 0.0;
-            let mut size = 0.0;
-            for &(row, weight) in &held.balances {
+            let balance = |row: usize| {
                 let (residual, scale) = if row < self.num_nodes {
                     (&state.residual[row], &state.residual_scale[row])
                 } else {
@@ -1166,18 +1274,9 @@ impl HbSolver {
                         &state.mna_branch_residual_scale[branch],
                     )
                 };
-                // The mean of a wave carries the rounding of the wave.
-                mean += weight * residual[0].re;
-                size += weight.abs() * scale.iter().sum::<Value>();
-            }
-            // A sum that is not exact reads unknowns that the solve settled
-            // to its tolerance.
-            let least = if held.exact {
-                0.0
-            } else {
-                self.config.tolerance * size
+                (residual[0].re, scale.iter().sum())
             };
-            (mean.abs() > least && self.grows(mean, size)).then_some((held.stores, mean))
+            held.growth(balance, self.config.tolerance, self.fft.size())
         });
         self.held_charges = held;
         balance?;
@@ -1239,7 +1338,7 @@ impl HbSolver {
     }
 
     /// The charge of a balance, as the author of the circuit knows it.
-    fn charge_name(&self, row: usize) -> String {
+    pub(super) fn charge_name(&self, row: usize) -> String {
         if row < self.num_nodes {
             let node = self.node_names.get(row).map_or("", String::as_str);
             return match node.split_once(".__") {
@@ -1276,7 +1375,7 @@ impl HbSolver {
         {
             return Ok(());
         }
-        let (balances, storage) = self.linear_balances()?;
+        let (balances, storage) = self.linear_balances(Basis::Period)?;
         let open = self.charges_left_open(balances, &storage, &crate::abort_signal::NoAbort)?;
         if let Some(row) = open.beyond {
             return Err(self.unsettled_refusal(row));
@@ -1299,7 +1398,7 @@ impl HbSolver {
                 let given = term.1 * rhs[term.0].re;
                 (mean + given, size + given.abs())
             });
-            if self.grows(mean, size) {
+            if grows(mean, size, self.fft.size()) {
                 return Err(self.growth_refusal(held.stores));
             }
         }
@@ -1321,16 +1420,10 @@ impl HbSolver {
         Ok(())
     }
 
-    /// Whether a mean of terms of this size is more than rounding. A
-    /// tolerance of the solve is no licence for a value that grows.
-    fn grows(&self, mean: Value, size: Value) -> bool {
-        mean.abs() > 64.0 * Value::EPSILON * (self.fft.size() as Value).log2().max(1.0) * size
-    }
-
     fn unsettled_refusal(&self, row: usize) -> HbError {
         HbError::InvalidCircuit(format!(
-            "nothing in the circuit settles {}, and harmonic balance cannot tell what value it \
-             keeps. Give it a DC path, for example a large resistor to ground.",
+            "nothing in the circuit settles {}, and nothing tells what value it keeps. Give it a \
+             DC path, for example a large resistor to ground.",
             self.charge_name(row)
         ))
     }

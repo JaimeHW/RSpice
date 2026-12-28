@@ -9,7 +9,10 @@ pub(super) struct FrequencyBlocks {
     blocks: Vec<Option<ComplexMatrix>>,
     unknowns: usize,
     entries: usize,
-    /// Constant derivatives make these blocks the entire Jacobian.
+    /// What the DC equations read of the other lines.
+    origin: Vec<OriginEntry>,
+    /// Constant derivatives make these blocks and `origin` the entire
+    /// Jacobian.
     pub exact: bool,
 }
 
@@ -50,12 +53,19 @@ impl FrequencyBlocks {
         let n = work.unknowns;
         let entries = work.grid.len();
         let dc = entries / 2;
+        let (at_dc, origin): (Vec<_>, Vec<_>) = evaluation
+            .origin
+            .iter()
+            .copied()
+            .partition(|&(_, _, line, _)| line == 0);
         let mut blocks = Vec::with_capacity(dc + 1);
         for k in dc..entries {
             check_abort(abort)?;
             let mut pattern: Vec<_> = (0..n).map(|i| (i, i, 0.0)).collect();
             pattern.extend(means.keys().map(|&(r, c)| (r, c, 0.0)));
             pattern.extend(work.linear[k].iter().map(|&(r, c, _)| (r, c, 0.0)));
+            let at_origin = at_dc.iter().filter(|_| k == dc);
+            pattern.extend(at_origin.clone().map(|&(r, c, _, _)| (r, c, 0.0)));
             let structure = StaticMatrix::from_triplets(n, n, &pattern)?;
             let mut matrix = ComplexMatrix::from_real_structure(&structure);
             let jw = Complex64::new(0.0, std::f64::consts::TAU * work.grid.frequencies_hz()[k]);
@@ -67,6 +77,9 @@ impl FrequencyBlocks {
                 matrix.add(row, col, value);
             }
             for &(row, col, value) in &work.linear[k] {
+                matrix.add(row, col, value);
+            }
+            for &(row, col, _, value) in at_origin {
                 matrix.add(row, col, value);
             }
             // Factor even an unexcited block. No pivot regularization may
@@ -86,6 +99,7 @@ impl FrequencyBlocks {
             blocks,
             unknowns: n,
             entries,
+            origin,
             exact,
         })
     }
@@ -105,11 +119,17 @@ impl FrequencyBlocks {
         let mut spectra = coordinates::decode(direction, self.entries);
         let dc = self.entries / 2;
         let mut rhs = vec![Complex64::ZERO; self.unknowns];
-        for (offset, matrix) in self.blocks.iter_mut().enumerate() {
+        // The DC equations read the other lines, so DC comes last.
+        for (offset, matrix) in self.blocks.iter_mut().enumerate().rev() {
             check_abort(abort)?;
             let k = dc + offset;
             for row in 0..self.unknowns {
                 rhs[row] = spectra[row][k] * divisors[row];
+            }
+            if offset == 0 {
+                for &(row, col, line, value) in &self.origin {
+                    rhs[row].re -= (value * spectra[col][dc + line]).re;
+                }
             }
             let solved = match matrix {
                 Some(matrix) => matrix.solve(&rhs)?,
@@ -149,16 +169,27 @@ impl FrequencyBlocks {
         let dc = self.entries / 2;
         let mut rhs = vec![Complex64::ZERO; self.unknowns];
         let mut solved = Vec::with_capacity(self.unknowns);
+        let mut read = vec![0.0; self.unknowns];
         for (offset, matrix) in self.blocks.iter_mut().enumerate() {
             check_abort(abort)?;
             let k = dc + offset;
             for row in 0..self.unknowns {
                 rhs[row] = spectra[row][k].conj();
             }
+            for &(row, col, line, value) in &self.origin {
+                if line == offset {
+                    rhs[col] -= value * read[row];
+                }
+            }
             // A^H y = v is A^T conj(y) = conj(v).
             match matrix {
                 Some(matrix) => matrix.solve_transpose_into(&rhs, &mut solved)?,
                 None => solved.clone_from(&rhs),
+            }
+            if offset == 0 {
+                for (read, value) in read.iter_mut().zip(&solved) {
+                    *read = value.re;
+                }
             }
             for (row, value) in solved.iter().enumerate() {
                 let value = value.conj() * divisors[row];

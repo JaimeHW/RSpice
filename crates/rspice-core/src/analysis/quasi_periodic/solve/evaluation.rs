@@ -12,6 +12,9 @@ pub(super) struct Evaluation {
     /// Delivered nonlinear charge, before multiplying by signed frequency.
     pub charge: Vec<Vec<Complex64>>,
     pub jacobian: Vec<JacobianSample>,
+    pub origin: Vec<OriginEntry>,
+    /// The size of the terms of all equations of each row.
+    pub sizes: Vec<Value>,
     pub merit: Value,
 }
 
@@ -166,6 +169,20 @@ impl Workspace<'_> {
                 }
             }
         }
+        let dc = self.grid.dc_index();
+        for (row, term, size) in circuit.origin_terms(spectra)? {
+            add_term(
+                &mut residual[row][dc],
+                &mut scales[row][dc],
+                Complex64::new(term, 0.0),
+            )?;
+            scales[row][dc] += size;
+        }
+        let origin = if with_jacobian {
+            circuit.origin_entries(spectra)?
+        } else {
+            Vec::new()
+        };
         let mut merit = 0.0_f64;
         for row in 0..self.unknowns {
             let absolute = if self.voltage_rows[row] {
@@ -188,6 +205,8 @@ impl Workspace<'_> {
             residual,
             charge: charge_spectra,
             jacobian,
+            origin,
+            sizes: scales.iter().map(|row| row.iter().sum()).collect(),
             merit,
         })
     }

@@ -34,7 +34,14 @@ impl Engine {
                 (seed.node_names().to_vec(), seed.branch_names().to_vec()),
                 seed.solution().to_vec(),
             )),
-            None => self.hb_transient_start(netlist, config, abort),
+            None => {
+                let period = config.fundamental_freq.recip();
+                let basis = crate::circuit::SourceTimeBasis {
+                    tstep: period / (2 * config.num_harmonics + 1) as Value,
+                    tstop: period,
+                };
+                self.hb_transient_start(netlist, basis, abort)
+            }
         };
         let (names, solution) = match start {
             Ok(start) => start,
@@ -53,20 +60,17 @@ impl Engine {
     }
 
     /// The names of the nodes and branches of the circuit of `netlist`, and
-    /// where a transient starts them.
-    fn hb_transient_start(
+    /// where a transient starts them. A winding across sources that do not
+    /// cancel there has no current, which is not a number.
+    pub(super) fn hb_transient_start(
         &self,
         netlist: &Netlist,
-        config: &HbConfig,
+        basis: crate::circuit::SourceTimeBasis,
         abort: &dyn AbortSignal,
     ) -> Result<(UnknownNames, Vec<Value>), SimulationError> {
         let mut circuit = self.build_time_domain_circuit_with_abort(netlist, abort)?;
-        let period = config.fundamental_freq.recip();
         circuit.set_independent_source_context(
-            crate::circuit::SourceTimeBasis {
-                tstep: period / (2 * config.num_harmonics + 1) as Value,
-                tstop: period,
-            },
+            basis,
             self.source_rules(netlist),
             self.config.resource_limits,
         );
@@ -86,7 +90,16 @@ impl Engine {
         circuit
             .generated_veriloga_devices_mut()
             .set_analysis_step(true, false);
-        let solution = self.transient_start(netlist, &mut circuit, &mut matrix, abort)?;
+        let mut solution = self.transient_start(netlist, &mut circuit, &mut matrix, abort)?;
+        let windings = &circuit.inductors;
+        for (index, ordinal) in windings.branch_indices.iter().enumerate() {
+            if let Some(resistance) = windings.dc_loop_resistance(index) {
+                let current = &mut solution[circuit.num_nodes() + ordinal - 1];
+                if (resistance * *current).abs() > self.voltage_abstol() {
+                    *current = Value::NAN;
+                }
+            }
+        }
         Ok((
             (circuit.node_names_sorted(), circuit.branch_names_sorted()),
             solution,
@@ -160,7 +173,7 @@ impl Engine {
 
 /// The values of `wanted`, nodes and then branches, by name. One `known` has
 /// not is not a number.
-fn named_values(
+pub(super) fn named_values(
     known: (&[String], &[String]),
     values: &[Value],
     wanted: (&[String], &[String]),

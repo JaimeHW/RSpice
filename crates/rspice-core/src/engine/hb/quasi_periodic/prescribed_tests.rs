@@ -933,6 +933,9 @@ fn qpss_prescribed_integrals_reject_drift_including_nested_zero_origin() {
             )
             .unwrap_err()
             .to_string();
-        assert!(error.contains("nonzero mean input"), "{error}");
+        assert!(
+            error.contains("integral in behavioral source 'B1' does not repeat"),
+            "{error}"
+        );
     }
 }
