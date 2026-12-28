@@ -1,4 +1,4 @@
-//! Declaration metadata for a packed word. A member is a view of the
+//! Declaration metadata for a packed word or a fixed record. A member is a view of the
 //! original vector, never a second waveform. Offsets count from the LSB.
 
 use std::collections::HashSet;
@@ -12,6 +12,14 @@ pub enum PackedKind {
     Struct,
     Union,
     Enumeration(u32),
+    /// An unpacked record is nominal. The number identifies the original
+    /// declaration in the expanded compilation unit. Storage offsets are
+    /// private to the runtime, not SystemVerilog bit-select indices.
+    Record(u32),
+    /// One IEEE 754 binary64 field. Only valid inside a fixed record.
+    Real,
+    /// A record field that cannot retain X or Z.
+    TwoState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -45,6 +53,9 @@ pub struct PackedField {
 
 impl PackedField {
     pub fn width(&self) -> Option<u32> {
+        if self.kind == PackedKind::Real {
+            return (self.range.is_none() && !self.signed).then_some(64);
+        }
         let (left, right) = self.range.unwrap_or((0, 0));
         u32::try_from(left.abs_diff(right)).ok()?.checked_add(1)
     }
@@ -68,8 +79,14 @@ impl PackedWordLayout {
     /// encodings before accepting an external declaration. A flat walk
     /// also bounds the stack for untrusted nesting.
     pub fn validate(&self, width: u32) -> Result<(), &'static str> {
-        if width == 0 || self.kind == PackedKind::Bits {
-            return Err("a typed word needs a packed aggregate or enum");
+        let record = matches!(self.kind, PackedKind::Record(_));
+        if width == 0
+            || matches!(
+                self.kind,
+                PackedKind::Bits | PackedKind::Real | PackedKind::TwoState
+            )
+        {
+            return Err("a typed word needs an aggregate or enum");
         }
         let mut widths = vec![None; self.enumerations.len()];
         let mut check = |kind: PackedKind, bits: u32| {
@@ -93,8 +110,23 @@ impl PackedWordLayout {
             let (parent, start, parent_width, left) =
                 remaining.get_mut(index).ok_or("invalid parent field")?;
             let bits = field.width().ok_or("invalid field width")?;
+            if record {
+                if field.parent.is_some()
+                    || !matches!(
+                        field.kind,
+                        PackedKind::Bits | PackedKind::TwoState | PackedKind::Real
+                    )
+                {
+                    return Err("a fixed record requires flat scalar or vector members");
+                }
+            } else if matches!(
+                field.kind,
+                PackedKind::Real | PackedKind::TwoState | PackedKind::Record(_)
+            ) {
+                return Err("a record member cannot be packed");
+            }
             match parent {
-                PackedKind::Struct => {
+                PackedKind::Struct | PackedKind::Record(_) => {
                     *left = left
                         .checked_sub(bits)
                         .ok_or("members exceed struct width")?;
@@ -111,7 +143,10 @@ impl PackedWordLayout {
             remaining.push((field.kind, field.offset, bits, bits));
         }
         if remaining.iter().any(|(kind, _, _, left)| {
-            matches!(kind, PackedKind::Struct | PackedKind::Union) && *left != 0
+            matches!(
+                kind,
+                PackedKind::Struct | PackedKind::Union | PackedKind::Record(_)
+            ) && *left != 0
         }) {
             return Err("incomplete packed aggregate");
         }
@@ -135,5 +170,47 @@ impl PackedWordLayout {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[test]
+    fn real_fields_are_only_valid_in_whole_fixed_records() {
+        let mut word = PackedWordLayout {
+            kind: PackedKind::Record(7),
+            fields: vec![
+                PackedField {
+                    name: "voltage".into(),
+                    parent: None,
+                    offset: 1,
+                    kind: PackedKind::Real,
+                    range: None,
+                    signed: false,
+                },
+                PackedField {
+                    name: "valid".into(),
+                    parent: None,
+                    offset: 0,
+                    kind: PackedKind::TwoState,
+                    range: None,
+                    signed: false,
+                },
+            ],
+            enumerations: vec![],
+        };
+        assert_eq!(word.fields[0].width(), Some(64));
+        assert!(word.validate(65).is_ok());
+        assert!(word.validate(64).is_err());
+        word.fields[0].range = Some((63, 0));
+        assert!(word.validate(65).is_err());
+        word.fields[0].range = None;
+        word.fields[1].offset = 1;
+        assert!(word.validate(65).is_err());
+        word.fields[1].offset = 0;
+        word.kind = PackedKind::Struct;
+        assert!(word.validate(65).is_err());
     }
 }

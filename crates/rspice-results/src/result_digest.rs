@@ -1477,6 +1477,12 @@ fn encode_packed_layout(
                 writer.u8(3);
                 writer.u64(index.into());
             }
+            PackedKind::Record(origin) => {
+                writer.u8(4);
+                writer.u64(origin.into());
+            }
+            PackedKind::Real => writer.u8(5),
+            PackedKind::TwoState => writer.u8(6),
         }
     }
     kind(writer, layout.kind);
