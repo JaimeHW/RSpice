@@ -29,10 +29,11 @@ pub struct RunSweep {
     pub values: Vec<String>,
 }
 
-/// What a Monte Carlo campaign's trials are drawn from: its seed, sampling
-/// method and variation, its statistical parameter rows, and the deck they
-/// vary. A trial kept under one identity is the trial a later run of the
-/// same identity would draw and solve, so that run adopts it.
+/// What a Monte Carlo campaign's trials are drawn from and solved over: its
+/// seed, sampling method and variation, its statistical parameter rows, and
+/// everything else a trial's answer depends on. A trial kept under one
+/// identity is the trial a later run of the same identity would draw and
+/// solve, so that run adopts it.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MonteCarloCampaign {
@@ -41,8 +42,40 @@ pub struct MonteCarloCampaign {
     pub variation: String,
     /// Each statistical parameter row, written out whole.
     pub parameters: Vec<String>,
-    /// The deck's content digest and those of the model sources it reads.
+    /// How many trials the method spreads its draws over, where it spreads
+    /// them: a trial draws other values in a set of another size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_size: Option<u64>,
+    /// Every deck a trial executes, without the lines that draw it, and the
+    /// model sources those decks read. A digest, as the two below are.
     pub deck_digest: String,
+    /// Each analysis's own settings, and the points it runs at.
+    #[serde(default)]
+    pub settings_digest: String,
+    /// The data files, reference files and Verilog-A modules the run reads.
+    #[serde(default)]
+    pub files_digest: String,
+}
+
+impl MonteCarloCampaign {
+    /// What the trials were solved over.
+    #[must_use]
+    pub fn basis(&self) -> CampaignBasis {
+        CampaignBasis {
+            deck: self.deck_digest.clone(),
+            settings: self.settings_digest.clone(),
+            files: self.files_digest.clone(),
+        }
+    }
+}
+
+/// What a Monte Carlo campaign's trials are solved over, each part by its
+/// digest, as [`MonteCarloCampaign`] keeps it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CampaignBasis {
+    pub deck: String,
+    pub settings: String,
+    pub files: String,
 }
 
 /// What a run set the engine to.

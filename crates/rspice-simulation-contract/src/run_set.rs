@@ -25,7 +25,7 @@ pub use machine::RunSetMachine;
 pub use model::{RunSetSnapshot, RunSetState};
 pub use monte_carlo::{
     MonteCarloEdit, MonteCarloSample, MonteCarloSetup, SamplingMethod, StatisticalDistribution,
-    StatisticalParameter, Variation, VariesIn,
+    StatisticalParameter, Variation, VariesIn, campaign_differences,
 };
 pub use optimization::{
     GoalKind, OptimizationEdit, OptimizationGoal, OptimizationMethod, OptimizationSetup, RunMode,

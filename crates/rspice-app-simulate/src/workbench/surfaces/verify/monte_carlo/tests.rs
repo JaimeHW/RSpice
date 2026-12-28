@@ -911,7 +911,7 @@ fn the_campaigns_behind_the_statistics_are_named_by_their_points() {
     harness.model.simulation.retained.runs[0]
         .facts
         .get_or_insert_with(Default::default)
-        .monte_carlo = Some(setup.campaign(String::new()));
+        .monte_carlo = Some(setup.campaign(Default::default()));
     assert_eq!(
         stated(&harness),
         [(

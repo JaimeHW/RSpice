@@ -15,6 +15,7 @@
 //! every point it makes draws exactly that trial, whatever the plan's own
 //! setup draws.
 
+use rspice_results::run_facts::{CampaignBasis, MonteCarloCampaign};
 use rspice_vocabulary::product::{ContentDigest, RunId};
 use serde::{Deserialize, Serialize};
 
@@ -240,12 +241,12 @@ impl MonteCarloSetup {
         }
     }
 
-    /// The campaign this setup draws over the deck `deck_digest` names: what
-    /// a trial depends on, and nothing it does not (how many trials, where
-    /// they start, when the run stops).
+    /// The campaign this setup draws over `basis`: what a trial depends on,
+    /// and nothing it does not (where the trials start, when the run stops,
+    /// and how many they are, unless the method spreads its draws over them).
     #[must_use]
-    pub fn campaign(&self, deck_digest: String) -> rspice_results::run_facts::MonteCarloCampaign {
-        rspice_results::run_facts::MonteCarloCampaign {
+    pub fn campaign(&self, basis: CampaignBasis) -> MonteCarloCampaign {
+        MonteCarloCampaign {
             seed: self.seed,
             method: format!("{:?}", self.method),
             variation: format!("{:?}", self.variation),
@@ -265,8 +266,24 @@ impl MonteCarloSetup {
                     )
                 })
                 .collect(),
-            deck_digest,
+            design_size: match self.method {
+                SamplingMethod::Random => None,
+                SamplingMethod::LatinHypercube | SamplingMethod::LowDiscrepancy => {
+                    Some(self.last_trial())
+                }
+            },
+            deck_digest: basis.deck,
+            settings_digest: basis.settings,
+            files_digest: basis.files,
         }
+    }
+
+    /// Whether a run of this setup draws the trials kept for `kept`, as far
+    /// as the setup says: what they were solved over, a run compares once it
+    /// has prepared its own.
+    #[must_use]
+    pub fn draws(&self, kept: &MonteCarloCampaign) -> bool {
+        self.campaign(kept.basis()) == *kept
     }
 
     /// Why trials `kept` for a campaign cannot be adopted by a run of this
@@ -274,62 +291,8 @@ impl MonteCarloSetup {
     /// `None` where only the deck can still differ, which a run compares
     /// once it has prepared its own.
     #[must_use]
-    pub fn unlike(&self, kept: &rspice_results::run_facts::MonteCarloCampaign) -> Option<String> {
-        let plan = self.campaign(String::new());
-        let mut parts = Vec::new();
-        if kept.seed != plan.seed {
-            parts.push(format!(
-                "their seed is {} where this plan's is {}",
-                kept.seed, plan.seed
-            ));
-        }
-        if kept.method != plan.method {
-            let label = |method: &str| {
-                SamplingMethod::ALL
-                    .into_iter()
-                    .find(|known| format!("{known:?}") == method)
-                    .map_or_else(|| method.to_owned(), |known| known.label().to_owned())
-            };
-            parts.push(format!(
-                "their sampling is {} where this plan's is {}",
-                label(&kept.method),
-                self.method.label()
-            ));
-        }
-        if kept.variation != plan.variation {
-            let label = |variation: &str| {
-                Variation::ALL
-                    .into_iter()
-                    .find(|known| format!("{known:?}") == variation)
-                    .map_or_else(|| variation.to_owned(), |known| known.label().to_owned())
-            };
-            parts.push(format!(
-                "their variation is {} where this plan's is {}",
-                label(&kept.variation),
-                self.variation.label()
-            ));
-        }
-        if kept.parameters != plan.parameters {
-            let rows = |count: usize| match count {
-                1 => "1 statistical parameter".to_owned(),
-                count => format!("{count} statistical parameters"),
-            };
-            parts.push(if kept.parameters.len() == plan.parameters.len() {
-                "their statistical parameters differ from this plan's".to_owned()
-            } else {
-                format!(
-                    "they vary {} where this plan varies {}",
-                    rows(kept.parameters.len()),
-                    plan.parameters.len()
-                )
-            });
-        }
-        let last = parts.pop()?;
-        let parts = if parts.is_empty() {
-            last
-        } else {
-            format!("{} and {last}", parts.join(", "))
-        };
+    pub fn unlike(&self, kept: &MonteCarloCampaign) -> Option<String> {
+        let parts = campaign_differences(kept, &self.campaign(kept.basis()), "plan")?;
         Some(format!(
             "These trials were drawn for another campaign, so a run of this plan cannot adopt \
              them: {parts}."
@@ -677,6 +640,91 @@ impl MonteCarloEdit {
             Self::RemoveParameter { .. } => "Removed a statistical parameter".to_owned(),
         }
     }
+}
+
+/// Where the campaign `kept` was drawn and solved otherwise than `own`, each
+/// part named, the owner of `own` as `whose` ("plan", "run"). `None` where
+/// the two are one campaign.
+#[must_use]
+pub fn campaign_differences(
+    kept: &MonteCarloCampaign,
+    own: &MonteCarloCampaign,
+    whose: &str,
+) -> Option<String> {
+    let mut parts = Vec::new();
+    if kept.seed != own.seed {
+        parts.push(format!(
+            "their seed is {} where this {whose}'s is {}",
+            kept.seed, own.seed
+        ));
+    }
+    if kept.method != own.method {
+        let label = |method: &str| {
+            SamplingMethod::ALL
+                .into_iter()
+                .find(|known| format!("{known:?}") == method)
+                .map_or_else(|| method.to_owned(), |known| known.label().to_owned())
+        };
+        parts.push(format!(
+            "their sampling is {} where this {whose}'s is {}",
+            label(&kept.method),
+            label(&own.method)
+        ));
+    } else if let (Some(kept), Some(own)) = (kept.design_size, own.design_size)
+        && kept != own
+    {
+        parts.push(format!(
+            "their sampling spreads its draws over {kept} trials where this {whose}'s spreads \
+             them over {own}"
+        ));
+    }
+    if kept.variation != own.variation {
+        let label = |variation: &str| {
+            Variation::ALL
+                .into_iter()
+                .find(|known| format!("{known:?}") == variation)
+                .map_or_else(|| variation.to_owned(), |known| known.label().to_owned())
+        };
+        parts.push(format!(
+            "their variation is {} where this {whose}'s is {}",
+            label(&kept.variation),
+            label(&own.variation)
+        ));
+    }
+    if kept.parameters != own.parameters {
+        let rows = |count: usize| match count {
+            1 => "1 statistical parameter".to_owned(),
+            count => format!("{count} statistical parameters"),
+        };
+        parts.push(if kept.parameters.len() == own.parameters.len() {
+            format!("their statistical parameters differ from this {whose}'s")
+        } else {
+            format!(
+                "they vary {} where this {whose} varies {}",
+                rows(kept.parameters.len()),
+                own.parameters.len()
+            )
+        });
+    }
+    if kept.deck_digest != own.deck_digest {
+        parts.push(format!(
+            "their circuit, models or simulator options differ from this {whose}'s"
+        ));
+    }
+    if kept.settings_digest != own.settings_digest {
+        parts.push(format!(
+            "the settings of their analyses differ from this {whose}'s"
+        ));
+    }
+    if kept.files_digest != own.files_digest {
+        parts.push("a data file or a Verilog-A module that they read has changed".to_owned());
+    }
+    let last = parts.pop()?;
+    Some(if parts.is_empty() {
+        last
+    } else {
+        format!("{} and {last}", parts.join(", "))
+    })
 }
 
 #[cfg(test)]

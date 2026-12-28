@@ -831,6 +831,17 @@ where
         None
     };
 
+    // The campaign a Monte Carlo run that retains its trials keeps them for.
+    let run_set = &inputs.analysis.sim_setup.run_set;
+    let campaign = (run_set.mode == rspice_simulation_contract::run_set::RunMode::MonteCarlo
+        && run_set.monte_carlo.retain_trials)
+        .then(|| {
+            (
+                &run_set.monte_carlo,
+                super::snapshot::settings_digest(&tasks),
+            )
+        });
+
     PreparedRunSnapshot::new_with_hierarchy(
         SnapshotParts {
             task_source_policy: super::snapshot::TaskSourcePolicy::PreparedObservations,
@@ -909,10 +920,12 @@ where
         progress,
     )
     .map(|snapshot| {
-        (
-            snapshot.with_facts(stated, reference_temperature_celsius),
-            origins,
-        )
+        let snapshot = snapshot.with_facts(stated, reference_temperature_celsius);
+        let snapshot = match campaign {
+            Some((setup, settings)) => snapshot.with_campaign(setup, settings),
+            None => snapshot,
+        };
+        (snapshot, origins)
     })
 }
 

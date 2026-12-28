@@ -433,32 +433,141 @@ fn assert_saves(state: &RunTestHost) {
     );
 }
 
-/// A changed seed, or a changed parameter row, is another campaign: the
-/// next run adopts nothing, solves every trial, and says it starts afresh.
+/// The one analysis that the divider's test runs.
+fn analysis(state: &RunTestHost) -> rspice_vocabulary::product::AnalysisInstanceId {
+    let plan = state.model.sim_setup.analysis_plan.as_ref();
+    let mut runs = plan.expect("a plan").instances().iter();
+    runs.find(|instance| instance.enabled())
+        .expect("an analysis that runs")
+        .id()
+}
+
+/// Drive the divider from the table in the file at `table`.
+fn play(state: &mut RunTestHost, table: &std::path::Path) {
+    let components = &mut state.model.schematic.document_mut_for_test().components;
+    let drive = components
+        .iter_mut()
+        .find(|component| component.name == "VDD")
+        .expect("the divider's drive");
+    drive.kind = rspice_design::schematic::component_type::ComponentType::VoltageSourcePwlFile;
+    drive.value = table.display().to_string().replace('\\', "/");
+    drive.params.clear();
+}
+
+/// Anything a trial is drawn from or solved over, changed, makes another
+/// campaign: the next run adopts nothing, solves every trial, and says it
+/// starts afresh and why.
 #[test]
 fn monte_carlo_starts_afresh_when_its_campaign_changes() {
-    let changes: [fn(&mut MonteCarloSetup); 2] = [
-        |setup| setup.seed = 54321,
-        |setup| setup.parameters[0].sigma = 5.0,
+    use rspice_simulation_contract::numeric_override::{
+        AnalysisNumericOverride, NumericOverrideOption, SolverOwnership,
+    };
+    type Change = (fn(&mut RunTestHost, &std::path::Path), &'static str);
+    let changes: [Change; 5] = [
+        (
+            |state, _| state.model.sim_setup.run_set.monte_carlo.seed = 54321,
+            "their seed is 12345 where this run's is 54321",
+        ),
+        (
+            |state, _| state.model.sim_setup.run_set.monte_carlo.parameters[0].sigma = 5.0,
+            "their statistical parameters differ from this run's",
+        ),
+        (
+            |state, _| {
+                let analysis = analysis(state);
+                let plan = state.model.sim_setup.analysis_plan.as_mut();
+                plan.expect("a plan")
+                    .edit(analysis, |draft| {
+                        let AnalysisDraft::Transient(setup) = draft else {
+                            unreachable!("a transient's draft")
+                        };
+                        "50n".clone_into(&mut setup.max_step);
+                    })
+                    .expect("a shorter step");
+            },
+            "the settings of their analyses differ from this run's",
+        ),
+        (
+            |state, _| {
+                let analysis = analysis(state);
+                let mut record = AnalysisNumericOverride::default();
+                record
+                    .set_for_instance(
+                        AnalysisKind::Transient,
+                        SolverOwnership::NONE,
+                        NumericOverrideOption::Reltol,
+                        "1e-6",
+                    )
+                    .expect("a tolerance");
+                let plan = state.model.sim_setup.analysis_plan.as_mut();
+                plan.expect("a plan")
+                    .set_numeric_override(analysis, Some(record))
+                    .expect("a tighter tolerance");
+            },
+            "the settings of their analyses differ from this run's",
+        ),
+        (
+            |_, table| std::fs::write(table, "0 1\n1e-6 0.5\n").expect("the table is written"),
+            "a data file or a Verilog-A module that they read has changed",
+        ),
     ];
-    for change in changes {
-        let mut state = kept_campaign_on(1);
-        let setup = &mut state.model.sim_setup.run_set.monte_carlo;
-        setup.trials = 4;
-        setup.stop_when_known = false;
+    let folder = std::env::temp_dir().join(format!(
+        "rspice-campaign-table-{}-{}",
+        std::process::id(),
+        crate::product::RunId::new()
+    ));
+    std::fs::create_dir_all(&folder).expect("a folder of this test's own");
+    let table = folder.join("drive.csv");
+    for (change, differs) in changes {
+        std::fs::write(&table, "0 1\n1e-6 1\n").expect("the table is written");
+        let mut state = kept_through(4);
+        play(&mut state, &table);
         run(&mut state);
-        change(&mut state.model.sim_setup.run_set.monte_carlo);
+        change(&mut state, &table);
         run(&mut state);
         let again = &state.model.simulation.retained.runs[0];
-        assert_eq!(solved(again), vec![1, 2, 3, 4]);
         let lines = log_of(again);
+        assert_eq!(solved(again), vec![1, 2, 3, 4], "{differs}: {lines:#?}");
         assert!(
-            lines.iter().any(|line| line
-                == "Monte Carlo starts afresh: Run 1 kept its trials for a different seed, \
-                    sampling, parameter set or deck."),
+            lines.contains(&format!(
+                "Monte Carlo starts afresh, because the trials that Run 1 kept were drawn for \
+                 another campaign: {differs}."
+            )),
             "{lines:#?}"
         );
     }
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// A Latin hypercube cuts each range into as many parts as there are trials,
+/// so more trials are another set of draws: each is solved, and the run holds
+/// what a run straight through does.
+#[test]
+fn more_trials_of_a_latin_hypercube_are_drawn_afresh() {
+    let hypercube = |trials| {
+        let mut state = kept_through(trials);
+        state.model.sim_setup.run_set.monte_carlo.method = SamplingMethod::LatinHypercube;
+        state
+    };
+    let mut straight = hypercube(6);
+    run(&mut straight);
+    let mut state = hypercube(4);
+    run(&mut state);
+    state.model.sim_setup.run_set.monte_carlo.trials = 6;
+    run(&mut state);
+    let again = &state.model.simulation.retained.runs[0];
+    assert_eq!(solved(again), (1..=6).collect::<Vec<_>>());
+    let lines = log_of(again);
+    assert!(
+        lines.iter().any(|line| line.contains(
+            "their sampling spreads its draws over 4 trials where this run's spreads them over 6."
+        )),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        members(again),
+        members(&straight.model.simulation.retained.runs[0])
+    );
 }
 
 /// The divider's campaign keeping its trials for resume, run straight

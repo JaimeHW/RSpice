@@ -63,7 +63,7 @@ fn kept_trials_import_only_into_the_design_that_asked_for_them() {
     let setup = &mut harness.model.sim_setup.run_set;
     setup.mode = RunMode::MonteCarlo;
     setup.monte_carlo.retain_trials = true;
-    let campaign = setup.monte_carlo.campaign("deck".to_owned());
+    let campaign = setup.monte_carlo.campaign(Default::default());
     let directory = std::env::temp_dir().join(format!(
         "rspice-kept-trials-import-{}",
         uuid::Uuid::new_v4()

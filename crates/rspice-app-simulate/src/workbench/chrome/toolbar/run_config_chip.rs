@@ -458,7 +458,7 @@ fn resumes_at(model: &Model, setup: &MonteCarloSetup) -> Option<u64> {
         run.facts
             .as_ref()
             .and_then(|facts| facts.monte_carlo.as_ref())
-            .is_some_and(|kept| setup.campaign(kept.deck_digest.clone()) == *kept)
+            .is_some_and(|kept| setup.draws(kept))
     })?;
     let kept = run
         .analyses

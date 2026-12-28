@@ -101,7 +101,10 @@ fn a_run_that_kept_its_trials_exports_them_to_the_file_chosen() {
         method: "Random".to_owned(),
         variation: "Both".to_owned(),
         parameters: vec!["RB - - Gaussian 10 % Process".to_owned()],
+        design_size: None,
         deck_digest: "deck".to_owned(),
+        settings_digest: "settings".to_owned(),
+        files_digest: "files".to_owned(),
     };
     let run = &mut host.model.simulation.retained.runs[0];
     run.facts.get_or_insert_with(Default::default).monte_carlo = Some(campaign.clone());

@@ -171,6 +171,29 @@ fn assignments(body: &str) -> Vec<(String, String)> {
     assignments
 }
 
+/// The settings of `tasks`, a run's analyses before each was given its
+/// points: what each solves, and the points it is asked to run at.
+pub(crate) fn settings_digest(tasks: &[PreparedTask]) -> ContentDigest {
+    use rspice_simulation_contract::analysis_run_at::AnalysisRunAt;
+
+    let mut writer = CanonicalWriter::new("rspice.monte-carlo-campaign-settings/v1");
+    for task in tasks {
+        writer.digest(task.config_digest);
+        match &task.run_at {
+            AnalysisRunAt::AllPoints => writer.u8(0),
+            AnalysisRunAt::NominalPoint => writer.u8(1),
+            AnalysisRunAt::SelectedPoints(keys) => {
+                writer.u8(2);
+                writer.sequence(keys.len());
+                for key in keys {
+                    writer.string(key);
+                }
+            }
+        }
+    }
+    writer.finish()
+}
+
 impl PreparedRunSnapshot {
     /// This snapshot with the facts its run records: `stated`, the design
     /// variables and options its deck states, with the temperature each task
@@ -235,6 +258,79 @@ impl PreparedRunSnapshot {
             }
         }
         self.facts = Some(stated);
+        self
+    }
+
+    /// This snapshot with the campaign its trials are kept for: what `setup`
+    /// draws over all that a trial of this run is solved over. `settings` is
+    /// the digest of its analyses' own settings, before each was given its
+    /// points.
+    #[must_use]
+    pub(crate) fn with_campaign(
+        mut self,
+        setup: &rspice_simulation_contract::run_set::MonteCarloSetup,
+        settings: ContentDigest,
+    ) -> Self {
+        let trial_of = |task: &PreparedTask| Some(task.pvt_point.as_ref()?.trial()?.number);
+        let Some(first) = self.tasks.iter().filter_map(trial_of).min() else {
+            return self;
+        };
+        // Every trial solves the same decks under its own lines, so those of
+        // the first, without its lines, are the decks of them all. The card
+        // and the options an analysis writes there are its settings.
+        let lines = crate::monte_carlo::trial_lines(setup, first).unwrap_or_default();
+        let without = |deck: String, card: &str| match card.trim_end() {
+            "" => deck,
+            card => deck.replacen(&format!("\n{card}\n"), "\n", 1),
+        };
+        let cards: Vec<&str> = self
+            .tasks
+            .iter()
+            .filter(|task| trial_of(task) == Some(first))
+            .map(|task| task.task.analysis_line.as_str())
+            .collect();
+        let mut decks = CanonicalWriter::new("rspice.monte-carlo-campaign-decks/v1");
+        let mut files = CanonicalWriter::new("rspice.monte-carlo-campaign-files/v1");
+        for task in self
+            .tasks
+            .iter()
+            .filter(|task| trial_of(task) == Some(first))
+        {
+            let deck = task
+                .executable_netlist_override
+                .as_deref()
+                .unwrap_or(&self.executable_netlist);
+            let options = task.task.numeric_override.as_ref();
+            let options = options.map(AnalysisNumericOverride::to_spice_options);
+            let mut deck = deck.replacen(lines.trim_end(), "", 1);
+            deck = without(deck, options.as_deref().unwrap_or_default());
+            for card in &cards {
+                deck = without(deck, card);
+            }
+            decks.string(&deck);
+            let runtimes = task
+                .veriloga_runtimes
+                .as_ref()
+                .unwrap_or(&self.project_veriloga_runtimes);
+            for source in runtimes.sources() {
+                files.digest(source.artifact_digest());
+            }
+        }
+        for model in &self.model_identities {
+            decks.string(&model.label);
+            decks.digest(model.digest);
+        }
+        for model in &self.project_model_sources {
+            decks.digest(model.content_digest());
+        }
+        files.digest(self.data_files.digest());
+        files.digest(self.measurement_references.digest());
+        self.facts.get_or_insert_with(Default::default).monte_carlo =
+            Some(setup.campaign(rspice_results::run_facts::CampaignBasis {
+                deck: decks.finish().to_string(),
+                settings: settings.to_string(),
+                files: files.finish().to_string(),
+            }));
         self
     }
 

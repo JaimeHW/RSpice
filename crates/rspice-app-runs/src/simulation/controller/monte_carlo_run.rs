@@ -9,19 +9,19 @@
 //! confidence, the trials not yet started are not run, and the run's log
 //! (which the Console shows) says why and after how many trials.
 //!
-//! A run that keeps its trials for resume seals its campaign's identity
-//! (seed, sampling, statistical parameters and the deck they vary) into its
-//! facts. A later run of the same identity adopts every point an earlier
-//! one kept whole as its own member rather than solve it again, and the
-//! yield it stops on counts the adopted trials; any change to the identity
-//! starts afresh.
+//! A run that keeps its trials for resume holds its campaign's identity
+//! (seed, sampling, statistical parameters and all that a trial is solved
+//! over) in its facts, read where the run was prepared. A later run of the
+//! same identity adopts every point an earlier one kept whole as its own
+//! member rather than solve it again, and the yield it stops on counts the
+//! adopted trials; any change to the identity starts afresh.
 
 use rspice_results::specification::{
     MonteCarloSpecificationGate, PreparedSpecification, SpecPointScope,
 };
 use rspice_results::specification_verdict::{SpecificationVerdict, SpecificationVerdictStatus};
 use rspice_simulation::monte_carlo::auto_stop::TrialFold;
-use rspice_simulation_contract::run_set::{MonteCarloSetup, RunMode};
+use rspice_simulation_contract::run_set::{MonteCarloSetup, RunMode, campaign_differences};
 
 use super::*;
 use crate::simulation::execution::AuthorizedTaskDispatch;
@@ -149,51 +149,22 @@ impl SimulationController {
     }
 
     /// Before a Monte Carlo run that keeps its trials for resume starts:
-    /// seal its campaign into the run's facts, and adopt into the run the
-    /// points an earlier run of the same campaign kept whole, from the
-    /// first of `tasks` on, up to the first it did not keep. An adopted
-    /// result becomes the result of the new run's own task for it, so the
-    /// run's record reads as if it had solved it. The run's log says where
-    /// it resumes, or that it starts afresh because the campaign changed.
+    /// adopt into the run the points an earlier run of its campaign kept
+    /// whole, from the first of `tasks` on, up to the first it did not
+    /// keep. An adopted result becomes the result of the new run's own task
+    /// for it, so the run's record reads as if it had solved it. The run's
+    /// log says where it resumes, or that it starts afresh and what of the
+    /// campaign changed.
     pub(super) fn adopt_kept_trials<'t>(
         &mut self,
         state: &mut impl RunHost,
         run_id: u64,
         tasks: impl Iterator<Item = &'t AuthorizedTaskDispatch>,
     ) -> Adopted {
-        let model = state.model();
-        let setup = &model.sim_setup.run_set;
-        if setup.mode != RunMode::MonteCarlo || !setup.monte_carlo.retain_trials {
-            return Adopted::default();
-        }
-        let setup = &setup.monte_carlo;
-        let retained = &model.simulation.retained;
-        let Some(receipt) = retained
-            .run_by_sequence(run_id)
-            .and_then(|run| run.prepared_receipt())
-        else {
+        let retained = &state.model().simulation.retained;
+        let Some(campaign) = retained.run_by_sequence(run_id).and_then(kept_campaign) else {
             return Adopted::default();
         };
-        let mut deck = receipt.source_content_digest().to_string();
-        for source in receipt.project_model_sources() {
-            deck.push(' ');
-            deck.push_str(&source.content_digest().to_string());
-        }
-        // Older Run Set trials ignored .TOLERANCE even on a flat deck.
-        // The same deck bytes are no longer the same sampling campaign.
-        let mut tasks = tasks.peekable();
-        let samples_parts = setup.variation.draws_mismatch()
-            && tasks.peek().is_some_and(|task| {
-                task.executable_netlist().lines().any(|line| {
-                    line.split_whitespace()
-                        .next()
-                        .is_some_and(|word| word.eq_ignore_ascii_case(".tolerance"))
-                })
-            });
-        if samples_parts {
-            deck.push_str(" part-tolerances/v1");
-        }
-        let campaign = setup.campaign(deck);
         // The new run's points in the order it solves them, each with its
         // tasks in order.
         let mut wanted: Vec<(Option<u64>, Vec<&AuthorizedTaskDispatch>)> = Vec::new();
@@ -209,11 +180,16 @@ impl SimulationController {
         }
         // The history holds its newest run first.
         let earlier = || retained.runs.iter().filter(|run| run.id != run_id);
-        let kept = earlier().find(|run| kept_campaign(run) == Some(&campaign));
-        let changed = earlier()
-            .find(|run| kept_campaign(run).is_some())
-            .filter(|_| kept.is_none())
-            .map(|run| run.id);
+        let kept = earlier().find(|run| kept_campaign(run) == Some(campaign));
+        let changed = kept
+            .is_none()
+            .then(|| {
+                earlier().find_map(|run| {
+                    let other = kept_campaign(run)?;
+                    Some((run.id, campaign_differences(other, campaign, "run")?))
+                })
+            })
+            .flatten();
         let mut adopted = Adopted::default();
         let mut analyses = Vec::new();
         if let Some(kept) = kept {
@@ -249,10 +225,11 @@ impl SimulationController {
                 analyses.extend(own);
             }
         }
-        let first = u64::from(setup.first_trial);
-        let trials = setup.trials;
-        let resumes_at = (first..first + u64::from(trials))
-            .find(|trial| !adopted.points.contains(&Some(*trial)));
+        let trials = wanted.iter().filter(|(point, _)| point.is_some()).count();
+        let resumes_at = wanted
+            .iter()
+            .filter(|(point, _)| point.is_some() && !adopted.points.contains(point))
+            .find_map(|(point, _)| *point);
         let line = match (kept.map(|run| run.id), changed) {
             (Some(from), _) if adopted.points.iter().any(Option::is_some) => {
                 let count = adopted.points.iter().flatten().count();
@@ -267,18 +244,14 @@ impl SimulationController {
                     ),
                 })
             }
-            (None, Some(other)) if samples_parts => Some(format!(
-                "Monte Carlo starts afresh. Run {other} used a different campaign. This run draws each part tolerance independently."
-            )),
-            (None, Some(other)) => Some(format!(
-                "Monte Carlo starts afresh: Run {other} kept its trials for a different seed, \
-                 sampling, parameter set or deck."
+            (None, Some((other, differences))) => Some(format!(
+                "Monte Carlo starts afresh, because the trials that Run {other} kept were drawn \
+                 for another campaign: {differences}."
             )),
             _ => None,
         };
         let model = state.model_mut();
         if let Some(run) = model.simulation.retained.run_by_sequence_mut(run_id) {
-            run.facts.get_or_insert_with(Default::default).monte_carlo = Some(campaign);
             for analysis in analyses {
                 run.add_analysis(analysis);
             }

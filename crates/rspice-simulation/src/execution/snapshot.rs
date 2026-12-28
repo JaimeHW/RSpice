@@ -56,7 +56,7 @@ mod pvt_preparation;
 mod run_facts;
 mod run_set_room;
 mod transient_checkpoint;
-pub(crate) use run_facts::stated_facts;
+pub(crate) use run_facts::{settings_digest, stated_facts};
 pub use run_set_room::run_set_machine;
 pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
 mod run_receipt;
