@@ -463,6 +463,11 @@ impl TestbenchUnit<'_> {
             .parse_unit(Parser::new(&tokens).reading_syntax_only())?;
         let mut declared = Vec::new();
         let mut instantiated = std::collections::BTreeSet::new();
+        instantiated.extend(
+            unit.binds
+                .iter()
+                .map(|bind| bind.checker.module.to_string()),
+        );
         for item in &unit.items {
             let ast::Item::Module(module) = item else {
                 continue;
@@ -2266,6 +2271,13 @@ impl VerilogACompiler {
             for declared in &declared {
                 declared.instantiated_modules(&mut instantiated);
             }
+            instantiated.extend(
+                analyzed
+                    .source
+                    .binds
+                    .iter()
+                    .map(|bind| bind.checker.module.clone()),
+            );
             top_levels.extend(
                 declared
                     .iter()

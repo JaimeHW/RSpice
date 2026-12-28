@@ -110,6 +110,7 @@ use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
 
 mod array_ports;
+mod bind;
 
 /// Elaborate the digital instance tree of `root` into a flat frame list.
 ///
@@ -127,6 +128,7 @@ pub(crate) fn elaborate_digital_hierarchy(
     let mut elaborator = DigitalElaborator {
         analyzed,
         source_modules,
+        binds: bind::Bindings::new(analyzed, source_modules, root_source)?,
         instances: Vec::new(),
         occurrences: HashMap::new(),
         required,
@@ -447,6 +449,7 @@ struct DigitalElaborator<'a> {
     connections: super::hierarchy_connections::ConnectionModules,
     analyzed: &'a AnalyzedFile,
     source_modules: &'a HashMap<SmolStr, &'a Module>,
+    binds: Option<Box<bind::Bindings<'a>>>,
     instances: Vec<ElaboratedDigitalInstance>,
     occurrences: HashMap<SmolStr, std::sync::Arc<SpecializedModule>>,
     required: HashSet<SmolStr>,
@@ -585,7 +588,7 @@ impl DigitalElaborator<'_> {
             key: SpecializationKey::root(source)?,
             path: "".into(),
             scope,
-            pending: source.instances.clone().into_iter(),
+            pending: bind::pending(self.binds.as_deref_mut(), source, "")?,
             seen: HashSet::new(),
         }];
         // Depth-first source order is retained, including signal/process IDs.
@@ -626,6 +629,9 @@ impl DigitalElaborator<'_> {
             check_hierarchy_capacity(stack.len(), self.instances.len(), &path, instance.span)?;
             let next = self.append_instance(&instance, child, &stack, &path)?;
             stack.push(next);
+        }
+        if let Some(binds) = &self.binds {
+            binds.check_targets()?;
         }
         Ok(())
     }
@@ -764,6 +770,13 @@ impl DigitalElaborator<'_> {
             &parent_scope.connections,
             path,
         )?;
+        let attached = match &self.binds {
+            None => false,
+            Some(binds) => binds.is_checker(instance, path)?,
+        };
+        if attached {
+            bind::check_inputs(child_source, child, &connections, path, instance.span)?;
+        }
         if !child_source.empty_ports.is_empty() {
             for (port, actual) in child.ports.iter().zip(&connections) {
                 if let Some(actual) = actual
@@ -895,7 +908,12 @@ impl DigitalElaborator<'_> {
             key,
             path: path.into(),
             scope,
-            pending: child_source.instances.clone().into_iter(),
+            pending: if attached {
+                // A bound instance cannot itself be a target.
+                Vec::new().into_iter()
+            } else {
+                bind::pending(self.binds.as_deref_mut(), child_source, path)?
+            },
             seen: HashSet::new(),
         })
     }

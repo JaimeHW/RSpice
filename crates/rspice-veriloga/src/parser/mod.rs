@@ -12,6 +12,7 @@ use smol_str::SmolStr;
 
 mod aggregates;
 mod assertions;
+mod bind;
 mod bits;
 mod config;
 mod digital;
@@ -82,6 +83,7 @@ pub struct Parser<'a> {
     library_order: Option<Vec<SmolStr>>,
     /// See [`SourceFile::ignored_directives`].
     ignored_directives: Vec<(SmolStr, Span)>,
+    binds: Vec<BindDirective>,
     /// The `` `unconnected_drive `` in force; see [`Module::unconnected_drive`].
     unconnected_drive: Option<bool>,
     /// Which value of a `min : typ : max` expression to keep.
@@ -145,6 +147,7 @@ impl<'a> Parser<'a> {
             library: None,
             library_order: None,
             ignored_directives: Vec::new(),
+            binds: Vec::new(),
             unconnected_drive: None,
             delay_select: Default::default(),
             language: SourceLanguage::VerilogAms,
@@ -462,6 +465,11 @@ impl<'a> Parser<'a> {
                 module.attributes = combined_attributes;
                 module.library = self.library.clone();
                 items.push(Item::Module(module));
+            } else if self.sv_word("bind") {
+                if !attributes.is_empty() {
+                    return Err(self.unsupported_current("attributes on bind directives"));
+                }
+                self.parse_bind(None)?;
             } else if self.at_config_declaration() {
                 if !attributes.is_empty() {
                     return Err(self.error(ParseErrorKind::UnexpectedToken(
@@ -547,6 +555,7 @@ impl<'a> Parser<'a> {
             configs,
             library_order: self.library_order.take(),
             ignored_directives: std::mem::take(&mut self.ignored_directives),
+            binds: std::mem::take(&mut self.binds),
             span: start_span.extend(end_span),
         })
     }
@@ -958,6 +967,7 @@ impl<'a> Parser<'a> {
     fn parse_module(&mut self, compilation_precision: Option<i8>) -> Result<Module, ParseError> {
         let start = self.current_span();
         let interface = self.sv_word("interface");
+        let allow_bind = self.check(TokenKind::Module);
         self.advance();
 
         let name = self.expect_identifier("module name")?;
@@ -1026,6 +1036,10 @@ impl<'a> Parser<'a> {
             }
             if self.at_time_declaration() {
                 self.time_declaration(&mut declarations, true)?;
+                continue;
+            }
+            if allow_bind && self.sv_word("bind") {
+                self.parse_bind(Some(module.name.clone()))?;
                 continue;
             }
             if interface && self.sv_word("modport") {

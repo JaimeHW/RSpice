@@ -25,6 +25,7 @@ pub struct SourceFile {
     pub items: Vec<Item>,
     /// `config` declarations, in source order (IEEE 1364-2005 section 13.3).
     pub configs: Vec<ConfigDecl>,
+    pub(crate) binds: Vec<BindDirective>,
     /// The libraries a library map declares, in declaration order, when the
     /// sources were read under one (IEEE 1364-2005 section 13.2).
     pub library_order: Option<Vec<SmolStr>>,
@@ -2842,6 +2843,17 @@ pub struct ParamSetDef {
 }
 
 /// Module instance
+/// IEEE 1800-2017 23.11. Resolve paths on specialized occurrences,
+/// without changing the source shared by every instance of a module.
+#[derive(Debug, Clone)]
+pub(crate) struct BindDirective {
+    pub owner: Option<SmolStr>,
+    pub target: SmolStr,
+    pub instances: Vec<(SmolStr, Span)>,
+    pub checker: ModuleInstance,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleInstance {
     pub module: SmolStr,

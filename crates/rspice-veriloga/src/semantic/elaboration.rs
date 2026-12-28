@@ -59,7 +59,8 @@ pub(crate) fn elaborate_executable_module<'a>(
             selected.name
         ))
     })?;
-    if root.instances.is_empty()
+    if analyzed.source.binds.is_empty()
+        && root.instances.is_empty()
         && root.external_leaves.is_empty()
         && root.generate_template.is_none()
         && root.foreign_physical.is_empty()
