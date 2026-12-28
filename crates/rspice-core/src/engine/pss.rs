@@ -5958,7 +5958,8 @@ impl Engine {
             voltages: (0..num_nodes)
                 .map(|i| vec![solution.get(i).copied().unwrap_or(0.0)])
                 .collect(),
-            branch_currents: solution[num_nodes..]
+            // The unknowns past the branches are private to their devices.
+            branch_currents: solution[num_nodes..num_nodes + circuit.num_branches()]
                 .iter()
                 .map(|&value| vec![value])
                 .collect(),

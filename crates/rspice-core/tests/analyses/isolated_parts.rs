@@ -1,6 +1,7 @@
 //! A part of a circuit that no element connects to ground solves as the same
 //! circuit with one of its nodes grounded, in every analysis.
 
+use rspice_core::analysis::pac::{PacConfig, PacSweepType};
 use rspice_core::analysis::{HbConfig, PssConfig};
 use rspice_core::engine::{Engine, SimulationConfig, TransientResult};
 use rspice_core::netlist::Netlist;
@@ -337,6 +338,57 @@ fn the_periodic_steady_states_are_the_grounded_ones() {
         });
         assert_same("harmonic balance", name, &one, &other, VOLTS);
     }
+}
+
+/// What a shooting run keeps for the analyses that follow holds the deck's
+/// own currents and no others, so a periodic AC run takes it.
+#[test]
+fn the_periodic_orbit_of_an_isolated_part_serves_the_analyses_that_follow() {
+    let deck = "* clamp on an isolated winding\n\
+                v1 in 0 sin(0 1 1k)\nrs in p 1\nl1 p 0 10m\nl2 a c 10m\nk1 l1 l2 0.99\n\
+                r2 a b 100\nd1 b c dm\nc1 b c 1u\nrl b c 1k\n{ground}\n\
+                .model dm d(rs=1)\n.end\n";
+    let responses = isolated_and_grounded(deck, "c").map(|netlist| {
+        let engine = engine();
+        let orbit = engine
+            .run_pss_operating_point_with_abort(
+                &netlist,
+                PssConfig::new(1e3)
+                    .with_harmonics(8)
+                    .with_points_per_period(128),
+                &rspice_core::NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("shooting: {error}"));
+        let result = &orbit.analysis().result;
+        assert_eq!(result.branch_names.len(), result.branch_waveforms.len());
+        let response = engine
+            .run_pac_from_pss_with_abort(
+                &netlist,
+                PacConfig::new()
+                    .with_fundamental(1e3)
+                    .with_sweep(100.0, 100.0, 1)
+                    .with_sweep_type(PacSweepType::Linear)
+                    .with_sidebands(-1, 1)
+                    .with_input_source("v1")
+                    .with_output_node("b"),
+                &orbit,
+                &rspice_core::NoAbort,
+            )
+            .unwrap_or_else(|error| panic!("periodic AC: {error}"));
+        (-1..=1)
+            .flat_map(|sideband| {
+                let gain = response
+                    .result
+                    .conversion_matrix
+                    .get(0, sideband, 0)
+                    .unwrap();
+                [gain.re, gain.im]
+            })
+            .collect::<Vec<_>>()
+    });
+    let [one, other] = &responses;
+    assert!(one.iter().any(|gain| gain.abs() > 1e-3), "{one:?}");
+    assert_same("periodic AC", "gain to b", one, other, VOLTS);
 }
 
 /// Run `body` with the warnings it logs on this thread collected.
