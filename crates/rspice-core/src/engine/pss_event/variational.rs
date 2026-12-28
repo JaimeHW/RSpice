@@ -572,8 +572,8 @@ struct Move {
 
 /// One step of the recurrence.
 struct Step {
-    /// `A_k = g/h·C_k + G_k` on the structure's stored positions.
-    a: Vec<Value>,
+    /// `G_k` on the structure's stored positions.
+    g: Vec<Value>,
     /// `C_k` on the structure's stored positions.
     c: Vec<Value>,
     /// `g/h`, `v₁/h`, `v₂/h` and `i₁`.
@@ -601,10 +601,29 @@ struct Working {
 }
 
 impl Working {
-    /// The matrix of `step`, the recurrence's `index`th.
-    fn of(&mut self, index: usize, step: &Step) -> &mut StaticMatrix {
+    /// The matrix of `step`, the recurrence's `index`th, whose charge operator
+    /// is `c`.
+    ///
+    /// It is `A_k = g/h·C_k + G_k`, with what each sum rounds away: a node
+    /// that a blocked junction holds, beside one that conducts, keeps its
+    /// conductance there alone.
+    fn of(&mut self, index: usize, step: &Step, c: &[Value]) -> &mut StaticMatrix {
         if self.step.replace(index) != Some(index) {
-            self.matrix.values_mut().copy_from_slice(&step.a);
+            let weight = step.weights.0;
+            let (values, remainders) = self.matrix.values_and_remainders_mut();
+            for ((value, g), c) in values.iter_mut().zip(&step.g).zip(c) {
+                *value = g + weight * c;
+            }
+            for (((lo, value), &g), c) in (remainders.into_iter().flatten())
+                .zip(values)
+                .zip(&step.g)
+                .zip(c)
+            {
+                let product = weight * c;
+                let added = *value - g;
+                *lo = (g - (*value - added)) + (product - added) + weight.mul_add(*c, -product);
+            }
+            self.matrix.vouch_for_exact_sums();
         }
         &mut self.matrix
     }
@@ -767,10 +786,13 @@ impl Orbit<'_> {
             Ok(instances) => instances,
             Err(declined) => return Ok(Err(declined)),
         };
-        let Some((layout, template)) = Layout::of(&structure, start.solution.len(), &instances)?
+        let Some((layout, mut template)) =
+            Layout::of(&structure, start.solution.len(), &instances)?
         else {
             return Ok(Err(Declined::default()));
         };
+        // No shorter step is left to try where one does not solve.
+        template.extend_unsettled_solves();
         let working = Working {
             matrix: template,
             step: None,
@@ -1098,10 +1120,7 @@ impl Orbit<'_> {
                 coefficients.coeff_v_n_minus_1 / h,
                 coefficients.coeff_i_n,
             );
-            let mut a = std::mem::take(&mut after.g);
-            for (value, c) in a.iter_mut().zip(&after.c) {
-                *value += weights.0 * c;
-            }
+            let g = std::mem::take(&mut after.g);
             let after = &*after;
             derivatives.advance(positions, before, after, weights);
             let stretch = Stretch::of(&step, before.step.as_ref());
@@ -1159,7 +1178,7 @@ impl Orbit<'_> {
                     }
                     let mut w = vec![0.0; n];
                     working
-                        .of(previous, &steps[previous])
+                        .of(previous, &steps[previous], &before.c)
                         .solve_many_into_with_factorization(
                             &moved,
                             1,
@@ -1332,7 +1351,7 @@ impl Orbit<'_> {
                 steps[previous].c = std::mem::take(&mut earlier[index].c);
             }
             steps.push(Step {
-                a,
+                g,
                 c: Vec::new(),
                 weights,
                 follows: step.follows,
@@ -1346,7 +1365,7 @@ impl Orbit<'_> {
                 steps[index].sources[coupled].stamp(&mut unit, 1.0);
                 let mut response = vec![0.0; n];
                 working
-                    .of(index, &steps[index])
+                    .of(index, &steps[index], &after.c)
                     .solve_many_into_with_factorization(
                         &unit,
                         1,
@@ -1906,7 +1925,7 @@ impl Recurrence {
         let solve = |rhs: &[Value], out: &mut Vec<Value>| {
             self.working
                 .borrow_mut()
-                .of(index, step)
+                .of(index, step, &step.c)
                 .solve_many_into_with_factorization(
                     rhs,
                     count,
@@ -2104,13 +2123,12 @@ impl Recurrence {
                 held[column] = true;
             }
         }
-        // A held unknown's row becomes `δx = 0`; the others keep `G`, which
-        // `A` is wherever no charge is.
+        // A held unknown's row becomes `δx = 0`; the others keep `G`.
         let mut diagonal = vec![false; n];
         let values: Vec<Value> = self
             .positions
             .iter()
-            .zip(&into.a)
+            .zip(&into.g)
             .map(|(&(row, column), &value)| {
                 if !held[row] {
                     value
@@ -2336,7 +2354,7 @@ impl Recurrence {
         // `A_{k+1}·δx_{k+1} = rhs + f`.
         self.working
             .borrow_mut()
-            .of(index, step)
+            .of(index, step, &step.c)
             .solve_many_transpose_into_with_factorization(
                 total,
                 count,
