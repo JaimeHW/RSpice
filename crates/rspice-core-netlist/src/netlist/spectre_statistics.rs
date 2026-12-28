@@ -263,6 +263,18 @@ pub struct SpectreStatisticalCoordinate {
     pub sampling: SpectreSampling,
 }
 
+impl SpectreStatisticalCoordinate {
+    /// Sweep axes in the order and spelling that select the random stream.
+    pub fn canonical_axes(&self) -> Vec<(String, Value)> {
+        let mut axes = self.axes.clone();
+        for (name, _) in &mut axes {
+            name.make_ascii_uppercase();
+        }
+        axes.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        axes
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum SpectreStatisticsError {
     #[error("statistical moment integration cancelled")]
@@ -1407,15 +1419,8 @@ fn coordinate_stream_key(
     let mut hash = splitmix64(coordinate.seed ^ 0xA076_1D64_78BD_642F);
     hash = hash_combine(hash, coordinate.monte_carlo_run);
     hash = hash_combine(hash, coordinate.temperature_celsius.to_bits());
-    let mut axes = coordinate.axes.clone();
-    axes.sort_by(|left, right| {
-        left.0
-            .to_ascii_uppercase()
-            .cmp(&right.0.to_ascii_uppercase())
-            .then_with(|| left.1.total_cmp(&right.1))
-    });
-    for (name, value) in axes {
-        hash = hash_bytes(hash, name.to_ascii_uppercase().as_bytes());
+    for (name, value) in coordinate.canonical_axes() {
+        hash = hash_bytes(hash, name.as_bytes());
         hash = hash_combine(hash, value.to_bits());
     }
     hash = hash_combine(

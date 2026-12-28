@@ -205,3 +205,42 @@ fn a_deck_without_a_statistics_block_is_untouched_by_coordinate_stamping() {
         );
     }
 }
+
+#[test]
+fn a_transient_checkpoint_belongs_to_one_statistical_draw() {
+    let dir = TempDeckDir::new("checkpoint");
+    let mut deck = swept_statistical_deck(dir.path(), ".tran 100n 1u");
+    let axes = vec![("bias".to_string(), 1.), ("temp".to_string(), 27.)];
+    deck.spectre_statistical_coordinate =
+        Some(rspice_core::netlist::SpectreStatisticalCoordinate {
+            seed: 1,
+            temperature_celsius: 27.,
+            axes,
+            ..Default::default()
+        });
+    let (_, end) = engine()
+        .run_tran_checkpointed_with_abort(&deck, 1e-6, 1e-7, &NoAbort)
+        .unwrap();
+    let saved = end.into_checkpoint().unwrap();
+    let resume = |netlist: &Netlist| {
+        engine().run_tran_resume_with_abort(netlist, &saved, 2e-6, 1e-7, &NoAbort)
+    };
+    let draw = deck.spectre_statistical_coordinate.as_mut().unwrap();
+    draw.axes.reverse();
+    draw.axes[0].0.make_ascii_uppercase();
+    deck.spectre_statistics.variations[0].line += 1;
+    resume(&deck).unwrap();
+    let mut reseeded = deck.clone();
+    reseeded
+        .spectre_statistical_coordinate
+        .as_mut()
+        .unwrap()
+        .seed += 1;
+    deck.spectre_statistics.variations[0].percent = true;
+    for changed in [deck, reseeded] {
+        let Err(error) = resume(&changed) else {
+            panic!("resumed a different statistical draw");
+        };
+        assert!(error.to_string().contains("different netlist"), "{error}");
+    }
+}

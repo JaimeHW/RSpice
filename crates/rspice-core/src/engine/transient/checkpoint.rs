@@ -988,6 +988,34 @@ fn semantic_netlist_identity(netlist: &Netlist, domain: &[u8]) -> String {
         "initial_conditions",
         &netlist.initial_conditions,
     );
+    // A process or mismatch draw can change component values without
+    // changing the parsed elements or parameters. Source line numbers
+    // do not participate in the draw.
+    if !netlist.spectre_statistics.variations.is_empty()
+        || netlist.spectre_statistics.trial.is_some()
+    {
+        let mut plan = netlist.spectre_statistics.clone();
+        for variation in &mut plan.variations {
+            variation.line = 0;
+        }
+        for correlation in &mut plan.correlations {
+            correlation.line = 0;
+        }
+        hash_field(&mut hasher, "spectre_statistics", plan);
+        if let Some(draw) = &netlist.spectre_statistical_coordinate {
+            hash_field(
+                &mut hasher,
+                "spectre_draw",
+                (
+                    draw.seed,
+                    draw.monte_carlo_run,
+                    draw.temperature_celsius.to_bits(),
+                    draw.sampling,
+                    draw.canonical_axes(),
+                ),
+            );
+        }
+    }
     hash_field(&mut hasher, "node_sets", &netlist.node_sets);
     let mut global_nodes = netlist.global_nodes.iter().collect::<Vec<_>>();
     global_nodes.sort_unstable();
