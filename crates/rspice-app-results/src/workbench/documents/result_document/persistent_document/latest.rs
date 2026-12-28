@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 use rspice_results::counterpart::counterpart;
 
 use super::super::create_document::source_analysis_identity;
-use super::super::working_view::{answer_in, drawn_analyses, retained_run, run_digest};
+use super::super::working_view::{
+    Tabled, answer_by, answer_in, drawn_analyses, retained_run, run_digest,
+};
 use super::super::{ResultsParts, ResultsReads, view_edits, working_view};
 use crate::product::{DatasetId, ObjectRevision, ResultDocumentId, SimulationPlanId};
 use crate::results::visualization_document::{
@@ -177,11 +179,12 @@ fn following(
         // the two follows, and the other stays where it is.
         let mut taken = drawn_analyses(document, run);
         let mut analyses = Vec::new();
+        let runs = Tabled::of(state, document, run);
         waiting.retain(|read| {
             if number(read) >= run.id {
                 return false;
             }
-            let answer = answer_in(state, document, *read, run)
+            let answer = answer_by(&runs, state, *read, run)
                 .map(|index| &run.analyses[index])
                 .filter(|answer| answer.success);
             let Some(answer) = answer else {

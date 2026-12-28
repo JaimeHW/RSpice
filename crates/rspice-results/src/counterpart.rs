@@ -12,9 +12,13 @@
 //! makes it another; its analyses answer to each other by their kind and their
 //! place among the deck's analyses of that kind.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+
+use rspice_vocabulary::product::AnalysisInstanceId;
 
 use crate::analysis_result::AnalysisResult;
+use crate::analysis_type::AnalysisType;
 use crate::provenance::{
     AnalysisResultFamilyMember, AnalysisResultProvenance, AnalysisResultPvtPoint,
     AnalysisResultSourceDomain, AnalysisResultSweptValue,
@@ -66,77 +70,212 @@ where
     A: AsRef<AnalysisResult<W>>,
     B: AsRef<AnalysisResult<W>>,
 {
-    let same_kind =
-        |candidate: &AnalysisResult<W>| candidate.analysis_type == analysis.analysis_type;
     let Some(own) = analysis.provenance.as_ref() else {
         return unattributed(analysis, other).ok_or(NoCounterpart::Analysis);
     };
-    if let Some(solve) = other
-        .find_analysis_by_execution(own.source_instance_id())
-        .filter(|candidate| same_solve(analysis, (*candidate).as_ref()))
+    let solve = other
+        .analyses
+        .iter()
+        .position(|candidate| solved_as(candidate.as_ref()) == Some(own.source_instance_id()));
+    let earlier = run
+        .analyses
+        .iter()
+        .map(AsRef::as_ref)
+        .take_while(|earlier| earlier.id != analysis.id);
+    let asked = (analysis, own);
+    answering(asked, (run, other), solve, earlier, 0..other.analyses.len())
+        .map(|found| &other.analyses[found])
+        .ok_or_else(|| absence(asked, (run, other)))
+}
+
+/// The analyses of one run by the points they were solved at.
+///
+/// [`counterpart`] walks both runs for the one analysis it is asked about,
+/// which for each of a run's thousands of points comes to the square of their
+/// number. This reads each run once and looks every answer up.
+pub struct SolvedRun<'a, A> {
+    run: &'a SimulationRun<A>,
+    /// The first analysis of each execution identity.
+    solves: HashMap<AnalysisInstanceId, usize>,
+    /// The analyses under each mark of their place, in the run's order.
+    places: HashMap<u64, Vec<usize>>,
+}
+
+impl<'a, A> SolvedRun<'a, A> {
+    #[must_use]
+    pub fn of<W>(run: &'a SimulationRun<A>) -> Self
+    where
+        A: AsRef<AnalysisResult<W>>,
     {
-        return Ok(solve);
+        let mut solves = HashMap::with_capacity(run.analyses.len());
+        let mut places = HashMap::<u64, Vec<usize>>::with_capacity(run.analyses.len());
+        for (index, analysis) in run.analyses.iter().enumerate() {
+            let analysis = analysis.as_ref();
+            let Some(provenance) = &analysis.provenance else {
+                continue;
+            };
+            solves
+                .entry(provenance.source_instance_id())
+                .or_insert(index);
+            for mark in marks(analysis.analysis_type, provenance) {
+                places.entry(mark).or_default().push(index);
+            }
+        }
+        Self {
+            run,
+            solves,
+            places,
+        }
+    }
+
+    /// The analysis of `other` that answers to the one at `index` of this
+    /// run, by its index there: the one [`counterpart`] finds, which says too
+    /// what `other` is missing where it holds none.
+    #[must_use]
+    pub fn counterpart<B, W>(&self, index: usize, other: &SolvedRun<'_, B>) -> Option<usize>
+    where
+        A: AsRef<AnalysisResult<W>>,
+        B: AsRef<AnalysisResult<W>>,
+    {
+        let analysis = self.run.analyses[index].as_ref();
+        let Some(own) = analysis.provenance.as_ref() else {
+            let answer = unattributed(analysis, other.run)?;
+            let mut candidates = other.run.analyses.iter();
+            return candidates.position(|candidate| std::ptr::eq(candidate, answer));
+        };
+        let marks = marks(analysis.analysis_type, own);
+        let earlier = self.standing_at(&marks).into_iter();
+        answering(
+            (analysis, own),
+            (self.run, other.run),
+            other.solves.get(&own.source_instance_id()).copied(),
+            earlier
+                .take_while(|earlier| *earlier < index)
+                .map(|earlier| self.run.analyses[earlier].as_ref()),
+            other.standing_at(&marks).into_iter(),
+        )
+    }
+
+    /// Every analysis under one of `marks`, in the run's order.
+    fn standing_at(&self, marks: &[u64]) -> Vec<usize> {
+        let mut standing: Vec<usize> = marks
+            .iter()
+            .filter_map(|mark| self.places.get(mark))
+            .flatten()
+            .copied()
+            .collect();
+        standing.sort_unstable();
+        standing.dedup();
+        standing
+    }
+}
+
+/// An analysis, and what its run recorded of its solve.
+type Asked<'q, W> = (&'q AnalysisResult<W>, &'q AnalysisResultProvenance);
+
+/// The analysis that answers to `asked`, of the first of `runs`, in the
+/// second, by its index there. `solve` is the first
+/// analysis there of the same execution identity; `earlier` are the analyses
+/// its own run solved before it and `candidates` those of the other run, each
+/// in its run's order and with every one solved at its place among them.
+fn answering<'r, A, B, W: 'r>(
+    asked: Asked<'_, W>,
+    runs: (&SimulationRun<A>, &SimulationRun<B>),
+    solve: Option<usize>,
+    earlier: impl Iterator<Item = &'r AnalysisResult<W>>,
+    candidates: impl Iterator<Item = usize>,
+) -> Option<usize>
+where
+    B: AsRef<AnalysisResult<W>>,
+{
+    let ((analysis, own), (run, other)) = (asked, runs);
+    let provenance = |index: usize| other.analyses[index].as_ref().provenance.as_ref();
+    // The same solve: its identity is made of the analysis and the point's
+    // place and conditions, all but the trial it drew.
+    if let Some(solve) = solve.filter(|solve| {
+        other.analyses[*solve].as_ref().analysis_type == analysis.analysis_type
+            && provenance(*solve).is_some_and(|theirs| trial(theirs) == trial(own))
+    }) {
+        return Some(solve);
     }
     let deck = own.source_domain() == AnalysisResultSourceDomain::ManualDeck;
     if deck && !same_deck(run, other) {
-        return Err(NoCounterpart::Analysis);
+        return None;
     }
-    let mut solved_elsewhere = false;
-    let mut candidates = other.analyses.iter().filter(|candidate| {
-        let candidate = (*candidate).as_ref();
-        let Some(theirs) = candidate.provenance.as_ref() else {
-            return false;
-        };
-        let same_analysis = same_kind(candidate)
-            && if deck {
-                theirs.source_domain() == AnalysisResultSourceDomain::ManualDeck
-            } else {
-                theirs.authored_source_instance_id() == own.authored_source_instance_id()
-            };
-        let here = same_analysis && same_place(own, theirs);
-        solved_elsewhere |= same_analysis && !here;
-        here
+    let mut here = candidates.filter(|candidate| {
+        same_analysis(asked, other.analyses[*candidate].as_ref())
+            .is_some_and(|theirs| same_place(own, theirs))
     });
-    let found = if deck {
+    if deck {
         // The place of this analysis among its deck's of the same kind.
-        let before = run
-            .analyses
-            .iter()
-            .map(AsRef::as_ref)
-            .take_while(|earlier| earlier.id != analysis.id)
+        let before = earlier
             .filter(|earlier| {
-                same_kind(earlier)
+                earlier.analysis_type == analysis.analysis_type
                     && earlier
                         .provenance
                         .as_ref()
                         .is_some_and(|theirs| same_place(own, theirs))
             })
             .count();
-        candidates.nth(before)
+        here.nth(before)
     } else {
         // Two rows of a run set can make one point twice: the one of the
         // same name first, and otherwise either, for they solved the same.
         let name = own.pvt_point().and_then(AnalysisResultPvtPoint::corner);
         let mut first = None;
-        candidates
-            .find(|candidate| {
-                first.get_or_insert(*candidate);
-                (*candidate)
-                    .as_ref()
-                    .provenance
-                    .as_ref()
-                    .and_then(|theirs| theirs.pvt_point())
-                    .and_then(AnalysisResultPvtPoint::corner)
-                    == name
-            })
-            .or(first)
-    };
-    drop(candidates);
-    found.ok_or(if solved_elsewhere {
+        here.find(|candidate| {
+            first.get_or_insert(*candidate);
+            provenance(*candidate)
+                .and_then(|theirs| theirs.pvt_point())
+                .and_then(AnalysisResultPvtPoint::corner)
+                == name
+        })
+        .or(first)
+    }
+}
+
+/// What the second of `runs` is missing, which holds no answer to `asked`.
+fn absence<A, B, W>(
+    asked: Asked<'_, W>,
+    (run, other): (&SimulationRun<A>, &SimulationRun<B>),
+) -> NoCounterpart
+where
+    B: AsRef<AnalysisResult<W>>,
+{
+    let (_, own) = asked;
+    let deck = own.source_domain() == AnalysisResultSourceDomain::ManualDeck;
+    let solved_elsewhere = (!deck || same_deck(run, other))
+        && other.analyses.iter().any(|candidate| {
+            same_analysis(asked, candidate.as_ref()).is_some_and(|theirs| !same_place(own, theirs))
+        });
+    if solved_elsewhere {
         NoCounterpart::Point
     } else {
         NoCounterpart::Analysis
-    })
+    }
+}
+
+/// What `candidate`'s run recorded of its solve, when it is a solve of the
+/// analysis `asked` is one of, at whatever point: a test's by the identity
+/// the test keeps, a deck's by its kind.
+fn same_analysis<'c, W>(
+    (analysis, own): Asked<'_, W>,
+    candidate: &'c AnalysisResult<W>,
+) -> Option<&'c AnalysisResultProvenance> {
+    let theirs = candidate.provenance.as_ref()?;
+    let same = candidate.analysis_type == analysis.analysis_type
+        && if own.source_domain() == AnalysisResultSourceDomain::ManualDeck {
+            theirs.source_domain() == AnalysisResultSourceDomain::ManualDeck
+        } else {
+            theirs.authored_source_instance_id() == own.authored_source_instance_id()
+        };
+    same.then_some(theirs)
+}
+
+/// The identity `analysis` was solved under; `None` for one no run made.
+fn solved_as<W>(analysis: &AnalysisResult<W>) -> Option<AnalysisInstanceId> {
+    let provenance = analysis.provenance.as_ref()?;
+    Some(provenance.source_instance_id())
 }
 
 /// The place in `other` of the counterpart of each analysis of `run`, in
@@ -351,6 +490,96 @@ fn same_swept_values(
 /// to it: `0.1 + 0.2` and `0.3` are the same point.
 fn same_number(own: f64, theirs: f64) -> bool {
     own == theirs || (own - theirs).abs() <= 1e-12 * own.abs().max(theirs.abs())
+}
+
+/// The marks of the place a solve of `kind` was made at. Two that
+/// [`same_place`] holds to be at one place share a mark, however either run
+/// came to its numbers or named the design's own conditions. Two that share
+/// one may still differ, so a mark finds what to compare and answers nothing.
+fn marks(kind: AnalysisType, provenance: &AnalysisResultProvenance) -> Vec<u64> {
+    let point = provenance.pvt_point();
+    let mut words = DefaultHasher::new();
+    let mut numbers = Vec::new();
+    kind.hash(&mut words);
+    trial(provenance).hash(&mut words);
+    match provenance.family_member() {
+        None => 0_u8.hash(&mut words),
+        Some(AnalysisResultFamilyMember::MonteCarloTrial { index }) => {
+            (1_u8, index).hash(&mut words);
+        }
+        Some(AnalysisResultFamilyMember::StepPoint { index, coordinate }) => {
+            let index = coordinate.is_empty().then_some(index);
+            (2_u8, index).hash(&mut words);
+            let mut axes: Vec<_> = coordinate
+                .iter()
+                .map(|axis| (axis.name.to_ascii_lowercase(), axis.value))
+                .collect();
+            axes.sort_by(|(one, _), (other, _)| one.cmp(other));
+            for (name, value) in axes {
+                name.hash(&mut words);
+                numbers.push(value);
+            }
+        }
+    }
+    let mut swept: Vec<_> = point
+        .map_or(&[][..], AnalysisResultPvtPoint::swept_values)
+        .iter()
+        .map(|value| {
+            let set = value.value.trim().to_ascii_lowercase();
+            (value.name.to_ascii_lowercase(), set)
+        })
+        .collect();
+    swept.sort();
+    swept.hash(&mut words);
+    numbers.extend(provenance.transient_state().map(|state| state.time_s));
+
+    // The conditions, as every point they may be held to be one with states
+    // them: the nominal point is the design's own conditions too, whatever it
+    // says they are, and no supply set is the nominal one.
+    let mut conditions = Vec::new();
+    if point.is_none_or(AnalysisResultPvtPoint::is_nominal) {
+        conditions.push(None);
+    }
+    if let Some(point) = point {
+        let supply = point.supply_voltage();
+        conditions.push(Some((point, supply)));
+        if point.is_nominal() && supply.is_some() {
+            conditions.push(Some((point, None)));
+        }
+    }
+    let words = words.finish();
+    let mut marks = Vec::new();
+    for stated in conditions {
+        let mut numbers = numbers.clone();
+        let mut mark = vec![mixed((words, stated.is_some()))];
+        if let Some((point, supply)) = stated {
+            mark = vec![mixed((words, point.sections(), supply.is_some()))];
+            numbers.extend(supply);
+            numbers.push(point.temperature_celsius());
+        }
+        for number in numbers {
+            mark = mark
+                .into_iter()
+                .flat_map(|mark| cells(number).map(move |cell| mixed((mark, cell))))
+                .collect();
+        }
+        marks.append(&mut mark);
+    }
+    marks
+}
+
+/// The cell `number` lies in, and the next where it lies so near its edge
+/// that [`same_number`] may hold it to be one with a number there.
+fn cells(number: f64) -> impl Iterator<Item = u32> {
+    let cell = |number: f64| ((number + 0.0) as f32).to_bits();
+    let (low, high) = (cell(number * (1.0 - 2e-12)), cell(number * (1.0 + 2e-12)));
+    std::iter::once(low).chain((low != high).then_some(high))
+}
+
+fn mixed(of: impl Hash) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    of.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What tells a solve from the others of its analysis: `SS_hot (ss, 1.62 V,

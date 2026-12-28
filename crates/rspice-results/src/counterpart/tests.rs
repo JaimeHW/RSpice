@@ -64,12 +64,18 @@ fn temperatures(
     run
 }
 
+/// The label of what answers in `other` to the analysis at `index` of `run`,
+/// which is one answer whether it is walked for or looked up.
 fn found<'a>(
     run: &SimulationRun,
     index: usize,
     other: &'a SimulationRun,
 ) -> Result<&'a str, NoCounterpart> {
-    counterpart(run, &run.analyses[index], other).map(|analysis| analysis.label.as_str())
+    let answer = counterpart(run, &run.analyses[index], other);
+    let looked_up = SolvedRun::of(run).counterpart(index, &SolvedRun::of(other));
+    let looked_up = looked_up.map(|at| std::ptr::from_ref(&other.analyses[at]));
+    assert_eq!(looked_up, answer.ok().map(std::ptr::from_ref));
+    answer.map(|analysis| analysis.label.as_str())
 }
 
 #[test]
@@ -109,6 +115,38 @@ fn a_run_at_one_point_answers_to_the_nominal_corner() {
     let mut hot = run(3);
     hot.add_analysis(solve(authored, "", "Transient", point(85.0)));
     assert_eq!(found(&hot, 0, &one), Ok("Transient"));
+}
+
+#[test]
+fn a_condition_is_one_number_however_a_run_came_to_it() {
+    let authored = AnalysisInstanceId::new();
+    let at = |number: u64, supply: Option<f64>, celsius: f64, nominal: bool| {
+        let point = AnalysisResultPvtPoint::new("", supply, celsius, None, nominal).unwrap();
+        let mut run = run(number);
+        run.add_analysis(solve(authored, &format!("run {number}"), "One", point));
+        run
+    };
+    let same = |one: &SimulationRun, other: &SimulationRun, expected: bool| {
+        let expected = expected.then_some("One").ok_or(NoCounterpart::Point);
+        assert_eq!(found(one, 0, other), expected);
+        assert_eq!(found(other, 0, one), expected);
+    };
+    let sum = at(1, Some(0.1 + 0.2), 85.0, false);
+    same(&sum, &at(2, Some(0.3), 85.0, false), true);
+    same(&sum, &at(3, Some(0.300_001), 85.0, false), false);
+    // Halfway between two numbers of single precision, and either side.
+    let halfway = 1.0 + f64::from(f32::EPSILON) / 2.0;
+    let (below, above) = (halfway * (1.0 - 4e-13), halfway * (1.0 + 4e-13));
+    assert_ne!(below as f32, above as f32);
+    same(
+        &at(4, Some(below), 85.0, false),
+        &at(5, Some(above), 85.0, false),
+        true,
+    );
+    // A supply left alone is the design's own, which the nominal point is at.
+    let own = at(6, None, 85.0, false);
+    same(&own, &at(7, Some(1.8), 85.0, true), true);
+    same(&own, &at(8, Some(1.8), 85.0, false), false);
 }
 
 #[test]

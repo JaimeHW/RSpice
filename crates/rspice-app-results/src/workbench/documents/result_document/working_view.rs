@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rspice_results::counterpart::counterpart;
+use rspice_results::counterpart::{SolvedRun, counterpart};
 use rspice_results_ui::session::{DocumentXyPlot, PersistentPaneContext, XyStrip};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 
@@ -27,7 +27,7 @@ use crate::product::{DatasetBinding, DatasetId, ResultDocumentId};
 use crate::results::visualization_document::{
     AnnotationAnchor, AxisOrientation, AxisScale, DocumentEdit, EntityRef, ExpressionTrace,
     FollowedAnalysis, NewAxis, PaneDataBinding, PaneId, ResultDocumentTracking,
-    ResultDocumentTrackingMode, SourceDataset, Strip, TypedValue, VisualizationDocument,
+    ResultDocumentTrackingMode, RunSource, SourceDataset, Strip, TypedValue, VisualizationDocument,
     WorkingPane, WorkingViewSource,
 };
 use crate::state::SimulationRun;
@@ -196,45 +196,186 @@ pub(super) fn answer_in(
     read: PaneDataBinding,
     run: &SimulationRun,
 ) -> Option<usize> {
-    let of_identity = |run: &SimulationRun| {
-        run.analyses.iter().position(|analysis| {
-            super::create_document::source_analysis_identity(run, analysis) == read.analysis_id
-        })
-    };
+    answer_by(&Walked { document }, state, read, run)
+}
+
+/// [`answer_in`], each analysis found as `runs` finds it.
+pub(super) fn answer_by(
+    runs: &impl FindAnalysis,
+    state: ResultsReads<'_>,
+    read: PaneDataBinding,
+    run: &SimulationRun,
+) -> Option<usize> {
     if read.dataset.dataset_id == run.dataset_id {
-        return of_identity(run);
+        return runs.of_identity(run, read.analysis_id);
     }
     if let Some(held) = retained_run(state.model, read.dataset.dataset_id) {
-        let answer = counterpart(held, &held.analyses[of_identity(held)?], run).ok()?;
-        return run
-            .analyses
-            .iter()
-            .position(|analysis| std::ptr::eq(analysis, answer));
+        return runs.counterpart(held, runs.of_identity(held, read.analysis_id)?, run);
     }
-    if let Some(same) = of_identity(run) {
-        return Some(same);
+    runs.of_identity(run, read.analysis_id).or_else(|| {
+        matches!(WorkingViewSource::of(run), WorkingViewSource::Deck { .. })
+            .then(|| runs.in_place_of(read, run))
+            .flatten()
+    })
+}
+
+/// How an analysis of a run is found: by a walk of the run for one pane, or
+/// looked up for all the panes of a view, one for each point of a run.
+pub(super) trait FindAnalysis {
+    /// The analysis of `run` known as `id`.
+    fn of_identity(
+        &self,
+        run: &SimulationRun,
+        id: crate::product::AnalysisInstanceId,
+    ) -> Option<usize>;
+    /// The analysis of `run` that answers to the one at `index` of `held`.
+    fn counterpart(&self, held: &SimulationRun, index: usize, run: &SimulationRun)
+    -> Option<usize>;
+    /// The analysis of `run`, a deck's, of the kind and in the place the
+    /// view remembers of the one `read` names.
+    fn in_place_of(&self, read: PaneDataBinding, run: &SimulationRun) -> Option<usize>;
+}
+
+/// The runs a view reads, walked for each answer.
+struct Walked<'a> {
+    document: &'a VisualizationDocument,
+}
+
+impl FindAnalysis for Walked<'_> {
+    fn of_identity(
+        &self,
+        run: &SimulationRun,
+        id: crate::product::AnalysisInstanceId,
+    ) -> Option<usize> {
+        run.analyses.iter().position(|analysis| {
+            super::create_document::source_analysis_identity(run, analysis) == id
+        })
     }
-    if !matches!(WorkingViewSource::of(run), WorkingViewSource::Deck { .. }) {
-        return None;
+
+    fn counterpart(
+        &self,
+        held: &SimulationRun,
+        index: usize,
+        run: &SimulationRun,
+    ) -> Option<usize> {
+        let answer = counterpart(held, &held.analyses[index], run).ok()?;
+        let mut analyses = run.analyses.iter();
+        analyses.position(|analysis| std::ptr::eq(analysis, answer))
     }
-    let remembered = document
-        .datasets()
-        .iter()
-        .find(|dataset| dataset.binding() == read.dataset)?
-        .run_source()?;
-    let kind = remembered.analysis(read.analysis_id)?.analysis_type();
-    let before = remembered
+
+    fn in_place_of(&self, read: PaneDataBinding, run: &SimulationRun) -> Option<usize> {
+        let datasets = self.document.datasets().iter();
+        let remembered = datasets
+            .filter(|dataset| dataset.binding() == read.dataset)
+            .find_map(|dataset| dataset.run_source())?;
+        in_places_of(remembered, run).remove(&read.analysis_id)
+    }
+}
+
+/// The analysis of `run` of the kind and in the place of each one the view
+/// remembers of a run of the same deck.
+fn in_places_of(
+    remembered: &RunSource,
+    run: &SimulationRun,
+) -> HashMap<crate::product::AnalysisInstanceId, usize> {
+    let mut of_kind = HashMap::<_, std::collections::VecDeque<usize>>::new();
+    for (index, analysis) in run.analyses.iter().enumerate() {
+        let places = of_kind.entry(analysis.analysis_type).or_default();
+        places.push_back(index);
+    }
+    remembered
         .analyses()
         .iter()
-        .take_while(|analysis| analysis.id() != read.analysis_id)
-        .filter(|analysis| analysis.analysis_type() == kind)
-        .count();
-    run.analyses
-        .iter()
-        .enumerate()
-        .filter(|(_, analysis)| analysis.analysis_type == kind)
-        .map(|(index, _)| index)
-        .nth(before)
+        .filter_map(|analysis| {
+            let places = of_kind.get_mut(&analysis.analysis_type())?;
+            Some((analysis.id(), places.pop_front()?))
+        })
+        .collect()
+}
+
+/// The runs a view reads and the one it moves onto, each read once: every
+/// answer is then looked up.
+pub(super) struct Tabled<'a> {
+    runs: HashMap<DatasetId, TabledRun<'a>>,
+    /// For a run the history no longer keeps, what [`in_places_of`] says of
+    /// each analysis the view remembers of it.
+    places: HashMap<DatasetId, HashMap<crate::product::AnalysisInstanceId, usize>>,
+}
+
+struct TabledRun<'a> {
+    solved: SolvedRun<'a, crate::state::AnalysisResult>,
+    of_identity: HashMap<crate::product::AnalysisInstanceId, usize>,
+}
+
+impl<'a> Tabled<'a> {
+    pub(super) fn of(
+        state: ResultsReads<'a>,
+        document: &VisualizationDocument,
+        run: &'a SimulationRun,
+    ) -> Self {
+        let mut tabled = Self {
+            runs: HashMap::from([(run.dataset_id, TabledRun::of(run))]),
+            places: HashMap::new(),
+        };
+        for dataset in document.datasets() {
+            let id = dataset.binding().dataset_id;
+            if id == run.dataset_id {
+                continue;
+            }
+            if let Some(held) = retained_run(state.model, id) {
+                tabled.runs.insert(id, TabledRun::of(held));
+            } else if let Some(remembered) = dataset.run_source() {
+                tabled.places.insert(id, in_places_of(remembered, run));
+            }
+        }
+        tabled
+    }
+}
+
+impl<'a> TabledRun<'a> {
+    fn of(run: &'a SimulationRun) -> Self {
+        let mut of_identity = HashMap::with_capacity(run.analyses.len());
+        for (index, analysis) in run.analyses.iter().enumerate() {
+            let id = super::create_document::source_analysis_identity(run, analysis);
+            of_identity.entry(id).or_insert(index);
+        }
+        Self {
+            solved: SolvedRun::of(run),
+            of_identity,
+        }
+    }
+}
+
+impl FindAnalysis for Tabled<'_> {
+    fn of_identity(
+        &self,
+        run: &SimulationRun,
+        id: crate::product::AnalysisInstanceId,
+    ) -> Option<usize> {
+        self.runs
+            .get(&run.dataset_id)?
+            .of_identity
+            .get(&id)
+            .copied()
+    }
+
+    fn counterpart(
+        &self,
+        held: &SimulationRun,
+        index: usize,
+        run: &SimulationRun,
+    ) -> Option<usize> {
+        let (held, run) = (
+            self.runs.get(&held.dataset_id)?,
+            self.runs.get(&run.dataset_id)?,
+        );
+        held.solved.counterpart(index, &run.solved)
+    }
+
+    fn in_place_of(&self, read: PaneDataBinding, _: &SimulationRun) -> Option<usize> {
+        let places = self.places.get(&read.dataset.dataset_id)?;
+        places.get(&read.analysis_id).copied()
+    }
 }
 
 /// Which analysis of `run` answers to each one the panes of `document` read
@@ -256,10 +397,14 @@ fn answers_in(
             (held.map_or(0, |held| held.id), binding)
         })
         .collect();
+    if read.is_empty() {
+        return Vec::new();
+    }
     read.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
+    let runs = Tabled::of(state, document, run);
     read.into_iter()
         .filter_map(|(_, binding)| {
-            let answer = &run.analyses[answer_in(state, document, binding, run)?];
+            let answer = &run.analyses[answer_by(&runs, state, binding, run)?];
             let next = super::create_document::source_analysis_identity(run, answer);
             taken.insert(next).then_some(FollowedAnalysis {
                 read: binding,
