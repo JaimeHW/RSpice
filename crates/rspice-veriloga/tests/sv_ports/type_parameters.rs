@@ -212,6 +212,28 @@ fn named_output_initializers_follow_the_resolved_type() {
 }
 
 #[test]
+fn same_width_record_specializations_retain_their_own_field_conversions() {
+    for order in [
+        "leaf #(A) a(); leaf #(B) b();",
+        "leaf #(B) b(); leaf #(A) a();",
+    ] {
+        let src = format!(
+            "module leaf #(type T=logic[7:0])();
+                T x='{{4'bx1z0,4'bx1z0}};
+             endmodule
+             module top;
+                typedef struct {{logic [3:0] hi; bit [3:0] lo;}} A;
+                typedef struct {{bit [3:0] hi; logic [3:0] lo;}} B;
+                {order}
+             endmodule"
+        );
+        let plan = compile(&src).unwrap();
+        assert_eq!(initial(&plan, "a.x"), "x1z00100");
+        assert_eq!(initial(&plan, "b.x"), "0100x1z0");
+    }
+}
+
+#[test]
 fn packed_type_arguments_keep_each_axis_and_close_at_the_call_site() {
     let plan = compile(
         "module leaf #(type T=logic [0:1][3:0])();

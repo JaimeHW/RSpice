@@ -292,6 +292,11 @@ impl Closing<'_> {
         // A scalar and a one-bit vector are observably different in
         // dimension queries. The two endpoints also preserve direction.
         write!(key, "{:?}/{:?}", ty.integral, ty.signedness).unwrap();
+        // An unpacked record's range describes only its private storage.
+        // Its declaration fixes member types, offsets and state conversions.
+        if let Some(record) = &ty.record {
+            write!(key, "{:?}", record.kind).unwrap();
+        }
         if let Some(data) = &mut ty.aggregate {
             let group = Arc::make_mut(data);
             key.push(if group.union { 'u' } else { 's' });
