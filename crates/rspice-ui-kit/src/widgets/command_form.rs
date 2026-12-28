@@ -1202,11 +1202,29 @@ impl<'u> FormRows<'u> {
     /// as [`Self::checks`] lays out its set. Returns `true` when the selection
     /// changed this frame.
     pub fn choice(&mut self, label: &str, options: &[&str], selected: &mut usize) -> bool {
+        self.choice_in(label, options, selected, None)
+    }
+
+    /// [`Self::choice`] with each option on a line of its own, for a form
+    /// that asks several such choices of different lengths and would else set
+    /// one across and the next down.
+    pub fn stacked_choice(&mut self, label: &str, options: &[&str], selected: &mut usize) -> bool {
+        self.choice_in(label, options, selected, Some(1))
+    }
+
+    fn choice_in(
+        &mut self,
+        label: &str,
+        options: &[&str],
+        selected: &mut usize,
+        columns: Option<usize>,
+    ) -> bool {
         let line_h = mark_line_height(self.ui);
         let trim = mark_block_trim(self.ui, line_h);
         let id = self.ui.id().with(("command-form.choice", label));
         self.block(label, line_h - 2.0 * trim, |ui, width| {
-            let (columns, pitch) = mark_columns(ui, options, width);
+            let (fitting, pitch) = mark_columns(ui, options, width);
+            let columns = columns.unwrap_or(fitting);
             let lines = options.len().div_ceil(columns);
             let mut changed = false;
             for (line_index, line) in options.chunks(columns).enumerate() {

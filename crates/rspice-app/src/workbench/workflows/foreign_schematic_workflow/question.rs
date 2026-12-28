@@ -95,7 +95,7 @@ pub(in crate::workbench) fn render(app: &mut RSpiceApp, ctx: &Context) {
         .show(ctx, |rows| {
             for (question, chosen) in &mut form.questions {
                 let answers = question.answers.each_ref().map(String::as_str);
-                rows.choice(question.label, &answers, chosen);
+                rows.stacked_choice(question.label, &answers, chosen);
                 rows.derived(&question.facts);
             }
             None
