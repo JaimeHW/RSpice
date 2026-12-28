@@ -650,29 +650,51 @@ fn a_held_frame_sets_a_tag_without_reading_a_sample() {
 }
 
 /// A tag moves off a curve that runs through it, and then stays where it
-/// went until a curve runs through that place too.
+/// went until a curve runs through that place too, or a place nearer its
+/// point is clear again.
 #[test]
 fn a_tag_keeps_its_place_while_it_is_clear() {
-    let level = |y: f64| ([0.0, 10.0], [y, y]);
+    // Curves level at each of the values, by the value's own identity.
+    const LEVELS: [f64; 4] = [-1.0, 0.12, 1.2, -0.12];
+    let ends = LEVELS.map(|level| [level; 2]);
     let (ctx, mut cache) = (context(), DecimationCache::default());
-    let mut words = |key: u64, (x, y): ([f64; 2], [f64; 2])| {
+    let mut words = |levels: &[usize]| {
         let shapes = tagged_frame(&ctx, &mut cache, (5.0, 0.0), |spec| {
-            spec.traces.push(
-                Trace::new(x.to_vec().leak(), y.to_vec().leak(), COLOR).cache_key(
-                    rspice_results::result_presentation::ResultPart::fixture(key),
-                ),
-            );
+            spec.traces.extend(levels.iter().map(|&level| {
+                Trace::new(&[0.0, 10.0], &ends[level], COLOR).cache_key(
+                    rspice_results::result_presentation::ResultPart::fixture(level as u64),
+                )
+            }));
         });
         words_at(&shapes, "M1").expect("the marker is tagged")
     };
-    let usual = words(1, level(-1.0));
+    let usual = words(&[0]);
     // The tag stands about a tenth of the plot over its point.
-    let moved = words(2, level(0.12));
+    let moved = words(&[1]);
     assert_ne!(moved, usual, "a curve ran through the tag");
-    assert_eq!(words(1, level(-1.0)), moved, "its place is still clear");
-    assert_eq!(words(3, level(1.2)), moved);
-    let below = words(4, level(-0.12));
-    assert_ne!(below, moved, "a curve ran through the tag's new place");
+    assert_eq!(words(&[0]), moved, "its place is still clear");
+    assert_eq!(words(&[2]), moved);
+    assert_ne!(
+        words(&[3]),
+        moved,
+        "a curve ran through the tag's new place"
+    );
+
+    // Curves over and under the point push the tag a line further out; it
+    // comes back beside the point once they are gone.
+    let far = words(&[1, 3]);
+    assert!(
+        (far.y - usual.y).abs() > 15.0 && (far.y - moved.y).abs() > 15.0,
+        "{far:?} is a line away from {usual:?} and {moved:?}"
+    );
+    assert_eq!(words(&[0]), usual);
+    // Not while an older picture is carried along.
+    let places = |settled| super::super::render::tag_places(Some(7), settled);
+    assert_eq!(places(false).next(), Some(7));
+    assert_eq!(
+        places(true).take(7).collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 7, 5]
+    );
 }
 
 /// While a held picture is carried by a pan or a zoom, a place on it meets

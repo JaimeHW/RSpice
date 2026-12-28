@@ -1763,8 +1763,9 @@ pub fn show(
     // What a tag keeps clear of beside the curves: the limit labels, and
     // every tag already placed.
     let mut obstacles = limit_labels;
-    // A tag keeps the corner it stood on while that corner is clear, so it
-    // does not jump back and forth as the view moves.
+    // A tag keeps the corner it stood on while that corner is clear and none
+    // nearer its point is, so it does not jump back and forth as the view
+    // moves.
     let stood_on = if spec.markers.is_empty() {
         Vec::new()
     } else {
@@ -1916,7 +1917,7 @@ pub fn show(
                     &obstacles,
                 )
             };
-            if let Some(index) = kept.into_iter().chain(0..=TAG_CORNERS).find(clear) {
+            if let Some(index) = tag_places(kept, !painted.updating).find(clear) {
                 tag_rect = corner(index);
                 stands_on.push((identity, index));
             }
@@ -2943,6 +2944,22 @@ fn handle_navigation(
 /// The places a marker's tag tries beside its usual one: the four corners of
 /// its point, at three distances.
 const TAG_CORNERS: usize = 12;
+
+/// The places a tag tries, in order, by their number: the usual one is 0, and
+/// the corners follow it from the nearest distance out. A tag that stood on
+/// `kept` tries that before the others as far from its point, and after the
+/// nearer ones once the curves are `settled`; while an older picture is
+/// carried along it stays where it stood, so it does not flicker as the view
+/// moves.
+pub(super) fn tag_places(kept: Option<usize>, settled: bool) -> impl Iterator<Item = usize> {
+    let distance = |place: usize| place.saturating_sub(1) / 4;
+    let nearer = kept.filter(|_| settled).map_or(0, |kept| {
+        (0..=TAG_CORNERS)
+            .filter(|&place| distance(place) < distance(kept))
+            .count()
+    });
+    (0..nearer).chain(kept).chain(nearer..=TAG_CORNERS)
+}
 
 /// Whether a marker tag at `rect` covers a curve, a limit line, a dashed
 /// reference line or one of the limit labels at `labels`. The curves are the
