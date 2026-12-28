@@ -17,9 +17,10 @@ mod tests;
 /// The project format's library record over one governed catalog.
 #[derive(Debug, Clone, Default)]
 pub struct ProjectLibraries {
-    /// Stamped, so every edit — and every runtime marker set on a view —
-    /// names the catalog it leaves behind, process-wide: unlike the
-    /// persisted revision, a stamp is never carried by another catalog.
+    /// Stamped, so every edit names the catalog it leaves behind,
+    /// process-wide: unlike the persisted revision, a stamp is never carried
+    /// by another catalog. A view's unsaved mark is no edit and issues none:
+    /// a run checked before the mark moved is still the design's.
     catalog: Stamped<LibraryCatalog>,
     /// The libraries read from folders of their own, by name. Their cells,
     /// once read, sit in the catalog beside the embedded libraries'; the
@@ -316,13 +317,15 @@ impl ProjectLibraries {
     /// mutation. Save acceptance must not advance the persisted content
     /// revision merely because editor presentation state became clean.
     pub fn mark_all_views_clean_runtime(&mut self) {
-        self.catalog.mark_all_views_clean_runtime();
+        self.catalog.unstamped_mut().mark_all_views_clean_runtime();
     }
 
     /// Project a known-clean or unverified registry into runtime markers
     /// without changing the engineering catalog revision.
     pub fn set_all_views_modified_runtime(&mut self, modified: bool) {
-        self.catalog.set_all_views_modified_runtime(modified);
+        self.catalog
+            .unstamped_mut()
+            .set_all_views_modified_runtime(modified);
     }
 
     /// Project one document-registry dirty bit into presentation state
@@ -335,6 +338,7 @@ impl ProjectLibraries {
         modified: bool,
     ) -> bool {
         self.catalog
+            .unstamped_mut()
             .set_view_modified_runtime(library, cell, view, modified)
     }
 

@@ -50,7 +50,9 @@ fn catalog_revisions_distinguish_edits_runtime_projection_and_snapshot_replaceme
     assert_eq!(manager.revision(), 18);
     assert!(manager.remove_library("missing").is_none());
     assert_eq!(manager.revision(), 19);
+    let stamp = manager.content_stamp();
     assert!(manager.set_view_modified_runtime("work", "amp", "schematic", false));
+    assert_eq!(manager.content_stamp(), stamp, "an unsaved mark is no edit");
     manager.sanitize_views_for_persistence();
     assert_eq!(manager.revision(), 19);
     let view = manager.current_view().unwrap();
