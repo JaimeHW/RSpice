@@ -13,7 +13,7 @@ workspace = true
 # The block codec and the frame checksum. Both versions are pinned to the ones
 # already in Cargo.lock: the store's bytes are part of its identity, and LZ4's
 # output is only deterministic for one encoder version.
-lz4_flex = { version = "=0.13.1", default-features = false, features = ["std", "checked-decode"] }
+lz4_flex = { version = "=0.14.2", default-features = false, features = ["std", "checked-decode"] }
 crc32fast = "=1.5.6"
 # The logical digest. sha2 0.11 (in Cargo.lock already, through lopdf) runs the
 # ARMv8 SHA-2 instructions when the CPU has them; 0.10 runs them only with its
