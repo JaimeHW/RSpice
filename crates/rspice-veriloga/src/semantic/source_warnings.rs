@@ -1,6 +1,9 @@
 //! Source-level warnings for legal constructs that can silently change a model.
 
-use crate::ast::{AnalogStatement, Expression, FunctionDef, LValue, Module, visit_expression};
+use super::function_effects::visit_targets;
+use crate::ast::{
+    AnalogStatement, Expression, FunctionDef, LValue, Module, ParamDirection, visit_expression,
+};
 use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashSet;
@@ -84,11 +87,27 @@ pub(super) fn each_statement(
 
 /// The names `statements` may write: assignment targets, loop variables,
 /// and every name passed to a call, which an output argument or a task such
-/// as `$fscanf` can write.
-pub(super) fn written_names(statements: &[AnalogStatement], written: &mut HashSet<SmolStr>) {
+/// as `$fscanf` can write. A list passed to one of `functions` that sets its
+/// arguments writes the variables it lists.
+pub(super) fn written_names(
+    statements: &[AnalogStatement],
+    functions: &[FunctionDef],
+    written: &mut HashSet<SmolStr>,
+) {
     let passed = |expression: &Expression, written: &mut HashSet<SmolStr>| {
         visit_expression(expression, &mut |expression| match expression {
-            Expression::Call(call) => written.extend(call.args.iter().filter_map(named)),
+            Expression::Call(call) => {
+                written.extend(call.args.iter().filter_map(named));
+                if let Some(function) = functions.iter().find(|known| known.name == call.name) {
+                    for (argument, actual) in function.params.iter().zip(&call.args) {
+                        if argument.direction != ParamDirection::Input {
+                            visit_targets(actual, &mut |name| {
+                                written.insert(name.clone());
+                            });
+                        }
+                    }
+                }
+            }
             Expression::SystemFunction(call) => {
                 written.extend(call.args.iter().filter_map(named));
             }
@@ -162,10 +181,10 @@ pub(super) fn never_assigned_variables(module: &Module) -> Vec<(SmolStr, Span)> 
     ];
     let mut written = HashSet::new();
     for block in blocks.into_iter().flatten() {
-        written_names(&block.statements, &mut written);
+        written_names(&block.statements, &module.functions, &mut written);
     }
     for function in &module.functions {
-        written_names(&function.body.statements, &mut written);
+        written_names(&function.body.statements, &module.functions, &mut written);
     }
     let unassigned = module
         .variables
@@ -188,6 +207,6 @@ pub(super) fn never_assigned_variables(module: &Module) -> Vec<(SmolStr, Span)> 
 /// Whether `function` assigns its result anywhere in its body.
 pub(super) fn assigns_its_result(function: &FunctionDef) -> bool {
     let mut written = HashSet::new();
-    written_names(&function.body.statements, &mut written);
+    written_names(&function.body.statements, &[], &mut written);
     written.contains(&function.name)
 }

@@ -3027,7 +3027,8 @@ impl<'a> Parser<'a> {
         // Parse function body: input/output declarations, variable declarations, statements
         let mut params: Vec<FunctionParam> = Vec::new();
         let mut localparams = Vec::new();
-        let mut explicit_types = Vec::new();
+        // The type each argument was given, and where its name is written.
+        let mut explicit_types: Vec<(Option<VarType>, Span)> = Vec::new();
         let mut statements: Vec<AnalogStatement> = Vec::new();
         let mut local_vars: Vec<VariableDecl> = Vec::new();
 
@@ -3043,22 +3044,43 @@ impl<'a> Parser<'a> {
                     self.advance();
                     let explicit = self.check(TokenKind::Real) || self.check(TokenKind::Integer);
                     let param_type = self.parse_optional_var_type();
-                    let names = self.parse_identifier_list()?;
-                    self.expect(TokenKind::Semicolon)?;
-                    for pname in names {
+                    // `input [0:2] a;` and `input a[0:2];` both declare an
+                    // array argument (Verilog-AMS LRM 2.4 section 4.7.1).
+                    let shared = self.parse_unpacked_dimensions()?;
+                    loop {
+                        let name_span = self.current_span();
+                        let pname = self.expect_identifier("identifier")?;
+                        let own = self.parse_unpacked_dimensions()?;
+                        let argument_error = |detail: &str| {
+                            ParseError::new(
+                                ParseErrorKind::InvalidParameter(format!(
+                                    "Analog function argument '{pname}' {detail}"
+                                )),
+                                name_span,
+                            )
+                        };
                         if params.iter().any(|parameter| parameter.name == pname) {
-                            return Err(self.error(ParseErrorKind::InvalidParameter(format!(
-                                "Analog function argument '{pname}' is declared twice; remove one."
-                            ))));
+                            return Err(argument_error("is declared twice; remove one."));
                         }
-                        explicit_types.push(explicit.then_some(param_type));
+                        if !shared.is_empty() && !own.is_empty() {
+                            return Err(argument_error(
+                                "has a range before and after its name; keep one.",
+                            ));
+                        }
+                        explicit_types.push((explicit.then_some(param_type), name_span));
                         params.push(FunctionParam {
                             name: pname.into(),
                             param_type,
                             direction,
+                            dimensions: if own.is_empty() { shared.clone() } else { own },
+                            direction_dimensions: Vec::new(),
                             span: param_start,
                         });
+                        if !self.match_token(TokenKind::Comma) {
+                            break;
+                        }
                     }
+                    self.expect(TokenKind::Semicolon)?;
                 }
                 TokenKind::Parameter | TokenKind::Localparam => {
                     localparams.extend(self.parse_parameter(&[])?);
@@ -3095,23 +3117,34 @@ impl<'a> Parser<'a> {
                     .iter()
                     .position(|parameter| parameter.name == item.name)
                 {
-                    if explicit_types[index].is_some_and(|value| value != declaration.var_type) {
-                        return Err(self.error(ParseErrorKind::InvalidParameter(format!(
-                            "Analog function argument '{}' is declared with two different types; \
-                             keep one.",
-                            item.name
-                        ))));
+                    let argument_error = |detail: &str| {
+                        ParseError::new(
+                            ParseErrorKind::InvalidParameter(format!(
+                                "Analog function argument '{}' {detail}",
+                                item.name
+                            )),
+                            item.span,
+                        )
+                    };
+                    if explicit_types[index]
+                        .0
+                        .is_some_and(|value| value != declaration.var_type)
+                    {
+                        return Err(argument_error(
+                            "is declared with two different types; keep one.",
+                        ));
                     }
-                    if !item.dimensions.is_empty() || item.init.is_some() {
-                        return Err(self.error(ParseErrorKind::InvalidParameter(format!(
-                            "Analog function argument '{}' must be a single value with no \
-                             initializer; arrays and initial values are not supported for \
-                             arguments.",
-                            item.name
-                        ))));
+                    if item.init.is_some() {
+                        return Err(argument_error(
+                            "cannot have an initial value; each call gives it its value.",
+                        ));
                     }
                     params[index].param_type = declaration.var_type;
-                    explicit_types[index] = Some(declaration.var_type);
+                    if !item.dimensions.is_empty() {
+                        params[index].direction_dimensions =
+                            std::mem::replace(&mut params[index].dimensions, item.dimensions);
+                    }
+                    explicit_types[index].0 = Some(declaration.var_type);
                 } else {
                     locals.push(item);
                 }
@@ -3161,16 +3194,6 @@ impl<'a> Parser<'a> {
         } else {
             VarType::Real // default for analog functions
         }
-    }
-
-    /// Parse a list of identifiers separated by commas
-    fn parse_identifier_list(&mut self) -> Result<Vec<String>, ParseError> {
-        let mut names = Vec::new();
-        names.push(self.expect_identifier("identifier")?);
-        while self.match_token(TokenKind::Comma) {
-            names.push(self.expect_identifier("identifier")?);
-        }
-        Ok(names)
     }
 
     /// Parse an analog statement

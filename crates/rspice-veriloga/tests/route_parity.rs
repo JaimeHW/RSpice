@@ -1572,6 +1572,72 @@ endmodule
     );
 }
 
+/// Array arguments copied in and out, shared with a parameter array, and
+/// held element by element in a limiting function.
+#[test]
+fn function_array_arguments_agree_across_lowerings() {
+    let trace = compare_routes_traced(
+        r#"
+`include "disciplines.vams"
+module route_function_arrays(p, n);
+    inout p, n;
+    electrical p, n;
+    parameter real table_[0:3] = '{1.0, 2.0, 4.0, 8.0};
+    real c[0:2], moved[2:0], dummy, picked, vd;
+    integer k;
+
+    analog function real poly;
+        input a, x; real a[0:2], x; integer i;
+        begin
+            for (i = 2; i >= 0; i = i - 1) poly = poly * x + a[i];
+        end
+    endfunction
+    analog function real shift;
+        input a, by; output b; inout sum; real a[0:2], b[0:2], sum[0:0], by;
+        begin
+            b[0] = a[1] * by; b[1] = a[2]; b[2] = a[0];
+            sum[0] = sum[0] + b[0];
+        end
+    endfunction
+    analog function real entry;
+        input t, i; real t[0:3]; integer i;
+        entry = t[i];
+    endfunction
+    analog function real step;
+        input vnew, vold, size; real vnew, vold, size[0:1];
+        step = vnew > vold ? min(vnew, vold + size[1]) : vnew;
+    endfunction
+
+    analog begin
+        c[0] = V(p, n); c[1] = 2 * V(p, n); c[2] = 3;
+        picked = 1;
+        dummy = shift(c, 0.5, moved, '{picked});
+        k = V(p, n) > 0.5 ? 3 : 1;
+        vd = $limit(V(p, n), step, '{0.5, 0.25});
+        I(p, n) <+ poly(moved, V(p, n)) + picked + entry(table_, k) * V(p, n) + 1e-3 * vd;
+        I(p, n) <+ ddt(1e-12 * poly(c, V(p, n)));
+    end
+endmodule
+"#,
+        &[1, 0],
+        0,
+        |probe: &mut Probe| {
+            bias_sweep(probe);
+            transient_walk(probe);
+            probe.observe("last", &["picked", "moved[2]", "moved[0]"]);
+        },
+    );
+    let value = |key: &str| {
+        trace
+            .iter()
+            .find(|entry| entry.key == key)
+            .unwrap_or_else(|| panic!("{key} is traced"))
+            .value
+    };
+    assert_eq!(value("last.var.picked"), 1.0 + value("last.var.moved[2]"));
+    assert_eq!(value("last.var.moved[2]"), value("last.var.moved[0]"));
+}
+
 /// VAMS-2023 4.6.2 carries analog variables between DC sweep points.
 /// RSpice's transaction boundary preserves that accepted input across repeated
 /// Newton probes and publishes the current assignment for observation.

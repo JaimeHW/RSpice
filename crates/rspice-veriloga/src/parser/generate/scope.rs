@@ -99,6 +99,10 @@ impl Unroller<'_> {
                     }))
                     .collect::<Vec<_>>();
             let shadows = self.hide(locals);
+            for argument in &mut copy.params {
+                self.substitute_dimensions(&mut argument.dimensions);
+                self.substitute_dimensions(&mut argument.direction_dimensions);
+            }
             for parameter in &mut copy.localparams {
                 if let Some(value) = &mut parameter.default {
                     self.substitute(value);

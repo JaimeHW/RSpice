@@ -1,5 +1,6 @@
 //! Checked source coordinates for continuous array reads and writes.
 use super::*;
+use crate::canonical_ir::digital_lower::ElaborationDependencies;
 
 impl SemanticAnalyzer {
     /// An escaped identifier may itself be a cell label, e.g. `\a[0] `.
@@ -136,8 +137,15 @@ impl SemanticAnalyzer {
         let var_type = module.variables[array.base].var_type;
         let mut captured = Vec::with_capacity(elements.len());
         // Capture every RHS before modifying any destination, including self
-        // permutations and expressions with function output/inout effects.
+        // permutations and expressions with function output/inout effects. A
+        // whole array copies cell to cell: its cells are the destination's
+        // own or none of them.
+        let copied = matches!(assign.value, Expression::Identifier(_));
         for expression in elements {
+            if copied {
+                captured.push(expression);
+                continue;
+            }
             let temp = self.temporary_name("$rspice$array_value$");
             self.register_function_temp(module, temp.clone(), var_type, *span)?;
             self.analyze_assignment(
@@ -152,18 +160,20 @@ impl SemanticAnalyzer {
                 module,
                 sink,
             )?;
-            captured.push(temp);
+            captured.push(Expression::Identifier(Identifier {
+                name: temp,
+                span: *span,
+            }));
         }
         let group = self
             .assignment_events
             .has_counter(&name)
             .then(|| self.next_analog_site().0);
-        for (ordinal, temp) in captured.into_iter().enumerate() {
+        for (ordinal, value) in captured.into_iter().enumerate() {
             let slot = target
                 .layout
                 .declaration_slot(ordinal)
                 .expect("array assignment element");
-            let index = array.lower + slot as i64;
             let previous = self.occurrence_source;
             self.occurrence_source =
                 group.map(|group| crate::analog_occurrences::AnalogOccurrenceSource {
@@ -172,21 +182,8 @@ impl SemanticAnalyzer {
                 });
             let result = self.analyze_assignment(
                 &AssignmentStmt {
-                    target: LValue::ArrayAccess {
-                        name: name.clone(),
-                        normalized: true,
-                        index: Box::new(Expression::Number(NumberLit {
-                            value: index as f64,
-                            raw: index.to_string().into(),
-                            span: *span,
-                        })),
-                        additional_indices: Vec::new(),
-                        span: *span,
-                    },
-                    value: Expression::Identifier(Identifier {
-                        name: temp,
-                        span: *span,
-                    }),
+                    target: function_arrays::array_cell(&name, &array, slot, *span),
+                    value,
                     span: assign.span,
                 },
                 module,
@@ -287,7 +284,7 @@ impl SemanticAnalyzer {
             .collect())
     }
 
-    fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
+    pub(super) fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
         let expression = constant_dependencies::bound_expression(self, expression)?;
         self.declared_array_pattern_count(&expression)
     }
@@ -309,17 +306,28 @@ impl SemanticAnalyzer {
         module: &mut AnalyzedModule,
         span: Span,
     ) -> CompileResult<()> {
-        if counts.is_empty() {
-            return Ok(());
+        if let Some((dependencies, span)) = self.array_pattern_dependencies(counts, span)? {
+            constant_dependencies::protect(module, &dependencies, span)?;
         }
-        let dependencies = crate::canonical_ir::digital_lower::expression_dependencies(
+        Ok(())
+    }
+
+    /// The parameters the replication counts of one pattern read.
+    pub(super) fn array_pattern_dependencies(
+        &self,
+        counts: &[Expression],
+        span: Span,
+    ) -> CompileResult<Option<(ElaborationDependencies, Span)>> {
+        if counts.is_empty() {
+            return Ok(None);
+        }
+        crate::canonical_ir::digital_lower::expression_dependencies(
             &self.digital_selector_constants,
             self.current_time_scale,
             counts,
         )
-        .map_err(|detail| self.array_coordinate_error("assignment pattern", &detail, span))?;
-        constant_dependencies::protect(module, &dependencies, span)?;
-        Ok(())
+        .map(|dependencies| Some((dependencies, span)))
+        .map_err(|detail| self.array_coordinate_error("assignment pattern", &detail, span))
     }
 
     pub(super) fn lower_array_coordinates(
@@ -390,6 +398,22 @@ impl SemanticAnalyzer {
         &mut self,
         select: &ArraySelectExpr,
     ) -> CompileResult<Option<Expression>> {
+        if self.is_symbolic_array(&select.name) {
+            let PackedSelect::Bit(last) = &select.select else {
+                return Err(self.array_coordinate_error(
+                    &select.name,
+                    "takes one index for each dimension",
+                    select.span,
+                ));
+            };
+            let indices: Vec<_> = std::iter::once(select.index.as_ref())
+                .chain(&select.additional_indices)
+                .chain([last.as_ref()])
+                .collect();
+            return self
+                .lower_symbolic_array_read(&select.name, &indices, select.span)
+                .map(Some);
+        }
         let name = self.resolve_substituted_name(&select.name);
         let dimensions = self
             .arrays

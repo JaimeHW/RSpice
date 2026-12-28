@@ -39,7 +39,7 @@ pub(super) fn ordered_functions(functions: &HashMap<SmolStr, FunctionDef>) -> Or
             || function
                 .params
                 .iter()
-                .any(|param| param.param_type == VarType::Integer)
+                .any(|param| param.param_type == VarType::Integer || !param.dimensions.is_empty())
         {
             found.materialize.insert(name.clone());
         }
@@ -94,6 +94,12 @@ struct Effects {
     ordered: bool,
     materialize: bool,
     calls: std::collections::BTreeMap<SmolStr, Span>,
+    declared: HashSet<SmolStr>,
+    /// Targets of assignments and loops.
+    assigned: HashSet<SmolStr>,
+    /// Variables passed by name: the callee, the argument's position and
+    /// the variable.
+    passed: Vec<(SmolStr, usize, SmolStr)>,
 }
 
 impl Effects {
@@ -102,9 +108,10 @@ impl Effects {
             // Integer assignments can insert checked real-to-int conversions.
             self.materialize |= declaration.var_type == VarType::Integer;
             for item in &declaration.items {
-                // Array writes need storage and statement order. Carry that
-                // requirement through callers just as for an output argument.
-                self.ordered |= !item.dimensions.is_empty();
+                self.declared.insert(item.name.clone());
+                // An array takes its storage and its writes in statement
+                // order wherever the call can be lowered as statements.
+                self.materialize |= !item.dimensions.is_empty();
                 if let Some(initializer) = &item.init {
                     self.expression(initializer);
                 }
@@ -112,7 +119,17 @@ impl Effects {
         }
     }
 
+    fn pass(&mut self, callee: &SmolStr, arguments: &[Expression]) {
+        for (position, argument) in arguments.iter().enumerate() {
+            visit_targets(argument, &mut |name| {
+                self.passed.push((callee.clone(), position, name.clone()));
+            });
+            self.expression(argument);
+        }
+    }
+
     fn assignment(&mut self, assignment: &AssignmentStmt) {
+        self.assigned.insert(assignment.target_name().clone());
         self.expression(&assignment.value);
         if let LValue::ArrayAccess {
             index,
@@ -136,9 +153,7 @@ impl Effects {
                         .get_or_insert((call.span, "$stop"));
                 }
                 self.calls.entry(call.name.clone()).or_insert(call.span);
-                for argument in &call.args {
-                    self.expression(argument);
-                }
+                self.pass(&call.name, &call.args);
             }
             AnalogStatement::Assignment(assignment) => self.assignment(assignment),
             AnalogStatement::Block(block) => {
@@ -167,6 +182,7 @@ impl Effects {
                 }
             }
             AnalogStatement::For(loop_) => {
+                self.assigned.insert(loop_.var.clone());
                 self.expression(&loop_.init);
                 self.expression(&loop_.condition);
                 self.assignment(&loop_.update);
@@ -274,15 +290,11 @@ impl Effects {
                 if !call.resolved_builtin {
                     self.calls.entry(call.name.clone()).or_insert(call.span);
                 }
-                for argument in &call.args {
-                    self.expression(argument);
-                }
+                self.pass(&call.name, &call.args);
             }
             Expression::SystemFunction(call) => {
                 self.calls.entry(call.name.clone()).or_insert(call.span);
-                for argument in &call.args {
-                    self.expression(argument);
-                }
+                self.pass(&call.name, &call.args);
             }
             Expression::Binary(binary) => {
                 self.expression(&binary.left);
@@ -463,6 +475,92 @@ fn validate_effects(
     }
 }
 
+/// The variables an actual argument names as a place to store a value: a
+/// variable, an array or its element, or each variable of a list.
+pub(super) fn visit_targets(argument: &Expression, visit: &mut impl FnMut(&SmolStr)) {
+    match argument {
+        Expression::Identifier(id) => visit(&id.name),
+        Expression::ArrayAccess(access) => visit(&access.array),
+        Expression::Digital(digital) => {
+            if let Some(name) = digital.base_name() {
+                visit(name);
+            }
+        }
+        Expression::ArrayLiteral(list) => {
+            for element in &list.elements {
+                if let ArrayLiteralElement::Value(value) = element {
+                    visit_targets(value, visit);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a call of `function` may write its argument or variable `name`.
+pub(super) fn function_may_write(
+    function: &FunctionDef,
+    name: &SmolStr,
+    functions: &HashMap<SmolStr, FunctionDef>,
+) -> bool {
+    function
+        .locals
+        .iter()
+        .flat_map(|declaration| &declaration.items)
+        .filter_map(|item| item.init.as_ref())
+        .any(|initializer| expression_may_write_variable(initializer, name, functions))
+        || function
+            .body
+            .statements
+            .iter()
+            .any(|statement| may_write_variable(statement, name, functions))
+}
+
+/// Whether a call of `function`, or of a function it calls, may write a
+/// variable of the module other than through an argument.
+pub(super) fn writes_module_variable(
+    function: &FunctionDef,
+    functions: &HashMap<SmolStr, FunctionDef>,
+) -> bool {
+    let mut visited = HashSet::new();
+    let mut pending = vec![function];
+    while let Some(function) = pending.pop() {
+        if !visited.insert(&function.name) {
+            continue;
+        }
+        let mut effects = Effects::default();
+        effects.declarations(&function.locals);
+        for statement in &function.body.statements {
+            effects.statement(statement);
+        }
+        let owned = |name: &SmolStr| {
+            effects.declared.contains(name)
+                || *name == function.name
+                || function
+                    .params
+                    .iter()
+                    .any(|argument| argument.name == *name)
+        };
+        let stores = |callee: &SmolStr, position: usize| match functions.get(callee) {
+            Some(callee) => callee
+                .params
+                .get(position)
+                .is_some_and(|formal| formal.direction != ParamDirection::Input),
+            None => callee.starts_with('$'),
+        };
+        if effects.assigned.iter().any(|name| !owned(name))
+            || effects
+                .passed
+                .iter()
+                .any(|(callee, position, name)| stores(callee, *position) && !owned(name))
+        {
+            return true;
+        }
+        pending.extend(effects.calls.keys().filter_map(|name| functions.get(name)));
+    }
+    false
+}
+
 /// Constant substitution for a loop counter is sound only while its body
 /// cannot write that storage. Include output/inout copy-outs in expression
 /// operands and respect declarations that shadow the counter inside a block.
@@ -538,6 +636,11 @@ fn expression_may_write_variable(
     functions: &HashMap<SmolStr, FunctionDef>,
 ) -> bool {
     let mut writes = false;
+    let stores = |actual: &Expression| {
+        let mut found = false;
+        visit_targets(actual, &mut |target| found |= target == name);
+        found
+    };
     flow_probes::visit_expression(expression, &mut |expression| match expression {
         Expression::Call(call) => {
             if !call.resolved_builtin
@@ -548,18 +651,14 @@ fn expression_may_write_variable(
                     .iter()
                     .zip(&call.args)
                     .any(|(formal, actual)| {
-                        formal.direction != ParamDirection::Input
-                            && matches!(actual, Expression::Identifier(id) if id.name == *name)
+                        formal.direction != ParamDirection::Input && stores(actual)
                     });
             }
         }
         Expression::SystemFunction(call) => {
             // System functions may update caller storage (for example a random
             // seed). Runtime lowering is safe if such an argument is present.
-            writes |= call
-                .args
-                .iter()
-                .any(|arg| matches!(arg, Expression::Identifier(id) if id.name == *name));
+            writes |= call.args.iter().any(stores);
         }
         _ => {}
     });

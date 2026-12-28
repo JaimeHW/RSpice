@@ -2,6 +2,9 @@
 use super::*;
 use crate::canonical_ir::digital_lower::ElaborationDependencies;
 
+/// The parameters each bound of a declaration reads, with where it is written.
+pub(super) type BoundDependencies = Vec<(ElaborationDependencies, Span)>;
+
 pub(super) fn protect(
     module: &mut AnalyzedModule,
     dependencies: &ElaborationDependencies,
@@ -45,6 +48,10 @@ pub(super) fn bound_expression(
     let mut pending = vec![&mut expression];
     while let Some(expression) = pending.pop() {
         if let Expression::Identifier(identifier) = expression {
+            if let Some(value) = analyzer.function_parameter_value(&identifier.name) {
+                *expression = value.clone();
+                continue;
+            }
             if analyzer.lookup_substitution(&identifier.name).is_some()
                 || analyzer
                     .array_bound_shadows

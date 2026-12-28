@@ -2811,6 +2811,11 @@ pub struct FunctionParam {
     pub name: SmolStr,
     pub param_type: VarType,
     pub direction: ParamDirection,
+    /// The unpacked axes of an array argument; empty for a single value.
+    pub dimensions: Vec<ArrayDimension>,
+    /// The direction line's own range when the type line gives one too. Both
+    /// must resolve to the same bounds.
+    pub direction_dimensions: Vec<ArrayDimension>,
     pub span: Span,
 }
 

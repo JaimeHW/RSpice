@@ -623,6 +623,7 @@ mod table_arrays;
 pub(crate) fn visit_expression(expression: &Expression, visit: &mut impl FnMut(&Expression)) {
     flow_probes::visit_expression(expression, visit);
 }
+mod function_arrays;
 mod function_effects;
 mod implicit_integrator;
 mod implicit_laplace;
@@ -682,6 +683,10 @@ pub struct SemanticAnalyzer {
     /// User-defined analog functions of the module under analysis
     user_functions: HashMap<SmolStr, FunctionDef>,
     ordered_functions: function_effects::OrderedFunctions,
+    /// The arrays each called function declares.
+    function_arrays: HashMap<SmolStr, std::sync::Arc<function_arrays::FunctionArrays>>,
+    /// The parameters those arrays' bounds read, until the module takes them.
+    function_array_dependencies: constant_dependencies::BoundDependencies,
     /// Stack of active guard conditions (innermost last)
     guard_stack: Vec<Expression>,
     /// Structured regions being built, innermost last.
@@ -889,6 +894,8 @@ impl SemanticAnalyzer {
             refused_declarations: HashSet::new(),
             user_functions: HashMap::new(),
             ordered_functions: Default::default(),
+            function_arrays: HashMap::new(),
+            function_array_dependencies: Vec::new(),
             guard_stack: Vec::new(),
             region_stack: vec![Vec::new()],
             block_initializers: Vec::new(),
@@ -1713,6 +1720,8 @@ impl SemanticAnalyzer {
             .map(|f| (f.name.clone(), f.clone()))
             .collect();
         self.ordered_functions = function_effects::ordered_functions(&self.user_functions);
+        self.function_arrays.clear();
+        self.function_array_dependencies.clear();
         self.module_language = module.language;
         self.input_variables.clear();
         for port in &module.port_declarations {
@@ -3349,6 +3358,7 @@ impl SemanticAnalyzer {
             return Err(CompileError::multiple(errors));
         }
 
+        self.protect_function_array_bounds(&mut analyzed)?;
         analyzed.symbol_table = self.symbols.clone();
         analyzed.noise_process_count = self.next_noise_process;
         analyzed.ac_stimuli = std::mem::take(&mut self.ac_stimuli);
@@ -3659,8 +3669,39 @@ impl SemanticAnalyzer {
         storage_name: &SmolStr,
         analyzed: &mut AnalyzedModule,
     ) -> Option<AnalyzedArray> {
-        let mut axes = Vec::with_capacity(item.dimensions.len());
-        for dim in &item.dimensions {
+        let registered =
+            self.array_axes(&item.name, &item.dimensions)
+                .and_then(|(axes, dependencies)| {
+                    for (dependencies, span) in &dependencies {
+                        constant_dependencies::protect(analyzed, dependencies, *span)?;
+                    }
+                    Self::register_array_storage(
+                        &item.name,
+                        axes,
+                        var_type,
+                        storage_name,
+                        item.span,
+                        analyzed,
+                    )
+                });
+        match registered {
+            Ok(array) => Some(array),
+            Err(error) => {
+                self.errors.push(error);
+                None
+            }
+        }
+    }
+
+    /// The bounds an array is declared with, and the parameters they read.
+    fn array_axes(
+        &self,
+        name: &SmolStr,
+        dimensions: &[ArrayDimension],
+    ) -> Result<(Vec<(i64, i64)>, constant_dependencies::BoundDependencies), SemanticError> {
+        let mut axes = Vec::with_capacity(dimensions.len());
+        let mut dependencies = Vec::with_capacity(dimensions.len());
+        for dim in dimensions {
             // Bind before evaluating so a lexical variable cannot capture a parameter.
             let start = constant_dependencies::bound_expression(self, &dim.start);
             let end = constant_dependencies::bound_expression(self, &dim.end);
@@ -3681,15 +3722,13 @@ impl SemanticAnalyzer {
                 })
             };
             let (Some(start), Some(end)) = (evaluate(bounds[0]), evaluate(bounds[1])) else {
-                self.record_error_at(
+                return Err(SemanticError::new(
                     SemanticErrorKind::UnsupportedFeature(format!(
-                        "The bounds of array '{}' must be constants fixed when the module \
-                         compiles.",
-                        item.name
+                        "The bounds of array '{name}' must be constants fixed when the module \
+                         compiles."
                     )),
                     dim.span,
-                );
-                return None;
+                ));
             };
             let end = if dim.by_size {
                 let size = match end {
@@ -3697,65 +3736,50 @@ impl SemanticAnalyzer {
                     ConstantValue::Real(_) => None,
                 };
                 let Some((_, right)) = size else {
-                    self.record_error_at(
+                    return Err(SemanticError::new(
                         SemanticErrorKind::InvalidExpression(format!(
-                            "The size of array '{}' must be a positive integral constant",
-                            item.name
+                            "The size of array '{name}' must be a positive integral constant"
                         )),
                         dim.span,
-                    );
-                    return None;
+                    ));
                 };
                 ConstantValue::Integer(right)
             } else {
                 end
             };
             let (Some(start), Some(end)) = (start.as_exact_i64(), end.as_exact_i64()) else {
-                self.record_error_at(
+                return Err(SemanticError::new(
                     SemanticErrorKind::InvalidExpression(format!(
-                        "The bounds of array '{}' must be whole numbers that fit a signed 64-bit \
-                     integer.",
-                        item.name
+                        "The bounds of array '{name}' must be whole numbers that fit a signed \
+                         64-bit integer."
                     )),
                     dim.span,
-                );
-                return None;
+                ));
             };
-            let dependencies = crate::canonical_ir::digital_lower::expression_dependencies(
+            let read = crate::canonical_ir::digital_lower::expression_dependencies(
                 &self.digital_selector_constants,
                 self.current_time_scale,
                 bounds.into_iter().flatten(),
-            );
-            match dependencies {
-                Ok(dependencies) => {
-                    if let Err(error) =
-                        constant_dependencies::protect(analyzed, &dependencies, dim.span)
-                    {
-                        self.errors.push(error);
-                        return None;
-                    }
-                }
-                Err(message) => {
-                    self.record_error_at(SemanticErrorKind::InvalidExpression(message), dim.span);
-                    return None;
-                }
-            }
+            )
+            .map_err(|message| {
+                SemanticError::new(SemanticErrorKind::InvalidExpression(message), dim.span)
+            })?;
+            dependencies.push((read, dim.span));
             axes.push((start, end));
         }
-        let Ok(shape) = crate::array_index::UnpackedArrayLayout::new(&axes, max_array_elements())
-        else {
-            let elements = axes.iter().fold(1_u128, |elements, (left, right)| {
-                elements.saturating_mul(u128::from(left.abs_diff(*right)) + 1)
-            });
-            self.record_error_at(
-                SemanticErrorKind::UnsupportedFeature(format!(
-                    "Array '{}' has {elements} elements, more than this computer's memory holds",
-                    item.name
-                )),
-                item.span,
-            );
-            return None;
-        };
+        Ok((axes, dependencies))
+    }
+
+    /// Allocate one variable for each element of an array.
+    fn register_array_storage(
+        name: &SmolStr,
+        axes: Vec<(i64, i64)>,
+        var_type: VarType,
+        storage_name: &SmolStr,
+        span: Span,
+        analyzed: &mut AnalyzedModule,
+    ) -> Result<AnalyzedArray, SemanticError> {
+        let shape = function_arrays::array_layout(name, &axes, span)?;
         let len = shape.len();
         let lower = if axes.len() == 1 {
             axes[0].0.min(axes[0].1)
@@ -3783,7 +3807,7 @@ impl SemanticAnalyzer {
                 output: None,
             });
         }
-        Some(AnalyzedArray {
+        Ok(AnalyzedArray {
             declared_dimensions: axes.clone(),
             dimensions: if axes.len() > 1 { axes } else { Vec::new() },
             base,
@@ -4298,7 +4322,7 @@ impl SemanticAnalyzer {
                     // or declaration, outside direct assignment statements.
                     indirect_writes = !self.ordered_functions.effectful.is_empty();
                     if !indirect_writes {
-                        source_warnings::written_names(&block.statements, &mut written_locals);
+                        source_warnings::written_names(&block.statements, &[], &mut written_locals);
                     }
                 }
                 for var_decl in &block.variables {
@@ -5245,19 +5269,7 @@ impl SemanticAnalyzer {
             )));
         }
 
-        // Both static trip-count analysis and runtime loop lowering must
-        // see the same widths. Size once before testing the first iteration.
-        let mut sized = std::borrow::Cow::Borrowed(for_stmt);
-        if let Some(init) = self.size_analog_operands(&for_stmt.init, counter_type) {
-            sized.to_mut().init = init;
-        }
-        if let Some(condition) = self.size_analog_operands(&for_stmt.condition, ValueType::Unknown)
-        {
-            sized.to_mut().condition = condition;
-        }
-        if let Some(update) = self.size_analog_operands(&for_stmt.update.value, counter_type) {
-            sized.to_mut().update.value = update;
-        }
+        let sized = self.sized_for_loop(for_stmt, counter_type);
         let for_stmt = sized.as_ref();
         let init = self.lower_expression_without_side_effects(&for_stmt.init, "for-loop init")?;
         let init_value = self.constant_loop_assignment(&init, counter_type);
@@ -5279,6 +5291,27 @@ impl SemanticAnalyzer {
         } else {
             self.lower_runtime_for(for_stmt, module, sink)
         }
+    }
+
+    /// Both static trip-count analysis and runtime loop lowering must see the
+    /// same widths. Size once before testing the first iteration.
+    fn sized_for_loop<'a>(
+        &self,
+        for_stmt: &'a ForStmt,
+        counter_type: ValueType,
+    ) -> std::borrow::Cow<'a, ForStmt> {
+        let mut sized = std::borrow::Cow::Borrowed(for_stmt);
+        if let Some(init) = self.size_analog_operands(&for_stmt.init, counter_type) {
+            sized.to_mut().init = init;
+        }
+        if let Some(condition) = self.size_analog_operands(&for_stmt.condition, ValueType::Unknown)
+        {
+            sized.to_mut().condition = condition;
+        }
+        if let Some(update) = self.size_analog_operands(&for_stmt.update.value, counter_type) {
+            sized.to_mut().update.value = update;
+        }
+        sized
     }
 
     /// Fold a lowered RHS with the same conversion as a write to the counter.
@@ -7764,6 +7797,7 @@ impl SemanticAnalyzer {
                 span,
                 sink,
             )?;
+            self.record_inout_write(&symbol_name, module, span, sink);
             if let Some(increment) = self.assignment_events.record_indexed(
                 &target_name,
                 index,
@@ -7793,11 +7827,30 @@ impl SemanticAnalyzer {
             symbol_name == target_name,
         );
         self.push_scalar_assignment(&target_name, var_index, expression, value_type, span, sink);
+        self.record_inout_write(&symbol_name, module, span, sink);
+
+        if let Some(increment) =
+            self.assignment_events
+                .record(&target_name, self.in_analog_initial, span)
+        {
+            self.analyze_statement(&increment, module, sink)?;
+        }
+        Ok(())
+    }
+
+    /// Note that the running call has assigned the inout argument `name`.
+    fn record_inout_write(
+        &mut self,
+        name: &SmolStr,
+        module: &AnalyzedModule,
+        span: Span,
+        sink: &mut Vec<AnalyzedStatement>,
+    ) {
         if let Some(&(_, flag)) = self
             .inout_writes
             .iter()
             .rev()
-            .find(|(name, _)| name == &target_name)
+            .find(|(formal, _)| formal == name)
         {
             self.push_scalar_assignment(
                 &module.variables[flag].name,
@@ -7808,14 +7861,6 @@ impl SemanticAnalyzer {
                 sink,
             );
         }
-
-        if let Some(increment) =
-            self.assignment_events
-                .record(&target_name, self.in_analog_initial, span)
-        {
-            self.analyze_statement(&increment, module, sink)?;
-        }
-        Ok(())
     }
 
     fn push_scalar_assignment(
@@ -8038,8 +8083,18 @@ impl SemanticAnalyzer {
             )));
         }
 
+        let arrays = self.function_arrays(&func)?;
         let mut output_bindings = Vec::new();
+        let mut array_outputs = Vec::new();
         for (param, arg) in func.params.iter().zip(call.args.iter()) {
+            if arrays.get(&param.name).is_some() {
+                if param.direction != ParamDirection::Input {
+                    let target = self.array_argument_target(&func, &arrays, param, arg, module)?;
+                    array_outputs.push((param.name.clone(), target, param.span));
+                }
+                continue;
+            }
+            self.check_scalar_argument(&func.name, param, arg)?;
             if param.direction != ParamDirection::Input {
                 let target = self.function_output_lvalue(&func.name, param, arg)?;
                 output_bindings.push((param.name.clone(), target, param.span));
@@ -8069,6 +8124,9 @@ impl SemanticAnalyzer {
 
         let mut formal_temps = HashMap::new();
         for param in &func.params {
+            if arrays.get(&param.name).is_some() {
+                continue;
+            }
             let temp_name = make_name(&param.name);
             self.register_function_temp(module, temp_name.clone(), param.param_type, param.span)?;
             formal_temps.insert(param.name.clone(), temp_name.clone());
@@ -8092,6 +8150,26 @@ impl SemanticAnalyzer {
         self.analyze_assignment(&zero_return, module, sink)?;
 
         for (param, arg) in func.params.iter().zip(call.args.iter()) {
+            if arrays.get(&param.name).is_some() {
+                let storage = self.bind_array_argument(
+                    &func,
+                    &arrays,
+                    param,
+                    arg,
+                    make_name(&param.name),
+                    module,
+                    sink,
+                )?;
+                frame.insert(
+                    param.name.clone(),
+                    Expression::Identifier(Identifier {
+                        name: storage.clone(),
+                        span: param.span,
+                    }),
+                );
+                formal_temps.insert(param.name.clone(), storage);
+                continue;
+            }
             let formal_temp = formal_temps
                 .get(&param.name)
                 .expect("formal temp registered")
@@ -8248,32 +8326,49 @@ impl SemanticAnalyzer {
             }
         }
 
+        let mut results = Vec::with_capacity(output_bindings.len() + array_outputs.len());
         for (formal, target, span) in output_bindings {
-            let formal_temp = formal_temps.get(&formal).expect("formal temp registered");
-            let assignment = AssignmentStmt {
-                target,
-                value: Expression::Identifier(Identifier {
-                    name: formal_temp.clone(),
+            let formal_temp = &formal_temps[&formal];
+            results.push((
+                formal_temp,
+                AnalogStatement::Assignment(AssignmentStmt {
+                    target,
+                    value: Expression::Identifier(Identifier {
+                        name: formal_temp.clone(),
+                        span,
+                    }),
                     span,
                 }),
                 span,
-            };
-            if let Some(&(_, flag)) = inouts.iter().find(|(name, _)| name == formal_temp) {
+            ));
+        }
+        for (formal, target, span) in array_outputs {
+            let storage = &formal_temps[&formal];
+            results.push((
+                storage,
+                self.array_argument_result(&arrays, &formal, storage, target, span),
+                span,
+            ));
+        }
+        for (storage, result, span) in results {
+            if let Some(&(_, flag)) = inouts.iter().find(|(name, _)| name == storage) {
                 self.analyze_statement(
                     &AnalogStatement::Conditional(ConditionalStmt {
                         condition: Expression::Identifier(Identifier {
                             name: module.variables[flag].name.clone(),
                             span,
                         }),
-                        then_branch: Box::new(AnalogStatement::Assignment(assignment)),
+                        then_branch: Box::new(result),
                         else_branch: None,
                         span,
                     }),
                     module,
                     sink,
                 )?;
+            } else if let AnalogStatement::Assignment(assignment) = &result {
+                self.analyze_assignment(assignment, module, sink)?;
             } else {
-                self.analyze_assignment(&assignment, module, sink)?;
+                self.analyze_statement(&result, module, sink)?;
             }
         }
 
@@ -9844,7 +9939,7 @@ impl SemanticAnalyzer {
             if !access.normalized
                 && self
                     .arrays
-                    .get(&access.array)
+                    .get(&self.resolve_substituted_name(&access.array))
                     .is_some_and(|array| !array.dimensions.is_empty())
             {
                 return Err(CompileError::Semantic(SemanticError::new(
@@ -9930,6 +10025,15 @@ impl SemanticAnalyzer {
                 {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::InvalidExpression(read),
+                        id.span,
+                    )));
+                }
+                if self.is_symbolic_array(&id.name) {
+                    return Err(CompileError::Semantic(SemanticError::new(
+                        SemanticErrorKind::UnsupportedFeature(format!(
+                            "Array '{}' cannot be used as a single value; index one element.",
+                            id.name
+                        )),
                         id.span,
                     )));
                 }
@@ -10250,6 +10354,9 @@ impl SemanticAnalyzer {
                         index: Box::new(self.lower_expression(&a.index)?),
                         span: a.span,
                     }));
+                }
+                if self.is_symbolic_array(&a.array) {
+                    return self.lower_symbolic_array_read(&a.array, &[&a.index], a.span);
                 }
                 if self
                     .discrete_projection
@@ -11496,12 +11603,19 @@ impl SemanticAnalyzer {
         }
 
         // Bind parameters and locals in a fresh substitution frame
+        let arrays = self.function_arrays(&func)?;
         let mut frame = HashMap::new();
         let mut variable_types = HashMap::new();
         let mut output_bindings = Vec::new();
         for (param, arg) in func.params.iter().zip(args.iter()) {
             let target_type = Self::value_type_for_var_type(param.param_type);
             variable_types.insert(param.name.clone(), target_type);
+            if arrays.get(&param.name).is_some() {
+                let value = self.symbolic_array_argument(&func, &arrays, param, arg)?;
+                frame.insert(param.name.clone(), value);
+                continue;
+            }
+            self.check_scalar_argument(&func.name, param, arg)?;
             if param.direction != ParamDirection::Input {
                 let target = self.function_output_lvalue(name, param, arg)?;
                 output_bindings.push((param.name.clone(), target, param.span));
@@ -11519,16 +11633,6 @@ impl SemanticAnalyzer {
             for item in &var_decl.items {
                 if func.params.iter().any(|p| p.name == item.name) {
                     continue;
-                }
-                if !item.dimensions.is_empty() {
-                    return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::UnsupportedFeature(format!(
-                            "Array local '{}' in analog function '{}' is not supported; declare \
-                             the array in the module and pass its elements.",
-                            item.name, name
-                        )),
-                        item.span,
-                    )));
                 }
                 variable_types.insert(
                     item.name.clone(),
@@ -11563,7 +11667,14 @@ impl SemanticAnalyzer {
                     if func.params.iter().any(|param| param.name == item.name) {
                         continue;
                     }
-                    if let Some(initializer) = &item.init {
+                    if arrays.get(&item.name).is_some() {
+                        let value =
+                            self.symbolic_array_initializer(item, declaration.var_type, &arrays)?;
+                        self.subst_stack
+                            .last_mut()
+                            .expect("function frame")
+                            .insert(item.name.clone(), value);
+                    } else if let Some(initializer) = &item.init {
                         let sized =
                             self.size_analog_operands(initializer, variable_types[&item.name]);
                         let value = self.lower_expression_without_side_effects(
@@ -11673,11 +11784,16 @@ impl SemanticAnalyzer {
                 if !variable_types.contains_key(assign.target_name()) {
                     self.check_function_parameter_write(assign.target_name(), assign.span)?;
                 }
+                if self.assign_symbolic_array(assign, guard)? {
+                    return Ok(());
+                }
                 let LValue::Variable { name, span } = &assign.target else {
                     return Err(CompileError::Semantic(SemanticError::new(
-                        SemanticErrorKind::InvalidAnalogOperator(
-                            "array assignment inside analog functions is not supported".into(),
-                        ),
+                        SemanticErrorKind::UnsupportedFeature(format!(
+                            "'{}' is indexed, but it is not an array; declare it as an array or \
+                             drop the index.",
+                            assign.target_name()
+                        )),
                         assign.span,
                     )));
                 };
@@ -11814,9 +11930,9 @@ impl SemanticAnalyzer {
                             if !item.dimensions.is_empty() {
                                 return Err(CompileError::Semantic(SemanticError::new(
                                     SemanticErrorKind::UnsupportedFeature(format!(
-                                        "Array local '{}' in an analog function is not \
-                                         supported; declare the array in the module and pass its \
-                                         elements.",
+                                        "Array '{}' is declared in a block of a function that \
+                                         `$limit` or a parameter's value calls; declare it at \
+                                         the start of the function instead.",
                                         item.name
                                     )),
                                     item.span,
@@ -11864,13 +11980,26 @@ impl SemanticAnalyzer {
             }
             AnalogStatement::Null(_) => {}
             AnalogStatement::Call(call) => self.validate_no_effect_system_task(call)?,
-            other => {
+            AnalogStatement::For(loop_) => {
+                self.exec_function_for(loop_, guard, variable_types)?;
+            }
+            AnalogStatement::Repeat(loop_) => {
+                self.exec_function_repeat(loop_, guard, variable_types)?;
+            }
+            AnalogStatement::While(loop_) => {
+                return Err(function_arrays::symbolic_loop_error(loop_.span));
+            }
+            AnalogStatement::Contribution(_)
+            | AnalogStatement::IndirectContribution(_)
+            | AnalogStatement::EventControl(_)
+            | AnalogStatement::Disable(_) => {
                 return Err(CompileError::Semantic(SemanticError::new(
-                    SemanticErrorKind::InvalidAnalogOperator(format!(
-                        "statement not supported inside analog functions: {:?}",
-                        std::mem::discriminant(other)
-                    )),
-                    Span::dummy(),
+                    SemanticErrorKind::InvalidAnalogOperator(
+                        "an analog function cannot contribute to a branch, wait on an event or \
+                         disable a block"
+                            .into(),
+                    ),
+                    stmt.span(),
                 )));
             }
         }

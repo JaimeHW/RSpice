@@ -99,6 +99,24 @@ impl SemanticAnalyzer {
         Ok(())
     }
 
+    /// The value of a parameter the function being lowered declares, when no
+    /// variable of an inner block hides it. It reads only module parameters.
+    pub(super) fn function_parameter_value(&self, name: &SmolStr) -> Option<&Expression> {
+        let (function, start) = self.inline_stack.last()?;
+        if !self
+            .user_functions
+            .get(function)?
+            .localparams
+            .iter()
+            .any(|parameter| parameter.name == *name)
+        {
+            return None;
+        }
+        let mut frames = self.subst_stack[*start..].iter();
+        let value = frames.next()?.get(name)?;
+        (!frames.any(|frame| frame.contains_key(name))).then_some(value)
+    }
+
     pub(super) fn check_function_parameter_write(
         &self,
         name: &SmolStr,

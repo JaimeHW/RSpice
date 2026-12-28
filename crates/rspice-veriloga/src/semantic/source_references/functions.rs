@@ -29,6 +29,11 @@ impl Resolver {
             locals.insert(parameter.name.clone(), name.clone());
             parameter.name = name;
         }
+        for argument in &mut function.params {
+            for dimensions in [&mut argument.dimensions, &mut argument.direction_dimensions] {
+                self.bind_function_dimensions(owner, target, dimensions, &locals)?;
+            }
+        }
         self.declare_locals(owner, &function.locals, &mut locals, false);
         self.bind_function_declarations(owner, target, &mut function.locals, &locals)?;
         for statement in &mut function.body.statements {
@@ -64,14 +69,25 @@ impl Resolver {
         for declaration in declarations {
             for item in &mut declaration.items {
                 item.name = locals[&item.name].clone();
-                for dimension in &mut item.dimensions {
-                    self.bind_function_expression(owner, target, &mut dimension.start, locals)?;
-                    self.bind_function_expression(owner, target, &mut dimension.end, locals)?;
-                }
+                self.bind_function_dimensions(owner, target, &mut item.dimensions, locals)?;
                 if let Some(initializer) = &mut item.init {
                     self.bind_function_expression(owner, target, initializer, locals)?;
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn bind_function_dimensions(
+        &mut self,
+        owner: usize,
+        target: usize,
+        dimensions: &mut [ArrayDimension],
+        locals: &Locals,
+    ) -> CompileResult<()> {
+        for dimension in dimensions {
+            self.bind_function_expression(owner, target, &mut dimension.start, locals)?;
+            self.bind_function_expression(owner, target, &mut dimension.end, locals)?;
         }
         Ok(())
     }
