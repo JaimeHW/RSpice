@@ -140,6 +140,10 @@ pub struct FormRows<'u> {
     /// Air the row above held back under its ink, which the gap to the next
     /// row gives back: see [`Self::check_columns`].
     owed: f32,
+    /// How far into the control column the row above starts its words: a
+    /// plain value's stand where a field's text does, and a line derived from
+    /// it under them.
+    words_at: f32,
 }
 
 impl<'u> FormRows<'u> {
@@ -158,6 +162,7 @@ impl<'u> FormRows<'u> {
             stacked,
             started: false,
             owed: 0.0,
+            words_at: 0.0,
         }
     }
 
@@ -182,10 +187,12 @@ impl<'u> FormRows<'u> {
                 stacked: self.stacked,
                 started: self.started,
                 owed: self.owed,
+                words_at: self.words_at,
             };
             draw(&mut group);
             self.started = group.started;
             self.owed = group.owed;
+            self.words_at = group.words_at;
         });
     }
 
@@ -202,6 +209,7 @@ impl<'u> FormRows<'u> {
             self.gap(gap);
         }
         self.started = true;
+        self.words_at = 0.0;
     }
 
     /// The x offset a derived line and a stacked control start at.
@@ -732,6 +740,7 @@ impl<'u> FormRows<'u> {
     /// never in an unlabelled line above it.
     pub fn value(&mut self, label: &str, value: &str) {
         self.value_row(label, value, theme::field_sans());
+        self.words_at = VALUE_INSET;
     }
 
     /// [`Self::value`] for a path or an identifier, which is set in mono. A
@@ -739,6 +748,7 @@ impl<'u> FormRows<'u> {
     /// of a path survive.
     pub fn value_mono(&mut self, label: &str, value: &str) {
         self.value_row(label, value, theme::field_mono());
+        self.words_at = VALUE_INSET;
     }
 
     fn value_row(&mut self, label: &str, value: &str, font: egui::FontId) {
@@ -851,7 +861,7 @@ impl<'u> FormRows<'u> {
 
     fn derived_in(&mut self, text: &str, font_id: egui::FontId) {
         let t = Tokens::get(self.ui.ctx());
-        let indent = self.control_indent();
+        let indent = self.control_indent() + self.words_at;
         self.gap(DERIVED_GAP);
         let full_width = self.ui.available_width();
         let width = (full_width - indent).max(1.0);
