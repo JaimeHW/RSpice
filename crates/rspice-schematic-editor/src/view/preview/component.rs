@@ -28,6 +28,8 @@ use rspice_design_model::{Point, port::PortSpec};
 
 const COMPONENT_PREVIEW_GHOST_ALPHA: f32 = 0.85;
 
+mod guides;
+
 /// A ghost is drawn at the symbol weight it will have once placed.
 fn ghost_width(painter: &Painter, viewport: &Viewport) -> f32 {
     lod::stroke_pt(
@@ -41,6 +43,7 @@ fn ghost_width(painter: &Painter, viewport: &Viewport) -> f32 {
 pub struct ShelfPreview<'a> {
     pub component_type: ComponentType,
     pub binding: Option<&'a LibraryCellInstance>,
+    pub symbols: &'a SchematicSymbolContext,
 }
 
 pub fn pending_library_cell_component(
@@ -147,6 +150,14 @@ pub fn draw_component_preview(
                 && symbol.source() == ResolvedSymbolSource::Authored
                 && resolved_symbol_world_bounds(&preview_component, symbol).is_some()
             {
+                guides::paint(
+                    painter,
+                    viewport,
+                    view,
+                    symbol_context,
+                    &preview_component,
+                    symbol,
+                );
                 draw_resolved_symbol(
                     painter,
                     preview_pos,
@@ -296,6 +307,14 @@ pub fn draw_shelf_drag_preview(
             && symbol.source() == ResolvedSymbolSource::Authored
             && resolved_symbol_world_bounds(&component, &symbol).is_some()
         {
+            guides::paint(
+                painter,
+                viewport,
+                view,
+                payload.symbols,
+                &component,
+                &symbol,
+            );
             draw_resolved_symbol(
                 painter,
                 preview_pos,

@@ -647,6 +647,7 @@ pub fn render_schematic_view(
             payload,
             position,
             symbol_library,
+            &symbol_context,
         );
     }
     // Report the cursor position in grid units; the workbench status bar shows it.

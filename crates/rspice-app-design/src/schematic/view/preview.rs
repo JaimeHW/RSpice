@@ -680,6 +680,7 @@ pub(super) fn draw_shelf_drag_preview(
     payload: &SchematicShelfDragPayload,
     pointer_pos: egui::Pos2,
     symbol_library: Option<&SymbolLibrary>,
+    symbols: &SchematicSymbolContext,
 ) {
     let Some(component_type) = payload.component_type() else {
         return;
@@ -691,6 +692,7 @@ pub(super) fn draw_shelf_drag_preview(
         preview::ShelfPreview {
             component_type,
             binding: payload.binding(),
+            symbols,
         },
         pointer_pos,
         symbol_library,

@@ -122,9 +122,14 @@ impl SchematicSymbolContext {
         }
     }
 
+    /// For placed instances in this frame's document. A missing entry is
+    /// unresolved, so a pointer preview need not search the binding list.
+    pub(super) fn placed_symbol(&self, id: u64) -> Option<&ResolvedCellSymbol> {
+        self.resolved_by_component_id.get(&id)
+    }
+
     pub fn resolved_symbol(&self, component: &Component) -> Option<&ResolvedCellSymbol> {
-        self.resolved_by_component_id
-            .get(&component.id)
+        self.placed_symbol(component.id)
             .or_else(|| self.resolved_binding_symbol(component.library_cell.as_ref()?))
     }
 
