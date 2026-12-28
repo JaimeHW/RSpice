@@ -22,9 +22,10 @@ use rspice_results::specification::{
 use rspice_results::specification_verdict::{SpecificationVerdict, SpecificationVerdictStatus};
 use rspice_simulation::monte_carlo::auto_stop::TrialFold;
 use rspice_simulation_contract::run_set::{MonteCarloSetup, RunMode, campaign_differences};
+use rspice_simulation_contract::run_setup::TestSetup;
 
 use super::*;
-use crate::simulation::execution::AuthorizedTaskDispatch;
+use crate::simulation::execution::{AuthorizedRunDispatch, AuthorizedTaskDispatch};
 
 /// What a Run press adopted from an earlier run of its campaign: the points,
 /// by trial (`None` for the nominal point), whose kept analyses stand in for
@@ -48,8 +49,8 @@ fn kept_campaign(
     run.facts.as_ref()?.monte_carlo.as_ref()
 }
 
-/// The Monte Carlo run a Run press started, where it stops once its yield
-/// is known.
+/// The Monte Carlo run that is going, where it stops once its yield is
+/// known.
 #[derive(Debug)]
 pub(crate) struct ActiveMonteCarlo {
     setup: MonteCarloSetup,
@@ -68,12 +69,16 @@ struct Judged {
 }
 
 impl ActiveMonteCarlo {
-    /// The run `model`'s run set starts, where it is a Monte Carlo run that
-    /// stops once its yield is known.
-    pub(super) fn of(model: &Model) -> Option<Self> {
-        let run_set = &model.sim_setup.run_set;
+    /// The run `dispatch` starts, where it is a Monte Carlo run that stops
+    /// once its yield is known: by the setup it was prepared from, which may
+    /// have been edited while the run waited.
+    pub(super) fn of(dispatch: &AuthorizedRunDispatch) -> Option<Self> {
+        dispatch
+            .tasks()
+            .find(|task| trial_of(task.pvt_point()).is_some())?;
+        let run_set = TestSetup::read(dispatch.setup()?).ok()?.document.run_set;
         (run_set.mode == RunMode::MonteCarlo && run_set.monte_carlo.stop_when_known).then(|| Self {
-            setup: run_set.monte_carlo.clone(),
+            setup: run_set.monte_carlo,
             judged: None,
             fold: TrialFold::default(),
             ended: false,
@@ -129,12 +134,6 @@ fn percent(value: f64) -> String {
 }
 
 impl SimulationController {
-    /// Note the Monte Carlo run a Run press is starting, where it stops once
-    /// its yield is known.
-    pub(super) fn begin_monte_carlo(&mut self, state: &impl RunHost) {
-        self.active_monte_carlo = ActiveMonteCarlo::of(state.model());
-    }
-
     /// After each analysis of a Monte Carlo run that stops once its yield is
     /// known: judge the trial it finished, where it was the trial's last, and
     /// stop the run once every yield is known.

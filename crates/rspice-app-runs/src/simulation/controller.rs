@@ -868,6 +868,12 @@ impl SimulationController {
 
         self.clear_pending_tasks();
         self.stopped_short = false;
+        // Tasks run again in a run each run, whatever its yield.
+        self.active_monte_carlo = if filled.is_none() {
+            monte_carlo_run::ActiveMonteCarlo::of(&dispatch)
+        } else {
+            None
+        };
         self.successful_analysis_instances.clear();
         self.execution_artifacts.clear();
         self.current_source_domain = source_domain;
@@ -1238,7 +1244,6 @@ impl SimulationController {
             self.start_optimization(state);
             return;
         }
-        self.begin_monte_carlo(state);
         self.start_authorized_snapshot(state);
     }
     /// Start the next analysis in the queue
@@ -2377,6 +2382,7 @@ impl SimulationController {
     fn finish_simulation_batch(&mut self, state: &mut impl RunHost) {
         let completed_run_id = self.target_run_id();
         let stopped = std::mem::take(&mut self.stopped_short);
+        self.active_monte_carlo = None;
         self.point_families.clear();
         let model = state.model_mut();
         // A run its tasks were running again in, stopped before the last of

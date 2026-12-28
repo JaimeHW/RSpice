@@ -9,7 +9,9 @@ use crate::simulation::controller::SimulationRunIntent;
 use crate::simulation::controller::test_execution::{MockExportWorkflowIo, pvt};
 use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
-use crate::state::{DesignVariableQuantity, SavedOutputCompatibility, SimulationRun};
+use crate::state::{
+    DesignVariableQuantity, SavedOutputCompatibility, SimulationRun, SimulationRunLifecycle,
+};
 use rspice_results::saved_output::SavedOutputMaterializationStatus;
 use rspice_results::specification::{SpecEntry, SpecificationDefinition};
 use rspice_simulation_contract::design_variable::DesignVariable;
@@ -132,6 +134,15 @@ fn run(state: &mut RunTestHost) {
         std::thread::sleep(Duration::from_millis(1));
         controller.update(state, &export_io);
     }
+}
+
+/// Check and prepare the run set, then press Run.
+fn press(controller: &mut SimulationController, state: &mut RunTestHost) {
+    controller
+        .preflight_run_set(state)
+        .expect("the Monte Carlo run prepares");
+    state.model.simulation.execution.trigger_simulation = true;
+    controller.update(state, &MockExportWorkflowIo::default());
 }
 
 /// Each member of `run` in order: its trial (`None` for the nominal point),
@@ -706,6 +717,58 @@ fn monte_carlo_resumes_a_campaign_a_reopened_project_kept() {
     let resumed = &state.model.simulation.retained.runs[0];
     assert_eq!(solved(resumed), vec![7, 8, 9, 10], "{:#?}", log_of(resumed));
     assert_saves(&state);
+}
+
+/// A run that waits behind another is the run its press prepared, and leaves
+/// the one that is going its own yield: both stop once their yield is known,
+/// though the setup on the page changed before the second one started.
+#[test]
+fn a_waiting_monte_carlo_run_is_judged_by_the_setup_it_was_prepared_from() {
+    let mut state = kept_campaign_on(1);
+    state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    state.sync_active_schematic_to_workspace();
+    let mut controller = SimulationController::new();
+    press(&mut controller, &mut state);
+    press(&mut controller, &mut state);
+    assert_eq!(state.model.simulation.execution.queued_runs.len(), 1);
+    let setup = &mut state.model.sim_setup.run_set.monte_carlo;
+    setup.stop_when_known = false;
+    setup.seed = 54321;
+    let export_io = MockExportWorkflowIo::default();
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while controller.has_active_batch() || !state.model.simulation.execution.queued_runs.is_empty()
+    {
+        assert!(Instant::now() < deadline, "the runs did not end");
+        std::thread::sleep(Duration::from_millis(1));
+        controller.update(&mut state, &export_io);
+    }
+
+    let [second, first] = &state.model.simulation.retained.runs[..] else {
+        panic!("two runs");
+    };
+    assert_eq!(solved(first), (1..=36).collect::<Vec<_>>());
+    // The second run is of the first one's campaign, not of the one the page
+    // shows now, so it adopts the trials and its yield is known from them.
+    assert_eq!(solved(second), Vec::<u64>::new(), "{:#?}", log_of(second));
+    for run in [first, second] {
+        let lines = log_of(run);
+        assert_eq!(
+            run.lifecycle,
+            SimulationRunLifecycle::Completed,
+            "{lines:#?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.starts_with("Monte Carlo stopped after 36 of 100 trials")),
+            "{lines:#?}"
+        );
+        let campaign = run
+            .facts
+            .as_ref()
+            .and_then(|facts| facts.monte_carlo.as_ref());
+        assert_eq!(campaign.map(|campaign| campaign.seed), Some(12345));
+    }
 }
 
 /// The temperature a note on the sheet states is that of every point: of a
