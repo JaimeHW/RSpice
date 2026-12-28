@@ -1737,6 +1737,11 @@ impl ParamContext {
         if self.qspice_operators {
             snapshot.push_str("qspice_operators=true\n");
         }
+        // The QSPICE operator flag already identifies its input profile.
+        // LTspice operators can also be selected without its pulse rules.
+        if self.source_profile == Some(crate::netlist::SourceSimulator::Ltspice) {
+            snapshot.push_str("source_profile=ltspice\n");
+        }
         let mut names = self.statistical_captures.keys().collect::<Vec<_>>();
         names.sort_unstable();
         let mut seen = HashMap::new();

@@ -606,6 +606,9 @@ impl Engine {
                     max_points,
                 )?;
             }
+            // Every pulse holds V1 before TD. Equal levels have no edges,
+            // including a QSPICE pulse with an explicit nonpositive NP.
+            SourceSpec::Pulse { v1, v2, .. } if v1 == v2 => {}
             SourceSpec::Pulse {
                 delay,
                 rise,

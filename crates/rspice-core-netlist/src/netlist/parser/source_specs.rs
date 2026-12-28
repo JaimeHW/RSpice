@@ -1242,8 +1242,8 @@ fn parse_pulse_spec(
     let width_defaults_to_zero = rise.is_some() && fall.is_some() && width.is_none();
     let mut period = source_optional_value(stream, line_num, params, "PULSE", "PER", has_paren)?
         .unwrap_or(Value::NAN);
-    let mut pulse_count =
-        source_value_or_default(stream, line_num, params, "PULSE", "NP", has_paren, 0.0)?;
+    let count = source_optional_value(stream, line_num, params, "PULSE", "NP", has_paren)?;
+    let mut pulse_count = count.unwrap_or(0.0);
 
     close_source_args(stream, line_num, "PULSE", has_paren)?;
     if nested_paren {
@@ -1272,6 +1272,13 @@ fn parse_pulse_spec(
         }
     }
 
+    // QSPICE repeats an omitted NP but holds V1 for an explicit NP <= 0.
+    // Retain the pulse so source selection and DC/AC overrides still work.
+    let v2 = if params.source_profile == Some(Qspice) && count.is_some_and(|n| n <= 0.0) {
+        v1
+    } else {
+        v2
+    };
     Ok(SourceSpec::Pulse {
         v1,
         v2,

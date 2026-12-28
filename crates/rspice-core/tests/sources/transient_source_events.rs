@@ -53,6 +53,83 @@ fn repeating_pwl_events_preserve_distinct_authored_times_at_small_scales() {
 }
 
 #[test]
+fn qspice_nonpositive_pulse_counts_hold_the_initial_level_without_clocks() {
+    use rspice_core::netlist::{NetlistParseOptions, ParameterOverride};
+
+    let deck = "quiet pulses\n.options rspice_dialect=qspice\n\
+         V1 v 0 DC .4 AC 2 PULSE(.2 1 3n 1n 1n 7n 10n {count})\n\
+         I1 0 i PULSE(.2m 1m -3n 1n 1n 7n 10n -1)\n\
+         R1 v 0 1k\nR2 i 0 1k\n.param count=0\n.tran 0 40n\n.end";
+    let netlist = Netlist::parse(deck).unwrap();
+    let engine = Engine::default();
+    assert_eq!(
+        engine.transient_source_names(&netlist).unwrap(),
+        ["I1", "V1"]
+    );
+    let events = engine
+        .transient_source_event_times_with_abort(&netlist, 40e-9, 2e-9, &[], &NoAbort)
+        .unwrap();
+    assert!(events.is_empty(), "{events:?}");
+    let dc = engine.run_dc_op(&netlist).unwrap();
+    assert!((dc.try_voltage_named("v").unwrap() - 0.4).abs() < 1e-9);
+    let ac = &engine.run_ac(&netlist, &[1e3]).unwrap()[0];
+    let v = ac
+        .node_names
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("v"))
+        .unwrap();
+    assert!((ac.voltages[v].norm() - 2.0).abs() < 1e-9);
+    let result = engine.run_tran(&netlist, 40e-9, 2e-9).unwrap();
+    for node in ["v", "i"] {
+        let trace = result.try_voltage_waveform_named(node).unwrap();
+        assert!(
+            trace.iter().all(|v| (v - 0.2).abs() < 1e-9),
+            "{node} {trace:?}"
+        );
+    }
+    // Replaying the authored pulse with a positive count restores V2.
+    let replay = netlist
+        .replay_root_source_with_parameter_overrides_and_abort(
+            deck,
+            NetlistParseOptions::default(),
+            &[ParameterOverride {
+                name: "count".into(),
+                value: 1.0,
+                global: false,
+                direction: false,
+                reach: false,
+            }],
+            &NoAbort,
+        )
+        .unwrap();
+    let result = engine.run_tran(&replay, 40e-9, 2e-9).unwrap();
+    assert!(
+        result
+            .try_voltage_waveform_named("v")
+            .unwrap()
+            .contains(&1.0)
+    );
+}
+
+#[test]
+fn omitted_and_legacy_zero_pulse_counts_keep_repeating() {
+    let engine = Engine::default();
+    for (option, count) in [
+        ("rspice_dialect=qspice", ""),
+        ("rspice_dialect=ltspice", " 0"),
+        ("rspice_source=qspice", " 0"),
+    ] {
+        let active = Netlist::parse(&format!(
+            "active pulse\n.options {option}\nV1 v 0 PULSE(.2 1 0 1n 1n 7n 10n{count})\nR1 v 0 1k\n.end"
+        )).unwrap();
+        let events = engine
+            .transient_source_event_times_with_abort(&active, 20e-9, 2e-9, &[], &NoAbort)
+            .unwrap();
+        assert!(contains_time(&events, 11e-9), "{option} {events:?}");
+    }
+}
+
+#[test]
 fn a_fractional_pulse_train_stops_inside_its_last_plateau() {
     // Convolving the truncated linear ramps with exp(-t/10ns)/10ns
     // gives these final voltages. With NP=1.25 both LTspice 26.1.1 and

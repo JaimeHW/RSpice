@@ -911,7 +911,8 @@ mod tests {
             let source = format!(
                 "card\nV1 a 0 pulse(0 1 -3 1 1 17 10 .5)\n.options rspice_source={profile}\n.end"
             );
-            assert_eq!(timing(&Netlist::parse(&source).unwrap()), [[-3., 10., 0.5]]);
+            let legacy = Netlist::parse(&source).unwrap();
+            assert_eq!(timing(&legacy), [[-3., 10., 0.5]]);
             let selected = Netlist::parse_with_options(
                 &source.replace(&format!("rspice_source={profile}"), "rspice_dialect=rspice"),
                 NetlistParseOptions {
@@ -921,6 +922,10 @@ mod tests {
             )
             .unwrap();
             assert_eq!(timing(&selected), [[delay, 19., count]]);
+            assert_ne!(
+                selected.params.checkpoint_semantic_snapshot(),
+                legacy.params.checkpoint_semantic_snapshot()
+            );
         }
     }
 
