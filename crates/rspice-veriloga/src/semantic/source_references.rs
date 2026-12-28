@@ -117,6 +117,7 @@ pub(crate) fn prepare<'a>(
     source: &'a SourceFile,
     disciplines: &DisciplineDb,
     selected: Option<&str>,
+    require_instances: bool,
 ) -> CompileResult<Cow<'a, SourceFile>> {
     let modules = source
         .items
@@ -126,7 +127,7 @@ pub(crate) fn prepare<'a>(
             _ => None,
         })
         .collect::<Vec<_>>();
-    if !modules.iter().any(|module| has_references(module)) {
+    if !require_instances && !modules.iter().any(|module| has_references(module)) {
         return Ok(Cow::Borrowed(source));
     }
     let root = selected

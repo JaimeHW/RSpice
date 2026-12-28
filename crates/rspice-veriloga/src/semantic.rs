@@ -1048,7 +1048,17 @@ impl SemanticAnalyzer {
             .collect();
         let selected = selected.or_else(|| (ordinary.len() == 1).then(|| ordinary[0]));
         self.register_physical_definitions(source)?;
-        let prepared = source_references::prepare(source, &self.disciplines, selected)?;
+        self.analyze_prepared(source, selected, false)
+    }
+
+    fn analyze_prepared(
+        &mut self,
+        input: &SourceFile,
+        selected: Option<&str>,
+        require_instances: bool,
+    ) -> CompileResult<AnalyzedFile> {
+        let prepared =
+            source_references::prepare(input, &self.disciplines, selected, require_instances)?;
         let source = prepared.as_ref();
         let mut modules = HashMap::new();
         let mut module_spans = HashMap::new();
@@ -1167,6 +1177,18 @@ impl SemanticAnalyzer {
                 self.ac_stimuli.clear();
 
                 match self.analyze_module(module, default_transition) {
+                    // A default type is not an instance. For example, a
+                    // scalar default can be indexed if every active use
+                    // supplies a vector. Only pay for a concrete hierarchy
+                    // if checking the generic declaration actually failed.
+                    Err(_)
+                        if !require_instances
+                            && !module.type_parameters.is_empty()
+                            && module.reference_sources.is_none()
+                            && selected.is_some_and(|name| name != module.name.as_str()) =>
+                    {
+                        return self.analyze_prepared(input, selected, true);
+                    }
                     Ok(mut analyzed) => {
                         analyzed.default_discipline = default_discipline.clone();
                         modules.insert(module.name.clone(), analyzed);

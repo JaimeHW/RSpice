@@ -263,3 +263,27 @@ fn packed_type_arguments_reject_invalid_bounds_and_flat_only_uses() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn selections_are_checked_against_active_type_arguments() {
+    let source = "module leaf #(type T=logic)();
+        T data;
+        initial data[1]='1;
+    endmodule
+    module top;
+        leaf #(bit [2:0][3:0]) a();
+        leaf #(logic [0:1]) b();
+        if (0) begin: unused leaf no_override(); end
+    endmodule";
+    let plan = compile(source).unwrap();
+    assert_eq!(signal(&plan, "a.data").width, 12);
+    assert_eq!(signal(&plan, "b.data").width, 2);
+
+    for actual in ["", "#(logic)"] {
+        let bad = source.replace("#(logic [0:1])", actual);
+        let error = compile(&bad).unwrap_err().to_string();
+        assert!(error.contains("scalar has no bits"), "{error}");
+    }
+    let bad = source.replace("data[1]", "missing[1]");
+    assert!(compile(&bad).unwrap_err().to_string().contains("missing"));
+}
