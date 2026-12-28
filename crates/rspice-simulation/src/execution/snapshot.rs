@@ -1337,6 +1337,11 @@ impl PreparedRunSnapshot {
         self.execution_limits
     }
 
+    /// The models of the project the prepared circuit uses.
+    pub fn project_model_sources(&self) -> &[PreparedModelSourceIdentity] {
+        &self.project_model_sources
+    }
+
     pub const fn simulation_plan_id(&self) -> Option<SimulationPlanId> {
         self.simulation_plan_id
     }

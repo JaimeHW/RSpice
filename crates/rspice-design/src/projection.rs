@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use sha2::Digest as _;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::configuration_set::ConfigurationSetCatalog;
@@ -158,7 +158,9 @@ impl ProjectedSchematic {
 
 /// What a check reads of a drawing, borrowed from it so that digesting it
 /// copies nothing: the drawing and its policy, in the order the document
-/// holds them.
+/// holds them. Which wire end follows which terminal as parts are moved is
+/// left out: the editor derives it from the rest, anew as it opens a
+/// drawing, and nothing else reads it.
 #[derive(serde::Serialize)]
 struct DesignContent<'a> {
     grid_size: i32,
@@ -171,7 +173,6 @@ struct DesignContent<'a> {
     net_labels: &'a [crate::schematic::net_label::NetLabel],
     design_notes: &'a [crate::schematic::design_note::DesignNote],
     documentation_shapes: &'a [crate::schematic::documentation_shape::DocumentationShape],
-    connections: &'a [crate::schematic::wire::WireConnection],
 }
 
 impl<'a> DesignContent<'a> {
@@ -187,7 +188,6 @@ impl<'a> DesignContent<'a> {
             net_labels: &document.net_labels,
             design_notes: &document.design_notes,
             documentation_shapes: &document.documentation_shapes,
-            connections: &document.connections,
         }
     }
 
@@ -277,11 +277,6 @@ pub struct DesignProjection {
     /// Inputs this projection was built from, or `None` when they could not be
     /// digested. A keyless projection is never cached.
     key: Option<DesignProjectionKey>,
-    /// Digest over the configuration and design-management authorities, or
-    /// `None` when they could not be digested.
-    authority: Option<ContentDigest>,
-    /// The design's digest, taken on first demand.
-    design_digest: OnceLock<Option<ContentDigest>>,
     /// One cell view's net summary, keyed by folded cell-view key.
     ///
     /// The slot is type-erased because the net summary belongs to the
@@ -293,6 +288,20 @@ pub struct DesignProjection {
     /// Every occurrence path of each master asked about, keyed by folded
     /// cell-view key.
     occurrences: Mutex<HashMap<String, Arc<[String]>>>,
+    /// The digest of what the design holds, taken on first demand.
+    content: OnceLock<Option<ContentDigest>>,
+    /// The Verilog-A sources the design runs, gathered on first demand.
+    veriloga_sources: OnceLock<Arc<[ReadVerilogASource]>>,
+}
+
+/// A Verilog-A source of the project that a design runs, as it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadVerilogASource {
+    pub id: crate::project_sources::ProjectSourceId,
+    /// The module the design runs of it.
+    pub module: String,
+    /// The digest of its text and of every file it includes.
+    pub digest: ContentDigest,
 }
 
 /// The projection under the name the execution paths have always used for it.
@@ -326,41 +335,93 @@ impl DesignProjection {
         &self.root
     }
 
-    /// The digest of the design as projected: the project's configuration
-    /// and design-management authorities, what every cell view draws, the
-    /// open editor's buffer among them, and the source of every Verilog,
-    /// Verilog-A and Verilog-AMS module the design places. Equal digests, the
-    /// same design. `None` where the design could not be digested.
-    ///
-    /// A run keeps this digest in the project file, so it says only what the
-    /// design is. Where the project lies, whether it may be written and where
-    /// a drawing stands in its Undo history, which the projection's key also
-    /// tells apart, are no part of it.
+    /// The identity of the design as projected, for what is derived from it
+    /// in memory: equal ones, the same design. It counts where each drawing
+    /// stands in this session's history, so it says nothing in another
+    /// session or after an undo; what a run keeps is
+    /// [`Self::content_digest`]. `None` where the design could not be
+    /// digested.
     pub fn design_digest(&self) -> Option<ContentDigest> {
-        *self.design_digest.get_or_init(|| {
-            let cell_views = self
-                .schematic_buffers
-                .iter()
-                .map(|(key, drawing)| Some((key.clone(), drawing.content_digest()?)))
-                .collect::<Option<BTreeMap<_, _>>>()?;
-            let drawn = DesignInputs::fold(self.authority?, &cell_views);
-            let modules = self
+        self.key.as_ref().map(|key| key.design_epoch)
+    }
+
+    /// The digest of what the design holds: every drawing its hierarchy
+    /// reaches, and the view each of its cells runs with what the library
+    /// gives that view. A drawing the design does not reach, the files the
+    /// drawings were read from and their place in this session's history are
+    /// no part of it, so an edit taken back, or a project saved and opened
+    /// again, comes to the same digest. The Verilog-A it runs is read apart,
+    /// by [`Self::veriloga_sources`]. Each drawing is digested once until it
+    /// changes. `None` where one could not be digested.
+    pub fn content_digest(&self) -> Option<ContentDigest> {
+        *self.content.get_or_init(|| self.digest_content())
+    }
+
+    fn digest_content(&self) -> Option<ContentDigest> {
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"rspice.design-content/v1");
+        let mut reached = std::collections::BTreeSet::new();
+        for context in self.plan.contexts() {
+            let reference = context.resolved_reference().key().to_ascii_lowercase();
+            // What a Verilog-A source gives its cell names the source by its
+            // digest, which is read apart.
+            let cell = context
+                .materialized_binding()
+                .filter(|_| context.project_veriloga().is_none())
+                .cloned()
+                .map(|mut cell| {
+                    cell.source_path = None;
+                    cell
+                });
+            hash_serialized(
+                &mut hasher,
+                &(
+                    context.instance_path().to_string(),
+                    &reference,
+                    context.resolved_view_type().display_name(),
+                    context.stop_boundary(),
+                    cell,
+                ),
+            )?;
+            reached.insert(reference);
+        }
+        let mut drawings = self
+            .schematic_buffers
+            .iter()
+            .map(|(key, drawing)| (key.to_ascii_lowercase(), drawing))
+            .filter(|(key, _)| reached.contains(key))
+            .collect::<Vec<_>>();
+        drawings.sort_by(|(left, _), (right, _)| left.cmp(right));
+        for (key, drawing) in drawings {
+            hasher.update((key.len() as u64).to_le_bytes());
+            hasher.update(key.as_bytes());
+            hasher.update(drawing.content_digest()?.as_bytes());
+        }
+        Some(ContentDigest::from_bytes(hasher.finalize().into()))
+    }
+
+    /// Each Verilog-A source of the project the design runs, once, in the
+    /// order the design first reaches them.
+    pub fn veriloga_sources(&self) -> &Arc<[ReadVerilogASource]> {
+        self.veriloga_sources.get_or_init(|| {
+            let mut sources = Vec::<ReadVerilogASource>::new();
+            for source in self
                 .plan
-                .distinct_bindings()
-                .filter_map(|binding| binding.project_veriloga())
-                .map(|module| (module.selected_module(), module.source_closure_digest()))
-                .collect::<BTreeSet<_>>();
-            if modules.is_empty() {
-                return Some(drawn);
+                .contexts()
+                .filter_map(|context| context.project_veriloga())
+            {
+                if sources
+                    .iter()
+                    .all(|read| read.id != source.source_bundle_id())
+                {
+                    sources.push(ReadVerilogASource {
+                        id: source.source_bundle_id(),
+                        module: source.selected_module().to_owned(),
+                        digest: source.source_closure_digest(),
+                    });
+                }
             }
-            let mut hasher = sha2::Sha256::new();
-            hasher.update(drawn.as_bytes());
-            for (module, source) in modules {
-                hasher.update((module.len() as u64).to_le_bytes());
-                hasher.update(module.as_bytes());
-                hasher.update(source.as_bytes());
-            }
-            Some(ContentDigest::from_bytes(hasher.finalize().into()))
+            sources.into()
         })
     }
 
@@ -486,9 +547,8 @@ impl DesignProjection {
 pub struct DesignProjectionKey {
     root: CellViewRef,
     active_key: String,
-    /// Digest over the project authorities and what every cell view is known
-    /// by, with the live editor buffer already overlaid. It holds in this
-    /// session only; [`DesignProjection::design_digest`] is the one to keep.
+    /// Digest over the project authorities and the content of every cell
+    /// view, with the live editor buffer already overlaid.
     design_epoch: ContentDigest,
     library_revision: u64,
     project_revision: ObjectRevision,
@@ -507,7 +567,7 @@ struct DesignInputs {
     authority: [u64; 2],
     /// Digest over the configuration and design-management authorities.
     authority_epoch: ContentDigest,
-    /// What each cell view is known by, keyed exactly as the projection keys its
+    /// Content digest per cell view, keyed exactly as the projection keys its
     /// buffers and ordered so the fold over them is deterministic.
     cell_views: BTreeMap<String, ContentDigest>,
     /// What each cell view's digest was taken at, under the same keys.
@@ -613,6 +673,12 @@ fn hash_serialized<T: serde::Serialize>(hasher: &mut sha2::Sha256, value: &T) ->
     serde_json::to_writer(Sink(hasher), value).ok()
 }
 
+/// Digest one cell view's document.
+///
+/// The persisted content is the projection's input, plus the two runtime
+/// fields the materialized clone carries into execution: the document's
+/// native origin, which relative `.include` paths resolve against, and its
+/// read-only marker.
 /// What one cell view's source is known by in a projection key: where its
 /// drawing stands in its history, when the history named it, else the digest
 /// of its content. Equal names are equal drawings, so a drawing an edit or an
@@ -631,12 +697,6 @@ fn cell_view_identity(source: &SchematicSource<'_>) -> Option<ContentDigest> {
     Some(ContentDigest::from_bytes(hasher.finalize().into()))
 }
 
-/// Digest one cell view's document.
-///
-/// The persisted content is the projection's input, plus the two runtime
-/// fields the materialized clone carries into execution: the document's
-/// native origin, which relative `.include` paths resolve against, and its
-/// read-only marker.
 fn cell_view_digest(schematic: &impl ProjectionSource) -> Option<ContentDigest> {
     #[cfg(any(test, feature = "schematic-test-fixtures"))]
     CELL_VIEW_DIGESTS.with(|count| count.set(count.get().wrapping_add(1)));
@@ -829,10 +889,10 @@ impl<M: ProjectionSources, F: HierarchySourceFiles> ProjectionContext<'_, M, F> 
             plan,
             resolution,
             key,
-            authority: inputs.map(|inputs| inputs.authority_epoch),
-            design_digest: OnceLock::new(),
             nets: Mutex::new(HashMap::new()),
             occurrences: Mutex::new(HashMap::new()),
+            content: OnceLock::new(),
+            veriloga_sources: OnceLock::new(),
         };
         if projection.root_schematic().is_none() {
             return Err(ConfigurationExecutionPlanError::MissingRoot(

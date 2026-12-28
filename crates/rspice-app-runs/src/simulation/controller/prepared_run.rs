@@ -142,17 +142,35 @@ pub(crate) struct FrozenRunPreparation {
     inputs: FrozenRunInputs,
     /// The open test's setup at the press, which the run keeps.
     setup: Option<TestSetup>,
-    /// What the run reads beside the drawing at the press: the design's
-    /// digest with its stimuli folded in, and each source's stimulus.
+    /// What the run reads beside its test at the press.
     read: DesignRead,
 }
 
-/// The design a run reads by its digest, with every stimulus it reads folded
-/// in, and the record of each source that reads a stimulus.
-type DesignRead = (
-    Option<crate::product::ContentDigest>,
-    Vec<rspice_results::run_setup::RunStimulus>,
-);
+/// What a run reads beside its test, as it keeps it.
+struct DesignRead {
+    /// The design, by its digest, with every stimulus it reads folded in.
+    design: Option<crate::product::ContentDigest>,
+    /// Each source that reads a stimulus.
+    stimuli: Vec<rspice_results::run_setup::RunStimulus>,
+    /// The sources of its models, but for the project's own models, which
+    /// the deck it runs names.
+    models: Vec<rspice_results::run_setup::RunSource>,
+}
+
+impl DesignRead {
+    /// What a run of `model`'s open test on `projection`'s design reads.
+    fn of(
+        model: &Model,
+        projection: &rspice_design::projection::ConfigurationExecutionProjection,
+    ) -> Self {
+        let (design, stimuli) = model.design_read(projection, model.open_test_choices());
+        Self {
+            design,
+            stimuli,
+            models: model.model_sources_read(projection, &model.sim_setup.model_file_choices),
+        }
+    }
+}
 
 struct FrozenRunInputs {
     sim_setup: SimulationSetup,
@@ -226,7 +244,7 @@ impl FrozenRunPreparation {
             .stable_analysis_plan()
             .ok()
             .and_then(|plan| test_setup(model, plan.id()));
-        let read = model.design_read(&projection, model.open_test_choices());
+        let read = DesignRead::of(model, &projection);
         Ok(Self {
             read,
             projection,
@@ -1667,7 +1685,7 @@ impl SimulationController {
         let execution_projection = model.plan_execution_projection().map_err(|error| {
             PreparationError::new(PreparationStage::DesignChecks, error.to_string())
         })?;
-        let read = model.design_read(&execution_projection, model.open_test_choices());
+        let read = DesignRead::of(model, &execution_projection);
         let configuration_sets = plan_configuration_sets(model)?;
         crate::simulation::execution::preparation::build_prepared_run_set(
             &RunPreparationInputs {
@@ -1716,11 +1734,12 @@ fn test_setup(model: &Model, test: crate::product::SimulationPlanId) -> Option<T
 
 /// `snapshot` with `setup` kept, when it is the setup of the test the
 /// snapshot was prepared from: with the numbers its deck's variables came
-/// to, the design it ran by its digest and the stimuli its sources read.
+/// to, the design it ran by its digest, the stimuli its sources read and the
+/// models its circuit read.
 fn with_kept_setup(
     snapshot: PreparedRunSnapshot,
     setup: Option<&TestSetup>,
-    (design, stimuli): DesignRead,
+    read: DesignRead,
 ) -> PreparedRunSnapshot {
     let Some(setup) = setup.filter(|setup| snapshot.simulation_plan_id() == Some(setup.test()))
     else {
@@ -1730,8 +1749,14 @@ fn with_kept_setup(
         .facts()
         .map(|facts| rspice_simulation_contract::run_setup::resolved_variables(&facts.variables))
         .unwrap_or_default();
-    let kept = setup.kept(design, variables, stimuli).ok();
-    snapshot.with_setup(kept)
+    let mut models = read.models;
+    models.extend(
+        rspice_app_state::workbench::app_state::design_history::project_models_read(
+            snapshot.project_model_sources(),
+        ),
+    );
+    let kept = setup.kept(read.design, variables, read.stimuli).ok();
+    snapshot.with_setup(kept.map(|kept| kept.reading(models)))
 }
 
 /// The deck a manual run is prepared from: the deck in front of the netlist

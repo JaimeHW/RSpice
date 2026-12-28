@@ -92,7 +92,6 @@ pub use veriloga_parameters::{
     ModuleParameterFacts, binds_model_card, cell_instance_identity_sheet, compiled_parameter_sheet,
     instance_multiplicity_definition, is_instance_multiplicity, states_compiled_parameters,
 };
-pub use veriloga_run_sources::VerilogARunSources;
 
 use crate::state::notices::{Notice, NoticeKind, NoticeOffer, NoticeQueue};
 use crate::state::{SchematicState, SimulationState};
@@ -184,9 +183,6 @@ pub struct Model {
     /// The Console's Compile channel, read from the compile history each
     /// Verilog-A source keeps. Runtime only.
     pub veriloga_compile_log: VerilogACompileLog,
-    /// The text of each Verilog-A source each run of this session compiled,
-    /// by run. Runtime only.
-    pub veriloga_run_sources: VerilogARunSources,
     /// The section each ticked model file of the open test runs, as last
     /// read, and what it was read from. Runtime only.
     sections_in_effect_memo: sections_in_effect::SectionsInEffectMemo,

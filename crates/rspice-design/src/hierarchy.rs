@@ -314,6 +314,16 @@ impl ConfigurationExecutionPlan {
         PlanBindings::new(&self.occurrences)
     }
 
+    /// What runs at each context of the design, once for each, by the path
+    /// the design first places it at: as many as there are contexts, however
+    /// many instances share them.
+    pub(crate) fn contexts(&self) -> impl Iterator<Item = &ConfigurationExecutionBinding> {
+        self.occurrences
+            .nodes
+            .iter()
+            .filter_map(|node| node.binding.as_ref())
+    }
+
     /// The occurrences whose binding `keep` accepts, with their own paths, in
     /// the order the design places them. `keep` is asked once per context,
     /// and the walk never enters a subtree holding none it accepted: a source

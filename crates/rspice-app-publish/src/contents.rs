@@ -298,9 +298,11 @@ impl Contents {
             .into()
     }
 
-    /// Whether the schematic was changed after the run.
+    /// Whether the schematic, or a Verilog-A module it places, was changed
+    /// after the run.
     pub(crate) fn is_older(&self, run: &SimulationRun) -> bool {
         self.model.design_changed_since(run.run_id) == Some(true)
+            || self.model.veriloga_changed_since(run)
     }
 
     /// How the result was made: "0 to 5 ms, step 1 µs".

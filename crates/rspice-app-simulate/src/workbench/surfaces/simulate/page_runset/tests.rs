@@ -916,7 +916,7 @@ fn a_trial_corner_warns_once_the_circuit_differs_from_its_runs() {
         .model
         .plan_inspect_design_projection()
         .ok()
-        .and_then(|projection| projection.design_digest())
+        .and_then(|projection| projection.content_digest())
         .expect("the divider is digested");
     assert_eq!(now, None, "no corner holds a trial yet");
     let sample = MonteCarloSample::of(

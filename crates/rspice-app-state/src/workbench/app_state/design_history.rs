@@ -49,6 +49,7 @@ pub(in crate::workbench::app_state) use library_operation::reversal;
 pub use renumber::RenumberExtent;
 pub use simulation_setup::{
     SetupParts, SetupSnapshot, TestChoosing, TestFollower, TestFollowers, TestFollowersMemo,
+    project_models_read,
 };
 pub use stimulus_library::KeptFile;
 pub use stimulus_use::{StimulusUseIndex, StimulusUseMemo, StimulusUser, StimulusUses};

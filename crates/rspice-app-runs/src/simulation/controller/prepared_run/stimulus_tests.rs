@@ -113,7 +113,7 @@ fn a_run_record_names_each_stimulus_and_its_fingerprint() {
         .model
         .plan_inspect_design_projection()
         .expect("the divider projects")
-        .design_digest();
+        .content_digest();
     assert!(kept.design.is_some());
     assert_ne!(kept.design, drawing_alone, "the stimuli are folded in");
     assert_eq!(kept.design, state.model.test_design_digest());

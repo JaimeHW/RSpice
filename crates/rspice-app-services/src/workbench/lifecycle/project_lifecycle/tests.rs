@@ -861,6 +861,93 @@ fn a_save_drops_and_names_what_a_test_names_and_the_project_no_longer_holds() {
 
 /// Reverting the project's settings takes back each of them and leaves a
 /// drawing the sheets it was given; reverting the drawing takes those back.
+/// A run made after an edit is current in the session that opens its project
+/// again: the drawing it ran is the drawing saved.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_run_made_after_an_edit_is_current_once_its_project_is_opened_again() {
+    use rspice_simulation_contract::run_setup::TestSetup;
+
+    let path = unique_path("run-reopened");
+    let mut state = ServicesHost::default();
+    let schematic = &mut state.model.schematic;
+    let resistor = schematic.add_component(ComponentType::Resistor, Point::new(40, 40));
+    let end = schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.id == resistor)
+        .expect("the resistor")
+        .terminal_positions()[0]
+        .1;
+    schematic.add_wire(vec![end, Point::new(end.x, end.y - 80)]);
+    schematic.rebuild_connections_from_terminals(&[(resistor, "+".into(), end)]);
+    assert_eq!(schematic.document().connections.len(), 1);
+    state.sync_active_schematic_to_workspace();
+    let model = &mut state.model;
+    let projection = model
+        .plan_inspect_design_projection()
+        .expect("the design projects");
+    let (design, stimuli) = model.design_read(&projection, model.open_test_choices());
+    assert!(design.is_some(), "the design is digested");
+    let test = model.sim_setup.stable_analysis_plan().expect("a test").id();
+    let kept = TestSetup::of(
+        &model.sim_setup,
+        &model.workspace.content.simulation_plan_payloads,
+        test,
+    )
+    .and_then(|setup| setup.kept(design, Vec::new(), stimuli))
+    .expect("the test is kept");
+    let run = model.simulation.start_run();
+    run.setup = Some(kept);
+    let (run, ran) = (run.run_id, run.clone());
+    model.refresh_kept_setups();
+    assert_eq!(
+        model.simulation.retained.kept_setups.is_current(run),
+        Some(true)
+    );
+    model.simulation.retained.runs = Default::default();
+    save_native(
+        &mut state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("save the project");
+
+    let saved = crate::io::load_project_file(&path).expect("open the project");
+    let (sim_setup, models, _) = crate::io::restore_execution_context(
+        saved.file.execution_context.expect("the saved tests"),
+    )
+    .expect("the tests are restored");
+    let mut reopened = ServicesHost::default().model;
+    reopened.library_manager = saved.file.libraries;
+    reopened.workspace =
+        crate::state::ProjectWorkspace::from_parts(saved.file.workspace, saved.workspace_session);
+    reopened.sim_setup = sim_setup;
+    reopened.model_library_manager = models;
+    let front = reopened.workspace.content.active_schematic_reference();
+    let mut drawing = reopened
+        .workspace
+        .clone_schematic_editor(&front.key())
+        .expect("the drawing that ran");
+    // Opening a drawing finds anew which wire ends follow which terminals.
+    drawing.rebuild_connections_from_terminals(&[]);
+    assert!(drawing.document().connections.is_empty());
+    reopened.schematic = drawing;
+    reopened.simulation.retained.runs = vec![ran].into();
+    reopened.refresh_kept_setups();
+    let judged = &reopened.simulation.retained.kept_setups;
+    assert_eq!(
+        judged
+            .changes(run)
+            .and_then(|changes| changes.sentence("Run 1")),
+        None
+    );
+    assert_eq!(judged.is_current(run), Some(true));
+    remove_project_artifacts(&path);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_revert_takes_back_all_of_one_document_and_none_of_another() {

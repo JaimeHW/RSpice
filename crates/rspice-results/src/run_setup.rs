@@ -5,8 +5,9 @@
 //! outputs and specifications, written out whole as the test's own stored
 //! form writes them; the values its variables took, as its deck gave them to
 //! the engine; which design it ran, by the digest of its content rather
-//! than a copy of it; and each stimulus its sources read, by name and by the
-//! fingerprint of what it drove. A run's setup is written as the run starts and never
+//! than a copy of it; each stimulus its sources read, by name and by the
+//! fingerprint of what it drove; and each model file, model and Verilog-A
+//! source it read, by the digest of what that held. A run's setup is written as the run starts and never
 //! changes after, tasks run again in it included, so the run can always say
 //! what it ran and give it back to its test.
 //!
@@ -44,6 +45,34 @@ pub struct RunStimulus {
     pub chosen: bool,
 }
 
+/// Where a run read models from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunSourceKind {
+    /// A model file its test reads, with every file that one includes.
+    ModelFile,
+    /// A model written in the project, which the run's circuit uses.
+    ProjectModel,
+    /// A device of the RSpice library, as the project keeps its text.
+    LibraryDevice,
+    /// A Verilog-A source of the project, which the run's circuit uses.
+    VerilogA,
+}
+
+/// A model file, model, library device or Verilog-A source a run read, and
+/// what it held as the run read it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunSource {
+    pub kind: RunSourceKind,
+    /// Its name: the file's, the model's, the device's or the module's.
+    pub name: String,
+    /// The id of a project model's source or of a Verilog-A source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<uuid::Uuid>,
+    pub digest: ContentDigest,
+}
+
 /// The setup a run ran.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,6 +87,9 @@ pub struct RunSetup {
     /// Each source the run drove with a stimulus, testbench first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stimuli: Vec<RunStimulus>,
+    /// Each source of models the run read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<RunSource>,
     /// Each variable the deck set at its top level and the number it came
     /// to, in the order the deck set them. A variable that came to no number
     /// is left out: the run refused to start with one.
@@ -69,6 +101,12 @@ pub struct RunSetup {
 }
 
 impl RunSetup {
+    /// This setup, of a run that read its models from `sources`.
+    #[must_use]
+    pub fn reading(self, sources: Vec<RunSource>) -> Self {
+        Self { sources, ..self }
+    }
+
     /// The number the variable `name` came to in the run, matched without
     /// regard to case as the deck matches names.
     #[must_use]
@@ -105,6 +143,12 @@ mod tests {
                 id: uuid::Uuid::from_u128(7),
                 fingerprint: ContentDigest::from_bytes([3; 32]),
                 chosen: true,
+            }],
+            sources: vec![RunSource {
+                kind: RunSourceKind::VerilogA,
+                name: "amp".into(),
+                id: Some(uuid::Uuid::from_u128(9)),
+                digest: ContentDigest::from_bytes([5; 32]),
             }],
             setup: Arc::new(
                 serde_json::json!({ "name": "ota_tran", "options": { "reltol": "1e-4" } }),

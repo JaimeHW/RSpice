@@ -256,7 +256,7 @@ fn a_runs_log_survives_the_project_file_and_an_empty_one_is_not_written() {
 /// variables took bit for bit, and a run no test made writes no field.
 #[test]
 fn a_runs_setup_survives_the_project_file_and_a_run_without_one_writes_none() {
-    use rspice_results::run_setup::{RunSetup, RunVariable};
+    use rspice_results::run_setup::{RunSetup, RunSource, RunSourceKind, RunVariable};
 
     let mut run = SimulationRun::<AnalysisResult>::new(
         5,
@@ -277,6 +277,12 @@ fn a_runs_setup_survives_the_project_file_and_a_run_without_one_writes_none() {
         test: SimulationPlanId::new(),
         design: Some(ContentDigest::from_bytes([0x5a; 32])),
         stimuli: Vec::new(),
+        sources: vec![RunSource {
+            kind: RunSourceKind::ModelFile,
+            name: "nmos.lib".to_owned(),
+            id: None,
+            digest: ContentDigest::from_bytes([0x5b; 32]),
+        }],
         variables: vec![RunVariable {
             name: "rload".to_owned(),
             value: 0.1 + 0.2,

@@ -126,6 +126,7 @@ impl TestSetup {
             test: self.test(),
             design,
             stimuli,
+            sources: Vec::new(),
             variables,
             setup: Arc::new(setup),
         })

@@ -113,6 +113,141 @@ fn run_now(model: &mut Model) -> RunId {
     run.run_id
 }
 
+/// [`run_now`], keeping the design and the models as a run does.
+fn run_on_the_design(model: &mut Model) -> RunId {
+    let projection = model
+        .plan_inspect_design_projection()
+        .expect("the design projects");
+    let (design, stimuli) = model.design_read(&projection, model.open_test_choices());
+    let mut models = model.model_sources_read(&projection, &model.sim_setup.model_file_choices);
+    let project = model
+        .model_library_manager
+        .catalog()
+        .project_model_definition_identities()
+        .expect("the project's models are read")
+        .into_iter()
+        .map(|(source, name, revision, digest)| {
+            rspice_results::run_receipt::PreparedModelSourceIdentity::new(
+                source, name, revision, digest,
+            )
+            .expect("a model a run used")
+        })
+        .collect::<Vec<_>>();
+    models.extend(super::super::project_models_read(&project));
+    let run = run_now(model);
+    let kept = model
+        .simulation
+        .retained
+        .runs
+        .iter_mut()
+        .find(|kept| kept.run_id == run)
+        .and_then(|run| run.setup.as_mut())
+        .expect("the run keeps its setup");
+    kept.design = design;
+    kept.stimuli = stimuli;
+    kept.sources = models;
+    run
+}
+
+/// What has changed since `run`, as the pages say it.
+fn changed(model: &mut Model, run: RunId) -> Option<String> {
+    model.refresh_kept_setups();
+    model
+        .simulation
+        .retained
+        .kept_setups
+        .changes(run)
+        .expect("a run of the open test is judged")
+        .sentence("Run 1")
+}
+
+/// An edit of the drawing leaves its run out of date, and taking it back
+/// leaves the run current: the drawing is again the one that ran.
+#[test]
+fn an_edit_taken_back_leaves_the_run_current() {
+    use crate::state::{ComponentType, Point};
+
+    let mut model = model();
+    model
+        .schematic
+        .add_component(ComponentType::Resistor, Point::new(40, 40));
+    let run = run_on_the_design(&mut model);
+    assert_eq!(changed(&mut model, run), None);
+
+    model.schematic.with_undo("Add a capacitor", |schematic| {
+        schematic.add_component(ComponentType::Capacitor, Point::new(200, 40));
+    });
+    assert_eq!(
+        changed(&mut model, run).as_deref(),
+        Some("The circuit has changed since Run 1.")
+    );
+    assert!(model.schematic.undo());
+    assert_eq!(changed(&mut model, run), None);
+
+    set_stop(&mut model, "2u");
+    assert_eq!(
+        changed(&mut model, run).as_deref(),
+        Some("The test has changed since Run 1.")
+    );
+}
+
+/// A run is out of date once a model file or a model of the project it read
+/// holds something else, and by nothing added since, which it did not read.
+#[test]
+fn a_model_edited_since_leaves_the_run_out_of_date() {
+    use crate::state::model_library::ProjectModelDefinition;
+
+    let card = |vto: f64| format!(".model mfile NMOS (LEVEL=1 VTO={vto})\n").into_bytes();
+    let written = |vto: f64| ProjectModelDefinition {
+        name: "mwritten".to_owned(),
+        spice_type: "NMOS".to_owned(),
+        description: String::new(),
+        numeric_parameters: [("level".to_owned(), 1.0), ("vto".to_owned(), vto)].into(),
+        string_parameters: Default::default(),
+        source_text: None,
+    };
+    let mut model = model();
+    let file = model
+        .model_library_manager
+        .load_library_bytes("foundry.lib", card(0.7), None)
+        .expect("the file is read");
+    model
+        .model_library_manager
+        .create_project_model("written", &written(0.5))
+        .expect("the model is written");
+    let run = run_on_the_design(&mut model);
+    assert_eq!(changed(&mut model, run), None);
+
+    model
+        .model_library_manager
+        .load_library_bytes("another.lib", card(0.9), None)
+        .expect("the second file is read");
+    assert_eq!(changed(&mut model, run), None, "the run read no such file");
+
+    let as_it_ran = model.model_library_manager.clone();
+    model.model_library_manager.remove_library(&file);
+    model
+        .model_library_manager
+        .load_library_bytes("foundry.lib", card(0.8), None)
+        .expect("the file is read again");
+    assert_eq!(
+        changed(&mut model, run),
+        Some(format!("The model file {file} has changed since Run 1."))
+    );
+
+    model.model_library_manager = as_it_ran.clone();
+    assert_eq!(changed(&mut model, run), None);
+    model.model_library_manager.remove_library("written");
+    model
+        .model_library_manager
+        .create_project_model("written", &written(0.6))
+        .expect("the model is written again");
+    assert_eq!(
+        changed(&mut model, run).as_deref(),
+        Some("The model mwritten has changed since Run 1.")
+    );
+}
+
 #[test]
 fn restoring_a_runs_setup_is_one_step_that_undo_and_redo_take_whole() {
     let mut model = model();

@@ -93,7 +93,7 @@ impl Model {
             })
             .collect::<Vec<_>>();
         let design = projection
-            .design_digest()
+            .content_digest()
             .map(|design| design_with_stimuli(design, &read, &tables));
         let record = read
             .iter()

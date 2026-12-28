@@ -5,9 +5,11 @@
 //! one step that Undo takes back whole. The design is never touched: a run
 //! keeps which design it ran, not a copy of it.
 
+use std::sync::Arc;
+
 use super::*;
 use crate::product::RunId;
-use crate::state::KeptSetups;
+use crate::state::{JudgedAgainst, KeptSetups, RunChanges};
 use rspice_simulation_contract::design_variable::DesignVariable;
 use rspice_simulation_contract::run_setup::TestSetup;
 
@@ -124,15 +126,17 @@ impl Model {
 
     /// Judge again, where the open test, the design or the kept runs have
     /// changed, whether each kept run of the open test computes what a run
-    /// of it would now: its setup computes alike, on the design it ran.
-    /// Asked once a frame; a frame that changes none of them judges nothing.
+    /// of it would now: its setup computes alike, on the design it ran, with
+    /// the models it read. Asked once a frame; a frame that changes none of
+    /// them judges nothing.
     pub fn refresh_kept_setups(&mut self) {
         let kept = self
             .simulation
             .retained
             .runs
             .iter()
-            .filter_map(|run| run.setup.clone().map(|setup| (run.run_id, setup)))
+            .filter(|run| run.setup.is_some())
+            .map(|run| run.run_id)
             .collect::<Vec<_>>();
         let now = self
             .sim_setup
@@ -158,26 +162,50 @@ impl Model {
             written.hash(&mut hasher);
             hasher.finish()
         });
-        let design = self.test_design_digest();
-        let against = (setup, design, kept.iter().map(|(run, _)| *run).collect());
+        let projection = self.plan_inspect_design_projection().ok();
+        let design = projection
+            .as_ref()
+            .and_then(|projection| self.design_read(projection, self.open_test_choices()).0);
+        let against = JudgedAgainst {
+            setup,
+            design,
+            models: self.model_library_manager.content_stamp(),
+            veriloga: projection.map(|projection| Arc::clone(projection.veriloga_sources())),
+            runs: kept,
+        };
         if self.simulation.retained.kept_setups.made_against(&against) {
             return;
         }
-        let current = kept
+        let changes = self
+            .simulation
+            .retained
+            .runs
             .iter()
+            .filter_map(|run| Some((run.run_id, run.setup.as_ref()?)))
             .filter(|(_, kept)| kept.test == now.test())
             .filter_map(|(run, kept)| {
                 let ran = TestSetup::read(kept).ok()?;
-                // A design either side could not digest is not a change.
-                let same_design = kept.design.zip(design).is_none_or(|(ran, now)| ran == now);
                 Some((
-                    *run,
-                    same_design
-                        && rspice_simulation_contract::setup_compare::compute_alike(&ran, &now),
+                    run,
+                    RunChanges {
+                        // A design either side could not digest is not a
+                        // change.
+                        circuit: kept.design.zip(design).is_some_and(|(ran, now)| ran != now),
+                        test: !rspice_simulation_contract::setup_compare::compute_alike(&ran, &now),
+                        models: self.sources_changed(&kept.sources),
+                    },
                 ))
             })
             .collect();
-        self.simulation.retained.kept_setups = KeptSetups::judged(against, current);
+        self.simulation.retained.kept_setups = KeptSetups::judged(against, changes);
+    }
+
+    /// What has changed since the shown run; `None` where that cannot be
+    /// said, as of a deck's run or a run of another test.
+    #[must_use]
+    pub fn shown_run_changes(&self) -> Option<&RunChanges> {
+        let run = self.simulation.active_run()?.run_id;
+        self.simulation.retained.kept_setups.changes(run)
     }
 
     /// The run `run`'s name and setup, where its test can take the setup

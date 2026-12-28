@@ -752,7 +752,7 @@ mod tests {
             .model
             .plan_inspect_design_projection()
             .ok()
-            .and_then(|projection| projection.design_digest());
+            .and_then(|projection| projection.content_digest());
         let mut kept = completed_run_with(analysis.clone());
         kept.setup = Some(
             TestSetup::of(

@@ -436,12 +436,12 @@ fn a_memo_slot_keeps_nothing_a_stopped_build_made() {
 #[test]
 fn a_saved_and_reopened_design_keeps_its_digest() {
     let (mut workspace, libraries, active, mut top) = workspace_with_two_cell_views();
-    let drawn = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    let drawn = projection_of(&workspace, &libraries, &active, &top).content_digest();
     top.with_undo("Place", |schematic| {
         schematic.add_component(ComponentType::Capacitor, Point::new(240, 80));
     });
     top.session.current_file = Some("C:/work/bench.rspiceproj".into());
-    let edited = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    let edited = projection_of(&workspace, &libraries, &active, &top).content_digest();
     assert!(edited.is_some());
     assert_ne!(edited, drawn);
 
@@ -459,11 +459,11 @@ fn a_saved_and_reopened_design_keeps_its_digest() {
     workspace.insert_schematic_editor(child_key(), reopened(&amp_master()));
     let mut top = reopened(&top);
     workspace.session.design_projection_cache.clear();
-    let again = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    let again = projection_of(&workspace, &libraries, &active, &top).content_digest();
     assert_eq!(again, edited);
 
     top.session.read_only = false;
     set_first_resistor_value(&mut top, "47k");
-    let changed = projection_of(&workspace, &libraries, &active, &top).design_digest();
+    let changed = projection_of(&workspace, &libraries, &active, &top).content_digest();
     assert_ne!(changed, edited);
 }

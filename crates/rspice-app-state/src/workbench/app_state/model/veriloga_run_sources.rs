@@ -1,12 +1,8 @@
-//! The Verilog-A text each run of the session compiled.
+//! The Verilog-A modules a run compiled.
 //!
 //! A run compiles each project Verilog-A source its design instantiates, as
-//! the source stands when the run starts. Each is kept here with the run, by
-//! the revision it compiled, so the run's values are known to be of another
-//! module once the source is edited; and the module reads as compiled, by the
-//! run, in the source's compile history.
-
-use std::collections::BTreeMap;
+//! the source stands when the run starts. The module then reads as compiled,
+//! by the run, in the source's compile history.
 
 use crate::state::{
     ProjectSourceCompileTrigger, ProjectSourceId, ProjectSourceOwner,
@@ -14,30 +10,6 @@ use crate::state::{
 };
 
 use super::Model;
-
-/// The sources each run compiled: each source, by the revision of its text
-/// the run compiled. A revision of 0 is text that had moved before the run
-/// started.
-#[derive(Debug, Clone, Default)]
-pub struct VerilogARunSources {
-    runs: BTreeMap<u64, Vec<(ProjectSourceId, u64)>>,
-}
-
-impl VerilogARunSources {
-    /// Whether a source run `run_sequence` compiled has changed since.
-    fn moved_since(&self, run_sequence: u64, model: &Model) -> bool {
-        self.runs.get(&run_sequence).is_some_and(|sources| {
-            sources.iter().any(|(id, revision)| {
-                model
-                    .workspace
-                    .content
-                    .project_sources
-                    .get_bundle(*id)
-                    .is_none_or(|bundle| bundle.revision().get() != *revision)
-            })
-        })
-    }
-}
 
 /// The source key of each project Verilog-A source `netlist` compiles: the
 /// quoted name of each of its `.veriloga` cards.
@@ -57,15 +29,13 @@ fn compiled_source_keys(netlist: &str) -> Vec<&str> {
 }
 
 impl Model {
-    /// Keep the project Verilog-A sources run `run_sequence` compiles, read
-    /// off the deck it runs, `netlist`, which names each one by the text it
-    /// compiles. A module the run compiles that its source's compile history
-    /// does not have as compiled at that text is kept there as compiled, by
-    /// a run.
-    pub fn note_veriloga_run(&mut self, run_sequence: u64, netlist: &str) {
+    /// Keep each module a run compiles as compiled, by a run, in its source's
+    /// compile history, where the history does not have it so at that text:
+    /// read off the deck it runs, `netlist`, which names each source by the
+    /// text it compiles.
+    pub fn note_veriloga_run(&mut self, netlist: &str) {
         let keys = compiled_source_keys(netlist);
         let project = self.workspace.content.project.id();
-        let mut kept = Vec::new();
         let mut compiled = Vec::new();
         for bundle in self.workspace.content.project_sources.iter_bundles() {
             let prefix = format!("__rspice_project__/{project}/{}/", bundle.id());
@@ -88,10 +58,8 @@ impl Model {
             }
             .filter(|binding| keys.contains(&binding.source_key()));
             let Some(binding) = binding else {
-                kept.push((bundle.id(), 0));
                 continue;
             };
-            kept.push((bundle.id(), bundle.revision().get()));
             let module = binding.selected_module();
             let already = bundle
                 .qualification_at(Some(module), bundle.closure_digest())
@@ -101,13 +69,6 @@ impl Model {
             if !already {
                 compiled.push((bundle.id(), module.to_owned()));
             }
-        }
-        let retained = &self.simulation.retained.runs;
-        self.veriloga_run_sources
-            .runs
-            .retain(|sequence, _| retained.iter().any(|run| run.id == *sequence));
-        if !kept.is_empty() {
-            self.veriloga_run_sources.runs.insert(run_sequence, kept);
         }
         for (id, module) in compiled {
             let Some(bundle) = self.workspace.content.project_sources.get_bundle(id) else {
@@ -206,16 +167,6 @@ impl Model {
                 record.disposition == ProjectSourceQualificationDisposition::Failed
                     && record.error_count > 0
             })
-    }
-
-    /// Whether a Verilog-A source the shown run compiled has been edited
-    /// since: its values are then of another module than the one the drawing
-    /// now instantiates.
-    #[must_use]
-    pub fn veriloga_changed_since_shown_run(&self) -> bool {
-        self.simulation
-            .active_run()
-            .is_some_and(|run| self.veriloga_run_sources.moved_since(run.id, self))
     }
 
     /// Add the compiles the source histories gained to the Console's Compile

@@ -39,10 +39,12 @@ use rspice_simulation_contract::run_set::{ReferencePoint, RunSetSnapshot};
 use rspice_simulation_contract::soa_draft::SoaDialogState;
 
 mod run_setup;
+mod run_sources;
 mod stimulus_choices;
 mod test_excitations;
 mod test_followers;
 
+pub use run_sources::project_models_read;
 pub use stimulus_choices::TestChoosing;
 pub use test_followers::{TestFollower, TestFollowers, TestFollowersMemo};
 
