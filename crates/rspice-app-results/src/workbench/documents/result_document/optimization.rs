@@ -106,10 +106,14 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     };
     let application = best_application(&*state.model, analysis);
     let offer = application.as_ref().map(|application| {
-        format!(
-            "Set {} in the active test; Undo takes it back",
-            application.assignments
-        )
+        let assignments = &application.assignments;
+        match &application.opens {
+            None => format!("Set {assignments} in this test; Undo takes it back"),
+            Some(test) => format!(
+                "Open the test \u{201c}{test}\u{201d} and set {assignments} in it; Undo takes it \
+                 back"
+            ),
+        }
     });
     let bar = presentation::domain_bar(
         ui,
@@ -128,9 +132,10 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     true
 }
 
-/// Write the shown optimization's best candidate into the active plan's
-/// design variables, as one step of the setup's history that Undo takes
-/// back. Returns the plan's receipt, or why nothing was written.
+/// Write the shown optimization's best candidate into the design variables of
+/// the test it tuned, as one step of the setup's history that Undo takes
+/// back, opening that test first where another is open. Returns the plan's
+/// receipt, or why nothing was written.
 pub fn apply_best_to_design(state: &mut ResultsParts<'_>) -> Result<String, String> {
     let plan = optimization_plan(state.results_reads());
     let (analysis, _) = active_optimization(&state.model.simulation, plan.as_deref())
@@ -140,16 +145,27 @@ pub fn apply_best_to_design(state: &mut ResultsParts<'_>) -> Result<String, Stri
 }
 
 /// What "Apply best to design" writes: each optimized variable's best value
-/// onto the active plan's design variable of the same name.
+/// onto the design variable of the same name of the test that was optimized.
 #[derive(Debug, Clone, PartialEq)]
 struct BestApplication {
     plan: crate::product::SimulationPlanId,
+    /// The test's name, where another test is open and it opens first.
+    opens: Option<String>,
     updates: Vec<(crate::product::DesignVariableId, String)>,
     /// The tuned shared variables, each as this test's own at its best
     /// value: the shared value and the other tests stay as they are.
     overrides: Vec<DesignVariable>,
     /// The assignments, as the plan will read them: `RLOAD = 2345.5 ohm`.
     assignments: String,
+}
+
+/// The test the shown optimization tuned, where its run says which.
+fn optimized_test(model: &Model) -> Option<crate::product::SimulationPlanId> {
+    model
+        .simulation
+        .active_run()
+        .and_then(|run| run.prepared_receipt())
+        .and_then(rspice_app_state::state::PreparedRunReceipt::simulation_plan_id)
 }
 
 /// The best candidate as design-variable writes, or why it cannot be one.
@@ -161,24 +177,23 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     else {
         return Err("The shown analysis is no optimization".to_owned());
     };
-    let (plan, _) = model
+    let (open, _) = model
         .active_plan_revision()
         .ok_or_else(|| "No test is open to write the best candidate into".to_owned())?;
     // The search goes on while another test is open, so the test that was
-    // optimized is not always the one these values would go into.
-    let optimized = model
-        .simulation
-        .active_run()
-        .and_then(|run| run.prepared_receipt())
-        .and_then(rspice_app_state::state::PreparedRunReceipt::simulation_plan_id);
-    if let Some(optimized) = optimized.filter(|optimized| *optimized != plan) {
-        return Err(model.sim_setup.plan_name(optimized).map_or_else(
-            || "The test that was optimized has been deleted".to_owned(),
-            |name| format!("Open the test {} to give it these values", name.as_str()),
-        ));
-    }
+    // optimized is not always the open one.
+    let plan = optimized_test(model).unwrap_or(open);
+    let opens = if plan == open {
+        None
+    } else {
+        let name = model
+            .sim_setup
+            .plan_name(plan)
+            .ok_or_else(|| "The test that was optimized has been deleted".to_owned())?;
+        Some(name.as_str().to_owned())
+    };
     if model.workspace.content.plan_data(plan).is_none() {
-        return Err("The active test holds no design variables".to_owned());
+        return Err("The optimized test holds no design variables".to_owned());
     }
     let mut updates = Vec::with_capacity(best_variables.len());
     let mut overrides = Vec::new();
@@ -218,7 +233,7 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     }
     if !missing.is_empty() {
         return Err(format!(
-            "The active test has no design variable named {}",
+            "The optimized test has no design variable named {}",
             missing.join(", ")
         ));
     }
@@ -231,6 +246,7 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     }
     Ok(BestApplication {
         plan,
+        opens,
         updates,
         overrides,
         assignments: assignments.join(", "),
@@ -256,13 +272,16 @@ fn design_expression(value: f64, quantity: DesignVariableQuantity) -> String {
 }
 
 /// Each optimized variable's unit, by its name in the history: the unit of
-/// the active plan's design variable of that name, and none for a variable
-/// the plan does not hold or holds without a unit.
+/// the optimized test's design variable of that name, and none for a variable
+/// the test does not hold or holds without a unit.
 fn variable_units<'n>(
     model: &Model,
     names: impl IntoIterator<Item = &'n str>,
 ) -> BTreeMap<String, &'static str> {
-    let variables = model.test_variables();
+    let variables = optimized_test(model).map_or_else(
+        || model.test_variables(),
+        |test| model.variables_of_test(test),
+    );
     names
         .into_iter()
         .map(|name| {
@@ -292,6 +311,15 @@ fn commit_best(
     state: &mut ResultsParts<'_>,
     application: BestApplication,
 ) -> Result<String, String> {
+    if let Err(error) = state.model.open_test(application.plan) {
+        state.report_failure_with_cause(
+            "Best candidate not applied",
+            "The test that was optimized could not be opened, so its design variables are as \
+             they were.",
+            &error,
+        );
+        return Err(error);
+    }
     let step = state.model.setup_snapshot(SetupParts::PLAN_DATA);
     let mut workspace = state.model.workspace.clone();
     let mut setup = state.model.sim_setup.clone();
