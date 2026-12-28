@@ -181,8 +181,7 @@ fn array_port_refuses_an_analog_scalar_boundary() {
             None,
         )
         .and_then(|unit| unit.compile(Some("top")))
-        .err()
-        .expect("analog node became an array")
+        .expect_err("analog node became an array")
         .to_string();
     assert!(
         error.contains("continuous-domain") && error.contains("u.d"),
@@ -200,8 +199,7 @@ fn unpacked_port_grammar_stays_out_of_verilog() {
             None,
         )
         .and_then(|unit| unit.compile(Some("top")))
-        .err()
-        .expect("Verilog array port accepted")
+        .expect_err("Verilog array port accepted")
         .to_string();
     assert!(error.contains("unpacked dimensions"), "{error}");
 }

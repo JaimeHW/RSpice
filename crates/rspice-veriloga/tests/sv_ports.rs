@@ -84,8 +84,7 @@ fn verilog_primitive_output_on_a_variable_is_a_language_error() {
                 None,
             )
             .and_then(|unit| unit.compile(Some("top")))
-            .err()
-            .expect("a variable cannot be driven by this Verilog construct")
+            .expect_err("a variable cannot be driven by this Verilog construct")
             .to_string();
         assert!(
             !error.to_ascii_lowercase().contains("unsupported")
