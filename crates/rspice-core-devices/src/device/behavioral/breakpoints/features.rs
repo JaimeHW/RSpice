@@ -490,6 +490,31 @@ impl EventSchedule<'_> {
         self.jump_boundaries(expr, candidates.events.into_keys(), context, false)
     }
 
+    /// An affine clock changes rounded value at integers, or at half
+    /// integers for round-to-nearest. The VM decides which side owns the tie.
+    fn rounding_boundaries(
+        &mut self,
+        expr: &Expr,
+        input: &Expr,
+        function: Function,
+        context: &Context<'_>,
+    ) -> Result<(), BehavioralBreakpointError> {
+        let Some((rate, offset)) = affine_time_coordinate(input, context) else {
+            return Ok(());
+        };
+        let mut candidates = EventSchedule {
+            events: BTreeMap::new(),
+            ..*self
+        };
+        let phase = if function == Function::Round {
+            0.5
+        } else {
+            0.0
+        };
+        candidates.periodic_coordinate(rate, offset, phase, 1.0, false, 0.0)?;
+        self.jump_boundaries(expr, candidates.events.into_keys(), context, false)
+    }
+
     fn polar_corners(
         &mut self,
         expr: &Expr,
@@ -565,21 +590,28 @@ impl EventSchedule<'_> {
                 if left_value == right_value {
                     continue;
                 }
+                // Usually the analytic root and its immediate neighbour
+                // already bracket the VM jump. Test that before bisecting.
+                let mut probe = if left == root {
+                    left.next_up()
+                } else {
+                    right.next_down()
+                };
                 while right.to_bits() - left.to_bits() > 1 {
                     self.poll()?;
-                    let midpoint =
-                        Value::from_bits(left.to_bits() + (right.to_bits() - left.to_bits()) / 2);
-                    let value = evaluate(midpoint)?;
+                    let value = evaluate(probe)?;
                     if !value.is_finite() {
                         return Err(BehavioralBreakpointError::Invalid(
                             "a switching expression is non-finite",
                         ));
                     }
                     if project(value) == left_value {
-                        left = midpoint;
+                        left = probe;
                     } else {
-                        right = midpoint;
+                        right = probe;
                     }
+                    probe =
+                        Value::from_bits(left.to_bits() + (right.to_bits() - left.to_bits()) / 2);
                 }
                 // An instantaneous seam uses the initial BE interval. A
                 // finite equality plateau after time zero has a distinct
@@ -611,6 +643,11 @@ impl EventSchedule<'_> {
             return Ok(());
         }
         if let Some(clock) = TimeCoordinate::from_expr(expr, context) {
+            // A remainder can cross the comparison level on its ramp
+            // and again when it resets. The two can be arbitrarily close.
+            if clock.modulus.is_some() && target != clock.shift {
+                clock.visit(clock.shift, self)?;
+            }
             return clock.visit(target, self);
         }
         match expr {
@@ -861,9 +898,14 @@ impl EventSchedule<'_> {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Pow => {
                     self.level_as(smooth, expr, 0.0, context)?;
                 }
+                BinaryOp::Mod => self.level(expr, 0.0, context)?,
                 _ => {}
             },
             Expr::Function { func, args } => match (func, args.as_slice()) {
+                (Function::Floor | Function::Ceil | Function::Trunc | Function::Round, [input]) => {
+                    self.rounding_boundaries(expr, input, *func, context)?;
+                }
+                (Function::Mod, [_, _]) => self.level(expr, 0.0, context)?,
                 (Function::Pow | Function::Pwr | Function::Pwrs, [input, exponent])
                     if constant_value(exponent, context) == Some(0.0) =>
                 {

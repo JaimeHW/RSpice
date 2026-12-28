@@ -169,3 +169,46 @@ fn a_corner_among_the_samples_of_a_formula_still_restarts() {
         );
     }
 }
+
+#[test]
+fn periodic_formula_clocks_keep_both_edges_of_each_short_pulse() {
+    // Ten 10 ns pulses into 1 nF with a one-second leakage time.
+    // A comparison crosses once on the ramp and once at the remainder reset.
+    for (gate, offset) in [
+        ("if(mod(time+50u,100u)<10n,1,0)", 0.0),
+        ("if((-time-50u)%100u > -10n,1,0)", 0.0),
+        ("if((time+50u)%100u > 99.99u,1,0)", -10e-9),
+        ("floor(1e4*time+.5)-floor(1e4*time+.4999)", 0.0),
+        ("ceil(-1e4*time-.4999)-ceil(-1e4*time-.5)", 0.0),
+        ("trunc(-1e4*time-.4999)-trunc(-1e4*time-.5)", 0.0),
+        ("round(1e4*time)-round(1e4*time-.0001)", 0.0),
+    ] {
+        let net = Netlist::parse(&format!(
+            "* clock\nB1 0 out I=1m*({gate})\nR1 out 0 1G\nC1 out 0 1n\n.tran 0 1m\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let trace = engine.run_tran(&net, 1e-3, 1e-3 / 1024.).unwrap();
+        let mut expected = 0.0;
+        for cycle in 0..10 {
+            let start = 50e-6 + offset + f64::from(cycle) * 100e-6;
+            for edge in [start, start + 10e-9] {
+                assert!(
+                    trace.time.iter().any(|t| (t - edge).abs() < 1e-15),
+                    "{gate}: {edge}"
+                );
+            }
+            expected += -1e6 * (-10e-9_f64).exp_m1() * (start + 10e-9 - 1e-3).exp();
+        }
+        let last = trace
+            .try_voltage_waveform_named("out")
+            .unwrap()
+            .last()
+            .unwrap();
+        assert!(
+            (last - expected).abs() < 1e-5,
+            "{gate}: {last} V, expected {expected} V"
+        );
+        assert_eq!(engine.convergence_quality().force_accepted_points, 0);
+    }
+}
