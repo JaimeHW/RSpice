@@ -9,6 +9,7 @@
 //! the dialog never offers a marker the canvas could not produce.
 
 use crate::session::{MarkerEditDraft, MarkerSelector, ResultViewerState, TypedEntry};
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::{
     AnalysisPresentationKey, CrossingLevel, FeatureSize, MarkerKind, MarkerOffset,
     WaveformPresentationKey,
@@ -17,7 +18,6 @@ use rspice_ui_kit::plot::{SampleInterpolation, fmt_column_reading, fmt_si_signif
 use rspice_ui_kit::widgets::{CommandForm, DialogChoice, FormRows};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
-use super::cursor_table::parse_typed_x;
 use super::cursor_values::{marker_position, offset_position};
 use super::{ReadoutPolicy, StripModel, StripTrace, anchor_key, cursor_interpolation};
 
@@ -153,7 +153,7 @@ fn typed_value(entry: &TypedEntry, seeded_from: f64, unit: &str) -> Option<f64> 
     if entry.text.trim() == entry.seed.trim() {
         Some(seeded_from)
     } else {
-        parse_typed_x(&entry.text, unit)
+        FieldUnit::new(unit).read(&entry.text).ok()
     }
 }
 

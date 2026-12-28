@@ -1379,6 +1379,21 @@ fn the_active_pane_section_speaks_for_the_strip_drawn_against_a_signal() {
         "X holds 0.5 to 1.5 V of V(in)"
     );
     assert_eq!(strip(&window).y_view, Some((0.0, 1.0)), "Y holds 0 to 1 V");
+    // An interval that cannot be used stays in the field, with the reason
+    // under it, until it is mended.
+    typed(&mut window, "Y range", "1 \u{2026} 0");
+    let nodes = window.settled_frames();
+    assert_eq!(value(&nodes, "Y range").as_deref(), Some("1 \u{2026} 0"));
+    let reason = "The range has to start below its end.";
+    let said = |nodes: &Nodes| {
+        nodes
+            .iter()
+            .any(|(_, node)| node.label() == Some(reason) || node.value() == Some(reason))
+    };
+    assert!(said(&nodes));
+    assert_eq!(strip(&window).y_view, Some((0.0, 1.0)));
+    typed(&mut window, "Y range", "0 \u{2026} 1");
+    assert!(!said(&window.settled_frames()));
     assert_eq!(
         rspice_results_ui::waves::stack::shared_x_view(
             &window.app.state.results.results.session,

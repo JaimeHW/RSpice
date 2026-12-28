@@ -15,7 +15,7 @@ use crate::workbench::documents::result_document::analysis_evidence_failure;
 use crate::workbench::documents::result_document::manifest::active_manifest;
 use crate::workbench::documents::result_document::operational_state::RunMark;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
-use rspice_results_ui::session::PaneAxis;
+use rspice_results_ui::session::{AxisRangeDraft, PaneAxis};
 
 use super::super::super::design_system::{
     WorkbenchIcon, property_row, property_row_input_action, property_row_problem,
@@ -509,17 +509,12 @@ fn axis_limit_row(
     let committed = current
         .map(|range| format_axis_range(range, unit))
         .unwrap_or_default();
-    let mut text = match state.results.session.axis_limit_draft.as_ref() {
-        Some((draft_viewer, draft_axis, text))
-            if *draft_viewer == viewer && *draft_axis == axis =>
-        {
-            text.clone()
-        }
-        _ => committed.clone(),
-    };
-
-    let parsed = parse_axis_range(&text, unit);
-    let invalid = !text.trim().is_empty() && parsed.is_none();
+    let key = (viewer, axis);
+    let draft = state.results.session.axis_range_drafts.get(&key);
+    let invalid = draft.is_some_and(|draft| {
+        !draft.text.trim().is_empty() && parse_axis_range(&draft.text, unit).is_err()
+    });
+    let mut text = draft.map_or_else(|| committed.clone(), |draft| draft.text.clone());
     // A field too narrow for the interval shows it to fewer digits at rest,
     // never cut through its own ellipsis; a draft shows as typed.
     let shorter = current
@@ -540,30 +535,46 @@ fn axis_limit_row(
         &shorter,
     );
 
+    let drafts = &mut state.results.session.axis_range_drafts;
     if edit.changed() {
-        state.results.session.axis_limit_draft = Some((viewer, axis, text.clone()));
+        let (text, over) = (text.clone(), committed.clone());
+        drafts.insert(key, AxisRangeDraft { text, over });
     }
     // Commit on Enter or on leaving the field, never per keystroke: "1.2" is
     // a legal prefix of "1.2m" and three orders of magnitude away from it.
-    if edit.lost_focus() {
-        let tokens = Tokens::get(ui.ctx());
-        if text == committed {
-            // The field shows the interval to six significant digits. Read
-            // back unedited, that would pin an autofitting axis, or nudge a
-            // pinned one, by the rounding alone.
-            state.results.session.axis_limit_draft = None;
-        } else if text.trim().is_empty() {
-            set_active_axis_range(&tokens, state, axis, None);
-            state.results.session.axis_limit_draft = None;
-        } else if let Some(range) = parse_axis_range(&text, unit) {
-            set_active_axis_range(&tokens, state, axis, Some(range));
-            state.results.session.axis_limit_draft = None;
+    if edit.has_focus() {
+        if let Some(draft) = drafts.get_mut(&key) {
+            draft.over.clone_from(&committed);
+        }
+    } else if let Some(draft) = drafts.get(&key) {
+        let escaped = edit.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape));
+        // The field shows the interval to six significant digits. Read back
+        // unedited, that would pin an autofitting axis, or nudge a pinned
+        // one, by the rounding alone.
+        let dropped = escaped || text.trim() == committed.trim() || draft.over != committed;
+        let typed = if text.trim().is_empty() {
+            Ok(None)
+        } else {
+            parse_axis_range(&text, unit).map(Some)
+        };
+        match typed {
+            Err(reason) if !dropped => {
+                crate::workbench::design_system::field_refusal(ui, Some(&reason));
+            }
+            typed => {
+                drafts.remove(&key);
+                if let Ok(range) = typed
+                    && !dropped
+                {
+                    set_active_axis_range(&Tokens::get(ui.ctx()), state, axis, range);
+                }
+            }
         }
     }
     if reset.clicked() {
         let tokens = Tokens::get(ui.ctx());
         set_active_axis_range(&tokens, state, axis, None);
-        state.results.session.axis_limit_draft = None;
+        state.results.session.axis_range_drafts.remove(&key);
     }
 }
 

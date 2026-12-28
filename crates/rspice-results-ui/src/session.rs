@@ -489,8 +489,17 @@ pub struct ExprEditor {
     pub want_focus: bool,
 }
 
+/// An interval typed over the one an axis field showed as `over`. Once the
+/// keyboard has left the field, it goes when that interval changes by another
+/// hand.
+#[derive(Debug, Clone)]
+pub struct AxisRangeDraft {
+    pub text: String,
+    pub over: String,
+}
+
 /// Which axis an explicit range applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PaneAxis {
     X,
     Y,
@@ -1340,12 +1349,13 @@ pub struct ResultViewerState {
     pub op_selected: Option<crate::op_inspector::OpSelection>,
     /// The other run's operating point the OP sheet compares with. Transient.
     pub op_compare: Option<crate::op_inspector::OpCompare>,
-    /// The axis-limit field being typed, if any.
+    /// The intervals being typed into a sheet's axis fields, and those that
+    /// were not taken.
     ///
     /// Editing is transactional like the marker dialog: the pinned interval
     /// only moves on commit, so a half-typed bound never rescales the plot
     /// under the reader's hands. Transient.
-    pub axis_limit_draft: Option<(ResultViewer, PaneAxis, String)>,
+    pub axis_range_drafts: HashMap<(ResultViewer, PaneAxis), AxisRangeDraft>,
     /// Optimizer candidate whose retained cost and variables the inspector
     /// reports. Transient.
     pub selected_optimization: Option<OptimizationSelection>,

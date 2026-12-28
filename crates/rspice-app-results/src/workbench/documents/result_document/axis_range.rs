@@ -15,12 +15,12 @@
 //! of itself, so `1 kHz` never reads as zero under `1 GHz`. The field commits
 //! only text the reader edited, so the rounding never moves an axis.
 //!
-//! The digits are the app's own engineering formatter and parser; this module
-//! only chooses the precision and carries the unit.
+//! The digits are the app's own engineering formatter, read back as every
+//! field on the sheets reads its value; this module only chooses the
+//! precision and carries the unit.
 
-use crate::quantity::engineering::{
-    EngineeringPrecision, format_engineering_value_with, parse_engineering_value,
-};
+use crate::quantity::engineering::{EngineeringPrecision, format_engineering_value_with};
+use rspice_results::number_format::typed::FieldUnit;
 
 /// Whether a value in `unit` is written as it stands, never on a prefix: a
 /// level in decibels, an angle, a percentage, or a density that already
@@ -209,75 +209,29 @@ fn shared_decade_range(
     })
 }
 
-/// Read an interval typed as `min … max`, in engineering notation, with or
-/// without the axis unit.
+/// Read an interval typed as `min … max`, by the rule of every field on the
+/// sheets, with or without the axis unit.
 ///
-/// Accepts the ellipsis [`format_axis_range`] writes, plus `..`, a comma or
+/// Accepts the ellipsis [`format_axis_range`] writes, plus dots, a comma or
 /// plain space, so a value pasted from a datasheet or a netlist parses without
-/// reformatting, and the typographic minus the axis ticks are drawn with. A
-/// unit word after a number belongs to that number: `0 … 1 ms` is zero to one
-/// millisecond. Each end is read as itself: `0.88 … 4.12k` starts at 0.88,
-/// as a reader reads it, so the field writes every end with its own decade.
-/// A reversed or degenerate
-/// interval is refused rather than silently sorted: on a log axis the two are
-/// not the same request.
-pub(crate) fn parse_axis_range(text: &str, unit: &str) -> Option<(f64, f64)> {
-    let cleaned = text
-        .replace('\u{2212}', "-")
+/// reformatting. A unit word after a number belongs to that number:
+/// `0 … 1 ms` is zero to one millisecond. Each end is read as itself:
+/// `0.88 … 4.12k` starts at 0.88, as a reader reads it, so the field writes
+/// every end with its own decade. A reversed or degenerate interval is
+/// refused rather than silently sorted: on a log axis the two are not the
+/// same request.
+///
+/// # Errors
+/// Why the text is not such an interval, in a sentence for the reader.
+pub(crate) fn parse_axis_range(text: &str, unit: &str) -> Result<(f64, f64), String> {
+    let apart = text
         .replace('\u{2026}', " ")
-        .replace("..", " ")
-        .replace(',', " ");
-    let mut values: Vec<String> = Vec::with_capacity(2);
-    for token in cleaned.split_whitespace() {
-        let starts_a_number = token
-            .chars()
-            .next()
-            .is_some_and(|first| first.is_ascii_digit() || matches!(first, '-' | '+' | '.'));
-        match values.last_mut() {
-            Some(previous) if !starts_a_number => {
-                previous.push(' ');
-                previous.push_str(token);
-            }
-            _ => values.push(token.to_owned()),
-        }
-    }
-    let [minimum, maximum] = values.as_slice() else {
-        return None;
-    };
-    let minimum = parse_axis_value(minimum, unit)?;
-    let maximum = parse_axis_value(maximum, unit)?;
-    (minimum.is_finite() && maximum.is_finite() && maximum > minimum).then_some((minimum, maximum))
-}
-
-/// One end of an interval: its number, then its decade and the axis unit.
-///
-/// The unit is stripped before the engineering parser sees the text, so a
-/// unit that is also a scale letter or not a word at all — `K`, `F`, `°`,
-/// `nV/√Hz` — is read as the unit it is rather than as a decade or a refusal.
-///
-/// With a unit the decade letters are SI's, so an `M` before it is mega, as
-/// the field writes `1 MHz` and as Spectre reads it; `m` stays milli. A bare
-/// number keeps the SPICE reading.
-fn parse_axis_value(text: &str, unit: &str) -> Option<f64> {
-    let text = text.trim();
-    if unit.is_empty() {
-        return parse_engineering_value(text).ok();
-    }
-    let number = text.strip_suffix(unit).unwrap_or(text).trim_end();
-    // The decades under femto, which a density in a squared unit reaches
-    // and the engineering reader has no letter for.
-    for (letter, scale) in [('a', 1.0e-18), ('z', 1.0e-21), ('y', 1.0e-24)] {
-        if let Some(mantissa) = number.strip_suffix(letter)
-            && let Ok(value) = mantissa.trim_end().parse::<f64>()
-        {
-            return Some(value * scale);
-        }
-    }
-    match number.strip_suffix('M') {
-        Some(mantissa) if !mantissa.ends_with(char::is_alphabetic) => {
-            parse_engineering_value(&format!("{}Meg", mantissa.trim_end())).ok()
-        }
-        _ => parse_engineering_value(number).ok(),
+        .replace("...", " ")
+        .replace("..", " ");
+    match FieldUnit::new(unit).read_list(&apart)?[..] {
+        [minimum, maximum] if minimum < maximum => Ok((minimum, maximum)),
+        [_, _] => Err("The range has to start below its end.".to_owned()),
+        _ => Err("Type the two ends of the range, with a space between them.".to_owned()),
     }
 }
 
@@ -310,9 +264,8 @@ impl AxisValue {
             let mantissa = spice.trim_end_matches(char::is_alphabetic);
             return Self {
                 mantissa: mantissa.to_owned(),
-                // The parser folds `µ` back to `u`. Before a unit `Meg` is
-                // SI's `M`; on a bare number it stays, because a lone `M` is
-                // milli to every SPICE reader.
+                // Before a unit `Meg` is SI's `M`; on a bare number it stays,
+                // because a lone `M` is milli in a netlist.
                 prefix: match &spice[mantissa.len()..] {
                     "u" => "\u{b5}".to_owned(),
                     "Meg" if !unit.is_empty() => "M".to_owned(),
@@ -393,7 +346,11 @@ fn decade_of(value: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_axis_range, parse_axis_range, shorter_axis_ranges};
+    use super::{format_axis_range, shorter_axis_ranges};
+
+    fn parse_axis_range(text: &str, unit: &str) -> Option<(f64, f64)> {
+        super::parse_axis_range(text, unit).ok()
+    }
 
     /// A pole-zero plane's range read `−1.763 ……763Meg` in a field a few
     /// pixels too narrow: the field cut the interval through its own
@@ -514,6 +471,13 @@ mod tests {
         assert_eq!(
             parse_axis_range("\u{2212}0.5 \u{2026} 0.25 dB", "dB"),
             Some((-0.5, 0.25))
+        );
+        // The level of a current's spectrum has a number inside its unit.
+        let unit = "dB re 1 A rms";
+        let range = (-100.0, -50.0);
+        assert_eq!(
+            parse_axis_range(&format_axis_range(range, unit), unit),
+            Some(range)
         );
     }
 

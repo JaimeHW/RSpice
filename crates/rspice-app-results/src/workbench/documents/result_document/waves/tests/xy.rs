@@ -687,18 +687,22 @@ fn a_typed_span_reads_as_an_interval_inside_the_record() {
     let record = (0.0, 1.0e-3);
     assert_eq!(
         typed_span("250u \u{2026} 750 \u{b5}s", "s", record),
-        Some(Some((250.0e-6, 750.0e-6)))
+        Ok(Some((250.0e-6, 750.0e-6)))
     );
     assert_eq!(
         typed_span("0 .. 0.5ms", "s", record),
-        Some(Some((0.0, 0.5e-3)))
+        Ok(Some((0.0, 0.5e-3)))
     );
     // Past the record's ends is the record's end; the whole record is none.
-    assert_eq!(typed_span("-1 \u{2026} 2", "s", record), Some(None));
-    assert_eq!(typed_span("0 \u{2026} 1 ms", "s", record), Some(None));
-    assert_eq!(typed_span("  ", "s", record), Some(None));
-    assert_eq!(typed_span("600u \u{2026} 400u", "s", record), None);
-    assert_eq!(typed_span("later", "s", record), None);
+    assert_eq!(typed_span("-1 \u{2026} 2", "s", record), Ok(None));
+    assert_eq!(typed_span("0 \u{2026} 1 ms", "s", record), Ok(None));
+    assert_eq!(typed_span("  ", "s", record), Ok(None));
+    assert!(typed_span("600u \u{2026} 400u", "s", record).is_err());
+    assert!(typed_span("later", "s", record).is_err());
+    assert_eq!(
+        typed_span("2 \u{2026} 3", "s", record).unwrap_err(),
+        "The record runs over 0 \u{2026} 1 ms."
+    );
 }
 
 /// The text painted inside `rect`: what a box on the bar reads.

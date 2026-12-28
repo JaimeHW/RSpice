@@ -23,6 +23,7 @@ use super::readout::{
 use super::{StripModel, StripTrace, anchor_key};
 use crate::session::{HorizontalCursors, MarkerSelector, ReadingColumnId, ResultViewerState};
 use egui::Ui;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::{
     AnalysisPresentationKey, MarkerKind, WavePanePresentationKey, WaveformPresentationKey,
 };
@@ -571,49 +572,6 @@ fn lane_table_rows(
         .collect()
 }
 
-/// Read a typed X: a number with an SI prefix, as the table prints it
-/// ("10 ns", "1.5 MHz", "2.2u"), the axis' unit allowed after it. `M` is
-/// mega and `m` milli, as printed; `meg` is mega too.
-pub fn parse_typed_x(text: &str, unit: &str) -> Option<f64> {
-    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
-    let split =
-        text.char_indices()
-            .find(|&(index, c)| {
-                !(c.is_ascii_digit()
-                    || c == '.'
-                    || ((c == '-' || c == '+')
-                        && (index == 0 || matches!(text[..index].chars().last(), Some('e' | 'E')))))
-                    && !((c == 'e' || c == 'E')
-                        && text[index + 1..].chars().next().is_some_and(|next| {
-                            next.is_ascii_digit() || next == '-' || next == '+'
-                        }))
-            })
-            .map_or(text.len(), |(index, _)| index);
-    let number: f64 = text[..split].parse().ok()?;
-    let suffix = &text[split..];
-    let scale = if suffix.is_empty() || suffix == unit {
-        1.0
-    } else if suffix.to_ascii_lowercase().starts_with("meg") {
-        1e6
-    } else {
-        match suffix.chars().next()? {
-            'f' => 1e-15,
-            'p' => 1e-12,
-            'n' => 1e-9,
-            'u' | '\u{00b5}' | '\u{03bc}' => 1e-6,
-            'm' => 1e-3,
-            'k' | 'K' => 1e3,
-            'M' => 1e6,
-            'G' => 1e9,
-            'T' => 1e12,
-            _ if suffix.chars().all(char::is_alphabetic) => 1.0,
-            _ => return None,
-        }
-    };
-    let value = number * scale;
-    value.is_finite().then_some(value)
-}
-
 /// The retained sample of `model`'s trace `anchor` nearest `x`, or of its
 /// first visible trace when the column rides none.
 pub fn nearest_sample_x(
@@ -960,6 +918,8 @@ struct XDraft {
     text: String,
     seed: String,
     focus: bool,
+    /// The text that was not taken, and why.
+    refused: Option<(String, String)>,
 }
 
 fn x_draft_id() -> egui::Id {
@@ -1052,6 +1012,10 @@ fn paint_table(
     let mut draft = ui
         .data(|data| data.get_temp::<XDraft>(x_draft_id()))
         .filter(|draft| draft.table == index);
+    let refusal = draft.as_ref().and_then(|draft| {
+        let (text, reason) = draft.refused.as_ref()?;
+        (*text == draft.text).then(|| reason.clone())
+    });
     let editor = draft.as_mut().map(|draft| CellEditor {
         row: 0,
         column: draft.column + LEAD_COLUMNS,
@@ -1063,6 +1027,7 @@ fn paint_table(
         .groups(&groups)
         .freeze(LEAD_COLUMNS)
         .editing(editor)
+        .editor_refusal(refusal.as_deref())
         .show(ui, |row| rows[row].clone());
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
 
@@ -1072,13 +1037,15 @@ fn paint_table(
         && open.text.trim() != open.seed.trim()
         && let Some(reading) = table.columns.get(open.column)
     {
-        let unit = &source.models[reading.model].x_unit;
-        match parse_typed_x(&open.text, unit) {
-            Some(x) => move_column(state, source, reading, x, requests),
+        // The X is read in the unit the table prints it in.
+        let unit = FieldUnit::shown(&source.models[reading.model].x_unit, source.quantity_policy);
+        match unit.read(&open.text) {
+            Ok(x) => move_column(state, source, reading, x, requests),
             // An entry that does not read stays open to be put right.
-            None => {
+            Err(reason) => {
                 draft = Some(XDraft {
                     focus: true,
+                    refused: Some((open.text.clone(), reason)),
                     ..open
                 });
             }
@@ -1101,6 +1068,7 @@ fn paint_table(
             text: seed.clone(),
             seed,
             focus: true,
+            refused: None,
         });
     }
     ui.data_mut(|data| match draft {
@@ -1524,21 +1492,6 @@ fn paint_horizontal(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_typed_x_reads_as_the_table_prints_it() {
-        assert_eq!(parse_typed_x("10 ns", "s"), Some(10.0e-9));
-        assert_eq!(parse_typed_x("1.5 MHz", "Hz"), Some(1.5e6));
-        assert_eq!(parse_typed_x("2 mHz", "Hz"), Some(2.0e-3));
-        assert_eq!(parse_typed_x("2.2u", "s"), Some(2.2e-6));
-        assert_eq!(parse_typed_x("3 \u{00b5}s", "s"), Some(3.0e-6));
-        assert_eq!(parse_typed_x("1meg", "Hz"), Some(1.0e6));
-        assert_eq!(parse_typed_x("4 s", "s"), Some(4.0));
-        assert_eq!(parse_typed_x("-1.25e-3", "V"), Some(-1.25e-3));
-        assert_eq!(parse_typed_x("12", ""), Some(12.0));
-        assert_eq!(parse_typed_x("ten", "s"), None);
-        assert_eq!(parse_typed_x("", "s"), None);
-    }
 
     /// A stored axis of `rows` rows, `value(row)` each, made as they are
     /// read, counting the rows read.
