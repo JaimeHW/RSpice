@@ -15,11 +15,21 @@ pub struct ProjectReferenceTransaction {
     pub after: BTreeMap<String, Schematic>,
     pub references: ReferenceChanges,
     pub prepared_references: PreparedReferences,
-    /// Documents whose probe expressions changed during preparation.
-    pub probe_documents: Vec<String>,
+    /// Documents whose probes or expressions changed during preparation.
+    pub follower_documents: Vec<String>,
     /// The instance paths the edit moves under the simulation root, each as
     /// it was and as it becomes: what a test's names follow.
     pub simulation_paths: PathMappings,
+}
+
+/// Where the edited drawings of a reference transaction come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReferenceEdit {
+    /// A new edit, whose expressions may still name a part inside a cell by
+    /// the name it had.
+    New,
+    /// A step of the history, whose drawings already name what they read.
+    History,
 }
 
 impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
@@ -30,6 +40,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
         &self,
         mut before: BTreeMap<String, Schematic>,
         mut after: BTreeMap<String, Schematic>,
+        edit: ReferenceEdit,
     ) -> Result<ProjectReferenceTransaction, String> {
         if !before.keys().eq(after.keys()) {
             return Err("Reference edit documents do not match their original sources.".to_owned());
@@ -122,7 +133,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
         // A probe belongs to its document's recorded occurrence, even while a
         // different document is active. Rooted unopened buffers use their own
         // local instance namespace.
-        let mut probe_documents = Vec::new();
+        let mut follower_documents = Vec::new();
         for (key, source) in &projected {
             let root = reference_document_root(self.workspace, key)?;
             let Some(mappings) = probe_roots.get(&root.key().to_ascii_lowercase()) else {
@@ -136,7 +147,35 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
                     .entry(key.clone())
                     .or_insert_with(|| (*source).clone());
                 probes.apply_to(candidate);
-                probe_documents.push(key.clone());
+                follower_documents.push(key.clone());
+            }
+        }
+        if !before.is_empty() {
+            for (key, source) in &projected {
+                let edited = after.get(key);
+                if edited.is_some() && edit == ReferenceEdit::History {
+                    continue;
+                }
+                let current = edited.unwrap_or(source);
+                if !current.expressions_read_inside_a_cell() {
+                    continue;
+                }
+                let sheet = reference_from_key(key)?;
+                let resolution = self.resolve_for_reference(&sheet, None)?;
+                let mappings =
+                    hierarchy_reference_paths(&sheet, &resolution, &before, &after, true)?;
+                let Some(expressions) = current.prepare_expression_reference_update(&mappings)?
+                else {
+                    continue;
+                };
+                before
+                    .entry(key.clone())
+                    .or_insert_with(|| (*source).clone());
+                let candidate = after
+                    .entry(key.clone())
+                    .or_insert_with(|| (*source).clone());
+                expressions.apply_to(candidate);
+                follower_documents.push(key.clone());
             }
         }
         for schematic in after.values_mut() {
@@ -156,7 +195,7 @@ impl<S: ProjectionSources, F: HierarchySourceFiles> ProjectHierarchy<'_, S, F> {
             after,
             references,
             prepared_references,
-            probe_documents,
+            follower_documents,
             simulation_paths,
         })
     }

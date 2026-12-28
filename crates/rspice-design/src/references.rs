@@ -13,6 +13,8 @@ pub use changes::{CheckedConfigurationReferences, DesignReferenceChanges};
 
 mod probe_rewrite;
 pub use probe_rewrite::remap_instance_probes_many;
+mod written_names;
+pub use written_names::{WrittenNames, reads_inside_a_cell, remap_written_paths};
 
 pub type PathMappings = Vec<(InstancePath, InstancePath)>;
 

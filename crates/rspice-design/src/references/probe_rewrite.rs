@@ -1,28 +1,34 @@
 //! Lossless instance-path edits in V/I calls and terminal-current probes. Arithmetic, function
 //! arguments, quoted text outside probes, and unrelated node names stay authored.
 
+use std::ops::Range;
+
 use super::{InstancePath, ProbeTarget};
 
-/// Apply a simultaneous identity map once to each original probe argument.
-/// Destinations already include ancestor edits; longest-prefix matching keeps
-/// a child rename from being lost when its parent is renamed in the same edit.
-pub fn remap_instance_probes_many(
-    expression: &str,
-    mappings: &[(InstancePath, InstancePath)],
-) -> Result<Option<String>, String> {
-    if let Some((device, _)) = rspice_vocabulary::raw_probe::device_trace_probe(expression) {
-        return Ok(remap_argument(device, mappings, true)?.map(|replacement| {
-            let start = expression.len() - expression.trim_start().len() + 1;
-            format!(
-                "{}{}{}",
-                &expression[..start],
-                replacement,
-                &expression[start + device.len()..]
-            )
-        }));
-    }
+/// What the arguments of a probe call name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProbeCall {
+    /// `V(...)`: nodes.
+    Voltage,
+    /// `I(...)`: a device.
+    Current,
+}
+
+/// The probe calls of an expression.
+#[derive(Debug, Default)]
+pub(super) struct ProbeCalls {
+    /// Each argument, without the spaces and the quotes around it.
+    pub(super) arguments: Vec<(ProbeCall, Range<usize>)>,
+    /// From its name on, each call whose arguments cannot be told: one that
+    /// never closes, or that holds another call.
+    pub(super) unread: Vec<Range<usize>>,
+}
+
+/// Every `V(...)` and `I(...)` call of `expression`. A quoted name outside a
+/// call is no probe.
+pub(super) fn probe_calls(expression: &str) -> ProbeCalls {
+    let mut found = ProbeCalls::default();
     let mut chars = expression.char_indices().peekable();
-    let mut edits = Vec::new();
     while let Some((start, character)) = chars.next() {
         if character == '"' {
             // A quoted signal/alias is not an executable probe call.
@@ -46,10 +52,11 @@ pub fn remap_instance_probes_many(
             end = offset + character.len_utf8();
             chars.next();
         }
-        let name = &expression[start..end];
-        if !name.eq_ignore_ascii_case("v") && !name.eq_ignore_ascii_case("i") {
-            continue;
-        }
+        let call = match &expression[start..end] {
+            name if name.eq_ignore_ascii_case("v") => ProbeCall::Voltage,
+            name if name.eq_ignore_ascii_case("i") => ProbeCall::Current,
+            _ => continue,
+        };
         while chars.peek().is_some_and(|(_, c)| c.is_whitespace()) {
             chars.next();
         }
@@ -60,6 +67,7 @@ pub fn remap_instance_probes_many(
         let mut argument_start = open + 1;
         let mut quoted = false;
         let mut escaped = false;
+        let mut closed = false;
         for (offset, character) in chars.by_ref() {
             if escaped {
                 escaped = false;
@@ -72,15 +80,12 @@ pub fn remap_instance_probes_many(
             if character == '"' {
                 quoted = !quoted;
             } else if !quoted && matches!(character, ',' | ')') {
-                if let Some(replacement) = remap_argument(
-                    &expression[argument_start..offset],
-                    mappings,
-                    name.eq_ignore_ascii_case("i"),
-                )? {
-                    edits.push((argument_start..offset, replacement));
-                }
+                found
+                    .arguments
+                    .push((call, bare(expression, argument_start..offset)));
                 argument_start = offset + 1;
                 if character == ')' {
+                    closed = true;
                     break;
                 }
             } else if !quoted && character == '(' {
@@ -88,33 +93,68 @@ pub fn remap_instance_probes_many(
                 break;
             }
         }
+        if !closed {
+            found.unread.push(start..expression.len());
+        }
     }
+    found
+}
+
+/// `range` of `text` without the spaces and then the quotes around it.
+fn bare(text: &str, range: Range<usize>) -> Range<usize> {
+    let argument = &text[range.clone()];
+    let start = range.start + argument.len() - argument.trim_start().len();
+    let trimmed = argument.trim();
+    let quoted = trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2;
+    let edge = usize::from(quoted);
+    start + edge..start + trimmed.len() - edge
+}
+
+/// `text` with each of `edits`, in order, in the place of its range; `None`
+/// where there are none.
+pub(super) fn spliced(text: &str, edits: Vec<(Range<usize>, String)>) -> Option<String> {
     if edits.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let mut result = String::with_capacity(expression.len());
+    let mut result = String::with_capacity(text.len());
     let mut copied = 0;
     for (range, replacement) in edits {
-        result.push_str(&expression[copied..range.start]);
+        result.push_str(&text[copied..range.start]);
         result.push_str(&replacement);
         copied = range.end;
     }
-    result.push_str(&expression[copied..]);
-    Ok(Some(result))
+    result.push_str(&text[copied..]);
+    Some(result)
+}
+
+/// Apply a simultaneous identity map once to each original probe argument.
+/// Destinations already include ancestor edits; longest-prefix matching keeps
+/// a child rename from being lost when its parent is renamed in the same edit.
+pub fn remap_instance_probes_many(
+    expression: &str,
+    mappings: &[(InstancePath, InstancePath)],
+) -> Result<Option<String>, String> {
+    if let Some((device, _)) = rspice_vocabulary::raw_probe::device_trace_probe(expression) {
+        let start = expression.len() - expression.trim_start().len() + 1;
+        let edit = remap_argument(device, mappings, true)?
+            .map(|replacement| (start..start + device.len(), replacement));
+        return Ok(spliced(expression, edit.into_iter().collect()));
+    }
+    let mut edits = Vec::new();
+    for (call, range) in probe_calls(expression).arguments {
+        let current = call == ProbeCall::Current;
+        if let Some(replacement) = remap_argument(&expression[range.clone()], mappings, current)? {
+            edits.push((range, replacement));
+        }
+    }
+    Ok(spliced(expression, edits))
 }
 
 fn remap_argument(
-    argument: &str,
+    raw: &str,
     mappings: &[(InstancePath, InstancePath)],
     current: bool,
 ) -> Result<Option<String>, String> {
-    let trimmed = argument.trim();
-    let quoted = trimmed.starts_with('"') && trimmed.ends_with('"') && trimmed.len() >= 2;
-    let raw = if quoted {
-        &trimmed[1..trimmed.len() - 1]
-    } else {
-        trimmed
-    };
     let Ok(target) = ProbeTarget::parse(raw) else {
         return Ok(None);
     };
@@ -164,16 +204,7 @@ fn remap_argument(
         return Ok(None);
     };
     let moved = moved.to_string();
-    if moved == raw {
-        return Ok(None);
-    }
-    let leading = argument.len() - argument.trim_start().len() + usize::from(quoted);
-    let trailing = argument.len() - argument.trim_end().len() + usize::from(quoted);
-    Ok(Some(format!(
-        "{}{moved}{}",
-        &argument[..leading],
-        &argument[argument.len() - trailing..]
-    )))
+    Ok((moved != raw).then_some(moved))
 }
 
 #[cfg(test)]

@@ -390,6 +390,63 @@ fn a_rename_on_the_schematic_carries_the_tests_names_in_one_undo() {
     assert_eq!(noise_names(&app).1, "VS", "Redo carries the names again");
 }
 
+/// A part renamed inside a block is renamed in the expressions above that
+/// read it, in the same step: Undo takes the name back there too, and Redo
+/// gives it again.
+#[test]
+fn a_rename_inside_a_block_carries_the_expressions_that_read_it() {
+    use rspice_app_state::state::{Component, ComponentType, Point};
+    let mut app = rc_in_a_block();
+    let root = app
+        .state
+        .model
+        .workspace
+        .content
+        .simulation_root_reference()
+        .key();
+    let reader = Component::new(900, ComponentType::BehavioralSource, Point::new(900, 900))
+        .with_name_value("B1", "V=I(X1.R1)*1k+V(X1.out)");
+    app.state
+        .model
+        .workspace
+        .content
+        .schematic_buffers
+        .get_mut(&root)
+        .expect("the root is behind the block")
+        .document_mut_for_test()
+        .components
+        .push(reader);
+    let read = |app: &RSpiceApp| {
+        let root = &app.state.model.workspace.content.schematic_buffers[&root];
+        let parts = &root.document().components;
+        let reader = parts.iter().find(|part| part.name == "B1");
+        reader.expect("the root holds B1").value.clone()
+    };
+    let resistor = app
+        .state
+        .model
+        .schematic
+        .document()
+        .components
+        .iter()
+        .find(|component| component.name == "R1")
+        .cloned()
+        .expect("the block holds R1");
+    app.state
+        .model
+        .rename_component_transaction(&resistor, "R7".to_owned())
+        .expect("the resistor is renamed");
+    assert_eq!(read(&app), "V=I(X1.R7)*1k+V(X1.out)");
+    app.state
+        .undo_project_design()
+        .expect("the rename is undone");
+    assert_eq!(read(&app), "V=I(X1.R1)*1k+V(X1.out)");
+    app.state
+        .redo_project_design()
+        .expect("the rename is redone");
+    assert_eq!(read(&app), "V=I(X1.R7)*1k+V(X1.out)");
+}
+
 /// A rename made with one test open carries the names the other tests give
 /// as well: a second test's noise output follows the block. One Undo, made
 /// with the second test open, takes the name back in both.

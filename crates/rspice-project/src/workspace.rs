@@ -36,7 +36,7 @@ pub use hierarchy::ProjectHierarchy;
 pub use library_parts::LibraryImage;
 pub use operations::StagedSheetMembership;
 pub use reference_changes::{PreparedReferences, ReferenceChanges};
-pub use reference_preparation::{ProjectReferenceTransaction, reference_from_key};
+pub use reference_preparation::{ProjectReferenceTransaction, ReferenceEdit, reference_from_key};
 pub const MAX_PROJECT_VISUALIZATION_DOCUMENTS: usize = 1_024;
 pub const MAX_PROJECT_HARDCOPY_SOURCE_SETS: usize = 64;
 

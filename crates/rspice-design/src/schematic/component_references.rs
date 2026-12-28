@@ -1,9 +1,13 @@
-//! Structural instance references when a selection is replicated.
+//! Structural instance references when a selection is replicated, and the
+//! names its expressions read.
 //!
 //! Names are allocated for the whole replica before its references change.
 //! A target outside the copied selection keeps its authored reference.
 
 use std::collections::HashMap;
+
+use crate::parameters::{decode_parameter_value, parameter_entries, set_parameter_value};
+use crate::references::WrittenNames;
 
 use super::{
     component::{CardRole, Component, WrittenCard, written_cards},
@@ -17,14 +21,23 @@ pub struct PreparedCopyReferences {
     card_names: HashMap<String, Option<usize>>,
     winding_aliases: HashMap<String, Option<usize>>,
     parameters: Vec<Option<HashMap<String, String>>>,
+    /// The cards the sources write, as their expressions name them: the
+    /// source of each and its place among that source's cards. Empty when no
+    /// source evaluates a probe.
+    cards: HashMap<String, Option<(usize, usize)>>,
 }
 
 impl PreparedCopyReferences {
     pub fn new(sources: &[Component]) -> Result<Self, String> {
-        Self::for_operation(sources, "copy")
+        Self::for_operation(sources, "copy", |_| true)
     }
 
-    fn for_operation(sources: &[Component], operation: &str) -> Result<Self, String> {
+    /// `renamed` says which sources get another name.
+    fn for_operation(
+        sources: &[Component],
+        operation: &str,
+        renamed: impl Fn(usize) -> bool,
+    ) -> Result<Self, String> {
         let mut card_names = HashMap::new();
         let mut winding_aliases = HashMap::new();
         for (index, source) in sources.iter().enumerate() {
@@ -43,7 +56,9 @@ impl PreparedCopyReferences {
             card_names,
             winding_aliases,
             parameters: Vec::new(),
+            cards: HashMap::new(),
         };
+        prepared.read_expressions(sources, operation, renamed)?;
         let mut parameters = Vec::with_capacity(sources.len());
         for source in sources {
             if reference_keys(source.kind).is_empty() {
@@ -75,6 +90,49 @@ impl PreparedCopyReferences {
         }
         prepared.parameters = parameters;
         Ok(prepared)
+    }
+
+    /// List the cards the expressions of `sources` can name, and refuse an
+    /// expression that names a renamed one in a way that cannot be read.
+    fn read_expressions(
+        &mut self,
+        sources: &[Component],
+        operation: &str,
+        renamed: impl Fn(usize) -> bool,
+    ) -> Result<(), String> {
+        let probing = sources.iter().filter(|source| probes(source));
+        let probing = probing.collect::<Vec<_>>();
+        if probing.is_empty() {
+            return Ok(());
+        }
+        let written = written_cards(sources);
+        let mut names = WrittenNames::default();
+        for (index, source) in sources.iter().enumerate() {
+            for (place, card) in written.get(&source.id).into_iter().flatten().enumerate() {
+                insert_alias(&mut self.cards, &card.name, (index, place));
+                if renamed(index) {
+                    names.rename_element(&card.name, &card.name);
+                }
+            }
+        }
+        for source in probing {
+            let refused = |why: String| format!("Cannot {operation} {}: {why}", source.name);
+            let mut unread = None;
+            rewrite_expressions(&mut source.clone(), |expression| {
+                if unread.is_none() {
+                    unread = names.unread_in(expression).map(str::to_owned);
+                }
+                None
+            })
+            .map_err(refused)?;
+            if let Some(call) = unread {
+                return Err(refused(format!(
+                    "\u{201c}{call}\u{201d} in its expression cannot be read, so the name in it \
+                     cannot follow. Correct the expression first."
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn aliases(&self, owner: ComponentType) -> &HashMap<String, Option<usize>> {
@@ -118,7 +176,99 @@ impl PreparedCopyReferences {
                 copy.params = format_replacement_parameters(&parameters);
             }
         }
+        if self.cards.is_empty() {
+            return;
+        }
+        let written = written_cards(copies);
+        let mut renamed = WrittenNames::default();
+        for (name, card) in &self.cards {
+            if let Some((index, place)) = *card
+                && selected(index)
+                && let Some(card) = written
+                    .get(&copies[index].id)
+                    .and_then(|cards| cards.get(place))
+            {
+                renamed.rename_element(name, &card.name);
+            }
+        }
+        for copy in copies.iter_mut().filter(|copy| probes(copy)) {
+            rewrite_expressions(copy, |expression| renamed.carried_into(expression))
+                .expect("the expressions were read when the edit was prepared");
+        }
     }
+}
+
+/// Whether `component` evaluates an expression that may read a voltage or a
+/// current by name.
+fn probes(component: &Component) -> bool {
+    let call = |text: &str| {
+        text.match_indices('(')
+            .any(|(at, _)| text[..at].trim_end().ends_with(['v', 'V', 'i', 'I']))
+    };
+    call(&component.value) || call(&component.params)
+}
+
+/// Rewrite every expression `component` evaluates: its value, and each of its
+/// parameters but the ones that name a part.
+pub(super) fn rewrite_expressions(
+    component: &mut Component,
+    mut rewrite: impl FnMut(&str) -> Option<String>,
+) -> Result<(), String> {
+    if let Some(value) = rewrite(&component.value) {
+        component.value = value;
+    }
+    if !component.params.contains('(') {
+        return Ok(());
+    }
+    let mut params = component.params.clone();
+    for entry in parameter_entries(&component.params) {
+        let entry = entry?;
+        let names_a_part = reference_keys(component.kind)
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case(entry.key));
+        if !names_a_part
+            && let Some(value) = entry.value
+            && let Some(rewritten) = rewrite(&decode_parameter_value(value))
+        {
+            params = set_parameter_value(&params, entry.key, &rewritten)?;
+        }
+    }
+    component.params = params;
+    Ok(())
+}
+
+/// The components of a sheet after the parts inside the cells it places move
+/// as `paths` says; `None` when no expression of the sheet reads one.
+pub(super) fn follow_inner_renames(
+    components: &[Component],
+    paths: &crate::references::PathMappings,
+) -> Result<Option<Vec<Component>>, String> {
+    let mut followed = components.to_vec();
+    for component in followed.iter_mut().filter(|component| probes(component)) {
+        let name = component.name.clone();
+        rewrite_expressions(component, |expression| {
+            crate::references::remap_written_paths(expression, paths)
+        })
+        .map_err(|why| format!("Cannot rename a part {name} reads: {why}"))?;
+    }
+    Ok((followed != components).then_some(followed))
+}
+
+/// Whether an expression on the sheet of `components` reads a name inside a
+/// cell it places.
+pub(super) fn reads_inside_a_cell(components: &[Component]) -> bool {
+    components
+        .iter()
+        .filter(|component| probes(component))
+        .any(|component| {
+            let mut inside = false;
+            // A setting that cannot be read names nothing that could follow.
+            let _ = rewrite_expressions(&mut component.clone(), |expression| {
+                inside |= crate::references::reads_inside_a_cell(expression);
+                None
+            });
+            inside
+        })
 }
 
 /// Prepare the complete local component/reference edit without publishing
@@ -252,7 +402,9 @@ fn prepare_component_edits<'a>(
             )
         })
         .collect();
-    let references = PreparedCopyReferences::for_operation(&components, "rename")?;
+    let references = PreparedCopyReferences::for_operation(&components, "rename", |index| {
+        renamed.contains(&index)
+    })?;
     for (index, name) in names {
         components[index].name = name;
     }
@@ -332,7 +484,11 @@ pub fn resolve_instance_reference<'a>(
     }
 }
 
-fn insert_alias(aliases: &mut HashMap<String, Option<usize>>, name: &str, index: usize) {
+fn insert_alias<T: Copy + PartialEq>(
+    aliases: &mut HashMap<String, Option<T>>,
+    name: &str,
+    index: T,
+) {
     if !name.is_empty() {
         aliases
             .entry(name.to_ascii_lowercase())
@@ -395,6 +551,95 @@ mod tests {
         let mut candidate = part.clone();
         candidate.kind = to;
         prepare_component_edit(&document, &part, candidate)
+    }
+
+    /// A drawing that reads its sources by name in a behavioural source, a
+    /// switch's control and a parameter: V1 and `sense`, which the deck
+    /// writes `Vsense`, and the cell instance `amp`, written `Xamp`.
+    fn reading() -> SchematicDocument {
+        let part = |id, kind, name: &str, value: &str, params: &str| {
+            let mut part = Component::new(id, kind, Point::origin()).with_name_value(name, value);
+            part.params = params.to_owned();
+            part
+        };
+        let mut document = SchematicDocument::default();
+        document.components = vec![
+            part(
+                1,
+                ComponentType::BehavioralSource,
+                "B1",
+                "V=I(V1)*2-I(Vsense)+V(xamp.V1)",
+                "tc1=\"1m * I(V1)\"",
+            ),
+            part(2, ComponentType::GenericSwitch, "S1", "V(a,V1)-I( v1 )", ""),
+            part(3, ComponentType::VoltageSource, "V1", "5", ""),
+            part(4, ComponentType::VoltageSource, "sense", "0", ""),
+            part(5, ComponentType::CellInstance, "amp", "", ""),
+        ];
+        document
+    }
+
+    fn texts(components: &[Component]) -> [String; 3] {
+        [
+            components[0].value.clone(),
+            components[0].params.clone(),
+            components[1].value.clone(),
+        ]
+    }
+
+    /// Two sources trade names and every expression goes on reading the
+    /// source it read; a node called V1 stays that node.
+    #[test]
+    fn expressions_follow_the_parts_they_read_through_a_swap() {
+        let names = [(3, "Vsense"), (4, "V1"), (5, "buf")]
+            .map(|(id, name)| (id, name.to_owned()))
+            .into();
+        let renamed = prepare_component_renames(&reading(), &names).expect("the names are free");
+        assert_eq!(
+            texts(&renamed),
+            [
+                "V=I(Vsense)*2-I(V1)+V(Xbuf.V1)",
+                "tc1=\"1m * I(Vsense)\"",
+                "V(a,V1)-I( Vsense )",
+            ]
+        );
+    }
+
+    /// A copy reads the copies of what was copied with it, and what was not
+    /// copied as the original does.
+    #[test]
+    fn a_copy_reads_the_sources_copied_with_it() {
+        let sources = reading().components[..3].to_vec();
+        let references = PreparedCopyReferences::new(&sources).expect("the names can be told");
+        let mut copies = sources;
+        for (copy, name) in copies.iter_mut().zip(["B2", "S2", "V2"]) {
+            copy.name = name.to_owned();
+        }
+        references.apply(&mut copies);
+        assert_eq!(
+            texts(&copies),
+            [
+                "V=I(V2)*2-I(Vsense)+V(xamp.V1)",
+                "tc1=\"1m * I(V2)\"",
+                "V(a,V1)-I( V2 )",
+            ]
+        );
+    }
+
+    /// An expression whose probe never closes is named before anything is
+    /// renamed, when it holds the name and only then.
+    #[test]
+    fn an_expression_that_cannot_be_read_stops_the_rename_it_would_miss() {
+        let mut document = reading();
+        document.components[1].value = "2*I(V1".to_owned();
+        let rename =
+            |id, name: &str| prepare_component_renames(&document, &[(id, name.to_owned())].into());
+        assert_eq!(
+            rename(3, "V9").expect_err("the switch reads V1"),
+            "Cannot rename S1: \u{201c}I(V1\u{201d} in its expression cannot be read, so the \
+             name in it cannot follow. Correct the expression first."
+        );
+        rename(4, "V9").expect("the switch does not read it");
     }
 
     #[test]

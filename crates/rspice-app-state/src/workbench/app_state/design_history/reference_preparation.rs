@@ -1,6 +1,7 @@
 //! Prepare reference edits across configured occurrences and buffered documents.
 
 use super::*;
+use crate::state::workspace::ReferenceEdit;
 pub(super) use crate::state::workspace::reference_from_key;
 
 pub(super) struct PreparedReferenceHistory {
@@ -58,7 +59,7 @@ impl Model {
             sources.insert(key.clone(), source.clone_editor());
             candidates.insert(key.clone(), candidate);
         }
-        self.prepare_schematic_reference_transaction(sources, candidates)
+        self.prepare_schematic_reference_transaction(sources, candidates, ReferenceEdit::History)
             .map(|transaction| transaction.into_history(forward))
     }
 
@@ -75,6 +76,7 @@ impl Model {
         &self,
         before: BTreeMap<String, SchematicState>,
         after: BTreeMap<String, SchematicState>,
+        edit: ReferenceEdit,
     ) -> Result<SchematicReferenceTransaction, String> {
         for (key, source) in &before {
             validate_reference_document(self, key, source.editor_ref())?;
@@ -85,6 +87,7 @@ impl Model {
             self.schematic.editor_ref(),
             before,
             after,
+            edit,
         )?;
         for (key, source) in &transaction.before {
             validate_reference_document(self, key, source.editor_ref())?;

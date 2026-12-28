@@ -32,6 +32,18 @@ impl PreparedProbeReferences {
     }
 }
 
+/// Expressions that follow parts renamed inside the cells their drawing
+/// places, for an upper project reference transaction.
+pub struct PreparedExpressionReferences {
+    components: Vec<Component>,
+}
+impl PreparedExpressionReferences {
+    pub fn apply_to(self, candidate: &mut Schematic) {
+        candidate.document.components = self.components;
+        candidate.invalidate_topology();
+    }
+}
+
 impl Schematic {
     /// Make `components` the drawing's parts. What was wired to a pin this
     /// moves is for the caller to carry; see
@@ -117,5 +129,18 @@ impl Schematic {
     ) -> Result<Option<PreparedProbeReferences>, String> {
         crate::references::remap_schematic_probes(&self.document.probes, mappings)
             .map(|probes| probes.map(|probes| PreparedProbeReferences { probes }))
+    }
+    /// Whether an expression of this drawing reads a name inside a cell it
+    /// places.
+    pub fn expressions_read_inside_a_cell(&self) -> bool {
+        reference_edit::reads_inside_a_cell(&self.document.components)
+    }
+    /// `mappings` are the paths an edit moves, each from this drawing down.
+    pub fn prepare_expression_reference_update(
+        &self,
+        mappings: &crate::references::PathMappings,
+    ) -> Result<Option<PreparedExpressionReferences>, String> {
+        reference_edit::follow_inner_renames(&self.document.components, mappings)
+            .map(|parts| parts.map(|components| PreparedExpressionReferences { components }))
     }
 }

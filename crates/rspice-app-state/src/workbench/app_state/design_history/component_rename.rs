@@ -6,7 +6,7 @@ use super::reference_preparation::{reference_from_key, validate_reference_docume
 use super::setup_rename::{RenamedSetup, SetupRename};
 use super::*;
 use crate::state::Component;
-use crate::state::workspace::PreparedReferences;
+use crate::state::workspace::{PreparedReferences, ReferenceEdit};
 use rspice_design::schematic::find_replace::Replacement;
 
 /// Only the Monte Carlo table's drawing edits join setup history in Simulate.
@@ -253,7 +253,8 @@ impl Model {
         description: &str,
         origin: Origin,
     ) -> Result<bool, String> {
-        let transaction = self.prepare_schematic_reference_transaction(before, after)?;
+        let transaction =
+            self.prepare_schematic_reference_transaction(before, after, ReferenceEdit::New)?;
         let setup = SetupRename::new(self, transaction.simulation_paths);
         let renamed_setup = setup
             .as_ref()

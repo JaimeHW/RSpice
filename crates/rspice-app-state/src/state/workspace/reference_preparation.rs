@@ -45,6 +45,7 @@ impl ProjectWorkspace {
         active_schematic: SchematicEditorRef<'_>,
         before: BTreeMap<String, SchematicState>,
         after: BTreeMap<String, SchematicState>,
+        edit: ReferenceEdit,
     ) -> Result<SchematicReferenceTransaction, String> {
         let mut before_sessions = BTreeMap::new();
         let before = before
@@ -66,9 +67,9 @@ impl ProjectWorkspace {
             .collect();
         let transaction = self
             .project_hierarchy(libraries, Some((active_reference, active_schematic)))
-            .prepare_reference_transaction(before, after)?;
+            .prepare_reference_transaction(before, after, edit)?;
         let projected = self.schematic_reference_sources(active_reference, active_schematic);
-        for key in &transaction.probe_documents {
+        for key in &transaction.follower_documents {
             after_sessions
                 .entry(key.clone())
                 .or_insert_with(|| projected[key].session.cloned().unwrap_or_default())
