@@ -4067,9 +4067,11 @@ impl ProcessLowerer<'_> {
                 continue;
             };
             let declaration = &self.locals[usize::from(local)];
-            if declaration.frame_array.is_some()
-                || (self.process.is_none() && declaration.array.is_some())
-            {
+            if declaration.frame_array.is_some() {
+                self.initialize_frame_array(block, name, init);
+                continue;
+            }
+            if self.process.is_none() && declaration.array.is_some() {
                 self.error("an array in a routine needs element assignments instead of a declaration initializer", init.span());
                 continue;
             }

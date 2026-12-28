@@ -691,6 +691,9 @@ pub(super) fn lower_routine(
                 continue;
             };
             lowerer.locals[id].slot = Some(frame_slots.len() as u32);
+            if let Some(array) = &mut lowerer.locals[id].frame_array {
+                array.whole_values = routine.language == crate::ast::SourceLanguage::SystemVerilog;
+            }
             extend_domains(
                 &mut two_state_slots,
                 frame_slots.len(),

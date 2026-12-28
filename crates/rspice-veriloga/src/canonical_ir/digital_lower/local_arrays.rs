@@ -6,6 +6,7 @@ use crate::array_values::initializer_elements;
 /// Shape retained until routine storage is chosen. Static arrays become
 /// digital signals once. Automatic arrays occupy contiguous activation slots.
 pub(super) struct RoutineArray {
+    pub whole_values: bool,
     pub layout: crate::array_index::UnpackedArrayLayout,
     pub dimensions: Vec<(i64, i64)>,
     pub bounds: VectorBounds,
@@ -14,6 +15,24 @@ pub(super) struct RoutineArray {
 impl ProcessLowerer<'_> {
     pub(super) fn array_value_type(&self, name: &str) -> Option<crate::array_values::ArrayType> {
         use crate::array_values::{ArrayType, ElementType};
+        if let Some(id) = self.frame_array(name) {
+            let local = &self.locals[usize::from(id)];
+            let frame = local.frame_array.as_ref()?;
+            if !frame.whole_values {
+                return None;
+            }
+            return Some(ArrayType {
+                layout: frame.layout.clone(),
+                element: if local.real {
+                    ElementType::Real
+                } else {
+                    ElementType::Integral {
+                        width: self.local_width(id),
+                        signed: local.signed,
+                    }
+                },
+            });
+        }
         if let Some(array) = self.array_declaration(name) {
             return Some(ArrayType {
                 layout: array.layout().ok()?,
@@ -59,21 +78,61 @@ impl ProcessLowerer<'_> {
         let DigitalLValue::Identifier { name, span } = &assign.target else {
             return None;
         };
-        self.array_declaration(name)?;
-        let array = self.array_value_type(name).expect("validated target array");
-        let elements = match crate::array_values::assignment_elements(
-            &assign.value,
+        if self.array_declaration(name).is_none()
+            && (self.process.is_some() || self.frame_array(name).is_none())
+        {
+            return None;
+        }
+        Some(self.lower_array_value(block, name, *span, &assign.value))
+    }
+
+    // A declaration initializer in an automatic subroutine is an assignment
+    // on each invocation. Reuse the same capture-before-write path as `a=b`.
+    pub(super) fn initialize_frame_array(
+        &mut self,
+        block: BlockId,
+        name: &str,
+        expression: &Expression,
+    ) {
+        match self.lower_array_value(block, name, expression.span(), expression) {
+            Ok((targets, values)) => {
+                for (target, value) in targets.iter().zip(values) {
+                    self.write(block, target, value, false);
+                }
+            }
+            Err(message) => self.error(message, expression.span()),
+        }
+    }
+
+    fn lower_array_value(
+        &mut self,
+        block: BlockId,
+        name: &str,
+        span: Span,
+        expression: &Expression,
+    ) -> Result<(Vec<DigitalLValue>, Vec<ValueId>), String> {
+        let array = self.array_value_type(name).ok_or_else(|| {
+            format!(
+                "whole-array assignment to `{name}` requires SystemVerilog automatic array storage"
+            )
+        })?;
+        if let Expression::Identifier(id) = expression
+            && self.two_state_name(name) != self.two_state_name(&id.name)
+        {
+            return Err(
+                "array copy requires equivalent two-state or four-state element types".into(),
+            );
+        }
+        let elements = crate::array_values::assignment_elements(
+            expression,
             &array,
             |name| self.array_value_type(name),
             |count| self.array_pattern_count(count),
-        ) {
-            Ok(elements) => elements,
-            Err(error) => return Some(Err(error)),
-        };
+        )?;
         let mut targets = Vec::with_capacity(elements.len());
         let mut values = Vec::with_capacity(elements.len());
         for (ordinal, element) in elements.into_iter().enumerate() {
-            let target = crate::array_values::digital_target(name, &array.layout, ordinal, *span);
+            let target = crate::array_values::digital_target(name, &array.layout, ordinal, span);
             let value = if self.lvalue_is_real(&target) {
                 self.real_expression(block, &element)
             } else {
@@ -83,7 +142,7 @@ impl ProcessLowerer<'_> {
             targets.push(target);
             values.push(value);
         }
-        Some(Ok((targets, values)))
+        Ok((targets, values))
     }
 
     fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
@@ -150,6 +209,7 @@ impl ProcessLowerer<'_> {
         let dimensions = if axes.len() > 1 { axes } else { Vec::new() };
         if self.process.is_none() {
             self.locals[usize::from(local)].frame_array = Some(Box::new(RoutineArray {
+                whole_values: false,
                 layout,
                 dimensions,
                 bounds: VectorBounds { msb, lsb },
@@ -192,6 +252,7 @@ impl ProcessLowerer<'_> {
         self.store_array(
             local,
             RoutineArray {
+                whole_values: false,
                 layout,
                 dimensions,
                 bounds: VectorBounds { msb, lsb },
@@ -212,6 +273,7 @@ impl ProcessLowerer<'_> {
             layout,
             dimensions,
             bounds: VectorBounds { msb, lsb },
+            ..
         } = shape;
         let span = self.locals[usize::from(local)].span;
         let len = layout.len() as u32;

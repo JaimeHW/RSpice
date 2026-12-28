@@ -3894,6 +3894,8 @@ pub(crate) type NamedArguments = std::collections::BTreeMap<u32, Box<[(SmolStr, 
 #[derive(Debug, Clone)]
 pub struct DigitalRoutine {
     pub kind: DigitalRoutineKind,
+    /// Keep the defining dialect when another module imports this routine.
+    pub(crate) language: SourceLanguage,
     /// A package function has one definition and one static store, even
     /// when multiple modules import it under different spellings.
     pub(crate) package_origin: Option<SmolStr>,
