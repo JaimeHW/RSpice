@@ -302,6 +302,35 @@ impl ExpTrain {
             .0
     }
 
+    /// At a possible jump, the adjacent instant on the side a published
+    /// sample omits. A preview can capture both limits without scanning.
+    #[doc(hidden)]
+    pub fn adjacent_jump_sample(&self, time: Value) -> Option<Value> {
+        if time <= 0.0 || !time.is_finite() {
+            return None;
+        }
+        match self.dialect {
+            ExpTrainDialect::Qspice => {
+                let active = self.advanced_playback(time);
+                let train = active.as_ref().unwrap_or(self);
+                (time > train.td1 && train.qspice_pulse(time, false).2 == time)
+                    .then(|| time.next_down())
+            }
+            ExpTrainDialect::Ltspice => {
+                let charged = self.td1 < 0.0 || self.td2 < 0.0;
+                let start = |grid: PulseGrid| {
+                    charged && grid.latest(time, self.ltspice_clocks()[0]) == Some(time)
+                };
+                let jumps = start(self.grid())
+                    || self
+                        .short_gap()
+                        .and_then(|gap| self.active_gap(time, true, gap))
+                        .is_some_and(|copies| copies.end == time || start(copies.grid));
+                jumps.then(|| time.next_up())
+            }
+        }
+    }
+
     /// Scale the levels, as a source multiplier does.
     pub(crate) fn scale_levels(&mut self, factor: Value) {
         self.v1 *= factor;

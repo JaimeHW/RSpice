@@ -842,10 +842,16 @@ fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
                 time: train.td1,
                 label: "TD1",
             });
-            guides.push(Guide {
-                time: train.td1 + train.period,
-                label: "TD1+PER",
-            });
+            // A negative LT delay precharges each pulse at its own
+            // period boundary. It does not advance the next start.
+            let lead = train.td1.max(train.first_edge());
+            let next = lead + train.period;
+            if train.period > 0.0 && train.recent_edges(next)[0] == Some(next) {
+                guides.push(Guide {
+                    time: next,
+                    label: if lead > train.td1 { "PER" } else { "TD1+PER" },
+                });
+            }
         }
         SourceSpec::Sin { delay, .. }
         | SourceSpec::Am { delay, .. }
@@ -994,7 +1000,12 @@ pub(super) fn breakpoints_between(
             let prepared = super::prepared(spec, timing);
             let train = prepared.exp_train().expect("EXP train");
             for time in train.edges_between(from, to) {
-                collector.corner(time);
+                if let Some(other) = train.adjacent_jump_sample(time) {
+                    collector.corner(time.min(other));
+                    collector.corner(time.max(other));
+                } else {
+                    collector.corner(time);
+                }
                 if collector.full() {
                     break;
                 }
@@ -1895,6 +1906,42 @@ mod tests {
             [1.0, 1.002, 6.0, 1.002 + 5.0],
         );
         assert!((evaluate_at(train, 1.002 + 5.0, automatic) + (-1.0_f64).exp_m1()).abs() < 1e-12);
+    }
+
+    #[test]
+    fn exp_train_preview_marks_both_sides_of_resets() {
+        let timing = timing(20.0);
+        let shape = |profile, args| {
+            let deck = rspice_core::netlist::Netlist::parse(&format!(
+                "train\n.options rspice_dialect={profile}\nV1 n 0 EXP(0 1 {args})\n.end"
+            ))
+            .unwrap();
+            let rspice_core::netlist::ElementKind::VoltageSource(spec) = &deck.elements[0].kind
+            else {
+                panic!("expected a source");
+            };
+            spec.clone()
+        };
+        let lt = shape("ltspice", "-1 1 1 1 5 2 8");
+        assert!(
+            guides(&lt, timing)
+                .iter()
+                .any(|g| g.time == 5.0 && g.label == "PER")
+        );
+        assert_eq!(
+            breakpoints_between(&lt, timing, 2.5, 5.5, 5).times,
+            [3.0, 3.0_f64.next_up(), 4.0, 5.0, 5.0_f64.next_up()]
+        );
+        let drop = shape("ltspice", "1 0.5 2 0.5 5 2 8");
+        assert_eq!(
+            breakpoints_between(&drop, timing, 4.5, 5.5, 2).times,
+            [5.0, 5.0_f64.next_up()]
+        );
+        let q = shape("qspice", "1 1 5 2 7");
+        assert_eq!(
+            breakpoints_between(&q, timing, 14.5, 15.5, 2).times,
+            [15.0_f64.next_down(), 15.0]
+        );
     }
 
     #[test]
