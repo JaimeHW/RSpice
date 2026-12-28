@@ -21,6 +21,7 @@ pub enum WorkingViewSource {
 
 impl WorkingViewSource {
     /// Whose working view draws `run`.
+    #[cfg(feature = "engine-evidence")]
     #[must_use]
     pub fn of<A>(run: &crate::run::SimulationRun<A>) -> Self {
         run.prepared_receipt()
