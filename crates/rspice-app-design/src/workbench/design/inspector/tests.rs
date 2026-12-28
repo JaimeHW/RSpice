@@ -9,6 +9,8 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 mod off_sheet_connectors;
 
 use super::*;
+#[cfg(test)]
+use crate::schematic::view::scene::device_engine_name;
 use crate::state::Point;
 #[cfg(test)]
 use crate::state::{

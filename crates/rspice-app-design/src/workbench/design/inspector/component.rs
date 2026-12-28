@@ -7,6 +7,7 @@
 //! rather than displayed as this component's state.
 
 use super::*;
+use crate::schematic::view::scene::device_engine_name;
 use crate::workbench::framework::command_registry::ids;
 pub use rspice_schematic_editor::component_properties::{
     SOURCE_FUNCTION, function_keyword, source_functions,
@@ -2503,19 +2504,6 @@ pub(super) fn operating_point_rows(
     rows
 }
 
-/// The engine's name for `component` at the occurrence being edited: the
-/// element the engine knows on the top sheet, the dotted instance path below
-/// it. The report names every device that way, so a bare name below the root
-/// would read the operating point of a different instance of the same master.
-pub(super) fn device_engine_name(model: &Model, component: &Component) -> Option<String> {
-    model
-        .workspace
-        .content
-        .occurrence_path()
-        .engine_name_for(&component.engine_element_name())
-        .ok()
-}
-
 /// The active run's operating point for `component`, when the run solved one
 /// for it. With none the section is absent.
 pub(super) fn operating_point(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component: &Component) {
@@ -2603,7 +2591,8 @@ pub fn component_checks(ui: &mut Ui, cx: &Cx<'_, DesignFeature>, component: &Com
     let findings = current_findings(cx.model, |violation| {
         violation_targets_component(violation, component)
     });
-    let soa = retained_component_soa(cx.model, &component.name);
+    let soa = device_engine_name(cx.model, component)
+        .and_then(|device| retained_component_soa(cx.model, &device));
     if findings.is_empty() && soa.is_none() {
         return;
     }
@@ -2649,12 +2638,9 @@ pub(super) fn violation_targets_component(violation: &DrcViolation, component: &
 }
 
 /// Resolve only current, source-attributed SOA evidence for the selected
-/// instance. A retained run from another project revision is deliberately
+/// instance, `device` as the engine names it. A retained run from another project revision is deliberately
 /// ignored; showing its margin beside a changed schematic would be unsafe.
-pub(super) fn retained_component_soa(
-    model: &Model,
-    component_name: &str,
-) -> Option<ComponentSoaDisplay> {
+pub(super) fn retained_component_soa(model: &Model, device: &str) -> Option<ComponentSoaDisplay> {
     let run = model.simulation.active_run()?;
     let receipt = run.prepared_receipt()?;
     if receipt.project_revision() != model.workspace.content.project.revision()
@@ -2673,7 +2659,7 @@ pub(super) fn retained_component_soa(
                 .checks
                 .soa
                 .iter()
-                .filter(|evaluation| evaluation.device_id.eq_ignore_ascii_case(component_name)),
+                .filter(|evaluation| evaluation.device_id.eq_ignore_ascii_case(device)),
         );
     }
 

@@ -1482,12 +1482,15 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
                 && object_is_on_active_sheet(state, component.id)
         })
     {
+        let Some(engine_name) = device_engine_name(state.model, component) else {
+            continue;
+        };
         let mut lines = Vec::new();
         if retained_currents
             && let Some(current) = dc_op.branch_currents.iter().find(|current| {
                 current.value.is_finite()
                     && wrapped_signal_name(&current.name, 'I')
-                        .is_some_and(|name| name.eq_ignore_ascii_case(&component.name))
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&engine_name))
             })
         {
             lines.push(format!(
@@ -1502,7 +1505,7 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
                     report
                         .entries
                         .iter()
-                        .find(|entry| entry.name.eq_ignore_ascii_case(&component.name))
+                        .find(|entry| entry.name.eq_ignore_ascii_case(&engine_name))
                 })
             })
             .flatten()
@@ -1513,7 +1516,7 @@ pub fn operating_point_annotations(state: &CanvasFacts<'_>) -> Vec<OperatingPoin
         // parameters, so the line the reader chose is the one the badge's
         // line limit never cuts.
         if back_annotation == SchematicBackAnnotationContent::VoltagesCurrentsAndPower
-            && let Some(power) = device_power(&dc_op, &component.name)
+            && let Some(power) = device_power(&dc_op, &engine_name)
         {
             lines.push(format!(
                 "{} = {}",
@@ -1549,15 +1552,31 @@ fn editor_net_is_highlighted(state: &CanvasFacts<'_>, net_name: &str) -> bool {
             .is_some_and(|name| name.eq_ignore_ascii_case(net_name))
 }
 
+/// The engine's name for `component` at the occurrence being edited: the
+/// element the engine knows on the top sheet, the dotted instance path below
+/// it. A run names every device that way, so a bare name below the root would
+/// read the values of the top sheet's device of that name, or of none.
+pub(crate) fn device_engine_name(
+    model: &Model,
+    component: &crate::state::Component,
+) -> Option<String> {
+    model
+        .workspace
+        .content
+        .occurrence_path()
+        .engine_name_for(&component.engine_element_name())
+        .ok()
+}
+
 fn device_power<'a>(
     dc_op: &'a crate::state::DcOpResult,
-    component_name: &str,
+    device: &str,
 ) -> Option<&'a crate::state::OperatingPointValue> {
     dc_op.power_dissipation.iter().find(|power| {
         power.value.is_finite()
             && wrapped_signal_name(&power.name, 'P')
                 .or_else(|| wrapped_signal_name(&power.name, 'W'))
-                .is_some_and(|name| name.eq_ignore_ascii_case(component_name))
+                .is_some_and(|name| name.eq_ignore_ascii_case(device))
     })
 }
 
@@ -2070,6 +2089,72 @@ pub mod tests {
             .expect("the power line is drawn");
         assert_eq!(power, identity + 1, "power follows the identity: {lines:?}");
         assert!(power < 4, "within the badge's four lines: {lines:?}");
+    }
+
+    /// A part inside a block shows what the run solved for it there, never
+    /// the values of the top sheet's part of the same name.
+    #[test]
+    fn a_part_inside_a_block_shows_its_own_values() {
+        use rspice_core::circuit::DeviceOpEntry;
+        use rspice_simulation::netlist_gen::{MasterCrossProbe, SheetNetGeometry};
+
+        let entry = |name: &str, id: f64| DeviceOpEntry {
+            name: name.to_owned(),
+            device_kind: "SOURCE",
+            region: None,
+            params: vec![("id", id)],
+            module: None,
+        };
+        let mut state = state_with_selected_device_op(entry("VBIAS", 2.0e-3));
+        state.design.schematic_visibility.back_annotation =
+            SchematicBackAnnotationContent::VoltagesCurrentsAndPower;
+        let master = CellViewRef::new("user", "amp", "schematic");
+        let topology = state.model.schematic.topology_version();
+        let top = state.model.workspace.content.active_view.clone();
+        let top_sheet = SheetNetGeometry {
+            point_to_net: HashMap::from([(Point::new(20, 10), "out".to_owned())]),
+            ..Default::default()
+        };
+        state.model.simulation.source.cross_probe.install(
+            top,
+            HashMap::from([(None, top_sheet)]),
+            topology,
+            vec![MasterCrossProbe {
+                reference: master.clone(),
+                sheets: HashMap::from([(None, Default::default())]),
+                topology_version: topology,
+            }],
+        );
+        let analysis = &mut state.model.simulation.retained.runs[0].analyses[0];
+        let power = |name: &str, value: f64| OperatingPointValue {
+            name: name.to_owned(),
+            value,
+            unit: "W".to_owned(),
+        };
+        analysis
+            .dc_op
+            .as_mut()
+            .expect("an operating point")
+            .power_dissipation = vec![power("P(vbias)", 2.5e-3), power("P(x1.vbias)", 7.5e-3)];
+        analysis
+            .device_op
+            .as_mut()
+            .expect("a device report")
+            .entries
+            .push(entry("X1.VBIAS", 6.0e-3));
+        state
+            .model
+            .workspace
+            .descend_into("X1".to_owned(), master, ViewType::Schematic);
+
+        let shown = operating_point_annotations(&canvas_facts(&state));
+        let [part] = shown.as_slice() else {
+            panic!("the block's part alone is annotated");
+        };
+        let lines = text(part);
+        assert!(lines.contains("P(x1.vbias) = 7.5 mW"), "{lines}");
+        assert!(lines.contains("X1.VBIAS"), "{lines}");
+        assert!(lines.contains("id=6mA"), "{lines}");
     }
 
     /// One prepared run that emitted `amp` at `/X1` and `/X2`.
