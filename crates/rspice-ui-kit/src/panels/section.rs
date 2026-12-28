@@ -114,9 +114,10 @@ pub fn section_header_words(ui: &mut Ui, title: &str, words: Option<&str>) {
 
 /// [`section_header_words`] whose words need a sentence to be read
 /// correctly, "All sheets" or "stale, rerun": `explanation` is the header's
-/// hover text in place of its own words.
-pub fn section_header_explained(ui: &mut Ui, title: &str, words: &str, explanation: &str) {
-    let _ = header(
+/// hover text in place of its own words. Returns the header's band, which a
+/// section with a control beside its title sets it in.
+pub fn section_header_explained(ui: &mut Ui, title: &str, words: &str, explanation: &str) -> Rect {
+    header_in(
         ui,
         Header {
             meta: Some(words),
@@ -124,7 +125,8 @@ pub fn section_header_explained(ui: &mut Ui, title: &str, words: &str, explanati
             explanation: Some(explanation),
             ..Header::titled(title)
         },
-    );
+    )
+    .0
 }
 
 /// [`section_header_words`] for a section a reader opens and closes: a fold
@@ -293,13 +295,18 @@ fn layout(
 /// Lay the header out on the panel rhythm, paint it, and return its action's
 /// response when it has one.
 fn header(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
-    before_header(ui);
-    let response = paint(ui, header);
-    after_header(ui);
-    response
+    header_in(ui, header).1
 }
 
-fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
+/// [`header`], with the band it took.
+fn header_in(ui: &mut Ui, header: Header<'_>) -> (Rect, Option<Response>) {
+    before_header(ui);
+    let painted = paint(ui, header);
+    after_header(ui);
+    painted
+}
+
+fn paint(ui: &mut Ui, header: Header<'_>) -> (Rect, Option<Response>) {
     let t = Tokens::get(ui.ctx());
     let title_font = theme::sans(tokens::FS_0, FontWeight::SemiBold);
     let meta_font = match header.meta_face {
@@ -412,7 +419,7 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
             galley,
             t.color.text_dim,
         );
-        return None;
+        return (rect, None);
     }
     if wraps {
         // Title over its metadata, both from the inset and centred as one
@@ -462,7 +469,7 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
                 t.color.text_faint,
             );
         }
-        return None;
+        return (rect, None);
     }
 
     let (title_region, trailing_region) = if header.action.is_some() {
@@ -547,11 +554,12 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, action.to_owned())
         });
-        return Some(if enabled {
+        let response = if enabled {
             response.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
             response
-        });
+        };
+        return (rect, Some(response));
     }
 
     let trailing_left = right - trailing_region;
@@ -580,7 +588,8 @@ fn paint(ui: &mut Ui, header: Header<'_>) -> Option<Response> {
     }
     if header.fold.is_some() {
         theme::paint_focus_ring(ui, &response, band.intersect(ui.clip_rect()));
-        return Some(response.on_hover_cursor(egui::CursorIcon::PointingHand));
+        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        return (rect, Some(response));
     }
-    None
+    (rect, None)
 }

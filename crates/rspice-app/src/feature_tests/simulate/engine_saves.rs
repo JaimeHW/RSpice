@@ -611,9 +611,6 @@ fn toleranced_ladder() -> (Engineer, String) {
 #[test]
 fn monte_carlo_keeps_a_draw_for_each_toleranced_placement() {
     let (mut e, name) = toleranced_ladder();
-    crate::feature_tests::desktop_review::capture(&mut e.replay.app, "monte-carlo-closed");
-    let title = "Part tolerances, Independent per placement";
-    e.press(title, egui::accesskit::Role::Heading);
     let shown = e.painted();
     assert!(shown.lines().any(|label| label == "Part"));
     for text in [
@@ -629,9 +626,7 @@ fn monte_carlo_keeps_a_draw_for_each_toleranced_placement() {
             "Missing {text} in the part tolerance table"
         );
     }
-    crate::feature_tests::desktop_review::capture(&mut e.replay.app, "monte-carlo-expanded");
-    e.press("Part tolerances", egui::accesskit::Role::Heading);
-    assert!(!e.painted().contains("/x2/R1"));
+    crate::feature_tests::desktop_review::capture(&mut e.replay.app, "monte-carlo");
     let solved = e.run();
     assert_eq!(executed_deck(&e, &solved).matches(".TOLERANCE ").count(), 2);
     let reopened = e.reopened();
@@ -690,7 +685,6 @@ fn monte_carlo_edits_shared_parts_in_one_step() {
     use egui::{Key, Modifiers, accesskit::Role};
     let (mut e, _) = toleranced_ladder();
     e.replay = e.replay.sized(egui::vec2(1400., 900.));
-    e.press("Part tolerances, Independent per placement", Role::Heading);
     e.press("Filter part tolerances", Role::Button);
     capture(&mut e.replay.app, "mc-filter");
     click_part(&mut e, "All parts", Modifiers::NONE);
@@ -729,7 +723,6 @@ fn monte_carlo_edit_form_validates_and_clears_a_shared_tolerance() {
     use egui::{Key, Modifiers, accesskit::Role};
     let (mut e, _) = toleranced_ladder();
     e.replay = e.replay.sized(egui::vec2(1400., 900.));
-    e.press("Part tolerances, Independent per placement", Role::Heading);
     click_part(&mut e, "Edit Tolerance: ±5%", Modifiers::NONE);
     assert!(e.painted().contains("Edit tolerance · /x1/R1"));
     e.press("Tolerance, %", Role::TextInput);

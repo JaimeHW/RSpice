@@ -13,7 +13,7 @@ use rspice_design::schematic::tolerance::{
 };
 use rspice_ui_kit::panels::{
     panel_inset, property_row_combo_labelled, property_row_input_with_hint_labelled,
-    section_header_folding,
+    section_header_explained,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, Weak};
@@ -28,7 +28,6 @@ const ID: &str = "workbench.simulate.run_set.tolerances";
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Parts {
-    open: bool,
     table: TableState,
     all: Option<bool>,
     query: String,
@@ -204,17 +203,9 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             "Choose Mismatch or Both to vary individual parts.",
         )
     };
-    let header = section_header_folding(ui, TITLE, (!page.open).then_some(summary), page.open)
-        .on_hover_text(hint);
-    if header.clicked() {
-        page.open = !page.open;
-        page.filtering = false;
-    }
-    if !page.open {
-        return;
-    }
+    let band = section_header_explained(ui, TITLE, summary, hint);
     let all = *page.all.get_or_insert_with(|| !index.has_configured());
-    heading_tools(ui, header.rect, page, all, summary);
+    heading_tools(ui, band, page, all, summary);
     let visible = page.window(&design, &index);
     if visible.is_empty() {
         let _ = page_kit::card_empty(
@@ -297,8 +288,8 @@ fn page_navigation(ui: &mut Ui, page: &mut Parts) {
     });
 }
 
-/// Keep the fold and the controls on one line. A closed header shows only
-/// the variation summary. On opening, the scope menu also holds the search.
+/// The section's scope menu, which also holds its search, on the title's
+/// line, and how the parts vary at its end.
 fn heading_tools(ui: &mut Ui, band: egui::Rect, page: &mut Parts, all: bool, summary: &str) {
     let label = if page.query.trim().is_empty() {
         if all {
@@ -310,21 +301,22 @@ fn heading_tools(ui: &mut Ui, band: egui::Rect, page: &mut Parts, all: bool, sum
         format!("“{}”", page.query.trim())
     };
     use rspice_ui_kit::{theme, tokens};
-    // The fold mark and its gap precede the title. Measure the title in the
-    // section's own face so font changes move the control along with it.
+    // Measure the title in the section's own face so font changes move the
+    // control along with it.
     let title = ui.painter().layout_no_wrap(
         TITLE.to_owned(),
         theme::sans(tokens::FS_0, theme::FontWeight::SemiBold),
         egui::Color32::PLACEHOLDER,
     );
-    let left = band.left() + panel_inset(ui) + 16. + title.size().x;
-    let right = band.right() - panel_inset(ui);
+    let left = band.left() + panel_inset(ui) + title.size().x;
     let t = tokens::Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, theme::FontWeight::SemiBold);
     let layout = |text: &str| {
         ui.painter()
             .layout_no_wrap(text.to_owned(), font.clone(), t.color.text)
     };
+    // Clear of the words at the band's end.
+    let right = band.right() - panel_inset(ui) - layout(summary).size().x;
     let width = (right - left - 32.).clamp(12., 154.);
     let shown = rspice_ui_kit::panels::elide_text(ui, &label, &font, width);
     let caption = layout(&shown);
@@ -361,14 +353,6 @@ fn heading_tools(ui: &mut Ui, band: egui::Rect, page: &mut Parts, all: bool, sum
     });
     ui.painter().galley(origin, caption, t.color.text);
     crate::ui::icons::Icon::ChevronDown.paint(ui.painter(), arrow, t.color.text_dim);
-    if summary == "Held nominal" {
-        let text = layout(summary);
-        let x = right - text.size().x;
-        if x > arrow.right() + 12. {
-            ui.painter()
-                .galley(egui::pos2(x, origin.y), text, t.color.text);
-        }
-    }
     if filter.clicked() {
         page.filtering = !page.filtering;
     }

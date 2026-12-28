@@ -487,7 +487,12 @@ fn statements(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, declared: &[Declare
             section_header_words(ui, name, Some("shipped rule set"));
         }
         Selected::Shipped(name, _) => {
-            section_header_explained(ui, name, "shipped rule set", "The set states no converter.")
+            let _ = section_header_explained(
+                ui,
+                name,
+                "shipped rule set",
+                "The set states no converter.",
+            );
         }
         Selected::Declared(blocks) if statements > 0 => match blocks.as_slice() {
             [block] => section_header_words(ui, &block.name, Some(&declared_place(block))),
@@ -497,23 +502,27 @@ fn statements(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, declared: &[Declare
                 Some(&format!("{} blocks", blocks.len())),
             ),
         },
-        Selected::Declared(_) => section_header_explained(
-            ui,
-            "Design default",
-            "none declared",
-            "Neither the design nor a bound library declares a connectrules block. An HDL port \
+        Selected::Declared(_) => {
+            let _ = section_header_explained(
+                ui,
+                "Design default",
+                "none declared",
+                "Neither the design nor a bound library declares a connectrules block. An HDL port \
              then converts with the rspice_builtin set, and a code model's digital port, such \
              as a converter's word, with ngspice's bridges. Choose run_rules or a shipped set \
              as the rule set to state the rules here.",
-        ),
-        Selected::Unknown(name) => section_header_explained(
-            ui,
-            name,
-            "not declared",
-            "No source the page reads declares it. The engine looks for it in every source \
+            );
+        }
+        Selected::Unknown(name) => {
+            let _ = section_header_explained(
+                ui,
+                name,
+                "not declared",
+                "No source the page reads declares it. The engine looks for it in every source \
              the run compiles, and if none declares it, the run is refused, naming the blocks \
              it found.",
-        ),
+            );
+        }
     }
     match selection {
         Selected::Run(block) => run_table(ui, cx, &block),

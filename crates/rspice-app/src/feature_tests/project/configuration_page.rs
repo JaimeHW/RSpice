@@ -527,7 +527,6 @@ fn monte_carlo_pages_a_million_resistors_and_finds_the_last() {
     for name in ["Simulate", "Setup", "Monte Carlo"] {
         replay.click(name, Role::MenuItem);
     }
-    replay.click("Part tolerances, Independent per placement", Role::Heading);
     capture(&mut replay.app, "mc-million");
     let current = |replay: &mut Replay| {
         replay
