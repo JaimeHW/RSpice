@@ -5,8 +5,11 @@
 //! hit reads as the text now and the text it becomes, and the tick in front
 //! of it says whether Replace changes it.
 
+use std::borrow::Cow;
+
 use egui::{Ui, vec2};
 use rspice_design::schematic::find_replace::{FindField, FindMatch};
+use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 use super::{DesignNavigatorSection, nav_row_indented_mono_response, navigator_section_header};
 use crate::ui::tokens::Tokens;
@@ -107,7 +110,8 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
     if total == 0 {
         return true;
     }
-    if let Some((document, hit)) = hit_rows(ui, &cx.state.find_replace, found, position) {
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    if let Some((document, hit)) = hit_rows(ui, &cx.state.find_replace, found, position, &policy) {
         match hit {
             Pick::Show(at) => {
                 let Some((_, found_hit)) = hits(found).nth(at) else {
@@ -149,6 +153,15 @@ enum Pick {
     Tick(crate::workbench::app::dialogs::find_replace::HitKey),
 }
 
+/// The text Replace writes for `found`: a value as the part's own field would
+/// write it, so `1M` shows as the `1Meg` it becomes.
+fn written<'a>(found: &'a FindMatch, policy: &QuantityPresentationPolicy) -> Cow<'a, str> {
+    match found.field {
+        FindField::Value | FindField::Parameter(_) => policy.deck_spelling(&found.after).into(),
+        _ => found.after.as_str().into(),
+    }
+}
+
 /// The hit rows, under a row naming each cell view where more than one has
 /// hits. Returns what a press asked for, with the cell view it is in.
 fn hit_rows(
@@ -156,6 +169,7 @@ fn hit_rows(
     form: &FindState,
     found: &[DocumentMatches],
     current: Option<usize>,
+    policy: &QuantityPresentationPolicy,
 ) -> Option<(DocumentMatches, Pick)> {
     let several = found.len() > 1;
     let total = hits(found).count();
@@ -187,7 +201,7 @@ fn hit_rows(
             let at = shown;
             shown += 1;
             let label = if form.replacing {
-                format!("{} \u{2192} {}", found.before, found.after)
+                format!("{} \u{2192} {}", found.before, written(found, policy))
             } else {
                 found.before.clone()
             };
