@@ -1468,3 +1468,25 @@ fn a_native_part_letters_the_pin_names_kicad_shows() {
     let texts = symbol_texts(symbol).into_iter().map(|(text, ..)| text);
     assert_eq!(texts.collect::<Vec<_>>(), ["A"]);
 }
+
+/// A hierarchical label is a port that stands off its point the way KiCad
+/// runs the label, not over what the label is wired to.
+#[test]
+fn a_hierarchical_label_is_a_port_on_the_side_kicad_draws_it() {
+    let sides = [
+        ("0", Point::new(10, 0)),
+        ("90", Point::new(0, -10)),
+        ("180", Point::new(-10, 0)),
+        ("270", Point::new(0, 10)),
+    ];
+    for (turn, side) in sides {
+        let imported = import(&schematic(&[format!(
+            r#"(hierarchical_label "in" (shape input) (at 50.8 50.8 {turn}) (effects (font (size 1.27 1.27))))"#
+        )]));
+        let port = &imported.document.components[0];
+        assert_eq!(port.kind, ComponentType::Port);
+        let at = sheet_point(50.8, 50.8);
+        assert_eq!(port.terminal_positions()[0].1, at, "turn {turn}");
+        assert_eq!(port.pos - at, side, "turn {turn}");
+    }
+}

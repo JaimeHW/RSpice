@@ -2538,7 +2538,16 @@ impl<'a> Builder<'a> {
                 self.document.components.push(ground);
             } else if let Some(direction) = flag.port {
                 ports += 1;
-                let mut port = Component::new(id, ComponentType::Port, at + Point::new(10, 0));
+                // The port stands off its point the way the drawing runs its
+                // name: to the right where the drawing does not say.
+                let mut port = Component::new(id, ComponentType::Port, Point::default());
+                port.rotation = match flag.facing.map(|run| (run.x.signum(), run.y.signum())) {
+                    Some((-1, _)) => Rotation::R180,
+                    Some((0, 1)) => Rotation::R90,
+                    Some((0, -1)) => Rotation::R270,
+                    _ => Rotation::R0,
+                };
+                port.pos = at - port.transform_point(Point::new(-10, 0));
                 port.name = format!("P{ports}");
                 port.value = flag.name.clone();
                 port.params = format!(

@@ -416,9 +416,13 @@ fn foreign_flag(label: &Label) -> Option<ForeignFlag> {
         }
         LabelKind::Directive => return None,
     };
-    // A global label runs from its point the way its turn says: right at
-    // 0°, up at 90°, left at 180°, down at 270°.
-    let facing = matches!(label.kind, LabelKind::Global(_)).then(|| match label.angle {
+    // A label in an outline runs from its point the way its turn says:
+    // right at 0°, up at 90°, left at 180°, down at 270°.
+    let outlined = matches!(
+        label.kind,
+        LabelKind::Global(_) | LabelKind::Hierarchical(_)
+    );
+    let facing = outlined.then(|| match label.angle {
         90 => ForeignPoint::new(0, -1),
         180 => ForeignPoint::new(-1, 0),
         270 => ForeignPoint::new(0, 1),
