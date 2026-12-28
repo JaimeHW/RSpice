@@ -110,19 +110,28 @@ pub(crate) struct PwlSnapshot<'a> {
 /// once. What [`VoltageSources::prepare_source_spec_with_dialect`] returns.
 #[derive(Debug, Clone)]
 pub struct PreparedSourceSpec<'a> {
-    spec: &'a crate::netlist::SourceSpec,
+    spec: std::borrow::Cow<'a, crate::netlist::SourceSpec>,
     context: TransientSourceContext,
     pwl: PwlRecord,
 }
 
 impl PreparedSourceSpec<'_> {
+    /// The train whose clocks and time constants the prepared source uses.
+    #[must_use]
+    pub fn exp_train(&self) -> Option<&crate::netlist::ExpTrain> {
+        match waveform_spec(&self.spec) {
+            crate::netlist::SourceSpec::ExpTrain(train) => Some(train),
+            _ => None,
+        }
+    }
+
     /// The source's value at `time`: what
     /// [`VoltageSources::evaluate_source_spec_at_time_with_dialect`] gives
     /// under the same transient.
     #[must_use]
     pub fn value_at(&self, time: Value) -> Value {
         VoltageSources::evaluate_source_at_time_with_context_and_pwl(
-            self.spec,
+            &self.spec,
             time,
             Some(self.context),
             self.pwl.snapshot(),
@@ -180,17 +189,60 @@ pub(crate) fn inline_pwl_points(spec: &crate::netlist::SourceSpec) -> Option<&[(
 }
 
 fn inline_pwl(spec: &crate::netlist::SourceSpec) -> Option<&crate::netlist::SourceSpec> {
+    let spec = waveform_spec(spec);
+    matches!(spec, crate::netlist::SourceSpec::Pwl { .. }).then_some(spec)
+}
+
+fn waveform_spec(spec: &crate::netlist::SourceSpec) -> &crate::netlist::SourceSpec {
     use crate::netlist::SourceSpec;
     match spec {
-        SourceSpec::Pwl { .. } => Some(spec),
         SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
-            inline_pwl(inner)
+            waveform_spec(inner)
         }
         SourceSpec::DcTransient { transient, .. }
         | SourceSpec::AcTransient { transient, .. }
-        | SourceSpec::DcAcTransient { transient, .. } => inline_pwl(transient),
-        _ => None,
+        | SourceSpec::DcAcTransient { transient, .. } => waveform_spec(transient),
+        _ => spec,
     }
+}
+
+fn prepare_exp_train(mut spec: &mut crate::netlist::SourceSpec, context: TransientSourceContext) {
+    use crate::netlist::SourceSpec;
+    while let SourceSpec::Distortion { inner, .. }
+    | SourceSpec::RfPort { inner, .. }
+    | SourceSpec::DcTransient {
+        transient: inner, ..
+    }
+    | SourceSpec::AcTransient {
+        transient: inner, ..
+    }
+    | SourceSpec::DcAcTransient {
+        transient: inner, ..
+    } = spec
+    {
+        spec = inner;
+    }
+    if let SourceSpec::ExpTrain(train) = spec
+        && train.needs_initial_step()
+    {
+        let step = context
+            .ltspice_exp_step
+            .unwrap_or_else(|| SourceTimeBasis::ltspice_step(context.tstep, context.tstop, None));
+        train.prepare_initial_step(step);
+    }
+}
+
+fn preview_spec(
+    spec: &crate::netlist::SourceSpec,
+    context: TransientSourceContext,
+) -> std::borrow::Cow<'_, crate::netlist::SourceSpec> {
+    let mut prepared = std::borrow::Cow::Borrowed(spec);
+    if let crate::netlist::SourceSpec::ExpTrain(train) = waveform_spec(spec)
+        && train.needs_initial_step()
+    {
+        prepare_exp_train(prepared.to_mut(), context);
+    }
+    prepared
 }
 
 /// Whether a PWL table's times never decrease. A NaN time is not ordered.
@@ -609,19 +661,21 @@ impl crate::circuit::CircuitData {
 
     pub(crate) fn needs_ltspice_exp_step(&self) -> bool {
         use crate::netlist::{ExpTimingRule, SourceSpec};
-        self.voltage_sources.source_specs.iter()
+        self.voltage_sources
+            .source_specs
+            .iter()
             .chain(&self.current_sources.source_specs)
             .flatten()
-            .any(|mut spec| {
-                while let SourceSpec::Distortion {inner, ..}
-                | SourceSpec::RfPort {inner, ..}
-                | SourceSpec::DcTransient {transient: inner, ..}
-                | SourceSpec::AcTransient {transient: inner, ..}
-                | SourceSpec::DcAcTransient {transient: inner, ..} = spec {
-                    spec = inner;
-                }
-                matches!(spec, SourceSpec::Exp { timing_rule: ExpTimingRule::Ltspice, tau1, td2, tau2, .. }
-                    if [*tau1, *td2, *tau2].iter().any(|v| v.is_nan() || *v == 0.0))
+            .any(|spec| match waveform_spec(spec) {
+                SourceSpec::Exp {
+                    timing_rule: ExpTimingRule::Ltspice,
+                    tau1,
+                    td2,
+                    tau2,
+                    ..
+                } => [*tau1, *td2, *tau2].iter().any(|v| v.is_nan() || *v == 0.0),
+                SourceSpec::ExpTrain(train) => train.needs_initial_step(),
+                _ => false,
             })
     }
 
@@ -778,15 +832,21 @@ macro_rules! shared_source_methods {
             } else {
                 1e99
             };
-            self.transient_context = Some(TransientSourceContext {
+            let context = TransientSourceContext {
                 tstep: step,
                 tstop: stop,
-                ltspice_exp_step,
+                ltspice_exp_step: ltspice_exp_step.or_else(|| {
+                    (tstep == 0.0).then(|| SourceTimeBasis::ltspice_step(tstep, stop, None))
+                }),
                 rules,
                 xyce_breakpoint_tolerance: (rules.dialect == crate::config::SpiceDialect::Xyce)
                     .then_some(0.0),
                 resource_limits,
-            });
+            };
+            for spec in self.source_specs.iter_mut().flatten() {
+                prepare_exp_train(spec, context);
+            }
+            self.transient_context = Some(context);
         }
 
         /// Publish Xyce's accepted-state breakpoint tolerance to source devices.
@@ -827,6 +887,11 @@ macro_rules! shared_source_methods {
             self.ac_phases[index] = ac_phase;
             self.pwl_records[index] = PwlRecord::new(source_spec.as_ref(), pwl_waveform);
             self.source_specs[index] = source_spec;
+            if let (Some(spec), Some(context)) =
+                (&mut self.source_specs[index], self.transient_context)
+            {
+                prepare_exp_train(spec, context);
+            }
             true
         }
 
@@ -1984,10 +2049,11 @@ impl VoltageSources {
         tstop: Value,
         rules: impl Into<crate::netlist::SourceRules>,
     ) -> Value {
+        let context = Self::stateless_preview_context(tstep, tstop, rules.into());
         Self::evaluate_source_at_time_with_context(
-            spec,
+            &preview_spec(spec, context),
             time,
-            Some(Self::stateless_preview_context(tstep, tstop, rules.into())),
+            Some(context),
         )
     }
 
@@ -2017,7 +2083,7 @@ impl VoltageSources {
         context.ltspice_exp_step =
             Some(SourceTimeBasis::ltspice_step(tstep, context.tstop, maximum));
         PreparedSourceSpec {
-            spec,
+            spec: preview_spec(spec, context),
             context,
             pwl: PwlRecord::new(Some(spec), loaded_pwl_file(spec, context.resource_limits)),
         }
@@ -3999,6 +4065,51 @@ mod tests {
             std::fs::rename(&moved, &path).expect("put the fixture back");
         }
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn ltspice_exp_train_reuses_the_card_when_the_step_changes() {
+        let netlist = crate::netlist::Netlist::parse(
+            "EXP train\n.options rspice_exp_repeat=ltspice\nI1 n 0 DC 0 AC 2 EXP(0 1 1n 0 0 0 5n 2 8n)\nR1 n 0 1k\n.end",
+        ).unwrap();
+        let mut circuit = crate::engine::Engine::default()
+            .build_circuit(&netlist)
+            .unwrap();
+        let sources = &mut circuit.current_sources;
+        let raw = sources.source_specs[0].as_ref().unwrap().clone();
+        let rules = crate::config::SpiceDialect::BestAvailable;
+        // LTspice 26.1.1, 2 ps after each onset. Zero TAU and TD2 all
+        // take the same initial step, including at the next burst.
+        for (written, step) in [(0.0, 2e-12), (0.5e-12, 0.5e-12), (0.0, 2e-12)] {
+            let prepared = VoltageSources::prepare_source_spec_with_max_step(
+                &raw,
+                written,
+                13e-9,
+                Some(2e-9),
+                rules,
+            );
+            let train = prepared.exp_train().unwrap();
+            assert_eq!(
+                [train.tau1, train.td2, train.tau2],
+                [step, 1e-9 + step, step]
+            );
+            sources.set_transient_context_with_dialect(step, 13e-6, rules);
+            let expected = (1.0 - 2e-12_f64 / step).exp() - (-2e-12_f64 / step).exp();
+            for time in [1.002e-9, 6.002e-9, 9.002e-9] {
+                for value in [
+                    prepared.value_at(time),
+                    sources.value_at_time(0, time),
+                    VoltageSources::evaluate_source_spec_at_time_with_dialect(
+                        &raw, time, step, 13e-6, rules,
+                    ),
+                ] {
+                    assert!(
+                        (value - expected).abs() < 1e-10,
+                        "{step:e} {time:e} {value}"
+                    );
+                }
+            }
+        }
     }
 
     /// An inline table made ready once is searched rather than scanned, and

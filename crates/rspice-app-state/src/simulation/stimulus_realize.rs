@@ -484,7 +484,10 @@ fn spelled_time(seconds: f64) -> String {
 /// is still looking at the train a run would produce over its whole stop time,
 /// with the defaults of the simulator the plan follows.
 fn evaluate_at(spec: &SourceSpec, time: f64, timing: PreviewTiming) -> f64 {
-    if matches!(spec, SourceSpec::Exp { .. }) {
+    if matches!(
+        transient_part(spec),
+        SourceSpec::Exp { .. } | SourceSpec::ExpTrain(_)
+    ) {
         return prepared(spec, timing).value_at(time);
     }
     VoltageSources::evaluate_source_spec_at_time_with_dialect(
@@ -510,18 +513,16 @@ fn prepared(spec: &SourceSpec, timing: PreviewTiming) -> PreparedSourceSpec<'_> 
 
 impl PreviewTiming {
     fn step_for(self, spec: &SourceSpec) -> f64 {
-        if self.automatic_step
-            && matches!(
-                transient_part(spec),
-                SourceSpec::Exp {
-                    timing_rule: rspice_core::netlist::ExpTimingRule::Ltspice,
-                    ..
-                }
-            )
-        {
-            0.0
-        } else {
-            self.tstep
+        if !self.automatic_step {
+            return self.tstep;
+        }
+        match transient_part(spec) {
+            SourceSpec::Exp {
+                timing_rule: rspice_core::netlist::ExpTimingRule::Ltspice,
+                ..
+            } => 0.0,
+            SourceSpec::ExpTrain(train) if train.needs_initial_step() => 0.0,
+            _ => self.tstep,
         }
     }
 }

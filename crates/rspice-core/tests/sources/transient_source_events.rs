@@ -452,6 +452,43 @@ fn ltspice_exp_uses_the_original_initial_step_for_omissions() {
 }
 
 #[test]
+fn ltspice_exp_train_keeps_automatic_edges_through_restart() {
+    let netlist = Netlist::parse(
+        "train\n.options rspice_dialect=ltspice\nV1 n 0 DC 0 EXP(0 1 1n 0 0 0 5n 2)\nR1 n 0 1k\n.end",
+    ).unwrap();
+    let engine = Engine::default();
+    let clocks = engine
+        .transient_source_event_times_with_abort(&netlist, 8e-9, 2e-9, &[], &NoAbort)
+        .unwrap();
+    assert_eq!(clocks.len(), 4, "{clocks:?}");
+    for edge in [1e-9, 1.002e-9, 6e-9, 6.002e-9] {
+        assert!(contains_time(&clocks, edge), "{edge:e} {clocks:?}");
+    }
+    let (_, end) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 4e-9, 2e-9, &NoAbort)
+        .unwrap();
+    let (tail, _) = engine
+        .run_tran_resume_with_abort(
+            &netlist,
+            &end.into_checkpoint().unwrap(),
+            8e-9,
+            0.1e-9,
+            &NoAbort,
+        )
+        .unwrap();
+    assert!(contains_time(&tail.time, 6.002e-9));
+    for (&t, &v) in tail
+        .time
+        .iter()
+        .zip(tail.try_voltage_waveform_named("n").unwrap())
+    {
+        let rise = (-(t - 6e-9).max(0.0) / 2e-12).exp();
+        let fall = (-(t - 6.002e-9).max(0.0) / 2e-12).exp();
+        assert!((v - (fall - rise)).abs() < 1e-8, "{t:e} {v}");
+    }
+}
+
+#[test]
 fn exp_profiles_keep_their_onsets_across_libraries_and_restart() {
     use rspice_core::netlist::NetlistParseOptions;
 

@@ -24,7 +24,7 @@ pub(crate) enum ExpTrainDialect {
 }
 
 /// A repeating `EXP` waveform. [`ExpTrain::new`] settles what its values mean.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ExpTrain {
     pub v1: Value,
     pub v2: Value,
@@ -43,6 +43,34 @@ pub struct ExpTrain {
     /// how much further the first pulse of a later train does (QSPICE).
     pulse_shift: Value,
     burst_shift: Value,
+    /// LTspice defaults that must be recomputed if a prepared circuit is
+    /// reused with a different analysis. The parsed deck stays unmodified.
+    automatic: Option<[bool; 3]>,
+}
+
+// Parsed specifications participate in checkpoint identities. Keep their
+// representation unchanged when no analysis has prepared the train.
+impl std::fmt::Debug for ExpTrain {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut fields = f.debug_struct("ExpTrain");
+        fields
+            .field("v1", &self.v1)
+            .field("v2", &self.v2)
+            .field("td1", &self.td1)
+            .field("tau1", &self.tau1)
+            .field("td2", &self.td2)
+            .field("tau2", &self.tau2)
+            .field("period", &self.period)
+            .field("pulses", &self.pulses)
+            .field("burst", &self.burst)
+            .field("dialect", &self.dialect)
+            .field("pulse_shift", &self.pulse_shift)
+            .field("burst_shift", &self.burst_shift);
+        if let Some(automatic) = self.automatic {
+            fields.field("automatic", &automatic);
+        }
+        fields.finish()
+    }
 }
 
 /// A pulse at row j, column i has offset j * spacing + i * period.
@@ -106,12 +134,42 @@ impl ExpTrain {
             dialect,
             pulse_shift: 0.0,
             burst_shift: 0.0,
+            automatic: None,
         };
         match dialect {
             ExpTrainDialect::Qspice => train.settle_qspice()?,
             ExpTrainDialect::Ltspice => train.settle_ltspice(),
         }
         Ok(train)
+    }
+
+    /// Whether the LTspice card uses the analysis's initial step.
+    #[doc(hidden)]
+    pub fn needs_initial_step(&self) -> bool {
+        self.dialect == ExpTrainDialect::Ltspice
+            && (self.automatic.is_some() || self.tau1 == 0.0 || self.td2 == 0.0 || self.tau2 == 0.0)
+    }
+
+    /// Resolve the automatic time constants and fall delay once on the
+    /// device's copy. A zero TD2 means one initial step after TD1.
+    #[doc(hidden)]
+    pub fn prepare_initial_step(&mut self, step: Value) {
+        if !self.needs_initial_step() {
+            return;
+        }
+        let [rise, gap, fall] =
+            *self
+                .automatic
+                .get_or_insert([self.tau1 == 0.0, self.td2 == 0.0, self.tau2 == 0.0]);
+        if rise {
+            self.tau1 = step;
+        }
+        if gap {
+            self.td2 = self.td1 + step;
+        }
+        if fall {
+            self.tau2 = step;
+        }
     }
 
     fn settle_ltspice(&mut self) {

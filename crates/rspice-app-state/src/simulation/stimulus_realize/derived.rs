@@ -599,7 +599,10 @@ pub(super) fn onset(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
             let (rise, _, fall, _) = exp_timing(spec, timing);
             timing_rule.first_edge(rise, fall)
         }
-        SourceSpec::ExpTrain(train) => train.td1,
+        SourceSpec::ExpTrain(_) => super::prepared(spec, timing)
+            .exp_train()
+            .expect("EXP train")
+            .first_edge(),
         SourceSpec::Sin { delay, .. }
         | SourceSpec::Sffm { delay, .. }
         | SourceSpec::Am { delay, .. }
@@ -681,9 +684,13 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
                 rise
             }
         }
-        SourceSpec::ExpTrain(train) => (train.td1 + 3.0 * train.period)
-            .max(train.td2 + 6.0 * train.tau2)
-            .max(train.td1 + 6.0 * train.tau1),
+        SourceSpec::ExpTrain(_) => {
+            let prepared = super::prepared(spec, timing);
+            let train = prepared.exp_train().expect("EXP train");
+            (train.td1 + 3.0 * train.period)
+                .max(train.td2 + 6.0 * train.tau2)
+                .max(train.td1 + 6.0 * train.tau1)
+        }
         // A table's own span past its delay, read from its points whether
         // they are typed on the card or held in a file, and a twentieth more;
         // or, for one that repeats, its first pass and one and a half of its
@@ -981,7 +988,9 @@ pub(super) fn breakpoints_between(
                 }
             }
         }
-        SourceSpec::ExpTrain(train) => {
+        SourceSpec::ExpTrain(_) => {
+            let prepared = super::prepared(spec, timing);
+            let train = prepared.exp_train().expect("EXP train");
             for time in train.edges_between(from, to) {
                 collector.corner(time);
                 if collector.full() {
@@ -1362,7 +1371,9 @@ fn readouts_of(
             };
             rows.push(readout("Δ", amount(peak - v1, unit)));
         }
-        SourceSpec::ExpTrain(train) => {
+        SourceSpec::ExpTrain(_) => {
+            let prepared = super::prepared(shape, timing);
+            let train = prepared.exp_train().expect("EXP train");
             rows.push(readout("τ rise", amount(train.tau1, "s")));
             rows.push(readout("τ fall", amount(train.tau2, "s")));
             rows.push(readout("PER", amount(train.period, "s")));
@@ -1868,6 +1879,20 @@ mod tests {
             ..automatic
         };
         assert_eq!(exp_timing(&spec, unresolved).1, unresolved.tstep);
+
+        let deck = rspice_core::netlist::Netlist::parse(
+            "train\n.options rspice_dialect=ltspice\nV1 n 0 EXP(0 1 1 0 0 0 5)\n.end",
+        )
+        .unwrap();
+        let rspice_core::netlist::ElementKind::VoltageSource(train) = &deck.elements[0].kind else {
+            panic!("expected a source");
+        };
+        assert_eq!(onset(train, automatic), 1.0);
+        assert_eq!(
+            breakpoints_between(train, automatic, 0.0, 8.0, 4).times,
+            [1.0, 1.002, 6.0, 1.002 + 5.0],
+        );
+        assert!((evaluate_at(train, 1.002 + 5.0, automatic) + (-1.0_f64).exp_m1()).abs() < 1e-12);
     }
 
     #[test]
