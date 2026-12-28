@@ -158,6 +158,28 @@ fn a_window_of_whole_periods_is_coherent() {
     assert!(snr > 200.0, "a coherent record's SNR is {snr} dB");
 }
 
+/// What lies above half the sample rate is no part of what is read: 1000
+/// periods in 1024 samples would stand in bin 24, on the carrier's third
+/// harmonic, half as large as the carrier. With no count stated all the
+/// trace's rows are read, and the tone is noise there.
+#[test]
+fn a_tone_above_half_the_rate_is_not_read_as_a_harmonic() {
+    let waveforms = [tones("V(d)", &[(CARRIER_CYCLES, 1.0), (1000.0, 0.5)])];
+    let window = format!("0, {SPAN}");
+    close(
+        &waveforms,
+        &format!("thd(V(d), {window}, {POINTS})"),
+        0.0,
+        1e-9,
+    );
+    close(
+        &waveforms,
+        &format!("snr(V(d), {window})"),
+        db(2.0),
+        DB_TOLERANCE,
+    );
+}
+
 /// A stated fundamental is ViVA's fifth argument: the reading is the same
 /// when it names the largest tone, and refused when it names another.
 #[test]
