@@ -7939,9 +7939,14 @@ impl Engine {
         #[cfg(feature = "veriloga")]
         let mut instance_specializations = veriloga_instances::InstanceSpecializations::default();
 
-        // Load and cache Verilog-A models referenced by .VERILOGA directives.
+        // No HDL units means no masters to bind or SPICE leaves to expand.
+        // A standalone connectrules selection still needs validation, and a
+        // library map must be read even if the deck names no files.
         #[cfg(feature = "veriloga")]
-        {
+        if netlist.veriloga_includes.is_empty() && self.config.hdl.library_map.is_none() {
+            design_connect_rules.finish_registration()?;
+            design_connect_rules.configuration()?;
+        } else {
             // `.options hdl_libmap` is relative to the deck, as its other
             // file references are.
             let library_map = self.config.hdl.library_map.as_deref().map(|map| {
