@@ -1622,3 +1622,31 @@ fn a_block_with_gain_biases_a_node_above_the_supply() {
     // Each solves to a part in 10⁶ of its 19 V.
     assert!((got - want).abs() < 4e-5, "block {got}, stand-in {want}");
 }
+
+#[test]
+fn an_instance_touchstone_file_is_part_of_the_checkpoint() {
+    let attenuator = |gain| {
+        touchstone(
+            &[0., 1e6, 1e9],
+            |_| [c(0., 0.), c(gain, 0.), c(gain, 0.), c(0., 0.)],
+            "",
+        )
+    };
+    let file = DataFile::new("nport-checkpoint-gain.s2p", &attenuator(0.25));
+    let deck = Netlist::parse(&format!(
+        "attenuator\nV1 src 0 1\nRs src a 50\nYLIN pad a 0 b 0 file={}\nRl b 0 50\n.end\n",
+        file.0
+    ))
+    .unwrap();
+    let (_, end) = engine()
+        .run_tran_checkpointed_with_abort(&deck, 1e-6, 1e-7, &NoAbort)
+        .unwrap();
+    let saved = end.into_checkpoint().unwrap();
+    let resume = || engine().run_tran_resume_with_abort(&deck, &saved, 2e-6, 1e-7, &NoAbort);
+    resume().unwrap();
+    rspice_core::xspice::register_data_file(&file.0, attenuator(0.75)).unwrap();
+    let Err(error) = resume() else {
+        panic!("a changed transfer must reject the old state");
+    };
+    assert!(error.to_string().contains("different netlist"), "{error}");
+}

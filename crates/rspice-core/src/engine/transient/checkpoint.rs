@@ -741,11 +741,19 @@ fn hash_element_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
     };
     let registry = std::sync::OnceLock::new();
     let mut files = Vec::new();
+    let mut paths = std::collections::BTreeSet::new();
     let mut tables = std::collections::BTreeSet::new();
     for element in &netlist.elements {
         match &element.kind {
             ElementKind::VoltageSource(source) | ElementKind::CurrentSource(source) => {
                 hash_source_dependencies(hasher, source);
+            }
+            ElementKind::NPort { string_params, .. } => {
+                // A line may supply the file itself or override its model.
+                if let Some((_, file)) = string_params.iter().rev().find(|(name, _)| name == "file")
+                {
+                    paths.insert(file.as_str());
+                }
             }
             ElementKind::Xspice { .. } => {
                 if let Err(error) =
@@ -772,21 +780,21 @@ fn hash_element_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
     for path in tables {
         hash_dependency(hasher, &path.to_string_lossy(), false);
     }
-    let paths: std::collections::BTreeSet<_> = files.into_iter().map(|file| file.path).collect();
+    paths.extend(files.iter().map(|file| file.path.as_str()));
     for path in paths {
         // The flattened instance path already includes deck-relative resolution.
         // Match the loader's virtual file and NGSPICE_INPUT_DIR precedence.
-        let candidates = crate::xspice::data_file_input_candidates(&path);
+        let candidates = crate::xspice::data_file_input_candidates(path);
         if candidates.len() > 1 {
-            hash_field(hasher, "dependency_path", &path);
-            match crate::xspice::read_data_file_to_string(&path) {
+            hash_field(hasher, "dependency_path", path);
+            match crate::xspice::read_data_file_to_string(path) {
                 Ok(text) => {
                     hasher.update(blake3::hash(text.as_bytes()).as_bytes());
                 }
                 Err(error) => hash_field(hasher, "model_input_error", error),
             }
         } else {
-            hash_dependency(hasher, &path, true);
+            hash_dependency(hasher, path, true);
         }
     }
 }
