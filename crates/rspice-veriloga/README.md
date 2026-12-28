@@ -859,9 +859,19 @@ mode used for each group.
   captures `cb.d` just before the time slot (`#1step`) and `cb.now` after
   blocking and nonblocking assignments settle (`#0`). Wait for `@(cb)` to read
   both samples. A reactive assertion write leaves the stored values intact.
-  A block can use one rising or falling edge and a `default input` skew.
-  Repeated triggers of one block in a single physical time slot are refused.
-  Other input skews, outputs, inouts and cycle delays are unsupported.
+  Use one rising or falling edge per block. Repeated triggers of one block
+  in a single physical time slot are refused.
+* A clocking output drives a whole scalar or packed integral variable.
+  For example, `clocking cb @(posedge clk); input d; output #2ns q; endclocking`
+  with `always @(cb) cb.q <= cb.d;` drives the sampled data 2 ns after the edge.
+  Skew defaults to zero and can be a constant delay or a parameter. Set both
+  defaults with `default input #1step output #0;`. A drive between clock events
+  captures its right-hand side immediately and waits for the next edge.
+  Zero-skew writes run after sampling and before `$strobe`. Only the last write
+  to an output in the same Re-NBA pass takes effect. Read `q` to see the driven
+  value. Each write-only clocking output needs a distinct variable.
+  Other input skews, net outputs, partial drives, inouts and cycle delays
+  are unsupported.
 * Task arguments, function arguments, function results and named block
   locals can also use `logic`. In a SystemVerilog routine port list,
   `function logic [7:0] pair(logic [3:0] a, b);` declares two four-bit
