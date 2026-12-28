@@ -1151,12 +1151,18 @@ impl RSpiceApp {
     /// The computer shuts down or its user logs off, which may end RSpice
     /// without another frame: write the unsaved work as an autosave, and the
     /// layout, before this returns. The next start opens the project from its
-    /// file, which has its runs, so none are copied here. Returns why RSpice
-    /// would ask before it closes, for the system to show.
+    /// file, which has its runs, so none are copied here. A field takes its
+    /// text only as its page draws, so when one is being typed in, all this is
+    /// done again once it has let go. Returns why RSpice would ask before it
+    /// closes, for the system to show.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn keep_for_session_end(&mut self) -> Option<String> {
         use rspice_app_services::io::durable_file::atomic_write_bytes;
 
+        let field = &mut self.state.workbench.open_field;
+        let typing = field.holds_text() && field.let_go();
+        self.state.shell.keep_typed_text = typing;
+        self.take_fields();
         self.state.preferences_file_parts().flush_preferences_file();
         self.state.sync_active_schematic_to_workspace();
         rspice_app_services::workbench::app_state::session::autosave::at_session_end(
@@ -1172,7 +1178,7 @@ impl RSpiceApp {
         }
         // RSpice may go on, and its close keeps all this again.
         self.state.platform.not_kept.clear();
-        let unsaved = self.state.file_changes()
+        let unsaved = self.state.leaving_loses_work()
             || rspice_app_workbench::workbench::framework::feature::ModelsPort::has_unsaved_authoring_changes(
                 &*self.state.models,
             );
@@ -1182,7 +1188,16 @@ impl RSpiceApp {
         } else if simulation.execution.has_active_execution() {
             Some("RSpice is running a simulation.".to_owned())
         } else {
-            None
+            typing.then(|| "Text is still being typed in RSpice.".to_owned())
+        }
+    }
+
+    /// Write the work again for a shutdown that came while text was being
+    /// typed, now that its field has let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn keep_typed_text(&mut self) {
+        if self.state.shell.keep_typed_text && !self.state.workbench.open_field.let_go() {
+            self.keep_for_session_end();
         }
     }
 

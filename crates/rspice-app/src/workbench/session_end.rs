@@ -28,9 +28,17 @@ pub fn hosted(cc: &eframe::CreationContext<'_>) -> Box<dyn eframe::App> {
 
 impl eframe::App for Hosted {
     #[cfg(unix)]
-    fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if unix::asked_to_end() {
-            let _ = self.0.borrow_mut().keep_for_session_end();
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(asked) = unix::asked_to_end() {
+            let mut app = self.0.borrow_mut();
+            if !app.state.shell.keep_typed_text {
+                let _ = app.keep_for_session_end();
+            }
+            // Frames that never come, as of a hidden window, are not waited for.
+            if app.state.shell.keep_typed_text && asked.elapsed().as_secs() < 1 {
+                ctx.request_repaint();
+                return;
+            }
             std::process::exit(0);
         }
     }
@@ -58,16 +66,17 @@ impl eframe::App for Hosted {
 
 #[cfg(unix)]
 mod unix {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+    use std::time::Instant;
 
-    static ASKED: AtomicBool = AtomicBool::new(false);
+    static ASKED: OnceLock<Instant> = OnceLock::new();
 
     /// Take the request to end that a session sends when it ends. A second
     /// one ends RSpice at once, for when no frame comes to answer the first.
     pub(super) fn listen(ctx: &egui::Context) {
         let ctx = ctx.clone();
         if let Err(error) = ctrlc::set_handler(move || {
-            if ASKED.swap(true, Ordering::Relaxed) {
+            if ASKED.set(Instant::now()).is_err() {
                 std::process::exit(1);
             }
             ctx.request_repaint();
@@ -76,8 +85,8 @@ mod unix {
         }
     }
 
-    pub(super) fn asked_to_end() -> bool {
-        ASKED.load(Ordering::Relaxed)
+    pub(super) fn asked_to_end() -> Option<Instant> {
+        ASKED.get().copied()
     }
 }
 
@@ -100,7 +109,8 @@ mod windows {
     const SUBCLASS: usize = 1;
 
     thread_local! {
-        static APP: RefCell<Weak<RefCell<RSpiceApp>>> = const { RefCell::new(Weak::new()) };
+        static APP: RefCell<(Weak<RefCell<RSpiceApp>>, Option<egui::Context>)> =
+            const { RefCell::new((Weak::new(), None)) };
     }
 
     pub(super) fn listen(cc: &eframe::CreationContext<'_>, app: &Rc<RefCell<RSpiceApp>>) {
@@ -110,12 +120,12 @@ mod windows {
             return;
         };
         if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-            listen_on(handle.hwnd.get() as HWND, app);
+            listen_on(handle.hwnd.get() as HWND, app, &cc.egui_ctx);
         }
     }
 
-    fn listen_on(window: HWND, app: &Rc<RefCell<RSpiceApp>>) {
-        APP.set(Rc::downgrade(app));
+    fn listen_on(window: HWND, app: &Rc<RefCell<RSpiceApp>>, ctx: &egui::Context) {
+        APP.set((Rc::downgrade(app), Some(ctx.clone())));
         // SAFETY: the window is this thread's own, and the procedure is
         // removed as the window is destroyed.
         if unsafe { SetWindowSubclass(window, Some(on_message), SUBCLASS, 0) } == 0 {
@@ -164,9 +174,16 @@ mod windows {
     /// should wait. A dialog of the system's own, such as a file picker, holds
     /// the frame it was opened in: what the last autosave has is kept then.
     fn reason_to_wait() -> Option<String> {
-        let app = APP.with_borrow(Weak::upgrade)?;
-        match app.try_borrow_mut() {
-            Ok(mut app) => app.keep_for_session_end(),
+        let (app, ctx) = APP.with_borrow(|(app, ctx)| (app.upgrade(), ctx.clone()));
+        match app?.try_borrow_mut() {
+            Ok(mut app) => {
+                let reason = app.keep_for_session_end();
+                // The field being typed in lets go in the frames that follow.
+                if let Some(ctx) = ctx.filter(|_| app.state.shell.keep_typed_text) {
+                    ctx.request_repaint();
+                }
+                reason
+            }
             Err(_) => Some("RSpice has a dialog open.".to_owned()),
         }
     }
@@ -212,7 +229,7 @@ mod windows {
                 )
             };
             assert!(!window.is_null());
-            listen_on(window, &app);
+            listen_on(window, &app, &egui::Context::default());
             // SAFETY: this thread's own window.
             let announced = |message, wparam| unsafe { SendMessageW(window, message, wparam, 0) };
 

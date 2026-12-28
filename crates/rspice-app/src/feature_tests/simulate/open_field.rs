@@ -102,7 +102,8 @@ fn said(app: &RSpiceApp) -> String {
 }
 
 /// A save holds the value still being typed, and the caret stays where it
-/// was. Another page, another workspace and an exit take it too.
+/// was. Another page, another workspace, an exit and the computer shutting
+/// down take it too.
 #[test]
 fn the_value_being_typed_is_taken_before_anything_else_goes_on() {
     let folder = Folder::new();
@@ -131,7 +132,18 @@ fn the_value_being_typed_is_taken_before_anything_else_goes_on() {
     assert_eq!(trials(&replay.app), 43);
 
     replay.app.execute_command_key(ids::SIMULATE_WORKSPACE);
+    folder.save(&mut replay.app);
     replay.frames(Vec::new());
+    type_into(&mut replay, "Trials", "45");
+    assert!(
+        replay.app.keep_for_session_end().is_some(),
+        "the system waits"
+    );
+    replay.frames(Vec::new());
+    assert_eq!(trials(&replay.app), 45);
+    let kept = &replay.app.state.platform.project_autosave;
+    assert_eq!(kept.written().len(), 1, "the value is in an autosave");
+
     type_into(&mut replay, "Trials", "47");
     replay.app.execute_command_key(ShellCommand::Exit.key());
     replay.frames(Vec::new());

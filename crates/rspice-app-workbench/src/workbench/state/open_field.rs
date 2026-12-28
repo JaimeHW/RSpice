@@ -30,7 +30,8 @@ pub struct OpenField {
     /// The field gets the keyboard back once what waited has gone on: it was
     /// taken from it, and the reader did not leave it.
     returns: bool,
-    /// Something was typed in the field since it has the keyboard.
+    /// Something was typed in the field since it has the keyboard, or since
+    /// what waited had its text taken.
     edited: bool,
     /// This frame's Escape gives up what was typed in the field.
     given_up: bool,
@@ -66,6 +67,11 @@ impl OpenField {
         }
     }
 
+    /// Whether the field being typed in holds text that is not taken yet.
+    pub fn holds_text(&self) -> bool {
+        self.typing.is_some() && self.edited
+    }
+
     /// Whether something waits, so the next frame has to come at once.
     pub fn is_waited_for(&self) -> bool {
         self.step != Step::Rest
@@ -80,9 +86,8 @@ impl OpenField {
 
     /// Begin a frame, before anything of it is drawn or any key is read.
     pub fn begin_frame(&mut self, ctx: &egui::Context) {
-        self.given_up = self.typing.is_some()
-            && self.edited
-            && ctx.input(|input| input.key_pressed(egui::Key::Escape));
+        self.given_up =
+            self.holds_text() && ctx.input(|input| input.key_pressed(egui::Key::Escape));
         match self.step {
             Step::Rest => {}
             Step::Asked => {
@@ -99,6 +104,7 @@ impl OpenField {
             }
             Step::LettingGo => {
                 self.step = Step::LetGo;
+                self.edited = false;
                 return;
             }
             Step::LetGo => {

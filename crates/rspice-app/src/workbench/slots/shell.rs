@@ -40,6 +40,10 @@ pub(crate) struct ShellState {
     /// the order they were raised once the field has let go and its page has
     /// taken what it held.
     pub(crate) field_commands: Vec<rspice_app_state::state::command_catalog::CommandKey>,
+    /// The computer shuts down, and the work is written again once the field
+    /// being typed in has let go.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) keep_typed_text: bool,
     /// What the last save, or a question before an exit, leaves out: the
     /// sentence that names the field whose text does not read. None when
     /// every field read, and once a command that waits for them all ran.

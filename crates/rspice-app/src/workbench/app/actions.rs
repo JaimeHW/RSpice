@@ -98,6 +98,8 @@ impl RSpiceApp {
         // Commands held in a frame that drew no page are not held longer.
         self.carry_out_held_commands();
         self.carry_out_field_commands();
+        #[cfg(not(target_arch = "wasm32"))]
+        self.keep_typed_text();
         self.dispatch_shortcut_keys(ctx);
     }
 
