@@ -287,6 +287,11 @@ impl Prbs {
         let mut index = latest;
         while index >= 1 {
             let edge = self.edge_time(index);
+            // Earlier ramps have also finished. Avoid reading another
+            // bit window for the common case of a settled level.
+            if edge + longest < time {
+                break;
+            }
             let (now, before) = (bit(index), bit(index - 1));
             if now != before {
                 let duration = if now {
@@ -313,10 +318,6 @@ impl Prbs {
                         }
                     }
                 }
-            }
-            // Earlier edges are earlier still, so their ramps have ended.
-            if edge + longest < time {
-                break;
             }
             index -= 1;
         }

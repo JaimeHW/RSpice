@@ -68,7 +68,15 @@ impl Prbs {
         }
         // Only ideal edges repeat on a uniform time grid. Jitter requires
         // the individual clocks of all contributing transitions.
-        let period = if self.ideal && latest.saturating_sub(first) > DIRECT_BITS {
+        // For arbitrary taps finding a period can visit and store up to
+        // the square root of the register's state count. Walk a shorter
+        // window directly unless the period is already known.
+        let span = latest.saturating_sub(first);
+        let search = 1_u64 << self.register_length().div_ceil(2);
+        let period = if self.ideal
+            && span > DIRECT_BITS
+            && (span >= search || self.memo.period.get().is_some())
+        {
             self.sequence_period()
         } else {
             u64::MAX

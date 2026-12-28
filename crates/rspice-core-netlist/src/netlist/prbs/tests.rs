@@ -276,6 +276,21 @@ fn long_prbs_ramps_sum_whole_periods_and_preserve_small_slopes() {
 }
 
 #[test]
+fn short_overlap_does_not_search_a_large_register_for_its_period() {
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(-300.0, 1.0, 257.0, 257.0),
+        &[32],
+        1,
+        Jitter::default(),
+    )
+    .unwrap();
+    let (value, _) = prbs.value_and_slope(0.0, false);
+    assert_eq!(value, 8.0 / 257.0);
+    assert!(prbs.memo.period.get().is_none());
+}
+
+#[test]
 fn long_prbs_ramps_match_the_sum_of_moved_edges() {
     let jitter = Jitter {
         random_rms: 0.05,
