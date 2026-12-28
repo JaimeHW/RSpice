@@ -427,12 +427,42 @@ fn append_activity(
     };
     let zero = push_constant(0.0);
     let one = push_constant(1.0);
+    // In first-order packed models an integral enters a lane only at its
+    // call. Its input is static, and no later derivative can move it to
+    // another lane. The executed flag already includes every such pole.
+    // Replaying all downstream arithmetic as scalar routing masks would
+    // duplicate the model once per seed, even for unrelated ddt charges.
+    let direct = source.values.iter().zip(powers).all(|(v, support)| {
+        if !support.iter().any(|p| p.needs_guard()) {
+            return true;
+        }
+        if support.iter().any(|p| p.factors != 0) {
+            return false;
+        }
+        match v.kind {
+            CfgValueKind::IdtScale => false,
+            CfgValueKind::IntegralDerivative {
+                input_derivative, ..
+            } => v.value_type.shape().is_some() && !dynamic(&powers[usize::from(input_derivative)]),
+            CfgValueKind::LaneExtract { .. } => true,
+            // A scalar readback used inside a packed product could
+            // distribute one lane's pole to a different lane.
+            _ => {
+                v.value_type.shape().is_some()
+                    && v.kind.operands().into_iter().all(|id| {
+                        source.value(id).value_type.shape().is_some()
+                            || !powers[usize::from(id)].iter().any(|p| p.needs_guard())
+                    })
+            }
+        }
+    });
     let mut tracked = vec![false; source.values.len()];
     for (index, support) in powers.iter().enumerate() {
         let value = &source.values[index];
         // Track dynamic powers alone. For an integral with a static input
         // tangent, read that tangent at the call, before downstream routing.
         tracked[index] = index >= primal_count
+            && (!direct || matches!(value.kind, CfgValueKind::IntegralDerivative { .. }))
             && dynamic(support)
             && matches!(
                 value.kind,
@@ -528,7 +558,7 @@ fn append_activity(
     let mut returned = None;
     // Only joins need a block parameter. A single incoming edge's flag
     // dominates its target and can be used there directly.
-    let mut incoming = vec![(0usize, Vec::new()); source.blocks.len()];
+    let mut incoming = vec![(0usize, 0usize, Vec::new()); source.blocks.len()];
     if carry {
         for block in &source.blocks {
             for next in block.successors() {
@@ -547,9 +577,11 @@ fn append_activity(
         let mut params = Vec::new();
         // Later backedges still need the predecessor count to supply
         // the loop header's activity parameters.
-        let (edges, initial) = &mut incoming[usize::from(id)];
+        let (edges, seen, initial) = &mut incoming[usize::from(id)];
         let mut executed = std::mem::take(initial);
         if *edges > 1 && block.id != source.entry {
+            let shared = *edges == *seen && !executed.is_empty();
+            let mut merged = Vec::with_capacity(lanes.len());
             for _ in &lanes {
                 let flag = ValueId::from(function.values.len());
                 function.values.push(CfgValue {
@@ -557,9 +589,15 @@ fn append_activity(
                     value_type: CfgValueType::Real,
                     kind: CfgValueKind::BlockParameter,
                 });
-                executed.push(flag);
+                merged.push(flag);
             }
-            params.extend_from_slice(&executed);
+            params.extend_from_slice(&merged);
+            // When every incoming edge carries the same flags, those
+            // values dominate this block. Dead parameter removal drops
+            // the unused arguments. A loop header still needs its merge.
+            if !shared {
+                executed = merged;
+            }
         } else {
             executed.resize(lanes.len(), zero);
         }
@@ -731,12 +769,16 @@ fn append_activity(
         for (target, args) in block.terminator.edges() {
             let mut extra = Vec::new();
             if carry && target != source.entry {
-                let (edges, flags) = &mut incoming[usize::from(target)];
+                let (edges, seen, flags) = &mut incoming[usize::from(target)];
                 if *edges > 1 {
                     extra.extend_from_slice(&executed);
-                } else {
-                    flags.clone_from(&executed);
                 }
+                if *seen == 0 {
+                    flags.clone_from(&executed);
+                } else if *flags != executed {
+                    flags.clear();
+                }
+                *seen += 1;
             }
             for (&param, &arg) in source.block(target).params.iter().zip(args) {
                 if tracked[usize::from(param)] {
@@ -778,7 +820,11 @@ fn append_activity(
             };
             for (&(power, lane), mask) in &mut masks[usize::from(root)] {
                 if lane.is_none() && plain(&power) {
-                    *mask = builder.binary(CfgBinaryOp::Max, *mask, executed[i]);
+                    *mask = if direct {
+                        executed[i]
+                    } else {
+                        builder.binary(CfgBinaryOp::Max, *mask, executed[i])
+                    };
                 }
             }
         }
