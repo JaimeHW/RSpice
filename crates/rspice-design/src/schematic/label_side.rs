@@ -193,6 +193,33 @@ pub fn placed_label_sides<'s>(
         .collect()
 }
 
+/// Plan repairs to colliding net names on one sheet. Clear names, imported
+/// drawings and supply glyphs keep their author's placement. The index is
+/// built once and each accepted turn is visible to the next label.
+pub fn arranged_label_sides<'s>(
+    ground: LabelGround<'_>,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> Vec<(u64, NetLabelSide)> {
+    let Some(reach) = ground.labels().map(name_reach).reduce(ink::joined) else {
+        return Vec::new();
+    };
+    let sheet = SheetInk::of(ground, symbol, reach);
+    let mut changes = Vec::new();
+    for name in sheet.names() {
+        let label = name.label;
+        if sheet.is_clear(label, label.side) {
+            continue;
+        }
+        let side = sheet.clear_side(label, label.side, None);
+        // If even the best side collides, keep the author's choice.
+        if side != label.side && sheet.is_clear(label, side) {
+            name.side.set(side);
+            changes.push((label.id, side));
+        }
+    }
+    changes
+}
+
 /// The side `label` letters its name on in `ground`, whose ink near it
 /// `sheet` holds.
 pub(super) fn side_on<'s, S>(
@@ -887,6 +914,30 @@ mod tests {
 
     fn line(id: u64, from: (i32, i32), to: (i32, i32)) -> Wire {
         Wire::new(id, vec![Point::new(from.0, from.1), Point::new(to.0, to.1)])
+    }
+
+    #[test]
+    fn arranging_names_repairs_only_collisions_on_the_visible_sheet() {
+        let mut drawing = sheet(
+            vec![],
+            vec![
+                line(1, (-100, -10), (100, -10)),
+                line(2, (-100, 0), (100, 0)),
+            ],
+        );
+        drawing.net_labels = vec![
+            label(3, Point::origin(), NetLabelSide::Right),
+            label(4, Point::new(200, 0), NetLabelSide::BelowLeft),
+            label(5, Point::origin(), NetLabelSide::Above),
+        ];
+        let repair = |doc: &SchematicDocument| {
+            arranged_label_sides(LabelGround::of(doc, &|id| id == 5), |_| None)
+        };
+        let changes = repair(&drawing);
+        assert_eq!(changes, [(3, NetLabelSide::BelowRight)]);
+        assert!(stand_labels(&mut drawing, changes));
+        assert_eq!(drawing.net_labels[0].pos, Point::origin());
+        assert!(repair(&drawing).is_empty());
     }
 
     #[test]

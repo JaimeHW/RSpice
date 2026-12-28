@@ -148,16 +148,25 @@ impl Schematic {
         symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
     ) -> bool {
         let ground = LabelGround::of(&self.document, &hidden);
-        let sides: HashMap<u64, NetLabelSide> = placed_label_sides(ground, labels, symbol)
-            .into_iter()
-            .collect();
-        let turns = (self.document.net_labels.iter().enumerate())
-            .filter_map(|(index, label)| Some((index, label.side, *sides.get(&label.id)?)))
-            .filter(|(_, stands, side)| stands != side)
-            .map(|(index, _, side)| (index, side))
+        self.apply_arranged_labels(&placed_label_sides(ground, labels, symbol))
+    }
+    /// Apply the preview from [`label_side::arranged_label_sides`] without
+    /// changing any electrical attachment point. The caller owns the undo step.
+    pub fn apply_arranged_labels(&mut self, sides: &[(u64, NetLabelSide)]) -> bool {
+        let sides: HashMap<_, _> = sides.iter().copied().collect();
+        let turns = self
+            .document
+            .net_labels
+            .iter()
+            .enumerate()
+            .filter_map(|(index, label)| {
+                let side = *sides.get(&label.id)?;
+                (side != label.side).then_some((index, side))
+            })
             .collect::<Vec<_>>();
         self.set_net_label_sides(&turns)
     }
+
     /// Turn each net label the pending operation carried onto a pin or wire
     /// end, or whose pin or wire end it turned or reached from another side,
     /// to read away from what it stands on now, and each whose name it drew
