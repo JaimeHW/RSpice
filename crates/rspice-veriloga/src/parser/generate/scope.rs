@@ -165,6 +165,9 @@ impl Unroller<'_> {
             }
             self.substitute_dimensions(&mut item.dimensions);
             if let Some(value) = &mut item.init {
+                if let Some(access) = self.records {
+                    access.initializer(&item.name, value);
+                }
                 if let Some(access) = self.aggregates {
                     access.initializer(&item.name, value);
                 }
@@ -177,6 +180,9 @@ impl Unroller<'_> {
         names
             .into_iter()
             .map(|name| {
+                if let Some(access) = self.records {
+                    access.hide(&name);
+                }
                 let scoped = if self.package_name.is_some()
                     || self.calls.is_some()
                     || !self.packed.is_empty()
@@ -197,6 +203,9 @@ impl Unroller<'_> {
 
     pub(super) fn restore(&mut self, shadows: Vec<Shadow>) {
         for (name, scoped, index, string, packed) in shadows.into_iter().rev() {
+            if let Some(access) = self.records {
+                access.restore(&name);
+            }
             if let Some(shape) = packed {
                 self.packed.insert(name.clone(), shape);
             }

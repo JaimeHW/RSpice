@@ -244,6 +244,7 @@ impl Parser<'_> {
 
         let mut variables = Vec::new();
         let mut digital_variables = Vec::new();
+        let mut typed = TypedRoutine::default();
         self.parameter_scopes.hide_variables(&[], &[], &arguments)?;
         loop {
             let start = (variables.len(), digital_variables.len(), arguments.len());
@@ -278,6 +279,21 @@ impl Parser<'_> {
                 TokenKind::Parameter | TokenKind::Localparam => self.parse_scoped_parameter()?,
                 _ if self.keyword_declaration_follows() => {
                     self.parse_keyword_declaration(&mut variables, &mut digital_variables)?;
+                }
+                _ if self.language == SourceLanguage::SystemVerilog
+                    && self.at_typed_net_declaration() =>
+                {
+                    let decl = self.parse_typed_net_declaration()?;
+                    typed
+                        .locals
+                        .push((digital_variables.len(), decl.nettype.expect("named type")));
+                    digital_variables.push(DigitalVariableDecl {
+                        kind: DigitalVariableKind::Integral(SvIntegralType::Logic),
+                        signedness: Signedness::Unsigned,
+                        range: None,
+                        items: decl.items,
+                        span: decl.span,
+                    });
                 }
                 _ => break,
             }
@@ -356,7 +372,35 @@ impl Parser<'_> {
             self.match_token(TokenKind::Semicolon);
         }
         self.parameter_scopes.leave();
+        let has_named = !typed.locals.is_empty()
+            || matches!(&kind, DigitalRoutineKind::Function(ty) if ty.named.is_some())
+            || arguments.iter().any(|arg| arg.ty.named.is_some());
+        if has_named {
+            self.hierarchical_names.retain(|key, path| {
+                if path.span.start < start.start || path.absolute || path.branch.is_some() {
+                    return true;
+                }
+                let Some(root) = path.segments.first() else {
+                    return true;
+                };
+                if root.name == name
+                    || arguments.iter().any(|arg| arg.name == root.name)
+                    || typed.locals.iter().any(|(i, _)| {
+                        digital_variables[*i]
+                            .items
+                            .iter()
+                            .any(|item| item.name == root.name)
+                    })
+                {
+                    typed.members.insert(key.clone(), path.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
         Ok(DigitalRoutine {
+            typed: has_named.then(|| Box::new(typed)),
             kind,
             language: self.language,
             package_origin: None,

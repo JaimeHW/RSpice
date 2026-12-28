@@ -11,6 +11,7 @@ struct DigitalShape {
     declared: Span,
     net: Option<std::mem::Discriminant<crate::ast::DigitalNetKind>>,
     user_declaration: Option<u32>,
+    record: Option<u32>,
     signed: bool,
     two_state: bool,
     event: bool,
@@ -44,12 +45,14 @@ impl ConnectionScope {
             .map(|signal| {
                 has_unpacked |= signal.unpacked.is_some();
                 let user_declaration = signal.class.user_declaration();
-                has_user_nets |= user_declaration.is_some();
+                let record = signal.record_origin();
+                has_user_nets |= user_declaration.is_some() || record.is_some();
                 (
                     signal.name.clone(),
                     DigitalShape {
                         declared: signal.span,
                         user_declaration,
+                        record,
                         net: match signal.class {
                             DigitalSignalClass::Net(kind) => Some(std::mem::discriminant(&kind)),
                             DigitalSignalClass::Variable(_) => None,
@@ -99,14 +102,12 @@ impl ConnectionScope {
         span: Span,
     ) -> CompileResult<bool> {
         let inner = formal.class.user_declaration();
-        if inner.is_none() && !self.has_user_nets {
+        let record = formal.record_origin();
+        if inner.is_none() && record.is_none() && !self.has_user_nets {
             return Ok(false);
         }
         let actual = self.digital.get(name);
         let outer = actual.and_then(|signal| signal.user_declaration);
-        if inner.is_none() && outer.is_none() {
-            return Ok(false);
-        }
         let fail = |reason| {
             error(
                 format!(
@@ -116,6 +117,12 @@ impl ConnectionScope {
                 span,
             )
         };
+        if record != actual.and_then(|signal| signal.record) {
+            return Err(fail("requires the same unpacked record type"));
+        }
+        if inner.is_none() && outer.is_none() {
+            return Ok(false);
+        }
         if inner.is_some() && outer.is_some() && inner != outer {
             return Err(fail("requires the same nettype declaration or an alias"));
         }

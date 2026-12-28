@@ -1048,3 +1048,144 @@ endmodule
     );
     assert_eq!(stdout(&report), "n=3.750000\n");
 }
+
+#[test]
+fn fixed_record_patterns_preserve_field_domains_and_alias_identity() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package pkg;
+  typedef struct {real v; bit valid; logic signed [3:0] tag;} sample_t;
+  nettype sample_t link_t;
+  nettype link_t copy_t;
+endpackage
+module leaf import pkg::*; (output link_t n);
+  typedef sample_t alias_t;
+  alias_t value;
+  assign n=value;
+  initial begin
+    value='{tag:-3, valid:1'b1, v:-1.25};
+    #2 value.v=-0.0;
+    #2 value='{2.5,1'bx,4'b10xz};
+  end
+endmodule
+module top;
+  import pkg::*;
+  copy_t n,open;
+  leaf u(n);
+  initial begin
+    #1 $display("%f %b %0d %f %b %b",n.v,n.valid,n.tag,open.v,open.valid,open.tag);
+    #2 $display("%h %0d",$realtobits(n.v),n.tag);
+    #2 $display("%f %b %b",n.v,n.valid,n.tag);
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(
+        trace,
+        "-1.250000 1 -3 0.000000 0 xxxx\n8000000000000000 -3\n2.500000 0 10xz\n"
+    );
+}
+
+#[test]
+fn record_resolver_copies_driver_values_and_initializes_untouched_fields() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+module top;
+  typedef struct {real v; bit valid; logic [1:0] tag;} sample_t;
+  function automatic sample_t peak(input sample_t d[]);
+    sample_t selected;
+    foreach (d[i])
+      if (d[i].valid && d[i].v > selected.v) selected=d[i];
+    peak=selected;
+  endfunction
+  nettype sample_t link_t with peak;
+  link_t n,open;
+  real v;
+  assign n='{1.0,1'b1,2'b01};
+  assign n='{v,1'b1,2'b1z};
+  initial begin
+    v=3.25;
+    #1 $display("%f %b %b %f %b %b",n.v,n.valid,n.tag,open.v,open.valid,open.tag);
+    v=0.5;
+    #1 $display("%f %b %b",n.v,n.valid,n.tag);
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "3.250000 1 1z 0.000000 0 xx\n1.000000 1 01\n");
+}
+
+#[test]
+fn named_records_preserve_scope_and_declaration_initializers() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+module top;
+  typedef struct {real v; bit active;} data_t;
+  nettype data_t bus_t;
+  bus_t n='{v:1.5,default:0};
+  function automatic real inc(input real n);
+    inc=n+1.0;
+  endfunction
+  function automatic data_t pick(input data_t n[]);
+    data_t best='{default:0};
+    foreach (n[i]) if (n[i].active) best=n[i];
+    return best;
+  endfunction
+  nettype data_t link_t with pick;
+  link_t driven,open;
+  assign driven=data_t'{inc(n.v),1'b1};
+  initial begin
+    #1 $display("%f %b %f %b %f %b",n.v,n.active,driven.v,driven.active,open.v,open.active);
+    begin : local_scope
+      real n;
+      n=4.0;
+      $display("%f",inc(n));
+    end
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "1.500000 0 2.500000 1 0.000000 0\n5.000000\n");
+}
+
+#[test]
+fn a_record_does_not_expose_its_storage_bits_as_a_vector() {
+    let head = r#"
+module leaf(input wire [64:0] n); endmodule
+module narrow(input wire [63:0] n); endmodule
+module top;
+  typedef struct { real v; bit ok; } data_t;
+  typedef struct { real v; bit ok; } other_t;
+  nettype data_t bus_t;
+  bus_t n;
+"#;
+    for (body, expected) in [
+        ("assign n=65'b0;", "same record type"),
+        ("other_t a; assign n=a;", "same record type"),
+        ("data_t a; narrow u(a);", "same unpacked record type"),
+        ("wire [64:0] q=data_t'(65'b0);", "packed cast"),
+        ("initial force n.v=1.5;", "whole user-defined net"),
+        ("assign n={64'd0,1'b0};", "one value per record member"),
+        ("assign n.v=2.5;", "whole user-defined net"),
+        ("wire w=n[0];", "member name"),
+        ("wire [64:0] w=n;", "scalar expression"),
+        ("leaf u(n);", "same unpacked record type"),
+        ("assign n='{ok:1,ok:0};", "duplicate record member"),
+        ("assign n='{ok:1};", "one value per record member"),
+        ("wire w=n.missing;", "has no member"),
+        (
+            "typedef struct packed {data_t d;} word_t; word_t w;",
+            "unpacked record",
+        ),
+        (
+            "function automatic data_t f(input other_t d[]); f='{1.5,1'b1}; endfunction nettype data_t bad with f;",
+            "same element type",
+        ),
+    ] {
+        let detail = refused(&format!("{head}\n{body}\nendmodule\n"));
+        assert!(detail.contains(expected), "{body}\n{detail}");
+    }
+}

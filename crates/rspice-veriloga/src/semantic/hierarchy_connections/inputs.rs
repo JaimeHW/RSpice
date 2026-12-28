@@ -36,6 +36,8 @@ pub(super) fn requires_assignment(
         Expression::Identifier(identifier) => !signal(&identifier.name).is_some_and(|signal| {
             if signal.class.user_declaration().is_some()
                 || formal.class.user_declaration().is_some()
+                || signal.record_origin().is_some()
+                || formal.record_origin().is_some()
             {
                 return true;
             }

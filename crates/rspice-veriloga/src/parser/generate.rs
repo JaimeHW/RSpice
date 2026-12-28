@@ -48,6 +48,7 @@ use crate::ast::*;
 use crate::error::{ParseError, ParseErrorKind};
 use crate::lexer::TokenKind;
 use crate::semantic::packages::aggregates::Access;
+use crate::semantic::packages::records::RecordAccess;
 use crate::source::Span;
 use smol_str::SmolStr;
 use std::collections::HashMap;
@@ -365,6 +366,7 @@ pub(super) fn expand(module: &mut Module, next_process_id: &mut u32) -> Result<(
 
     let mut unroller = Unroller {
         aggregates: None,
+        records: None,
         calls: None,
         package_name: None,
         packed: Default::default(),
@@ -500,6 +502,7 @@ pub(super) fn substitute_string_parameters(module: &mut Module, values: HashMap<
     let mut next_process_id = 0;
     let mut unroller = Unroller {
         aggregates: None,
+        records: None,
         calls: None,
         package_name: None,
         packed: Default::default(),
@@ -572,6 +575,20 @@ pub(crate) fn bind_package_routine(
     resolver.substitute_routine(routine);
 }
 
+pub(crate) fn rewrite_record_accesses(module: &mut Module, access: &RecordAccess) {
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.records = Some(access);
+    resolver.rewrite_items(module);
+}
+
+pub(crate) fn rewrite_record_routine(routine: &mut DigitalRoutine, access: &RecordAccess) {
+    let mut id = 0;
+    let mut resolver = Unroller::for_bindings(&mut id);
+    resolver.records = Some(access);
+    resolver.substitute_routine(routine);
+}
+
 pub(crate) fn rewrite_aggregate_accesses(
     module: &mut Module,
     bindings: &Access<'_>,
@@ -602,6 +619,7 @@ impl<'a> Unroller<'a> {
     fn for_bindings(next_process_id: &'a mut u32) -> Self {
         Unroller {
             aggregates: None,
+            records: None,
             calls: None,
             package_name: None,
             packed: Default::default(),
@@ -624,6 +642,7 @@ impl<'a> Unroller<'a> {
 
 struct Unroller<'a> {
     aggregates: Option<&'a Access<'a>>,
+    records: Option<&'a RecordAccess>,
     calls: Option<&'a calls::Bindings<'a>>,
     package_name: Option<&'a dyn Fn(&mut SmolStr)>,
     packed: HashMap<SmolStr, packed::Shape>,
@@ -943,6 +962,9 @@ impl Unroller<'_> {
                     self.substitute(&mut dimension.end);
                 }
                 if let Some(value) = &mut item.init {
+                    if let Some(records) = self.records {
+                        records.initializer(&item.name, value);
+                    }
                     self.substitute(value);
                 }
             }
@@ -992,6 +1014,9 @@ impl Unroller<'_> {
                 match connection {
                     Connection::Ordered { signal, .. } | Connection::Named { signal, .. } => {
                         if let Some(expression) = signal {
+                            if let Some(access) = self.records {
+                                access.allow_whole(expression);
+                            }
                             self.substitute(expression);
                         }
                     }
@@ -1015,6 +1040,9 @@ impl Unroller<'_> {
 
         for assignment in &items.continuous_assigns {
             let mut copy = assignment.clone();
+            if let Some(access) = self.records {
+                access.assignment(&copy.target, &mut copy.value);
+            }
             if let Some(access) = self.aggregates {
                 access.assignment(&copy.target, &mut copy.value);
             }
@@ -1397,6 +1425,9 @@ impl Unroller<'_> {
         if !self.packed.is_empty() {
             self.flatten_read(expression);
         }
+        if let Some(access) = self.records {
+            access.read(expression);
+        }
         if let Some(access) = self.aggregates {
             access.read(expression);
         }
@@ -1503,6 +1534,9 @@ impl Unroller<'_> {
         if !self.packed.is_empty() {
             self.flatten_write(target);
         }
+        if let Some(access) = self.records {
+            access.write(target);
+        }
         if let Some(access) = self.aggregates {
             access.write(target);
         }
@@ -1510,7 +1544,12 @@ impl Unroller<'_> {
 
     fn substitute_statement(&mut self, statement: &mut DigitalStatement) {
         match statement {
-            DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => self.substitute(value),
+            DigitalStatement::Jump(DigitalJump::Return(Some(value)), _) => {
+                if let Some(access) = self.records {
+                    access.result(value);
+                }
+                self.substitute(value);
+            }
             DigitalStatement::Jump(..) | DigitalStatement::Null(_) => {}
             DigitalStatement::Block(block) => {
                 let names: Vec<_> = block
@@ -1606,6 +1645,14 @@ impl Unroller<'_> {
             }
             DigitalStatement::EventTrigger(trigger) => self.substitute_lvalue(&mut trigger.target),
             DigitalStatement::ProceduralContinuous(statement) => {
+                if let Some(access) = self.records {
+                    access.override_target(&statement.target);
+                }
+                if let Some(access) = self.records
+                    && let Some(value) = &mut statement.value
+                {
+                    access.assignment(&statement.target, value);
+                }
                 self.substitute_lvalue(&mut statement.target);
                 if let Some(value) = &mut statement.value {
                     self.substitute(value);
@@ -1616,6 +1663,9 @@ impl Unroller<'_> {
     }
 
     fn substitute_assign(&self, assign: &mut DigitalAssign) {
+        if let Some(access) = self.records {
+            access.assignment(&assign.target, &mut assign.value);
+        }
         if let Some(access) = self.aggregates {
             access.assignment(&assign.target, &mut assign.value);
         }

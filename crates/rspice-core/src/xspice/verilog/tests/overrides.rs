@@ -324,3 +324,47 @@ endmodule
             .is_err()
     );
 }
+
+#[test]
+fn forced_record_and_pending_contribution_survive_host_restore() {
+    const SOURCE: &str = r#"`timescale 1ns/1ns
+`begin_keywords "1800-2017"
+module top;
+  typedef struct {real voltage; bit valid;} data_t;
+  function automatic data_t active(input data_t d[]);
+    foreach (d[i]) if (d[i].valid) active=d[i];
+  endfunction
+  nettype data_t link_t with active;
+  link_t n;
+  data_t a;
+  assign #3 n=a;
+  initial begin
+    a='{0.5,1'b1};
+    #4 force n='{2.0,1'b0};
+    #1 a='{-1.5,1'b1};
+    #4 release n;
+  end
+endmodule
+`end_keywords
+"#;
+    let mut live = host(SOURCE);
+    live.start().unwrap();
+    let n = live.signal("n").unwrap();
+    let word = |v: f64, valid: bool| {
+        FourStateValue::from_integer(65, (i128::from(v.to_bits()) << 1) | i128::from(valid))
+    };
+    live.advance_to(3).unwrap();
+    assert_eq!(live.read(n), Some(&word(0.5, true)));
+    live.advance_to(6).unwrap();
+    let limits = HostCheckpointLimits::default();
+    let image = live.checkpoint(limits).unwrap();
+    let mut resumed = host(SOURCE);
+    resumed.restore_checkpoint(&image, limits).unwrap();
+    for run in [&mut live, &mut resumed] {
+        assert_eq!(run.read(n), Some(&word(2.0, false)));
+        run.advance_to(8).unwrap();
+        assert_eq!(run.read(n), Some(&word(2.0, false)));
+        run.advance_to(9).unwrap();
+        assert_eq!(run.read(n), Some(&word(-1.5, true)));
+    }
+}

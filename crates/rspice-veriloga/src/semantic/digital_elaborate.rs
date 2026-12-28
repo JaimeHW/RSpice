@@ -964,7 +964,15 @@ impl DigitalElaborator<'_> {
                 }
                 _ => None,
             };
-            if declared.class.user_declaration().is_some() {
+            if declared.record_origin().is_some() && hoist.is_some() {
+                return Err(semantic_error(
+                    SemanticErrorKind::UnsupportedFeature(
+                        "a record cannot connect directly to an electrical node; use an explicit real-valued bridge".into(),
+                    ),
+                    declared.span,
+                ));
+            }
+            if declared.class.user_declaration().is_some() || declared.record_origin().is_some() {
                 if let Some(identifier) = hoist.filter(|_| declared.width != 0) {
                     return Err(semantic_error(
                         SemanticErrorKind::UnsupportedFeature(

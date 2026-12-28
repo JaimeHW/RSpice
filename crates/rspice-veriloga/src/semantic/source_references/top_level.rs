@@ -179,6 +179,7 @@ impl Resolver {
             })
         };
         Ok(DigitalRoutine {
+            typed: None,
             language: routine.language,
             kind: match &routine.kind {
                 crate::ast::DigitalRoutineKind::Task => crate::ast::DigitalRoutineKind::Task,

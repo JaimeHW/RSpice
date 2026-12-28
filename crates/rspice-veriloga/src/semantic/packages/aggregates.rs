@@ -248,6 +248,12 @@ impl Shapes {
                 let SvTypeSpec::Integral(inner) = &field.ty else {
                     return Err(error("unresolved packed field type".into(), field.span));
                 };
+                if inner.record.is_some() {
+                    return Err(error(
+                        "a packed field cannot contain an unpacked record".into(),
+                        field.span,
+                    ));
+                }
                 let mut inner = (**inner).clone();
                 // The space is not a source identifier character. A field
                 // cast uses the exact same conversion as a named type cast.
@@ -318,10 +324,11 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
         .any(|p| p.sv_type.is_some());
     if !has_named_params
         && !module.named_patterns
-        && !module
-            .sv_types
-            .as_ref()
-            .is_some_and(|t| t.aliases.values().any(|a| a.aggregate.is_some()))
+        && !module.sv_types.as_ref().is_some_and(|t| {
+            t.aliases
+                .values()
+                .any(|a| a.aggregate.is_some() || a.record.is_some())
+        })
     {
         return Ok(());
     }
@@ -332,6 +339,9 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
             next_process_id: 0,
         }));
     }
+    // Bind after generate expansion, including each fresh specialization.
+    // The unexpanded template still holds authored member paths.
+    super::records::bind_module(module)?;
     let mut shapes = Shapes {
         constants: DigitalConstants::from_module(module),
         time: module.time_scale,

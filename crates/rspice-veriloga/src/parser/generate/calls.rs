@@ -371,6 +371,7 @@ impl Bindings<'_> {
             helpers.push((
                 span,
                 DigitalRoutine {
+                    typed: None,
                     name: name.clone(),
                     language: crate::ast::SourceLanguage::SystemVerilog,
                     kind: DigitalRoutineKind::Function(Box::new(formal.ty.clone())),

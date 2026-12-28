@@ -455,6 +455,9 @@ fn resolve_signature<'a>(
     for arg in &mut function.arguments {
         resolve(&mut arg.ty)?;
     }
+    if let Some(typed) = function.typed.take() {
+        records::bind_routine(function, *typed, lookup)?;
+    }
     Ok(())
 }
 
@@ -493,9 +496,7 @@ impl Unit {
         {
             let scope = package.map_or(Scope::Unit, |name| Scope::Package(name));
             for (index, routine) in declarations.functions.iter().enumerate() {
-                if !matches!(&routine.kind, DigitalRoutineKind::Function(ty) if ty.named.is_some())
-                    && !routine.arguments.iter().any(|arg| arg.ty.named.is_some())
-                {
+                if routine.typed.is_none() {
                     continue;
                 }
                 let mut routine = routine.clone();

@@ -3947,6 +3947,7 @@ pub(crate) type NamedArguments = std::collections::BTreeMap<u32, Box<[(SmolStr, 
 /// A `task` or `function` declared in a module (IEEE 1364-2005 section 10).
 #[derive(Debug, Clone)]
 pub struct DigitalRoutine {
+    pub(crate) typed: Option<Box<TypedRoutine>>,
     pub kind: DigitalRoutineKind,
     /// Keep the defining dialect when another module imports this routine.
     pub(crate) language: SourceLanguage,
@@ -3966,6 +3967,14 @@ pub struct DigitalRoutine {
     pub digital_variables: Vec<DigitalVariableDecl>,
     pub body: DigitalStatement,
     pub span: Span,
+}
+
+/// Local type references are bound in the declaration's own scope.
+/// Keep driver member expressions out of hierarchy elaboration.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TypedRoutine {
+    pub locals: Vec<(usize, TypeRef)>,
+    pub members: std::collections::BTreeMap<SmolStr, HierarchicalName>,
 }
 
 impl DigitalRoutine {

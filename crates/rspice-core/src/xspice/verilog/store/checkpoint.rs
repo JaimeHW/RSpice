@@ -436,6 +436,47 @@ mod tests {
     }
 
     #[test]
+    fn record_restore_checks_even_masked_driver_fields() {
+        let mut original = store(
+            r#"`begin_keywords "1800-2017"
+module stored;
+  typedef struct {real voltage; bit valid; logic [1:0] tag;} data_t;
+  function automatic data_t choose(input data_t d[]);
+    foreach(d[i]) if(d[i].valid) choose=d[i];
+  endfunction
+  nettype data_t link_t with choose;
+  link_t n;
+  data_t local_value;
+  wire [66:0] unknown;
+  assign n='{1.5,1'b1,2'bxz};
+  assign n='{0.0,1'b0,2'bzz};
+  assign unknown='x;
+endmodule
+`end_keywords
+"#,
+        );
+        let n = signal(&original, "n");
+        let local = signal(&original, "local_value");
+        let unknown = signal(&original, "unknown");
+        run_drivers(&mut original);
+        drain(&mut original);
+        let image = transport(&original.checkpoint().unwrap());
+        let resumed = restore(&original, &image).unwrap();
+        assert_eq!(resumed.value(n), original.value(n));
+        assert_eq!(
+            resumed.value(local).unwrap().spelling(),
+            format!("{}xx", "0".repeat(65))
+        );
+        let mut malformed = image.clone();
+        malformed.values[usize::from(local)] = image.values[usize::from(unknown)].clone();
+        assert!(restore(&original, &malformed).is_err());
+        let mut malformed = image;
+        let slot = original.spans[usize::from(n)].start + 1;
+        malformed.contributions[slot] = Some(malformed.values[usize::from(unknown)].clone());
+        assert!(restore(&original, &malformed).is_err());
+    }
+
+    #[test]
     fn resolved_integral_checkpoint_keeps_masked_drivers_and_validates_empty_nets() {
         let mut original = store(
             r#"`begin_keywords "1800-2017"

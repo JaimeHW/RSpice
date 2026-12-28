@@ -27,6 +27,7 @@
 pub(crate) mod aggregates;
 mod functions;
 mod nettypes;
+pub(crate) mod records;
 pub(crate) mod type_parameters;
 mod typedefs;
 

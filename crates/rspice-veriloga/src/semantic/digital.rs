@@ -655,6 +655,13 @@ pub struct AnalyzedDigitalSignal {
 }
 
 impl AnalyzedDigitalSignal {
+    pub(crate) fn record_origin(&self) -> Option<u32> {
+        match self.sv_layout.as_deref()?.kind {
+            rspice_veriloga_runtime::packed_word::PackedKind::Record(origin) => Some(origin),
+            _ => None,
+        }
+    }
+
     /// The expressions elaboration evaluates for this declaration: its
     /// initializer and its delay's values.
     pub(crate) fn elaboration_expressions(&self) -> impl Iterator<Item = &Expression> {
