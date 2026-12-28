@@ -7212,9 +7212,7 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<BuiltRfCircuit, SimulationError> {
         // Expressions elaborated here are read in the deck's dialect.
-        let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
-            netlist.parse_dialect() == crate::config::SpiceDialect::Ngspice,
-        );
+        let _numbers = crate::spice_number::read_numbers_as(netlist.number_reading());
         // An engine holding a transient state elaborates the transient's own
         // topology, so the circuit a small-signal analysis builds and the
         // state it linearizes around are one elaboration.

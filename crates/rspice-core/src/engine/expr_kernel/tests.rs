@@ -2064,6 +2064,30 @@ fn with_and_without_kernels<R>(run: impl Fn() -> R) -> (R, R, Vec<(&'static str,
     (compiled, interpreted, installed)
 }
 
+/// A divider whose `4k7` stands in a value, a braced expression, a source's
+/// expression and a subcircuit reads 4.7k in an LTspice deck, and 4k in one
+/// of no named program: 10 V over 4.7k and 5.3k leaves 5.3 V.
+#[test]
+fn digits_after_a_scale_letter_solve_as_ltspice_solves_them() {
+    let deck = "t\n.options rspice_source=ltspice\nV1 in 0 10\nR1 in a 4k7\nR2 a 0 5K3\n\
+                R3 in b {1*4k7}\nR4 b 0 {5k3}\nB1 c 0 V=V(a)*4k7/4700\nR5 c 0 1k\n\
+                X1 in d S\nR6 d 0 5300\n.subckt S p q\nR1 p q {2*k}\n.param k={4k7/2}\n.ends\n\
+                .end\n";
+    let netlist = crate::netlist::Netlist::parse(deck).expect("deck parses");
+    let op = crate::engine::Engine::default()
+        .run_dc_op(&netlist)
+        .expect("bias solves");
+    for node in ["a", "b", "c", "d"] {
+        let index = op
+            .node_names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case(node))
+            .unwrap_or_else(|| panic!("no node {node}"));
+        let voltage = op.node_voltages[index];
+        assert!((voltage - 5.3).abs() < 1e-6, "V({node}) = {voltage}");
+    }
+}
+
 /// At 250 mV Xyce sees a true XOR operand and LTspice sees a false
 /// one. Neither XOR contributes a small-signal slope. Squaring contributes
 /// twice the bias, including in LTspice E VALUE, which reads caret as power.

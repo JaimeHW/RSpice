@@ -398,6 +398,17 @@ impl<'a> Lexer<'a> {
             }
         }
 
+        // `-4k7`, which LTspice and QSPICE read as -4700. The unsigned one is
+        // a name until a value position reads it.
+        if had_sign && crate::spice_number::number_reading().decimals_after_scale {
+            let (whole, tail) = input.split_at(sign + digits);
+            if crate::spice_number::decimals_after_scale(whole, tail).is_some_and(|(_, end)| {
+                !tail[end..].starts_with(|next: char| next.is_alphanumeric() || next == '_')
+            }) {
+                return self.parse_number(input);
+            }
+        }
+
         // If followed by a letter that's NOT a valid SPICE suffix start or E (exponent),
         // it's likely a model name like 1N4148
         if i < chars.len() && i > digit_start {
@@ -567,7 +578,7 @@ impl<'a> Lexer<'a> {
                 fortran_exponent = matches!(bytes[end], b'd' | b'D');
                 end = exp_end;
             } else if matches!(bytes[end], b'e' | b'E')
-                && !crate::spice_number::reading_numbers_as_ngspice()
+                && !crate::spice_number::number_reading().ngspice
             {
                 return Err(LexError::InvalidNumber(
                     input[..exp_end].to_string(),
@@ -578,6 +589,12 @@ impl<'a> Lexer<'a> {
 
         let num_end_bytes = end;
         let num_str = &input[..num_end_bytes];
+        if crate::spice_number::number_reading().decimals_after_scale
+            && let Some((value, tail)) =
+                crate::spice_number::decimals_after_scale(num_str, &input[end..])
+        {
+            return Ok((TokenKind::Number(value), end + tail));
+        }
 
         // Parse the numeric part. A Fortran exponent is spelled with `e` so
         // both the parse and the exact decimal scaling below read it.
@@ -1502,7 +1519,10 @@ mod tests {
         let error = tokenize("R1 1 2 2.0e+{primary}\n").expect_err("malformed exponent");
         assert_eq!(error.to_string(), "Invalid number '2.0e+' at line 1");
 
-        let _ngspice = crate::spice_number::read_suffixes_as_ngspice(true);
+        let _ngspice = crate::spice_number::read_numbers_as(crate::spice_number::NumberReading {
+            ngspice: true,
+            ..Default::default()
+        });
         for literal in ["1.5e", "1.5E+", "2.0e-"] {
             let parsed = parse_spice_value(literal)
                 .unwrap_or_else(|error| panic!("{literal} must parse: {error}"));

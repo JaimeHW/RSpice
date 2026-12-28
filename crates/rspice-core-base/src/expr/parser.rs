@@ -179,6 +179,7 @@ impl<'a> Lexer<'a> {
         // INPevaluate's atto, and `1MHz` is 1e6 rather than milli.
         let mut multiplier = 1.0;
         let mut tail = String::new();
+        let mut joined = None;
         if matches!(self.chars.peek(), Some(c) if c.is_alphabetic()) {
             while matches!(self.chars.peek(), Some(c) if c.is_alphabetic()) {
                 if let Some(character) = self.next_char() {
@@ -190,10 +191,41 @@ impl<'a> Lexer<'a> {
             if self.aborted {
                 return Token::Eof;
             }
+            if crate::spice_number::number_reading().decimals_after_scale
+                && matches!(self.chars.peek(), Some(c) if c.is_ascii_digit())
+            {
+                let mut read = tail.clone();
+                let mut digits = self.chars.clone();
+                while let Some(digit) = digits.next_if(char::is_ascii_digit) {
+                    read.push(digit);
+                }
+                joined = crate::spice_number::decimals_after_scale(&s, &read)
+                    .filter(|(_, consumed)| *consumed == read.len());
+                if joined.is_some() {
+                    for _ in tail.len()..read.len() {
+                        self.next_char();
+                    }
+                    tail = read;
+                    // A unit after them is swallowed, as after a plain scale.
+                    while matches!(self.chars.peek(), Some(c) if c.is_alphabetic()) {
+                        if let Some(character) = self.next_char() {
+                            tail.push(character);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                if self.aborted {
+                    return Token::Eof;
+                }
+            }
             multiplier = crate::spice_number::spice_suffix_scale(&tail).0;
         }
 
-        let value = crate::spice_number::scaled_spice_value(&s, base, multiplier);
+        let value = joined.map_or_else(
+            || crate::spice_number::scaled_spice_value(&s, base, multiplier),
+            |(value, _)| value,
+        );
         let lexeme = if tail.is_empty() {
             s
         } else {

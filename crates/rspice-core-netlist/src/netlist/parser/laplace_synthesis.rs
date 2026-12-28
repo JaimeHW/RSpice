@@ -488,12 +488,27 @@ fn tokenize_rational(
                     }
                 }
                 let number_end = i;
+                let body: String = chars[start..number_end].iter().collect();
+                if crate::spice_number::number_reading().decimals_after_scale {
+                    let word = chars[number_end..]
+                        .iter()
+                        .take_while(|c| c.is_ascii_alphanumeric())
+                        .collect::<String>();
+                    if let Some((value, _)) =
+                        crate::spice_number::decimals_after_scale(&body, &word)
+                            .filter(|(_, tail)| *tail == word.len())
+                    {
+                        i = number_end + word.len();
+                        tokens.push(RatTok::Num(value));
+                        spans.push((start, i));
+                        continue;
+                    }
+                }
                 let mut suffix = String::new();
                 while i < chars.len() && chars[i].is_ascii_alphabetic() {
                     suffix.push(chars[i]);
                     i += 1;
                 }
-                let body: String = chars[start..number_end].iter().collect();
                 let base: Value = body
                     .parse()
                     .map_err(|_| format!("invalid number '{body}' in LAPLACE expression"))?;

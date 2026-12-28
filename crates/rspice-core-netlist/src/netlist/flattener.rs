@@ -865,9 +865,7 @@ impl<'a> Flattener<'a> {
     ) -> Result<Vec<Element>, ParseWithAbortError> {
         ensure_parse_not_aborted(abort)?;
         // Deferred subcircuit expressions are read in the deck's dialect.
-        let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
-            netlist.parse_dialect == crate::config::SpiceDialect::Ngspice,
-        );
+        let _numbers = crate::spice_number::read_numbers_as(netlist.number_reading());
         if !self.choices_alone
             && let Err(error) = validate_mutual_inductor_references(netlist)
         {
@@ -1993,7 +1991,10 @@ impl<'a> Flattener<'a> {
             params: &scoped_instance_params,
         };
         let scope = InstanceScope::new(subckt, first, line, caller_scope, &self.random, abort);
-        let _suffixes = subckt.body.reading.and_then(|reading| reading.suffixes());
+        let _numbers = subckt
+            .body
+            .reading
+            .and_then(|reading| reading.number_scope());
         let chosen = scope.and_then(|scope| {
             BranchChooser {
                 instance: &new_prefix,

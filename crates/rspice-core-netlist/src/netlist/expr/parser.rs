@@ -704,6 +704,21 @@ impl<'a> ExprParser<'a> {
 
         let numeric_end = self.pos;
 
+        // `4k7`, where the deck's own program reads decimals after the scale.
+        if crate::spice_number::number_reading().decimals_after_scale
+            && let Some((value, tail)) = crate::spice_number::decimals_after_scale(
+                &self.input[start..numeric_end],
+                &self.input[numeric_end..],
+            )
+        {
+            while self.pos < numeric_end + tail || self.peek().is_some_and(char::is_alphabetic) {
+                if self.advance().is_none() {
+                    break;
+                }
+            }
+            return Ok(Expr::Number(value));
+        }
+
         // Like ngspice numparam (xpressn.c `parseunit`), the unit and any
         // trailing letters are swallowed (`10kOhm`). The scale itself comes
         // from the deck lexer's one suffix table, so a number means the same

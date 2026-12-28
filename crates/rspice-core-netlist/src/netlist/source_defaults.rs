@@ -59,6 +59,22 @@ impl SourceSimulator {
     }
 }
 
+/// How the numbers of a deck are read under `dialect` when the deck says it
+/// was written for `source`.
+#[must_use]
+pub fn number_reading(
+    dialect: SpiceDialect,
+    source: Option<SourceSimulator>,
+) -> crate::spice_number::NumberReading {
+    crate::spice_number::NumberReading {
+        ngspice: dialect == SpiceDialect::Ngspice,
+        decimals_after_scale: matches!(
+            source,
+            Some(SourceSimulator::Ltspice | SourceSimulator::Qspice)
+        ),
+    }
+}
+
 /// How a run reads its independent sources: the dialect's evaluation rules
 /// (what an authored zero means, which values a card reads) and whose
 /// defaults fill the fields a card leaves out.

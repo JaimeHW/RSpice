@@ -46,7 +46,7 @@ fn parse_with_syntax(input: &str, syntax: OperatorSyntax) -> Result<Expr, ExprEr
 
 /// The parse of every distinct expression text read while a [`ParseMemo`]
 /// scope is open on this thread, for each way of reading operators and suffixes.
-type ParsedTexts = [rustc_hash::FxHashMap<Box<str>, Result<Expr, ExprError>>; 8];
+type ParsedTexts = [rustc_hash::FxHashMap<Box<str>, Result<Expr, ExprError>>; 16];
 
 thread_local! {
     static PARSED_TEXTS: std::cell::RefCell<Option<ParsedTexts>> =
@@ -80,23 +80,29 @@ impl ParseMemo {
     }
 
     fn recall(input: &str, syntax: OperatorSyntax) -> Option<Result<Expr, ExprError>> {
-        let suffixes = usize::from(crate::spice_number::reading_numbers_as_ngspice());
+        let numbers = number_slot();
         PARSED_TEXTS.with(|texts| {
             texts
                 .borrow()
                 .as_ref()
-                .and_then(|texts| texts[2 * syntax as usize + suffixes].get(input).cloned())
+                .and_then(|texts| texts[4 * syntax as usize + numbers].get(input).cloned())
         })
     }
 
     fn retain(input: &str, syntax: OperatorSyntax, parsed: &Result<Expr, ExprError>) {
-        let suffixes = usize::from(crate::spice_number::reading_numbers_as_ngspice());
+        let numbers = number_slot();
         PARSED_TEXTS.with(|texts| {
             if let Some(texts) = texts.borrow_mut().as_mut() {
-                texts[2 * syntax as usize + suffixes].insert(input.into(), parsed.clone());
+                texts[4 * syntax as usize + numbers].insert(input.into(), parsed.clone());
             }
         });
     }
+}
+
+/// Which of the four readings of numbers is in force.
+fn number_slot() -> usize {
+    let reading = crate::spice_number::number_reading();
+    usize::from(reading.ngspice) + 2 * usize::from(reading.decimals_after_scale)
 }
 
 impl Drop for ParseMemo {
@@ -302,17 +308,22 @@ mod parse_memo_tests {
 
     #[test]
     fn a_remembered_parse_is_the_parse_for_each_suffix_reading() {
-        let texts = ["2x*r/2", "1x", "{oops", "a+(b"];
+        let reading = crate::spice_number::NumberReading {
+            ngspice: true,
+            decimals_after_scale: true,
+        };
+        let texts = ["2x*r/2", "1x", "{oops", "a+(b", "2*4k7"];
         let plain = texts.map(|text| value(&parse_expression(text)));
         let ngspice = {
-            let _reading = crate::spice_number::read_suffixes_as_ngspice(true);
+            let _reading = crate::spice_number::read_numbers_as(reading);
             texts.map(|text| value(&parse_expression(text)))
         };
         assert_ne!(plain[1], ngspice[1], "the readings differ on `x`");
+        assert_ne!(plain[4], ngspice[4], "the readings differ on `4k7`");
         let _memo = ParseMemo::enter();
         for _ in 0..2 {
             assert_eq!(texts.map(|text| value(&parse_expression(text))), plain);
-            let _reading = crate::spice_number::read_suffixes_as_ngspice(true);
+            let _reading = crate::spice_number::read_numbers_as(reading);
             assert_eq!(
                 texts.map(|text| value(
                     &parse_expression_with_abort(text, &crate::abort_signal::NoAbort).map_err(

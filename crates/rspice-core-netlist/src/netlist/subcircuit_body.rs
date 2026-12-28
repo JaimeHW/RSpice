@@ -23,7 +23,7 @@ use crate::Value;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ExpressionReading {
     expressions: crate::config::ExpressionDialect,
-    ngspice_suffixes: bool,
+    numbers: crate::spice_number::NumberReading,
     ltspice_operators: bool,
     qspice_operators: bool,
     signed_pwl_times: bool,
@@ -37,7 +37,7 @@ impl ExpressionReading {
     pub(crate) fn capture(params: &ParamContext) -> Self {
         Self {
             expressions: params.expression_dialect(),
-            ngspice_suffixes: crate::spice_number::reading_numbers_as_ngspice(),
+            numbers: crate::spice_number::number_reading(),
             ltspice_operators: params.ltspice_operators(),
             qspice_operators: params.qspice_operators,
             signed_pwl_times: params.signed_pwl_times(),
@@ -73,9 +73,9 @@ impl ExpressionReading {
         params.set_statistical_mode(self.statistics);
     }
 
-    pub(crate) fn suffixes(self) -> Option<crate::spice_number::SuffixReading> {
-        (self.ngspice_suffixes != crate::spice_number::reading_numbers_as_ngspice())
-            .then(|| crate::spice_number::read_suffixes_as_ngspice(self.ngspice_suffixes))
+    pub(crate) fn number_scope(self) -> Option<crate::spice_number::NumberReadingScope> {
+        (self.numbers != crate::spice_number::number_reading())
+            .then(|| crate::spice_number::read_numbers_as(self.numbers))
     }
 }
 
@@ -115,7 +115,7 @@ impl DeferredReadings {
         parent: &ParamContext,
     ) -> Option<(
         Box<ParamContext>,
-        Option<crate::spice_number::SuffixReading>,
+        Option<crate::spice_number::NumberReadingScope>,
     )> {
         let reading = self
             .0
@@ -123,7 +123,7 @@ impl DeferredReadings {
             .get(&super::element_origin_key(holder, name))?;
         let mut params = Box::new(parent.clone());
         reading.install(&mut params);
-        Some((params, reading.suffixes()))
+        Some((params, reading.number_scope()))
     }
 }
 

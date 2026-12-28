@@ -176,7 +176,8 @@ pub use prbs::{
     standard_taps as prbs_standard_taps,
 };
 pub use source_defaults::{
-    DefaultRule, OmittedField, SourceRules, SourceSimulator, omitted_field_note, omitted_fields,
+    DefaultRule, OmittedField, SourceRules, SourceSimulator, number_reading, omitted_field_note,
+    omitted_fields,
 };
 pub use source_map::*;
 pub use spectre_statistics::*;
@@ -2076,6 +2077,12 @@ impl Netlist {
     #[doc(hidden)]
     pub fn parse_dialect(&self) -> crate::config::SpiceDialect {
         self.parse_dialect
+    }
+
+    /// How the numbers of this deck are read, where the simulators disagree.
+    #[doc(hidden)]
+    pub fn number_reading(&self) -> crate::spice_number::NumberReading {
+        number_reading(self.parse_dialect, self.options.source_simulator)
     }
 
     /// The deterministic mismatch displacement replacing the sampler's draw,

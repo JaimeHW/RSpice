@@ -132,7 +132,7 @@ impl<'a, 'b> InstanceScope<'a, 'b> {
         let mut scope = caller.clone();
         let _suffixes = subckt.body.reading.and_then(|reading| {
             reading.install(&mut scope);
-            reading.suffixes()
+            reading.number_scope()
         });
         scope.adopt_random(random);
 

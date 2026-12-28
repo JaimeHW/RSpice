@@ -407,9 +407,7 @@ impl<'n> LineByLine<'n> {
     /// case, are expanded. None when one of those read so far makes a random
     /// draw.
     fn up_to(&mut self, path: &str) -> Option<&InstanceChoices> {
-        let _suffixes = crate::spice_number::read_suffixes_as_ngspice(
-            self.netlist.parse_dialect == crate::config::SpiceDialect::Ngspice,
-        );
+        let _numbers = crate::spice_number::read_numbers_as(self.netlist.number_reading());
         let lines = around(path).filter_map(|name| self.waiting.remove(name));
         for line in lines.flatten() {
             let origins = &self.netlist.element_origins;

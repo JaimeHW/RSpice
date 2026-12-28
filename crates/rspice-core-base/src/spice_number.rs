@@ -5,37 +5,98 @@
 
 use crate::Value;
 
-thread_local! {
-    /// Set while a deck is read in the ngspice dialect (see
-    /// [`read_suffixes_as_ngspice`]).
-    static NGSPICE_SUFFIXES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// How a deck's numbers are read, where the simulators disagree: the deck's
+/// dialect and the program it was written for decide.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct NumberReading {
+    /// `X` names no scale. HSPICE (and so RSpice's own reading) takes it as
+    /// mega, while ngspice's number readers, INPevaluate (inpeval.c) and
+    /// numparam's parseunit (xpressn.c), know no `x` and ignore it with the
+    /// rest of the unit word, so `1x` is 1.
+    pub ngspice: bool,
+    /// Digits after a scale letter are the decimals of the whole number
+    /// before it, as LTspice and QSPICE read `4k7`: see
+    /// [`decimals_after_scale`]. The other simulators ignore them.
+    pub decimals_after_scale: bool,
 }
 
-/// Restores the suffix reading in force before [`read_suffixes_as_ngspice`].
-#[doc(hidden)]
-pub struct SuffixReading(bool);
+thread_local! {
+    static READING: std::cell::Cell<NumberReading> = const {
+        std::cell::Cell::new(NumberReading {
+            ngspice: false,
+            decimals_after_scale: false,
+        })
+    };
+}
 
-impl Drop for SuffixReading {
+/// Restores the reading in force before [`read_numbers_as`].
+#[doc(hidden)]
+pub struct NumberReadingScope(NumberReading);
+
+impl Drop for NumberReadingScope {
     fn drop(&mut self) {
-        NGSPICE_SUFFIXES.with(|cell| cell.set(self.0));
+        READING.with(|cell| cell.set(self.0));
     }
 }
 
-/// Read engineering suffixes as ngspice does on this thread for as long as
-/// the returned guard lives. The only difference is `X`: HSPICE (and so
-/// RSpice's own reading) takes it as mega, while ngspice's number readers,
-/// INPevaluate (inpeval.c) and numparam's parseunit (xpressn.c), know no `x`
-/// and ignore it with the rest of the unit word, so `1x` is 1.
+/// Read numbers as `reading` says on this thread for as long as the returned
+/// guard lives.
 #[doc(hidden)]
-pub fn read_suffixes_as_ngspice(ngspice: bool) -> SuffixReading {
-    SuffixReading(NGSPICE_SUFFIXES.with(|cell| cell.replace(ngspice)))
+pub fn read_numbers_as(reading: NumberReading) -> NumberReadingScope {
+    NumberReadingScope(READING.with(|cell| cell.replace(reading)))
 }
 
-/// Whether numbers on this thread are read as ngspice reads them (see
-/// [`read_suffixes_as_ngspice`]).
+/// How numbers on this thread are read (see [`read_numbers_as`]).
 #[doc(hidden)]
-pub fn reading_numbers_as_ngspice() -> bool {
-    NGSPICE_SUFFIXES.with(std::cell::Cell::get)
+pub fn number_reading() -> NumberReading {
+    READING.with(std::cell::Cell::get)
+}
+
+/// The scale written in the place of the decimal point, and the decimals
+/// after it: `k` and `7` for `4k7`, given as `whole` (`4`) and the text right
+/// after it (`k7`). `None` when no digit follows a letter that stands there.
+///
+/// LTspice 26.1.1 and QSPICE64 both read every letter below so, `M` as milli
+/// and `R` as no scale, and ignore the digits after any other letter (`2V5`
+/// is 2). They disagree on `mil`, and on a number that has a point or an
+/// exponent of its own, so neither is read here.
+#[doc(hidden)]
+pub fn scale_in_place_of_point<'a>(whole: &str, tail: &'a str) -> Option<(&'a str, &'a str)> {
+    let digits = whole.strip_prefix(['+', '-']).unwrap_or(whole);
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let letters = match tail.chars().next()? {
+        'm' | 'M'
+            if tail
+                .get(..3)
+                .is_some_and(|word| word.eq_ignore_ascii_case("meg")) =>
+        {
+            3
+        }
+        'T' | 't' | 'G' | 'g' | 'K' | 'k' | 'M' | 'm' | 'U' | 'u' | 'N' | 'n' | 'P' | 'p' | 'F'
+        | 'f' | 'R' | 'r' => 1,
+        micro @ ('\u{b5}' | '\u{3bc}') => micro.len_utf8(),
+        _ => return None,
+    };
+    let (letter, rest) = tail.split_at(letters);
+    let decimals = rest.bytes().take_while(u8::is_ascii_digit).count();
+    (decimals > 0).then(|| (letter, &rest[..decimals]))
+}
+
+/// The number [`scale_in_place_of_point`] reads from `whole` and `tail`, and
+/// how many bytes of `tail` it takes: 4700 for `4k7`, 0.0022 for `2M2`.
+#[doc(hidden)]
+pub fn decimals_after_scale(whole: &str, tail: &str) -> Option<(Value, usize)> {
+    let (letter, decimals) = scale_in_place_of_point(whole, tail)?;
+    let written = format!("{whole}.{decimals}");
+    let value = written.parse().ok()?;
+    let scale = spice_suffix_scale(letter).0;
+    Some((
+        scaled_spice_value(&written, value, scale),
+        letter.len() + decimals.len(),
+    ))
 }
 
 /// Resolve the SPICE engineering suffix at the head of `text`.
@@ -152,7 +213,7 @@ fn parse_suffix(chars: &[char]) -> (SuffixScale, usize) {
         // HSPICE's mega, which RSpice keeps; the ngspice dialect reads it as
         // the unit word ngspice takes it for.
         'X' if (chars.len() == 1 || !chars[1].is_ascii_alphabetic())
-            && !NGSPICE_SUFFIXES.with(std::cell::Cell::get) =>
+            && !number_reading().ngspice =>
         {
             (SuffixScale::Mega, 1)
         }

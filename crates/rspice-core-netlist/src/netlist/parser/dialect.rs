@@ -530,7 +530,7 @@ impl Reading {
 pub(super) struct Scope {
     parent: Reading,
     defaults: Defaults,
-    _suffixes: crate::spice_number::SuffixReading,
+    _numbers: crate::spice_number::NumberReadingScope,
 }
 
 impl Scope {
@@ -562,12 +562,14 @@ impl Scope {
             expressions: local.map_or(parent.expressions, expression_dialect),
         }
         .install(state);
-        let _suffixes =
-            crate::spice_number::read_suffixes_as_ngspice(dialect == SpiceDialect::Ngspice);
+        let _numbers = crate::spice_number::read_numbers_as(crate::netlist::number_reading(
+            dialect,
+            state.dialect_defaults.source,
+        ));
         Self {
             parent,
             defaults,
-            _suffixes,
+            _numbers,
         }
     }
 

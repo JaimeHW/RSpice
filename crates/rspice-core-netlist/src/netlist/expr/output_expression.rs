@@ -27,14 +27,14 @@ use crate::abort_signal::AbortSignal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Grammar {
     syntax: OperatorSyntax,
-    ngspice_numbers: bool,
+    numbers: crate::spice_number::NumberReading,
 }
 
 impl Grammar {
     fn of(params: &ParamContext) -> Self {
         Self {
             syntax: params.operator_syntax(),
-            ngspice_numbers: crate::spice_number::reading_numbers_as_ngspice(),
+            numbers: crate::spice_number::number_reading(),
         }
     }
 
