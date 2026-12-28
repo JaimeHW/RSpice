@@ -194,7 +194,7 @@ impl PendingDrives {
             match (width, delay.limits) {
                 // Section 14.6.4.2: a trailing edge due first.
                 (None, _) if style.show_cancelled => {
-                    let shown = shown_as_x(before, lead_value);
+                    let shown = pulse_value(before, lead_value, store.is_two_state(signal));
                     if style.on_detect {
                         self.cancel(owner);
                         apply(
@@ -214,7 +214,7 @@ impl PendingDrives {
                 (Some(width), Some([reject, error])) if width >= reject => {
                     if width < error {
                         // Section 14.6.4.1: the pulse shows `x`.
-                        let shown = shown_as_x(before, lead_value);
+                        let shown = pulse_value(before, lead_value, store.is_two_state(signal));
                         if style.on_detect {
                             self.cancel(owner);
                             apply(
@@ -262,16 +262,22 @@ impl PendingDrives {
     }
 }
 
-/// A pulse shown as `x` (section 14.6): the leading edge's value with each
-/// bit it changes made `x`.
-fn shown_as_x(before: &FourStateValue, lead: &FourStateValue) -> FourStateValue {
+/// A pulse shown as `x` (section 14.6) replaces each changed bit. This
+/// synthetic value bypasses driver conversion, so apply the destination's
+/// two-state conversion here, before queueing or publishing the pulse.
+fn pulse_value(before: &FourStateValue, lead: &FourStateValue, two_state: bool) -> FourStateValue {
+    let changed = if two_state {
+        FourStateBit::Zero
+    } else {
+        FourStateBit::Unknown
+    };
     if before.width() != lead.width() {
-        return FourStateValue::splat(lead.width(), FourStateBit::Unknown);
+        return FourStateValue::splat(lead.width(), changed);
     }
     let mut shown = lead.clone();
     for bit in 0..lead.width() {
         if before.bit(bit) != lead.bit(bit) {
-            shown.set_bit(bit, FourStateBit::Unknown);
+            shown.set_bit(bit, changed);
         }
     }
     shown
@@ -594,12 +600,7 @@ impl DigitalHost {
                 PendingOwner::Net(signal) => signal,
                 PendingOwner::Driver(driver) => driver.signal,
             };
-            if update.value.has_unknown()
-                && self
-                    .plan
-                    .signal(signal)
-                    .is_some_and(|net| net.kind.is_two_state())
-            {
+            if update.value.has_unknown() && self.store.is_two_state(signal) {
                 return Err("pending two-state drive contains X or Z".into());
             }
             if !delayed

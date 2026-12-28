@@ -2301,6 +2301,74 @@ endmodule"#;
     }
 
     #[test]
+    fn path_pulse_checkpoints_convert_only_two_state_destinations() {
+        const PULSE: &str = r#"`timescale 1ns/1ns
+`begin_keywords "1800-2017"
+nettype bit b_t;
+module p(input a, output b_t ev2, output b_t det2, output ev4, output det4);
+  assign ev2 = a;
+  assign det2 = a;
+  assign ev4 = a;
+  assign det4 = a;
+  specify
+    pulsestyle_ondetect det2, det4;
+    showcancelled ev2, det2, ev4, det4;
+    specparam PATHPULSE$ = (1, 5);
+    (a => ev2) = (7, 9);
+    (a => det2) = (7, 9);
+    (a => ev4) = (7, 9);
+    (a => det4) = (7, 9);
+  endspecify
+endmodule
+`end_keywords
+"#;
+        let outputs = |host: &DigitalHost| {
+            ["ev2", "det2", "ev4", "det4"]
+                .map(|name| host.read(signal(host, name)).unwrap().spelling())
+                .concat()
+        };
+        // The fall is due at 19. A rise due at 21 shows a narrow pulse,
+        // while one due at 18 shows a cancelled pulse.
+        for (rise, begin, end) in [(14, 19, 21), (11, 18, 19)] {
+            let mut original = host(PULSE);
+            original.start().unwrap();
+            force(&mut original, "a", 1, 1, 1);
+            original.advance_to(9).unwrap();
+            force(&mut original, "a", 1, 0, 10);
+            force(&mut original, "a", 1, 1, rise);
+            original.advance_to(15).unwrap();
+            assert_eq!(outputs(&original), "101x");
+            let saved = transport(&image(&original));
+            let mut restored = original
+                .restored_checkpoint(&saved, HostCheckpointLimits::default())
+                .unwrap();
+            assert_eq!(image(&restored), saved);
+            let mut bad = serde_json::to_value(&saved).unwrap();
+            let ev2 = json!(signal(&original, "ev2"));
+            let edge = bad["pending_drives"]["updates"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|update| update["owner"]["Net"] == ev2)
+                .unwrap();
+            edge["value"]["bval"] = json!([1]);
+            let bad = serde_json::from_value(bad).unwrap();
+            let err = restored
+                .restore_checkpoint(&bad, HostCheckpointLimits::default())
+                .unwrap_err();
+            assert!(err.contains("two-state"), "{err}");
+            assert_eq!(image(&restored), saved);
+            for (tick, expected) in [(begin, "00xx"), (end, "1111")] {
+                for host in [&mut original, &mut restored] {
+                    host.advance_to(tick).unwrap();
+                    assert_eq!(outputs(host), expected);
+                }
+                assert_eq!(image(&restored), image(&original));
+            }
+        }
+    }
+
+    #[test]
     fn path_queue_replaces_coincident_edges_after_repeated_firing() {
         let mut original = host(
             "`timescale 1ns/1ns

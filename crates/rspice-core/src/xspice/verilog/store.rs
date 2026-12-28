@@ -1404,6 +1404,12 @@ impl DigitalSignalStore {
             .is_some_and(|kind| kind.is_real())
     }
 
+    pub(super) fn is_two_state(&self, signal: DigitalSignalId) -> bool {
+        self.kinds
+            .get(usize::from(signal))
+            .is_some_and(|kind| kind.is_two_state())
+    }
+
     /// External stimulus and file loads bypass the procedural evaluator.
     /// Convert before admitting the value beneath a force or observing any
     /// transition. Ordinary procedural writes already arrive converted.
