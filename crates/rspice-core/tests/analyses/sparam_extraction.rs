@@ -53,6 +53,44 @@ fn configured_ports_are_resolved_after_hierarchy_and_shared_with_noise() {
     }
 }
 
+/// A requested port on a node the circuit does not have is refused by name.
+/// It once made the node itself, and the run returned an open port's matrix.
+/// A node inside an instance is one the flattened circuit has.
+#[test]
+fn a_requested_port_on_a_node_the_circuit_does_not_have_is_refused() {
+    let netlist = Netlist::parse(
+        "* divider\nX1 in out half\n.subckt half a b\nR1 a m 50\nR2 m b 50\n.ends half\n\
+         R3 out 0 50\n.end\n",
+    )
+    .unwrap();
+    let run = |positive: &str, negative: &str| {
+        Engine::default().run_sp_over_grid_with_default_ports_and_abort(
+            &netlist,
+            &[10.0],
+            false,
+            &[
+                Port::single_ended(1, "IN", 50.0),
+                Port {
+                    node_neg: negative.to_owned(),
+                    ..Port::single_ended(2, positive, 50.0)
+                },
+            ],
+            &rspice_core::NoAbort,
+        )
+    };
+    for (positive, negative, missing) in [("rfout", "0", "rfout"), ("out", "ref", "ref")] {
+        let refused = run(positive, negative).unwrap_err().to_string();
+        assert!(
+            refused.contains(&format!(
+                "port 2 names the node '{missing}', which no element of the circuit has"
+            )),
+            "{refused}"
+        );
+    }
+    assert!(run("x1.m", "0").is_ok());
+    assert!(run("Out", "0").is_ok());
+}
+
 #[test]
 fn configured_port_fallback_obeys_element_limits_and_cancellation() {
     use rspice_core::abort_signal::CountingAbort;

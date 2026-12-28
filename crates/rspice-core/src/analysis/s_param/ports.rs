@@ -66,6 +66,8 @@ pub enum PortError {
     InvalidReferenceImpedance { source_name: String, z0: Value },
     /// The deck declared no ports at all.
     NoPortsDeclared,
+    /// A requested port names a node that no element of the circuit has.
+    UnknownNode { port: usize, node: String },
     /// Port numbers were not dense and unique from 1.
     NonDensePortNumbers {
         expected: usize,
@@ -96,6 +98,11 @@ impl std::fmt::Display for PortError {
                 f,
                 "S-parameter analysis requires voltage sources annotated with \
                  portnum=<n> [z0=<ohms>]"
+            ),
+            Self::UnknownNode { port, node } => write!(
+                f,
+                "S-parameter port {port} names the node '{node}', which no element of the \
+                 circuit has"
             ),
             Self::NonDensePortNumbers {
                 expected,
@@ -484,6 +491,38 @@ pub(crate) enum RfPortOrigin {
     Request,
 }
 
+/// Refuse a requested port on a node that none of the flattened `elements`
+/// has. The port would make that node itself, and the run would return the
+/// network of an open port.
+fn require_port_nodes(
+    netlist: &Netlist,
+    elements: &[Element],
+    requested: &[super::Port],
+    abort: &dyn AbortSignal,
+) -> Result<(), PortError> {
+    let ground = netlist.ground_policy();
+    let canonical = |node: &str| ground.canonical_node(node.trim()).to_ascii_uppercase();
+    let mut held = HashSet::from(["0".to_owned()]);
+    for element in elements {
+        if abort.is_aborted() {
+            return Err(PortError::Aborted);
+        }
+        held.extend(element.nodes.iter().map(|node| canonical(node)));
+    }
+    for port in requested {
+        for node in [&port.node_pos, &port.node_neg] {
+            // An empty terminal has a refusal of its own.
+            if !node.trim().is_empty() && !held.contains(&canonical(node)) {
+                return Err(PortError::UnknownNode {
+                    port: port.number,
+                    node: node.trim().to_owned(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Expand concise RF annotations after hierarchy and parameter resolution.
 pub(crate) fn materialize_rf_ports(
     netlist: &Netlist,
@@ -506,6 +545,7 @@ pub(crate) fn materialize_rf_ports(
                 max_elements,
             )
             .map_err(PortError::ResourceLimit)?;
+            require_port_nodes(netlist, elements, default_ports, abort)?;
             let (additions, ports) =
                 configured_port_elements(netlist, elements, default_ports, abort)?;
             elements.extend(additions);
