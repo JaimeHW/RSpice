@@ -43,7 +43,7 @@ impl DcComponents {
 
     pub(super) fn report(&self, engine: &Engine) {
         for node in &self.unreported {
-            let warning = format!("Voltage Node ({node}) does not have a DC path to ground");
+            let warning = crate::netlist::no_dc_path_warning(node);
             if engine.first_wiring_warning(&warning) {
                 log::warn!("{warning}");
             }

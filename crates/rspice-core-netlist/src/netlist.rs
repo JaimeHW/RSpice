@@ -195,7 +195,7 @@ pub use topology::{
 pub use topology::{
     CardsAlone, CurrentLinks, CurrentReadings, IsolatedPart, ModuleDcConduction, SupplyRail,
     SupplyReachability, analyze_dc_ground_paths_with_ic_modes, analyze_supply_reachability,
-    isolated_parts,
+    isolated_parts, no_dc_path_warning,
 };
 #[doc(hidden)]
 pub use xspice_parser::{

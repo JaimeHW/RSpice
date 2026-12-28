@@ -537,6 +537,28 @@ fn an_initial_condition_inside_a_part_is_met_from_its_reference() {
     }
 }
 
+/// The node that holds an integral is not in the deck: its element is named.
+#[test]
+fn an_integral_without_a_dc_value_is_named_after_its_element() {
+    let netlist = parse(
+        "* integrators\nv1 in 0 0\nr1 in 0 1k\ne1 out 0 laplace {v(in)} {1/(s*s)}\n\
+         r2 out 0 1k\nx1 in two part\nr3 two 0 1k\n.subckt part a b\n\
+         e2 b 0 laplace {v(a)} {1/s}\n.ends\n.end\n",
+    );
+    let (_, warnings) = warnings_of(|| engine().run_dc_op(&netlist).unwrap());
+    let named: Vec<_> = warnings
+        .iter()
+        .filter(|line| line.contains("DC path") || line.contains("DC value"))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "Nothing in the circuit sets the DC value of the integral in 'E1'",
+            "Nothing in the circuit sets the DC value of the integral in 'X1.E2'",
+        ]
+    );
+}
+
 /// A capacitor to ground connects a part, whose node keeps its own warning.
 #[test]
 fn a_part_with_a_capacitor_to_ground_is_not_isolated() {

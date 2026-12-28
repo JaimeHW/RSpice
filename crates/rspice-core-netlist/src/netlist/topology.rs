@@ -304,6 +304,18 @@ impl DcGroundPathDiagnostics {
     }
 }
 
+/// What a user reads of a `node` that has no DC path to ground. The deck does
+/// not have the node that holds an element's integral, so the element is named.
+#[doc(hidden)]
+pub fn no_dc_path_warning(node: &str) -> String {
+    match node.split_once(".__") {
+        Some((element, _)) => {
+            format!("Nothing in the circuit sets the DC value of the integral in '{element}'")
+        }
+        None => format!("Voltage Node ({node}) does not have a DC path to ground"),
+    }
+}
+
 /// Find nodes that no DC-conducting element ties to ground.
 ///
 /// This answers a narrower question than [`analyze_xyce_connectivity`], which

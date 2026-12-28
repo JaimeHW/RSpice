@@ -731,9 +731,14 @@ fn check_connectivity(
                 .into_iter()
                 .filter(|node| !decided.contains(node))
             {
+                let message = rspice_core::netlist::no_dc_path_warning(&node);
+                // An element with several integrals says so once.
+                if result.warnings.iter().any(|issue| issue.message == message) {
+                    continue;
+                }
                 result.warnings.push(ValidationIssue {
                     compiler_diagnostic: None,
-                    message: format!("Voltage Node ({node}) does not have a DC path to ground"),
+                    message,
                     element: None,
                     line: None,
                     code: Some("TOPOLOGY_NO_DC_PATH".to_string()),
