@@ -26,6 +26,69 @@ mod tests {
     use super::try_parse;
     use crate::calculator::ast::{BinaryOp, CalculatorConstant, CalculatorExpr};
 
+    /// The value of a formula of numbers alone.
+    fn value(text: &str) -> f64 {
+        fn of(expr: &CalculatorExpr) -> f64 {
+            match expr {
+                CalculatorExpr::Number(value) => *value,
+                CalculatorExpr::UnaryOp { operand, .. } => -of(operand),
+                CalculatorExpr::BinaryOp { op, left, right } => {
+                    let (left, right) = (of(left), of(right));
+                    match op {
+                        BinaryOp::Add => left + right,
+                        BinaryOp::Sub => left - right,
+                        BinaryOp::Mul => left * right,
+                        BinaryOp::Pow => left.powf(right),
+                        other => panic!("{other:?} is not in these formulas"),
+                    }
+                }
+                other => panic!("{other:?} is no number"),
+            }
+        }
+        of(&try_parse(text).unwrap())
+    }
+
+    /// The deck reader's own cases, which it takes from ngspice.
+    #[test]
+    fn signs_and_powers_read_as_they_do_in_a_deck() {
+        for (text, expected) in [
+            ("-2^2", -4.0),
+            ("3-2^2", -1.0),
+            ("2^-2", 0.25),
+            ("2^3^2", 64.0),
+            ("4^3^0.5", 8.0),
+            ("2^-3^2", 0.015625),
+            ("2^-3^2*4", 0.0625),
+            ("2^-3-1", -0.875),
+            ("2**-2", 0.25),
+            ("-2**2", -4.0),
+            ("2**3**2", 64.0),
+            ("--2^2", 4.0),
+            ("+2^2", 4.0),
+        ] {
+            assert_eq!(value(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_formula_nested_past_the_stack_is_refused() {
+        let nested = |depth: usize| format!("{}1{}", "(".repeat(depth), ")".repeat(depth));
+        assert_eq!(value(&nested(64)), 1.0);
+        let calls = |depth: usize| format!("{}1{}", "abs(".repeat(depth), ")".repeat(depth));
+        for text in [
+            nested(65),
+            nested(100_000),
+            calls(100_000),
+            format!("{}1", "-".repeat(100_000)),
+            format!("2^{}1", "-".repeat(100_000)),
+            vec!["1"; 100_000].join("+"),
+        ] {
+            let refusal = try_parse(&text).unwrap_err().to_string();
+            assert!(refusal.contains("stack safety limit"), "{refusal}");
+        }
+        assert_eq!(value(&vec!["1"; 100].join("+")), 100.0);
+    }
+
     #[test]
     fn parses_spice_suffix_numeric_literals() {
         assert_eq!(try_parse("1k").unwrap(), CalculatorExpr::Number(1.0e3));

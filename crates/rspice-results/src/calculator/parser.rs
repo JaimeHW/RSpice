@@ -331,9 +331,19 @@ pub struct ProbeArgument {
     pub span: std::ops::Range<usize>,
 }
 
+/// The most groups and calls a formula may stand inside one another, and the
+/// most operations its tree may stack, as for an expression of a deck:
+/// reading, evaluating and dropping one all recurse.
+const MAX_NESTING: usize = 64;
+const MAX_TREE_DEPTH: usize = 128;
+
+/// An expression, and how deep its tree is.
+type Parsed = (CalculatorExpr, usize);
+
 pub struct Parser<'a> {
     lexer: Lexer<'a>,
     current: SpannedToken,
+    nesting: usize,
     initial_error: Option<ParseError>,
     probe_arguments: Vec<ProbeArgument>,
 }
@@ -355,6 +365,7 @@ impl<'a> Parser<'a> {
         Self {
             lexer,
             current,
+            nesting: 0,
             initial_error,
             probe_arguments: Vec::new(),
         }
@@ -390,7 +401,7 @@ impl<'a> Parser<'a> {
         if matches!(self.current.token, Token::Eof) {
             return Err(ParseError::new(0, "empty expression"));
         }
-        let expr = self.parse_comparison()?;
+        let (expr, _) = self.parse_comparison()?;
         if !matches!(self.current.token, Token::Eof) {
             return Err(ParseError::new(
                 self.current.position,
@@ -407,21 +418,24 @@ impl<'a> Parser<'a> {
     // 1. <, >, <=, >=, ==, !=
     // 2. +, -
     // 3. *, /
-    // 4. ^
-    // 5. unary -, unary +
+    // 4. unary -, unary +
+    // 5. ^, folding left; a sign inside an exponent belongs to it alone
     // 6. primary (parens, numbers, idents, calls)
+    //
+    // A netlist's expressions are read by the same order, so a formula taken
+    // from one keeps its value.
 
-    fn parse_comparison(&mut self) -> Result<CalculatorExpr, ParseError> {
+    fn parse_comparison(&mut self) -> Result<Parsed, ParseError> {
         let mut left = self.parse_additive()?;
         while let Token::Compare(op) = self.current.token {
             self.advance()?;
             let right = self.parse_additive()?;
-            left = CalculatorExpr::binary(op, left, right);
+            left = self.joined(op, left, right)?;
         }
         Ok(left)
     }
 
-    fn parse_additive(&mut self) -> Result<CalculatorExpr, ParseError> {
+    fn parse_additive(&mut self) -> Result<Parsed, ParseError> {
         let mut left = self.parse_multiplicative()?;
 
         loop {
@@ -432,13 +446,13 @@ impl<'a> Parser<'a> {
             };
             self.advance()?;
             let right = self.parse_multiplicative()?;
-            left = CalculatorExpr::binary(op, left, right);
+            left = self.joined(op, left, right)?;
         }
         Ok(left)
     }
 
-    fn parse_multiplicative(&mut self) -> Result<CalculatorExpr, ParseError> {
-        let mut left = self.parse_power()?;
+    fn parse_multiplicative(&mut self) -> Result<Parsed, ParseError> {
+        let mut left = self.parse_signed()?;
 
         loop {
             let op = match self.current.token {
@@ -447,43 +461,92 @@ impl<'a> Parser<'a> {
                 _ => break,
             };
             self.advance()?;
-            let right = self.parse_power()?;
-            left = CalculatorExpr::binary(op, left, right);
+            let right = self.parse_signed()?;
+            left = self.joined(op, left, right)?;
         }
         Ok(left)
     }
 
-    fn parse_power(&mut self) -> Result<CalculatorExpr, ParseError> {
-        let left = self.parse_unary()?;
+    /// A power and the signs before it: `-x^2` is minus the square of `x`.
+    fn parse_signed(&mut self) -> Result<Parsed, ParseError> {
+        let minuses = self.read_signs()?;
+        let power = self.parse_power()?;
+        self.negated(power, minuses)
+    }
 
-        if matches!(self.current.token, Token::Caret) {
+    fn parse_power(&mut self) -> Result<Parsed, ParseError> {
+        let mut left = self.parse_primary()?;
+        while matches!(self.current.token, Token::Caret) {
             self.advance()?;
-            let right = self.parse_power()?; // Right associative
-            Ok(CalculatorExpr::binary(BinaryOp::Pow, left, right))
-        } else {
-            Ok(left)
+            let minuses = self.read_signs()?;
+            let exponent = self.parse_primary()?;
+            let exponent = self.negated(exponent, minuses)?;
+            left = self.joined(BinaryOp::Pow, left, exponent)?;
+        }
+        Ok(left)
+    }
+
+    /// Read past the signs at the cursor, and count those that negate.
+    fn read_signs(&mut self) -> Result<usize, ParseError> {
+        let mut minuses = 0;
+        loop {
+            match self.current.token {
+                Token::Minus => minuses += 1,
+                Token::Plus => {}
+                _ => return Ok(minuses),
+            }
+            self.advance()?;
         }
     }
 
-    fn parse_unary(&mut self) -> Result<CalculatorExpr, ParseError> {
-        match self.current.token {
-            Token::Minus => {
-                self.advance()?;
-                Ok(CalculatorExpr::unary(UnaryOp::Neg, self.parse_unary()?))
-            }
-            Token::Plus => {
-                self.advance()?; // Unary plus is no-op
-                self.parse_unary()
-            }
-            _ => self.parse_primary(),
+    fn negated(&self, (mut expr, depth): Parsed, minuses: usize) -> Result<Parsed, ParseError> {
+        let depth = self.within_tree(depth.saturating_add(minuses))?;
+        for _ in 0..minuses {
+            expr = CalculatorExpr::unary(UnaryOp::Neg, expr);
         }
+        Ok((expr, depth))
     }
 
-    fn parse_primary(&mut self) -> Result<CalculatorExpr, ParseError> {
+    fn joined(
+        &self,
+        op: BinaryOp,
+        (left, left_depth): Parsed,
+        (right, right_depth): Parsed,
+    ) -> Result<Parsed, ParseError> {
+        let depth = self.within_tree(left_depth.max(right_depth) + 1)?;
+        Ok((CalculatorExpr::binary(op, left, right), depth))
+    }
+
+    /// `depth`, when a tree may be that deep.
+    fn within_tree(&self, depth: usize) -> Result<usize, ParseError> {
+        if depth <= MAX_TREE_DEPTH {
+            return Ok(depth);
+        }
+        Err(ParseError::new(
+            self.current.position,
+            format!("the expression tree exceeds the stack safety limit of {MAX_TREE_DEPTH}"),
+        ))
+    }
+
+    /// An expression inside a group or a call.
+    fn parse_nested(&mut self) -> Result<Parsed, ParseError> {
+        if self.nesting >= MAX_NESTING {
+            return Err(ParseError::new(
+                self.current.position,
+                format!("the expression nesting exceeds the stack safety limit of {MAX_NESTING}"),
+            ));
+        }
+        self.nesting += 1;
+        let parsed = self.parse_comparison()?;
+        self.nesting -= 1;
+        Ok(parsed)
+    }
+
+    fn parse_primary(&mut self) -> Result<Parsed, ParseError> {
         match self.current.token.clone() {
             Token::Number(val) => {
                 self.advance()?;
-                Ok(CalculatorExpr::Number(val))
+                Ok((CalculatorExpr::Number(val), 1))
             }
             Token::Ident(name) => {
                 self.advance()?;
@@ -491,14 +554,14 @@ impl<'a> Parser<'a> {
             }
             Token::Keyword(word) => {
                 self.advance()?;
-                Ok(CalculatorExpr::Keyword(word))
+                Ok((CalculatorExpr::Keyword(word), 1))
             }
             Token::LParen => {
                 let start = self.current.position;
                 self.advance()?;
-                let expr = self.parse_comparison()?; // Reset to lowest precedence
+                let parsed = self.parse_nested()?; // Reset to lowest precedence
                 self.expect_rparen(start)?;
-                Ok(expr)
+                Ok(parsed)
             }
             _ => Err(ParseError::new(
                 self.current.position,
@@ -522,7 +585,40 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_ident_or_call(&mut self, name: &str) -> Result<CalculatorExpr, ParseError> {
+    fn parse_ident_or_call(&mut self, name: &str) -> Result<Parsed, ParseError> {
+        let probe = ["V", "I", "D"]
+            .iter()
+            .any(|probe| name.eq_ignore_ascii_case(probe));
+        if matches!(self.current.token, Token::LParen) && !probe {
+            self.parse_call(name)
+        } else {
+            Ok((self.parse_name(name)?, 1))
+        }
+    }
+
+    fn parse_call(&mut self, name: &str) -> Result<Parsed, ParseError> {
+        let start = self.current.position;
+        self.advance()?; // consume (
+        let mut args = Vec::new();
+        let mut deepest = 0;
+        if !matches!(self.current.token, Token::RParen) {
+            loop {
+                let (argument, depth) = self.parse_nested()?;
+                args.push(argument);
+                deepest = deepest.max(depth);
+                if !matches!(self.current.token, Token::Comma) {
+                    break;
+                }
+                self.advance()?;
+            }
+        }
+        self.expect_rparen(start)?;
+        let depth = self.within_tree(deepest + 1)?;
+        Ok((CalculatorExpr::func(name, args), depth))
+    }
+
+    /// A name that calls no function: a probe, a constant or a signal.
+    fn parse_name(&mut self, name: &str) -> Result<CalculatorExpr, ParseError> {
         let upper_name = name.to_uppercase();
 
         // 1. Handle V(node) and I(branch) special forms
@@ -600,25 +696,7 @@ impl<'a> Parser<'a> {
             }
         }
 
-        // 3. Function Calls
-        if matches!(self.current.token, Token::LParen) {
-            let start = self.current.position;
-            self.advance()?; // consume (
-            let mut args = Vec::new();
-
-            if !matches!(self.current.token, Token::RParen) {
-                args.push(self.parse_comparison()?);
-                while matches!(self.current.token, Token::Comma) {
-                    self.advance()?;
-                    args.push(self.parse_comparison()?);
-                }
-            }
-
-            self.expect_rparen(start)?;
-            return Ok(CalculatorExpr::func(name, args));
-        }
-
-        // 4. Naked Identifier -> Assume it's a signal reference if nothing else matches?
+        // 3. Naked Identifier -> Assume it's a signal reference if nothing else matches?
         // Or maybe a named parameter/variable in future.
         // For now, treat as Waveform Reference (e.g. "out" implies "V(out)"? No, be strict)
         // Actually, maybe it's a variable or alias. Let's treat as WaveformRef for flexibility
