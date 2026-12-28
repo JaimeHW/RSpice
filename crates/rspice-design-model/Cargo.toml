@@ -1,6 +1,6 @@
 [package]
 name = "rspice-design-model"
-description = "Design-management data model and drawing-sheet package contract for RSpice"
+description = "Design-management data model and drawing-sheet formats for RSpice"
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true

@@ -351,16 +351,17 @@ An egui application with a wgpu renderer, organized as eight workspaces —
 Project, Design, Simulate, Stimulus Library, Results, Verify, Models and
 Netlist — covering schematic and symbol editing, analysis setup, reusable
 stimulus definitions, waveform and RF result views, verification evidence,
-model and PDK binding, and direct netlist editing. Desktop, browser and tablet
-layouts share one workbench state and command registry; the browser build is an
-experimental IDE that needs a WebGPU-capable browser.
+the project's model files and the RSpice library of parts, and direct netlist
+editing. Desktop, browser and tablet layouts share one workbench state and
+command registry; the browser build is an experimental IDE that needs a
+WebGPU-capable browser.
 
-The application also hosts the surfaces built around a run rather than inside
-it: signed model packs, published figure and report bundles,
-organization-managed drawing sheets, and an optional cloud worker client.
+Publishing a design and its results as a web page, and live sessions with other
+people, need an RSpice Cloud account and a build made with the addresses of
+that service. Other builds, the release downloads included, do not offer them.
 
 ```bash
-cargo run --release -p rspice-app
+cargo run --release -p rspice-app --features generated-veriloga-catalog
 ```
 
 ### Verilog-AMS
@@ -499,13 +500,13 @@ application.
 | [`rspice-app-state`](crates/rspice-app-state), [`rspice-app-services`](crates/rspice-app-services), [`rspice-app-runs`](crates/rspice-app-runs) | The persisted model, the platform services under it (project lifecycle, persistence, recovery, file I/O), and the run tier that prepares, dispatches, watches and publishes runs |
 | [`rspice-app-project`](crates/rspice-app-project), [`rspice-app-design`](crates/rspice-app-design), [`rspice-app-simulate`](crates/rspice-app-simulate), [`rspice-app-results`](crates/rspice-app-results), [`rspice-app-models`](crates/rspice-app-models), [`rspice-app-code`](crates/rspice-app-code) | One crate per workspace feature: its pages, documents, dialogs and actions |
 | [`rspice-app-sheets`](crates/rspice-app-sheets), [`rspice-app-settings`](crates/rspice-app-settings), [`rspice-app-hardcopy`](crates/rspice-app-hardcopy), [`rspice-app-cloud`](crates/rspice-app-cloud) | Drawing sheets and title blocks; Preferences and keyboard shortcuts; Page Setup, Print and Export; the cloud account, licence and live session |
-| [`rspice-design`](crates/rspice-design), [`rspice-design-model`](crates/rspice-design-model), [`rspice-schematic-editor`](crates/rspice-schematic-editor) | Schematic documents, connectivity, hierarchy, rule checks and symbols; design-management data and the signed drawing-sheet package; editor painting and interaction |
+| [`rspice-design`](crates/rspice-design), [`rspice-design-model`](crates/rspice-design-model), [`rspice-schematic-editor`](crates/rspice-schematic-editor) | Schematic documents, connectivity, hierarchy, rule checks and symbols; design-management data and drawing-sheet formats; editor painting and interaction |
 | [`rspice-project`](crates/rspice-project), [`rspice-project-contract`](crates/rspice-project-contract) | The project file, its workspace and save lifecycle; project identity, technology binding and library catalog records |
 | [`rspice-simulation`](crates/rspice-simulation), [`rspice-simulation-contract`](crates/rspice-simulation-contract) | Source preparation, scheduling and engine adapters for the application; simulation requests and its analysis vocabulary |
 | [`rspice-results`](crates/rspice-results), [`rspice-results-store`](crates/rspice-results-store), [`rspice-results-ui`](crates/rspice-results-ui), [`rspice-formats`](crates/rspice-formats) | Exact result data, calculations and result documents; the result store; the viewers; result file codecs and project result persistence |
 | [`rspice-hardcopy`](crates/rspice-hardcopy), [`rspice-hardcopy-contract`](crates/rspice-hardcopy-contract) | Print and export rendering of schematics and plots; page setup, print plans and the receipts a project retains |
 | [`rspice-ui-kit`](crates/rspice-ui-kit), [`rspice-fonts`](crates/rspice-fonts) | Design tokens, widgets and the plot engine; the embedded faces and the one fallback chain screen and print letter through |
-| [`rspice-vocabulary`](crates/rspice-vocabulary), [`rspice-model-library`](crates/rspice-model-library), [`rspice-worker`](crates/rspice-worker) | Portable value types every application crate shares; model and PDK libraries, bindings and publisher trust; the browser module worker that runs simulations off the UI thread |
+| [`rspice-vocabulary`](crates/rspice-vocabulary), [`rspice-model-library`](crates/rspice-model-library), [`rspice-worker`](crates/rspice-worker) | Portable value types every application crate shares; model libraries, process corners and the parts RSpice ships; the browser module worker that runs simulations off the UI thread |
 
 **Cloud and publication**
 

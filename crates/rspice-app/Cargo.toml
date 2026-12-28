@@ -30,7 +30,7 @@ browser-qualification = ["rspice-app-services/browser-qualification"]
 # RSpice core simulation engine lives in the target sections below: native
 # builds keep the default fast paths (parallel), wasm opts out.
 
-# Design-management state authority and the drawing-sheet package contract.
+# Design-management state authority and the drawing-sheet formats.
 rspice-design-model = { workspace = true }
 rspice-app-state.workspace = true
 rspice-app-services.workspace = true

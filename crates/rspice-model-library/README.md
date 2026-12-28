@@ -47,19 +47,6 @@ winit, wgpu and rfd in its closure.
 - `ModelExecutionPlan::try_new(process, selected_library_corners,
   materialized, records)` for one run's model namespace.
 - `model_library_source_digest(&library)` for a library's source identity.
-- `pdk::package::verify_archive_contents(&archive)` for a PDK archive.
-
-## PDK archive
-
-A publisher ships one JSON `PdkTechnologyArchive`: `schema_version`
-(`PDK_TECHNOLOGY_ARCHIVE_SCHEMA_VERSION`), `manifest_base64`,
-and `files`, each a `path` and `content_base64`. In `verify_archive_contents`,
-every artifact the manifest declares must be present with its declared size and
-SHA-256, paths are unique without regard to case, and an undeclared file is
-refused. Manifest schemas from `MINIMUM_PDK_TECHNOLOGY_MANIFEST_SCHEMA_VERSION`
-to `PDK_TECHNOLOGY_MANIFEST_SCHEMA_VERSION` are accepted; size and count bounds
-are the `MAX_PDK_*` constants in `pdk::contracts`, `MAX_PDK_ARCHIVE_BYTES`
-among them.
 
 ## Feature flags
 

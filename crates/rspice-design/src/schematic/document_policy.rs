@@ -99,8 +99,7 @@ pub enum OperatingPointAnnotationPolicy {
 }
 
 // Page size and orientation are named by the persisted design-management
-// schema and by the signed drawing-sheet package, so they are defined in
-// `rspice-design-model` and re-exported from the module that owned them.
+// schema, so they are defined in `rspice-design-model` and re-exported here.
 pub use rspice_design_model::{SchematicPageOrientation, SchematicPageSize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
