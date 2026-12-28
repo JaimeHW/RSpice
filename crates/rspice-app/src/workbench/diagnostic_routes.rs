@@ -324,7 +324,7 @@ fn open_code_document(
 
     let messages = app.state.workbench.messages();
     let said = |id| messages.format(id, &[("file", logical_path)]);
-    let reference = match code_document_owner(&app.state, bundle, logical_path) {
+    let reference = match code_document_owner(&app.state, bundle, Some(logical_path)) {
         Ok(reference) => reference,
         Err(reason) => {
             app.state.prompt_warning(said(reason));
@@ -723,7 +723,7 @@ pub(crate) fn route_refusal(state: &AppState, route: &DiagnosticRoute) -> Option
             bundle,
             logical_path,
             ..
-        } => code_document_owner(state, *bundle, logical_path)
+        } => code_document_owner(state, *bundle, Some(logical_path))
             .err()
             .map(|reason| messages.format(reason, &[("file", logical_path)])),
         DiagnosticRoute::Repair(remediation) => remediation_refusal(state, remediation),
@@ -766,10 +766,11 @@ pub(crate) fn quick_fix_refusal(state: &AppState, finding: uuid::Uuid) -> Option
 
 /// Resolve the document before switching workspaces. A retained compile
 /// log can outlive one header while its source bundle still exists.
+/// A module-level finding identifies only a bundle, not a file.
 fn code_document_owner<'a>(
     state: &'a AppState,
     bundle: rspice_app_state::state::ProjectSourceId,
-    logical_path: &str,
+    logical_path: Option<&str>,
 ) -> Result<&'a CellViewRef, MessageId> {
     use rspice_app_state::state::ProjectSourceOwner;
 
@@ -783,7 +784,7 @@ fn code_document_owner<'a>(
     let ProjectSourceOwner::CellView { reference } = source.owner() else {
         return Err(MessageId::ProblemRouteNoEditor);
     };
-    if !source.contains_file(logical_path) {
+    if logical_path.is_some_and(|path| !source.contains_file(path)) {
         return Err(MessageId::ProblemRouteSourceReplaced);
     }
     Ok(reference)
@@ -809,7 +810,9 @@ fn remediation_refusal(state: &AppState, remediation: &PreflightRemediation) -> 
             model.clear_test_choice_refusal(source)
         }
         PreflightRemediation::VerilogAModule { bundle, module } => {
-            code_document_refusal(state, *bundle, module)
+            code_document_owner(state, *bundle, None)
+                .err()
+                .map(|reason| messages.format(reason, &[("file", module)]))
         }
         PreflightRemediation::PlanModels {
             library: Some(library),

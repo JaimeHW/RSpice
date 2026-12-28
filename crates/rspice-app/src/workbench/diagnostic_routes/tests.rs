@@ -135,6 +135,11 @@ fn a_retired_header_route_cannot_open_an_unrelated_file_in_the_same_bundle() {
     app.state.open_project_session();
     let (_, bundle) = add_veriloga_cell(&mut app.state, "gain", "gain.va", "gain");
     app.state.workbench.activate(Workspace::Results);
+    let module = PreflightRemediation::VerilogAModule {
+        bundle,
+        module: "gain".into(),
+    };
+    assert!(remediation_refusal(&app.state, &module).is_none());
     let route = DiagnosticRoute::CodeDocument {
         bundle,
         logical_path: "removed/defs.svh".into(),
