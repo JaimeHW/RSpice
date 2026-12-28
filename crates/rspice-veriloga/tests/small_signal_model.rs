@@ -711,6 +711,89 @@ fn products_outside_the_probe_range_reach_nested_operators() {
 }
 
 #[test]
+fn compensating_gains_keep_their_slope_across_transfer_boundaries() {
+    let j = Complex64::i();
+    for (body, want, charge) in [
+        ("I(p,q)<+ddt(V(p,q))*a*a*a*b*b*b;", j, 1.),
+        ("I(p,q)<+ddt(V(p,q))*b*b*b*a*a*a;", j, 1.),
+        ("I(p,q)<+ddt(V(p,q)*a*a*a)*b*b*b;", j, 1.),
+        ("I(p,q)<+ddt(V(p,q)*b*b*b)*a*a*a;", j, 1.),
+        ("x=ddt(V(p,q)); I(p,q)<+x*a*a*a*b*b*b;", j, 1.),
+        ("I(p,q)<+ddt(ddt(V(p,q))*a*a*a)*b*b*b;", j * j, 0.),
+        ("I(p,q)<+ddt(ddt(V(p,q))/b/b/b)*b*b*b;", j * j, 0.),
+        ("I(p,q)<+idt(V(p,q)*a*a*a,0)*b*b*b;", -j, 0.),
+        ("I(p,q)<+ddt(V(p,q)*(a*a))*b*b;", 0. * j, 0.),
+        ("I(p,q)<+3*V(p,q)-ddt(V(p,q))*a*a*a*b*b*b;", 3. - j, -1.),
+        ("I(p,q)<+ddt(V(p,q))*b*b*b*a*a*a+2*ddt(V(p,q));", 3. * j, 3.),
+        (
+            "I(p,q)<+absdelay(ddt(V(p,q))*a*a*a*b*b*b,1,0.25);",
+            j * (-0.25 * j).exp(),
+            0.,
+        ),
+    ] {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            "parameter real a=1e-250,b=1e250; real x;",
+            body,
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.begin_analysis(1);
+        let mut ac = Admittance::new();
+        device
+            .try_small_signal_model(&[0., 0.])
+            .unwrap()
+            .stamp(1. / TAU, |r, c, re, im| {
+                *ac.entry((r, c)).or_default() += Complex64::new(re, im);
+            })
+            .unwrap();
+        assert_close(body, 1. / TAU, &ac, &branch_admittance(want), 1e-12);
+        let mut direct = 0.;
+        device
+            .try_stamp_reactive(&[0., 0.], |r, c, v| {
+                if (r, c) == (0, 0) {
+                    direct += v;
+                }
+            })
+            .unwrap();
+        assert!((direct - charge).abs() < 1e-12, "{body}: {direct}");
+    }
+}
+
+#[test]
+fn recovered_transfer_scales_current_and_voltage_stamps_independently() {
+    let stamp = |gain: &str| {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            "real x; parameter real a=1e-250,b=1e250;",
+            &format!("x=ddt(V(q)); V(p)<+x{gain}; I(q)<+x{gain}+V(p);"),
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.set_branch_current_indices(&[3]);
+        device.set_multiplicity(7.);
+        device.begin_analysis(1);
+        let mut ac = Admittance::new();
+        device
+            .try_small_signal_model(&[0.; 3])
+            .unwrap()
+            .stamp(1. / TAU, |r, c, re, im| {
+                *ac.entry((r, c)).or_default() += Complex64::new(re, im);
+            })
+            .unwrap();
+        ac
+    };
+    let reference = stamp("");
+    assert_eq!(reference[&(1, 1)].im, 7.);
+    assert_eq!(reference[&(2, 1)].im.abs(), 1.);
+    assert_close(
+        "recovered branch",
+        1. / TAU,
+        &stamp("*a*a*a*b*b*b"),
+        &reference,
+        1e-12,
+    );
+}
+
+#[test]
 fn an_integrator_with_a_wide_slope_has_no_direct_charge() {
     let fixture = DeviceFixture::compile(&module(
         "p,q",

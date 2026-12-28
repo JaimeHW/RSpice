@@ -10,8 +10,9 @@
 
 use super::VerilogADevice;
 use super::model_facts::ModelFacts;
+use crate::canonical_ir::state::CanonicalStateOperator as State;
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
-use crate::small_signal::{Cut, DirectInput};
+use crate::small_signal::{Cut, DirectCascade, DirectInput, DirectProducts, DirectSite};
 use crate::vm::{Shared, VmError};
 use rspice_veriloga_runtime::arithmetic::ScaledValue;
 use rspice_veriloga_runtime::{AnalogAnalysisPhase, GeneratedSimulationParameters};
@@ -20,26 +21,36 @@ use std::sync::Arc;
 impl VerilogADevice {
     /// A shared JIT prelude can visit actions in a different order from
     /// the scalar Jacobians. Identify each input by site and destination.
-    pub(super) fn direct_products(&self, low: usize, mut entry: usize) -> Vec<DirectInput> {
+    pub(super) fn direct_products(
+        &self,
+        low: usize,
+        mut entry: usize,
+        cuts: &[(Cut, f64)],
+        count: usize,
+    ) -> DirectProducts {
         let mut gains = Vec::new();
-        let mut stack = Vec::new();
+        let mut trace = ProductTrace::default();
+        let mut terminals = Vec::new();
+        let mut complete = true;
         let mut slots = Vec::new();
-        let mut product = |program: &BytecodeProgram,
-                           slots: &[Option<Factor>],
-                           emit: &mut dyn FnMut(Cut, ScaledValue)| {
-            direct_product(
-                &program.instructions,
-                low,
-                &self.context.parameters,
-                slots,
-                &mut stack,
-                emit,
-            )
-        };
+        let mut product =
+            |program: &BytecodeProgram,
+             slots: &[Option<Factor>],
+             emit: &mut dyn FnMut(DirectSite, ScaledValue)| {
+                direct_product(
+                    &program.instructions,
+                    low,
+                    &self.context.parameters,
+                    slots,
+                    &mut trace,
+                    emit,
+                )
+            };
         for step in &self.model.assignment_steps {
             let AssignmentStep::Assign(assignment) = step else {
                 // An indexed store or a loop can replace an earlier slope.
                 slots.clear();
+                complete = false;
                 break;
             };
             let value = product(&assignment.program, &slots, &mut |_, _| {});
@@ -59,62 +70,181 @@ impl VerilogADevice {
                 if m.row.is_none() || m.col.is_none() {
                     continue;
                 }
-                product(
+                let factor = product(
                     &jacobians[m.jacobian_idx].program,
                     &slots,
                     &mut |site, gain| gains.push(DirectInput { entry, site, gain }),
                 );
+                if let Some(result) = factor {
+                    let sign = if self.model.stamp_programs[index].branch_ordinal.is_none() {
+                        m.sign * self.context.multiplicity
+                    } else {
+                        m.sign
+                    };
+                    terminals.push((entry, result, sign));
+                } else {
+                    complete = false;
+                }
                 entry += 1;
             }
         }
-        gains
+        if trace.lost
+            && complete
+            && entry == count
+            && let Some(paths) = trace.cascades(cuts, terminals)
+        {
+            return DirectProducts::Cascades(paths);
+        }
+        DirectProducts::Inputs(gains)
     }
+}
+
+#[derive(Default)]
+struct ProductTrace {
+    stack: Vec<Factor>,
+    stages: Vec<Stage>,
+    sums: Vec<(Factor, Factor, f64)>,
+    lost: bool,
+}
+
+impl ProductTrace {
+    /// Resolve only sums of independent linear paths ending at the matrix.
+    /// The original zero-cut evaluation already includes every static term.
+    fn cascades(
+        &self,
+        cuts: &[(Cut, f64)],
+        terminals: Vec<(usize, Factor, f64)>,
+    ) -> Option<Vec<DirectCascade>> {
+        let mut paths = Vec::new();
+        let mut pending = Vec::new();
+        // Reused assignments can describe exponentially many paths. Stay
+        // linear in the tape and destinations or retain ordinary probing.
+        let mut budget = 4 * (cuts.len() + terminals.len() + self.sums.len());
+        let sites_by_slot = cuts
+            .iter()
+            .enumerate()
+            .map(|(i, (cut, _))| Some((cut.site()?, i)))
+            .collect::<Option<rustc_hash::FxHashMap<_, _>>>()?;
+        for (entry, result, sign) in terminals {
+            pending.push((result, sign));
+            while let Some((term, sign)) = pending.pop() {
+                budget = budget.checked_sub(1)?;
+                match term {
+                    Factor::Slope(..) | Factor::Scalar(0.) => {}
+                    Factor::Sum(index) => {
+                        let (left, right, polarity) = self.sums[index];
+                        pending.push((right, sign * polarity));
+                        pending.push((left, sign));
+                    }
+                    Factor::Action { stage, gain, .. } if gain.is_finite() => {
+                        if gain.is_zero() {
+                            continue;
+                        }
+                        let mut sites = Vec::new();
+                        let mut cursor = Some(stage);
+                        while let Some(i) = cursor {
+                            budget = budget.checked_sub(1)?;
+                            let link = self.stages[i];
+                            sites.push(*sites_by_slot.get(&link.site)?);
+                            cursor = link.previous;
+                        }
+                        sites.reverse();
+                        paths.push(DirectCascade {
+                            entry,
+                            sites,
+                            gain,
+                            sign,
+                        });
+                    }
+                    _ => return None,
+                }
+            }
+        }
+        (!paths.is_empty()).then_some(paths)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Stage {
+    site: DirectSite,
+    previous: Option<usize>,
+    input: Option<ScaledValue>,
 }
 
 #[derive(Clone, Copy)]
 enum Factor {
     Scalar(f64),
     Slope(ScaledValue, bool),
-    Action(Cut, ScaledValue),
+    Action {
+        stage: usize,
+        gain: ScaledValue,
+        segment: ScaledValue,
+    },
+    Sum(usize),
     Primal,
 }
 
 impl Factor {
-    fn scaled(self, x: f64, divide: bool) -> Option<Self> {
-        let Self::Slope(gain, wide) = self else {
-            return matches!(self, Self::Primal).then_some(Self::Primal);
+    fn scaled(self, x: f64, divide: bool, lost: &mut bool) -> Option<Self> {
+        let factor = ScaledValue::new(x);
+        let scale = |gain: ScaledValue| {
+            if divide {
+                gain.divide(factor)
+            } else {
+                gain.multiply(factor)
+            }
         };
-        let x = ScaledValue::new(x);
-        let gain = if divide {
-            gain.divide(x)
-        } else {
-            gain.multiply(x)
-        };
-        Some(Self::Slope(gain, wide || !gain.is_regular()))
+        match self {
+            Self::Slope(gain, wide) => {
+                let gain = scale(gain);
+                Some(Self::Slope(gain, wide || !gain.is_regular()))
+            }
+            Self::Action {
+                stage,
+                gain,
+                segment,
+            } => {
+                let gain = scale(gain);
+                let segment = scale(segment);
+                *lost |= !segment.is_regular() || !gain.is_regular();
+                Some(Self::Action {
+                    stage,
+                    gain,
+                    segment,
+                })
+            }
+            Self::Primal => Some(Self::Primal),
+            Self::Scalar(_) | Self::Sum(_) => None,
+        }
     }
 
-    fn product(left: Self, right: Self) -> Option<Self> {
+    fn product(left: Self, right: Self, lost: &mut bool) -> Option<Self> {
         match (left, right) {
-            (Self::Scalar(x), value) | (value, Self::Scalar(x)) => value.scaled(x, false),
+            (Self::Scalar(x), value) | (value, Self::Scalar(x)) => value.scaled(x, false, lost),
             _ => None,
         }
     }
 }
 
-/// Track only an unbranched product of a single solver direction and
-/// literal or parameter factors. Never reassociate a scalar subexpression:
-/// (a*b)*V must retain the authored rounding of a*b. An unknown operation
-/// discards the known suffix of the stack.
+/// Follow products of a single solver direction and scalar factors up to
+/// their final sums. Keep the authored rounding of a scalar subexpression
+/// such as (a*b)*V. An unknown operation discards the known stack suffix.
 fn direct_product(
     mut ops: &[Instruction],
     low: usize,
     parameters: &[f64],
     slots: &[Option<Factor>],
-    stack: &mut Vec<Factor>,
-    emit: &mut dyn FnMut(Cut, ScaledValue),
+    trace: &mut ProductTrace,
+    emit: &mut dyn FnMut(DirectSite, ScaledValue),
 ) -> Option<Factor> {
     use Factor::*;
     use Instruction::*;
+    let ProductTrace {
+        stack,
+        stages,
+        sums,
+        lost,
+    } = trace;
     if ops
         .iter()
         .any(|op| matches!(op, Jump(_) | JumpBack(_) | JumpIfFalse(_)))
@@ -148,16 +278,44 @@ fn direct_product(
         let result = match *op {
             PushConst(v) => Some(Scalar(v)),
             PushParam(i) => parameters.get(i).copied().map(Scalar),
-            PushVariable(i) => slots.get(i).copied().flatten(),
+            PushVariable(i) => {
+                let value = slots.get(i).copied().flatten();
+                if let Some(Action { stage, .. }) = value
+                    && let Some(input) = stages[stage].input
+                {
+                    emit(stages[stage].site, input);
+                }
+                value
+            }
             PushVoltage(..) | PushBranchCurrent(_) | PushInternalVoltage(_) => Some(Primal),
+            DdtState(_) | IdtState(_) | LaplaceState(_) | ZiState(_) | AbsDelayState(_)
+            | AbsDelayStateMax(_) => {
+                let count = match *op {
+                    ZiState(layout) => layout.checked_operand_count()?,
+                    IdtState(_) | AbsDelayState(_) => 2,
+                    AbsDelayStateMax(_) => 3,
+                    _ => 1,
+                };
+                stack.truncate(stack.len().saturating_sub(count));
+                Some(Primal)
+            }
+            Add | Sub if stack.len() >= 2 => {
+                let right = stack.pop()?;
+                let left = stack.pop()?;
+                let index = sums.len();
+                sums.push((left, right, if matches!(op, Sub) { -1. } else { 1. }));
+                Some(Sum(index))
+            }
             Neg => match stack.pop() {
                 Some(Scalar(x)) => Some(Scalar(-x)),
-                Some(Slope(v, w)) => Some(Slope(v.negated(), w)),
+                Some(a) => a.scaled(-1., false, lost),
                 _ => None,
             },
             Mul | Div => match (stack.pop(), stack.pop()) {
-                (Some(Scalar(x)), Some(left)) if matches!(op, Div) => left.scaled(x, true),
-                (Some(right), Some(left)) if matches!(op, Mul) => Factor::product(left, right),
+                (Some(Scalar(x)), Some(left)) if matches!(op, Div) => left.scaled(x, true, lost),
+                (Some(right), Some(left)) if matches!(op, Mul) => {
+                    Factor::product(left, right, lost)
+                }
                 _ => None,
             },
             // A negative parameter can leave the zero term of the product
@@ -166,7 +324,9 @@ fn direct_product(
                 let i = stack.len() - 5;
                 let live = match stack[i..] {
                     [Scalar(0.), Primal | Scalar(_), a, b, Scalar(1.)]
-                    | [a, b, Scalar(0.), Primal | Scalar(_), Scalar(1.)] => Factor::product(a, b),
+                    | [a, b, Scalar(0.), Primal | Scalar(_), Scalar(1.)] => {
+                        Factor::product(a, b, lost)
+                    }
                     _ => None,
                 };
                 stack.truncate(i);
@@ -178,46 +338,57 @@ fn direct_product(
             | ZiStateDerivative(_)
             | AbsDelayStateDerivative(_)
             | AbsDelayStateDerivativeMax(_) => {
-                let (site, preceding) = match *op {
-                    DdtDerivativeState(k) => (Cut::Derivative(k), 1),
-                    IdtDerivativeState(k) => {
-                        stack.pop();
-                        (Cut::Integral(Some(k)), 1)
-                    }
-                    LaplaceStateDerivative(k) => (Cut::Laplace(k), 0),
-                    ZiStateDerivative(layout) => {
-                        stack.pop();
-                        (
-                            Cut::Zi(layout.filter_id),
-                            layout.checked_operand_count()? - 2,
-                        )
-                    }
-                    AbsDelayStateDerivative(buffer) | AbsDelayStateDerivativeMax(buffer) => {
-                        if matches!(op, AbsDelayStateDerivativeMax(_)) {
-                            stack.pop();
-                        }
-                        stack.pop();
-                        let Some(Scalar(delay)) = stack.pop() else {
-                            stack.clear();
-                            continue;
-                        };
-                        (Cut::Delay { buffer, delay }, 1)
-                    }
+                // The derivative input in postfix order can be preceded
+                // and followed by different numbers of primal operands.
+                let (site, preceding, following) = match *op {
+                    DdtDerivativeState(k) => ((State::Ddt, k), 1, 0),
+                    IdtDerivativeState(k) => ((State::Idt, k), 1, 1),
+                    LaplaceStateDerivative(k) => ((State::Laplace, k), 0, 0),
+                    ZiStateDerivative(layout) => (
+                        (State::Zi, layout.filter_id),
+                        layout.checked_operand_count()?.checked_sub(2)?,
+                        1,
+                    ),
+                    AbsDelayStateDerivative(k) => ((State::Absdelay, k), 1, 2),
+                    AbsDelayStateDerivativeMax(k) => ((State::Absdelay, k), 1, 3),
                     _ => unreachable!(),
                 };
+                stack.truncate(stack.len().saturating_sub(following));
                 let value = stack.pop();
                 stack.truncate(stack.len().saturating_sub(preceding));
-                match value {
-                    Some(Slope(v, true)) if v.is_finite() && !v.is_zero() => Some(Action(site, v)),
-                    _ => None,
-                }
+                let (previous, gain, input) = match value {
+                    Some(Scalar(0.)) => {
+                        stack.push(Slope(ScaledValue::new(0.), false));
+                        continue;
+                    }
+                    Some(Slope(gain, wide)) if gain.is_finite() => {
+                        let input = (wide && !gain.is_zero()).then_some(gain);
+                        if let Some(value) = input {
+                            emit(site, value);
+                        }
+                        (None, gain, input)
+                    }
+                    Some(Action { stage, gain, .. }) => (Some(stage), gain, None),
+                    _ => {
+                        stack.clear();
+                        continue;
+                    }
+                };
+                let stage = stages.len();
+                stages.push(Stage {
+                    site,
+                    previous,
+                    input,
+                });
+                Some(Action {
+                    stage,
+                    gain,
+                    segment: ScaledValue::new(1.),
+                })
             }
             _ => None,
         };
         if let Some(factor) = result {
-            if let Action(site, gain) = factor {
-                emit(site, gain);
-            }
             stack.push(factor);
         } else {
             stack.clear();

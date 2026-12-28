@@ -501,6 +501,52 @@ fn ddt_of_ddt_reduces_to_the_complex_stamp() {
 }
 
 #[test]
+fn recovered_gains_share_only_equivalent_descriptor_inputs() {
+    for body in [
+        "x=idt(V(a,b),0); I(a)<+x*t*t*t*g*g*g; I(b)<+2*x;",
+        "I(a,b)<+V(a,b)+ddt(ddt(V(a,b))*t*t*t)*g*g*g;",
+    ] {
+        let fixture = Fixture {
+            source: module("a,b", "real x; parameter real t=1e-250,g=1e250;", body),
+            ..Fixture::two_terminal("")
+        };
+        self_check(body, &fixture, 1);
+    }
+}
+
+#[test]
+fn recovered_sampled_paths_keep_their_timing_after_site_sharing() {
+    let fixture = Fixture {
+        source: module(
+            "a,b",
+            "real x; parameter real t=1e-250,g=1e250;",
+            "x=zi_nd(V(a,b),'{0.75,-0.25},'{1.0,-0.5},1e-3);
+             I(a)<+x*t*t*t*g*g*g; I(b)<+2*x;",
+        ),
+        ..Fixture::two_terminal("")
+    };
+    let mut device = fixture.device(1);
+    let study = device
+        .try_pz_study_descriptor(
+            fixture.bias,
+            PzMethod::Sampled {
+                max_frequency_hz: 100.,
+            },
+        )
+        .unwrap();
+    assert_eq!(study.operators.len(), 1);
+    for frequency in FREQUENCIES {
+        let u = Complex64::new(0., std::f64::consts::TAU * frequency * 1e-3).exp() - 1.;
+        let expected = complex_admittance(&mut device, fixture.bias, frequency);
+        let actual = circuit(reduce_at(&study.entries, study.state_count, u));
+        assert!(
+            worst_relative_error(&expected, &actual) < TOLERANCE,
+            "{frequency} Hz: {expected:?} vs {actual:?}"
+        );
+    }
+}
+
+#[test]
 fn state_kinds_name_the_operator_each_state_realizes() {
     let kinds = |body| self_check(body, &Fixture::two_terminal(body), 1).states;
     assert_eq!(

@@ -7,7 +7,7 @@ use super::*;
 struct Paths {
     direct: AxisMask,
     dynamic: AxisMask,
-    // Number of independent gains applied to an uncut solver direction.
+    // Number of independent gains since a solver direction or its last cut.
     // Two suffice to distinguish a*(b*V) from (a*b)*V.
     gains: u8,
 }
@@ -60,10 +60,11 @@ impl<const NOISE: bool> Analysis<'_, NOISE> {
                     paths.dynamic |= paths.direct;
                     paths.direct = 0;
                     paths.gains = 0;
-                } else if paths.direct != 0
+                } else if (paths.direct | paths.dynamic) != 0
                     && matches!(node, Node::Binary(BinaryOp::Mul | BinaryOp::Div, ..))
                 {
                     paths.gains = (paths.gains + 1).min(2);
+                    self.scaled_input |= paths.dynamic != 0 && paths.gains >= 2;
                 }
                 paths.include(outer);
                 continue;
@@ -145,8 +146,8 @@ impl<const NOISE: bool> Analysis<'_, NOISE> {
 /// Isolate only if direct and dynamic terms can add in one column.
 /// The second flag identifies products of tangents from a differentiated
 /// dynamic readback. Those need independent product measurements.
-/// The third identifies a physical slope that may need rescaling before
-/// it enters an operator. A single gain or a pre-rounded scalar cannot.
+/// The third identifies stacked gains that may need rescaling before,
+/// between or after operators. Keep pre-rounded scalar gains intact.
 pub(super) fn classify<const NOISE: bool>(
     ir: &DeviceIR,
     contributions: &[NodeId],

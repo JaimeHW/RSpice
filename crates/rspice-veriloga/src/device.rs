@@ -9513,10 +9513,12 @@ impl VerilogADevice {
                 return Err(error);
             }
             let scalable_inputs = low_slot.filter(|_| zero).map(|low| {
-                if tape.cuts.iter().any(|(_, v)| !v.is_normal()) {
-                    device.direct_products(low, structural_values.len())
+                if tape.cuts.iter().any(|(_, v)| !v.is_normal())
+                    || (!tape.cuts.is_empty() && !device.facts.parallel_charges(&device.model))
+                {
+                    device.direct_products(low, structural_values.len(), &tape.cuts, entries.len())
                 } else {
-                    Vec::new()
+                    crate::small_signal::DirectProducts::Inputs(Vec::new())
                 }
             });
             Ok(Run {
@@ -9751,7 +9753,7 @@ impl VerilogADevice {
             };
             if let Some(method) = method {
                 let calls = Calls::measure(base, run, transfer)?;
-                return calls.realize_study(&base.entries, place, method, &base.tape);
+                return calls.realize_study(&base.entries, place, method);
             }
             let dynamics = SmallSignalDynamics::measure(base, &mut *run, transfer)?;
             if let Some(descriptor) = dynamics.capacitive(&base.entries, place, &[]) {

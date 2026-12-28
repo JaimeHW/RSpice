@@ -155,7 +155,23 @@ pub(crate) enum Cut {
     Delay { buffer: usize, delay: f64 },
 }
 
+pub(crate) type DirectSite = (crate::canonical_ir::state::CanonicalStateOperator, usize);
+
 impl Cut {
+    /// A site is stable through JIT prelude sharing. In particular a delay
+    /// is identified by its buffer, regardless of its clamped time at bias.
+    pub(crate) fn site(self) -> Option<DirectSite> {
+        use crate::canonical_ir::state::CanonicalStateOperator as State;
+        Some(match self {
+            Self::Derivative(k) => (State::Ddt, k),
+            Self::Integral(Some(k)) => (State::Idt, k),
+            Self::Laplace(k) => (State::Laplace, k),
+            Self::Zi(k) => (State::Zi, k),
+            Self::Delay { buffer, .. } => (State::Absdelay, buffer),
+            _ => return None,
+        })
+    }
+
     /// Whether two cuts apply the same transfer at every frequency, so one
     /// seeded run can measure both together.
     fn same_transfer(self, other: Self) -> bool {
@@ -1232,12 +1248,26 @@ pub(crate) struct Run {
     pub(crate) probe_origin: ProbeOrigin,
     /// Some when the model has a separate physical seed for stacked gains.
     /// Holds only proven products outside the ordinary exponent range.
-    pub(crate) scalable_inputs: Option<Vec<DirectInput>>,
+    pub(crate) scalable_inputs: Option<DirectProducts>,
+}
+
+pub(crate) enum DirectProducts {
+    Inputs(Vec<DirectInput>),
+    /// An unbranched path can leave the probe range between or after
+    /// transfers, even when its total DC scale is one.
+    Cascades(Vec<DirectCascade>),
+}
+
+pub(crate) struct DirectCascade {
+    pub(crate) entry: usize,
+    pub(crate) sites: Vec<usize>,
+    pub(crate) gain: ScaledValue,
+    pub(crate) sign: f64,
 }
 
 pub(crate) struct DirectInput {
     pub(crate) entry: usize,
-    pub(crate) site: Cut,
+    pub(crate) site: DirectSite,
     pub(crate) gain: ScaledValue,
 }
 
@@ -1316,7 +1346,7 @@ impl SmallSignalDynamics {
     ) -> Result<Option<Vec<f64>>, VmError> {
         if !base.tape.parallel_charges
             || !matches!(base.probe_origin, ProbeOrigin::Zero)
-            || !base.scalable_inputs.as_ref().is_some_and(Vec::is_empty)
+            || !matches!(&base.scalable_inputs, Some(DirectProducts::Inputs(v)) if v.is_empty())
             || base.entries.iter().any(|&v| v != 0.)
         {
             return Ok(None);
@@ -1623,6 +1653,17 @@ impl SmallSignalDynamics {
         let Some(products) = &base.scalable_inputs else {
             return Ok(Vec::new());
         };
+        let products = match products {
+            DirectProducts::Inputs(products) => products,
+            DirectProducts::Cascades(paths) => {
+                let mut inputs = Vec::new();
+                for path in paths {
+                    inputs.push(path.gain);
+                    inputs.resize(inputs.len() + path.sites.len() - 1, ScaledValue::new(0.));
+                }
+                return Ok(inputs);
+            }
+        };
         if base.tape.has_products || cuts.is_empty() {
             return Ok(Vec::new());
         }
@@ -1733,6 +1774,9 @@ impl SmallSignalDynamics {
 #[derive(Default)]
 pub(crate) struct Calls {
     transfers: Vec<Transfer>,
+    /// Scalar gains moved across a site must be factored back out before
+    /// different outputs can share one descriptor state.
+    rescaled_paths: bool,
     zi_timing: Vec<(usize, f64, bool)>,
     circular: Vec<(usize, CircularCut)>,
     /// Each call's cut, which names its operator site, and its class.
@@ -1990,10 +2034,9 @@ impl Calls {
         statics: &[f64],
         place: impl Fn(usize) -> Option<Place>,
         method: PzMethod,
-        tape: &SmallSignalTape,
     ) -> Result<(SmallSignalDescriptor, Vec<PzOperator>), VmError> {
         let mut operators = BTreeMap::new();
-        let mut widths = tape.zi_timing.iter();
+        let mut widths = self.zi_timing.iter();
         for (index, &(cut, class)) in self.cuts.iter().enumerate() {
             if matches!(cut, Cut::Operand | Cut::Product(_)) {
                 continue;
@@ -2034,7 +2077,7 @@ impl Calls {
         fixed: &[(DescriptorIndex, DescriptorIndex, f64)],
         method: Option<PzMethod>,
     ) -> Result<SmallSignalDescriptor, VmError> {
-        if self.has_products() {
+        if self.rescaled_paths || self.has_products() {
             let (calls, copies) = self.product_chains(&place)?;
             calls.realize_linear(statics, place, fixed, method, &copies)
         } else {
@@ -2507,7 +2550,7 @@ impl Calls {
     /// Follow edges backwards so this also works for nested operators.
     /// A direct physical input cannot itself depend on an earlier call.
     fn restore_direct_inputs(&self, base: &Run, inputs: &mut [ScaledValue]) {
-        let Some(products) = &base.scalable_inputs else {
+        let Some(DirectProducts::Inputs(products)) = &base.scalable_inputs else {
             return;
         };
         if products.is_empty() || inputs.is_empty() {
@@ -2526,7 +2569,7 @@ impl Calls {
                 let mut matched = products[start..]
                     .iter()
                     .take_while(|p| p.entry == entry)
-                    .filter(|p| p.site == self.cuts[i].0);
+                    .filter(|p| Some(p.site) == self.cuts[i].0.site());
                 if let Some(product) = matched.next()
                     && matched.next().is_none()
                 {
@@ -2567,6 +2610,40 @@ impl Calls {
                 (cut, class)
             })
             .collect::<Vec<_>>();
+        if let Some(DirectProducts::Cascades(paths)) = &base.scalable_inputs {
+            // All scalar gains on one linear cascade commute with its
+            // transfers. Carry them together on its first input and keep
+            // unit feeds. Even the largest finite probe can otherwise
+            // vanish on the way to the next site.
+            let mut result = Self {
+                transfers,
+                rescaled_paths: true,
+                ..Self::default()
+            };
+            for path in paths {
+                for (step, &source) in path.sites.iter().enumerate() {
+                    let index = result.cuts.len();
+                    let (site, class) = calls[source];
+                    if let Cut::Zi(_) = site
+                        && let Some(&(_, width, direct)) =
+                            base.tape.zi_timing.iter().find(|&&(i, _, _)| i == source)
+                    {
+                        result.zi_timing.push((index, width, direct));
+                    }
+                    result.cuts.push((site, class));
+                    result.inputs.push(0.);
+                    result.feeds.push(if step == 0 {
+                        Vec::new()
+                    } else {
+                        vec![(index - 1, 1.)]
+                    });
+                }
+                result
+                    .entries
+                    .push((path.entry, result.cuts.len() - 1, path.sign));
+            }
+            return Ok(result);
+        }
         let inputs = cuts.iter().map(|&(_, input)| input).collect::<Vec<_>>();
         let mut feeds = vec![Vec::new(); cuts.len()];
         let mut entries = Vec::new();
@@ -2608,6 +2685,7 @@ impl Calls {
             cuts: calls,
             zi_timing: base.tape.zi_timing.clone(),
             circular: base.tape.circular.clone(),
+            rescaled_paths: false,
             inputs,
             feeds,
             entries,
