@@ -214,6 +214,31 @@ r0 out 0 1k
 }
 
 #[test]
+fn checkpoint_tracks_the_vector_file_selected_by_ngspice_input_dir() {
+    let data = TempDir::new("rspice-vec-checkpoint");
+    let name = format!("vc-{}.vec", std::process::id());
+    let path = data.dir.join(&name);
+    let input =
+        |high| format!("radix 1\nvname a\nio i\ntunit ns\nvih {high}\nvil 0\ntrise 1\n0 0\n10 1\n");
+    fs::write(&path, input(1.8)).unwrap();
+    let _guard = NgspiceInputDirGuard::set(&data.dir);
+    let deck = Netlist::parse(&format!("vec\n.vec '{name}'\nR1 a 0 1k\n.end\n")).unwrap();
+    let engine = Engine::default();
+    let (_, end) = engine
+        .run_tran_checkpointed_with_abort(&deck, 20e-9, 1e-9, &rspice_core::NoAbort)
+        .unwrap();
+    let saved = end.into_checkpoint().unwrap();
+    let resume =
+        || engine.run_tran_resume_with_abort(&deck, &saved, 30e-9, 1e-9, &rspice_core::NoAbort);
+    resume().unwrap();
+    fs::write(&path, input(3.3)).unwrap();
+    let Err(error) = resume() else {
+        panic!("a changed vector input must reject the old state");
+    };
+    assert!(error.to_string().contains("different netlist"), "{error}");
+}
+
+#[test]
 fn filesource_prefers_ngspice_input_dir_over_current_directory_like_ngspice() {
     let unique = format!(
         "rspice-xspice-filesource-env-precedence-{}-{}",
