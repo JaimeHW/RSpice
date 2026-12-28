@@ -58,6 +58,9 @@ impl<'a> From<&'a ProjectWorkspace> for WorkspaceContent<'a> {
             open_views: _,
             hierarchy_stack: _,
             hierarchy_instances: _,
+            // Whether the schematic the project started with has been opened
+            // or drawn on. What was drawn on it is counted as the drawing.
+            no_schematic_yet: _,
             // Records the application keeps by itself: what was printed, and
             // when each view last changed. Printing changes no design.
             hardcopy_receipts: _,

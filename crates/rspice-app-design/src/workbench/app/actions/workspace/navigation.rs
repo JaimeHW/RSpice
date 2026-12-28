@@ -62,6 +62,7 @@ impl NavigationParts<'_> {
             self.restore.drag.cancel_schematic_drag(self.model);
         }
         sync_active_schematic(self.model, self.wb);
+        self.model.workspace.note_opened(&reference);
         if self.model.workspace.content.active_view == reference {
             return;
         }

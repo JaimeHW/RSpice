@@ -95,7 +95,7 @@ pub use veriloga_parameters::{
 };
 
 use crate::state::notices::{Notice, NoticeKind, NoticeOffer, NoticeQueue};
-use crate::state::{SchematicState, SimulationState};
+use crate::state::{SchematicState, SimulationState, ViewType};
 
 use super::design_checks::DesignCheckRuntime;
 use super::design_history::ProjectDesignHistory;
@@ -559,26 +559,28 @@ impl Model {
         *self = candidate;
     }
 
-    /// Whether this project holds decks and no drawn schematic: a project
-    /// opened from a deck.
-    ///
-    /// A pristine bootstrap buffer remains present for legacy document/save
-    /// invariants, but it is not a user-visible schematic and must never be
-    /// advertised or checked as one.
-    pub fn is_netlist_first_without_schematic(&self) -> bool {
-        if self.workspace.content.decks.is_empty()
-            || schematic_has_authored_content(&self.schematic)
-        {
-            return false;
-        }
+    /// Whether this project holds decks and no schematic yet: the empty one
+    /// it started with, as every project does, is no document anyone made,
+    /// opened or drew on.
+    pub fn has_no_schematic_yet(&self) -> bool {
+        let content = &self.workspace.content;
+        let mut drawings = content.schematic_buffers.values();
+        content.no_schematic_yet
+            && !content.decks.is_empty()
+            && content.schematic_buffers.len() <= 1
+            && !self.schematic.document().holds_objects()
+            && !drawings.any(|drawing| drawing.document().holds_objects())
+    }
 
-        self.workspace.content.schematic_buffers.len() <= 1
-            && self
-                .workspace
-                .content
-                .schematic_buffers
-                .values()
-                .all(|schematic| !schematic_has_authored_content(schematic))
+    /// Whether the Design page has no document to show, in a project that
+    /// [has no schematic yet](Self::has_no_schematic_yet). A Verilog-A source
+    /// or a symbol in front is a document, and shows as in any project.
+    pub fn is_netlist_first_without_schematic(&self) -> bool {
+        self.has_no_schematic_yet()
+            && matches!(
+                self.workspace.content.active_view_type(),
+                None | Some(ViewType::Schematic | ViewType::Testbench)
+            )
     }
 
     /// Whether Run runs the project's deck as written: the project holds
@@ -592,24 +594,8 @@ impl Model {
             && self
                 .workspace
                 .simulation_root_schematic(&self.workspace.content.active_view, &self.schematic)
-                .is_none_or(|root| !schematic_has_authored_content(&root))
+                .is_none_or(|root| !root.as_ref().holds_objects())
     }
-}
-
-fn schematic_has_authored_content(
-    schematic: &impl AsRef<rspice_design::schematic::document::SchematicDocument>,
-) -> bool {
-    let schematic = schematic.as_ref();
-    !schematic.components.is_empty()
-        || !schematic.wires.is_empty()
-        || !schematic.buses.is_empty()
-        || !schematic.bus_taps.is_empty()
-        || !schematic.design_notes.is_empty()
-        || !schematic.documentation_shapes.is_empty()
-        || !schematic.probes.is_empty()
-        || !schematic.net_labels.is_empty()
-        || !schematic.junctions.is_empty()
-        || !schematic.connections.is_empty()
 }
 
 /// What model code reads of the features' state.

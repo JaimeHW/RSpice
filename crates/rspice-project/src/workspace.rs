@@ -134,6 +134,11 @@ pub struct ProjectWorkspace {
     /// keeps where it is, never its text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decks: Vec<ProjectDeck>,
+    /// Nobody has opened or drawn on the empty schematic the project started
+    /// with. Beside a deck, a project that has no other then has none to
+    /// show. Written only while it holds.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_schematic_yet: bool,
     /// Project-owned source documents, edited where their Verilog-A cell
     /// views are open. An empty registry is not written.
     #[serde(default, skip_serializing_if = "ProjectSourceRegistry::is_empty")]
@@ -220,6 +225,7 @@ impl Default for ProjectWorkspace {
             visualization_documents: Vec::new(),
             stimulus_library: rspice_design::stimulus_library::library::StimulusLibrary::default(),
             decks: Vec::new(),
+            no_schematic_yet: true,
             project_sources: ProjectSourceRegistry::default(),
             publication: ProjectPublication::default(),
             library_compiles: BTreeMap::new(),

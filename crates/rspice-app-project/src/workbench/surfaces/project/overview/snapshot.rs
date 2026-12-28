@@ -313,7 +313,7 @@ fn dependencies(ctx: &egui::Context, cx: &Cx<'_, ProjectFeature>) -> SummaryFact
     // A deck-driven project's own library holds only the empty top cell a
     // drawing would start from: it is not something the project reads.
     let placeholder = model
-        .is_netlist_first_without_schematic()
+        .has_no_schematic_yet()
         .then_some(model.workspace.content.project.root_library.as_str());
     let rows = rows
         .iter()

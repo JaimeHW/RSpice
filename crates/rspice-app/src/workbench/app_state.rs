@@ -154,12 +154,9 @@ impl AppState {
         run_preflight::current_blocking_drc_result(&self.model, self.slot_facts())
     }
 
-    /// Whether this project is intentionally owned by an authored or imported
-    /// netlist-first SPICE deck and has no schematic-derived baseline.
-    ///
-    /// A pristine bootstrap buffer remains present for legacy document/save
-    /// invariants, but it is not a user-visible schematic and must never be
-    /// advertised or checked as one.
+    /// Whether the Design page has no document to show, in a project that
+    /// holds a deck: see
+    /// [`Model::is_netlist_first_without_schematic`](rspice_app_state::workbench::app_state::model::Model::is_netlist_first_without_schematic).
     pub(crate) fn is_netlist_first_without_schematic(&self) -> bool {
         self.model.is_netlist_first_without_schematic()
     }

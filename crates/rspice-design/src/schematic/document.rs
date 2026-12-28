@@ -187,6 +187,20 @@ impl SchematicDocument {
         None
     }
 
+    /// Whether anything is drawn: a part, a wire, a note, any object at all.
+    pub fn holds_objects(&self) -> bool {
+        !self.components.is_empty()
+            || !self.wires.is_empty()
+            || !self.buses.is_empty()
+            || !self.bus_taps.is_empty()
+            || !self.design_notes.is_empty()
+            || !self.documentation_shapes.is_empty()
+            || !self.probes.is_empty()
+            || !self.net_labels.is_empty()
+            || !self.junctions.is_empty()
+            || !self.connections.is_empty()
+    }
+
     /// `true` when the schematic declares at least one interface port —
     /// i.e. it is a reusable cell rather than a top-level testbench.
     pub fn has_interface(&self) -> bool {

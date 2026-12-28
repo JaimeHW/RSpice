@@ -197,8 +197,26 @@ impl ProjectWorkspace {
                 && key == self.content.active_key(),
             "only the active drawing's buffer is superseded by the editor"
         );
+        // A sheet that was drawn on stays one when it is emptied again.
+        if self.content.no_schematic_yet && schematic.document().holds_objects() {
+            self.content.unstamped_mut().no_schematic_yet = false;
+        }
         self.session
             .insert_schematic_editor(self.content.unstamped_mut(), key, schematic);
+    }
+
+    /// The reader opens `reference`: the empty schematic the project started
+    /// with is one to draw on from then on, also beside a deck. Where the
+    /// reader stands is no content, so the project's stamp stays.
+    pub fn note_opened(&mut self, reference: &CellViewRef) {
+        if self.content.no_schematic_yet
+            && self
+                .content
+                .schematic_buffers
+                .contains_key(&reference.key())
+        {
+            self.content.unstamped_mut().no_schematic_yet = false;
+        }
     }
 
     /// Mark the active drawing's buffer and tab unsaved or not. Neither is

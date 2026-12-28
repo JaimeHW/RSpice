@@ -86,7 +86,7 @@ pub(super) fn project_properties(
     if model.runs_its_deck() {
         deck(ui, inspector);
     }
-    if model.is_netlist_first_without_schematic() {
+    if model.has_no_schematic_yet() {
         return (!edit.is_empty()).then_some(ProjectInspectorAction::Properties(edit));
     }
 
