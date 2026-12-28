@@ -20,6 +20,7 @@ pub mod cache;
 pub mod cursor_table;
 pub mod cursor_values;
 pub mod dock;
+pub mod drawn;
 pub mod expression_editor;
 pub mod extent;
 pub mod header;

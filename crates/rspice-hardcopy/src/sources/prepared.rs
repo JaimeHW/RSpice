@@ -25,6 +25,7 @@ use rspice_design_model::design_management::{
 };
 use rspice_formats::project_results::ProjectSimulationResults;
 use rspice_hardcopy_contract::sources::MAX_HARDCOPY_SOURCE_SET_MEMBERS;
+use rspice_results::drawn_strip::DrawnStrip;
 use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
@@ -71,8 +72,12 @@ pub enum RetainedHardcopySourceInput {
     Results {
         source_key: String,
         project_id: ProjectId,
+        /// The run the sheet is of. A sheet of curves states it by its name and identity alone,
+        /// since its strips name their samples themselves.
         run: HardcopyRun,
         presentation: ResultsQuickViewPresentation,
+        /// What a sheet of curves draws; empty for every other sheet.
+        strips: Vec<DrawnStrip>,
         scope: HardcopyScope,
     },
     VisualizationDocument {
@@ -263,6 +268,7 @@ enum PreparedRetainedHardcopyWorkerPayload {
         project_id: ProjectId,
         simulation_results: CanonicalHardcopyOwner,
         presentation: ResultsQuickViewPresentation,
+        strips: Vec<DrawnStrip>,
         scope: HardcopyScope,
     },
     VisualizationDocument {
@@ -475,12 +481,14 @@ impl RetainedHardcopySourceInput {
                 project_id,
                 run,
                 presentation,
+                strips,
                 ..
             } => validate_prepared_result_history(
                 source_key,
                 *project_id,
                 std::slice::from_ref(run),
                 presentation,
+                strips,
             ),
             Self::VisualizationDocument {
                 source_key,
@@ -638,6 +646,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 project_id,
                 run,
                 presentation,
+                strips,
                 scope,
             } => {
                 let simulation_results = capture_prepared_result_history(&[run], true);
@@ -652,6 +661,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                         &simulation_results,
                     )?,
                     presentation,
+                    strips,
                     scope,
                 }
             }
@@ -773,13 +783,20 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 project_id,
                 simulation_results,
                 presentation,
+                strips,
                 scope,
             } => {
                 let simulation_results = simulation_results
                     .restore::<ProjectSimulationResults>("prepared result history")?;
                 let runs = restore_hardcopy_runs(simulation_results)
                     .map_err(HardcopySourceError::InvalidPreparedWorkerSnapshot)?;
-                validate_prepared_result_history(&source_key, project_id, &runs, &presentation)?;
+                validate_prepared_result_history(
+                    &source_key,
+                    project_id,
+                    &runs,
+                    &presentation,
+                    &strips,
+                )?;
                 let run = runs.into_iter().next().ok_or_else(|| {
                     HardcopySourceError::InvalidPreparedWorkerSnapshot(
                         "prepared result history lost its run".to_owned(),
@@ -790,6 +807,7 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     project_id,
                     run,
                     presentation,
+                    strips,
                     scope,
                 }
             }
@@ -851,16 +869,17 @@ fn validate_prepared_result_history(
     project_id: ProjectId,
     runs: &[HardcopyRun],
     presentation: &ResultsQuickViewPresentation,
+    strips: &[DrawnStrip],
 ) -> Result<(), HardcopySourceError> {
     presentation.validate()?;
+    for strip in strips {
+        validate_drawn_strip(strip)?;
+    }
     let analysis_count = runs.first().map_or(0, |run| run.analyses.len());
-    let has_exact_shape = runs.len() == 1
-        && match presentation.viewer() {
-            viewer if rspice_results::result_presentation::viewer_uses_wave_stack(viewer) => {
-                (1..=MAX_HARDCOPY_SOURCE_SET_MEMBERS).contains(&analysis_count)
-            }
-            _ => analysis_count == 1,
-        };
+    // A sheet of curves is what its strips draw; every other sheet is of one analysis.
+    let curves = rspice_results::result_presentation::viewer_uses_wave_stack(presentation.viewer());
+    let has_exact_shape =
+        runs.len() == 1 && analysis_count == usize::from(!curves) && strips.is_empty() != curves;
     if !has_exact_shape {
         return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
             "prepared result history has an analysis count incompatible with its Results viewer"
@@ -883,6 +902,21 @@ fn validate_prepared_result_history(
         ));
     }
     Ok(())
+}
+
+/// A strip a page can be made of: a window that spans something, and curves whose samples pair.
+fn validate_drawn_strip(strip: &DrawnStrip) -> Result<(), HardcopySourceError> {
+    let (low, high) = strip.abscissa.window;
+    if !(low.is_finite() && high.is_finite() && low < high) {
+        return Err(HardcopySourceError::InvalidResultRange);
+    }
+    validate_label("strip title", &strip.title, DISPLAY_NAME_LIMIT)?;
+    match strip.curves().find(|curve| curve.x.len() != curve.y.len()) {
+        Some(curve) => Err(HardcopySourceError::InvalidRetainedWaveform(
+            curve.label.clone(),
+        )),
+        None => Ok(()),
+    }
 }
 
 fn validate_prepared_visualization_identity(
@@ -1079,11 +1113,13 @@ fn prepared_payload_identity(
             project_id,
             run,
             presentation,
+            strips,
             scope,
         } => {
-            if run.analyses.len() > 1 {
+            if !strips.is_empty() {
+                let viewer = presentation.viewer();
                 return Ok((
-                    results_stack_identity(source_key, *project_id, run, presentation.viewer())?,
+                    results_strips_identity(source_key, *project_id, run, viewer, strips)?,
                     scope.clone(),
                 ));
             }
@@ -1307,16 +1343,17 @@ impl PreparedRetainedHardcopyResolution {
                 project_id,
                 run,
                 presentation,
+                strips,
                 scope,
             } => {
-                if run.analyses.len() > 1 {
-                    return resolve_results_quick_view_stack(
+                if !strips.is_empty() {
+                    return resolve_results_strips(
                         source_key,
                         project_id,
                         scope,
                         run.as_ref(),
                         &presentation,
-                        |waveform: &HardcopyWaveform| waveform.visible,
+                        &strips,
                     );
                 }
                 let analysis = run.analyses.first().ok_or_else(|| {

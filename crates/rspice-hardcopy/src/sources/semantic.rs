@@ -30,9 +30,7 @@ use rspice_design_model::Point;
 use rspice_design_model::design_management::{
     DrawingSheetOwnerLogo, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetTextVariables,
 };
-use rspice_hardcopy_contract::sources::{
-    DISPLAY_NAME_LIMIT, MAX_HARDCOPY_SOURCE_SET_MEMBERS, SOURCE_KEY_LIMIT, validate_label,
-};
+use rspice_hardcopy_contract::sources::{DISPLAY_NAME_LIMIT, SOURCE_KEY_LIMIT, validate_label};
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, ContentExtent, HardcopyContentSection,
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, Length, PrintMappingTable,
@@ -250,6 +248,19 @@ pub struct SemanticPlotTrace {
     /// stays the trace's identity.
     #[serde(default)]
     pub key: Option<String>,
+    /// How the sheet draws the trace, where its place among the plot's series does not say it.
+    #[serde(default)]
+    pub look: Option<SemanticTraceLook>,
+}
+
+/// The line a sheet draws a trace with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticTraceLook {
+    /// Its colour on a light ground.
+    pub ink: [u8; 3],
+    /// Dash and gap, in micrometres; `None` is a solid line.
+    pub dash: Option<(u64, u64)>,
 }
 
 impl SemanticPlotTrace {
@@ -338,6 +349,9 @@ pub enum SemanticCaptionAnchor {
     /// The end of an ordinate's unit, standing alone at the head of the
     /// column of values it is lettered like, on the frame's top edge.
     Ordinate,
+    /// The end of a word on a row of digital lanes, on its baseline: a net's name beside the row
+    /// or a bus's word inside it.
+    Row,
 }
 
 /// One strip's axis box, in page coordinates: its top-left and bottom-right
@@ -444,6 +458,8 @@ const fn linear_axis() -> AxisScale {
 pub enum SemanticAxisKind {
     Horizontal,
     Vertical,
+    /// A further ordinate of a strip, its values at the right of its line. It rules no grid.
+    Secondary,
 }
 
 /// One ruled gridline and the value it stands for.
@@ -458,6 +474,9 @@ pub struct SemanticAxisTick {
     /// mantissas of a decade and captions none of them, as the sheet does.
     pub label: String,
     pub major: bool,
+    /// The colour of the one curve that reads against the axis, where its strip has several.
+    #[serde(default)]
+    pub ink: Option<[u8; 3]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1076,11 +1095,9 @@ pub(super) fn validate_worker_semantics(
 ) -> Result<(), HardcopySourceError> {
     match document {
         HardcopySemanticDocument::Aggregate(aggregate) => {
-            if aggregate.children.is_empty()
-                || aggregate.children.len() > MAX_HARDCOPY_SOURCE_SET_MEMBERS
-            {
+            if aggregate.children.is_empty() {
                 return Err(HardcopySourceError::InvalidWorkerSnapshot(
-                    "aggregate child count is outside the governed limit".to_owned(),
+                    "an aggregate has no child".to_owned(),
                 ));
             }
             for (index, child) in aggregate.children.iter().enumerate() {

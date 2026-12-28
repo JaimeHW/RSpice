@@ -1,6 +1,8 @@
 //! Validated captured reading controls and their physical plot geometry.
 
 use super::*;
+use rspice_results::display_preferences::CursorInterpolation;
+use rspice_results::drawn_strip::{DrawnNoteAnchor, DrawnStrip};
 use rspice_results::result_presentation::MarkerKind;
 use rspice_results::sampling::{SampleInterpolation, sample_at_with};
 use serde::{Deserialize, Serialize};
@@ -238,6 +240,52 @@ impl RetainedQuickViewOverlay {
         Ok(captured)
     }
 
+    /// What the reader placed on `strip`, over the window it shows.
+    pub(crate) fn of_strip(strip: &DrawnStrip) -> Result<Self, HardcopySourceError> {
+        let [cursor_a, cursor_b] = strip.cursors;
+        let markers = strip.markers.iter().map(|marker| RetainedQuickMarker {
+            label: marker.label.clone(),
+            kind: marker.kind,
+            x: marker.x,
+            trace_name: marker.curve.clone(),
+        });
+        let notes = strip.notes.iter().map(|note| RetainedQuickNote {
+            id: note.id,
+            text: note.text.clone(),
+            anchor: match note.anchor.clone() {
+                DrawnNoteAnchor::Place {
+                    axis,
+                    x_fraction,
+                    y_fraction,
+                } => RetainedQuickNoteAnchor::Place {
+                    unit: Some(axis),
+                    x_fraction,
+                    y_fraction,
+                },
+                DrawnNoteAnchor::Point { axis, x, y } => {
+                    RetainedQuickNoteAnchor::Point { unit: axis, x, y }
+                }
+            },
+        });
+        Self::try_new(
+            None,
+            cursor_a,
+            cursor_b,
+            markers.collect(),
+            match strip.interpolation {
+                CursorInterpolation::NearestAcceptedPoint => RetainedCursorInterpolation::Nearest,
+                CursorInterpolation::MonotoneCubicWhereValid | CursorInterpolation::Linear => {
+                    RetainedCursorInterpolation::Linear
+                }
+            },
+            Some(RetainedQuickViewport {
+                x: Some(strip.abscissa.window),
+                y: None,
+            }),
+        )?
+        .with_notes(notes.collect())
+    }
+
     /// The same reading, with the notes the reader pinned to the plot.
     pub fn with_notes(
         mut self,
@@ -377,7 +425,7 @@ pub(super) fn pinned(scale: AxisScale, range: Option<(f64, f64)>, data: (f64, f6
 /// components are skipped rather than searched: an analysis ordinal of `3`
 /// would otherwise answer to a net called `3`.
 fn series_carries_trace(series: &QuickResultSeries, trace_name: &str) -> bool {
-    if series.label == trace_name {
+    if series.label == trace_name || series.identity == trace_name {
         return true;
     }
     series

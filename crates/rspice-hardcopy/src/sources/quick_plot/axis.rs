@@ -30,7 +30,7 @@ const MINOR_DECADE_LIMIT: f64 = 6.0;
 /// Only the logarithmic axis moves. Decibels and degrees are already the
 /// quantity the sheet plots, and mapping them again would square a scale that
 /// has been applied once.
-pub(super) fn project(scale: AxisScale, value: f64) -> Option<f64> {
+pub(crate) fn project(scale: AxisScale, value: f64) -> Option<f64> {
     match scale {
         AxisScale::Logarithmic => (value > 0.0 && value.is_finite()).then(|| value.log10()),
         AxisScale::Linear | AxisScale::Decibels | AxisScale::PhaseDegrees => {
@@ -80,7 +80,9 @@ pub(super) fn ruled_axis(
 ) -> Result<(Vec<SemanticAxisTick>, Option<String>), HardcopySourceError> {
     let (min, max) = match kind {
         SemanticAxisKind::Horizontal => (frame.x_minimum, frame.x_maximum),
-        SemanticAxisKind::Vertical => (frame.y_minimum, frame.y_maximum),
+        SemanticAxisKind::Vertical | SemanticAxisKind::Secondary => {
+            (frame.y_minimum, frame.y_maximum)
+        }
     };
     if !min.is_finite() || !max.is_finite() || min >= max || !(max - min).is_finite() {
         return Err(HardcopySourceError::InvalidResultRange);
@@ -124,7 +126,9 @@ fn mapped_rules(
 ) -> Result<Vec<SemanticAxisTick>, HardcopySourceError> {
     let (min, max) = match kind {
         SemanticAxisKind::Horizontal => (frame.x_minimum, frame.x_maximum),
-        SemanticAxisKind::Vertical => (frame.y_minimum, frame.y_maximum),
+        SemanticAxisKind::Vertical | SemanticAxisKind::Secondary => {
+            (frame.y_minimum, frame.y_maximum)
+        }
     };
     let mut ticks = Vec::new();
     for (value, label, major) in rules {
@@ -133,7 +137,9 @@ fn mapped_rules(
         }
         let (start, end) = match kind {
             SemanticAxisKind::Horizontal => ((value, frame.y_minimum), (value, frame.y_maximum)),
-            SemanticAxisKind::Vertical => ((frame.x_minimum, value), (frame.x_maximum, value)),
+            SemanticAxisKind::Vertical | SemanticAxisKind::Secondary => {
+                ((frame.x_minimum, value), (frame.x_maximum, value))
+            }
         };
         let point = |(x, y)| {
             map_plot_point(
@@ -152,6 +158,7 @@ fn mapped_rules(
             end: point(end)?,
             label,
             major,
+            ink: None,
         });
     }
     Ok(ticks)

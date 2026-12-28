@@ -226,8 +226,7 @@ pub(super) fn resolve_strip_exprs(
         (model.analysis_key, model.analysis_index),
         Some(model),
     );
-    let mut resolved = Vec::new();
-    for (slot, expr) in exprs {
+    for (_, expr) in &exprs {
         let version = expression_version(
             state.model.simulation.view.data_version,
             sample_selection.as_ref(),
@@ -250,14 +249,28 @@ pub(super) fn resolve_strip_exprs(
                 report: true,
             },
         );
+    }
+    landed_strip_exprs(state.results, model, exprs, tokens)
+}
+
+/// `exprs` of the strip as they last landed, those its reader shows, evaluated by nothing here.
+fn landed_strip_exprs(
+    results: &mut ResultsState,
+    model: &StripModel,
+    exprs: Vec<(usize, ExprTrace)>,
+    tokens: &Tokens,
+) -> Vec<ResolvedExpr> {
+    let sample_selection = results.session.sample_selection.clone();
+    let mut resolved = Vec::new();
+    for (slot, expr) in exprs {
+        let key = (model.analysis_key, expr.text.clone());
         // A `digital()` conversion is a logic lane above the panes.
         if !expr.visible || draws_as_logic(&expr.text) {
             continue;
         }
         // Until a job lands this version, the curve is the one it last
         // landed, under that version's identity.
-        let cached = state
-            .results
+        let cached = results
             .analysis_expr_cache
             .get(&key)
             .and_then(|cached| Some((cached.version, cached.series.as_ref().ok()?.clone())));
@@ -298,8 +311,7 @@ pub(super) fn resolve_strip_exprs(
             // coordinates at the same data version, and a shape held over from
             // the previous selection would route the reduction by a sweep that
             // is no longer there.
-            let shape = state
-                .results
+            let shape = results
                 .session
                 .derived
                 .shape_or(cache_key.value(), || SweepShape::of_values(&x));
@@ -307,8 +319,7 @@ pub(super) fn resolve_strip_exprs(
             // automatic fit wants an expression's bounds on every frame, and
             // resolving a strip happens twice per frame, so scanning for them
             // here cost two full passes over the evaluated series each time.
-            let y_extremes = state
-                .results
+            let y_extremes = results
                 .session
                 .derived
                 .range_or(cache_key.value(), || super::super::finite_extremes(&y));
@@ -333,6 +344,34 @@ pub(super) fn resolve_strip_exprs(
         }
     }
     resolved
+}
+
+/// The calculated curves the strip draws, for a page of it, or why one of them cannot be had
+/// yet. One that could not be evaluated draws nothing, on the strip as on its page.
+pub(super) fn drawn_strip_exprs(
+    results: &mut ResultsState,
+    model: &StripModel,
+    tokens: &Tokens,
+) -> Result<Vec<ResolvedExpr>, String> {
+    let exprs: Vec<(usize, ExprTrace)> = results
+        .session
+        .analysis_exprs
+        .get(&model.analysis_key)
+        .into_iter()
+        .flat_map(|list| list.iter().cloned().enumerate())
+        .filter(|(_, expr)| expr.visible)
+        .collect();
+    for (_, expr) in &exprs {
+        let key = (model.analysis_key, expr.text.clone());
+        let waits = match results.analysis_expr_cache.get(&key) {
+            Some(cached) => cached.series.is_err() && results.expression_jobs.contains_key(&key),
+            None => !draws_as_logic(&expr.text),
+        };
+        if waits {
+            return Err(format!("{} is still being calculated", expr.text));
+        }
+    }
+    Ok(landed_strip_exprs(results, model, exprs, tokens))
 }
 
 /// Whether evaluating `text` over analysis `analysis_index` of the active run

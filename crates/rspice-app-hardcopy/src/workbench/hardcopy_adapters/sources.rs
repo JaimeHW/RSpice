@@ -36,11 +36,13 @@ use rspice_results::fft::source::named_signal;
 use rspice_results::renderability::{
     analysis_supports_viewer, bode_analysis_is_renderable, harmonic_spectrum_is_renderable,
     ordinary_noise_spectrum_is_renderable, phase_noise_is_renderable,
-    qpnoise_spectrum_is_renderable, selected_noise_analysis_index, smith_analysis_is_renderable,
+    qpnoise_spectrum_is_renderable, smith_analysis_is_renderable,
 };
 // The persisted source-set records and the validation they share with these
 // adapters are owned one layer down, where `state` can reach them.
-use crate::state::result_presentation::ResultViewer;
+use crate::state::result_presentation::{
+    AnalysisPresentationKey, ResultViewer, viewer_uses_wave_stack,
+};
 use crate::workbench::framework::ports::ResultsPort;
 use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use rspice_app_state::workbench::app_state::model::Model;
@@ -48,7 +50,6 @@ use rspice_app_state::workbench::app_state::model::Model;
 use rspice_hardcopy_contract::sources::canonical_digest;
 use rspice_hardcopy_contract::sources::{
     HardcopyPublicationIdentity, HardcopySourceError, HardcopySourceIdentity, HardcopySourceSet,
-    MAX_HARDCOPY_SOURCE_SET_MEMBERS,
 };
 
 /// What a retained hardcopy source is enumerated and resolved from: the
@@ -105,21 +106,12 @@ fn capture_results_quick_view_presentation(
     let fft = reads.results.fft_settings();
     let histogram = reads.results.histogram_settings();
     let view = reads.results.plot_view(ResultViewer::Hist, 0);
+    // A sheet of curves hands over its strips, and what the reader placed on them with them.
     let overlay = captured_results_run(reads)
+        .filter(|_| !viewer_uses_wave_stack(reads.results.result_viewer()))
         .map(|run| capture_quick_view_overlays(reads, run))
         .transpose()?
         .unwrap_or_default();
-    // The response the Bode card measures on the analysis the page prints.
-    let bode_signal = captured_results_run(reads).and_then(|run| {
-        let index = quick_result_analysis_index(reads.model, run, ResultViewer::Bode)?;
-        let analysis = run.analyses.get(index)?;
-        reads.results.bode_measured_signal(
-            rspice_results::result_presentation::AnalysisPresentationKey::new(
-                run.dataset_id,
-                analysis,
-            ),
-        )
-    });
     ResultsQuickViewPresentation::try_new(
         reads.results.result_viewer(),
         overlay,
@@ -135,7 +127,6 @@ fn capture_results_quick_view_presentation(
             mode: histogram.mode,
         },
     )?
-    .with_bode_signal(bode_signal)?
     .with_spectrum(QuickSpectrum {
         settings: SpectrumSettings {
             source: reads.results.viewer_reading(reads.model).fft_source,
@@ -654,43 +645,27 @@ pub fn prepare_retained_hardcopy_resolution(
         if source_key == result_key {
             require_active_result_document(reads, run.dataset_id)?;
             let viewer = displayed.viewer;
-            let prepared_run = if rspice_results::result_presentation::viewer_uses_wave_stack(
-                viewer,
-            ) {
-                // A strip with nothing plotted leaves no page of its own.
-                let mut strips = displayed.analysis_indices.clone();
-                if strips_of(viewer).is_some() {
-                    strips.retain(|&index| {
-                        run.analyses
-                            .get(index)
-                            .is_none_or(|analysis| draws_a_curve(reads.results, run, analysis))
-                    });
-                    if strips.is_empty() {
-                        return Err(HardcopySourceError::InvalidVisualizationSource(
-                            "no signal is plotted".to_owned(),
-                        ));
-                    }
-                }
-                if strips.len() > MAX_HARDCOPY_SOURCE_SET_MEMBERS {
-                    return Err(HardcopySourceError::InvalidVisualizationSource(format!(
-                        "{} displays {} analyses, exceeding the {}-sheet hardcopy limit; maximize one strip before exporting",
-                        viewer.label(),
-                        strips.len(),
-                        MAX_HARDCOPY_SOURCE_SET_MEMBERS,
+            let (prepared_run, strips) = if viewer_uses_wave_stack(viewer) {
+                // The strips are of the run shown, which has to be the open document's.
+                let shown = reads.model.simulation.active_run();
+                if shown.is_none_or(|shown| shown.dataset_id != run.dataset_id) {
+                    return Err(HardcopySourceError::StaleActiveDocumentAuthority(format!(
+                        "Results shows a different run than dataset {}",
+                        run.dataset_id
                     )));
                 }
+                let strips = reads
+                    .results
+                    .drawn_strips(reads.model, reads.workbench)
+                    .map_err(HardcopySourceError::InvalidVisualizationSource)?;
+                if strips.is_empty() {
+                    return Err(HardcopySourceError::InvalidVisualizationSource(
+                        "no signal is plotted".to_owned(),
+                    ));
+                }
                 let mut prepared_run = run.clone();
-                prepared_run.analyses = strips
-                    .iter()
-                    .map(|&index| {
-                        run.analyses.get(index).cloned().ok_or_else(|| {
-                            HardcopySourceError::UnretainedResult(format!(
-                                "displayed analysis index {index} is not retained"
-                            ))
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                prepared_run
+                prepared_run.analyses = Vec::new();
+                (prepared_run, strips)
             } else {
                 let analysis_index = displayed.primary_analysis_index.ok_or_else(|| {
                     HardcopySourceError::UnretainedResult(format!(
@@ -705,7 +680,7 @@ pub fn prepare_retained_hardcopy_resolution(
                 })?;
                 let mut prepared_run = run.clone();
                 prepared_run.analyses = vec![analysis.clone()];
-                prepared_run
+                (prepared_run, Vec::new())
             };
             return PreparedRetainedHardcopyResolution::try_capture(
                 RetainedHardcopySourceInput::Results {
@@ -713,6 +688,7 @@ pub fn prepare_retained_hardcopy_resolution(
                     project_id,
                     run: capture_hardcopy_run(reads.results, prepared_run),
                     presentation: capture_results_quick_view_presentation(reads)?,
+                    strips,
                     scope,
                 },
             );
@@ -846,14 +822,22 @@ pub fn quick_result_availability(
     }
     let viewer = results.result_viewer();
     if let Some(of_strips) = strips_of(viewer) {
-        let drawn = |analysis: &AnalysisResult| {
-            draws_a_curve(results, run, analysis) && of_strips(analysis)
-        };
-        return if run.analyses.iter().any(drawn) {
-            RetainedHardcopySourceAvailability::Available
+        let mut offered = false;
+        for analysis in &run.analyses {
+            if !analysis.success || !of_strips(analysis) {
+                continue;
+            }
+            offered = true;
+            let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+            if draws_a_curve(results, run, analysis) || results.plots_an_expression(key) {
+                return RetainedHardcopySourceAvailability::Available;
+            }
+        }
+        return unavailable(if offered {
+            "no signal is plotted".to_owned()
         } else {
-            unavailable("no signal is plotted".to_owned())
-        };
+            format!("no saved analysis has results for {}", viewer.label())
+        });
     }
     let Some(index) = quick_result_analysis_index(model, run, viewer) else {
         return unavailable(format!(
@@ -878,7 +862,10 @@ pub fn quick_result_availability(
     let drawn_signals = || results.drawn_signals(run.dataset_id, analysis);
     let available = match viewer {
         // Answered above, strip by strip.
-        ResultViewer::Waves | ResultViewer::DcSweep | ResultViewer::Bode => false,
+        ResultViewer::Waves
+        | ResultViewer::DcSweep
+        | ResultViewer::Bode
+        | ResultViewer::NoiseContrib => false,
         ResultViewer::Fft => one_record(
             rspice_results_ui::fft::MIN_FFT_SAMPLES,
             results.viewer_reading(model).fft_source,
@@ -932,10 +919,6 @@ pub fn quick_result_availability(
                     Some(AnalysisResultPayload::OperatingPoint { .. })
                 )
         }
-        ResultViewer::NoiseContrib => {
-            ordinary_noise_spectrum_is_renderable(analysis, |_| {})
-                || qpnoise_spectrum_is_renderable(analysis)
-        }
         // Two families rank contributions to one number, and both have an
         // exact semantic table to print.
         ResultViewer::Contribution => matches!(
@@ -988,6 +971,10 @@ fn strips_of(viewer: ResultViewer) -> Option<fn(&AnalysisResult) -> bool> {
         ResultViewer::Waves => Some(|analysis| analysis.analysis_type.is_time_domain()),
         ResultViewer::DcSweep => Some(|analysis| analysis.analysis_type == AnalysisType::DcSweep),
         ResultViewer::Bode => Some(|analysis| bode_analysis_is_renderable(analysis, |_| {})),
+        ResultViewer::NoiseContrib => Some(|analysis| {
+            ordinary_noise_spectrum_is_renderable(analysis, |_| {})
+                || qpnoise_spectrum_is_renderable(analysis)
+        }),
         _ => None,
     }
 }
@@ -1004,7 +991,7 @@ fn draws_a_curve(
             .any(|(_, signal)| !signal.x.is_empty() && signal.x.len() == signal.y.len())
 }
 
-pub fn quick_result_analysis_index(
+fn quick_result_analysis_index(
     model: &Model,
     run: &SimulationRun,
     viewer: ResultViewer,
@@ -1019,14 +1006,6 @@ pub fn quick_result_analysis_index(
     .then_some(model.simulation.view.active_analysis_idx)
     .flatten();
     match viewer {
-        // The one binding the sheet uses, so the page and the screen name the
-        // same analysis. `filter` + `or_else` is not that binding: it steps to
-        // the next renderable result whenever the reader's own selection is a
-        // noise analysis that carries no ordinary spectrum, and prints another
-        // analysis's contributors under the selected one's name.
-        ResultViewer::NoiseContrib => {
-            selected_noise_analysis_index(globally_selected, &run.analyses, |_| {})
-        }
         // The sheet's binding: the selected analysis when it measured a loop
         // gain, else the run's first that did. A run that measured none
         // prints the selected complex response.
@@ -1056,17 +1035,6 @@ pub fn quick_result_analysis_index(
                         })
                 })
         }
-        ResultViewer::Bode => globally_selected
-            .filter(|&index| {
-                run.analyses
-                    .get(index)
-                    .is_some_and(|analysis| bode_analysis_is_renderable(analysis, |_| {}))
-            })
-            .or_else(|| {
-                run.analyses
-                    .iter()
-                    .position(|analysis| bode_analysis_is_renderable(analysis, |_| {}))
-            }),
         ResultViewer::PhaseNoise => globally_selected
             .filter(|&index| {
                 run.analyses

@@ -280,6 +280,25 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
         }
     }
 
+    fn drawn_strips(
+        &self,
+        model: &crate::workbench::app_state::Model,
+        workbench: &crate::workbench::state::WorkbenchSession,
+    ) -> Result<Vec<rspice_results::drawn_strip::DrawnStrip>, String> {
+        crate::workbench::documents::result_document::drawn_strips(self.reads(model, workbench))
+    }
+
+    fn plots_an_expression(
+        &self,
+        analysis: rspice_results::result_presentation::AnalysisPresentationKey,
+    ) -> bool {
+        self.results
+            .session
+            .analysis_exprs
+            .get(&analysis)
+            .is_some_and(|expressions| expressions.iter().any(|expression| expression.visible))
+    }
+
     fn strip_markers(
         &self,
         analysis: rspice_results::result_presentation::AnalysisPresentationKey,
@@ -309,28 +328,6 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
 
     fn fft_settings(&self) -> &rspice_results_ui::fft::FftState {
         &self.analysis.fft_state
-    }
-
-    fn bode_measured_signal(
-        &self,
-        analysis: rspice_results::result_presentation::AnalysisPresentationKey,
-    ) -> Option<String> {
-        // The response the card measures there, once it has measured one;
-        // before, the one the reader picked.
-        if let Some((measured, signal)) = &self.results.bode_measured
-            && *measured == analysis
-        {
-            return Some(signal.clone());
-        }
-        match self.results.session.sheet_settings.get(&(
-            analysis.authored(),
-            rspice_results::result_presentation::ResultViewer::Bode,
-        ))? {
-            crate::results::visualization_document::SheetSettingValue::Bode { measured_signal } => {
-                Some(measured_signal.clone())
-            }
-            _ => None,
-        }
     }
 
     fn sheet_print(
@@ -400,7 +397,6 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
         Some(crate::workbench::framework::ports::DisplayedDatasetView {
             run_index: displayed.run_index,
             viewer: displayed.viewer,
-            analysis_indices: displayed.analysis_indices,
             primary_analysis_index: displayed.primary_analysis_index,
         })
     }

@@ -37,6 +37,7 @@ fn overlay_plot() -> SemanticPlot {
             companion: false,
             palette_slot: None,
             key: None,
+            look: None,
         }],
         cursors: vec![
             SemanticPlotCursor {

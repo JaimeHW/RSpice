@@ -229,6 +229,7 @@ fn plane_plot(
                     .map(|(re, im)| (re.to_bits(), im.to_bits()))
                     .collect(),
                 companion: locus.companion,
+                look: None,
                 palette_slot: locus.palette_slot,
                 key: None,
             })

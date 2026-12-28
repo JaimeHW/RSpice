@@ -14,6 +14,7 @@ mod schematic_annotations;
 mod schematic_labels;
 mod shaped_text;
 mod sheet_frame;
+mod strip_pages;
 mod symbol_artwork;
 mod title_lettering;
 

@@ -7,7 +7,8 @@ mod strips;
 
 use super::*;
 pub use axis::plot_axes;
-use axis::{project, ruled_at, ruled_axis};
+pub(crate) use axis::project;
+use axis::{ruled_at, ruled_axis};
 pub(crate) use columns::print_read;
 pub use columns::{PRINT_COLUMNS_PER_INCH, print_columns};
 pub use overlay::{
@@ -17,7 +18,8 @@ pub use overlay::{
 };
 use overlay::{pinned, placed_notes, resolved_overlay_geometry};
 pub use strips::QuickAbscissa;
-use strips::{StripRect, strip_rects};
+pub(crate) use strips::strip_pages;
+use strips::{StripRect, strip_rects, strips_under_lanes};
 
 /// The most steps a printed strip in degrees is ruled in, as many as the
 /// sheet's tallest pane rules.
@@ -142,6 +144,98 @@ pub(crate) fn quick_plot_in(
     abscissa: &QuickAbscissa,
     ordinate: impl Fn(&str) -> StripOrdinate,
 ) -> Result<SemanticPlot, HardcopySourceError> {
+    // One strip per unit, in the order the units first appear.
+    let mut units: Vec<&str> = Vec::new();
+    let axis_of = series
+        .iter()
+        .map(|series| {
+            units
+                .iter()
+                .position(|unit| *unit == series.unit)
+                .unwrap_or_else(|| {
+                    units.push(&series.unit);
+                    units.len() - 1
+                })
+        })
+        .collect::<Vec<_>>();
+    // A strip in degrees is ruled on the sheet's degree steps unless the
+    // reader pinned its window, as the sheet rules it.
+    let pinned_y = units.len() == 1 && overlay.is_some_and(RetainedQuickViewOverlay::pins_y);
+    let axes = units
+        .iter()
+        .enumerate()
+        .map(|(strip, unit)| {
+            let StripOrdinate { scale, range } = ordinate(unit);
+            PlotAxis {
+                strip,
+                key: (*unit).to_owned(),
+                unit: (*unit).to_owned(),
+                scale,
+                range: range.map_or(AxisRange::Record, AxisRange::Pinned),
+                degrees: *unit == "\u{b0}" && scale != AxisScale::Logarithmic && !pinned_y,
+                ink: None,
+            }
+        })
+        .collect::<Vec<_>>();
+    quick_plot_on(
+        area,
+        viewer,
+        (page, pane_id),
+        (&series, &axis_of),
+        &axes,
+        overlay,
+        abscissa,
+    )
+}
+
+/// One ordinate of a printed plot. The first of a strip rules its grid and stands at its left;
+/// each further one is valued at the strip's right.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct PlotAxis {
+    /// The strip it is of, counted from the top. A strip's axes follow one another.
+    pub strip: usize,
+    /// What the sheet keeps the strip by, which a note pinned to it names.
+    pub key: String,
+    pub unit: String,
+    pub scale: AxisScale,
+    pub range: AxisRange,
+    /// Whether it is ruled on the sheet's degree steps.
+    pub degrees: bool,
+    /// The colour its values take where the strip has several axes.
+    pub ink: Option<[u8; 3]>,
+}
+
+/// What an ordinate spans.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum AxisRange {
+    /// What its curves reach over the whole record.
+    Record,
+    /// What its curves reach over the abscissa's window.
+    Window,
+    /// A range the sheet fixes, in source units.
+    Pinned((f64, f64)),
+}
+
+/// What stands for a unit on the axis of a strip of digital lanes, which has no values: its rows
+/// are named beside it.
+pub(crate) const AXIS_LANES_UNIT: &str = "digital lanes";
+/// The height a digital lane's row takes, while the lanes leave the panes half the page.
+const LANE_ROW_UM: i64 = 6_500;
+
+/// The width a strip's second further axis and each after it takes, the first standing in the
+/// page's right inset.
+pub(crate) const FURTHER_AXIS_UM: i64 = PLOT_INSET_UM;
+
+/// The plot of `series`, each on the axis `axis_of` names, in the strips `axes` stand in.
+pub(crate) fn quick_plot_on(
+    area: PlotArea,
+    viewer: ResultViewer,
+    (page, pane_id): (&str, u64),
+    (series, axis_of): (&[QuickResultSeries], &[usize]),
+    axes: &[PlotAxis],
+    overlay: Option<&RetainedQuickViewOverlay>,
+    abscissa: &QuickAbscissa,
+) -> Result<SemanticPlot, HardcopySourceError> {
     let x_scale = abscissa.scale;
     if series.is_empty() {
         return Err(HardcopySourceError::MissingViewerEvidence(
@@ -164,22 +258,7 @@ pub(crate) fn quick_plot_in(
     if let Some(overlay) = overlay {
         overlay.validate()?;
     }
-    // One strip per unit, in the order the units first appear.
-    let mut units: Vec<&str> = Vec::new();
-    let strip_of = series
-        .iter()
-        .map(|series| {
-            units
-                .iter()
-                .position(|unit| *unit == series.unit)
-                .unwrap_or_else(|| {
-                    units.push(&series.unit);
-                    units.len() - 1
-                })
-        })
-        .collect::<Vec<_>>();
-    let ordinates = units.iter().map(|unit| ordinate(unit)).collect::<Vec<_>>();
-    let scales = ordinates.iter().map(|own| own.scale).collect::<Vec<_>>();
+    let scales = axes.iter().map(|axis| axis.scale).collect::<Vec<_>>();
     // A logarithmic axis has no position for a non-positive value, so those
     // samples are dropped rather than clamped — exactly as the sheet drops
     // them. A series that is entirely non-positive on a log axis has nothing
@@ -187,8 +266,8 @@ pub(crate) fn quick_plot_in(
     // it came from.
     let projected = series
         .iter()
-        .zip(&strip_of)
-        .map(|(series, &strip)| {
+        .zip(axis_of)
+        .map(|(series, &axis)| {
             series
                 .points
                 .iter()
@@ -197,7 +276,7 @@ pub(crate) fn quick_plot_in(
                     let y = if y.is_nan() {
                         f64::NAN
                     } else {
-                        project(scales[strip], y)?
+                        project(scales[axis], y)?
                     };
                     Some((index, (project(x_scale, x)?, y)))
                 })
@@ -225,36 +304,36 @@ pub(crate) fn quick_plot_in(
     });
     let (x_minimum, x_maximum) = nondegenerate_range(x_minimum, x_maximum);
     let (plot_width, plot_height) = (area.plot_width, area.plot_height);
-    // A strip in degrees is ruled on the sheet's degree steps unless the
-    // reader pinned its window, as the sheet rules it.
-    let lattices = units
+    let frames = axes
         .iter()
-        .zip(&scales)
-        .map(|(unit, scale)| {
-            *unit == "\u{b0}"
-                && *scale != AxisScale::Logarithmic
-                && !(units.len() == 1 && overlay.is_some_and(|overlay| overlay.pins_y()))
-        })
-        .collect::<Vec<_>>();
-    let frames = (0..units.len())
-        .map(|strip| {
-            let data = available_range(
+        .enumerate()
+        .map(|(index, axis)| {
+            let curves = || {
                 projected
                     .iter()
-                    .zip(&strip_of)
-                    .filter(|(_, of)| **of == strip)
-                    .flat_map(|(points, _)| points.iter().map(|(_, point)| point.1)),
-            )?;
+                    .zip(axis_of)
+                    .filter(move |(_, of)| **of == index)
+                    .map(|(points, _)| points)
+            };
+            let record = || {
+                available_range(curves().flat_map(|points| points.iter().map(|(_, point)| point.1)))
+            };
             // Unpinned, a strip fits its values with the sheet's headroom,
             // so no curve runs along the frame and both ends of the axis
             // are ruled and named, as on the sheet.
-            let fitted = rspice_results::plot_axis::padded_fit(data);
-            let own = ordinates[strip].range;
-            let (y_minimum, y_maximum) = match overlay {
-                _ if own.is_some() => pinned(scales[strip], own, fitted),
-                _ if lattices[strip] => fitted,
-                Some(overlay) if units.len() == 1 => overlay.framed_y(scales[0], fitted),
-                _ => fitted,
+            let fitted = rspice_results::plot_axis::padded_fit;
+            let (y_minimum, y_maximum) = match (axis.range, overlay) {
+                (AxisRange::Pinned(range), _) => pinned(axis.scale, Some(range), fitted(record()?)),
+                (AxisRange::Window, _) => fitted(
+                    curves()
+                        .filter_map(|points| range_within(points, (x_minimum, x_maximum)))
+                        .reduce(|(low, high), (least, most)| (low.min(least), high.max(most)))
+                        .map_or_else(record, Ok)?,
+                ),
+                (AxisRange::Record, Some(overlay)) if axes.len() == 1 => {
+                    overlay.framed_y(axis.scale, fitted(record()?))
+                }
+                (AxisRange::Record, _) => fitted(record()?),
             };
             let (y_minimum, y_maximum) = nondegenerate_range(y_minimum, y_maximum);
             Ok(PlotFrame {
@@ -269,7 +348,19 @@ pub(crate) fn quick_plot_in(
             })
         })
         .collect::<Result<Vec<_>, HardcopySourceError>>()?;
-    let rects = strip_rects(frames.len(), plot_height);
+    let strips = axes.last().map_or(0, |axis| axis.strip + 1);
+    let rects = match axes.first() {
+        Some(PlotAxis {
+            unit,
+            range: AxisRange::Pinned((_, rows)),
+            ..
+        }) if unit == AXIS_LANES_UNIT => {
+            let wanted = (*rows as i64).saturating_mul(LANE_ROW_UM);
+            strips_under_lanes(strips, plot_height, wanted)
+        }
+        _ => strip_rects(strips, plot_height),
+    };
+    let rect_of = |axis: usize| rects[axes[axis].strip];
     // The page keeps what its columns can draw of each series, and the
     // samples it keeps are the ones it states it drew.
     let columns = columns::print_columns(plot_width);
@@ -283,25 +374,18 @@ pub(crate) fn quick_plot_in(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    let (axis_ticks, captions) = strip_axes(
-        area,
-        &frames,
-        &rects,
-        (&units, &lattices),
-        abscissa,
-        &scales,
-    )?;
+    let (axis_ticks, captions, lines) = strip_axes(area, &frames, &rects, axes, abscissa)?;
     let (cursors, markers) = overlay.map_or_else(
         || Ok((Vec::new(), Vec::new())),
         |overlay| {
             resolved_overlay_geometry(
                 viewer,
                 overlay,
-                &series,
+                series,
                 (x_scale, &scales),
                 &frames,
-                &strip_of,
-                |strip, point| rects[strip].place(point),
+                axis_of,
+                |axis, point| rect_of(axis).place(point),
             )
         },
     )?;
@@ -309,14 +393,14 @@ pub(crate) fn quick_plot_in(
     let traces = series
         .iter()
         .zip(projected.iter())
-        .zip(&strip_of)
+        .zip(axis_of)
         .enumerate()
-        .map(|(index, ((series, points), &strip))| {
+        .map(|(index, ((series, points), &axis))| {
             let trace_id = stable_quick_trace_id(viewer, index, &series.identity);
             if !trace_ids.insert(trace_id) {
                 return Err(HardcopySourceError::DuplicateStableTraceIdentity(trace_id));
             }
-            let frame = &frames[strip];
+            let frame = &frames[axis];
             let paths = clipped_plot_paths(
                 &points.iter().map(|(_, point)| *point).collect::<Vec<_>>(),
                 frame.x_minimum,
@@ -329,7 +413,7 @@ pub(crate) fn quick_plot_in(
             .into_iter()
             .map(|path| {
                 path.into_iter()
-                    .map(|point| rects[strip].place(point))
+                    .map(|point| rect_of(axis).place(point))
                     .collect()
             })
             .collect();
@@ -345,6 +429,7 @@ pub(crate) fn quick_plot_in(
                     })
                     .collect(),
                 companion: false,
+                look: None,
                 palette_slot: None,
                 key: None,
             })
@@ -370,10 +455,13 @@ pub(crate) fn quick_plot_in(
             |overlay| {
                 placed_notes(
                     overlay,
-                    &units,
+                    &axes
+                        .iter()
+                        .map(|axis| axis.key.as_str())
+                        .collect::<Vec<_>>(),
                     (x_scale, &scales),
                     &frames,
-                    |strip, point| rects[strip].place(point),
+                    |axis, point| rect_of(axis).place(point),
                 )
             },
         )?,
@@ -385,7 +473,10 @@ pub(crate) fn quick_plot_in(
                 maximum: SemanticPoint::new(PLOT_INSET_UM + plot_width, rect.bottom()),
             })
             .collect(),
-        guides: strips::decibel_references(&frames, &rects, &units, &scales)?,
+        guides: strips::decibel_references(&frames, &rects, axes)?
+            .into_iter()
+            .chain(lines)
+            .collect(),
     })
 }
 
@@ -402,21 +493,58 @@ fn available_range(values: impl Iterator<Item = f64>) -> Result<(f64, f64), Hard
         .ok_or(HardcopySourceError::InvalidResultRange)
 }
 
+/// What `points`, in projected space, reach between `low` and `high` of the abscissa, a line
+/// that crosses either edge counted where it crosses it. `None` with nothing there.
+fn range_within(points: &[(usize, (f64, f64))], (low, high): (f64, f64)) -> Option<(f64, f64)> {
+    let mut range: Option<(f64, f64)> = None;
+    let mut reach = |value: f64| {
+        if value.is_finite() {
+            range = Some(range.map_or((value, value), |(least, most)| {
+                (least.min(value), most.max(value))
+            }));
+        }
+    };
+    let mut before: Option<(f64, f64)> = None;
+    for &(_, (x, y)) in points {
+        if let Some((from, start)) = before {
+            for edge in [low, high] {
+                if (from < edge && edge < x) || (x < edge && edge < from) {
+                    reach(start + (y - start) * (edge - from) / (x - from));
+                }
+            }
+        }
+        if x >= low && x <= high {
+            reach(y);
+        }
+        before = Some((x, y));
+    }
+    range
+}
+
 /// Every strip's rules and the words beside them: the shared abscissa ruled
 /// down each strip and valued under the last, its quantity and unit in the
 /// gutter of that row, and each strip's ordinate with its unit on its top
-/// value, as the sheet states them.
+/// value, as the sheet states them. A strip's further ordinates are valued at its right, the
+/// second and later on lines of their own.
+#[allow(clippy::type_complexity)]
 fn strip_axes(
     area: PlotArea,
     frames: &[PlotFrame],
     rects: &[StripRect],
-    (units, lattices): (&[&str], &[bool]),
+    axes: &[PlotAxis],
     abscissa: &QuickAbscissa,
-    scales: &[AxisScale],
-) -> Result<(Vec<SemanticAxisTick>, Vec<SemanticPlotCaption>), HardcopySourceError> {
+) -> Result<
+    (
+        Vec<SemanticAxisTick>,
+        Vec<SemanticPlotCaption>,
+        Vec<SemanticPlotGuide>,
+    ),
+    HardcopySourceError,
+> {
+    let mut lines = Vec::new();
     let mut ticks = Vec::new();
     let mut captions = Vec::new();
-    let last = frames.len() - 1;
+    let last = rects.len() - 1;
     let (verticals, x_anchor) = ruled_axis(
         SemanticAxisKind::Horizontal,
         abscissa.scale,
@@ -447,14 +575,33 @@ fn strip_axes(
             SemanticPoint::new(PLOT_INSET_UM, area.bottom() - 1_500),
         ));
     }
-    for ((((frame, rect), unit), lattice), scale) in frames
-        .iter()
-        .zip(rects)
-        .zip(units)
-        .zip(lattices)
-        .zip(scales)
-    {
-        let degrees = (*lattice)
+    let mut further = 0;
+    for (index, (frame, axis)) in frames.iter().zip(axes).enumerate() {
+        let (rect, unit) = (&rects[axis.strip], axis.unit.as_str());
+        let first = index == 0 || axes[index - 1].strip != axis.strip;
+        if !first {
+            let x = PLOT_INSET_UM + frame.plot_width + further * FURTHER_AXIS_UM;
+            if further > 0 {
+                lines.push(SemanticPlotGuide {
+                    paths: vec![vec![
+                        SemanticPoint::new(x, rect.top),
+                        SemanticPoint::new(x, rect.bottom()),
+                    ]],
+                    major: true,
+                    second: false,
+                    reference: false,
+                });
+            }
+            further += 1;
+            ticks.extend(further_ordinate(frame, axis, rect, x)?);
+            continue;
+        }
+        further = 0;
+        if unit == AXIS_LANES_UNIT {
+            continue;
+        }
+        let degrees = axis
+            .degrees
             .then(|| {
                 rspice_results::plot_axis::degree_ticks(
                     (frame.y_minimum, frame.y_maximum),
@@ -465,7 +612,7 @@ fn strip_axes(
         let (mut horizontals, anchor) = if let Some(values) = degrees {
             (ruled_at(SemanticAxisKind::Vertical, frame, &values)?, None)
         } else {
-            ruled_axis(SemanticAxisKind::Vertical, *scale, frame, unit)?
+            ruled_axis(SemanticAxisKind::Vertical, axis.scale, frame, unit)?
         };
         // The unit stands on the top value while that one is at the top, and
         // else at the head of the values alone, where the sheet writes it.
@@ -477,7 +624,7 @@ fn strip_axes(
             let under = rect.place(top.start).y_um - rect.top;
             if !unit.is_empty() && under >= Y_UNIT_ROOM_UM {
                 captions.push(SemanticPlotCaption {
-                    text: (*unit).to_owned(),
+                    text: unit.to_owned(),
                     position: SemanticPoint::new(PLOT_INSET_UM - Y_VALUE_GAP_UM, rect.top),
                     anchor: SemanticCaptionAnchor::Ordinate,
                 });
@@ -497,7 +644,40 @@ fn strip_axes(
             ));
         }
     }
-    Ok((ticks, captions))
+    Ok((ticks, captions, lines))
+}
+
+/// The values of an ordinate that stands at `x`, right of its strip's plot, each on a short mark
+/// and its unit on the top one.
+fn further_ordinate(
+    frame: &PlotFrame,
+    axis: &PlotAxis,
+    rect: &StripRect,
+    x: i64,
+) -> Result<Vec<SemanticAxisTick>, HardcopySourceError> {
+    /// How far a value's mark reaches from the axis.
+    const MARK_UM: i64 = 800;
+    let (ruled, anchor) = ruled_axis(SemanticAxisKind::Secondary, axis.scale, frame, &axis.unit)?;
+    let mut values = ruled
+        .into_iter()
+        .filter(|tick| !tick.label.is_empty())
+        .map(|tick| {
+            let y = rect.place(tick.start).y_um;
+            SemanticAxisTick {
+                start: SemanticPoint::new(x, y),
+                end: SemanticPoint::new(x + MARK_UM, y),
+                ink: axis.ink,
+                ..tick
+            }
+        })
+        .collect::<Vec<_>>();
+    if let Some(top) = values.iter_mut().min_by_key(|tick| tick.start.y_um) {
+        top.label = rspice_results::number_format::tick_with_unit(&top.label, &axis.unit);
+        if let Some(anchor) = anchor {
+            top.label = format!("{} {anchor}", top.label);
+        }
+    }
+    Ok(values)
 }
 
 pub fn stable_quick_trace_id(viewer: ResultViewer, index: usize, identity: &str) -> u64 {

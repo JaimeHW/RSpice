@@ -27,6 +27,7 @@ pub mod dc_mismatch;
 pub mod dc_sweep;
 pub mod display_preferences;
 pub mod document_creation;
+pub mod drawn_strip;
 #[cfg(feature = "engine-evidence")]
 pub mod engine_evidence;
 #[cfg(feature = "engine-evidence")]

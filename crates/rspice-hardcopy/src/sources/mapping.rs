@@ -197,12 +197,25 @@ pub(super) fn default_print_mapping(
                         },
                         "series color · thin dashed",
                     )
+                } else if let Some((dash, gap)) = trace.look.and_then(|look| look.dash) {
+                    (
+                        PrintRedundancy::DashedLine {
+                            width: Length::from_micrometres(300),
+                            dash: Length::from_micrometres(dash),
+                            gap: Length::from_micrometres(gap),
+                        },
+                        "series color \u{b7} dashed",
+                    )
                 } else {
                     (
                         PrintRedundancy::SolidLine {
                             width: Length::from_micrometres(300),
                         },
-                        SCREEN_STYLES[slot % SCREEN_STYLES.len()],
+                        if trace.look.is_some() {
+                            "series color \u{b7} solid"
+                        } else {
+                            SCREEN_STYLES[slot % SCREEN_STYLES.len()]
+                        },
                     )
                 };
                 // The key is drawn from this name, so it is the name the
@@ -212,7 +225,13 @@ pub(super) fn default_print_mapping(
                     format!("trace:{}", trace.trace_id),
                     trace.key_label().to_owned(),
                     screen_style,
-                    trace_print_ink(slot),
+                    trace.look.map_or_else(
+                        || trace_print_ink(slot),
+                        |SemanticTraceLook {
+                             ink: [red, green, blue],
+                             ..
+                         }| PrintColor::Rgb { red, green, blue },
+                    ),
                     redundancy,
                     true,
                 )?);

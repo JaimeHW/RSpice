@@ -41,7 +41,7 @@ pub use quick_plot::{
     nondegenerate_range, plot_axes, print_columns, quick_plot_from_scaled_series,
     quick_plot_from_series, stable_page_id, stable_quick_trace_id,
 };
-pub use result_documents::{resolve_results_quick_view_stack, results_stack_identity};
+pub use result_documents::{resolve_results_strips, results_strips_identity};
 pub(crate) use result_summary::layout as result_summary_layout;
 pub use result_summary::semantic_result_summary;
 pub use result_view::{

@@ -87,14 +87,17 @@ fn zero_noise_density_remains_available_in_results_and_hardcopy() {
             assert_eq!(plot.traces.len(), 1);
             // The trace is named as the sheet names it; its unit stands at
             // the head of the ordinate.
-            assert_eq!(plot.traces[0].label, "onoise");
+            assert_eq!(plot.traces[0].label, "onoise density");
             assert!(
                 ordinate_reads_in(plot, amplitude_unit),
                 "the ordinate reads in {amplitude_unit}"
             );
+            // Beside a value that has one, a zero has no place on the logarithmic ordinate.
+            let logarithmic = density.iter().any(|power| *power > 0.0);
             let expected = [1.0_f64, 10.0, 100.0]
                 .into_iter()
                 .zip(density)
+                .filter(|(_, power)| *power > 0.0 || !logarithmic)
                 .map(|(frequency, power)| (frequency.to_bits(), (power.sqrt() * 1e9).to_bits()))
                 .collect::<Vec<_>>();
             assert_eq!(plot.traces[0].source_samples, expected);
@@ -170,7 +173,7 @@ fn noise_quick_view_rejects_contributor_only_evidence() {
 }
 
 #[test]
-fn noise_quick_view_prefers_input_reference_exactly_like_the_results_instrument() {
+fn a_noise_page_holds_both_references_on_axes_of_their_own() {
     let analysis = AnalysisResult::new(11, AnalysisType::Noise, "Noise").with_waveforms(vec![
         RetainedTrace::new(
             "onoise",
@@ -187,14 +190,13 @@ fn noise_quick_view_prefers_input_reference_exactly_like_the_results_instrument(
     let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
         panic!("expected semantic noise plot")
     };
-    assert_eq!(plot.traces.len(), 1);
-    assert_eq!(plot.traces[0].label, "inoise");
-    assert!(
-        ordinate_reads_in(plot, "nA/√Hz"),
-        "the ordinate reads in nA/√Hz"
-    );
-    let density = f64::from_bits(plot.traces[0].source_samples[1].1);
-    assert!((density - 2.0).abs() < 1.0e-12);
+    let labels: Vec<_> = plot.traces.iter().map(|trace| &trace.label).collect();
+    assert_eq!(labels, ["onoise density", "inoise density"]);
+    for (trace, unit, expected) in [(0, "nV/√Hz", 20.0), (1, "nA/√Hz", 2.0)] {
+        assert!(ordinate_reads_in(plot, unit), "an ordinate reads in {unit}");
+        let density = f64::from_bits(plot.traces[trace].source_samples[1].1);
+        assert!((density - expected).abs() < 1.0e-12, "{density} {unit}");
+    }
 }
 
 #[test]
@@ -226,7 +228,7 @@ fn noise_quick_view_falls_back_to_the_first_renderable_noise_analysis() {
     let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
         panic!("expected semantic noise plot")
     };
-    assert_eq!(plot.traces[0].label, "onoise");
+    assert_eq!(plot.traces[0].label, "onoise density");
     assert!(
         ordinate_reads_in(plot, "nV/√Hz"),
         "the ordinate reads in nV/√Hz"
@@ -589,6 +591,7 @@ fn a_printed_quick_view_carries_the_markers_and_cursors_the_reader_placed() {
         },
     )
     .expect("the working view keeps the marker");
+    state.results.results.session.cursor_strip = Some(0);
     state.results.results.session.cursors.a = Some(0.0);
     state.results.results.session.cursors.b = Some(2.0);
 
@@ -867,23 +870,20 @@ fn a_failed_noise_solve_is_neither_offered_nor_printed() {
     state.model.simulation.view.active_analysis_idx = Some(2);
     let run = state.model.simulation.active_run().unwrap();
     assert_eq!(
-        quick_result_analysis_index(&state.model, run, ResultViewer::NoiseContrib),
-        Some(1)
-    );
-    assert_eq!(
         quick_result_availability(&state.model, &*state.results, run),
         RetainedHardcopySourceAvailability::Available
     );
+    let page = resolve_quick_view(&state).expect("the spectrum that converged prints");
+    let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+        panic!("one strip is one page")
+    };
+    assert_eq!(plot.traces[0].source_samples.len(), 2);
 }
 
-/// A selected noise analysis binds strictly on paper too.
+/// A page of the noise sheet is a strip of it, under the name of the analysis the strip is of.
 ///
-/// The resolver stepped to the next renderable result whenever the reader's
-/// own selection was a noise analysis carrying no ordinary spectrum — so a
-/// page printed from a selected PNOISE result showed a different analysis's
-/// spectrum, under the selected analysis's name. A selection that expresses
-/// no noise intent at all still falls back run-wide, exactly as the sheet
-/// does.
+/// The phase noise of the run stands on a sheet of its own, so whichever analysis is selected the
+/// noise sheet draws the one spectrum, and the page never gives it the selected one's name.
 #[test]
 fn a_selected_noise_analysis_is_never_substituted_on_the_printed_page() {
     let phase = AnalysisResult::new(1, AnalysisType::Pnoise, "PNOISE").with_waveforms(vec![
@@ -907,32 +907,12 @@ fn a_selected_noise_analysis_is_never_substituted_on_the_printed_page() {
         .analyses
         .push(transient);
 
-    // The selection is a noise-family analysis with no ordinary spectrum:
-    // nothing is offered rather than the neighbouring NOISE result.
-    state.model.simulation.view.active_analysis_idx = Some(0);
-    let run = state.model.simulation.active_run().unwrap();
-    assert_eq!(
-        quick_result_analysis_index(&state.model, run, ResultViewer::NoiseContrib),
-        None
-    );
-    assert!(!quick_result_availability(&state.model, &*state.results, run).is_available());
-
-    // The selection is the ordinary-noise result itself.
-    state.model.simulation.view.active_analysis_idx = Some(1);
-    let run = state.model.simulation.active_run().unwrap();
-    assert_eq!(
-        quick_result_analysis_index(&state.model, run, ResultViewer::NoiseContrib),
-        Some(1)
-    );
-
-    // A transient selection expresses no noise intent, so the run-wide
-    // fallback still finds the one printable spectrum.
-    state.model.simulation.view.active_analysis_idx = Some(2);
-    let run = state.model.simulation.active_run().unwrap();
-    assert_eq!(
-        quick_result_analysis_index(&state.model, run, ResultViewer::NoiseContrib),
-        Some(1)
-    );
+    for selected in 0..3 {
+        state.model.simulation.view.active_analysis_idx = Some(selected);
+        let page = resolve_quick_view(&state).expect("the sheet has a strip");
+        let name = page.authority().display_name();
+        assert!(name.ends_with(" \u{b7} NOISE"), "{name}");
+    }
 }
 
 /// The page is taken from the sheet as the reader left it.
@@ -964,33 +944,7 @@ fn a_pinned_window_is_part_of_the_page_the_reader_captured() {
 
     assert_eq!(point_count(&state), 5, "the whole sweep is five samples");
 
-    state
-        .results
-        .results
-        .session
-        .plot_view_mut(ResultViewer::Waves, 0)
-        .apply(&rspice_app_workbench::ui::plot::ViewChange {
-            x: Some((0.4, 0.6)),
-            y: None,
-            reset: false,
-            x_fitted: false,
-        });
-
-    assert_eq!(
-        point_count(&state),
-        3,
-        "the printed page ignored the window the reader had pinned on the sheet"
-    );
-
-    // The branch production actually uses. Every zoom the waveform strip
-    // records is keyed to the analysis, not to a global ordinal, so a test
-    // that pins only `Global(0)` covers a key the sheet never writes.
-    state
-        .results
-        .results
-        .session
-        .reset_plot_view(ResultViewer::Waves, 0);
-    assert_eq!(point_count(&state), 5, "the global pin is cleared");
+    // Every zoom the waveform strip records is keyed to the analysis.
     let analysis_key = {
         let run = state.model.simulation.active_run().expect("active run");
         rspice_app_results::workbench::documents::result_document::AnalysisPresentationKey::new(
@@ -1017,17 +971,13 @@ fn a_pinned_window_is_part_of_the_page_the_reader_captured() {
     );
 }
 
-/// One pane's ordinate does not bound a page that merges every pane.
+/// One pane's ordinate bounds that pane alone.
 ///
-/// A waveform strip splits by unit — volts on one pane, amps on the next —
-/// and a Ctrl+wheel zoom moves the ordinate of the pane under the pointer,
-/// alone. The quick-view page is not a strip: it merges every visible
-/// waveform of the analysis into one plot on one linear ordinate. Carrying
-/// pane 0's volt window onto it therefore bounds the amps trace in volts,
-/// and the page's own clipper drops it — the printed page lost a trace the
-/// sheet was drawing, which is worse than the whole-sweep page it replaced.
+/// A waveform strip splits by unit, volts on one pane and amps on the next, and a Ctrl+wheel
+/// zoom moves the ordinate of the pane under the pointer. The page keeps it there: the volt pane
+/// spans the volts the reader zoomed to, and the amps are as they were.
 #[test]
-fn a_pane_ordinate_does_not_bound_a_page_that_merges_every_pane() {
+fn a_panes_ordinate_bounds_that_pane_on_the_page() {
     let analysis = AnalysisResult::new(6, AnalysisType::Transient, "TRAN").with_waveforms(vec![
         RetainedTrace::new(
             "V(out)",
@@ -1107,10 +1057,101 @@ fn a_pane_ordinate_does_not_bound_a_page_that_merges_every_pane() {
         unbounded_spread,
         "a volt window on pane 0 flattened the amps trace on the printed page"
     );
-    assert!(
-        !printed(&state, "V(out)").is_empty(),
-        "the volt trace is still on the page"
+    // From 4 V to 5 V the volt trace crosses its whole pane.
+    let resolved = resolve_quick_view(&state).expect("the retained transient resolves");
+    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
+        panic!("expected a semantic waveform plot")
+    };
+    let volts = printed(&state, "V(out)");
+    let pane = plot.frames[0];
+    assert_eq!(volts.iter().min(), Some(&pane.minimum.y_um));
+    assert_eq!(volts.iter().max(), Some(&pane.maximum.y_um));
+}
+
+/// A run of a hundred Monte Carlo trials prints as its sheet draws it: one page, the trials in
+/// one ink and one entry of the key.
+#[test]
+fn a_run_of_a_hundred_trials_is_one_page() {
+    use rspice_app_state::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
+    use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultProvenance};
+    let trial = |index: usize| {
+        let provenance = AnalysisResultProvenance::new(
+            AnalysisInstanceId::new(),
+            ObjectRevision::INITIAL,
+            ContentDigest::from_bytes([7; 32]),
+            Vec::new(),
+        )
+        .unwrap()
+        .with_family_member(Some(AnalysisResultFamilyMember::MonteCarloTrial { index }))
+        .unwrap();
+        AnalysisResult::new(
+            index as u64 + 1,
+            AnalysisType::Transient,
+            format!("Transient \u{b7} trial {}", index + 1),
+        )
+        .with_waveforms(vec![RetainedTrace::new(
+            "V(out)",
+            vec![0.0, 1.0],
+            vec![0.0, 1.0 + index as f64 / 100.0],
+            "#0af",
+        )])
+        .with_provenance(provenance)
+    };
+    let mut state = quick_view_state(trial(0), ResultViewer::Waves);
+    let run = state.model.simulation.active_run_mut().expect("the run");
+    run.analyses.extend((1..100).map(trial));
+    let resolved = resolve_quick_view(&state).expect("the family prints");
+    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
+        panic!("one page for the family")
+    };
+    let [family] = plot.traces.as_slice() else {
+        panic!("{} entries", plot.traces.len())
+    };
+    assert_eq!(family.key_label(), "V(out) \u{b7} 100 trials");
+    assert_eq!(family.paths.len(), 100);
+}
+
+/// Every response on the Bode sheet is on its page, magnitude and phase on their own axes, and
+/// over a linear frequency where the reader set one.
+#[test]
+fn a_printed_bode_holds_every_response_on_the_sheets_frequency_axis() {
+    let frequency = vec![1.0, 10.0, 100.0];
+    let response = |name: &str, gain: f64| {
+        [
+            RetainedTrace::new(
+                format!("|{name}|"),
+                frequency.clone(),
+                vec![gain, gain, gain / 10.0],
+                "#0af",
+            ),
+            RetainedTrace::new(
+                format!("phase({name})"),
+                frequency.clone(),
+                vec![0.0, -10.0, -90.0],
+                "#fa0",
+            ),
+        ]
+    };
+    let analysis = AnalysisResult::new(2, AnalysisType::Ac, "AC").with_waveforms(
+        [response("V(in)", 1.0), response("V(out)", 10.0)]
+            .into_iter()
+            .flatten()
+            .collect(),
     );
+    let mut state = quick_view_state(analysis, ResultViewer::Bode);
+    let page = |state: &AppState| {
+        let resolved = resolve_quick_view(state).expect("the sheet prints");
+        let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
+            panic!("the strip prints as a plot")
+        };
+        plot.clone()
+    };
+    let decades = page(&state);
+    assert_eq!(decades.traces.len(), 4);
+    assert_eq!(decades.frames.len(), 2);
+    assert_eq!(decades.x_scale, AxisScale::Logarithmic);
+    state.results.results.session.ac_display.linear_frequency = true;
+    assert_eq!(page(&state).x_scale, AxisScale::Linear);
 }
 
 /// Every signal of the run is saved unticked. The polar sheet draws the one

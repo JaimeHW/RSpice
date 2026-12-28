@@ -21,9 +21,10 @@ use rspice_app_results::workbench::docks::navigator::results_actions::select_res
 use rspice_app_results::workbench::documents::result_document::frame_work::{
     DatasetWalk, WorkCounts,
 };
+use rspice_app_results::workbench::documents::result_document::notes::edit_note;
 use rspice_app_results::workbench::documents::result_document::{
-    AnalysisPresentationKey, MarkerKind, MarkerPlacement, ResultViewer, commit_marker_edit,
-    place_marker, set_trace_color, waves::source_waveform_anchor, working_view,
+    AnalysisPresentationKey, ExprTrace, MarkerKind, MarkerPlacement, ResultViewer,
+    commit_marker_edit, place_marker, set_trace_color, waves::source_waveform_anchor, working_view,
 };
 use rspice_app_services::workbench::lifecycle::recovery::unique_temp_dir;
 use rspice_app_simulate::workbench::simulate::commands::SimulateCommand;
@@ -33,6 +34,8 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::requests::ExportFigure;
 use rspice_hardcopy::sources::HardcopySemanticDocument;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
+use rspice_results_ui::session::NoteAnchor;
+use rspice_results_ui::waves::notes::NoteEdit;
 
 const DECK: &str = "* outputs\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nR2 b 0 1k\n.tran 10u 2m\n";
 
@@ -662,4 +665,103 @@ fn a_deck_that_sweeps_no_source_says_what_it_swept() {
             .collect();
         assert!(read.iter().any(|text| text.contains(listed)), "{read:?}");
     }
+}
+
+/// The page of a sheet is the sheet: the output, the same of an earlier run laid over it under
+/// that run's name, the calculated curve and the note the reader pinned to the plot. Across
+/// 1 k\u{3a9} and 3 k\u{3a9} the output swings 1.5 V, the earlier one across 1 k\u{3a9} and
+/// 1 k\u{3a9} 1 V, and what the upper resistor takes 0.5 V.
+#[test]
+fn a_printed_sheet_holds_its_other_run_its_calculated_curve_and_its_note() {
+    let root = unique_temp_dir("deck-strip");
+    let deck = root.join("strip.cir");
+    // The measurement has the run keep V(a), which the calculated curve reads.
+    let outputs = ".probe v(b)\n.meas tran top max V(a)\n";
+    std::fs::write(&deck, divider("1k", outputs)).expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.results();
+    let earlier = window.shown(AnalysisType::Transient).0;
+    let (earlier, its_name) = (earlier.dataset_id, format!("B \u{b7} {}", earlier.label));
+    window.edit(&divider("3k", outputs));
+    window.run();
+    window.results();
+    let _ = std::fs::remove_dir_all(&root);
+
+    let (run, tran) = window.shown(AnalysisType::Transient);
+    let strip = AnalysisPresentationKey::new(run.dataset_id, tran);
+    let state = &mut window.app.state;
+    assert!(state.model.simulation.toggle_dataset_overlay(earlier));
+    let expressions = &mut state.results.results.session.analysis_exprs;
+    expressions.entry(strip).or_default().push(ExprTrace {
+        text: "V(a)-V(b)".to_owned(),
+        complex_policy: Default::default(),
+        visible: true,
+    });
+    edit_note(
+        &mut state.results_parts(),
+        NoteEdit::Add {
+            analysis: strip,
+            anchor: NoteAnchor::Frame {
+                unit: None,
+                x: 0.5,
+                y: 0.25,
+            },
+            text: "three quarters".to_owned(),
+        },
+    );
+    window.app.state.results.results.session.viewer = ResultViewer::Waves;
+    window.results();
+
+    let page = printed(&window.app.state);
+    let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+        panic!("one strip is one page")
+    };
+    let keys: Vec<_> = plot.traces.iter().map(|trace| trace.key_label()).collect();
+    assert_eq!(keys, ["B", &its_name, "V(a)-V(b)"]);
+    let swings: Vec<f64> = plot
+        .traces
+        .iter()
+        .map(|trace| {
+            let heights = trace.paths.iter().flatten().map(|point| point.y_um);
+            let (low, high) = (heights.clone().min(), heights.max());
+            (high.expect("points") - low.expect("points")) as f64
+        })
+        .collect();
+    for (swing, volts) in swings.iter().zip([1.5, 1.0, 0.5]) {
+        let share = swing / swings[0] * 1.5;
+        assert!((share - volts).abs() < 0.01, "{share} V for {volts} V");
+    }
+    let notes: Vec<_> = plot
+        .annotations
+        .iter()
+        .map(|note| note.text.as_str())
+        .collect();
+    assert_eq!(notes, ["three quarters"]);
+}
+
+/// Eleven values of a resistor are eleven curves over each other on the sheet and on its one
+/// page, each named by its value in the key.
+#[test]
+fn a_stepped_run_is_one_page_naming_each_point() {
+    let root = unique_temp_dir("deck-steps");
+    let deck = root.join("steps.cir");
+    std::fs::write(
+        &deck,
+        "* steps\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nR2 b 0 {RL}\n.param RL=1k\n\
+         .step param RL 1k 11k 1k\n.probe v(b)\n.tran 10u 2m\n.end\n",
+    )
+    .expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.results();
+    let _ = std::fs::remove_dir_all(&root);
+    let page = printed(&window.app.state);
+    let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+        panic!("one page for the family")
+    };
+    let keys: std::collections::BTreeSet<_> =
+        plot.traces.iter().map(|trace| trace.key_label()).collect();
+    assert_eq!(keys.len(), 11, "{keys:?}");
+    assert!(keys.iter().any(|key| key.contains("11k")), "{keys:?}");
 }

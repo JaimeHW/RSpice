@@ -223,6 +223,18 @@ impl ResultsPort for NullPorts {
         Box::new(signals.filter(|(_, signal)| signal.visible))
     }
 
+    fn drawn_strips(
+        &self,
+        _model: &Model,
+        _workbench: &WorkbenchSession,
+    ) -> Result<Vec<rspice_results::drawn_strip::DrawnStrip>, String> {
+        Ok(Vec::new())
+    }
+
+    fn plots_an_expression(&self, _analysis: AnalysisPresentationKey) -> bool {
+        false
+    }
+
     fn strip_markers(&self, _analysis: AnalysisPresentationKey) -> Vec<MarkerView<'_>> {
         Vec::new()
     }

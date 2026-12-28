@@ -11,7 +11,6 @@ use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::active_app_hardc
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::active_visualization_document_pane;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::enumerate_retained_hardcopy_sources;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::prepare_retained_hardcopy_resolution;
-use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::quick_result_analysis_index;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::quick_result_availability;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::*;
 use rspice_app_results::workbench::documents::result_document::ResultViewer;
@@ -252,7 +251,7 @@ fn waves_quick_view_selects_retained_transient_when_another_analysis_is_active()
 }
 
 #[test]
-fn production_figure_preparation_uses_the_open_dataset_not_the_global_run_selector() {
+fn a_page_of_the_open_dataset_is_never_made_of_another_run() {
     let mut state = AppState::default();
     let mut displayed = SimulationRun::new(1);
     displayed.lifecycle = SimulationRunLifecycle::Completed;
@@ -296,14 +295,22 @@ fn production_figure_preparation_uses_the_open_dataset_not_the_global_run_select
         descriptor.source_key == source_key && descriptor.availability.is_available()
     }));
 
-    let resolved = prepare_retained_hardcopy_resolution(
-        source_reads(&state),
-        &source_key,
-        HardcopyScope::ActivePlotDocument,
-    )
-    .expect("displayed result prepares")
-    .resolve_owned()
-    .expect("displayed result resolves");
+    let prepare = |state: &AppState| {
+        prepare_retained_hardcopy_resolution(
+            source_reads(state),
+            &source_key,
+            HardcopyScope::ActivePlotDocument,
+        )
+    };
+    assert!(matches!(
+        prepare(&state),
+        Err(HardcopySourceError::StaleActiveDocumentAuthority(_))
+    ));
+    state.model.simulation.place_shown_run(Some(0));
+    let resolved = prepare(&state)
+        .expect("displayed result prepares")
+        .resolve_owned()
+        .expect("displayed result resolves");
     let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
         panic!("expected displayed semantic plot")
     };
@@ -363,14 +370,11 @@ fn production_stacked_results_hardcopy_retains_every_displayed_analysis() {
     .into_worker_snapshot_json()
     .expect("stacked Results serializes");
     let encoded: serde_json::Value = serde_json::from_slice(&worker_bytes).unwrap();
-    assert_eq!(
-        encoded["payload"]["simulation_results"],
-        serde_json::to_value(rspice_app_services::io::capture_simulation_results(
-            &state.model.simulation
-        ))
-        .unwrap(),
-        "portable capture preserves the complete result-owner wire value",
-    );
+    let run = &encoded["payload"]["simulation_results"]["runs"][0];
+    assert_eq!(run["dataset_id"], serde_json::to_value(dataset_id).unwrap());
+    assert_eq!(run["analyses"], serde_json::json!([]));
+    let strips = encoded["payload"]["strips"].as_array().unwrap();
+    assert_eq!(strips.len(), 2, "each strip carries its own samples");
     let resolved = PreparedRetainedHardcopyResolution::from_worker_snapshot_json(&worker_bytes)
         .expect("stacked Results restores")
         .resolve_owned()
@@ -598,17 +602,31 @@ fn project_visualization_hardcopy_uses_the_selected_pane_not_the_first_pane() {
 #[test]
 fn qpnoise_result_noise_figure_export_preserves_signed_output_frequencies() {
     let result = rspice_app_runs::simulation::results::qpnoise_retained_test_fixture();
-    let expected = result.waveforms.len();
+    // Two cross spectra are nothing throughout, which a logarithmic ordinate has no place for.
+    let expected = result.waveforms.len() - 2;
     let state = quick_view_state(result, ResultViewer::NoiseContrib);
     let resolved = resolve_quick_view(&state).unwrap();
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected noise spectrum figure");
+    // Seven units, each on a pane of its own, take two pages.
+    let HardcopySemanticDocument::Aggregate(pages) = resolved.semantic_document() else {
+        panic!("expected the pages of a noise spectrum");
     };
-    assert_eq!(plot.viewer, ResultViewer::NoiseContrib);
-    assert_eq!(plot.traces.len(), expected);
+    let plots: Vec<_> = pages
+        .children
+        .iter()
+        .map(|page| match page.document.as_ref() {
+            HardcopySemanticDocument::Plot(plot) => plot,
+            other => panic!("expected a noise spectrum figure: {other:?}"),
+        })
+        .collect();
     assert!(
-        plot.traces
+        plots
             .iter()
+            .all(|plot| plot.viewer == ResultViewer::NoiseContrib)
+    );
+    let traces = plots.iter().flat_map(|plot| &plot.traces);
+    assert_eq!(traces.clone().count(), expected);
+    assert!(
+        traces
             .flat_map(|t| &t.source_samples)
             .any(|p| f64::from_bits(p.0) < 0.0)
     );

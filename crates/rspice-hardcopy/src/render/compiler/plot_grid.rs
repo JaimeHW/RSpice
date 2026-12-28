@@ -23,6 +23,25 @@ pub(super) const VALUE_DROP_UM: u64 = 700;
 /// How far a value label's capitals rise above its tick.
 pub(super) const VALUE_ASCENT_UM: u64 = 950;
 
+/// How far the value of a tick at `y` moves to stand inside the strip it is on, or in the middle
+/// of one shorter than its lettering.
+fn held_inside(strips: &[(ScenePoint, ScenePoint)], y: u64) -> i64 {
+    let strip = strips
+        .iter()
+        .find(|(top, bottom)| (top.y.micrometres()..=bottom.y.micrometres()).contains(&y));
+    strip.map_or(0, |(top, bottom)| {
+        let (top, bottom) = (top.y.micrometres(), bottom.y.micrometres());
+        let highest = top.saturating_add(VALUE_ASCENT_UM);
+        let lowest = bottom.saturating_sub(VALUE_DROP_UM);
+        let inside = if highest <= lowest {
+            y.clamp(highest, lowest)
+        } else {
+            u64::midpoint(highest, lowest)
+        };
+        i64::try_from(inside).unwrap_or(0) - i64::try_from(y).unwrap_or(0)
+    })
+}
+
 impl SemanticSceneCompiler<'_> {
     /// Rule the plot's grid at the gridlines and guides it declares.
     pub(super) fn plot_grid(
@@ -137,29 +156,29 @@ impl SemanticSceneCompiler<'_> {
                     // A value at either end of its strip stands inside it,
                     // as the sheet's axis painter nudges it, rather than
                     // half over the frame.
-                    let y = foot.y.micrometres();
-                    let strip = strips.iter().find(|(top, bottom)| {
-                        (top.y.micrometres()..=bottom.y.micrometres()).contains(&y)
-                    });
-                    let nudge = strip.map_or(0, |(top, bottom)| {
-                        let (top, bottom) = (top.y.micrometres(), bottom.y.micrometres());
-                        let inside = y.clamp(
-                            top.saturating_add(VALUE_ASCENT_UM),
-                            bottom.saturating_sub(VALUE_DROP_UM).max(top),
-                        );
-                        i64::try_from(inside).unwrap_or(0) - i64::try_from(y).unwrap_or(0)
-                    });
                     (
                         self.offset_scene_point(
                             foot,
                             -crate::sources::Y_VALUE_GAP_UM,
-                            VALUE_DROP_UM as i64 + nudge,
+                            VALUE_DROP_UM as i64 + held_inside(&strips, foot.y.micrometres()),
                         )?,
                         TextAnchor::End,
                     )
                 }
+                crate::sources::SemanticAxisKind::Secondary => (
+                    self.offset_scene_point(
+                        to,
+                        crate::sources::Y_VALUE_GAP_UM / 2,
+                        VALUE_DROP_UM as i64 + held_inside(&strips, to.y.micrometres()),
+                    )?,
+                    TextAnchor::Start,
+                ),
             };
-            let color = SemanticColor::Secondary;
+            let color = tick
+                .ink
+                .map_or(SemanticColor::Secondary, |[red, green, blue]| {
+                    SemanticColor::Exact(Rgb8::new(red, green, blue))
+                });
             // A value whose unit makes it wider than the gutter keeps its
             // number on its rule and stands the unit on the line above,
             // rather than running past the edge of the page.
@@ -185,5 +204,23 @@ impl SemanticSceneCompiler<'_> {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Capitals that stand from 0.95 mm above a tick to 0.7 mm below it have no room in a strip
+    /// 1 mm tall: they stand around its middle, wherever in it the tick is.
+    #[test]
+    fn a_value_on_a_strip_shorter_than_its_lettering_stands_in_its_middle() {
+        let at = |y| ScenePoint::new(Length::ZERO, Length::from_micrometres(y));
+        let short = [(at(10_000), at(11_000))];
+        assert_eq!(held_inside(&short, 10_000), 625);
+        assert_eq!(held_inside(&short, 11_000), -375);
+        let tall = [(at(10_000), at(30_000))];
+        assert_eq!(held_inside(&tall, 10_000), 950);
+        assert_eq!(held_inside(&tall, 20_000), 0);
     }
 }

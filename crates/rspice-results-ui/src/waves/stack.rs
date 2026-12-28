@@ -437,7 +437,7 @@ pub fn pane_trace_extremes(
 
 /// The extremes an expression draws in the X `window`, or over its whole
 /// series when there is none.
-fn expression_extremes(
+pub(super) fn expression_extremes(
     derived: &mut DerivedSeries,
     expression: &ResolvedExpr,
     window: Option<(f64, f64)>,
@@ -2100,9 +2100,18 @@ fn route_expressions(
     panes: &[UnitPane],
     t: &Tokens,
 ) -> Vec<Vec<ResolvedExpr>> {
+    by_pane(model, panes, host.resolve_expressions(model, t))
+}
+
+/// `expressions` of `model`, each with the others of its pane.
+pub(super) fn by_pane(
+    model: &StripModel,
+    panes: &[UnitPane],
+    expressions: Vec<ResolvedExpr>,
+) -> Vec<Vec<ResolvedExpr>> {
     let routed = !model.expression_panes.is_empty();
     let mut pane_exprs: Vec<Vec<ResolvedExpr>> = panes.iter().map(|_| Vec::new()).collect();
-    for expr in host.resolve_expressions(model, t) {
+    for expr in expressions {
         let ordinal = panes
             .iter()
             .position(|pane| pane.all_expressions().any(|slot| slot == expr.slot))
@@ -2427,6 +2436,29 @@ fn event_lane_band(
     height + 1.0
 }
 
+/// Whether `expression` reads on an axis of `pane` after its first. The others, and any real
+/// lane's steps, read against the first.
+pub(super) fn reads_on_another_axis(pane: &UnitPane, expression: &ResolvedExpr) -> bool {
+    expression.slot != usize::MAX
+        && pane
+            .secondary
+            .iter()
+            .any(|axis| axis.expressions.contains(&expression.slot))
+}
+
+/// Whether `pane`, whose curves hold a value above zero where `available`, is drawn over
+/// decades: a logarithmic axis draws a pane's positive values, and one with none has nothing to
+/// draw on it.
+pub(super) fn log_y_drawn(
+    session: &mut ResultViewerState,
+    model: &StripModel,
+    pane: &UnitPane,
+    available: bool,
+) -> bool {
+    settle_pane_log_y(session, model, pane, available);
+    pane_log_y(session, model, pane) && available
+}
+
 fn show_unit_pane(
     ui: &mut Ui,
     host: &mut impl StackHost,
@@ -2452,17 +2484,10 @@ fn show_unit_pane(
     let presentation = options.readout;
     let quantity_policy = options.quantity;
     let interpolation = cursor_interpolation(presentation.cursor_interpolation());
-    // The expressions the strip's other axes read, each with its axis; the
-    // rest, and any real lane's steps, read against its first.
     let all_exprs = exprs;
-    let (secondary_exprs, exprs): (Vec<&ResolvedExpr>, Vec<&ResolvedExpr>) =
-        exprs.iter().partition(|expr| {
-            expr.slot != usize::MAX
-                && pane
-                    .secondary
-                    .iter()
-                    .any(|axis| axis.expressions.contains(&expr.slot))
-        });
+    let (secondary_exprs, exprs): (Vec<&ResolvedExpr>, Vec<&ResolvedExpr>) = exprs
+        .iter()
+        .partition(|expr| reads_on_another_axis(pane, expr));
     let exprs: Vec<ResolvedExpr> = exprs.into_iter().cloned().collect();
     let exprs = exprs.as_slice();
 
@@ -2492,14 +2517,8 @@ fn show_unit_pane(
         Vec::new()
     };
     let comparison = host.comparison_marks(model, pane, exprs, &t);
-    // A logarithmic axis draws a pane's positive values; one with none has
-    // nothing to draw on it.
     let log_y_available = whole.positive_range().is_some();
-    settle_pane_log_y(host.session_mut(), model, pane, log_y_available);
-    let log_y = pane_log_y(host.session(), model, pane) && log_y_available;
-    if !log_y_available && log_y {
-        set_pane_log_y(host.session_mut(), model, pane, false);
-    }
+    let log_y = log_y_drawn(host.session_mut(), model, pane, log_y_available);
     let pane_key = WavePanePresentationKey {
         analysis: model.analysis_key,
         unit: pane.unit.to_owned(),

@@ -144,7 +144,6 @@ fn build_model(state: &mut ResultsParts<'_>) -> Result<BodeModel, NoMargins> {
                 .insert(source, (pick.clone(), model.plotted.clone()));
         }
     }
-    state.results.bode_measured = Some((model.key, model.signal.clone()));
     Ok(model)
 }
 

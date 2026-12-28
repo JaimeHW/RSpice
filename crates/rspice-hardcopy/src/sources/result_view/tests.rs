@@ -1,4 +1,8 @@
 use super::*;
+use rspice_results::drawn_strip::{
+    DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnLane, DrawnLevel, DrawnNote,
+    DrawnNoteAnchor, DrawnPane, DrawnSpan, DrawnStrip,
+};
 use rspice_results::eye_fold::{EyeClockSignal, EyeFold, EyeTimebase};
 use rspice_results::fft::settings::{SpectrumAmplitude, SpectrumSampling, SpectrumWindow};
 use rspice_results::run::SimulationRunLifecycle;
@@ -28,7 +32,7 @@ fn quick_view_binding_requires_one_successful_terminal_analysis_and_valid_contro
         RetainedQuickViewSource::try_new(&run, 8, |_| true),
         Err(HardcopySourceError::UnretainedResult(_))
     ));
-    let source = RetainedQuickViewSource::try_new(&run, 7, |_| true).unwrap();
+    assert!(RetainedQuickViewSource::try_new(&run, 7, |_| true).is_ok());
     // Schema 8 controls written before the service extraction. Optional overlay
     // and histogram viewport/measurement fields retain their original defaults.
     let legacy = r#"{
@@ -39,27 +43,35 @@ fn quick_view_binding_requires_one_successful_terminal_analysis_and_valid_contro
     }"#;
     let presentation: ResultsQuickViewPresentation = serde_json::from_str(legacy).unwrap();
     assert!(matches!(
-        resolve_results_quick_view_stack(
+        resolve_results_strips(
             "stack".to_owned(),
             ProjectId::new(),
             HardcopyScope::Selection,
             &run,
             &presentation,
-            |_| true
+            &[]
         ),
         Err(HardcopySourceError::UnsupportedScope(
             HardcopyScope::Selection
         ))
     ));
     let project = ProjectId::new();
-    let resolved = resolve_results_quick_view_parts(
-        "retained-wave".to_owned(),
-        project,
-        HardcopyScope::ActivePlotDocument,
-        &source,
-        &presentation,
-    )
-    .unwrap();
+    let mut strip = strip_of(vec![axis(
+        "V",
+        vec![curve("V(out)", BLUE, &[0.0, 1.0], &[2.0, 3.0])],
+    )]);
+    strip.abscissa.window = (0.0, 1.0);
+    let resolve = |presentation: &ResultsQuickViewPresentation| {
+        resolve_results_strips(
+            "retained-wave".to_owned(),
+            project,
+            HardcopyScope::ActivePlotDocument,
+            &run,
+            presentation,
+            std::slice::from_ref(&strip),
+        )
+    };
+    let resolved = resolve(&presentation).unwrap();
     let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
         panic!("expected plot")
     };
@@ -74,13 +86,7 @@ fn quick_view_binding_requires_one_successful_terminal_analysis_and_valid_contro
     encoded["histogram_x"] = serde_json::json!([2.0, 1.0]);
     let invalid = serde_json::from_value(encoded).unwrap();
     assert!(matches!(
-        resolve_results_quick_view_parts(
-            "retained-wave".to_owned(),
-            project,
-            HardcopyScope::ActivePlotDocument,
-            &source,
-            &invalid
-        ),
+        resolve(&invalid),
         Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(_))
     ));
 
@@ -197,68 +203,6 @@ fn stated_axes(plot: &SemanticPlot) -> (Vec<String>, Vec<String>) {
     (captions, tops)
 }
 
-/// A printed sheet says what it plots: the abscissa's quantity and unit in
-/// its row's gutter, and each strip's unit on its top value. A current and a
-/// voltage get a strip each, so a milliamp is not a flat line on a volt axis.
-#[test]
-fn a_printed_plot_states_its_axes_and_gives_each_unit_a_strip() {
-    let time = vec![0.0, 1.0e-3, 2.0e-3];
-    let run = completed(
-        AnalysisResult::new(1, AnalysisType::Transient, "Transient", 0.0).with_waveforms(vec![
-            RetainedWaveform::new("V(out)", time.clone(), vec![0.0, 1.0, 2.0]),
-            RetainedWaveform::new("I(R1)", time, vec![0.0, 1.0e-3, 2.0e-3]),
-        ]),
-    );
-    let source = RetainedQuickViewSource::try_new(&run, 1, |_| true).unwrap();
-    let plot = quick_waveform_plot(
-        &source,
-        ResultViewer::Waves,
-        &RetainedQuickViewOverlay::default(),
-    )
-    .unwrap();
-    let (captions, tops) = stated_axes(&plot);
-    assert!(
-        captions.iter().any(|caption| caption == "TIME \u{b7} s"),
-        "{captions:?}"
-    );
-    assert_eq!(plot.frames.len(), 2, "a volt strip and an amp strip");
-    assert!(tops[0].ends_with('V'), "{tops:?}");
-    assert!(tops[1].ends_with("mA"), "{tops:?}");
-    let in_frame = |trace: &SemanticPlotTrace, frame: &SemanticPlotFrame| {
-        trace
-            .paths
-            .iter()
-            .flatten()
-            .all(|point| (frame.minimum.y_um..=frame.maximum.y_um).contains(&point.y_um))
-    };
-    assert!(in_frame(&plot.traces[0], &plot.frames[0]));
-    assert!(in_frame(&plot.traces[1], &plot.frames[1]));
-}
-
-/// The Bode page prints magnitude and phase each on its own axis, on a
-/// decade abscissa it names.
-#[test]
-fn a_printed_bode_gives_magnitude_and_phase_their_own_axes() {
-    let frequency = vec![1.0, 10.0, 100.0, 1_000.0];
-    let run = completed(
-        AnalysisResult::new(2, AnalysisType::Ac, "AC", 0.0).with_waveforms(vec![
-            RetainedWaveform::new("|V(out)|", frequency.clone(), vec![10.0, 9.0, 1.0, 0.1]),
-            RetainedWaveform::new("phase(V(out))", frequency, vec![0.0, -10.0, -90.0, -170.0]),
-        ]),
-    );
-    let source = RetainedQuickViewSource::try_new(&run, 2, |_| true).unwrap();
-    let plot = quick_bode_plot(&source, &RetainedQuickViewOverlay::default(), None).unwrap();
-    let (captions, tops) = stated_axes(&plot);
-    assert!(
-        captions.iter().any(|caption| caption == "FREQ \u{b7} Hz"),
-        "{captions:?}"
-    );
-    assert_eq!(plot.frames.len(), 2);
-    assert!(tops[0].ends_with("dB"), "{tops:?}");
-    assert!(tops[1].ends_with('°'), "{tops:?}");
-    assert_eq!(plot.x_scale, AxisScale::Logarithmic);
-}
-
 /// A spectrum prints with the window the sheet took it with, a Kaiser
 /// window's own β included, and states it with the record and resolution.
 #[test]
@@ -319,74 +263,6 @@ fn a_printed_spectrum_keeps_and_states_the_sheets_window() {
             && settings.contains(" samples \u{b7} RBW "),
         "{settings}"
     );
-}
-
-/// The Bode page prints the response the card measures: the one the reader
-/// chose, not the first the analysis retained.
-#[test]
-fn a_printed_bode_draws_the_response_the_card_measures() {
-    let frequency = vec![1.0, 10.0, 100.0, 1_000.0];
-    let run = completed(
-        AnalysisResult::new(2, AnalysisType::Ac, "AC", 0.0).with_waveforms(vec![
-            RetainedWaveform::new("|V(in)|", frequency.clone(), vec![1.0; 4]),
-            RetainedWaveform::new("phase(V(in))", frequency.clone(), vec![0.0; 4]),
-            RetainedWaveform::new("|V(out)|", frequency.clone(), vec![10.0, 9.0, 1.0, 0.1]),
-            RetainedWaveform::new("phase(V(out))", frequency, vec![0.0, -10.0, -90.0, -170.0]),
-        ]),
-    );
-    let source = RetainedQuickViewSource::try_new(&run, 2, |_| true).unwrap();
-    for (chosen, printed) in [("V(in)", "|V(in)| (dB)"), ("V(out)", "|V(out)| (dB)")] {
-        let plot =
-            quick_bode_plot(&source, &RetainedQuickViewOverlay::default(), Some(chosen)).unwrap();
-        assert_eq!(plot.traces[0].label, printed);
-        // The key names each trace as the sheet's legend does; the unit
-        // is on its axis.
-        let keys = plot
-            .traces
-            .iter()
-            .map(|trace| trace.key_label())
-            .collect::<Vec<_>>();
-        assert_eq!(keys, [format!("|{chosen}|"), format!("phase({chosen})")]);
-    }
-}
-
-/// The print mapping, which the printed key is drawn from, names a Bode
-/// trace as the sheet's legend does, its unit left to the axis.
-#[test]
-fn a_printed_bode_key_names_each_trace_as_the_sheet() {
-    let frequency = vec![1.0, 10.0, 100.0, 1_000.0];
-    let run = completed(
-        AnalysisResult::new(2, AnalysisType::Ac, "AC", 0.0).with_waveforms(vec![
-            RetainedWaveform::new("|V(out)|", frequency.clone(), vec![10.0, 9.0, 1.0, 0.1]),
-            RetainedWaveform::new("phase(V(out))", frequency, vec![0.0, -10.0, -90.0, -170.0]),
-        ]),
-    );
-    let source = RetainedQuickViewSource::try_new(&run, 2, |_| true).unwrap();
-    let presentation: ResultsQuickViewPresentation = serde_json::from_str(
-        r#"{
-        "viewer": "Bode",
-        "histogram_selected": 0, "histogram_bin_count": 20,
-        "histogram_custom_range": false, "histogram_custom_min": 0.0,
-        "histogram_custom_max": 1.0, "histogram_mode": "count"
-    }"#,
-    )
-    .unwrap();
-    let resolved = resolve_results_quick_view_parts(
-        "bode".to_owned(),
-        ProjectId::new(),
-        HardcopyScope::ActivePlotDocument,
-        &source,
-        &presentation,
-    )
-    .unwrap();
-    let keys = resolved
-        .default_print_mapping()
-        .entries()
-        .iter()
-        .filter(|entry| entry.object().kind() == rspice_hardcopy_contract::PrintObjectKind::Trace)
-        .map(|entry| entry.object().display_name())
-        .collect::<Vec<_>>();
-    assert_eq!(keys, ["|V(out)|", "phase(V(out))"]);
 }
 
 /// The polar page reads as the sheet: angles signed about 0°, and the
@@ -926,4 +802,290 @@ fn a_printed_spectrum_is_taken_and_drawn_by_its_sheets_settings() {
     let at = peak_stands(&zoomed);
     assert!((at - 0.6384).abs() < 1.0e-4, "{at}");
     assert!(!states(&zoomed, "\u{2212}80"));
+}
+
+const BLUE: [u8; 3] = [0x1f, 0x5f, 0xbf];
+const RED: [u8; 3] = [0xb0, 0x30, 0x20];
+
+fn curve(label: &str, ink: [u8; 3], x: &[f64], y: &[f64]) -> DrawnCurve {
+    DrawnCurve {
+        identity: label.to_owned(),
+        label: label.to_owned(),
+        family: None,
+        ink,
+        dash: None,
+        join: DrawnJoin::Line,
+        x: x.to_vec().into(),
+        y: y.to_vec().into(),
+    }
+}
+
+fn axis(unit: &str, curves: Vec<DrawnCurve>) -> DrawnAxis {
+    DrawnAxis {
+        key: unit.to_owned(),
+        unit: unit.to_owned(),
+        logarithmic: false,
+        range: None,
+        curves,
+    }
+}
+
+/// A strip over 0 to 2 ms of one pane for each of `axes`.
+fn strip_of(axes: Vec<DrawnAxis>) -> DrawnStrip {
+    DrawnStrip {
+        analysis_id: 1,
+        title: "Transient".to_owned(),
+        abscissa: DrawnAbscissa {
+            quantity: "time".to_owned(),
+            unit: "s".to_owned(),
+            logarithmic: false,
+            window: (0.0, 2.0e-3),
+        },
+        lanes: Vec::new(),
+        panes: axes
+            .into_iter()
+            .map(|axis| DrawnPane { axes: vec![axis] })
+            .collect(),
+        interpolation: Default::default(),
+        cursors: [None; 2],
+        markers: Vec::new(),
+        notes: Vec::new(),
+    }
+}
+
+fn on_paper(strip: &DrawnStrip) -> SemanticPlot {
+    let overlay = RetainedQuickViewOverlay::of_strip(strip).unwrap();
+    let mut pages = strip_plots(ResultViewer::Waves, strip, &overlay).unwrap();
+    assert_eq!(pages.len(), 1);
+    pages.remove(0)
+}
+
+fn heights(trace: &SemanticPlotTrace) -> Vec<i64> {
+    let points = trace.paths.iter().flatten();
+    points.map(|point| point.y_um).collect()
+}
+
+const MS: [f64; 3] = [0.0, 1.0e-3, 2.0e-3];
+
+/// A strip prints as its sheet draws it: a pane for each unit under one ruler, its unit on its
+/// top value; every curve in the ink the sheet gives it and named as its legend names it, a
+/// calculated one with the others; and the note pinned to a pane in that pane.
+#[test]
+fn a_strip_prints_each_pane_with_its_curves_in_their_inks_and_its_note() {
+    let mut strip = strip_of(vec![
+        axis(
+            "V",
+            vec![
+                curve("V(out)", BLUE, &MS, &[0.0, 1.0, 2.0]),
+                curve("V(in)-V(out)", RED, &MS, &[2.0, 1.0, 0.0]),
+            ],
+        ),
+        axis("A", vec![curve("I(R1)", BLUE, &MS, &[0.0, 1.0e-3, 2.0e-3])]),
+    ]);
+    strip.notes = vec![DrawnNote {
+        id: 9,
+        text: "ripple".to_owned(),
+        anchor: DrawnNoteAnchor::Place {
+            axis: "A".to_owned(),
+            x_fraction: 0.5,
+            y_fraction: 0.5,
+        },
+    }];
+    let plot = on_paper(&strip);
+    let (captions, tops) = stated_axes(&plot);
+    assert!(
+        captions.iter().any(|caption| caption == "TIME \u{b7} s"),
+        "{captions:?}"
+    );
+    assert_eq!(plot.frames.len(), 2);
+    assert!(tops[0].ends_with('V'), "{tops:?}");
+    assert!(tops[1].ends_with("mA"), "{tops:?}");
+    let keys: Vec<_> = plot.traces.iter().map(|trace| trace.key_label()).collect();
+    assert_eq!(keys, ["V(out)", "V(in)-V(out)", "I(R1)"]);
+    let inks: Vec<_> = plot
+        .traces
+        .iter()
+        .map(|trace| trace.look.as_ref().map(|look| look.ink))
+        .collect();
+    assert_eq!(inks, [Some(BLUE), Some(RED), Some(BLUE)]);
+    for (trace, frame) in plot.traces.iter().zip([0, 0, 1]) {
+        let frame = plot.frames[frame];
+        assert!(
+            heights(trace)
+                .iter()
+                .all(|y| (frame.minimum.y_um..=frame.maximum.y_um).contains(y))
+        );
+    }
+    let [note] = plot.annotations.as_slice() else {
+        panic!("one note: {:?}", plot.annotations)
+    };
+    assert_eq!(note.text, "ripple");
+    let at = note.position.unwrap().y_um;
+    assert!((plot.frames[1].minimum.y_um..plot.frames[1].maximum.y_um).contains(&at));
+}
+
+/// A pane the reader set to decades from 1 mV to 1 kV keeps them: 1 V, three decades up of six,
+/// stands halfway. A frequency the reader set to a linear axis is ruled on one.
+#[test]
+fn a_strip_keeps_the_scales_and_the_range_its_reader_set() {
+    let mut strip = strip_of(vec![DrawnAxis {
+        logarithmic: true,
+        range: Some((1.0e-3, 1.0e3)),
+        ..axis("V", vec![curve("V(out)", BLUE, &MS, &[1.0; 3])])
+    }]);
+    let plot = on_paper(&strip);
+    let frame = plot.frames[0];
+    let middle = i64::midpoint(frame.minimum.y_um, frame.maximum.y_um);
+    for y in heights(&plot.traces[0]) {
+        assert!((y - middle).abs() <= 1, "{y} against {middle}");
+    }
+    assert_eq!(plot.x_scale, AxisScale::Linear);
+    strip.abscissa.logarithmic = true;
+    strip.abscissa.window = (1.0e-3, 2.0e-3);
+    assert_eq!(on_paper(&strip).x_scale, AxisScale::Logarithmic);
+}
+
+/// Two axes on one pane: 2 V and 2 mA each reach the top of the frame, and the second axis is
+/// valued at its right.
+#[test]
+fn a_pane_of_two_axes_reads_each_curve_on_its_own() {
+    let rise = |top: f64| [0.0, top / 2.0, top];
+    let mut strip = strip_of(vec![axis(
+        "V",
+        vec![curve("V(out)", BLUE, &MS, &rise(2.0))],
+    )]);
+    strip.panes[0].axes.push(DrawnAxis {
+        key: "V \u{b7} A".to_owned(),
+        ..axis("A", vec![curve("I(R1)", RED, &MS, &rise(2.0e-3))])
+    });
+    let plot = on_paper(&strip);
+    let first = heights(&plot.traces[0]);
+    assert_eq!(first, heights(&plot.traces[1]));
+    let right: Vec<_> = plot
+        .axis_ticks
+        .iter()
+        .filter(|tick| tick.axis == SemanticAxisKind::Secondary && !tick.label.is_empty())
+        .collect();
+    assert!(!right.is_empty());
+    assert!(right.iter().all(|tick| tick.ink == Some(RED)));
+    let keys: Vec<_> = plot.traces.iter().map(|trace| trace.key_label()).collect();
+    assert_eq!(keys, ["V(out) (V)", "I(R1) (A)"]);
+}
+
+/// A hundred trials the sheet draws in one ink are one entry of the key and a hundred lines.
+#[test]
+fn a_family_of_one_ink_is_one_entry_of_the_key() {
+    let trials = (0..100)
+        .map(|trial| DrawnCurve {
+            identity: format!("trial {trial}"),
+            family: Some("V(out) \u{b7} 100 trials".to_owned()),
+            ..curve(
+                &format!("V(out) \u{b7} trial {}", trial + 1),
+                BLUE,
+                &MS,
+                &[0.0, f64::from(trial), 1.0],
+            )
+        })
+        .collect();
+    let plot = on_paper(&strip_of(vec![axis("V", trials)]));
+    let [family] = plot.traces.as_slice() else {
+        panic!("{} entries", plot.traces.len())
+    };
+    assert_eq!(family.key_label(), "V(out) \u{b7} 100 trials");
+    assert_eq!(family.paths.len(), 100);
+}
+
+/// A clock low to 1 ms and high after it stands in a row over the pane, at the bottom of the
+/// row and then at its top, and a bus shows its word.
+#[test]
+fn digital_lanes_stand_over_the_panes() {
+    let mut strip = strip_of(vec![axis("V", vec![curve("V(out)", BLUE, &MS, &MS)])]);
+    let span = |from: f64, to: f64, level: DrawnLevel| DrawnSpan { from, to, level };
+    strip.lanes = vec![
+        DrawnLane {
+            label: "clk".to_owned(),
+            ink: RED,
+            spans: vec![
+                span(0.0, 1.0e-3, DrawnLevel::Low),
+                span(1.0e-3, 2.0e-3, DrawnLevel::High),
+            ],
+        },
+        DrawnLane {
+            label: "count[3:0]".to_owned(),
+            ink: RED,
+            spans: vec![span(0.0, 2.0e-3, DrawnLevel::Word("A".to_owned()))],
+        },
+    ];
+    let plot = on_paper(&strip);
+    assert_eq!(plot.frames.len(), 2);
+    let (lanes, pane) = (plot.frames[0], plot.frames[1]);
+    assert!(lanes.maximum.y_um < pane.minimum.y_um);
+    let middle = i64::midpoint(lanes.minimum.y_um, lanes.maximum.y_um);
+    let clock = heights(&plot.traces[0]);
+    assert!(
+        clock.iter().all(|y| *y < middle),
+        "the first row: {clock:?}"
+    );
+    assert!(clock.first() > clock.last(), "it rises: {clock:?}");
+    let words: Vec<_> = plot
+        .captions
+        .iter()
+        .filter(|caption| caption.anchor == SemanticCaptionAnchor::Row)
+        .map(|caption| caption.text.as_str())
+        .collect();
+    // The key names a lane in full where its row has no room to.
+    assert_eq!(words, ["clk", "\u{2026}nt[3:0]", "A"]);
+    assert_eq!(plot.traces[1].key_label(), "count[3:0]");
+}
+
+/// One strip is a page; a hundred strips are a hundred, in the sheet's order.
+#[test]
+fn each_strip_is_a_page() {
+    let run = completed(AnalysisResult::new(
+        1,
+        AnalysisType::Transient,
+        "Transient",
+        0.0,
+    ));
+    let presentation: ResultsQuickViewPresentation = serde_json::from_str(
+        r#"{
+        "viewer": "Waves",
+        "histogram_selected": 0, "histogram_bin_count": 20,
+        "histogram_custom_range": false, "histogram_custom_min": 0.0,
+        "histogram_custom_max": 1.0, "histogram_mode": "count"
+    }"#,
+    )
+    .unwrap();
+    let strips: Vec<_> = (1..=100)
+        .map(|id| DrawnStrip {
+            analysis_id: id,
+            title: format!("Transient {id}"),
+            ..strip_of(vec![axis("V", vec![curve("V(out)", BLUE, &MS, &MS)])])
+        })
+        .collect();
+    let resolve = |strips: &[DrawnStrip]| {
+        resolve_results_strips(
+            "strips".to_owned(),
+            ProjectId::new(),
+            HardcopyScope::ActivePlotDocument,
+            &run,
+            &presentation,
+            strips,
+        )
+        .unwrap()
+    };
+    let one = resolve(&strips[..1]);
+    assert!(matches!(
+        one.semantic_document(),
+        HardcopySemanticDocument::Plot(_)
+    ));
+    assert_eq!(
+        one.authority().display_name(),
+        "Waves \u{b7} Run 1 \u{b7} Transient 1"
+    );
+    let all = resolve(&strips);
+    let HardcopySemanticDocument::Aggregate(pages) = all.semantic_document() else {
+        panic!("a page for each strip")
+    };
+    assert_eq!(pages.children.len(), 100);
 }

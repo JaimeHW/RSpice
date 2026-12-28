@@ -111,7 +111,7 @@ impl QuickSheetReading {
 
     /// The figures read off `analysis`, or none where they were read off
     /// another.
-    pub(super) fn figures_of(&self, analysis: u64) -> &[(String, String)] {
+    pub(in crate::sources) fn figures_of(&self, analysis: u64) -> &[(String, String)] {
         if self.analysis_id.is_none_or(|id| id == analysis) {
             &self.figures
         } else {
@@ -164,15 +164,12 @@ pub struct ResultsQuickViewPresentation {
     /// The spectrum as its sheet has it.
     #[serde(default)]
     pub(super) spectrum: QuickSpectrum,
-    /// The response the Bode card measures, as the reader chose it.
-    #[serde(default)]
-    pub(super) bode_signal: Option<String>,
     /// The Smith sheet's grid, reading and Z₀, as the reader set them.
     #[serde(default)]
     pub(super) smith: QuickSmithSettings,
     /// The sheet's tables and card figures, in its words.
     #[serde(default)]
-    pub(super) sheet: QuickSheetReading,
+    pub(in crate::sources) sheet: QuickSheetReading,
     #[serde(default)]
     pub(super) histogram_x: Option<(f64, f64)>,
     #[serde(default)]
@@ -200,7 +197,6 @@ impl ResultsQuickViewPresentation {
             eye: EyeFold::default(),
             eye_window: RetainedQuickViewport::default(),
             spectrum: QuickSpectrum::default(),
-            bode_signal: None,
             smith: QuickSmithSettings::default(),
             sheet: QuickSheetReading::default(),
             histogram_x: histogram.x,
@@ -237,11 +233,6 @@ impl ResultsQuickViewPresentation {
             }
         }
         self.spectrum.validate()?;
-        validate_optional_label(
-            "Bode response",
-            self.bode_signal.as_deref(),
-            DISPLAY_NAME_LIMIT,
-        )?;
         self.smith.validate()?;
         self.sheet.validate()?;
         validate_eye(&self.eye)?;
@@ -271,14 +262,6 @@ impl ResultsQuickViewPresentation {
 
     pub fn viewer(&self) -> ResultViewer {
         self.viewer
-    }
-
-    /// Print the response the Bode card measures: the one the reader chose,
-    /// where they chose one.
-    pub fn with_bode_signal(mut self, signal: Option<String>) -> Result<Self, HardcopySourceError> {
-        validate_optional_label("Bode response", signal.as_deref(), DISPLAY_NAME_LIMIT)?;
-        self.bode_signal = signal;
-        Ok(self)
     }
 
     /// Print the spectrum the sheet draws.

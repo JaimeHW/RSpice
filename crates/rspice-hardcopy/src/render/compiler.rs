@@ -1490,7 +1490,7 @@ impl<'a> SemanticSceneCompiler<'a> {
                     10 * crate::sources::AXIS_PIXEL_UM.unsigned_abs(),
                     SemanticColor::Exact(Rgb8::new(106, 116, 125)),
                 ),
-                SemanticCaptionAnchor::Ordinate => (
+                SemanticCaptionAnchor::Ordinate | SemanticCaptionAnchor::Row => (
                     TextAnchor::End,
                     SceneFont::Monospace,
                     plot_grid::VALUE_TEXT_UM,

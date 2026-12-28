@@ -10,10 +10,6 @@ use super::*;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
 use rspice_results::fft::settings::{SpectrumScale, SpectrumSettings};
 use rspice_results::fft::sheet::{NO_FREQUENCY_SPAN, noise_bandwidth};
-use rspice_results::noise_spectrum::{
-    RetainedNoiseReference, retained_noise_contributor, retained_noise_reference,
-    retained_noise_waveform_is_renderable,
-};
 use rspice_results::result_digest::ResultDigestEncoding;
 use rspice_results::{
     analysis_result::AnalysisResult,
@@ -27,11 +23,13 @@ use uuid::Uuid;
 
 mod plane;
 mod presentation;
+mod strip;
 use plane::{quick_nyquist_plot, quick_polar_plot, quick_smith_plot};
 pub use presentation::{
     QuickHistogramSettings, QuickSheetReading, QuickSmithSettings, QuickSpectrum,
     ResultsQuickViewPresentation,
 };
+pub(super) use strip::strip_plots;
 
 /// A successful retained analysis borrowed from its terminal owning run.
 /// This input grants no publication or execution authority.
@@ -107,25 +105,19 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
     let viewer = presentation.viewer;
     let figures = presentation.sheet.figures_of(active.analysis.id);
     let semantic_document = match viewer {
-        ResultViewer::Waves | ResultViewer::DcSweep => {
-            HardcopySemanticDocument::Plot(quick_waveform_plot(
-                active,
-                viewer,
-                &presentation.overlay.for_analysis(active.analysis.id),
-            )?)
+        // A sheet of curves is printed strip by strip, as it draws them.
+        ResultViewer::Waves
+        | ResultViewer::DcSweep
+        | ResultViewer::Bode
+        | ResultViewer::NoiseContrib => {
+            return Err(HardcopySourceError::MissingViewerEvidence(
+                "the strips the sheet draws",
+            ));
         }
         ResultViewer::SParameters => HardcopySemanticDocument::Plot(quick_network_plot(
             active,
             &presentation.overlay.for_analysis(active.analysis.id),
         )?),
-        ResultViewer::Bode => HardcopySemanticDocument::Plot(with_fact_row(
-            quick_bode_plot(
-                active,
-                &presentation.overlay.for_analysis(active.analysis.id),
-                presentation.bode_signal.as_deref(),
-            )?,
-            figures,
-        )),
         ResultViewer::Fft => HardcopySemanticDocument::Plot(with_fact_row(
             quick_fft_plot(presentation, active)?,
             figures,
@@ -153,10 +145,6 @@ pub fn resolve_results_quick_view_parts<W: AsRef<RetainedWaveform>>(
         // magnitudes its axis rules, where a page has no reader to rotate the
         // ruling for.
         ResultViewer::Polar => HardcopySemanticDocument::Plot(quick_polar_plot(active)?),
-        ResultViewer::NoiseContrib => HardcopySemanticDocument::Plot(quick_noise_spectrum_plot(
-            active,
-            &presentation.overlay.for_analysis(active.analysis.id),
-        )?),
         // A table sheet prints the tables it shows, in its own words.
         ResultViewer::Table | ResultViewer::NetworkMatrix => {
             HardcopySemanticDocument::ResultSummary(Box::new(sheet_summary(
@@ -324,51 +312,21 @@ pub(super) fn drawn_bounds(plot: &SemanticPlot) -> Result<SemanticBounds, Hardco
         .max()
         .unwrap_or(PLOT_HEIGHT_UM)
         .min(PLOT_HEIGHT_UM);
+    // A further ordinate's values stand past the frame.
+    let beyond = plot
+        .axis_ticks
+        .iter()
+        .filter(|tick| tick.axis == SemanticAxisKind::Secondary)
+        .map(|tick| tick.start.x_um + PLOT_INSET_UM);
     let right = frames
         .map(|frame| frame.maximum.x_um + 3_000)
+        .chain(beyond)
         .max()
         .unwrap_or(PLOT_WIDTH_UM)
         .min(PLOT_WIDTH_UM);
     SemanticBounds::try_new(
         SemanticPoint::new(0, top),
         SemanticPoint::new(right, bottom),
-    )
-}
-
-fn quick_waveform_plot<W: AsRef<RetainedWaveform>>(
-    active: &RetainedQuickViewSource<'_, W>,
-    viewer: ResultViewer,
-    overlay: &RetainedQuickViewOverlay,
-) -> Result<SemanticPlot, HardcopySourceError> {
-    let abscissa = analysis_abscissa(active.analysis);
-    let series = active
-        .analysis
-        .waveforms
-        .iter()
-        // The reader's per-trace override, not the dataset's flag alone: a
-        // trace hidden on the sheet was still printed.
-        .filter(|waveform| {
-            overlay.trace_is_visible(&waveform.as_ref().name, (active.is_visible)(waveform))
-        })
-        .map(AsRef::as_ref)
-        .map(|waveform| QuickResultSeries {
-            identity: format!(
-                "{}:{}:{}:{}",
-                active.dataset_id, active.run_id, active.analysis.id, waveform.name
-            ),
-            label: waveform.name.clone(),
-            unit: printed_unit(waveform, active.analysis.analysis_type),
-            points: printed_points(&waveform.x, &waveform.y, abscissa.scale, overlay),
-        })
-        .collect();
-    quick_plot_from_scaled_series(
-        viewer,
-        "Results",
-        0,
-        series,
-        Some(overlay),
-        &abscissa,
-        AxisScale::Linear,
     )
 }
 
@@ -508,96 +466,6 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
     )
 }
 
-fn quick_bode_plot<W: AsRef<RetainedWaveform>>(
-    active: &RetainedQuickViewSource<'_, W>,
-    overlay: &RetainedQuickViewOverlay,
-    measured: Option<&str>,
-) -> Result<SemanticPlot, HardcopySourceError> {
-    use rspice_results::bode::retained::{bode_responses, response_signal};
-    // Which traces make the response, from their names alone: the page reads
-    // only the window it draws of them, never the whole sweep. It is the
-    // response the card measures: the reader's choice while the analysis
-    // still has it, else the one the sheet shows by default.
-    let analysis_type = active.analysis.analysis_type;
-    let waveforms = &active.analysis.waveforms;
-    let measured = measured.filter(|signal| {
-        bode_responses(analysis_type, waveforms)
-            .iter()
-            .any(|candidate| candidate == signal)
-    });
-    let Some(shape) = rspice_results::bode::retained::ac_bode_shape_for_analysis(
-        analysis_type,
-        waveforms,
-        0,
-        |waveform: &W| match measured {
-            Some(signal) => {
-                response_signal(analysis_type, &waveform.as_ref().name).as_deref() == Some(signal)
-            }
-            None => (active.is_visible)(waveform),
-        },
-    ) else {
-        if active.analysis.analysis_type.is_raw_frequency_curve() {
-            return quick_waveform_plot(active, ResultViewer::Bode, overlay);
-        }
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "frequency response",
-        ));
-    };
-    let magnitude = waveforms[shape.mag_index].as_ref();
-    let signal = shape.signal;
-    // A stability analysis retains its loop gain in decibels; every other
-    // response retains a linear magnitude.
-    let decibels = analysis_type == AnalysisType::Stb;
-    let abscissa = analysis_abscissa(active.analysis);
-    let mut series = vec![QuickResultSeries {
-        identity: format!(
-            "{}:{}:{}:{signal}:magnitude-db",
-            active.dataset_id, active.run_id, active.analysis.id
-        ),
-        label: format!("|{signal}| (dB)"),
-        unit: "dB".to_owned(),
-        points: printed_points(&magnitude.x, &magnitude.y, abscissa.scale, overlay)
-            .into_iter()
-            .map(|(frequency, gain)| (frequency, if decibels { gain } else { 20.0 * gain.log10() }))
-            .collect(),
-    }];
-    if let Some(phase) = shape
-        .phase_index
-        .and_then(|index| waveforms.get(index))
-        .map(AsRef::as_ref)
-    {
-        series.push(QuickResultSeries {
-            identity: format!(
-                "{}:{}:{}:{signal}:phase-deg",
-                active.dataset_id, active.run_id, active.analysis.id
-            ),
-            label: format!("phase({signal}) (°)"),
-            unit: "°".to_owned(),
-            points: printed_points(&phase.x, &phase.y, abscissa.scale, overlay),
-        });
-    }
-    // Magnitude in decibels and phase in degrees each get their own strip and
-    // axis, as the sheet's two panes do.
-    let keys = [
-        (format!("|{signal}| (dB)"), format!("|{signal}|")),
-        (
-            format!("phase({signal}) (\u{b0})"),
-            format!("phase({signal})"),
-        ),
-    ];
-    let mut plot = quick_plot_from_scaled_series(
-        ResultViewer::Bode,
-        "Results",
-        0,
-        series,
-        Some(overlay),
-        &abscissa,
-        AxisScale::Linear,
-    )?;
-    keyed_as_the_sheet(&mut plot, &keys);
-    Ok(plot)
-}
-
 /// Name each trace in the key as the sheet's legend names it, the unit
 /// left to the axis: `keys` pairs a trace's label with its key.
 pub(super) fn keyed_as_the_sheet(plot: &mut SemanticPlot, keys: &[(String, String)]) {
@@ -607,108 +475,6 @@ pub(super) fn keyed_as_the_sheet(plot: &mut SemanticPlot, keys: &[(String, Strin
             .find(|(label, _)| *label == trace.label)
             .map(|(_, key)| key.clone());
     }
-}
-
-fn quick_noise_spectrum_plot<W: AsRef<RetainedWaveform>>(
-    active: &RetainedQuickViewSource<'_, W>,
-    overlay: &RetainedQuickViewOverlay,
-) -> Result<SemanticPlot, HardcopySourceError> {
-    if active.analysis.success
-        && rspice_results::noise_spectrum::qpnoise_is_renderable(active.analysis)
-        && active.analysis.validate_retained_evidence().is_ok()
-    {
-        return quick_waveform_plot(active, ResultViewer::NoiseContrib, overlay);
-    }
-    if !rspice_results::noise_spectrum::ordinary_noise_spectrum_is_renderable(
-        active.analysis.success,
-        active.analysis.analysis_type,
-        &active.analysis.waveforms,
-        || {},
-    ) {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "ordinary noise spectrum",
-        ));
-    }
-
-    let input = active
-        .analysis
-        .waveforms
-        .iter()
-        .map(AsRef::as_ref)
-        .enumerate()
-        .find(|(_, waveform)| {
-            retained_noise_reference(&waveform.name) == Some(RetainedNoiseReference::Input)
-                && retained_noise_waveform_is_renderable(waveform)
-        });
-    let (reference, anchor_index, anchor) = if let Some((index, waveform)) = input {
-        (RetainedNoiseReference::Input, index, waveform)
-    } else {
-        let (index, waveform) = active
-            .analysis
-            .waveforms
-            .iter()
-            .map(AsRef::as_ref)
-            .enumerate()
-            .find(|(_, waveform)| {
-                retained_noise_reference(&waveform.name) == Some(RetainedNoiseReference::Output)
-                    && retained_noise_waveform_is_renderable(waveform)
-            })
-            .ok_or(HardcopySourceError::MissingViewerEvidence(
-                "ordinary noise spectrum",
-            ))?;
-        (RetainedNoiseReference::Output, index, waveform)
-    };
-
-    let source_waveforms = if reference == RetainedNoiseReference::Input {
-        vec![(anchor_index, anchor)]
-    } else {
-        active
-            .analysis
-            .waveforms
-            .iter()
-            .map(AsRef::as_ref)
-            .enumerate()
-            .filter(|(_, waveform)| {
-                retained_noise_reference(&waveform.name) != Some(RetainedNoiseReference::Input)
-                    && (retained_noise_reference(&waveform.name)
-                        == Some(RetainedNoiseReference::Output)
-                        || retained_noise_contributor(&waveform.name))
-                    && retained_noise_waveform_is_renderable(waveform)
-                    && waveform.x == anchor.x
-            })
-            .collect()
-    };
-    let abscissa = analysis_abscissa(active.analysis);
-    let series = source_waveforms
-        .into_iter()
-        .map(|(waveform_index, waveform)| QuickResultSeries {
-            identity: format!(
-                "{}:{}:{}:{}:noise-amplitude-density:{waveform_index}",
-                active.dataset_id, active.run_id, active.analysis.id, waveform.name
-            ),
-            label: waveform.name.clone(),
-            unit: match waveform.unit.as_deref() {
-                Some("A²/Hz" | "A^2/Hz") => "nA/√Hz",
-                Some("s²/Hz" | "s^2/Hz") => "ns/√Hz",
-                _ => "nV/√Hz",
-            }
-            .to_owned(),
-            points: printed_points(&waveform.x, &waveform.y, abscissa.scale, overlay)
-                .into_iter()
-                .map(|(frequency, density)| (frequency, density.sqrt() * 1.0e9))
-                .collect(),
-        })
-        .collect();
-    // The sheet plots the density itself linearly.
-    quick_plot_from_scaled_series(
-        ResultViewer::NoiseContrib,
-        "Results",
-        0,
-        series,
-        Some(overlay),
-        &abscissa,
-        AxisScale::Linear,
-    )
 }
 
 fn quick_harmonic_balance_plot<W: AsRef<RetainedWaveform>>(
@@ -1201,6 +967,7 @@ fn quick_histogram_plot<W: AsRef<RetainedWaveform>>(
                 .map(|(x, y)| (x.to_bits(), y.to_bits()))
                 .collect(),
             companion: false,
+            look: None,
             palette_slot: None,
             key: None,
         }],

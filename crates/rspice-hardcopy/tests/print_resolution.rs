@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata};
 use rspice_hardcopy::sources::{
     HardcopySemanticDocument, ResolvedHardcopyDocument, ResultsQuickViewPresentation,
-    RetainedQuickViewSource, resolve_results_quick_view_parts,
+    resolve_results_strips,
 };
 use rspice_hardcopy_contract::{
     BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopyPlanId,
@@ -18,6 +18,9 @@ use rspice_hardcopy_contract::{
 };
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
+use rspice_results::drawn_strip::{
+    DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnPane, DrawnStrip,
+};
 use rspice_results::run::{SimulationRun, SimulationRunLifecycle};
 use rspice_results::waveform::RetainedWaveform;
 use rspice_vocabulary::product::{DatasetId, ProjectId, RunId};
@@ -98,6 +101,44 @@ fn million_point_run() -> SimulationRun {
     run.analyses.push(analysis);
     run.lifecycle = SimulationRunLifecycle::Completed;
     run
+}
+
+/// The run's one signal as its sheet draws it, over the whole record.
+fn strip(run: &SimulationRun) -> DrawnStrip {
+    let signal = &run.analyses[0].waveforms[0];
+    DrawnStrip {
+        analysis_id: 1,
+        title: "Transient".to_owned(),
+        abscissa: DrawnAbscissa {
+            quantity: "time".to_owned(),
+            unit: "s".to_owned(),
+            logarithmic: false,
+            window: signal.x.ends().expect("the record has points"),
+        },
+        lanes: Vec::new(),
+        panes: vec![DrawnPane {
+            axes: vec![DrawnAxis {
+                key: "V".to_owned(),
+                unit: "V".to_owned(),
+                logarithmic: false,
+                range: None,
+                curves: vec![DrawnCurve {
+                    identity: signal.name.clone(),
+                    label: signal.name.clone(),
+                    family: None,
+                    ink: [0x1f, 0x5f, 0xbf],
+                    dash: None,
+                    join: DrawnJoin::Line,
+                    x: signal.x.clone(),
+                    y: signal.y.clone(),
+                }],
+            }],
+        }],
+        interpolation: Default::default(),
+        cursors: [None; 2],
+        markers: Vec::new(),
+        notes: Vec::new(),
+    }
 }
 
 fn waves() -> ResultsQuickViewPresentation {
@@ -183,16 +224,17 @@ fn pdf_path_xs(bytes: &[u8]) -> Vec<f32> {
 #[test]
 fn a_million_point_trace_prints_at_its_devices_resolution() {
     let run = million_point_run();
-    let active = RetainedQuickViewSource::try_new(&run, 1, |_| true).unwrap();
+    let strip = strip(&run);
     let presentation = waves();
 
     let baseline = reset_peak();
-    let resolved = resolve_results_quick_view_parts(
+    let resolved = resolve_results_strips(
         "print-resolution".to_owned(),
         ProjectId::new(),
         HardcopyScope::ActivePlotDocument,
-        &active,
+        &run,
         &presentation,
+        std::slice::from_ref(&strip),
     )
     .expect("a million-point trace resolves");
     let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {

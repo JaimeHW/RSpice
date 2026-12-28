@@ -475,7 +475,9 @@ fn linear_axes_are_captioned_on_both_dimensions_and_keep_offset_anchors() {
         for tick in axis {
             match kind {
                 SemanticAxisKind::Horizontal => assert_eq!(tick.start.x_um, tick.end.x_um),
-                SemanticAxisKind::Vertical => assert_eq!(tick.start.y_um, tick.end.y_um),
+                SemanticAxisKind::Vertical | SemanticAxisKind::Secondary => {
+                    assert_eq!(tick.start.y_um, tick.end.y_um);
+                }
             }
         }
     }

@@ -246,7 +246,7 @@ fn pane_curves<'m>(
         let lifted = highlighted.contains(index) && !banded.contains(index);
         let sibling = !lifted && sibling_of_highlight(trace);
         let color = if trace.overlay || sibling {
-            trace.color.gamma_multiply(0.40)
+            trace.color.gamma_multiply(OVERLAY_ALPHA)
         } else {
             trace.color
         };
@@ -547,6 +547,9 @@ pub fn plot_markers<'a>(
 
 /// The stroke a run trace is drawn with unless the reader chose another.
 pub const DEFAULT_TRACE_WIDTH: f32 = 1.8;
+
+/// How much of its hue another run's curve keeps over the active run's.
+pub(super) const OVERLAY_ALPHA: f32 = 0.40;
 
 /// Overlays and expressions keep the shipped 1.4 : 1.8 proportion to the
 /// active run's traces whatever width those are drawn at.
@@ -1316,7 +1319,7 @@ pub fn show_plot<'a>(
             bands.push((
                 band(&family.members),
                 if family.overlay {
-                    color.gamma_multiply(0.40)
+                    color.gamma_multiply(OVERLAY_ALPHA)
                 } else {
                     color
                 },
@@ -1495,7 +1498,7 @@ pub fn show_plot<'a>(
                     continue;
                 };
                 let color = if trace.overlay {
-                    trace.color.gamma_multiply(0.40)
+                    trace.color.gamma_multiply(OVERLAY_ALPHA)
                 } else {
                     trace.color
                 };

@@ -8,6 +8,7 @@
 use rspice_app_services::workbench::lifecycle::project_lifecycle::SignalSetSource;
 use rspice_app_services::workbench::slots::platform::PlatformState;
 use rspice_app_state::workbench::app_state::model::Model;
+use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::result_presentation::{
     AnalysisPresentationKey, ResultViewer, SourceWaveformPresentationKey,
 };
@@ -36,8 +37,6 @@ pub struct DisplayedDatasetView {
     pub run_index: usize,
     /// The viewer the dataset shows in.
     pub viewer: ResultViewer,
-    /// The run's analyses the viewer shows, in order.
-    pub analysis_indices: Vec<usize>,
     /// The analysis the viewer shows first, when it singles one out.
     pub primary_analysis_index: Option<usize>,
 }
@@ -115,6 +114,16 @@ pub trait ResultsPort {
         dataset: DatasetId,
         analysis: &'a AnalysisResult,
     ) -> Box<dyn Iterator<Item = (usize, &'a RetainedTrace)> + 'a>;
+    /// The strips the sheet of curves shown draws, as it draws them now, for a page to show the
+    /// same; none where it draws no curve. Refused while a sample or a calculated curve one of
+    /// them draws is still on its way.
+    fn drawn_strips(
+        &self,
+        model: &Model,
+        workbench: &WorkbenchSession,
+    ) -> Result<Vec<DrawnStrip>, String>;
+    /// Whether the strip of `analysis` plots a calculated curve.
+    fn plots_an_expression(&self, analysis: AnalysisPresentationKey) -> bool;
     /// The markers the strip of `analysis` shows, quick ones first.
     fn strip_markers(&self, analysis: AnalysisPresentationKey) -> Vec<MarkerView<'_>>;
     /// The trace the reader selected, while the model's active run still
@@ -135,12 +144,6 @@ pub trait ResultsPort {
     }
     /// How the FFT viewer is set up.
     fn fft_settings(&self) -> &FftState;
-    /// The response the Bode card measures on `analysis`, or the one the
-    /// reader picked on its authored analysis before the card has measured
-    /// it; `None` where neither is known.
-    fn bode_measured_signal(&self, _analysis: AnalysisPresentationKey) -> Option<String> {
-        None
-    }
     /// What the sheet shown prints beyond what its page reads for itself:
     /// a table sheet's tables in its own words, and the figures the card
     /// beside a plot shows. Empty where the host keeps no sheet.
