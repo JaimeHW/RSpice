@@ -63,6 +63,8 @@ pub mod pane_figure;
 pub mod phase_noise;
 pub mod plot_axis;
 #[cfg(feature = "engine-evidence")]
+pub mod point_readings;
+#[cfg(feature = "engine-evidence")]
 pub mod pole_zero;
 #[cfg(feature = "engine-evidence")]
 pub mod population;

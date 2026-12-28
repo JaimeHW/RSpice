@@ -14,9 +14,20 @@
 //! data, the zoom and the cursors, and a run it cannot be read on says why.
 //! The netlist's own `.MEAS` results are rows of the same table, under their
 //! own group.
+//!
+//! An output or a netlist's result that a run read at several points, its
+//! corners, sweep points or trials, is one row of its least and greatest
+//! reading, which opens into a row per point.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use egui::Ui;
 use rspice_app_workbench::workbench::docks::console;
+use rspice_results::number_format::grouped_count;
+use rspice_results::point_readings::{
+    PointReading, PointValue, by_point, measured_by_point, spread,
+};
 use rspice_results::visualization_document::{MeasurementId, MeasurementWindow};
 use rspice_ui_kit::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, TableState,
@@ -29,6 +40,11 @@ use super::*;
 #[derive(Debug, Clone, PartialEq)]
 enum Reading {
     Value(String),
+    /// The least and the greatest of several points, and at which points.
+    Spread {
+        text: String,
+        hint: String,
+    },
     /// Why there is no value: the reason a kept measurement cannot be read
     /// on the run, or the netlist's error.
     Failed(String),
@@ -49,6 +65,148 @@ struct Row {
     /// Whether it is an output of the test that made the shown run.
     output: bool,
     readings: Vec<Reading>,
+    /// What each point read, where a run read it at several.
+    points: Vec<PointRow>,
+    /// How many points the shown run read it at, and how many failed.
+    note: Option<String>,
+    /// The row this one is a point of, while that row is open.
+    of: Option<String>,
+}
+
+impl Row {
+    /// What tells an openable row from the others.
+    fn key(&self) -> String {
+        format!("{}/{}", from(self), self.name)
+    }
+
+    /// The row of one of this row's points.
+    fn at(&self, point: &PointRow) -> Self {
+        Self {
+            name: point.name.clone(),
+            kept: None,
+            definition: None,
+            family: false,
+            output: self.output,
+            readings: point.readings.clone(),
+            points: Vec::new(),
+            note: point.note.map(str::to_owned),
+            of: Some(self.name.clone()),
+        }
+    }
+}
+
+/// One point of a row, by name, with what each run read there.
+#[derive(Debug, Clone, PartialEq)]
+struct PointRow {
+    name: String,
+    /// Which point it is, when it is one a reader looks for: the nominal
+    /// one, or the one of the least or the greatest reading.
+    note: Option<&'static str>,
+    readings: Vec<Reading>,
+}
+
+/// A row's readings over the points of each run, `runs` in the page's order,
+/// each number printed by `format`: one per run, then one per point where a
+/// run has several, and how many those are.
+fn over_points(
+    runs: &[Vec<PointReading>],
+    format: &dyn Fn(f64, Option<&str>) -> String,
+) -> (Vec<Reading>, Vec<PointRow>, Option<String>) {
+    let one = |reading: &PointReading| match &reading.value {
+        PointValue::Value(value, unit) => Reading::Value(format(*value, unit.as_deref())),
+        PointValue::Failed(why) => Reading::Failed(why.clone()),
+        PointValue::NotRun => Reading::Failed("The run has not solved this point.".to_owned()),
+    };
+    let readings = runs
+        .iter()
+        .map(|readings| match readings.as_slice() {
+            [] => Reading::Absent,
+            [only] => one(only),
+            several => spread_reading(several, format),
+        })
+        .collect();
+    let Some(counted) = runs.iter().find(|readings| readings.len() > 1) else {
+        return (readings, Vec::new(), None);
+    };
+
+    let mut points: Vec<PointRow> = Vec::new();
+    let mut places: HashMap<String, usize> = HashMap::new();
+    for (run, readings) in runs.iter().enumerate() {
+        for reading in readings {
+            let name = reading
+                .point
+                .clone()
+                .unwrap_or_else(|| "Nominal".to_owned());
+            let place = *places.entry(name.clone()).or_insert_with(|| {
+                points.push(PointRow {
+                    name,
+                    note: reading.nominal.then_some("nominal"),
+                    readings: vec![Reading::Absent; runs.len()],
+                });
+                points.len() - 1
+            });
+            points[place].readings[run] = one(reading);
+        }
+    }
+    let mut note = format!("{} points", grouped_count(counted.len()));
+    if let Some(spread) = spread(counted) {
+        for (at, word) in [(spread.least, "least"), (spread.greatest, "greatest")] {
+            if let Some(place) = at.point.as_ref().and_then(|name| places.get(name)) {
+                points[*place].note.get_or_insert(word);
+            }
+        }
+        if spread.failed > 0 {
+            note.push_str(&format!(", {} failed", grouped_count(spread.failed)));
+        }
+        if spread.not_run > 0 {
+            note.push_str(&format!(", {} not run", grouped_count(spread.not_run)));
+        }
+    }
+    (readings, points, Some(note))
+}
+
+/// Several points' readings in one cell: the least and the greatest, with
+/// their points and the nominal reading on hover.
+fn spread_reading(
+    readings: &[PointReading],
+    format: &dyn Fn(f64, Option<&str>) -> String,
+) -> Reading {
+    let Some(spread) = spread(readings) else {
+        let why = readings.iter().find_map(|reading| match &reading.value {
+            PointValue::Failed(why) => Some(why.as_str()),
+            _ => None,
+        });
+        return Reading::Failed(why.map_or_else(
+            || "The run has solved none of its points.".to_owned(),
+            |why| format!("No point has a reading. The first that failed says: {why}"),
+        ));
+    };
+    let number = |reading: &PointReading| match &reading.value {
+        PointValue::Value(value, unit) => format(*value, unit.as_deref()),
+        PointValue::Failed(_) | PointValue::NotRun => String::new(),
+    };
+    let at = |reading: &PointReading| {
+        let point = reading.point.as_deref().unwrap_or("the nominal point");
+        format!("{} at {point}", number(reading))
+    };
+    let (least, greatest) = (number(spread.least), number(spread.greatest));
+    let mut hint = format!(
+        "Least {}, greatest {}",
+        at(spread.least),
+        at(spread.greatest)
+    );
+    if let Some(nominal) = spread.nominal {
+        hint.push_str(&format!(", nominal {}", number(nominal)));
+    }
+    hint.push('.');
+    Reading::Spread {
+        text: if least == greatest {
+            least
+        } else {
+            format!("{least} \u{2026} {greatest}")
+        },
+        hint,
+    }
 }
 
 /// The page's rows, read once per revision of what they read.
@@ -64,7 +222,8 @@ struct Page {
 }
 
 impl Page {
-    /// The table as tab-separated text, with where each row comes from.
+    /// The table as tab-separated text, with where each row comes from, and
+    /// a line for every point of a row, open or not.
     fn tsv(&self) -> String {
         let mut lines = vec![
             ["Measurement", "Expression", "Window"]
@@ -75,7 +234,14 @@ impl Page {
                 .collect::<Vec<_>>()
                 .join("\t"),
         ];
-        lines.extend(self.rows.iter().map(|row| row_text(row).join("\t")));
+        for row in self.rows.iter().filter(|row| row.of.is_none()) {
+            lines.push(row_text(row).join("\t"));
+            lines.extend(
+                row.points
+                    .iter()
+                    .map(|point| row_text(&row.at(point)).join("\t")),
+            );
+        }
         lines.join("\n")
     }
 
@@ -95,10 +261,14 @@ fn row_text(row: &Row) -> Vec<String> {
         || (String::new(), String::new()),
         |(expression, window)| (expression.clone(), window.label().to_owned()),
     );
-    [row.name.clone(), expression, window]
+    let name = match &row.of {
+        Some(of) => format!("{of} at {}", row.name),
+        None => row.name.clone(),
+    };
+    [name, expression, window]
         .into_iter()
         .chain(row.readings.iter().map(|reading| match reading {
-            Reading::Value(value) => value.clone(),
+            Reading::Value(value) | Reading::Spread { text: value, .. } => value.clone(),
             Reading::Failed(_) | Reading::Absent => String::new(),
         }))
         .chain(std::iter::once(from(row).to_owned()))
@@ -116,16 +286,14 @@ fn from(row: &Row) -> &'static str {
 }
 
 /// The outputs of the open test, when it made the shown run, that read one
-/// number on a run shown, each a row read on every run shown, and the
-/// test's name.
-fn output_rows(
-    state: ResultsReads<'_>,
+/// number on a run shown; `None` when another test, or a deck, made it.
+fn read_outputs<'a>(
+    state: ResultsReads<'a>,
     runs: &[&SimulationRun],
-    digits: usize,
-) -> (Option<String>, Vec<Row>) {
+) -> Option<Vec<&'a crate::state::SavedOutput>> {
     use crate::state::SavedOutputMaterializationStatus as Status;
     let simulation = &state.model.simulation;
-    let Some(plan) = state
+    let plan = state
         .model
         .sim_setup
         .stable_analysis_plan()
@@ -135,63 +303,90 @@ fn output_rows(
             simulation.active_run().is_some_and(|run| {
                 run.evidence_domain(Some(*plan)) == crate::state::EvidenceDomain::ThisPlan
             })
-        })
-    else {
-        return (None, Vec::new());
-    };
+        })?;
     let outputs = state
         .model
         .workspace
         .content
         .plan_data(plan)
         .map_or(&[][..], |payload| payload.saved_outputs.as_slice());
-    let rows = outputs
-        .iter()
-        .filter_map(|output| {
-            let mut read = false;
-            let readings = runs
-                .iter()
-                .map(|run| {
-                    let late = simulation
-                        .late_output_receipts(run)
-                        .any(|(_, receipt)| receipt.output_id == output.id);
-                    let receipts = simulation.output_receipts(run, output.id);
-                    let value = receipts
-                        .iter()
-                        .find_map(|(_, receipt)| match &receipt.status {
-                            Status::Evaluated { value } => Some(value.value()),
-                            _ => None,
-                        });
-                    if let Some(value) = value {
-                        read = true;
-                        return Reading::Value(rspice_results::number_format::fmt_column_reading(
-                            value,
-                            &output.value_unit(),
-                            digits,
-                        ));
-                    }
-                    // A reading taken since the run that found no number says
-                    // why; what the run kept of a waveform is not a reading.
-                    let why = late
-                        .then(|| {
-                            receipts
-                                .iter()
-                                .find_map(|(_, receipt)| match &receipt.status {
-                                    Status::Unavailable { reason } => Some(reason.clone()),
-                                    _ => None,
-                                })
-                        })
-                        .flatten();
-                    match why {
-                        Some(why) => {
-                            read = true;
-                            Reading::Failed(why)
-                        }
-                        None => Reading::Absent,
-                    }
+    // A reading taken since the run that found no number says why; what the
+    // run kept of a waveform is not a reading.
+    let is_read = |output: &crate::state::SavedOutput| {
+        runs.iter().any(|run| {
+            simulation
+                .late_output_receipts(run)
+                .filter(|(_, receipt)| receipt.output_id == output.id)
+                .any(|(_, receipt)| {
+                    matches!(
+                        receipt.status,
+                        Status::Evaluated { .. } | Status::Unavailable { .. }
+                    )
                 })
-                .collect();
-            read.then(|| Row {
+                || run
+                    .analyses
+                    .iter()
+                    .flat_map(|analysis| &analysis.saved_output_receipts)
+                    .any(|receipt| {
+                        receipt.output_id == output.id
+                            && matches!(receipt.status, Status::Evaluated { .. })
+                    })
+        })
+    };
+    Some(outputs.iter().filter(|output| is_read(output)).collect())
+}
+
+/// [`read_outputs`], each a row read on every run shown, and the test's name.
+fn output_rows(
+    state: ResultsReads<'_>,
+    runs: &[&SimulationRun],
+    digits: usize,
+) -> (Option<String>, Vec<Row>) {
+    use crate::state::SavedOutputMaterializationStatus as Status;
+    let simulation = &state.model.simulation;
+    let Some(outputs) = read_outputs(state, runs) else {
+        return (None, Vec::new());
+    };
+    let rows = outputs
+        .into_iter()
+        .map(|output| {
+            let unit = output.value_unit();
+            let by_run =
+                runs.iter()
+                    .map(|run| {
+                        let late = simulation
+                            .late_output_receipts(run)
+                            .any(|(_, receipt)| receipt.output_id == output.id);
+                        let receipts = simulation.output_receipts(run, output.id);
+                        let read = |receipt: &rspice_results::saved_output::SavedOutputReceipt| {
+                            match &receipt.status {
+                                Status::Evaluated { value } => Some(Ok((value.value(), None))),
+                                Status::Unavailable { reason } => Some(Err(reason.clone())),
+                                _ => None,
+                            }
+                        };
+                        // One analysis can hold a receipt of the output per
+                        // reading; a number among them is what it read.
+                        let mut of_analysis = HashMap::new();
+                        for (position, receipt) in receipts {
+                            if let Some(reading) = read(receipt) {
+                                let held = of_analysis.entry(position).or_insert(reading.clone());
+                                if held.is_err() {
+                                    *held = reading;
+                                }
+                            }
+                        }
+                        // The run's own reasons are said only beside a number.
+                        if !late && of_analysis.values().all(Result::is_err) {
+                            return Vec::new();
+                        }
+                        by_point(*run, |position, _| of_analysis.get(&position).cloned())
+                    })
+                    .collect::<Vec<_>>();
+            let (readings, points, note) = over_points(&by_run, &|value, _| {
+                rspice_results::number_format::fmt_column_reading(value, &unit, digits)
+            });
+            Row {
                 name: output.name.clone(),
                 kept: None,
                 definition: Some((
@@ -201,7 +396,10 @@ fn output_rows(
                 family: false,
                 output: true,
                 readings,
-            })
+                points,
+                note,
+                of: None,
+            }
         })
         .collect();
     (
@@ -277,7 +475,8 @@ pub(super) fn digits(state: ResultsReads<'_>) -> usize {
     )
 }
 
-fn read_page(state: ResultsReads<'_>) -> Page {
+/// The page's rows, those `open` names followed by a row per point.
+fn read_page(state: ResultsReads<'_>, open: &HashSet<String>) -> Page {
     let runs = shown_runs(&state.model.simulation);
     let digits = digits(state);
     let view = shown_view(state);
@@ -314,6 +513,9 @@ fn read_page(state: ResultsReads<'_>) -> Page {
                 family: measurement.family.is_some(),
                 output: false,
                 readings,
+                points: Vec::new(),
+                note: None,
+                of: None,
             });
         }
     }
@@ -330,32 +532,13 @@ fn read_page(state: ResultsReads<'_>) -> Page {
         }
     }
     for name in names {
-        let readings = runs
+        let by_run = runs
             .iter()
-            .map(|run| {
-                let Some(measured) = run
-                    .analyses
-                    .iter()
-                    .flat_map(|analysis| &analysis.measurements)
-                    .find(|measured| measured.name == name)
-                else {
-                    return Reading::Absent;
-                };
-                match (&measured.error, measured.value) {
-                    (Some(error), _) => Reading::Failed(error.clone()),
-                    (None, Some(value)) => {
-                        let unit = measured
-                            .units
-                            .as_ref()
-                            .and_then(|units| units.value.symbol());
-                        Reading::Value(rspice_results::number_format::fmt_measured(
-                            value, unit, digits,
-                        ))
-                    }
-                    (None, None) => Reading::Failed("The netlist measured no value.".to_owned()),
-                }
-            })
-            .collect();
+            .map(|run| measured_by_point(*run, name))
+            .collect::<Vec<_>>();
+        let (readings, points, note) = over_points(&by_run, &|value, unit| {
+            rspice_results::number_format::fmt_measured(value, unit, digits)
+        });
         rows.push(Row {
             name: name.to_owned(),
             kept: None,
@@ -363,8 +546,22 @@ fn read_page(state: ResultsReads<'_>) -> Page {
             family: false,
             output: false,
             readings,
+            points,
+            note,
+            of: None,
         });
     }
+    let rows = rows
+        .into_iter()
+        .flat_map(|row| {
+            let points = if !row.points.is_empty() && open.contains(&row.key()) {
+                row.points.iter().map(|point| row.at(point)).collect()
+            } else {
+                Vec::new()
+            };
+            std::iter::once(row).chain(points)
+        })
+        .collect();
     Page {
         runs: runs.iter().map(|run| format!("Run {}", run.id)).collect(),
         rows,
@@ -374,17 +571,40 @@ fn read_page(state: ResultsReads<'_>) -> Page {
 }
 
 /// The page's rows, read again only when what they read changed.
-fn page(ui: &Ui, state: ResultsReads<'_>) -> Page {
+fn page(ui: &Ui, state: ResultsReads<'_>) -> Arc<Page> {
     let id = egui::Id::new("rspice.results.measurements.page");
     let revision = revision(state);
-    if let Some((held, page)) = ui.data(|data| data.get_temp::<(u64, Page)>(id))
+    if let Some((held, page)) = ui.data(|data| data.get_temp::<(u64, Arc<Page>)>(id))
         && held == revision
     {
         return page;
     }
-    let page = read_page(state);
-    ui.data_mut(|data| data.insert_temp(id, (revision, page.clone())));
+    let open = ui
+        .data(|data| data.get_temp::<HashSet<String>>(open_id()))
+        .unwrap_or_default();
+    let page = Arc::new(read_page(state, &open));
+    ui.data_mut(|data| data.insert_temp(id, (revision, Arc::clone(&page))));
     page
+}
+
+/// Where the page keeps the rows opened into their points.
+fn open_id() -> egui::Id {
+    egui::Id::new("rspice.results.measurements.open")
+}
+
+/// Open or close `row` into its points; the page is read again.
+fn set_open(ui: &Ui, row: &Row, open: bool) {
+    let page = egui::Id::new("rspice.results.measurements.page");
+    ui.data_mut(|data| {
+        let held = data.get_temp_mut_or_default::<HashSet<String>>(open_id());
+        if open {
+            held.insert(row.key());
+        } else {
+            held.remove(&row.key());
+        }
+        data.remove::<(u64, Arc<Page>)>(page);
+    });
+    ui.ctx().request_repaint();
 }
 
 /// A row's name or expression as the reader edits it in place.
@@ -442,8 +662,8 @@ pub fn measurements_count(state: ResultsReads<'_>) -> Option<usize> {
             names.push(&measured.name);
         }
     }
-    let (_, outputs) = output_rows(state, &runs, digits(state));
-    Some(kept + outputs.len() + names.len())
+    let outputs = read_outputs(state, &runs).map_or(0, |outputs| outputs.len());
+    Some(kept + outputs + names.len())
 }
 
 /// Draw the Measurements page over the shown result. `false` when no run is
@@ -571,7 +791,7 @@ fn typed_refusal(page: &Page, row: usize, column: usize, text: &str) -> Option<S
             .rows
             .iter()
             .enumerate()
-            .filter(|(index, _)| *index != row)
+            .filter(|(index, other)| *index != row && other.of.is_none())
             .find_map(|(_, other)| named(other).filter(|name| name.eq_ignore_ascii_case(text)))
             .map(|name| format!("Another measurement in this table is already named '{name}'."));
     }
@@ -692,19 +912,28 @@ const WINDOW: usize = 2;
 /// What the reader asked of the table, with the cell they typed it in when
 /// they typed it and pressed Enter.
 fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
+    // The table is set in figures of one width, so the longest is the widest.
+    let longest = |words: &mut dyn Iterator<Item = String>| {
+        words
+            .max_by_key(|words| words.chars().count())
+            .map_or(0.0, |words| text_width(ui, &words))
+    };
     // Only a name of its own fills the Name column.
-    let name_width = page
-        .rows
-        .iter()
-        .filter_map(named)
-        .map(|name| text_width(ui, &name))
-        .fold(text_width(ui, "Name"), f32::max);
+    let name_width = longest(&mut page.rows.iter().filter_map(|row| {
+        let name = named(row)?;
+        Some(match &row.note {
+            // Behind a twist, and followed by how many points it has.
+            Some(note) => format!("   {name} \u{b7} {note}"),
+            None => name,
+        })
+    }))
+    .max(text_width(ui, "Name"));
     let window_width = MeasurementWindow::ALL
         .into_iter()
         .map(|window| text_width(ui, window.label()))
         .fold(0.0, f32::max);
     let mut columns = vec![
-        Column::words("Name", (name_width + CELL_PAD * 2.0).clamp(96.0, 220.0))
+        Column::words("Name", (name_width + CELL_PAD * 2.0).clamp(96.0, 280.0))
             .unsortable()
             .tooltip("The name a kept measurement was given; click to name it"),
         Column::name("Expression", 160.0)
@@ -717,14 +946,15 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
             ),
     ];
     for (index, run) in page.runs.iter().enumerate() {
-        let width = page
-            .rows
-            .iter()
-            .filter_map(|row| match row.readings.get(index) {
-                Some(Reading::Value(value)) => Some(text_width(ui, value)),
+        let width = longest(&mut page.rows.iter().filter_map(
+            |row| match row.readings.get(index) {
+                Some(Reading::Value(value) | Reading::Spread { text: value, .. }) => {
+                    Some(value.clone())
+                }
                 _ => None,
-            })
-            .fold(text_width(ui, run), f32::max);
+            },
+        ))
+        .max(text_width(ui, run));
         columns.push(
             Column::number(run, (width + CELL_PAD * 2.0).max(88.0))
                 .unsortable()
@@ -735,50 +965,68 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
                 }),
         );
     }
-    let rows: Vec<Vec<Cell>> = page
-        .rows
-        .iter()
-        .map(|row| {
-            let mut cells = match &row.definition {
-                // The test's own: edited on Simulate's Outputs page.
-                Some((expression, window)) if row.output => vec![
-                    Cell::text(named(row).unwrap_or_default())
-                        .hint("An output of the test; Simulate's Outputs page names it"),
-                    Cell::text(expression)
-                        .hint("An output of the test; Simulate's Outputs page edits it"),
-                    Cell::text(window.label()).hint("An output reads the whole record"),
-                ],
-                Some((expression, window)) => vec![
-                    Cell::text(named(row).unwrap_or_default())
-                        .editable()
-                        .hint("Click to name it; right-click for its menu"),
-                    Cell::text(expression)
-                        .editable()
-                        .hint("Click to edit what it reads"),
-                    if row.family {
-                        Cell::text(window.label())
-                            .hint("A family measurement reads each member's whole record")
-                    } else {
-                        Cell::text(window.label())
-                            .editable()
-                            .hint("Click to read it over another part of the record")
-                    },
-                ],
-                None => vec![
-                    Cell::text(&row.name)
-                        .hint("Measured in the run, by a .MEAS statement or by its analysis"),
-                    Cell::absent(),
-                    Cell::absent(),
-                ],
+    let tree = page.rows.iter().any(|row| !row.points.is_empty());
+    let cells_of = |at: usize| {
+        let row = &page.rows[at];
+        // A row read at several points opens into them.
+        let led = |cell: Cell| {
+            let cell = match &row.note {
+                Some(note) => cell.suffix(note),
+                None => cell,
             };
-            cells.extend(row.readings.iter().map(|reading| match reading {
-                Reading::Value(value) => Cell::quantity(value),
-                Reading::Failed(why) => Cell::absent().hint(why),
-                Reading::Absent => Cell::absent().hint("This run did not measure it"),
-            }));
-            cells
-        })
-        .collect();
+            if !row.points.is_empty() {
+                cell.twist(page.rows.get(at + 1).is_some_and(|next| next.of.is_some()))
+            } else if row.of.is_some() {
+                cell.indent(1).leaf()
+            } else if tree && row.kept.is_none() {
+                cell.leaf()
+            } else {
+                cell
+            }
+        };
+        let mut cells = match &row.definition {
+            // The test's own: edited on Simulate's Outputs page.
+            Some((expression, window)) if row.output => vec![
+                led(Cell::text(named(row).unwrap_or_default()))
+                    .hint("An output of the test; Simulate's Outputs page names it"),
+                Cell::text(expression)
+                    .hint("An output of the test; Simulate's Outputs page edits it"),
+                Cell::text(window.label()).hint("An output reads the whole record"),
+            ],
+            Some((expression, window)) => vec![
+                Cell::text(named(row).unwrap_or_default())
+                    .editable()
+                    .hint("Click to name it; right-click for its menu"),
+                Cell::text(expression)
+                    .editable()
+                    .hint("Click to edit what it reads"),
+                if row.family {
+                    Cell::text(window.label())
+                        .hint("A family measurement reads each member's whole record")
+                } else {
+                    Cell::text(window.label())
+                        .editable()
+                        .hint("Click to read it over another part of the record")
+                },
+            ],
+            None if row.of.is_some() => {
+                vec![led(Cell::text(&row.name)), Cell::empty(), Cell::empty()]
+            }
+            None => vec![
+                led(Cell::text(&row.name))
+                    .hint("Measured in the run, by a .MEAS statement or by its analysis"),
+                Cell::absent(),
+                Cell::absent(),
+            ],
+        };
+        cells.extend(row.readings.iter().map(|reading| match reading {
+            Reading::Value(value) => Cell::quantity(value),
+            Reading::Spread { text, hint } => Cell::number(text).hint(hint),
+            Reading::Failed(why) => Cell::absent().hint(why),
+            Reading::Absent => Cell::absent().hint("This run did not measure it"),
+        }));
+        cells
+    };
     let kept = page.kept();
     let outputs = page.rows[kept..]
         .iter()
@@ -817,12 +1065,17 @@ fn table(ui: &mut Ui, page: &Page) -> Option<(Asked, Option<CellDraft>)> {
         text: &mut draft.text,
         focus: std::mem::take(&mut draft.focus),
     });
-    let response = DataTable::new(id, &columns, rows.len())
+    let response = DataTable::new(id, &columns, page.rows.len())
         .state(&mut table_state)
         .groups(&groups)
         .editing(editor)
         .editor_refusal(refusal.as_deref())
-        .show(ui, |row| rows[row].clone());
+        .show(ui, cells_of);
+    if let Some((row, open)) = response.expand
+        && let Some(row) = page.rows.get(row)
+    {
+        set_open(ui, row, open);
+    }
     ui.data_mut(|data| data.insert_temp(state_id, table_state));
     // Escape in an open cell is the cell's: it drops what was typed, and no
     // shortcut takes the key first.
@@ -1041,7 +1294,7 @@ type RowText = (String, Vec<String>, &'static str);
 /// The page's rows as it would draw them now, under the runs it reads.
 #[cfg(test)]
 pub(crate) fn page_rows(state: ResultsReads<'_>) -> (Vec<String>, Vec<RowText>) {
-    let page = read_page(state);
+    let page = read_page(state, &HashSet::new());
     let rows = page
         .rows
         .iter()
@@ -1051,7 +1304,9 @@ pub(crate) fn page_rows(state: ResultsReads<'_>) -> (Vec<String>, Vec<RowText>) 
                 row.readings
                     .iter()
                     .map(|reading| match reading {
-                        Reading::Value(value) => value.clone(),
+                        Reading::Value(value) | Reading::Spread { text: value, .. } => {
+                            value.clone()
+                        }
                         Reading::Failed(why) => format!("failed: {why}"),
                         Reading::Absent => "absent".to_owned(),
                     })
@@ -1188,6 +1443,95 @@ mod tests {
         .expect("the view lets it go");
         let (_, rows) = page_rows(state.results_reads());
         assert_eq!(rows[0].0, "max(V(gone))");
+    }
+
+    /// A netlist's measurement of a run over temperatures is one row of its
+    /// least and greatest reading, says how many points it read and how many
+    /// failed, and opens into a row per point; the copied table has them all.
+    #[test]
+    fn a_measurement_over_several_points_reads_its_spread_and_opens_into_them() {
+        use crate::state::{AnalysisResultPvtPoint, AnalysisResultSourceDomain};
+        let (plan, authored) = (SimulationPlanId::new(), AnalysisInstanceId::new());
+        let mut run = completed_prepared_run(plan, ObjectRevision::INITIAL, digest(0x50));
+        for (celsius, peak) in [(-40.0, None), (27.0, Some(2.0)), (125.0, Some(3.0))] {
+            let point =
+                AnalysisResultPvtPoint::new("", None, celsius, None, celsius == 27.0).unwrap();
+            let mut result = AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+                .with_provenance(
+                    AnalysisResultProvenance::new_with_authored_source_domain(
+                        AnalysisResultSourceDomain::SimulationPlan,
+                        crate::product::DerivedAnalysisIdentity::new(
+                            authored,
+                            format!("point/{celsius}"),
+                        )
+                        .unwrap()
+                        .instance_id(),
+                        authored,
+                        ObjectRevision::INITIAL,
+                        digest(0x51),
+                        Vec::new(),
+                    )
+                    .unwrap()
+                    .with_pvt_point(Some(point)),
+                );
+            match peak {
+                Some(peak) => result
+                    .measurements
+                    .push(rspice_core::MeasureResult::success("vmax", peak)),
+                None => {
+                    result.success = false;
+                    result.error_message = Some("It did not converge".to_owned());
+                }
+            }
+            run.add_analysis(result);
+        }
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        state.quick_frame();
+
+        let closed = read_page(state.results_reads(), &HashSet::new());
+        let row = closed.rows.last().expect("the netlist's row");
+        assert_eq!(row.note.as_deref(), Some("3 points, 1 failed"));
+        let Reading::Spread { text, hint } = &row.readings[0] else {
+            panic!("{row:?}");
+        };
+        assert_eq!(text, "2.000 \u{2026} 3.000");
+        assert_eq!(
+            hint,
+            "Least 2.000 at 27 \u{b0}C, greatest 3.000 at 125 \u{b0}C, nominal 2.000."
+        );
+        assert_eq!(measurements_count(state.results_reads()), Some(1));
+
+        let open = read_page(state.results_reads(), &HashSet::from([row.key()]));
+        assert_eq!(
+            open.rows[1..]
+                .iter()
+                .map(|row| (row.name.as_str(), row.note.as_deref(), &row.readings[0]))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "-40 \u{b0}C",
+                    None,
+                    &Reading::Failed("It did not converge".to_owned())
+                ),
+                (
+                    "27 \u{b0}C",
+                    Some("nominal"),
+                    &Reading::Value("2.000".to_owned())
+                ),
+                (
+                    "125 \u{b0}C",
+                    Some("greatest"),
+                    &Reading::Value("3.000".to_owned())
+                ),
+            ]
+        );
+        for page in [closed, open] {
+            let copied = page.tsv();
+            assert_eq!(copied.lines().count(), 5, "{copied}");
+            assert!(copied.contains("vmax at 125 \u{b0}C\t\t\t3.000\tnetlist"));
+        }
     }
 
     /// A measurement over the visible range reads what the strip shows and

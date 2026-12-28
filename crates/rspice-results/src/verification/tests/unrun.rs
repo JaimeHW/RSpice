@@ -271,3 +271,38 @@ fn another_analysis_that_failed_leaves_the_specification_alone() {
     let sheet = build(&specifications, &SpecificationPolicy::default(), &run, None);
     assert_eq!(sheet.rows[0].status, Some(RowStatus::Error));
 }
+
+/// A measurement's readings are of every point of the run: the least and the
+/// greatest with their points, and how many points failed or never ran.
+#[test]
+fn a_measurement_is_read_at_every_point_the_run_was_to_solve() {
+    use crate::point_readings::{PointValue, measured_by_point, spread};
+
+    let run = over(
+        &gain_floor(),
+        &[
+            (temperature(-40.0), Solve::Failed),
+            (temperature(27.0), Solve::Gain(45.0)),
+            (temperature(85.0), Solve::Gain(39.0)),
+            (temperature(105.0), Solve::Gain(51.0)),
+            (temperature(125.0), Solve::NotRun),
+        ],
+    );
+    let readings = measured_by_point(&run, "gain");
+    assert_eq!(
+        readings
+            .iter()
+            .map(|reading| reading.number())
+            .collect::<Vec<_>>(),
+        [None, Some(45.0), Some(39.0), Some(51.0), None]
+    );
+    assert_eq!(readings[0].value, PointValue::Failed(REFUSAL.to_owned()));
+    assert_eq!(readings[4].value, PointValue::NotRun);
+
+    let spread = spread(&readings).expect("three points read a number");
+    assert_eq!(spread.least.point, readings[2].point);
+    assert_eq!(spread.greatest.point, readings[3].point);
+    assert_eq!(spread.nominal, Some(&readings[1]));
+    assert_eq!((spread.failed, spread.not_run), (1, 1));
+    assert!(measured_by_point(&run, "bandwidth").is_empty());
+}
