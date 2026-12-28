@@ -172,8 +172,6 @@ struct DialogSurfaceSpec {
     edge_to_edge_narrow: bool,
     fill_narrow_viewport: bool,
     fill_height: bool,
-    app_background: bool,
-    radius: f32,
     top_anchored: bool,
 }
 
@@ -192,8 +190,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::CommandForm => DialogSurfaceSpec {
@@ -208,8 +204,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::CommandFormColumns => DialogSurfaceSpec {
@@ -228,8 +222,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::SimulationWorkflow => DialogSurfaceSpec {
@@ -244,8 +236,6 @@ impl DialogSize {
                 edge_to_edge_narrow: true,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::Manager => DialogSurfaceSpec {
@@ -260,8 +250,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: false,
-                radius: 8.0,
                 top_anchored: false,
             },
             Self::AnalysisCatalog => DialogSurfaceSpec {
@@ -276,8 +264,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: true,
                 fill_height: true,
-                app_background: false,
-                radius: 8.0,
                 top_anchored: true,
             },
             Self::WideWorkflow => DialogSurfaceSpec {
@@ -292,8 +278,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::StimulusLink => DialogSurfaceSpec {
@@ -308,8 +292,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::AccountManager => DialogSurfaceSpec {
@@ -324,8 +306,6 @@ impl DialogSize {
                 edge_to_edge_narrow: true,
                 fill_narrow_viewport: true,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::CapabilityReview => DialogSurfaceSpec {
@@ -340,8 +320,6 @@ impl DialogSize {
                 edge_to_edge_narrow: true,
                 fill_narrow_viewport: true,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::RecordHistory => Self::CapabilityReview.spec(),
@@ -357,8 +335,6 @@ impl DialogSize {
                 edge_to_edge_narrow: true,
                 fill_narrow_viewport: true,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::DrawingSheetLibrary => DialogSurfaceSpec {
@@ -381,8 +357,6 @@ impl DialogSize {
                 edge_to_edge_narrow: true,
                 fill_narrow_viewport: false,
                 fill_height: false,
-                app_background: true,
-                radius: 4.0,
                 top_anchored: false,
             },
             Self::ComponentEditor => DialogSurfaceSpec {
@@ -397,8 +371,6 @@ impl DialogSize {
                 edge_to_edge_narrow: false,
                 fill_narrow_viewport: false,
                 fill_height: true,
-                app_background: false,
-                radius: 8.0,
                 top_anchored: false,
             },
         }
@@ -438,12 +410,13 @@ const SURFACE_BORDER_WIDTH: f32 = 1.0;
 
 /// Geometry resolved before the dialog is painted. Keeping this calculation
 /// independent of egui's layout pass makes every mockup breakpoint and gutter
+/// The surface's corners, square where it fills a narrow window.
+const SURFACE_RADIUS: f32 = 4.0;
 /// explicit and testable.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DialogLayout {
     surface_rect: Rect,
     fill_height: bool,
-    app_background: bool,
     radius: f32,
     narrow: bool,
 }
@@ -546,11 +519,10 @@ impl DialogLayout {
         Self {
             surface_rect,
             fill_height: spec.fill_height || (narrow && spec.fill_narrow_viewport),
-            app_background: spec.app_background,
             radius: if narrow && spec.edge_to_edge_narrow {
                 0.0
             } else {
-                spec.radius
+                SURFACE_RADIUS
             },
             narrow,
         }
@@ -1297,11 +1269,7 @@ impl<'a> Dialog<'a> {
             }
 
             let surface_frame = Frame::NONE
-                .fill(if layout.app_background {
-                    c.bg_app
-                } else {
-                    c.bg_elevated
-                })
+                .fill(c.bg_app)
                 .stroke(Stroke::new(SURFACE_BORDER_WIDTH, c.border_strong))
                 .corner_radius(layout.radius)
                 // Every currently implemented mockup dialog inherits
@@ -1641,11 +1609,7 @@ impl<'a> Dialog<'a> {
         let mut closed = false;
         let mut close_id = None;
         Frame::NONE
-            .fill(if self.size == DialogSize::AnalysisCatalog {
-                c.bg_elevated
-            } else {
-                c.bg_panel
-            })
+            .fill(c.bg_panel)
             .inner_margin(Margin::symmetric(WORKFLOW_HEADER_HORIZONTAL_MARGIN, 0))
             .show(ui, |ui| {
                 let header_width = ui.available_width();
@@ -2107,11 +2071,7 @@ impl<'a> Dialog<'a> {
             WORKFLOW_FOOTER_VERTICAL_MARGIN
         };
         Frame::NONE
-            .fill(if component_editor {
-                c.bg_panel_2
-            } else {
-                c.bg_panel
-            })
+            .fill(c.bg_panel)
             .inner_margin(Margin::symmetric(
                 horizontal_margin,
                 if stack_footer {
