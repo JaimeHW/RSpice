@@ -1047,7 +1047,6 @@ pub fn open_deck_place(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut std::collections::HashSet<crate::workbench::state::WorkspaceDocumentId>,
-    runs: &mut rspice_app_runs::workbench::slots::runs::RunsState,
     workbench: &mut crate::workbench::state::WorkbenchSession,
     (include, line, column): (Option<&str>, usize, usize),
 ) -> Result<(), String> {
@@ -1056,7 +1055,6 @@ pub fn open_deck_place(
         model,
         netlist,
         open_documents,
-        runs,
         &super::language::ProjectSourceLocation {
             root,
             dependency_identity: include.map(str::to_owned),

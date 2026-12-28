@@ -103,7 +103,6 @@ fn an_include_in_front_leaves_the_deck_as_what_runs() {
         &mut app.state.model,
         &mut app.state.code.netlist,
         &mut app.state.code.netlist_open_documents,
-        &mut app.state.runs,
         deck_id,
         &folder.join("load.inc"),
         app.state.workbench.messages(),

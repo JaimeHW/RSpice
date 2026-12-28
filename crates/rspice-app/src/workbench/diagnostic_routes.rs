@@ -59,7 +59,6 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
                     &mut app.state.model,
                     &mut app.state.code.netlist,
                     &mut app.state.code.netlist_open_documents,
-                    &mut app.state.runs,
                     &mut app.state.workbench,
                     diagnostic_id,
                 )
@@ -85,7 +84,6 @@ pub(crate) fn apply_pending(ctx: &Context, app: &mut RSpiceApp) {
                     &mut state.model,
                     &mut state.code.netlist,
                     &mut state.code.netlist_open_documents,
-                    &mut state.runs,
                     &mut state.workbench,
                     (include.as_deref(), line, column),
                 )
@@ -487,7 +485,6 @@ pub(crate) fn apply_remediation(app: &mut RSpiceApp, remediation: PreflightRemed
                 &mut app.state.model,
                 &mut app.state.code.netlist,
                 &mut app.state.code.netlist_open_documents,
-                &mut app.state.runs,
                 &mut app.state.workbench,
                 None,
                 cursor,

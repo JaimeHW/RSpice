@@ -139,7 +139,6 @@ fn go_to_definition(harness: &mut SourceHarness) -> Result<String, String> {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         &mut harness.wb,
     )
 }
@@ -490,7 +489,6 @@ fn an_include_open_in_a_tab_is_indexed_once() {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         deck_id,
         &library,
         MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
@@ -521,7 +519,6 @@ fn definitions_of_an_aliased_include_point_to_its_open_tab() {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         id,
         &alias,
         MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),

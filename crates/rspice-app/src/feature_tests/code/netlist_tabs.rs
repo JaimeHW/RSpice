@@ -438,7 +438,6 @@ fn closing_a_comparison_opened_over_an_include_returns_to_the_include() {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
-        &mut state.runs,
         netlist_document::NetlistRoot::Deck,
         DECK_INCLUDE,
         state.workbench.messages(),

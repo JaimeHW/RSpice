@@ -1135,10 +1135,9 @@ pub fn show_conflict(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     messages: MessageCatalog,
 ) -> bool {
-    show_conflict_at(model, netlist, open_documents, runs, messages, None)
+    show_conflict_at(model, netlist, open_documents, messages, None)
 }
 
 /// Focus the conflict of the pending Run, even if other tabs also have conflicts.
@@ -1146,7 +1145,6 @@ pub(crate) fn show_conflict_at(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     messages: MessageCatalog,
     path: Option<&Path>,
 ) -> bool {
@@ -1157,7 +1155,7 @@ pub(crate) fn show_conflict_at(
     if deck.root.path == path {
         show_deck(model, netlist, id)
     } else {
-        show_include(model, netlist, open_documents, runs, id, &path, messages).is_ok()
+        show_include(model, netlist, open_documents, id, &path, messages).is_ok()
     }
 }
 
@@ -4136,7 +4134,6 @@ pub fn show_include(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     deck: DeckId,
     path: &Path,
     messages: crate::workbench::MessageCatalog,

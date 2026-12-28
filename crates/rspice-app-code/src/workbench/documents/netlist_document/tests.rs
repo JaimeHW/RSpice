@@ -40,7 +40,6 @@ fn show_deck_include(harness: &mut SourceHarness) {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         DECK_INCLUDE,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     )
@@ -199,7 +198,6 @@ fn canonical_diagnostic_navigation_opens_the_exact_include_and_line() {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         &mut harness.wb,
         diagnostic_id,
     )
@@ -232,7 +230,6 @@ fn secondary_document_limit_refusal_leaves_the_active_document_unchanged() {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         DECK_INCLUDE,
         crate::workbench::MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates),
     )

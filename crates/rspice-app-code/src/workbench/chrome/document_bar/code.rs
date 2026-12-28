@@ -420,12 +420,11 @@ pub fn netlist_deck_of_tab(
 }
 
 /// Show an include of the generated netlist or of the open deck, as a tab
-/// the reader opened, leaving the manual run's edited lines behind.
+/// the reader opened.
 pub fn activate_netlist_dependency(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     root: &crate::state::NetlistDocumentId,
     logical_identity: &str,
     messages: crate::workbench::MessageCatalog,
@@ -449,7 +448,6 @@ pub fn activate_netlist_dependency(
                 model,
                 netlist,
                 open_documents,
-                runs,
                 deck,
                 std::path::Path::new(logical_identity),
                 messages,
@@ -461,7 +459,6 @@ pub fn activate_netlist_dependency(
         model,
         netlist,
         open_documents,
-        runs,
         NetlistRoot::Generated,
         logical_identity,
         messages,
@@ -521,12 +518,11 @@ pub fn close_netlist_run_input(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     messages: MessageCatalog,
 ) {
     let over = netlist.run_input_return.clone();
     if crate::workbench::documents::netlist_document::close_run_deck_snapshot(model, netlist) {
-        return_to_include(model, netlist, open_documents, runs, &over, messages);
+        return_to_include(model, netlist, open_documents, &over, messages);
     } else {
         netlist.open_run_input = None;
         netlist.manual_run_input = None;
@@ -541,13 +537,12 @@ pub fn close_netlist_comparison(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     messages: MessageCatalog,
 ) {
     if netlist.front.is_comparison() {
         let over = netlist.comparison_return.clone();
         crate::workbench::documents::netlist_document::close_revision_comparison(model, netlist);
-        return_to_include(model, netlist, open_documents, runs, &over, messages);
+        return_to_include(model, netlist, open_documents, &over, messages);
     } else {
         netlist.generated_diff_source.clear();
         netlist.comparison_sides = None;
@@ -562,7 +557,6 @@ fn return_to_include(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     over: &NetlistTab,
     messages: MessageCatalog,
 ) {
@@ -588,7 +582,7 @@ fn return_to_include(
         logical_identity: path.clone(),
     };
     if open_documents.contains(&tab) {
-        activate_netlist_dependency(model, netlist, open_documents, runs, &root, path, messages);
+        activate_netlist_dependency(model, netlist, open_documents, &root, path, messages);
     }
 }
 

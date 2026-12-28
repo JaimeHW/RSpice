@@ -425,7 +425,6 @@ fn reveal_conflict(cx: &mut Cx<'_, SourceFeature>, path: Option<&std::path::Path
         cx.model,
         &mut cx.state.netlist,
         &mut cx.state.netlist_open_documents,
-        cx.runs,
         cx.wb.messages(),
         path,
     ) && cx.wb.workspace != Workspace::Netlist
@@ -968,7 +967,6 @@ fn show_failure(
             cx.model,
             &mut cx.state.netlist,
             &mut cx.state.netlist_open_documents,
-            cx.runs,
             deck,
             path,
             cx.wb.messages(),

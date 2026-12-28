@@ -264,7 +264,6 @@ fn go_to_definition_lands_on_the_definition_in_the_file_that_holds_it() {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         &mut harness.wb,
     )
     .expect("the definition opens");
@@ -325,7 +324,6 @@ R2 a 0 {gain}
             &mut harness.model,
             &mut harness.state.netlist,
             &mut harness.state.netlist_open_documents,
-            &mut harness.runs,
             &mut harness.wb,
         )
         .expect("the definition opens");

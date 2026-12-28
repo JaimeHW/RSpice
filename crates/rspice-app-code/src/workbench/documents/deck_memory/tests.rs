@@ -66,7 +66,6 @@ fn go_to_r(harness: &mut SourceHarness) -> Result<String, String> {
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         &mut harness.wb,
     )
 }

@@ -52,7 +52,6 @@ fn show_models(app: &mut RSpiceApp, folder: &Folder) {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
-        &mut state.runs,
         deck_id,
         &folder.0.join("models.inc"),
         state.workbench.messages(),

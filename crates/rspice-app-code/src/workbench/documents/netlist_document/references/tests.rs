@@ -100,7 +100,6 @@ fn a_parameter_is_found_on_a_continuation_line_and_in_the_file_the_deck_includes
         &mut harness.model,
         &mut harness.state.netlist,
         &mut harness.state.netlist_open_documents,
-        &mut harness.runs,
         &mut harness.wb,
         (row.include.as_deref(), row.line, row.column),
     )

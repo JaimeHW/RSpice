@@ -22,7 +22,6 @@ use crate::state::RevisedText;
 use crate::workbench::documents::deck_files::same_file_path;
 use crate::workbench::state::WorkspaceDocumentId;
 use crate::workbench::{MessageCatalog, MessageId};
-use rspice_app_runs::workbench::slots::runs::RunsState;
 
 mod details;
 
@@ -1974,12 +1973,11 @@ pub(crate) fn name_hover(
 }
 
 /// Open `location` in the editor. It reads the model, the netlist editor's
-/// state, the include tabs the reader opened and the runs.
+/// state and the include tabs the reader opened.
 pub(crate) fn open_project_location_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     location: &ProjectSourceLocation,
     messages: MessageCatalog,
 ) -> Result<(), String> {
@@ -1988,7 +1986,6 @@ pub(crate) fn open_project_location_in(
             model,
             netlist,
             open_documents,
-            runs,
             location.root,
             identity,
             messages,
@@ -2051,12 +2048,11 @@ pub(crate) fn no_index(netlist: &NetlistDocumentState, messages: MessageCatalog)
 
 /// Go to the definition of the symbol at the caret, opening the source it
 /// is in, over the model, the netlist editor's state, the include tabs the
-/// reader opened, the runs and the session.
+/// reader opened and the session.
 pub fn go_to_definition_at_cursor_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     workbench: &mut rspice_app_workbench::workbench::state::WorkbenchSession,
 ) -> Result<String, String> {
     let messages = workbench.messages();
@@ -2100,7 +2096,7 @@ pub fn go_to_definition_at_cursor_in(
     match definitions.as_slice() {
         [] => Err(messages.format(MessageId::NetlistNoDefinition, &[("name", &symbol)])),
         [definition] => {
-            open_project_location_in(model, netlist, open_documents, runs, definition, messages)?;
+            open_project_location_in(model, netlist, open_documents, definition, messages)?;
             Ok(messages.format(MessageId::NetlistOpenedDefinition, &[("name", &symbol)]))
         }
         _ => {

@@ -751,12 +751,11 @@ pub(crate) fn working_deck_source_in<'a>(
 /// Open a resolved direct or transitive dependency without changing its root
 /// document selection or ownership. Unresolved and stale identities fail
 /// closed and leave the current buffer unchanged. It works over the model, the
-/// netlist editor's state, the include tabs the reader opened and the runs.
+/// netlist editor's state and the include tabs the reader opened.
 pub(crate) fn open_netlist_dependency_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<crate::workbench::state::WorkspaceDocumentId>,
-    runs: &mut RunsState,
     logical_identity: &str,
     messages: MessageCatalog,
 ) -> Result<(), String> {
@@ -765,7 +764,6 @@ pub(crate) fn open_netlist_dependency_in(
         model,
         netlist,
         open_documents,
-        runs,
         root,
         logical_identity,
         messages,
@@ -856,12 +854,10 @@ pub fn deck_place_refusal(
 
 /// Open a dependency of the given root document, over the model, the netlist
 /// editor's state and the include tabs the reader opened.
-/// manual run forgets the lines edited in the deck it leaves.
 pub fn open_netlist_dependency_from_root_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<crate::workbench::state::WorkspaceDocumentId>,
-    runs: &mut RunsState,
     root: NetlistRoot,
     logical_identity: &str,
     messages: MessageCatalog,
@@ -876,7 +872,6 @@ pub fn open_netlist_dependency_from_root_in(
             model,
             netlist,
             open_documents,
-            runs,
             deck,
             &path,
             messages,

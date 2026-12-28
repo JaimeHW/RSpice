@@ -71,7 +71,6 @@ fn working_app(deck: &Path, include: &Path) -> RSpiceApp {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
-        &mut state.runs,
         deck_id,
         include,
         state.workbench.messages(),

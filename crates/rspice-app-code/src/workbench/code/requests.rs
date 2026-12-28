@@ -364,7 +364,6 @@ fn navigate_netlist(cx: &mut Cx<'_, SourceFeature>, command: SourceCommand) -> R
             cx.model,
             &mut cx.state.netlist,
             &mut cx.state.netlist_open_documents,
-            cx.runs,
             cx.wb,
         )?),
         SourceCommand::FindReferences => Some(references::find_references(

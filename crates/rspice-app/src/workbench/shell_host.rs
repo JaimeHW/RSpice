@@ -1386,7 +1386,6 @@ impl DocumentHost for AppState {
                 &mut state.model,
                 &mut state.code.netlist,
                 &mut state.code.netlist_open_documents,
-                &mut state.runs,
                 root,
                 logical_identity,
                 state.workbench.messages(),
@@ -1456,7 +1455,6 @@ impl DocumentHost for AppState {
                     &mut state.model,
                     &mut state.code.netlist,
                     &mut state.code.netlist_open_documents,
-                    &mut state.runs,
                     state.workbench.messages(),
                 );
                 None
@@ -1466,7 +1464,6 @@ impl DocumentHost for AppState {
                     &mut state.model,
                     &mut state.code.netlist,
                     &mut state.code.netlist_open_documents,
-                    &mut state.runs,
                     state.workbench.messages(),
                 );
                 None

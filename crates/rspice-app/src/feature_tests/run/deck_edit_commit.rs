@@ -389,7 +389,6 @@ fn open_include(replay: &mut Replay) {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
-        &mut state.runs,
         NetlistRoot::Deck,
         DECK_INCLUDE,
         state.workbench.messages(),

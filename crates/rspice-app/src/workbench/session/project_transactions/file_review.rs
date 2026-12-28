@@ -197,7 +197,6 @@ impl AppState {
             &mut self.model,
             &mut self.code.netlist,
             &mut self.code.netlist_open_documents,
-            &mut self.runs,
             self.workbench.messages(),
         ) {
             self.workbench.activate(Workspace::Netlist);

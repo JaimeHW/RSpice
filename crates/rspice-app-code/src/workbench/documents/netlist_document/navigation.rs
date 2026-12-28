@@ -8,8 +8,6 @@
 
 use std::collections::HashSet;
 
-use rspice_app_runs::workbench::slots::runs::RunsState;
-
 use super::{
     Model, NetlistDocumentState, canonical_root_document_in, open_netlist_dependency_from_root_in,
 };
@@ -24,7 +22,6 @@ pub fn open_diagnostic_location(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     workbench: &mut WorkbenchSession,
     diagnostic_id: uuid::Uuid,
 ) -> Result<(), String> {
@@ -60,7 +57,6 @@ pub fn open_diagnostic_location(
         model,
         netlist,
         open_documents,
-        runs,
         workbench,
         included_source,
         diagnostic.line.or(diagnostic.source_line),
@@ -81,7 +77,6 @@ pub fn open_source_location(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
-    runs: &mut RunsState,
     workbench: &mut WorkbenchSession,
     included_source: Option<&std::path::Path>,
     line: Option<usize>,
@@ -115,7 +110,6 @@ pub fn open_source_location(
             model,
             netlist,
             open_documents,
-            runs,
             root,
             &dependency_identity,
             workbench.messages(),
