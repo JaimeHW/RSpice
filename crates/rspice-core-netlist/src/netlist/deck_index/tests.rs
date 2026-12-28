@@ -512,6 +512,61 @@ fn a_voltage_probe_names_the_nodes_it_reads_and_a_current_probe_none() {
     assert!(index.nodes().all(|node| node.name() != "R1"));
 }
 
+/// A parameter a sweep, a table or an output card names, and a node a card
+/// names bare or through any voltage function, are the ones the devices read.
+#[test]
+fn a_card_reads_the_names_it_sweeps_lists_and_gives_a_voltage() {
+    let deck = "\
+cards
+.param rload=1k
+R1 out 0 {rload}
+.step param rload list 1k 2k 5k
+.dc rload 1k 5k 1k
+.data loads rload
++ 1k
+.enddata
+.ic v(out)=0 2=1
+.nodeset out=1
+.print ac format=csv vdb(out) rload 2*2
+.save out i(R1) v1#branch m1:id @m1[id] 2 all
+B1 2 0 V={vm(out)+im(R1)}
+.end
+";
+    let index = index(deck);
+    let rload = index
+        .resolve(DeckSymbolKind::Parameter, "rload", 0)
+        .expect("rload is defined");
+    let lines = index
+        .references_to(rload)
+        .map(|read| read.location().line)
+        .collect::<Vec<_>>();
+    assert_eq!(lines, [3, 4, 5, 6, 11]);
+    let nodes = index
+        .nodes()
+        .map(|node| (node.name().into_owned(), node.location().line))
+        .collect::<Vec<_>>();
+    let nodes = nodes
+        .iter()
+        .map(|(name, line)| (name.as_str(), *line))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        nodes,
+        [
+            ("out", 3),
+            ("0", 3),
+            ("out", 9),
+            ("2", 9),
+            ("out", 10),
+            ("out", 11),
+            ("out", 12),
+            ("2", 12),
+            ("2", 13),
+            ("0", 13),
+            ("out", 13),
+        ]
+    );
+}
+
 #[test]
 fn a_name_resolves_through_the_scopes_a_reader_sees() {
     let deck = "scopes\n.param w=1\n.subckt cell a b\n.param l=2\nR1 a b {w*l}\n.ends\n.end\n";

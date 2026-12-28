@@ -2316,6 +2316,10 @@ enum ReadKind {
     /// A Spectre instance's master: a subcircuit, else a model, else a
     /// primitive the simulator provides, which is no read.
     Master,
+    /// A bare name an output card lists: a parameter, else a node.
+    Output,
+    /// What a sweep steps: a read only when it names a parameter.
+    Swept,
 }
 
 struct PendingRead {
@@ -2757,43 +2761,166 @@ impl<'a> FileReader<'a> {
             DeckCardKind::Instance => self.read_instance(line, &fields, card, scope),
             DeckCardKind::Output | DeckCardKind::Measurement | DeckCardKind::Analysis => {
                 self.read_parameters(line, card, scope, false);
-                self.read_probes(line, card, scope);
+                self.read_signals(line, &fields[0], card, scope);
+            }
+            DeckCardKind::Directive => {
+                self.read_parameters(line, card, scope, false);
+                match head_lower.as_str() {
+                    ".ic" | ".nodeset" | ".dcvolt" => {
+                        self.read_signals(line, &fields[0], card, scope);
+                    }
+                    // `.data table w l`: the parameters its columns set.
+                    ".data" => {
+                        for (index, field) in fields.iter().enumerate().skip(2) {
+                            if !is_number(&line.text[field.clone()])
+                                && let Some(name) = field_span(index)
+                            {
+                                self.push_read(ReadKind::Swept, name, scope, card);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             _ => self.read_parameters(line, card, scope, false),
         }
     }
 
-    /// The nodes the `V()` probes of a card name outside its values:
-    /// `.print tran v(out)`, `.meas ac peak max v(out)`, `.tf v(out,ref) vin`.
-    /// A probe inside a braced or quoted value is read with the value.
-    fn read_probes(&mut self, line: &MappedLine, card: u32, scope: u32) {
-        if !line.text.contains('(') {
-            return;
+    /// The signals and swept parameters a card names outside its values: the
+    /// nodes of its voltage functions (`.print ac vdb(out)`,
+    /// `.tf v(out,ref) vin`), the names an output card lists bare
+    /// (`.save out`), the nodes a card gives a voltage bare (`.ic out=0`) and
+    /// the names `.step` and `.dc` sweep. What is inside a braced or quoted
+    /// value is read with the value. `head` is the card's first field.
+    fn read_signals(&mut self, line: &MappedLine, head: &Range<usize>, card: u32, scope: u32) {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Bare {
+            Unread,
+            /// The operands of an output card; `true` until the analysis it
+            /// may name first is past.
+            Output(bool),
+            Voltage,
+            Step,
+            Sweep,
         }
+        let mut bare = match line.text[head.clone()].to_ascii_lowercase().as_str() {
+            ".save" | "save" => Bare::Output(false),
+            ".probe" | ".print" | ".print/dgtlchg" | ".plot" => Bare::Output(true),
+            ".ic" | ".nodeset" | ".dcvolt" => Bare::Voltage,
+            ".step" => Bare::Step,
+            ".dc" => Bare::Sweep,
+            _ if !line.text.contains('(') => return,
+            _ => Bare::Unread,
+        };
         let tokens = Lexer::new(&line.text)
             .tokenize_recovering()
             .into_iter()
             .filter_map(Result::ok)
             .collect::<Vec<_>>();
-        let mut index = 0;
+        let mut index = tokens.partition_point(|token| token.span.start < head.end);
+        let mut depth = 0usize;
         while index < tokens.len() {
             let token = &tokens[index];
+            let before = index.checked_sub(1).map(|at| &tokens[at]);
             index += 1;
-            let TokenKind::Ident(_) = token.kind else {
-                continue;
+            let named = match token.kind {
+                TokenKind::Ident(_) => !is_number(&token.lexeme),
+                TokenKind::Number(_) => false,
+                TokenKind::LParen | TokenKind::LBracket => {
+                    depth += 1;
+                    continue;
+                }
+                TokenKind::RParen | TokenKind::RBracket => {
+                    depth = depth.saturating_sub(1);
+                    continue;
+                }
+                _ => continue,
             };
-            if !token.lexeme.eq_ignore_ascii_case("v")
-                || !tokens
-                    .get(index)
-                    .is_some_and(|next| matches!(next.kind, TokenKind::LParen))
-            {
+            let next = tokens.get(index).map(|next| &next.kind);
+            if matches!(next, Some(TokenKind::LParen)) {
+                if named && reads_voltage(&token.lexeme) {
+                    let (probed, after) = probe_arguments(&tokens, index);
+                    index = after;
+                    for span in probed {
+                        if let Some(span) = line.original_span(span) {
+                            self.push_node(Span::of(&span), scope, card);
+                        }
+                    }
+                }
+                if let Bare::Output(first) = &mut bare {
+                    *first = false;
+                }
                 continue;
             }
-            let (probed, after) = probe_arguments(&tokens, index);
-            index = after;
-            for span in probed {
-                if let Some(span) = line.original_span(span) {
-                    self.push_node(Span::of(&span), scope, card);
+            if depth > 0 {
+                continue;
+            }
+            let Some(span) = line.original_span(token.span.start..token.span.end) else {
+                continue;
+            };
+            let span = Span::of(&span);
+            let word = |words: &[&str]| {
+                words
+                    .iter()
+                    .any(|word| token.lexeme.eq_ignore_ascii_case(word))
+            };
+            let assigned = matches!(next, Some(TokenKind::Equals));
+            match bare {
+                Bare::Unread => {}
+                Bare::Voltage => {
+                    if assigned {
+                        self.push_node(span, scope, card);
+                    }
+                }
+                Bare::Output(first) => {
+                    bare = Bare::Output(false);
+                    if first && super::OutputAnalysisKind::from_keyword(&token.lexeme).is_some() {
+                        continue;
+                    }
+                    if assigned {
+                        // `format=csv` lays the output out.
+                        let mut end = None;
+                        index += 1;
+                        while let Some(value) = tokens
+                            .get(index)
+                            .filter(|value| end.is_none_or(|end| value.span.start == end))
+                        {
+                            end = Some(value.span.end);
+                            index += 1;
+                        }
+                        continue;
+                    }
+                    // `@m1[id]`, `m1:id` and `v1#branch` name a device, and a
+                    // number beside an operator is a number.
+                    let of_a_device = before
+                        .is_some_and(|before| matches!(before.kind, TokenKind::AtSign))
+                        || token.lexeme.contains([':', '#']);
+                    let operator = |kind: &TokenKind| {
+                        matches!(
+                            kind,
+                            TokenKind::Plus | TokenKind::Minus | TokenKind::Star | TokenKind::Slash
+                        )
+                    };
+                    let in_an_expression = !named
+                        && (before.is_some_and(|before| operator(&before.kind))
+                            || next.is_some_and(operator));
+                    if !of_a_device && !in_an_expression && !word(&["all"]) {
+                        self.push_read(ReadKind::Output, span, scope, card);
+                    }
+                }
+                Bare::Step | Bare::Sweep => {
+                    let stated =
+                        before.is_some_and(|before| before.lexeme.eq_ignore_ascii_case("param"));
+                    if !named || assigned || !stated && word(&["dec", "oct", "lin", "param"]) {
+                        continue;
+                    }
+                    if stated || !word(&["list", "temp", "model"]) {
+                        self.push_read(ReadKind::Swept, span, scope, card);
+                    }
+                    // `.step` sweeps one name; `.dc` can sweep a second.
+                    if bare == Bare::Step {
+                        bare = Bare::Unread;
+                    }
                 }
             }
         }
@@ -2860,10 +2987,13 @@ impl<'a> FileReader<'a> {
             let called = tokens
                 .get(index)
                 .is_some_and(|next| matches!(next.kind, TokenKind::LParen));
-            if called && (name.eq_ignore_ascii_case("v") || name.eq_ignore_ascii_case("i")) {
+            let voltage = called && reads_voltage(name);
+            if voltage
+                || called && super::is_current_projection_accessor(&name.to_ascii_uppercase())
+            {
                 let (probed, after) = probe_arguments(&tokens, index);
                 index = after;
-                if name.eq_ignore_ascii_case("v") {
+                if voltage {
                     for span in probed {
                         let span = body.start + span.start..body.start + span.end;
                         if let Some(span) = line.original_span(span) {
@@ -3216,6 +3346,14 @@ impl<'a> FileReader<'a> {
     }
 }
 
+/// Whether `name` is a function of node voltages: `v`, or its magnitude,
+/// real part, imaginary part, phase or decibels.
+fn reads_voltage(name: &str) -> bool {
+    ["v", "vm", "vr", "vi", "vp", "vdb"]
+        .iter()
+        .any(|function| name.eq_ignore_ascii_case(function))
+}
+
 /// The names a probe's parentheses hold, each by its span in the lexed text,
 /// and the token after its closing parenthesis. `open` is the token of the
 /// opening one.
@@ -3440,6 +3578,7 @@ impl Resolver {
         let name = |span: Span| index.text_at(slot, span);
         let mut settled = Vec::with_capacity(reads.len());
         let mut instances = Vec::new();
+        let mut nodes = page.nodes.clone();
         for read in &reads {
             let written = name(read.name);
             let (kind, target, target_page) = match read.kind {
@@ -3483,6 +3622,21 @@ impl Resolver {
                         subcircuit => (DeckSymbolKind::Subcircuit, subcircuit, NONE),
                     }
                 }
+                ReadKind::Output | ReadKind::Swept => {
+                    match self.resolve(index, DeckSymbolKind::Parameter, &written, read.scope) {
+                        NONE => {
+                            if read.kind == ReadKind::Output {
+                                nodes.push(NodeRec {
+                                    name: read.name,
+                                    card: read.card,
+                                    scope: read.scope,
+                                });
+                            }
+                            continue;
+                        }
+                        parameter => (DeckSymbolKind::Parameter, parameter, NONE),
+                    }
+                }
             };
             if let Some(instance) = read.instance
                 && target != NONE
@@ -3499,7 +3653,6 @@ impl Resolver {
                 target_page,
             });
         }
-        let mut nodes = page.nodes.clone();
         for transistor in &transistors {
             let model_of = |at: usize| {
                 self.resolve(
