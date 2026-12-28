@@ -403,6 +403,7 @@ mod tests {
                 .collect();
             spans.sort_unstable();
             let measured: Vec<i32> = match command {
+                AlignMatchingPins => unreachable!("pin alignment requires a pair of facing blocks"),
                 AlignLeft | AlignTop => spans.iter().map(|span| span.0).collect(),
                 AlignRight | AlignBottom => spans.iter().map(|span| span.1).collect(),
                 AlignCenter | AlignMiddle => spans.iter().map(|span| span.0 + span.1).collect(),
