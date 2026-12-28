@@ -358,6 +358,54 @@ fn a_pvt_family_reads_its_corners_and_temperatures() {
     );
 }
 
+/// `family` with the points `trials` marks drawn as Monte Carlo trials.
+fn with_trials(family: Vec<AnalysisResult>, trials: &[Option<u64>]) -> Vec<AnalysisResult> {
+    family
+        .into_iter()
+        .zip(trials)
+        .map(|(analysis, trial)| {
+            let provenance = analysis.provenance().expect("a run-set point").clone();
+            let point = provenance.pvt_point().expect("a run-set point").clone();
+            let drawn =
+                trial.map(|number| crate::provenance::AnalysisResultTrial { number, seed: 7 });
+            analysis.with_provenance(provenance.with_pvt_point(Some(point.with_trial(drawn))))
+        })
+        .collect()
+}
+
+/// The trials of a Monte Carlo run are a population, not a sweep: a plain run
+/// has no table, and one over several corners lists the corners' own points.
+#[test]
+fn a_monte_carlo_run_lists_no_trial_as_a_point_of_a_sweep() {
+    let plain = with_trials(
+        pvt_family(&[
+            ("tt", 27.0, None, true),
+            ("tt", 27.0, Some("Trial 1"), false),
+            ("tt", 27.0, Some("Trial 2"), false),
+        ]),
+        &[None, Some(1), Some(2)],
+    );
+    for index in 0..plain.len() {
+        assert!(!has_sweep_table(&plain, index), "analysis {index}");
+        assert!(sweep_table(&plain, index).is_none(), "analysis {index}");
+    }
+    assert!(!is_sweep_point(&plain[1]));
+
+    let over_corners = with_trials(
+        pvt_family(&[
+            ("ff", 27.0, Some("ff"), false),
+            ("ff", 27.0, Some("ff \u{b7} Trial 1"), false),
+            ("ss", 27.0, Some("ss"), false),
+            ("ss", 27.0, Some("ss \u{b7} Trial 1"), false),
+        ]),
+        &[None, Some(1), None, Some(1)],
+    );
+    let table = sweep_table(&over_corners, 0).expect("the corners are a sweep");
+    assert_eq!(table.rows, ["ff", "ss"]);
+    assert_eq!(table.analyses, [0, 2]);
+    assert!(!has_sweep_table(&over_corners, 1));
+}
+
 /// Twenty thousand points are named, levelled and laid in curves by one pass
 /// over them, each as a short family's are.
 #[test]

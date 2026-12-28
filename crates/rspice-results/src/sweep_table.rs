@@ -292,8 +292,9 @@ pub fn has_sweep_table<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
 }
 
 /// Whether `analysis` is a point of a sweep, alone: a sweep held in one
-/// analysis, a `.STEP` point, or a point solved at a PVT corner. Whether a
-/// point's siblings make a sweep of it is [`has_sweep_table`]'s question.
+/// analysis, a `.STEP` point, or a point solved at a PVT corner. A Monte
+/// Carlo trial is no such point. Whether a point's siblings make a sweep of
+/// it is [`has_sweep_table`]'s question.
 #[must_use]
 pub fn is_sweep_point<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) -> bool {
     if !analysis.success {
@@ -306,11 +307,21 @@ pub fn is_sweep_point<W: AsRef<RetainedWaveform>>(analysis: &AnalysisResult<W>) 
         ) => !analysis.waveforms.is_empty(),
         _ => match analysis.family_member() {
             Some(member) => matches!(member, AnalysisResultFamilyMember::StepPoint { .. }),
-            None => analysis
-                .provenance()
-                .is_some_and(|provenance| provenance.pvt_point().is_some()),
+            None => swept_point(analysis).is_some(),
         },
     }
+}
+
+/// The run-set point `analysis` was solved at, unless it is a Monte Carlo
+/// trial: a trial carries the point it was drawn at, and is one of a
+/// population, not a point of a sweep.
+fn swept_point<W: AsRef<RetainedWaveform>>(
+    analysis: &AnalysisResult<W>,
+) -> Option<&AnalysisResultPvtPoint> {
+    analysis
+        .provenance()?
+        .pvt_point()
+        .filter(|point| point.trial().is_none())
 }
 
 /// The swept quantity a `.STEP` family result names in its target: `PARAM
@@ -454,7 +465,8 @@ fn in_analysis_table<W: AsRef<RetainedWaveform>>(
 /// family's order: every successful analysis of the same kind that one
 /// authored analysis expanded into, or that names a member of the same
 /// kind of `.STEP` family. Monte Carlo trials are a population, read by the
-/// statistics sheets, not a sweep.
+/// statistics sheets, not a sweep: a run over several corners lists the
+/// corners' own points.
 pub fn expanded_members<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
     analyses: &[A],
     index: usize,
@@ -467,7 +479,7 @@ pub fn expanded_members<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>
         .filter(|member| matches!(member, AnalysisResultFamilyMember::StepPoint { .. }));
     let authored = analysis
         .provenance()
-        .filter(|provenance| provenance.pvt_point().is_some())
+        .filter(|_| swept_point(analysis).is_some())
         .map(|provenance| provenance.authored_source_instance_id());
     if step.is_none() && authored.is_none() {
         return Vec::new();
@@ -484,9 +496,9 @@ pub fn expanded_members<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>
             ),
             None => {
                 sibling.family_member().is_none()
+                    && swept_point(sibling).is_some()
                     && sibling.provenance().is_some_and(|provenance| {
-                        provenance.pvt_point().is_some()
-                            && Some(provenance.authored_source_instance_id()) == authored
+                        Some(provenance.authored_source_instance_id()) == authored
                     })
             }
         })

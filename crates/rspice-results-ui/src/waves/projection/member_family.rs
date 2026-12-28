@@ -120,6 +120,17 @@ impl Family {
     }
 }
 
+/// A trial is one draw of a population: every trial of a signal takes the
+/// signal's hue, thinner, so the population reads as a band.
+const fn trial_style() -> FamilyTraceStyle {
+    FamilyTraceStyle {
+        color: None,
+        dash_ordinal: None,
+        marker_ordinal: None,
+        width_points: Some(1.0),
+    }
+}
+
 /// How one analysis of the active run takes part in a member family.
 pub(super) enum FamilyRole {
     /// The first member: its strip draws every member, itself included.
@@ -191,13 +202,6 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             family[0].1,
             AnalysisResultFamilyMember::MonteCarloTrial { .. }
         ) {
-            // A trial is one draw of a population: every trial of a signal
-            // takes the signal's hue, thinner, so the population reads as a
-            // band.
-            let style = FamilyTraceStyle {
-                width_points: Some(1.0),
-                ..FamilyTraceStyle::default()
-            };
             host(Family {
                 kind: MemberKind::Trial,
                 nominal: false,
@@ -207,7 +211,7 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
                         analysis,
                         label: member.label(),
                         key: member_key(member),
-                        style,
+                        style: trial_style(),
                     })
                     .collect(),
             });
@@ -242,32 +246,45 @@ pub(super) fn member_families<A: AsRef<AnalysisResult<RetainedTrace>>>(
             .map(|&analysis| analyses[analysis].as_ref())
             .collect();
         let kind = pvt_kind(&points);
-        let styles = swept_styles(&points);
         let trial = |row: usize| pvt_point(points[row]).and_then(AnalysisResultPvtPoint::trial);
+        // The run set names each trial's point as a corner of its own, so
+        // the trials are left out of what tells the swept points apart.
+        let swept: Vec<&AnalysisResult<RetainedTrace>> = (0..points.len())
+            .filter(|&row| trial(row).is_none())
+            .map(|row| points[row])
+            .collect();
+        let mut styles = swept_styles(&swept).into_iter();
         host(Family {
             kind,
             nominal: kind == MemberKind::Trial && (0..points.len()).any(|row| trial(row).is_none()),
             members: family
                 .iter()
-                .zip(styles)
                 .enumerate()
-                .map(|(row, (&analysis, (style, label)))| MemberSlot {
-                    analysis,
+                .map(|(row, &analysis)| {
                     // A trial is named by its number. A point no varying
                     // quantity names is the nominal, or is numbered as what
                     // the family's points are.
-                    label: if let Some(trial) = trial(row) {
-                        format!("trial {}", trial.number)
-                    } else if !label.is_empty() {
-                        label
-                    } else if pvt_point(points[row]).is_some_and(AnalysisResultPvtPoint::is_nominal)
-                    {
-                        NOMINAL_POINT.to_owned()
+                    let (style, label) = if let Some(trial) = trial(row) {
+                        (trial_style(), format!("trial {}", trial.number))
                     } else {
-                        format!("{} {}", kind.noun(), row + 1)
-                    },
-                    key: stable_hash(&("pvt-family-member", authored, row)),
-                    style,
+                        let (style, label) = styles.next().unwrap_or_default();
+                        let label = if !label.is_empty() {
+                            label
+                        } else if pvt_point(points[row])
+                            .is_some_and(AnalysisResultPvtPoint::is_nominal)
+                        {
+                            NOMINAL_POINT.to_owned()
+                        } else {
+                            format!("{} {}", kind.noun(), row + 1)
+                        };
+                        (style, label)
+                    };
+                    MemberSlot {
+                        analysis,
+                        label,
+                        key: stable_hash(&("pvt-family-member", authored, row)),
+                        style,
+                    }
                 })
                 .collect(),
         });

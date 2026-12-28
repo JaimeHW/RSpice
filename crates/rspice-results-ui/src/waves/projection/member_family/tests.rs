@@ -930,6 +930,13 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             .map(|trace| &trace.name)
             .collect::<Vec<_>>()
     );
+    // The trials are one population in their signal's own hue, thinner than
+    // the nominal's curve beside them.
+    for (place, &trace) in curve.iter().enumerate() {
+        let style = strip.traces[trace].family_style.expect("a member's style");
+        assert_eq!(style.color, None, "member {place}");
+        assert_eq!(style.width_points, (place > 0).then_some(1.0));
+    }
     assert_eq!(
         strip.family.as_ref().map(|family| family.count()),
         Some("nominal and 12 trials".to_owned())
