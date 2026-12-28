@@ -1472,7 +1472,7 @@ fn a_touchstone_export_keeps_the_name_the_reader_typed() {
         ("AMP.S2P", "AMP.S2P", false),
         ("amp.ts", "amp.ts", true),
         ("amp", "amp.s2p", false),
-        ("amp.s4p", "amp.s2p", false),
+        ("amp.s4p", "amp.s4p.s2p", false),
     ] {
         let mut run = SimulationRun::new(7);
         run.add_analysis(network.clone());
