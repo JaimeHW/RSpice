@@ -25,8 +25,8 @@ use rspice_results_ui::waves::lanes::EventLaneLayout;
 
 use crate::product::{DatasetBinding, DatasetId, ResultDocumentId};
 use crate::results::visualization_document::{
-    AnalysisRepoint, AnnotationAnchor, AxisOrientation, AxisScale, DocumentEdit, EntityRef,
-    ExpressionTrace, NewAxis, PaneDataBinding, PaneId, ResultDocumentTracking,
+    AnnotationAnchor, AxisOrientation, AxisScale, DocumentEdit, EntityRef, ExpressionTrace,
+    FollowedAnalysis, NewAxis, PaneDataBinding, PaneId, ResultDocumentTracking,
     ResultDocumentTrackingMode, SourceDataset, Strip, TypedValue, VisualizationDocument,
     WorkingPane, WorkingViewSource,
 };
@@ -190,7 +190,7 @@ pub(crate) fn kept_analysis(state: ResultsReads<'_>, run: &SimulationRun) -> Opt
 /// of the same identity, or, for a deck, whose analyses are known by its
 /// text, the one of the kind and in the place the view remembers of that
 /// run.
-fn answer_in(
+pub(super) fn answer_in(
     state: ResultsReads<'_>,
     document: &VisualizationDocument,
     read: PaneDataBinding,
@@ -237,14 +237,14 @@ fn answer_in(
         .nth(before)
 }
 
-/// Which analysis of `run` answers to each one `document` reads of another
-/// run. No two panes move onto one analysis: where two answer to it, the pane
-/// of the newer run does.
+/// Which analysis of `run` answers to each one the panes of `document` read
+/// of another run. No two panes move onto one analysis: where two answer to
+/// it, the pane of the newer run does.
 fn answers_in(
     state: ResultsReads<'_>,
     document: &VisualizationDocument,
     run: &SimulationRun,
-) -> Vec<AnalysisRepoint> {
+) -> Vec<FollowedAnalysis> {
     let mut taken = drawn_analyses(document, run);
     let mut read: Vec<(u64, PaneDataBinding)> = document
         .panes()
@@ -257,13 +257,12 @@ fn answers_in(
         })
         .collect();
     read.sort_by_key(|(number, _)| std::cmp::Reverse(*number));
-    let mut moved = HashSet::new();
     read.into_iter()
         .filter_map(|(_, binding)| {
             let answer = &run.analyses[answer_in(state, document, binding, run)?];
             let next = super::create_document::source_analysis_identity(run, answer);
-            (moved.insert(binding.analysis_id) && taken.insert(next)).then_some(AnalysisRepoint {
-                previous: binding.analysis_id,
+            taken.insert(next).then_some(FollowedAnalysis {
+                read: binding,
                 next,
             })
         })
@@ -271,7 +270,7 @@ fn answers_in(
 }
 
 /// The analyses of `run` that a pane of `document` reads already.
-fn drawn_analyses(
+pub(super) fn drawn_analyses(
     document: &VisualizationDocument,
     run: &SimulationRun,
 ) -> HashSet<crate::product::AnalysisInstanceId> {
@@ -777,7 +776,7 @@ const FRAME_COPY: usize = 50_000;
 /// The digest of the retained run `dataset`, which the view reads it by: of
 /// a run a frame digests itself, now; of a larger one, once it is copied a
 /// share a frame and digested away from the frame, `None` until then.
-fn run_digest(
+pub(super) fn run_digest(
     state: &mut ResultsParts<'_>,
     dataset: DatasetId,
 ) -> Option<crate::product::ContentDigest> {
@@ -1147,7 +1146,7 @@ fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocume
     // A run is drawn from the reader's ticks until it is digested.
     let digest = run_digest(state, shown)?;
     let run = retained_run(state.model, shown)?;
-    let dataset = run_reference(run, digest)?;
+    let dataset = run_reference(run, digest).ok()?;
     let panes: Vec<WorkingPane> = run
         .analyses
         .iter()
@@ -1166,11 +1165,9 @@ fn ensure(state: &mut ResultsParts<'_>, shown: DatasetId) -> Option<ResultDocume
         return None;
     }
     let tracking = match source {
-        WorkingViewSource::Plan { plan_id } => ResultDocumentTracking::for_plan(
-            ResultDocumentTrackingMode::Latest,
-            plan_id,
-            panes[0].analysis_id,
-        ),
+        WorkingViewSource::Plan { plan_id } => {
+            ResultDocumentTracking::for_plan(ResultDocumentTrackingMode::Latest, plan_id)
+        }
         WorkingViewSource::Deck { .. } => ResultDocumentTracking::latest_of_deck(),
         WorkingViewSource::Imported { .. } => ResultDocumentTracking::pinned(),
     };
@@ -1421,10 +1418,10 @@ fn first_plotted(
 
 /// `run` as a view reads it: by identity and digest, and every analysis it
 /// solved. The view lists none of its signals, so a run of any size has one.
-fn run_reference(
+pub(super) fn run_reference(
     run: &SimulationRun,
     digest: crate::product::ContentDigest,
-) -> Option<SourceDataset> {
+) -> Result<SourceDataset, crate::results::visualization_document::VisualizationError> {
     let analyses = run
         .analyses
         .iter()
@@ -1435,7 +1432,6 @@ fn run_reference(
         super::create_document::reference_run_label(run),
         analyses,
     )
-    .ok()
 }
 
 /// The newest retained run of `source`.
@@ -1636,7 +1632,7 @@ fn show_run(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datas
         .iter()
         .max_by_key(|pane| pane.order)
         .map(|pane| pane.id);
-    let Some(next) = run_reference(run, digest) else {
+    let Ok(next) = run_reference(run, digest) else {
         return;
     };
     let binding = next.binding();
@@ -1797,7 +1793,7 @@ fn trace_signal(trace: &crate::results::visualization_document::Trace) -> &str {
 }
 
 /// The retained run `dataset`, borrowed where it is kept.
-fn retained_run(
+pub(super) fn retained_run(
     model: &rspice_app_state::workbench::app_state::model::Model,
     dataset: DatasetId,
 ) -> Option<&SimulationRun> {

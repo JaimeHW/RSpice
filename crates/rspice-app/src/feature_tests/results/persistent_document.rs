@@ -1,5 +1,5 @@
-//! Latest tracking of a project-owned Results document, against the
-//! project's authored source and the runs it authorizes.
+//! A saved result document in the app: following its test, and what the
+//! reader does on its panes.
 
 use crate::workbench::AppState;
 use crate::workbench::RSpiceApp;
@@ -8,13 +8,13 @@ use rspice_app_results::workbench::documents::result_document::ResultViewer;
 use rspice_app_results::workbench::documents::result_document::create_document;
 use rspice_app_results::workbench::documents::result_document::persistent_document::*;
 use rspice_app_results::workbench::documents::result_document::persistent_document::{
-    LatestBinding, current_result_source_digest, refresh_latest_binding, show,
+    LatestBinding, refresh_latest_binding, show,
 };
 use rspice_app_results::workbench::documents::result_document::test_fixtures::{
     completed_prepared_run, digest,
 };
 use rspice_app_state::product::{
-    AnalysisInstanceId, ContentDigest, ObjectRevision, ResultDocumentId, SimulationPlanId,
+    AnalysisInstanceId, ObjectRevision, ResultDocumentId, SimulationPlanId,
 };
 use rspice_app_state::results::visualization_document::AxisOrientation;
 use rspice_app_state::results::visualization_document::AxisRange;
@@ -28,21 +28,19 @@ use rspice_app_state::state::{
 };
 use rspice_ui_kit::raster::HeadlessContext as _;
 
-/// A document that follows the newest run of one authored analysis, plus
-/// the identities a second run needs to be a candidate for it.
+/// A document that follows a test, and what a second run of that test is
+/// made with.
 struct LatestFixture {
     app: RSpiceApp,
     document_id: ResultDocumentId,
     plan_id: SimulationPlanId,
     authored_analysis_id: AnalysisInstanceId,
-    source_digest: ContentDigest,
 }
 
 fn authored_run(
     run_sequence: u64,
     plan_id: SimulationPlanId,
     project_revision: ObjectRevision,
-    source_digest: ContentDigest,
     authored_analysis_id: AnalysisInstanceId,
     trace_name: &str,
 ) -> SimulationRun {
@@ -50,7 +48,6 @@ fn authored_run(
         run_sequence,
         plan_id,
         project_revision,
-        source_digest,
         authored_analysis_id,
         trace_name,
         (vec![0.0, 0.5, 1.0], vec![0.0, 1.0, 0.0]),
@@ -62,12 +59,11 @@ fn authored_run_with(
     run_sequence: u64,
     plan_id: SimulationPlanId,
     project_revision: ObjectRevision,
-    source_digest: ContentDigest,
     authored_analysis_id: AnalysisInstanceId,
     trace_name: &str,
     (x, y): (Vec<f64>, Vec<f64>),
 ) -> SimulationRun {
-    let mut run = completed_prepared_run(plan_id, project_revision, source_digest);
+    let mut run = completed_prepared_run(plan_id, project_revision, digest(0x52));
     run.id = run_sequence;
     run.add_analysis(
         AnalysisResult::new(1, AnalysisType::Transient, "Transient")
@@ -93,35 +89,10 @@ fn latest_tracking_fixture() -> LatestFixture {
     };
 
     let mut app = RSpiceApp::test_instance();
-    // Latest tracking only follows runs the current authored source
-    // authorizes, so the fixture has to be that source.
-    app.state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("* latest tracking\nV1 out 0 1\n.end\n".to_owned());
-    let input_digest = digest(0x60);
-    app.state.model.netlist_artifacts.generation_refusal = None;
-    app.state.model.netlist_artifacts.generated_input_digest = Some(input_digest);
-    app.state
-        .model
-        .netlist_artifacts
-        .current_generation_input_digest = Some(input_digest);
-    let source_digest = current_result_source_digest(app.state.results_reads())
-        .expect("the fixture states a current authored source");
-
     let plan_id = SimulationPlanId::new();
     let authored_analysis_id = AnalysisInstanceId::new();
     let project_revision = app.state.model.workspace.content.project.revision();
-    let run = authored_run(
-        1,
-        plan_id,
-        project_revision,
-        source_digest,
-        authored_analysis_id,
-        "V(out)",
-    );
+    let run = authored_run(1, plan_id, project_revision, authored_analysis_id, "V(out)");
     let dataset_id = run.dataset_id;
     app.state.model.simulation.retained.runs = vec![run].into();
     assert!(app.state.model.simulation.select_run(0));
@@ -154,7 +125,6 @@ fn latest_tracking_fixture() -> LatestFixture {
             vec![DocumentEdit::SetTracking(ResultDocumentTracking::for_plan(
                 ResultDocumentTrackingMode::Latest,
                 plan_id,
-                authored_analysis_id,
             ))],
         )
         .expect("the document tracks the latest run");
@@ -164,7 +134,6 @@ fn latest_tracking_fixture() -> LatestFixture {
         document_id,
         plan_id,
         authored_analysis_id,
-        source_digest,
     }
 }
 
@@ -175,14 +144,12 @@ fn unreferenceable_run(
     run_sequence: u64,
     plan_id: SimulationPlanId,
     project_revision: ObjectRevision,
-    source_digest: ContentDigest,
     authored_analysis_id: AnalysisInstanceId,
 ) -> SimulationRun {
     let mut run = authored_run(
         run_sequence,
         plan_id,
         project_revision,
-        source_digest,
         authored_analysis_id,
         "V(out)",
     );
@@ -191,18 +158,16 @@ fn unreferenceable_run(
     run
 }
 
-/// A Latest document whose newest run cannot build its retained source
-/// keeps drawing the dataset it last resolved, under a banner naming the
-/// cause and the control that settles it. Blanking the surface withheld the
-/// evidence the reader already had.
+/// A document on Latest whose test's newest run cannot be named goes on
+/// drawing the run it showed, under a banner that says so. Asked again, it
+/// says the same and changes nothing.
 #[test]
-fn a_latest_document_that_cannot_retarget_keeps_its_last_good_binding() {
+fn a_document_that_cannot_move_to_the_newest_run_goes_on_showing_its_own() {
     let LatestFixture {
         mut app,
         document_id,
         plan_id,
         authored_analysis_id,
-        source_digest,
     } = latest_tracking_fixture();
     let good_dataset = app.state.model.simulation.retained.runs[0].dataset_id;
     let project_revision = app.state.model.workspace.content.project.revision();
@@ -217,29 +182,38 @@ fn a_latest_document_that_cannot_retarget_keeps_its_last_good_binding() {
             2,
             plan_id,
             project_revision,
-            source_digest,
             authored_analysis_id,
         ));
     let stale_dataset = app.state.model.simulation.retained.runs[1].dataset_id;
     assert_ne!(good_dataset, stale_dataset);
 
-    let LatestBinding::Degraded(reason) =
-        refresh_latest_binding(&mut app.state.results_parts(), document_id)
-    else {
-        panic!("a document that cannot retarget must degrade, not advance or blank");
+    let revision = |app: &RSpiceApp| {
+        app.state
+            .model
+            .workspace
+            .content
+            .visualization_document(document_id)
+            .expect("retained document")
+            .revision()
+    };
+    let held = revision(&app);
+    let said = refresh_latest_binding(&mut app.state.results_parts(), document_id);
+    let LatestBinding::Behind(reason) = &said else {
+        panic!("the document shows an earlier run than the newest: {said:?}");
     };
     assert!(
-        reason.contains("Latest / Pinned"),
-        "the banner has to name the control that settles this: {reason}"
+        reason.contains("still shows Run 1:"),
+        "the banner names the run on screen: {reason}"
     );
-    assert!(
-        reason.contains("could not be retargeted onto the newest run")
-            || reason.contains("no longer builds its retained source"),
-        "the banner has to name the cause, not just the remedy: {reason}"
-    );
+    for _ in 0..3 {
+        assert_eq!(
+            refresh_latest_binding(&mut app.state.results_parts(), document_id),
+            said
+        );
+    }
+    assert_eq!(revision(&app), held, "nothing was written to the document");
 
-    // The document still draws: the pane resolves, against the binding it
-    // last had.
+    // The document still draws the run it had.
     drive_frame(|ui| {
         super::with_surface_parts(&mut app, |state, run_controller| {
             show(ui, state, run_controller, document_id)
@@ -261,7 +235,7 @@ fn a_latest_document_that_cannot_retarget_keeps_its_last_good_binding() {
             .expect("an active run")
             .dataset_id,
         good_dataset,
-        "the last binding that resolved is the one still on screen"
+        "the run it showed is the one still on screen"
     );
 }
 
@@ -275,14 +249,12 @@ fn a_latest_document_moves_onto_a_run_that_lacks_its_signal() {
         document_id,
         plan_id,
         authored_analysis_id,
-        source_digest,
     } = latest_tracking_fixture();
     let project_revision = app.state.model.workspace.content.project.revision();
     app.state.model.simulation.retained.runs.push(authored_run(
         2,
         plan_id,
         project_revision,
-        source_digest,
         authored_analysis_id,
         "V(renamed)",
     ));
@@ -323,14 +295,6 @@ fn a_latest_document_moves_onto_a_run_that_lacks_its_signal() {
         }),
         "the trace the run lacks stays on it, naming its signal"
     );
-    assert!(
-        app.state
-            .results
-            .results
-            .latest_retarget_failure(document_id, newest)
-            .is_none(),
-        "nothing was refused"
-    );
 }
 
 /// A step taken before the view followed a re-run still undoes, on the
@@ -346,7 +310,6 @@ fn undo_survives_the_view_following_a_rerun() {
         document_id,
         plan_id,
         authored_analysis_id,
-        source_digest,
     } = latest_tracking_fixture();
     app.state.workbench.activate(Workspace::Results);
     app.state
@@ -376,7 +339,6 @@ fn undo_survives_the_view_following_a_rerun() {
         2,
         plan_id,
         project_revision,
-        source_digest,
         authored_analysis_id,
         "V(out)",
     ));
@@ -405,90 +367,6 @@ fn undo_survives_the_view_following_a_rerun() {
             .prompt
             .as_ref()
             .map(|prompt| &prompt.text)
-    );
-}
-
-/// A refused retarget rebuilds the retained source dataset. Re-trying it
-/// every frame would pay for that rebuild every frame, so the refusal is
-/// held against the candidate that produced it.
-#[test]
-fn a_refused_latest_retarget_is_not_re_attempted_every_frame() {
-    let LatestFixture {
-        mut app,
-        document_id,
-        plan_id,
-        authored_analysis_id,
-        source_digest,
-    } = latest_tracking_fixture();
-    let project_revision = app.state.model.workspace.content.project.revision();
-    app.state
-        .model
-        .simulation
-        .retained
-        .runs
-        .push(unreferenceable_run(
-            2,
-            plan_id,
-            project_revision,
-            source_digest,
-            authored_analysis_id,
-        ));
-    let stale_dataset = app.state.model.simulation.retained.runs[1].dataset_id;
-
-    assert!(matches!(
-        refresh_latest_binding(&mut app.state.results_parts(), document_id),
-        LatestBinding::Degraded(_)
-    ));
-    let first = app
-        .state
-        .results
-        .results
-        .latest_retarget_failure(document_id, stale_dataset)
-        .expect("the refusal is held against the candidate that caused it")
-        .to_owned();
-    let revision_after_first = app
-        .state
-        .model
-        .workspace
-        .content
-        .visualization_document(document_id)
-        .expect("retained document")
-        .revision();
-
-    for _ in 0..3 {
-        assert!(matches!(
-            refresh_latest_binding(&mut app.state.results_parts(), document_id),
-            LatestBinding::Degraded(_)
-        ));
-    }
-
-    assert_eq!(
-        app.state
-            .results
-            .results
-            .latest_retarget_failure(document_id, stale_dataset),
-        Some(first.as_str())
-    );
-    assert_eq!(
-        app.state
-            .model
-            .workspace
-            .content
-            .visualization_document(document_id)
-            .expect("retained document")
-            .revision(),
-        revision_after_first,
-        "a held refusal must not keep re-transacting against the document"
-    );
-
-    // A genuinely new candidate is tried again rather than inheriting the
-    // previous refusal.
-    assert_eq!(
-        app.state
-            .results
-            .results
-            .latest_retarget_failure(document_id, rspice_app_state::product::DatasetId::new()),
-        None
     );
 }
 

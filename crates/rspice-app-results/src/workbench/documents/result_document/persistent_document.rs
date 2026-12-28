@@ -11,9 +11,7 @@ use egui::{Align, Layout, Ui, vec2};
 use rspice_results_ui::chrome::persistent::{self, tracking_banner, unavailable_surface};
 use rspice_results_ui::session::XyStrip;
 
-use crate::product::{
-    AnalysisInstanceId, ContentDigest, ObjectRevision, ResultDocumentId, SimulationPlanId,
-};
+use crate::product::{AnalysisInstanceId, ResultDocumentId};
 use crate::results::viewer_catalog::{ViewerReleaseClass, viewer_document};
 use crate::results::visualization_document::{
     Annotation, Axis, AxisOrientation, AxisRange, AxisScale, Cursor, DocumentEdit, ExpressionTrace,
@@ -22,6 +20,8 @@ use crate::results::visualization_document::{
 };
 use crate::simulation::SimulationController;
 use crate::state::{AnalysisResult, AnalysisType, SimulationRun};
+
+pub use latest::{LatestBinding, refresh_latest_binding};
 
 use super::{ResultViewer, ResultsParts, ResultsReads};
 
@@ -62,12 +62,11 @@ pub fn show(
     run_controller: &mut SimulationController,
     document_id: ResultDocumentId,
 ) {
-    // A document that cannot advance onto the newest run is still a document
-    // about a real dataset. Blanking it withheld the evidence the reader
-    // already had over a decision about which evidence to show next.
+    // A document that shows an earlier run than its test's newest is drawn
+    // all the same, under a banner that says so.
     match refresh_latest_binding(state, document_id) {
         LatestBinding::Current => {}
-        LatestBinding::Degraded(reason) => tracking_banner(ui, &reason),
+        LatestBinding::Behind(reason) => tracking_banner(ui, &reason),
         LatestBinding::Missing(reason) => {
             unavailable_surface(ui, "Result document unavailable", &reason);
             return;
@@ -171,8 +170,8 @@ pub fn show(
         .iter()
         .position(|candidate| candidate.page.id == selected_page_id)
         .unwrap_or_default();
-    let (tracking, archive) = super::document_standing_facts(state.results_reads());
-    let standing = super::document_standing(tracking, archive.as_ref());
+    let facts = super::document_standing_facts(state.results_reads());
+    let standing = super::document_standing(&facts);
     // The docbar folds into the sheet bar only over a sheet that draws one.
     let (picked, folded) = super::show_persistent_docbar(
         ui,
@@ -371,232 +370,6 @@ fn compatible_active_viewer(state: ResultsReads<'_>, pane: &Pane) -> Option<Resu
     }
     ResultViewer::from_viewer_document_id(&pane.viewer_id)
         .filter(|viewer| super::viewer_is_available(state, *viewer))
-}
-
-/// The digest of the netlist a current run is made from, when the netlist is
-/// generated from the current design; `None` while it is stale or empty. The
-/// toolbar and Latest tracking ask on every frame; the netlist is digested
-/// once per edit ([`super::netlist_digest`]).
-pub fn current_result_source_digest(state: ResultsReads<'_>) -> Option<ContentDigest> {
-    let netlist = &state.model.netlist_artifacts;
-    let content = &state.model.simulation.source.netlist_content;
-    (netlist.generation_refusal.is_none()
-        && netlist.generated_input_digest.is_some()
-        && netlist.generated_input_digest == netlist.current_generation_input_digest
-        && !content.trim().is_empty())
-    .then(|| super::netlist_digest(state.results, content))
-}
-
-fn run_matches_current_authority(
-    run: &SimulationRun,
-    plan_id: SimulationPlanId,
-    project_revision: ObjectRevision,
-    source_digest: Option<ContentDigest>,
-) -> bool {
-    run.lifecycle == crate::state::SimulationRunLifecycle::Completed
-        && run.success
-        && run.prepared_receipt().is_some_and(|receipt| {
-            receipt.simulation_plan_id() == Some(plan_id)
-                && receipt.project_revision() == project_revision
-                && source_digest.is_some_and(|digest| receipt.source_content_digest() == digest)
-        })
-}
-
-fn latest_successful_authored_analysis(
-    run: &SimulationRun,
-    authored_analysis_id: AnalysisInstanceId,
-) -> Option<&AnalysisResult> {
-    run.analyses_by_authored_instance(authored_analysis_id)
-        .next_back()
-        .filter(|analysis| analysis.success)
-}
-
-/// What Latest tracking could do for one document on this frame.
-pub enum LatestBinding {
-    /// Nothing to report: pinned, already current, or freshly retargeted.
-    Current,
-    /// The document keeps the last binding that worked, and the reader is
-    /// told why it is not advancing.
-    Degraded(String),
-    /// The document itself is gone, so there is nothing to render.
-    Missing(String),
-}
-
-/// The banner text for a retarget the document could not complete.
-///
-/// It names the cause and the control that settles it, because the reader's
-/// two useful answers are "fix the design so the run resolves again" and "pin
-/// this document to the dataset it was built on".
-fn degraded_tracking_reason(cause: &str) -> String {
-    format!(
-        "{cause} Showing the dataset this document last resolved. \
-         Use the Latest / Pinned control in the toolbar to pin it here."
-    )
-}
-
-pub fn refresh_latest_binding(
-    state: &mut ResultsParts<'_>,
-    document_id: ResultDocumentId,
-) -> LatestBinding {
-    use crate::results::visualization_document::{DocumentEdit, ResultDocumentTrackingMode};
-
-    let Some(document) = state
-        .model
-        .workspace
-        .content
-        .visualization_document(document_id)
-    else {
-        return LatestBinding::Missing(
-            "The selected project result document no longer exists.".to_owned(),
-        );
-    };
-    let tracking = document.tracking();
-    if tracking.mode != ResultDocumentTrackingMode::Latest {
-        state.results.clear_latest_retarget_failure(document_id);
-        return LatestBinding::Current;
-    }
-    // A tracking claim the document cannot substantiate is a reason to stop
-    // advancing, not a reason to stop rendering: the immutable binding the
-    // document already holds is still exactly what it says it is.
-    let (Some(plan_id), Some(authored_analysis_id)) =
-        (tracking.simulation_plan_id, tracking.authored_analysis_id)
-    else {
-        return LatestBinding::Degraded(degraded_tracking_reason(
-            "This document follows the latest run but does not record which test \
-             and analysis to follow.",
-        ));
-    };
-    let Some(previous) = document
-        .panes()
-        .iter()
-        .filter_map(|pane| pane.binding)
-        .next()
-        .map(|binding| binding.dataset)
-    else {
-        return LatestBinding::Degraded(degraded_tracking_reason(
-            "This document retains no pane binding for Latest tracking to advance.",
-        ));
-    };
-    let project_revision = state.model.workspace.content.project.revision();
-    let source_digest = current_result_source_digest(state.results_reads());
-
-    let Some(candidate) = state
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .filter(|run| run_matches_current_authority(run, plan_id, project_revision, source_digest))
-        .filter_map(|run| {
-            latest_successful_authored_analysis(run, authored_analysis_id)
-                .map(|analysis| (run, analysis))
-        })
-        .max_by(|(left, _), (right, _)| {
-            left.id
-                .cmp(&right.id)
-                .then_with(|| left.timestamp.total_cmp(&right.timestamp))
-                .then_with(|| left.dataset_id.as_uuid().cmp(&right.dataset_id.as_uuid()))
-        })
-        // The digest the workspace keeps per dataset: this runs on every
-        // frame, and hashing an in-memory run reads every sample it holds.
-        .map(|(run, analysis)| {
-            (
-                run.dataset_id,
-                super::retained_dataset_digest(state.results_reads(), run),
-                analysis.id,
-            )
-        })
-    else {
-        // Latest tracking is non-destructive. When no authenticated current
-        // producer exists, keep the last immutable binding readable; the
-        // Results toolbar marks it Historical until a matching completed run
-        // can advance it again.
-        return LatestBinding::Current;
-    };
-    let (candidate_dataset, candidate_digest, _) = candidate;
-    let next = crate::product::DatasetBinding::new(candidate_dataset, candidate_digest);
-    if next == previous {
-        state.results.clear_latest_retarget_failure(document_id);
-        return LatestBinding::Current;
-    }
-    // Retargeting rebuilds the retained source dataset from the run. Re-trying
-    // a retarget that has already failed would pay for that rebuild on every
-    // frame and report the same refusal every frame, so a failure is held
-    // against the exact candidate that produced it and re-tried only when a
-    // different run becomes the candidate.
-    if let Some(reason) = state
-        .results
-        .latest_retarget_failure(document_id, candidate_dataset)
-    {
-        return LatestBinding::Degraded(reason.to_owned());
-    }
-
-    let prepared = state
-        .model
-        .simulation
-        .retained
-        .runs
-        .iter()
-        .find(|run| run.dataset_id == candidate_dataset)
-        .and_then(|run| {
-            latest_successful_authored_analysis(run, authored_analysis_id).map(|analysis| {
-                (
-                    super::create_document::source_reference(run, analysis, candidate_digest),
-                    analysis_identity(run, analysis),
-                )
-            })
-        });
-    let Some((source, analysis_id)) = prepared else {
-        return LatestBinding::Current;
-    };
-    let refuse = |state: &mut ResultsParts<'_>, cause: String| {
-        let reason = degraded_tracking_reason(&cause);
-        state.results.record_latest_retarget_failure(
-            document_id,
-            candidate_dataset,
-            reason.clone(),
-        );
-        LatestBinding::Degraded(reason)
-    };
-    let next_source = match source {
-        Ok(source) => source,
-        Err(error) => {
-            return refuse(
-                state,
-                format!(
-                    "The newest run of this document's analysis no longer builds its retained source: {error}."
-                ),
-            );
-        }
-    };
-    let Some(revision) = state
-        .model
-        .workspace
-        .content
-        .visualization_document(document_id)
-        .map(|document| document.revision())
-    else {
-        return LatestBinding::Missing(
-            "The selected project result document is no longer retained.".to_owned(),
-        );
-    };
-    if let Err(error) = super::view_edits::apply(
-        state,
-        document_id,
-        revision,
-        vec![DocumentEdit::RetargetTrackedDataset {
-            previous,
-            next: next_source,
-            analysis_id,
-        }],
-    ) {
-        return refuse(
-            state,
-            format!("This document could not be retargeted onto the newest run: {error}."),
-        );
-    }
-    state.results.clear_latest_retarget_failure(document_id);
-    LatestBinding::Current
 }
 
 /// Open `document_id` onto its selected page and pane. An archived run the
@@ -1921,6 +1694,7 @@ pub(super) fn renderer_supports_analysis(id: &str, analysis: &AnalysisResult) ->
 }
 
 pub(super) mod lanes;
+pub(super) mod latest;
 pub(crate) mod sources;
 
 #[cfg(test)]

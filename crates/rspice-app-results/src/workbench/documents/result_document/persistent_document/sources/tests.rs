@@ -8,9 +8,7 @@ use rspice_results_ui::document_dialogs::ResultDocumentDialog;
 use rspice_results_ui::document_dialogs::compare::CompareDraft;
 
 use super::*;
-use crate::results::visualization_document::{
-    DocumentEdit, PaneDataBinding, ResultDocumentTracking, ResultDocumentTrackingMode,
-};
+use crate::results::visualization_document::{DocumentEdit, FollowedAnalysis, PaneDataBinding};
 use crate::state::{
     AnalysisResult, AnalysisType, RetainedTrace, SimulationRunLifecycle, SimulationRunProvenance,
 };
@@ -134,11 +132,6 @@ fn refresh_onto(state: &mut ResultsTestHost, document_id: ResultDocumentId, newe
     )
     .expect("reference");
     let analysis_id = create_document::source_analysis_identity(newer, &newer.analyses[0]);
-    let tracking = ResultDocumentTracking::for_plan(
-        ResultDocumentTrackingMode::Latest,
-        crate::product::SimulationPlanId::new(),
-        analysis_id,
-    );
     state
         .model
         .workspace
@@ -146,14 +139,13 @@ fn refresh_onto(state: &mut ResultsTestHost, document_id: ResultDocumentId, newe
         .transact_visualization_document(
             document_id,
             document.revision(),
-            vec![
-                DocumentEdit::SetTracking(tracking),
-                DocumentEdit::RetargetTrackedDataset {
-                    previous: previous.dataset,
-                    next,
-                    analysis_id,
-                },
-            ],
+            vec![DocumentEdit::FollowRun {
+                next,
+                analyses: vec![FollowedAnalysis {
+                    read: previous,
+                    next: analysis_id,
+                }],
+            }],
         )
         .expect("the document advances onto the newer run");
 }

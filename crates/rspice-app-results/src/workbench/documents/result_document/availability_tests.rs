@@ -2,10 +2,9 @@
 //! the Results workspace.
 
 use super::*;
-use crate::product::{ContentDigest, ObjectRevision};
 use crate::state::{
-    AnalysisResult, AnalysisResultPayload, AnalysisResultProvenance, AnalysisResultSourceDomain,
-    AnalysisType, RetainedTrace, SensitivityResultMode, SensitivityResultRow, SimulationRun,
+    AnalysisResult, AnalysisResultPayload, AnalysisType, RetainedTrace, SensitivityResultMode,
+    SensitivityResultRow, SimulationRun,
 };
 use crate::workbench::documents::result_document::test_fixtures::{
     events_analysis, optimization_analysis,
@@ -62,36 +61,6 @@ fn drawing_a_frame_puts_the_shown_runs_tab_in_front_and_never_changes_the_run() 
         sessions.active_document(sessions.current(), Workspace::Results),
         Some(&WorkspaceDocumentId::ResultDataset(shown_dataset))
     );
-}
-
-#[test]
-fn authored_source_matching_accepts_a_distinct_expanded_execution_identity() {
-    let authored_source_id = AnalysisInstanceId::new();
-    let expanded_execution_id = AnalysisInstanceId::new();
-    let analysis = AnalysisResult::new(1, AnalysisType::Transient, "PVT-expanded TRAN")
-        .with_provenance(
-            AnalysisResultProvenance::new_with_authored_source_domain(
-                AnalysisResultSourceDomain::SimulationPlan,
-                expanded_execution_id,
-                authored_source_id,
-                ObjectRevision::INITIAL,
-                ContentDigest::from_bytes([0x57; 32]),
-                Vec::new(),
-            )
-            .expect("expanded provenance is valid"),
-        );
-
-    assert_ne!(
-        analysis
-            .provenance()
-            .expect("provenance")
-            .source_instance_id(),
-        authored_source_id
-    );
-    assert!(analysis_matches_authored_source(
-        &analysis,
-        authored_source_id
-    ));
 }
 
 #[test]

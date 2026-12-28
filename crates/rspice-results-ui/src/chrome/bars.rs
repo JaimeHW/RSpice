@@ -48,18 +48,18 @@ pub enum DocumentBarSource<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DocumentStanding<'a> {
     pub tracking: DocumentTracking,
+    /// Whether the run it shows was solved before the circuit, the test or a
+    /// model changed.
+    pub historical: bool,
     pub archive: DocumentArchive<'a>,
 }
 
 /// Which run a saved document reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DocumentTracking {
-    /// It names no plan and analysis to follow, so it says nothing.
+    /// It names no test to follow, so it says nothing.
     Untracked,
-    /// No completed run of the current design and netlist matches what it
-    /// shows.
-    Historical,
-    /// It follows the newest run of its plan and analysis.
+    /// It follows the newest run of its test.
     Latest,
     /// It keeps the run it shows, whatever runs after it.
     Pinned,
@@ -133,6 +133,16 @@ fn document_actions(
         ui.add_space(DOCUMENT_ACTION_GAP);
         actions.archive = archive_control(ui, standing.archive);
         actions.switch_tracking = tracking_control(ui, standing.tracking);
+        if standing.historical {
+            state_badge(
+                ui,
+                WorkbenchIcon::History,
+                "Historical",
+                "The circuit, the test or a model has changed since the run this document \
+                 shows. Run the test again for results of the design as it is now.",
+                Tokens::get(ui.ctx()).color.warn,
+            );
+        }
     }
     actions
 }
@@ -284,28 +294,17 @@ fn archive_control(ui: &mut Ui, archive: DocumentArchive<'_>) -> bool {
     }
 }
 
-/// Which run the document reads: Latest or Pinned, which a press switches,
-/// or Historical, which only says so. True when the reader switched it.
+/// Which run the document reads: Latest or Pinned, which a press switches.
+/// True when the reader switched it.
 fn tracking_control(ui: &mut Ui, tracking: DocumentTracking) -> bool {
     match tracking {
         DocumentTracking::Untracked => false,
-        DocumentTracking::Historical => {
-            state_badge(
-                ui,
-                WorkbenchIcon::History,
-                "Historical",
-                "This document still shows the results it was made from, but no completed \
-                 run matches the current design and its netlist.",
-                Tokens::get(ui.ctx()).color.warn,
-            );
-            false
-        }
         DocumentTracking::Latest => bar_command(
             ui,
             "Latest",
             Ok(
-                "Tracking latest: this document follows the newest run of its test and \
-                analysis. Press to pin it to the run it shows.",
+                "This document follows the newest run of its test. Press to pin it to the \
+                run it shows.",
             ),
         ),
         DocumentTracking::Pinned => bar_command(

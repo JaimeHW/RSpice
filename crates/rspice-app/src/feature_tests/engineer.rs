@@ -871,6 +871,12 @@ impl Engineer {
 
     /// Run, and the new run once it has ended.
     pub(super) fn run(&mut self) -> SimulationRun {
+        self.run_with(|_| ())
+    }
+
+    /// Run, do `meanwhile` to the app once the run is going, and the new run
+    /// once it has ended.
+    pub(super) fn run_with(&mut self, meanwhile: impl FnOnce(&mut RSpiceApp)) -> SimulationRun {
         let earlier = self
             .replay
             .app
@@ -883,15 +889,23 @@ impl Engineer {
             .map(|run| run.run_id);
         self.key(Key::F5, Modifiers::NONE);
         let started = Instant::now();
+        let mut meanwhile = Some(meanwhile);
         loop {
             self.step(Vec::new());
             let runs = &self.replay.app.state.model.simulation.retained.runs;
-            if let Some(run) = runs.first()
-                && Some(run.run_id) != earlier
-                && !matches!(
+            let new = runs.first().filter(|run| Some(run.run_id) != earlier);
+            let going = new.is_some_and(|run| {
+                matches!(
                     run.lifecycle,
                     SimulationRunLifecycle::Preparing | SimulationRunLifecycle::Running
                 )
+            });
+            if going && let Some(meanwhile) = meanwhile.take() {
+                meanwhile(&mut self.replay.app);
+                continue;
+            }
+            if let Some(run) = new
+                && !going
             {
                 assert_eq!(
                     run.lifecycle,

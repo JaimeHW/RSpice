@@ -1,5 +1,5 @@
-//! Tests for the context toolbar: run currentness, the run control and the
-//! design toolbars the shell chooses.
+//! Tests for the context toolbar: the run control and the design toolbars the
+//! shell chooses.
 
 use crate::workbench::RSpiceApp;
 use egui::Vec2;
@@ -7,144 +7,11 @@ use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_design::workbench::design::toolbar::{
     SCHEMATIC_TOOLBAR, STIMULUS_TOOLBAR, SYMBOL_TOOLBAR, design_toolbar_command_selected,
 };
-use rspice_app_results::workbench::chrome::toolbar::results::{
-    results_document_is_historical, run_has_current_success_authority,
-};
-use rspice_app_state::product::{
-    AnalysisInstanceId, ContentDigest, ObjectRevision, SimulationPlanId,
-};
-use rspice_app_state::state::{
-    AnalysisResultSourceDomain, ComponentType, PreparedRunReceipt, PreparedRunTaskReceipt,
-    PreparedSourceCheckReceipt, SimulationRun, SimulationRunLifecycle, SimulationRunProvenance,
-    Tool,
-};
-use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_state::state::{ComponentType, Tool};
 use rspice_app_workbench::workbench::chrome::toolbar::*;
 use rspice_app_workbench::workbench::layout::LayoutSpec;
 use rspice_app_workbench::workbench::state::workbench_session::WorkbenchSession;
 use rspice_ui_kit::raster::HeadlessContext as _;
-
-fn digest(byte: u8) -> ContentDigest {
-    ContentDigest::from_bytes([byte; 32])
-}
-
-fn completed_prepared_run(
-    project_revision: ObjectRevision,
-    source_digest: ContentDigest,
-) -> SimulationRun {
-    let task = PreparedRunTaskReceipt::new(
-        AnalysisInstanceId::new(),
-        ObjectRevision::INITIAL,
-        Vec::new(),
-        5,
-        digest(0x64),
-    )
-    .expect("task receipt");
-    let receipt = PreparedRunReceipt::new(rspice_app_state::state::PreparedRunReceiptInput {
-        source_domain: AnalysisResultSourceDomain::SimulationPlan,
-        simulation_plan_id: Some(SimulationPlanId::new()),
-        project_revision,
-        prepared_snapshot_digest: digest(0x61),
-        source_content_digest: source_digest,
-        source_check_receipt: PreparedSourceCheckReceipt::SchematicDrc(digest(0x63)),
-        project_model_sources: Vec::new(),
-        specifications: Vec::new(),
-        specification_policy: rspice_results::specification::PreparedSpecificationPolicy::default(),
-        tasks: vec![task],
-    })
-    .expect("run receipt");
-    let mut run = SimulationRun::new(1);
-    run.restore_provenance(SimulationRunProvenance::Prepared(Box::new(receipt)))
-        .expect("run provenance");
-    run.mark_running().expect("running lifecycle");
-    run.finish_lifecycle(SimulationRunLifecycle::Completed)
-        .expect("completed lifecycle");
-    run
-}
-
-#[test]
-fn toolbar_currentness_rejects_stale_failed_and_nonterminal_runs() {
-    let revision = ObjectRevision::INITIAL;
-    let source = digest(0x72);
-    let mut run = completed_prepared_run(revision, source);
-
-    assert!(run_has_current_success_authority(
-        &run,
-        revision,
-        Some(source)
-    ));
-    assert!(!run_has_current_success_authority(
-        &run,
-        ObjectRevision::new(revision.get() + 1).expect("next revision"),
-        Some(source)
-    ));
-    assert!(!run_has_current_success_authority(
-        &run,
-        revision,
-        Some(digest(0x73))
-    ));
-    assert!(!run_has_current_success_authority(&run, revision, None));
-
-    run.success = false;
-    assert!(!run_has_current_success_authority(
-        &run,
-        revision,
-        Some(source)
-    ));
-    run.success = true;
-    run.lifecycle = SimulationRunLifecycle::Running;
-    assert!(!run_has_current_success_authority(
-        &run,
-        revision,
-        Some(source)
-    ));
-}
-
-#[test]
-fn running_dataset_is_never_presented_as_current() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.workspace = Workspace::Results;
-    let source = "R1 1 0 1k\n";
-    let source_digest = rspice_app_state::state::content_digest(source);
-    let generation_input = digest(0x81);
-    app.state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set(source.to_owned());
-    app.state.model.netlist_artifacts.generated_input_digest = Some(generation_input);
-    app.state
-        .model
-        .netlist_artifacts
-        .current_generation_input_digest = Some(generation_input);
-    let revision = app.state.model.workspace.content.project.revision();
-    let run = completed_prepared_run(revision, source_digest);
-    let dataset_id = run.dataset_id;
-    app.state.model.simulation.retained.runs = vec![run].into();
-    app.state.workbench.documents.activate(
-        rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId::ResultDataset(dataset_id),
-    );
-
-    assert!(!results_document_is_historical(app.state.results_reads()));
-    app.state.model.simulation.retained.runs[0].lifecycle = SimulationRunLifecycle::Running;
-    assert!(results_document_is_historical(app.state.results_reads()));
-}
-
-#[test]
-fn missing_current_generated_source_never_authenticates_a_retained_dataset() {
-    let mut app = RSpiceApp::test_instance();
-    app.state.workbench.workspace = Workspace::Results;
-    let revision = app.state.model.workspace.content.project.revision();
-    let run = completed_prepared_run(revision, digest(0x83));
-    let dataset_id = run.dataset_id;
-    app.state.model.simulation.retained.runs = vec![run].into();
-    app.state.workbench.documents.activate(
-        rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId::ResultDataset(dataset_id),
-    );
-
-    assert!(results_document_is_historical(app.state.results_reads()));
-}
 
 /// Run says Run through a run and its cancellation; Stop stands beside it
 /// while there is something to stop, and says Stopping… once asked.

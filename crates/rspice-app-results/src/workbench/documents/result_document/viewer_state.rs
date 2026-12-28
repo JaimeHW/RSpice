@@ -558,29 +558,6 @@ impl ResultsState {
         self.retained_history_revision = Some(revision);
     }
 
-    /// The standing reason one document's Latest retarget onto this exact
-    /// candidate was refused, if it already was.
-    pub fn latest_retarget_failure(
-        &self,
-        document_id: crate::product::ResultDocumentId,
-        candidate: DatasetId,
-    ) -> Option<&str> {
-        self.latest_retarget_failures
-            .get(&document_id)
-            .filter(|(failed, _)| *failed == candidate)
-            .map(|(_, reason)| reason.as_str())
-    }
-
-    pub(crate) fn record_latest_retarget_failure(
-        &mut self,
-        document_id: crate::product::ResultDocumentId,
-        candidate: DatasetId,
-        reason: String,
-    ) {
-        self.latest_retarget_failures
-            .insert(document_id, (candidate, reason));
-    }
-
     /// Why the archived run behind `binding` could not be restored, if it
     /// already could not.
     pub(crate) fn archive_restore_failure(
@@ -598,13 +575,6 @@ impl ResultsState {
         reason: String,
     ) {
         self.archive_restore_failures.insert(binding, reason);
-    }
-
-    pub(crate) fn clear_latest_retarget_failure(
-        &mut self,
-        document_id: crate::product::ResultDocumentId,
-    ) {
-        self.latest_retarget_failures.remove(&document_id);
     }
 
     /// Restore a strip addressed by the current run's transient ordinal.

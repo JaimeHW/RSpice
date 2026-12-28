@@ -867,12 +867,11 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
     use egui::accesskit::Role;
 
     // What only a document draws: the stage's bar offers to add a pane over
-    // it, and names the document's state. No plan produced this run, so the
-    // state reads Historical, a statement and not a button. The strip offers
-    // a new document over either.
+    // it. No test made this run, so the bar claims nothing of a newer run or
+    // a changed design. The strip offers a new document over either.
     const CREATE: &str = "New result document\u{2026}";
     const DOCUMENT_STAGE: &str = "Add a pane to this result document";
-    const DOCUMENT_STATE: &str = "Historical";
+    const DOCUMENT_STATES: [&str; 3] = ["Latest", "Pinned", "Historical"];
 
     let mut window = ResultsWindow::new();
     let run = window.run_name();
@@ -882,7 +881,6 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
         "the strip offers no new document"
     );
     assert!(!drawn(&nodes, Role::Button, DOCUMENT_STAGE));
-    assert!(!stated(&nodes, DOCUMENT_STATE));
     assert_eq!(
         strip_tabs::labels(&nodes),
         [run.clone()],
@@ -895,14 +893,12 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
         drawn(&nodes, Role::Button, DOCUMENT_STAGE),
         "the stage draws the created document"
     );
-    assert!(
-        stated(&nodes, DOCUMENT_STATE),
-        "the document's bar does not name its state"
-    );
-    assert!(
-        !drawn(&nodes, Role::Button, DOCUMENT_STATE),
-        "the document's state reads as a button"
-    );
+    for state in DOCUMENT_STATES {
+        assert!(
+            !stated(&nodes, state) && !drawn(&nodes, Role::Button, state),
+            "the document's bar claims {state} of a run no test made"
+        );
+    }
     let tabs = strip_tabs::tabs(&nodes);
     assert_eq!(
         strip_tabs::labels(&nodes),
@@ -925,10 +921,6 @@ fn a_created_document_is_drawn_under_a_tab_of_its_own() {
     assert!(
         !drawn(&nodes, Role::Button, DOCUMENT_STAGE),
         "the stage keeps the document over the run"
-    );
-    assert!(
-        !stated(&nodes, DOCUMENT_STATE),
-        "the run's tab names the document's state"
     );
     let tabs = strip_tabs::tabs(&nodes);
     assert!(tabs[0].selected && !tabs[1].selected);

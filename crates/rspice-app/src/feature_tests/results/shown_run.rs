@@ -1,8 +1,12 @@
-//! The run every page shows, after a run is made on another page.
+//! The run every page shows, after a run is made on another page, and the
+//! run a saved document shows after its test ran again.
 
 use egui::accesskit::Role;
-use rspice_app_state::state::{Point, SimulationRun};
+use rspice_app_results::workbench::documents::result_document::working_view;
+use rspice_app_state::product::{DatasetId, ResultDocumentId};
+use rspice_app_state::state::{ComponentType, Point, SimulationRun};
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::chrome::document_bar::activate_document_by_id;
 use rspice_app_workbench::workbench::state::workbench_session::{ConsolePage, WorkspaceDocumentId};
 
 use crate::feature_tests::engineer::{Engineer, output_value};
@@ -84,4 +88,74 @@ fn a_run_from_the_drawing_shows_everywhere_after_results_was_opened() {
         sessions.active_document(sessions.current(), Workspace::Results),
         Some(&WorkspaceDocumentId::ResultDataset(second.dataset_id))
     );
+}
+
+/// The one run every pane of the saved document `document_id` reads.
+fn document_run(e: &Engineer, document_id: ResultDocumentId) -> Option<DatasetId> {
+    let content = &e.replay.app.state.model.workspace.content;
+    let mut read = content
+        .visualization_document(document_id)
+        .expect("the project keeps the document")
+        .panes()
+        .iter()
+        .map(|pane| pane.binding.expect("a pane reads a run").dataset.dataset_id);
+    let run = read.next();
+    assert!(read.all(|other| Some(other) == run));
+    run
+}
+
+/// Whether the bar over the document says `state` of it.
+fn bar_says(e: &mut Engineer, state: &str) -> bool {
+    let shown = e.step(Vec::new());
+    shown
+        .iter()
+        .any(|control| control.label == state || control.value == state)
+}
+
+/// A view saved as a document stays on Latest: it moves to each new run of
+/// its test. The design edited while a run was going, the document moves to
+/// that run too, and says that the design has changed since.
+#[test]
+fn a_saved_document_follows_its_test_and_says_when_the_design_changed() {
+    let mut engineer = Engineer::new_project("followed");
+    let e = &mut engineer;
+    divider(e);
+    e.top_sheet();
+    let first = e.run();
+    e.replay.app.state.workbench.activate(Workspace::Results);
+    e.step(Vec::new());
+    let state = &mut e.replay.app.state;
+    let view = working_view::view_of_run(state.results_reads(), first.dataset_id)
+        .expect("the run has a view");
+    let document = working_view::save_as_document(&mut state.results_parts(), view, "Review")
+        .expect("the view is saved");
+    assert!(activate_document_by_id(
+        state,
+        &WorkspaceDocumentId::VisualizationDocument(document)
+    ));
+    assert!(bar_says(e, "Latest"));
+    assert!(!bar_says(e, "Historical"));
+    assert_eq!(document_run(e, document), Some(first.dataset_id));
+
+    let second = e.run();
+    e.step(Vec::new());
+    assert_eq!(document_run(e, document), Some(second.dataset_id));
+    assert!(bar_says(e, "Latest"));
+    assert!(!bar_says(e, "Historical"));
+
+    let mut edited = false;
+    let third = e.run_with(|app| {
+        edited = true;
+        let drawn = app.state.model.schematic.document_mut_for_test();
+        let mut parts = drawn.components.iter_mut();
+        parts
+            .find(|part| part.kind == ComponentType::Resistor)
+            .expect("the divider holds a resistor")
+            .value = "2k".to_owned();
+    });
+    assert!(edited, "the design was edited before the run ended");
+    e.step(Vec::new());
+    assert_eq!(document_run(e, document), Some(third.dataset_id));
+    assert!(bar_says(e, "Latest"));
+    assert!(bar_says(e, "Historical"));
 }

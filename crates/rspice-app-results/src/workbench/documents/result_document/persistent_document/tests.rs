@@ -1,9 +1,8 @@
-//! Lifecycle, projection, marker-ownership and Latest-tracking tests for
-//! the project-owned Results document projection.
+//! Lifecycle, projection and marker-ownership tests for the project-owned
+//! Results document projection.
 
 use super::*;
-use crate::state::{AnalysisResultProvenance, AnalysisResultSourceDomain, SimulationRunLifecycle};
-use crate::workbench::documents::result_document::test_fixtures::{completed_prepared_run, digest};
+use crate::workbench::documents::result_document::test_fixtures::digest;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 
 // -----------------------------------------------------------------
@@ -21,87 +20,6 @@ use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 // -----------------------------------------------------------------
 // Links across panes
 // -----------------------------------------------------------------
-
-// -----------------------------------------------------------------
-// Latest tracking
-// -----------------------------------------------------------------
-
-#[test]
-fn latest_candidate_requires_completed_success_and_current_project_source_authority() {
-    let plan_id = SimulationPlanId::new();
-    let revision = ObjectRevision::INITIAL;
-    let source = digest(0x52);
-    let mut run = completed_prepared_run(plan_id, revision, source);
-
-    assert!(run_matches_current_authority(
-        &run,
-        plan_id,
-        revision,
-        Some(source)
-    ));
-    assert!(!run_matches_current_authority(
-        &run,
-        plan_id,
-        ObjectRevision::new(revision.get() + 1).expect("next revision"),
-        Some(source)
-    ));
-    assert!(!run_matches_current_authority(
-        &run,
-        plan_id,
-        revision,
-        Some(digest(0x53))
-    ));
-    assert!(!run_matches_current_authority(
-        &run, plan_id, revision, None
-    ));
-
-    run.success = false;
-    assert!(!run_matches_current_authority(
-        &run,
-        plan_id,
-        revision,
-        Some(source)
-    ));
-    run.success = true;
-    run.lifecycle = SimulationRunLifecycle::Running;
-    assert!(!run_matches_current_authority(
-        &run,
-        plan_id,
-        revision,
-        Some(source)
-    ));
-}
-
-#[test]
-fn latest_authored_analysis_uses_the_final_expanded_execution_identity() {
-    let authored = AnalysisInstanceId::new();
-    let first_execution = AnalysisInstanceId::new();
-    let final_execution = AnalysisInstanceId::new();
-    let mut run = SimulationRun::new(1);
-    for (label, execution) in [
-        ("PVT point 1/2", first_execution),
-        ("PVT point 2/2", final_execution),
-    ] {
-        run.add_analysis(
-            AnalysisResult::new(1, AnalysisType::Transient, label).with_provenance(
-                AnalysisResultProvenance::new_with_authored_source_domain(
-                    AnalysisResultSourceDomain::SimulationPlan,
-                    execution,
-                    authored,
-                    ObjectRevision::INITIAL,
-                    digest(0x61),
-                    Vec::new(),
-                )
-                .expect("expanded analysis provenance"),
-            ),
-        );
-    }
-
-    let selected = latest_successful_authored_analysis(&run, authored)
-        .expect("the authored analysis has expanded results");
-    assert_eq!(selected.label, "PVT point 2/2");
-    assert_eq!(analysis_identity(&run, selected), final_execution);
-}
 
 #[test]
 fn exact_renderer_mapping_exposes_only_implemented_catalog_viewers() {

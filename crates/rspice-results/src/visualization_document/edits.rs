@@ -88,6 +88,14 @@ pub struct AnalysisRepoint {
     pub next: AnalysisInstanceId,
 }
 
+/// An analysis a document reads, and the analysis of a newer run that
+/// answers to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FollowedAnalysis {
+    pub read: PaneDataBinding,
+    pub next: AnalysisInstanceId,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DocumentEdit {
     SetTracking(ResultDocumentTracking),
@@ -97,15 +105,6 @@ pub enum DocumentEdit {
     /// run. Projections may share a run-level [`DatasetBinding`], but their
     /// rows remain disjoint through the stable `analysis-id` coordinate.
     MergeDatasetProjection(SourceDataset),
-    /// Attach a newer immutable source snapshot and move presentation
-    /// entities that currently consume `previous` to it. The prior snapshot
-    /// remains attached so comparison receipts and review evidence stay
-    /// reproducible.
-    RetargetTrackedDataset {
-        previous: DatasetBinding,
-        next: SourceDataset,
-        analysis_id: AnalysisInstanceId,
-    },
     /// Embed the referenced run's own record so the document stands alone.
     ArchiveDataset {
         binding: DatasetBinding,
@@ -123,15 +122,15 @@ pub enum DocumentEdit {
         title: String,
     },
     AddComposedPage(NewPage),
-    /// Read `next`, a newer run, in place of the run each pane reads: a view
+    /// Read `next`, a newer run, in place of the runs the document reads: one
     /// following its plan or its deck. `analyses` names the analysis of
-    /// `next` that answers to each one the panes read. A trace whose signal
-    /// `next` lacks stays, marked missing; a pane whose analysis has no answer
+    /// `next` that answers to each one that moves. A trace whose signal
+    /// `next` lacks stays, marked missing; a pane whose analysis is not named
     /// stays on its run. The document holds `next` even when no
     /// pane moves onto it, so a pane added later in the edit can read it.
     FollowRun {
         next: SourceDataset,
-        analyses: Vec<AnalysisRepoint>,
+        analyses: Vec<FollowedAnalysis>,
     },
     AddPane {
         page_id: PageId,

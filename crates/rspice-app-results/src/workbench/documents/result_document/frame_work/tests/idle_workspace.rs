@@ -1,40 +1,28 @@
-//! The workspace around the sheet on idle frames: a Latest document deciding
-//! which run it follows, and the toolbar deciding whether it is historical.
-//! Neither digests the netlist or a run again until one of them changes.
+//! The workspace around the sheet on idle frames: a document on Latest
+//! deciding which run it follows, and its bar whether the design changed
+//! since. Neither digests a run or reads its samples again.
 
 use rspice_results::waveform::column_work::ColumnWork;
 use rspice_ui_kit::raster::HeadlessContext as _;
 
-use super::super::super::{ResultsTestHost, create_document, persistent_document};
+use super::super::super::{
+    ResultsTestHost, create_document, document_standing_facts, persistent_document,
+};
 use super::super::{DatasetWalk, WorkCounts};
 use crate::product::{AnalysisInstanceId, ObjectRevision, ResultDocumentId, SimulationPlanId};
 use crate::results::visualization_document::{
     DocumentEdit, ResultDocumentTracking, ResultDocumentTrackingMode,
 };
 use crate::state::{AnalysisResult, AnalysisResultProvenance, AnalysisType, RetainedTrace};
-use crate::workbench::chrome::toolbar::results::results_document_is_historical;
 use crate::workbench::documents::result_document::test_fixtures::{completed_prepared_run, digest};
 
-/// Make `state` a Latest document's world: a netlist generated from the
-/// current design, and one completed run of it holding `analysis`. Returns the
-/// document, which follows the newest run of that analysis.
+/// One completed run of a test in `state`, holding `analysis`, and a document
+/// over it that follows the test.
 fn latest_document(state: &mut ResultsTestHost, analysis: AnalysisResult) -> ResultDocumentId {
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("* latest\nV1 out 0 1\n.end\n".to_owned());
-    let netlist = &mut state.model.netlist_artifacts;
-    netlist.generation_refusal = None;
-    netlist.generated_input_digest = Some(digest(0x60));
-    netlist.current_generation_input_digest = Some(digest(0x60));
-    let source = persistent_document::current_result_source_digest(state.results_reads())
-        .expect("the netlist is generated from the current design");
     let plan_id = SimulationPlanId::new();
     let analysis_id = AnalysisInstanceId::new();
     let project_revision = state.model.workspace.content.project.revision();
-    let mut run = completed_prepared_run(plan_id, project_revision, source);
+    let mut run = completed_prepared_run(plan_id, project_revision, digest(0x52));
     run.add_analysis(
         analysis.with_provenance(
             AnalysisResultProvenance::new(
@@ -71,7 +59,6 @@ fn latest_document(state: &mut ResultsTestHost, analysis: AnalysisResult) -> Res
             vec![DocumentEdit::SetTracking(ResultDocumentTracking::for_plan(
                 ResultDocumentTrackingMode::Latest,
                 plan_id,
-                analysis_id,
             ))],
         )
         .expect("the document follows the latest run");
@@ -86,7 +73,7 @@ fn transient(points: usize) -> AnalysisResult {
         .with_waveforms(vec![RetainedTrace::new("V(out)", x, y, "#fff")])
 }
 
-/// Ask what a Latest document and the toolbar ask on each frame.
+/// Ask what a document on Latest and its bar ask on each frame.
 fn ask(state: &mut ResultsTestHost, document_id: ResultDocumentId) {
     let binding =
         persistent_document::refresh_latest_binding(&mut state.results_parts(), document_id);
@@ -94,11 +81,11 @@ fn ask(state: &mut ResultsTestHost, document_id: ResultDocumentId) {
         !matches!(binding, persistent_document::LatestBinding::Missing(_)),
         "the document is kept"
     );
-    let _ = results_document_is_historical(state.results_reads());
+    let _ = document_standing_facts(state.results_reads());
 }
 
 #[test]
-fn latest_tracking_digests_its_netlist_and_runs_once_per_change() {
+fn a_document_that_follows_its_test_reads_no_samples_on_an_idle_frame() {
     let mut state = ResultsTestHost::default();
     let document_id = latest_document(&mut state, transient(20_000));
     assert!(matches!(
@@ -119,28 +106,9 @@ fn latest_tracking_digests_its_netlist_and_runs_once_per_change() {
         work.nonzero()
     );
     assert_eq!(
-        work.get(DatasetWalk::NetlistDigest),
-        0,
-        "{:?}",
-        work.nonzero()
-    );
-    assert_eq!(
         columns.memory_views, 0,
         "no frame reads the run's samples to decide which run is the latest"
     );
-
-    // An edit to the netlist is digested once, however often it is asked.
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .edit(|text| text.push_str("* edited\n"));
-    let work = WorkCounts::reset();
-    for _ in 0..3 {
-        ask(&mut state, document_id);
-    }
-    assert_eq!(work.since().get(DatasetWalk::NetlistDigest), 1);
 }
 
 /// The measurement form is drawn on every frame it is open. Its preview
@@ -283,7 +251,7 @@ fn workspace_frame(
                     &mut run_details,
                 );
                 let _ = compare_availability(state.results_reads());
-                let _ = results_document_is_historical(state.results_reads());
+                let _ = document_standing_facts(state.results_reads());
                 persistent_document::show(
                     &mut child(ui, sheet),
                     &mut state.results_parts(),

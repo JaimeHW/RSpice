@@ -66,15 +66,16 @@ fn arranged(document: &VisualizationDocument, pane_id: PaneId) -> Vec<Strip> {
 
 /// Follow `next`, a plan's next run: each analysis it solved answers to the
 /// one of the same identity.
-fn follow(next: SourceDataset) -> DocumentEdit {
-    let analyses = next
-        .run_source()
-        .expect("a run reference")
-        .analyses()
+fn follow(document: &VisualizationDocument, next: SourceDataset) -> DocumentEdit {
+    let solved = next.run_source().expect("a run reference");
+    let analyses = document
+        .panes()
         .iter()
-        .map(|analysis| AnalysisRepoint {
-            previous: analysis.id(),
-            next: analysis.id(),
+        .filter_map(|pane| pane.binding)
+        .filter(|read| solved.analysis(read.analysis_id).is_some())
+        .map(|read| FollowedAnalysis {
+            read,
+            next: read.analysis_id,
         })
         .collect();
     DocumentEdit::FollowRun { next, analyses }
@@ -124,6 +125,7 @@ fn a_panes_strips_survive_a_rerun_a_save_and_a_copy() {
         .transact(
             document.revision(),
             vec![follow(
+                &document,
                 SourceDataset::run_reference(
                     DatasetBinding::new(DatasetId::new(), ContentDigest::from_bytes([2; 32])),
                     "Run",

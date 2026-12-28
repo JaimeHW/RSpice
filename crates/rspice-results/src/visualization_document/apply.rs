@@ -670,11 +670,6 @@ impl VisualizationDocument {
                 next,
                 analyses,
             } => self.repoint_dataset(previous, next, &analyses),
-            DocumentEdit::RetargetTrackedDataset {
-                previous,
-                next,
-                analysis_id,
-            } => self.retarget_tracked_dataset(previous, next, analysis_id),
             DocumentEdit::AddPage { title } => {
                 let id = self.create_page(NewPage {
                     title,
@@ -1494,41 +1489,6 @@ impl VisualizationDocument {
         merged.rows.extend(projection.rows);
         merged.validate()?;
         self.datasets.splice(index..index + 1, vec![merged]);
-        Ok(())
-    }
-
-    fn retarget_tracked_dataset(
-        &mut self,
-        previous: DatasetBinding,
-        next: SourceDataset,
-        analysis_id: AnalysisInstanceId,
-    ) -> Result<(), VisualizationError> {
-        if self.tracking.mode != ResultDocumentTrackingMode::Latest {
-            return Err(VisualizationError::InvalidValue {
-                field: "visualization-document.tracking",
-                message: "only a latest-bound document may advance to a newer dataset".to_owned(),
-            });
-        }
-        self.dataset_for_binding(previous)?;
-        let next_binding = next.binding();
-        if next_binding == previous {
-            return Err(VisualizationError::InvalidValue {
-                field: "visualization-document.datasets",
-                message: "the replacement run is the run already shown".to_owned(),
-            });
-        }
-        self.attach_dataset(next)?;
-        self.rebind_consumers(
-            previous,
-            next_binding,
-            |_| Some(analysis_id),
-            "newer tracked",
-            RebindMode::KeepMissing,
-        )?;
-        // Nothing reads the run left behind once its panes and traces have
-        // moved, so it goes as it does on a re-point: a document that follows
-        // the latest run holds one run, not one per run it has ever followed.
-        self.drop_unreferenced_dataset(previous);
         Ok(())
     }
 

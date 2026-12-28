@@ -767,7 +767,7 @@ fn a_browser_pick_over_a_document_brings_the_run_tab_forward() {
 }
 
 /// A run made while a saved document is in front leaves the document there,
-/// on its own run, and is the one the run's tab names and shows.
+/// which moves to it, and is the one the run's tab names and shows.
 #[test]
 fn a_run_made_behind_a_document_is_the_one_its_run_tab_shows() {
     let mut desk = Desk::new(session_with_a_run());
@@ -785,7 +785,7 @@ fn a_run_made_behind_a_document_is_the_one_its_run_tab_shows() {
     let second = newest_first(&desk.app.state)[0];
     assert_ne!(second, first);
     assert_eq!(desk.shown_document(), Some(saved));
-    assert_eq!(desk.shown(), Some(first), "the document reads its own run");
+    assert_eq!(desk.shown(), Some(second), "the document follows its test");
     let name = desk.name_of(second);
     assert_eq!(strip_tabs::labels(&desk.nodes()), [name.as_str(), "Bias"]);
 

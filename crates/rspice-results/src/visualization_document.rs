@@ -1158,7 +1158,7 @@ const fn pane_kind_for_viewer_art(art: ViewerArt) -> PaneKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PaneDataBinding {
     pub analysis_id: AnalysisInstanceId,
     pub dataset: DatasetBinding,
@@ -2257,14 +2257,13 @@ pub enum ResultDocumentTrackingMode {
     Pinned,
 }
 
-/// Exact authority required to implement the Results toolbar's Latest/Pinned
-/// contract without ambiguous rebinding.
+/// Whether a document follows the runs of a test, and which test's: the
+/// analyses its panes read say what of a run it follows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResultDocumentTracking {
     pub mode: ResultDocumentTrackingMode,
     pub simulation_plan_id: Option<SimulationPlanId>,
-    pub authored_analysis_id: Option<AnalysisInstanceId>,
 }
 
 impl ResultDocumentTracking {
@@ -2273,7 +2272,6 @@ impl ResultDocumentTracking {
         Self {
             mode: ResultDocumentTrackingMode::Pinned,
             simulation_plan_id: None,
-            authored_analysis_id: None,
         }
     }
 
@@ -2281,12 +2279,10 @@ impl ResultDocumentTracking {
     pub const fn for_plan(
         mode: ResultDocumentTrackingMode,
         simulation_plan_id: SimulationPlanId,
-        authored_analysis_id: AnalysisInstanceId,
     ) -> Self {
         Self {
             mode,
             simulation_plan_id: Some(simulation_plan_id),
-            authored_analysis_id: Some(authored_analysis_id),
         }
     }
 
@@ -2302,22 +2298,13 @@ impl ResultDocumentTracking {
     /// Whether a document that is `view`, or a saved one, can keep this:
     /// only a deck's own view follows runs that no plan names.
     fn validate(self, view: Option<WorkingViewSource>) -> Result<(), VisualizationError> {
-        if self.simulation_plan_id.is_some() != self.authored_analysis_id.is_some() {
-            return Err(VisualizationError::InvalidValue {
-                field: "visualization-document.tracking",
-                message:
-                    "simulation plan and authored analysis identities must be present together"
-                        .to_owned(),
-            });
-        }
         if self.mode == ResultDocumentTrackingMode::Latest
             && self.simulation_plan_id.is_none()
             && !matches!(view, Some(WorkingViewSource::Deck { .. }))
         {
             return Err(VisualizationError::InvalidValue {
                 field: "visualization-document.tracking",
-                message: "latest tracking requires exact simulation-plan and analysis identities"
-                    .to_owned(),
+                message: "a document follows the runs of a test it names".to_owned(),
             });
         }
         Ok(())

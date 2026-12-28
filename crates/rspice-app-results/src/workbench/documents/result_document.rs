@@ -242,18 +242,6 @@ pub struct ExpressionWaveform {
     /// (`Run 2, linear`), when the expression reads one.
     pub(crate) reading: Option<String>,
 }
-/// Whether retained evidence belongs to the stable analysis authored in the
-/// simulation plan. Deterministically expanded executions (for example PVT
-/// points) have distinct execution identities and must still match their
-/// common authored analysis.
-pub(crate) fn analysis_matches_authored_source(
-    analysis: &AnalysisResult,
-    authored_source_id: AnalysisInstanceId,
-) -> bool {
-    analysis
-        .provenance()
-        .is_some_and(|provenance| provenance.authored_source_instance_id() == authored_source_id)
-}
 
 /// Resolve one typed Data Browser artifact to a durable, human-readable path.
 ///
@@ -1885,25 +1873,6 @@ pub(crate) fn retained_dataset_digest(
     )
 }
 
-/// The digest of the netlist text `content`, digested once per edit: the
-/// text it was taken of is kept, and only a different text is digested
-/// again.
-pub(crate) fn netlist_digest(
-    results: &ResultsState,
-    content: &str,
-) -> crate::product::ContentDigest {
-    let mut memo = results.netlist_digest.borrow_mut();
-    if let Some((text, digest)) = memo.as_ref()
-        && text == content
-    {
-        return *digest;
-    }
-    frame_work::note(frame_work::DatasetWalk::NetlistDigest);
-    let digest = crate::state::content_digest(content);
-    *memo = Some((content.to_owned(), digest));
-    digest
-}
-
 /// The window the reader has pinned on the active sheet, if any.
 ///
 /// A sheet's zoom lives in one of two places: keyed to the analysis, which is
@@ -2051,15 +2020,8 @@ pub struct ResultsState {
     /// reconciled against. Transient.
     retained_datasets: HashSet<DatasetId>,
     retained_history_revision: Option<crate::state::RunHistoryRevision>,
-    /// Why Latest tracking could not advance one document onto one candidate
-    /// dataset.
-    ///
-    /// Retargeting rebuilds the retained source dataset from the run, so a
-    /// refusal that is re-attempted every frame pays for that rebuild every
-    /// frame. Keyed by document and held against the exact candidate that was
-    /// refused, so a genuinely new run is still tried once. Transient.
-    latest_retarget_failures:
-        std::collections::HashMap<crate::product::ResultDocumentId, (DatasetId, String)>,
+    /// What each document on Latest was last followed from. Transient.
+    latest_followed: persistent_document::latest::LatestFollowed,
     /// Why an archived run could not be brought back from the document that
     /// holds it, keyed by the exact binding. Decoding an archive reads the
     /// whole run, so a refusal is not re-attempted every frame. Transient.
@@ -2187,8 +2149,6 @@ pub struct ResultsState {
     /// Source-aware structural verdicts per analysis and question;
     /// see [`analysis_answers_structural_gate`].
     structural_gates: RetainedMemo<(AnalysisPresentationKey, StructuralGate), bool>,
-    /// The netlist last digested and its digest; see [`netlist_digest`].
-    netlist_digest: std::cell::RefCell<Option<(String, crate::product::ContentDigest)>>,
     /// Whether Compare datasets has a baseline for a candidate analysis; see
     /// [`document_edit::compare::compare_available`].
     compare_availability: RetainedMemo<AnalysisPresentationKey, bool>,
@@ -3137,35 +3097,47 @@ pub(super) fn apply_document_actions(
     }
 }
 
-/// What the bar of the saved document in front says of it: which run it
-/// reads, and whether it can hold its runs' samples, for
+/// What the bar of the saved document in front says of it, for
 /// [`document_standing`] to name.
-pub(super) fn document_standing_facts(
-    state: ResultsReads<'_>,
-) -> (
-    chrome::bars::DocumentTracking,
-    Option<persistent_document::sources::ArchiveAvailability>,
-) {
-    let document = shown_saved_document(state);
-    let archive = document
-        .map(|document| persistent_document::sources::archive_availability(state, document));
-    let tracking = document.map_or(chrome::bars::DocumentTracking::Untracked, |document| {
-        document_tracking(state, document)
+pub(super) struct DocumentStandingFacts {
+    /// Which run it reads.
+    tracking: chrome::bars::DocumentTracking,
+    /// Whether that run was solved before the design changed.
+    historical: bool,
+    /// Whether it can hold its runs' samples; `None` with no document shown.
+    archive: Option<persistent_document::sources::ArchiveAvailability>,
+}
+
+pub(super) fn document_standing_facts(state: ResultsReads<'_>) -> DocumentStandingFacts {
+    let shown = shown_saved_document(state);
+    let document = shown.and_then(|document| {
+        state
+            .model
+            .workspace
+            .content
+            .visualization_document(document)
     });
-    (tracking, archive)
+    DocumentStandingFacts {
+        tracking: document.map_or(chrome::bars::DocumentTracking::Untracked, document_tracking),
+        historical: document.is_some_and(|document| {
+            persistent_document::latest::reads_a_changed_design(state, document)
+        }),
+        archive: shown
+            .map(|document| persistent_document::sources::archive_availability(state, document)),
+    }
 }
 
 /// The standing [`document_standing_facts`] read, as the document's bar
 /// takes it.
 pub(super) fn document_standing(
-    tracking: chrome::bars::DocumentTracking,
-    archive: Option<&persistent_document::sources::ArchiveAvailability>,
+    facts: &DocumentStandingFacts,
 ) -> chrome::bars::DocumentStanding<'_> {
     use chrome::bars::DocumentArchive;
     use persistent_document::sources::ArchiveAvailability;
     chrome::bars::DocumentStanding {
-        tracking,
-        archive: match archive {
+        tracking: facts.tracking,
+        historical: facts.historical,
+        archive: match &facts.archive {
             Some(ArchiveAvailability::Available) => DocumentArchive::Available,
             Some(ArchiveAvailability::Archived) => DocumentArchive::Archived,
             Some(ArchiveAvailability::Unavailable(reason)) => {
@@ -3184,41 +3156,23 @@ fn shown_saved_document(state: ResultsReads<'_>) -> Option<crate::product::Resul
     }
 }
 
-/// Which run the saved document `document` reads, as its bar says it:
-/// Historical when no completed run matches the current design, else Latest
-/// or Pinned. A migrated or imported document that names no plan and
-/// analysis cannot truthfully claim Latest, so its bar says nothing.
+/// Whether `document` follows its test or keeps the run it shows. One made
+/// over a run no test made follows nothing, so its bar says nothing.
 fn document_tracking(
-    state: ResultsReads<'_>,
-    document: crate::product::ResultDocumentId,
+    document: &crate::results::visualization_document::VisualizationDocument,
 ) -> chrome::bars::DocumentTracking {
     use crate::results::visualization_document::ResultDocumentTrackingMode;
     use chrome::bars::DocumentTracking;
-    if crate::workbench::chrome::toolbar::results::results_document_is_historical(state) {
-        return DocumentTracking::Historical;
-    }
-    let Some(tracking) = state
-        .model
-        .workspace
-        .content
-        .visualization_document(document)
-        .map(|document| document.tracking())
-    else {
-        return DocumentTracking::Untracked;
-    };
-    match (
-        tracking.simulation_plan_id,
-        tracking.authored_analysis_id,
-        tracking.mode,
-    ) {
-        (Some(_), Some(_), ResultDocumentTrackingMode::Pinned) => DocumentTracking::Pinned,
-        (Some(_), Some(_), _) => DocumentTracking::Latest,
-        _ => DocumentTracking::Untracked,
+    let tracking = document.tracking();
+    match (tracking.simulation_plan_id, tracking.mode) {
+        (None, _) => DocumentTracking::Untracked,
+        (Some(_), ResultDocumentTrackingMode::Pinned) => DocumentTracking::Pinned,
+        (Some(_), ResultDocumentTrackingMode::Latest) => DocumentTracking::Latest,
     }
 }
 
 /// Switch the saved document `document` between following the newest run
-/// of its plan and analysis and keeping the run it shows.
+/// of its test and keeping the run it shows.
 fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::ResultDocumentId) {
     use crate::results::visualization_document::{
         DocumentEdit, ResultDocumentTracking, ResultDocumentTrackingMode,
@@ -3232,9 +3186,7 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
     else {
         return;
     };
-    let (Some(plan_id), Some(analysis_id)) =
-        (tracking.simulation_plan_id, tracking.authored_analysis_id)
-    else {
+    let Some(plan_id) = tracking.simulation_plan_id else {
         return;
     };
     let pinned = tracking.mode == ResultDocumentTrackingMode::Pinned;
@@ -3243,7 +3195,7 @@ fn switch_tracking(state: &mut ResultsParts<'_>, document: crate::product::Resul
     } else {
         ResultDocumentTrackingMode::Pinned
     };
-    let next = ResultDocumentTracking::for_plan(next_mode, plan_id, analysis_id);
+    let next = ResultDocumentTracking::for_plan(next_mode, plan_id);
     match view_edits::apply(
         state,
         document,

@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::visualization_document::{
-    AnalysisRepoint, AxisOrientation, AxisScale, ColumnRole, CursorId, DocumentEdit, EntityRef,
+    AxisOrientation, AxisScale, ColumnRole, CursorId, DocumentEdit, EntityRef, FollowedAnalysis,
     NewAxis, NewTrace, PaneKind, ResultDocumentTracking, RunSourceAnalysis, SourceColumn,
     SourceDataset, SourceRow, TraceColor, TypedValue, ValueType, VisualizationDocument,
     WorkingPane, WorkingViewSource,
@@ -270,15 +270,15 @@ fn a_large_view_following_its_grown_run_draws_no_signal_otherwise() {
     const TRACES: usize = 100_000;
     let mut document = view(TRACES);
     let held = document.datasets()[0].binding();
-    let analysis = document.panes()[0]
-        .binding
-        .expect("the pane reads the run")
-        .analysis_id;
+    let read = document.panes()[0].binding.expect("the pane reads the run");
     let grown = DatasetBinding::new(held.dataset_id, ContentDigest::from_bytes([2; 32]));
     let next = SourceDataset::run_reference(
         grown,
         "Run",
-        vec![RunSourceAnalysis::new(analysis, AnalysisType::Transient)],
+        vec![RunSourceAnalysis::new(
+            read.analysis_id,
+            AnalysisType::Transient,
+        )],
     )
     .expect("a run reference");
     let generation = document.generation();
@@ -288,9 +288,9 @@ fn a_large_view_following_its_grown_run_draws_no_signal_otherwise() {
             document.revision(),
             vec![DocumentEdit::FollowRun {
                 next,
-                analyses: vec![AnalysisRepoint {
-                    previous: analysis,
-                    next: analysis,
+                analyses: vec![FollowedAnalysis {
+                    read,
+                    next: read.analysis_id,
                 }],
             }],
         )

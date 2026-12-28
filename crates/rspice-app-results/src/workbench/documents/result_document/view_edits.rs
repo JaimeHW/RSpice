@@ -162,7 +162,6 @@ fn is_reader_edit(edit: &DocumentEdit) -> bool {
         DocumentEdit::SetAxisRange { .. }
             | DocumentEdit::MoveCursor { .. }
             | DocumentEdit::AddCursor { .. }
-            | DocumentEdit::RetargetTrackedDataset { .. }
             | DocumentEdit::FollowRun { .. }
             | DocumentEdit::AddViewPane(_)
             | DocumentEdit::SetTracking(_)
@@ -174,8 +173,7 @@ fn is_reader_edit(edit: &DocumentEdit) -> bool {
 fn follows_alike(edit: &DocumentEdit) -> bool {
     !matches!(
         edit,
-        DocumentEdit::RetargetTrackedDataset { .. }
-            | DocumentEdit::FollowRun { .. }
+        DocumentEdit::FollowRun { .. }
             | DocumentEdit::AddViewPane(_)
             | DocumentEdit::SetTracking(_)
     )

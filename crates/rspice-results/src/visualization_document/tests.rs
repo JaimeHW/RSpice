@@ -225,9 +225,7 @@ fn result_document_tracking_is_revisioned_and_requires_exact_plan_authority() {
     );
 
     let plan_id = SimulationPlanId::new();
-    let analysis_id = AnalysisInstanceId::new();
-    let latest =
-        ResultDocumentTracking::for_plan(ResultDocumentTrackingMode::Latest, plan_id, analysis_id);
+    let latest = ResultDocumentTracking::for_plan(ResultDocumentTrackingMode::Latest, plan_id);
     let previous_revision = document.revision();
     document
         .transact(previous_revision, vec![DocumentEdit::SetTracking(latest)])
@@ -237,108 +235,51 @@ fn result_document_tracking_is_revisioned_and_requires_exact_plan_authority() {
 
     let malformed = ResultDocumentTracking {
         mode: ResultDocumentTrackingMode::Latest,
-        simulation_plan_id: Some(plan_id),
-        authored_analysis_id: None,
+        simulation_plan_id: None,
     };
     let revision = document.revision();
     let error = document
         .transact(revision, vec![DocumentEdit::SetTracking(malformed)])
-        .expect_err("partial tracking authority must fail closed");
-    assert!(error.to_string().contains("present together"));
+        .expect_err("a document follows no test it does not name");
+    assert!(error.to_string().contains("a test it names"));
     assert_eq!(document.revision(), revision);
     assert_eq!(document.tracking(), latest);
 }
 
-#[test]
-fn latest_retarget_moves_the_document_onto_the_newer_run_and_drops_the_one_it_left() {
-    let (mut document, previous) = document();
-    let plan_id = SimulationPlanId::new();
-    let authored_analysis = AnalysisInstanceId::new();
-    let previous_execution = AnalysisInstanceId::new();
-    let next_execution = AnalysisInstanceId::new();
-    let pane_id = document.panes()[0].id;
-    document
-        .transact(
-            document.revision(),
-            vec![
-                DocumentEdit::SetTracking(ResultDocumentTracking::for_plan(
-                    ResultDocumentTrackingMode::Latest,
-                    plan_id,
-                    authored_analysis,
-                )),
-                DocumentEdit::SetPaneSource {
-                    pane_id,
-                    viewer_id: "viewer-waveform".to_owned(),
-                    binding: Some(PaneDataBinding {
-                        analysis_id: previous_execution,
-                        dataset: previous,
-                    }),
-                },
-            ],
+/// Follow the run `next`, whose `analysis` answers to every one `document`
+/// reads.
+fn follow(
+    document: &VisualizationDocument,
+    next: DatasetBinding,
+    analysis: AnalysisInstanceId,
+) -> DocumentEdit {
+    DocumentEdit::FollowRun {
+        next: SourceDataset::run_reference(
+            next,
+            "Run",
+            vec![RunSourceAnalysis::new(
+                analysis,
+                crate::analysis_type::AnalysisType::Transient,
+            )],
         )
-        .unwrap();
-
-    let next = binding(2);
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous,
-                next: dataset(next, 10.0),
-                analysis_id: next_execution,
-            }],
-        )
-        .unwrap();
-    assert_eq!(
-        document
-            .datasets()
+        .expect("a run reference"),
+        analyses: document
+            .panes()
             .iter()
-            .map(SourceDataset::binding)
-            .collect::<Vec<_>>(),
-        [next],
-        "nothing reads the run left behind"
-    );
-    assert_eq!(
-        document.panes()[0].binding,
-        Some(PaneDataBinding {
-            analysis_id: next_execution,
-            dataset: next,
-        })
-    );
-
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::SetTracking(ResultDocumentTracking::for_plan(
-                ResultDocumentTrackingMode::Pinned,
-                plan_id,
-                authored_analysis,
-            ))],
-        )
-        .unwrap();
-    let revision = document.revision();
-    let third = binding(3);
-    let error = document
-        .transact(
-            revision,
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous: next,
-                next: dataset(third, 20.0),
-                analysis_id: AnalysisInstanceId::new(),
-            }],
-        )
-        .expect_err("pinned documents cannot advance");
-    assert!(error.to_string().contains("latest-bound"));
-    assert_eq!(document.revision(), revision);
-    assert_eq!(document.datasets().len(), 1);
+            .filter_map(|pane| pane.binding)
+            .map(|read| FollowedAnalysis {
+                read,
+                next: analysis,
+            })
+            .collect(),
+    }
 }
 
+/// A document that follows its test holds the run it moved onto and lets go
+/// of the one it left, however many runs it has followed.
 #[test]
 fn a_latest_document_follows_three_hundred_reruns() {
-    // Each re-run used to leave its predecessor attached, so the document
-    // held one more run for every re-run it followed.
-    let (mut document, mut previous) = document();
-    let plan_id = SimulationPlanId::new();
+    let (mut document, previous) = document();
     let pane_id = document.panes()[0].id;
     document
         .transact(
@@ -346,8 +287,7 @@ fn a_latest_document_follows_three_hundred_reruns() {
             vec![
                 DocumentEdit::SetTracking(ResultDocumentTracking::for_plan(
                     ResultDocumentTrackingMode::Latest,
-                    plan_id,
-                    AnalysisInstanceId::new(),
+                    SimulationPlanId::new(),
                 )),
                 DocumentEdit::SetPaneSource {
                     pane_id,
@@ -363,15 +303,9 @@ fn a_latest_document_follows_three_hundred_reruns() {
     for rerun in 0..300 {
         let next = binding((rerun % 250) as u8 + 2);
         let analysis_id = AnalysisInstanceId::new();
+        let edit = follow(&document, next, analysis_id);
         document
-            .transact(
-                document.revision(),
-                vec![DocumentEdit::RetargetTrackedDataset {
-                    previous,
-                    next: dataset(next, f64::from(rerun)),
-                    analysis_id,
-                }],
-            )
+            .transact(document.revision(), vec![edit])
             .unwrap_or_else(|error| panic!("re-run {rerun} was not followed: {error}"));
         assert_eq!(
             document.panes()[0].binding,
@@ -380,9 +314,87 @@ fn a_latest_document_follows_three_hundred_reruns() {
                 dataset: next,
             })
         );
-        previous = next;
+        assert_eq!(document.datasets().len(), 1, "nothing reads the run left");
     }
-    assert_eq!(document.datasets().len(), 1);
+}
+
+/// Two panes over one analysis of two runs move apart: the one named moves
+/// onto the newer run, and the other stays on the run it is compared with.
+#[test]
+fn a_pane_over_another_run_of_the_same_analysis_stays_there() {
+    let analysis_id = AnalysisInstanceId::new();
+    let reads = [1, 2].map(|seed| PaneDataBinding {
+        analysis_id,
+        dataset: binding(seed),
+    });
+    let of_run = |read: PaneDataBinding| {
+        SourceDataset::run_reference(
+            read.dataset,
+            "Run",
+            vec![RunSourceAnalysis::new(
+                analysis_id,
+                crate::analysis_type::AnalysisType::Transient,
+            )],
+        )
+        .expect("a run reference")
+    };
+    let mut document =
+        VisualizationDocument::new("Two runs", reads.map(of_run).to_vec()).expect("a document");
+    let first = document.panes()[0].id;
+    let page_id = document.pages()[0].id;
+    document
+        .transact(
+            document.revision(),
+            vec![
+                DocumentEdit::SetPaneSource {
+                    pane_id: first,
+                    viewer_id: "viewer-waveform".to_owned(),
+                    binding: Some(reads[0]),
+                },
+                DocumentEdit::AddPane {
+                    page_id,
+                    title: "Second".to_owned(),
+                    kind: PaneKind::Cartesian,
+                },
+            ],
+        )
+        .expect("a second pane");
+    let second = document.panes()[1].id;
+    document
+        .transact(
+            document.revision(),
+            vec![DocumentEdit::SetPaneSource {
+                pane_id: second,
+                viewer_id: "viewer-waveform".to_owned(),
+                binding: Some(reads[1]),
+            }],
+        )
+        .expect("it reads the second run");
+
+    let newer = PaneDataBinding {
+        analysis_id,
+        dataset: binding(3),
+    };
+    document
+        .transact(
+            document.revision(),
+            vec![DocumentEdit::FollowRun {
+                next: of_run(newer),
+                analyses: vec![FollowedAnalysis {
+                    read: reads[1],
+                    next: analysis_id,
+                }],
+            }],
+        )
+        .expect("the second pane follows");
+    assert_eq!(
+        document
+            .panes()
+            .iter()
+            .map(|pane| pane.binding)
+            .collect::<Vec<_>>(),
+        [Some(reads[0]), Some(newer)]
+    );
 }
 
 #[test]
@@ -488,7 +500,6 @@ fn provisioned_trace_document(
                 DocumentEdit::SetTracking(ResultDocumentTracking::for_plan(
                     ResultDocumentTrackingMode::Latest,
                     SimulationPlanId::new(),
-                    AnalysisInstanceId::new(),
                 )),
                 DocumentEdit::SetPaneSource {
                     pane_id,
@@ -732,7 +743,7 @@ fn a_long_mixed_history_steps_back_and_forward_exactly() {
 /// it read when the step was taken.
 #[test]
 fn an_undo_step_puts_back_onto_the_run_the_document_follows_now() {
-    let (mut document, source, _) = provisioned_trace_document("V(out)");
+    let (mut document, _, _) = provisioned_trace_document("V(out)");
     let trace_id = document.traces()[0].id;
     let (_, undo) = document
         .transact_with_undo(
@@ -745,16 +756,8 @@ fn an_undo_step_puts_back_onto_the_run_the_document_follows_now() {
         .unwrap();
     let next = binding(44);
     let next_analysis = AnalysisInstanceId::new();
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous: source,
-                next: long_form_analysis_dataset(next, next_analysis, "V(out)", 2.0),
-                analysis_id: next_analysis,
-            }],
-        )
-        .unwrap();
+    let edit = follow(&document, next, next_analysis);
+    document.transact(document.revision(), vec![edit]).unwrap();
     assert_eq!(document.datasets().len(), 1, "the earlier run is let go");
 
     document
@@ -773,62 +776,13 @@ fn an_undo_step_puts_back_onto_the_run_the_document_follows_now() {
     );
 }
 
-/// A document following the latest run keeps a plotted signal the new run
-/// lacks: the trace stays, marked missing, the document still moves onto the
-/// new run, and the first later run that has the signal draws it again.
-#[test]
-fn a_signal_the_new_run_lacks_stays_marked_missing_and_the_document_moves_on() {
-    let (mut document, source, analysis_id) = provisioned_trace_document("V(out)");
-    let trace_id = document.traces()[0].id;
-    let without = binding(42);
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous: source,
-                next: long_form_analysis_dataset(without, analysis_id, "V(in)", 2.0),
-                analysis_id,
-            }],
-        )
-        .expect("a missing signal never holds the document back");
-    let trace = &document.traces()[0];
-    assert_eq!(trace.id, trace_id);
-    assert_eq!(trace.binding, without);
-    assert!(trace.missing);
-    assert_eq!(trace.source_signal(), Some("V(out)"));
-    assert_eq!(
-        document.panes()[0].binding.map(|pane| pane.dataset),
-        Some(without)
-    );
-
-    let saved = serde_json::to_string(&document).unwrap();
-    let mut document: VisualizationDocument = serde_json::from_str(&saved).unwrap();
-    assert!(document.traces()[0].missing, "a saved view keeps the mark");
-
-    let with = binding(43);
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous: without,
-                next: long_form_analysis_dataset(with, analysis_id, "V(out)", 3.0),
-                analysis_id,
-            }],
-        )
-        .unwrap();
-    let trace = &document.traces()[0];
-    assert_eq!(trace.id, trace_id);
-    assert_eq!(trace.binding, with);
-    assert!(!trace.missing, "a run that has the signal draws it again");
-}
-
 /// A colour the reader gives a trace is the view's: it is saved with it,
 /// stays when the view follows the next run, and is given back to the
 /// signal's own colour by clearing it. A saved colour not written `#rrggbb`
 /// is refused.
 #[test]
 fn a_trace_colour_is_kept_by_the_view_through_a_save_and_a_rerun() {
-    let (mut document, source, analysis_id) = provisioned_trace_document("V(out)");
+    let (mut document, _, analysis_id) = provisioned_trace_document("V(out)");
     let trace_id = document.traces()[0].id;
     assert_eq!(document.traces()[0].color, None);
     let orange = TraceColor::parse("#FF8800").expect("a colour");
@@ -860,16 +814,8 @@ fn a_trace_colour_is_kept_by_the_view_through_a_save_and_a_rerun() {
     assert!(serde_json::from_str::<VisualizationDocument>(&malformed).is_err());
 
     let next = binding(45);
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous: source,
-                next: long_form_analysis_dataset(next, analysis_id, "V(out)", 2.0),
-                analysis_id,
-            }],
-        )
-        .unwrap();
+    let edit = follow(&document, next, analysis_id);
+    document.transact(document.revision(), vec![edit]).unwrap();
     assert_eq!(document.traces()[0].binding, next);
     assert_eq!(
         document.traces()[0].color,
@@ -898,7 +844,7 @@ fn a_trace_colour_is_kept_by_the_view_through_a_save_and_a_rerun() {
 /// readable words, and the default style leaves nothing written.
 #[test]
 fn a_trace_style_is_kept_by_the_view_through_a_save_and_a_rerun() {
-    let (mut document, source, analysis_id) = provisioned_trace_document("V(out)");
+    let (mut document, _, analysis_id) = provisioned_trace_document("V(out)");
     let trace_id = document.traces()[0].id;
     let style = TraceStyle {
         width: Some(TraceWidth::Thick),
@@ -923,16 +869,8 @@ fn a_trace_style_is_kept_by_the_view_through_a_save_and_a_rerun() {
     }
     let mut document: VisualizationDocument = serde_json::from_str(&saved).unwrap();
     assert_eq!(document.traces()[0].style, style, "a saved view keeps it");
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous: source,
-                next: long_form_analysis_dataset(binding(46), analysis_id, "V(out)", 2.0),
-                analysis_id,
-            }],
-        )
-        .unwrap();
+    let edit = follow(&document, binding(46), analysis_id);
+    document.transact(document.revision(), vec![edit]).unwrap();
     assert_eq!(
         document.traces()[0].style,
         style,
@@ -1015,13 +953,12 @@ fn showing_a_bit_in_its_declared_notation_leaves_the_saved_document_alone() {
     );
 }
 
-/// Retargeting matches the newer snapshot on the vector a trace was
-/// provisioned from. Matching on the label instead refused every renamed
+/// Following a run finds the vector a trace was provisioned from in it. Matching on the label instead refused every renamed
 /// trace, which is the same confusion of a reader's words with the engine's
 /// that quoting a deck bit back at them is.
 #[test]
 fn a_renamed_trace_retargets_on_its_vector_and_keeps_the_typed_label() {
-    let (mut document, previous, _) = provisioned_trace_document("V(x1.DATA#3)");
+    let (mut document, _, _) = provisioned_trace_document("V(x1.DATA#3)");
     let trace_id = document.traces()[0].id;
     document
         .transact(
@@ -1034,15 +971,9 @@ fn a_renamed_trace_retargets_on_its_vector_and_keeps_the_typed_label() {
         .unwrap();
 
     let next_execution = AnalysisInstanceId::new();
+    let edit = follow(&document, binding(42), next_execution);
     document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::RetargetTrackedDataset {
-                previous,
-                next: long_form_analysis_dataset(binding(42), next_execution, "V(x1.DATA#3)", 2.0),
-                analysis_id: next_execution,
-            }],
-        )
+        .transact(document.revision(), vec![edit])
         .expect("a renamed trace still follows its own vector");
 
     let trace = &document.traces()[0];

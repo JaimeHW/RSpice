@@ -384,8 +384,8 @@ impl VisualizationDocument {
     /// `next` that answers to one this document reads of another run: each
     /// pane onto that analysis and each trace onto its signal of the same
     /// name, a trace whose signal `next` lacks kept and marked missing. A pane
-    /// whose analysis has no answer in `next` stays on the run it reads, and
-    /// the document holds `next` even when it solves none of the analyses the
+    /// whose analysis is not named stays on the run it reads, and the
+    /// document holds `next` even when it solves none of the analyses the
     /// panes draw, so a pane can be made over each of its analyses. `next` may be the run the document
     /// reads already, grown since (it kept running, or finished): it is read
     /// again in place, with the signals it has now, and the panes still on
@@ -393,7 +393,7 @@ impl VisualizationDocument {
     pub(super) fn follow_run(
         &mut self,
         next: SourceDataset,
-        analyses: &[AnalysisRepoint],
+        analyses: &[FollowedAnalysis],
     ) -> Result<(), VisualizationError> {
         let next_binding = next.binding();
         let solved: HashSet<AnalysisInstanceId> = next
@@ -407,9 +407,9 @@ impl VisualizationDocument {
             .iter()
             .map(RunSourceAnalysis::id)
             .collect();
-        let answers: HashMap<AnalysisInstanceId, AnalysisInstanceId> = analyses
+        let answers: HashMap<PaneDataBinding, AnalysisInstanceId> = analyses
             .iter()
-            .map(|answer| (answer.previous, answer.next))
+            .map(|answer| (answer.read, answer.next))
             .collect();
         if answers.values().any(|next| !solved.contains(next)) {
             return Err(VisualizationError::InvalidValue {
@@ -439,15 +439,10 @@ impl VisualizationDocument {
                 apply::RebindMode::Follow,
             )?;
         }
-        let mut previous: Vec<DatasetBinding> = self
-            .panes
-            .iter()
-            .filter_map(|pane| pane.binding)
-            .filter(|binding| {
-                binding.dataset.dataset_id != next_binding.dataset_id
-                    && answers.contains_key(&binding.analysis_id)
-            })
-            .map(|binding| binding.dataset)
+        let mut previous: Vec<DatasetBinding> = answers
+            .keys()
+            .map(|read| read.dataset)
+            .filter(|dataset| dataset.dataset_id != next_binding.dataset_id)
             .collect();
         previous.sort_by_key(|binding| binding.dataset_id.as_uuid());
         previous.dedup();
@@ -469,7 +464,13 @@ impl VisualizationDocument {
             self.rebind_consumers(
                 previous,
                 next_binding,
-                |analysis| answers.get(&analysis?).copied(),
+                |analysis| {
+                    let read = PaneDataBinding {
+                        analysis_id: analysis?,
+                        dataset: previous,
+                    };
+                    answers.get(&read).copied()
+                },
                 "new",
                 apply::RebindMode::Follow,
             )?;

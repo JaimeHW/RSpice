@@ -867,39 +867,28 @@ fn build_document(
     Ok(document)
 }
 
-fn document_tracking(
-    runs: &[SimulationRun],
-    selected_run: &SimulationRun,
-    selected_analysis: &AnalysisResult,
-) -> ResultDocumentTracking {
-    let identities = selected_run
-        .prepared_receipt()
-        .and_then(|receipt| receipt.simulation_plan_id())
-        .zip(
-            selected_analysis
-                .provenance()
-                .map(|provenance| provenance.authored_source_instance_id()),
-        );
-    let Some((simulation_plan_id, authored_analysis_id)) = identities else {
+/// A document over the newest completed run of a test follows the test; one
+/// over an earlier run keeps it, and one over a run no test made has none to
+/// follow.
+fn document_tracking(runs: &[SimulationRun], shown: &SimulationRun) -> ResultDocumentTracking {
+    let test = |run: &SimulationRun| {
+        run.prepared_receipt()
+            .and_then(|receipt| receipt.simulation_plan_id())
+    };
+    let Some(plan_id) = test(shown) else {
         return ResultDocumentTracking::pinned();
     };
-    let newest_for_plan = runs
-        .iter()
-        .find(|run| {
-            run.prepared_receipt()
-                .and_then(|receipt| receipt.simulation_plan_id())
-                == Some(simulation_plan_id)
-        })
-        .is_some_and(|run| run.dataset_id == selected_run.dataset_id);
-    ResultDocumentTracking::for_plan(
-        if newest_for_plan {
-            ResultDocumentTrackingMode::Latest
-        } else {
-            ResultDocumentTrackingMode::Pinned
-        },
-        simulation_plan_id,
-        authored_analysis_id,
-    )
+    let earlier = runs.iter().any(|run| {
+        run.id > shown.id
+            && run.lifecycle == crate::state::SimulationRunLifecycle::Completed
+            && test(run) == Some(plan_id)
+    });
+    let mode = if earlier {
+        ResultDocumentTrackingMode::Pinned
+    } else {
+        ResultDocumentTrackingMode::Latest
+    };
+    ResultDocumentTracking::for_plan(mode, plan_id)
 }
 
 /// Revalidate and commit the current draft into the project authority.
@@ -936,11 +925,7 @@ fn insert(
     draft: &CreateResultDocumentDialogState,
 ) -> Result<ResultDocumentId, CreateResultDocumentError> {
     let resolved = resolve_draft(state.results_reads(), draft)?;
-    let tracking = document_tracking(
-        &state.model.simulation.retained.runs,
-        resolved.run,
-        resolved.analysis,
-    );
+    let tracking = document_tracking(&state.model.simulation.retained.runs, resolved.run);
     // The strip's expressions, with the units declared for them, are part of
     // the view being saved; each pane reading the analysis keeps them.
     let analysis_key =
