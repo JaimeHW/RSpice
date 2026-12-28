@@ -38,23 +38,23 @@ pub enum ConfirmationAction {
 
 impl ConfirmationAction {
     /// The save prompt's question. `project` is the open project's name, or
-    /// empty when it has none.
+    /// empty when none is open or it has no name.
     pub fn prompt_title(&self, project: &str) -> String {
+        let named = || {
+            if project.is_empty() {
+                "Save changes to the current design?".to_owned()
+            } else {
+                format!("Save changes to \u{201c}{project}\u{201d}?")
+            }
+        };
         match self {
             ConfirmationAction::ProjectNew
             | ConfirmationAction::ProjectOpen
-            | ConfirmationAction::CloseProject(_) => {
-                if project.is_empty() {
-                    "Save changes to this project?".to_owned()
-                } else {
-                    format!("Save changes to \u{201c}{project}\u{201d}?")
-                }
-            }
-            ConfirmationAction::FileOpen | ConfirmationAction::OpenRecent => {
-                "Save changes to the current design?".to_owned()
-            }
+            | ConfirmationAction::CloseProject(_)
+            | ConfirmationAction::FileOpen
+            | ConfirmationAction::OpenRecent => named(),
             #[cfg(not(target_arch = "wasm32"))]
-            ConfirmationAction::OpenRecovered => "Save changes to the current design?".to_owned(),
+            ConfirmationAction::OpenRecovered => named(),
             ConfirmationAction::Exit => "Save changes before exiting?".to_owned(),
             ConfirmationAction::StopAndExit => "Stop the simulation and exit?".to_owned(),
             ConfirmationAction::PackWithResults => {

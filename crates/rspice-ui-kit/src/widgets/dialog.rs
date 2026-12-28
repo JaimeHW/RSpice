@@ -826,6 +826,8 @@ const HINT_LINE_H: f32 = 14.0;
 const HINT_TRACK_CAP: f32 = 200.0;
 /// Air between a hint standing above the actions and their row.
 const HINT_ABOVE_GAP: f32 = 6.0;
+/// The air between a leading action and the hint, past the gap of a row.
+const LEADING_HINT_GAP: f32 = 8.0;
 
 /// A footer hint's sentence: prose in the sans face, wrapped to `max_rows`
 /// lines in the track it is given, and elided past them with the whole
@@ -2153,6 +2155,10 @@ impl<'a> Dialog<'a> {
                         secondary_id = self.secondary_enabled.then_some(secondary.id);
                         if secondary.clicked() {
                             choice = DialogChoice::Secondary;
+                        }
+                        // A refusal beside it is the footer's, not the button's.
+                        if self.hint.is_some() && !hint_above {
+                            ui.add_space(LEADING_HINT_GAP);
                         }
                     }
                     // The component editor's hint keeps the track it has always

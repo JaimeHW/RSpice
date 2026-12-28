@@ -101,13 +101,25 @@ fn render_pending_browser_file_operation(app: &mut impl ConfirmationHost, ctx: &
 const NEVER_SAVED: &str = "This project has never been saved.";
 
 fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Context) {
-    let never_saved = app.platform().project_lifecycle.accepted().is_none();
+    let lifecycle = &app.platform().project_lifecycle;
+    let never_saved = lifecycle.accepted().is_none();
+    let project = if lifecycle.is_open() {
+        app.model().workspace.content.project.name().trim()
+    } else {
+        ""
+    };
+    let hint = app.workbench().confirmation_dialog.review_hint.clone();
+    // Text a field refused is in no save. Where nothing else is unsaved, Save
+    // would save nothing and only ask the same question again.
+    let only_refused_text = hint.is_some() && !app.title_has_unsaved_work();
     let (title, consequence) = match app.workbench().confirmation_dialog.pending_action {
         Some(action) => (
-            action.prompt_title(app.model().workspace.content.project.name().trim()),
+            action.prompt_title(project),
             // Leaving a never-saved project is stated as closing it is, so
             // the same project is never described two ways.
-            if never_saved
+            if only_refused_text {
+                "What you typed in one field cannot be saved, and will be lost."
+            } else if never_saved
                 && matches!(
                     action,
                     ConfirmationAction::ProjectNew
@@ -148,11 +160,12 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
     } else {
         dialog
     };
-    let dialog = match app.workbench().confirmation_dialog.review_hint.clone() {
+    let dialog = match hint {
         Some(hint) => dialog.hint(hint).hint_tone(DialogHintTone::Error),
         None => dialog,
     };
     let choice = dialog
+        .primary_enabled(!only_refused_text)
         .ghost("Cancel")
         .show(ctx, |ui| prompt_sentence(ui, None, &sentence));
 
