@@ -76,8 +76,6 @@ pub struct SmithSheetState {
     pub reading: ResponseReading,
     /// The pane's reference impedance for responses, in ohms.
     pub reference_ohm: f64,
-    /// The Z₀ field's text while the reader is editing it.
-    pub reference_draft: Option<String>,
     /// The responses an AC or harmonic-balance sheet draws, in order, as
     /// calculator expressions. A retained trace name is the simplest one;
     /// `V(in)/I(Vin)` is an input impedance.
@@ -97,15 +95,10 @@ pub struct SmithSheetState {
     /// Noise-circle values in dB; empty means three half-decibel steps from
     /// the first half decibel above NFmin.
     pub noise_db: Vec<f64>,
-    /// The gain or noise value field's text while it is being edited.
-    pub gain_draft: Option<String>,
-    pub noise_draft: Option<String>,
     /// Whether the constant-Q contours are drawn.
     pub q_shown: bool,
     /// The contours' Q values; empty is the automatic set.
     pub q_values: Vec<f64>,
-    /// The Q field's text while it is being edited.
-    pub q_draft: Option<String>,
     /// The two-port the sheet resolved for the analysis it last drew, keyed
     /// by that analysis' samples, so a frame does not re-resolve four
     /// retained columns to place its circles.
@@ -121,7 +114,6 @@ impl Default for SmithSheetState {
             grid: super::grid::SmithGrid::default(),
             reading: ResponseReading::default(),
             reference_ohm: rspice_results::smith::DEFAULT_REFERENCE_OHM,
-            reference_draft: None,
             responses: Vec::new(),
             expression_draft: None,
             expression_error: None,
@@ -129,11 +121,8 @@ impl Default for SmithSheetState {
             circles: SmithCircleSet::default(),
             gain_db: Vec::new(),
             noise_db: Vec::new(),
-            gain_draft: None,
-            noise_draft: None,
             q_shown: false,
             q_values: Vec::new(),
-            q_draft: None,
             two_port_cache: None,
         }
     }
@@ -149,20 +138,6 @@ impl SmithSheetState {
             (true, false) => self.q_values.clone(),
         }
     }
-}
-
-/// Q values typed as numbers apart by spaces or commas; `None` unless every
-/// one is a positive, finite number.
-pub fn parse_q_values(text: &str) -> Option<Vec<f64>> {
-    text.split(|character: char| character == ',' || character.is_whitespace())
-        .filter(|token| !token.is_empty())
-        .map(|token| {
-            token
-                .parse::<f64>()
-                .ok()
-                .filter(|value| value.is_finite() && *value > 0.0)
-        })
-        .collect()
 }
 
 /// Smith chart viewer state.

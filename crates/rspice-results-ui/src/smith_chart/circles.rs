@@ -187,26 +187,6 @@ impl TwoPortFigures {
     }
 }
 
-/// Parse a list of decibel values: `10 12 14`, `10, 12.5`. Refuses an empty
-/// or non-finite entry so a typo never draws a different circle.
-pub fn parse_decibels(text: &str) -> Result<Vec<f64>, String> {
-    let mut values = Vec::new();
-    for token in text
-        .split(|character: char| character == ',' || character.is_whitespace())
-        .filter(|token| !token.is_empty())
-    {
-        let token = token.strip_suffix("dB").unwrap_or(token);
-        let value = token
-            .parse::<f64>()
-            .map_err(|_| format!("'{token}' is not a number of decibels"))?;
-        if !value.is_finite() {
-            return Err(format!("'{token}' is not a finite number of decibels"));
-        }
-        values.push(value);
-    }
-    Ok(values)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,11 +272,7 @@ mod tests {
     }
 
     #[test]
-    fn decibel_lists_parse_strictly() {
-        assert_eq!(parse_decibels("10 12.5, 14dB"), Ok(vec![10.0, 12.5, 14.0]));
-        assert_eq!(parse_decibels("  "), Ok(Vec::new()));
-        assert!(parse_decibels("10 twelve").is_err());
-        assert!(parse_decibels("inf").is_err());
+    fn a_circle_is_named_by_its_decibels() {
         assert_eq!(decibel_text(12.0), "12 dB");
         assert_eq!(decibel_text(1.5), "1.5 dB");
     }

@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use num_complex::Complex64;
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::result_presentation::ResultPart;
 use rspice_results::smith::smith_trace_inks;
 use rspice_results::{network_matrix::impedance_from_gamma, waveform::HeldColumn};
@@ -12,10 +13,11 @@ use rspice_ui_kit::tokens::{self, Tokens};
 use rspice_ui_kit::widgets::{Button, SegmentedWidth, segmented, select};
 use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
-use super::circles::{ChartCircle, CircleKind, CirclePlane, TwoPortFigures, parse_decibels};
+use super::circles::{ChartCircle, CircleKind, CirclePlane, TwoPortFigures};
 use super::grid::{self, GRID_VALUES, SmithGrid};
 use super::state::{ResponseReading, SmithSheetState};
 use crate::presentation::{PlotView, complex_readout, frequency_readout, well_hint};
+use crate::quantity_field::{QuantityField, RowRefusal, ValuesField};
 use crate::strip::{self, LegendChip};
 
 /// One trace the sheet lists, with its cached Γ-plane coordinate columns.
@@ -102,6 +104,12 @@ pub struct SmithBarOffer<'a> {
     pub noise: bool,
 }
 
+/// Widths of the bar's fields, each with room for the values it usually
+/// holds.
+const REFERENCE_WIDTH: f32 = 56.0;
+const DECIBELS_WIDTH: f32 = 72.0;
+const Q_WIDTH: f32 = 60.0;
+
 /// Draw the Smith sheet's domain controls left-aligned in its bar.
 ///
 /// Returns an expression the reader entered for the host to evaluate and
@@ -111,6 +119,7 @@ pub fn domain_bar(
     sheet: &mut SmithSheetState,
     offer: SmithBarOffer<'_>,
 ) -> Option<String> {
+    let mut refused = RowRefusal::default();
     let mut grid = sheet.grid.index();
     if segmented(
         ui,
@@ -131,7 +140,7 @@ pub fn domain_bar(
         sheet.q_shown = !sheet.q_shown;
     }
     if sheet.q_shown {
-        q_field(ui, sheet);
+        q_field(ui, sheet, &mut refused);
     }
     if let Some(terms) = offer.terms.filter(|terms| !terms.is_empty()) {
         // A transmission term or a mode conversion, which the chart opens
@@ -168,7 +177,7 @@ pub fn domain_bar(
         ) {
             sheet.reading = ResponseReading::from_index(reading);
         }
-        reference_field(ui, sheet);
+        reference_field(ui, sheet, &mut refused);
         let addable = retained
             .iter()
             .filter(|name| !sheet.responses.contains(name))
@@ -191,7 +200,7 @@ pub fn domain_bar(
                 sheet.responses.push(addable[picked - 1].clone());
             }
         }
-        submitted = expression_field(ui, sheet);
+        submitted = expression_field(ui, sheet, &mut refused);
     }
     if offer.two_port {
         ui.add_space(8.0);
@@ -232,12 +241,15 @@ pub fn domain_bar(
             circles.noise = !circles.noise;
         }
         if sheet.circles.available_gain || sheet.circles.power_gain {
-            decibel_field(ui, "rspice.results.smith.gain_db", "G", true, sheet);
+            let id = "rspice.results.smith.gain_db";
+            decibel_field(ui, id, "G", true, sheet, &mut refused);
         }
         if offer.noise && sheet.circles.noise {
-            decibel_field(ui, "rspice.results.smith.noise_db", "NF", false, sheet);
+            let id = "rspice.results.smith.noise_db";
+            decibel_field(ui, id, "NF", false, sheet, &mut refused);
         }
     }
+    refused.on_bar(ui);
     submitted
 }
 
@@ -250,37 +262,35 @@ fn bar_label(ui: &mut Ui, text: &str) {
     );
 }
 
-/// The pane's Z₀ for responses, edited in place and committed on Enter or
-/// focus loss; a value that is not a finite positive resistance is refused.
-fn reference_field(ui: &mut Ui, sheet: &mut SmithSheetState) {
+/// The pane's Z₀ for responses.
+fn reference_field(ui: &mut Ui, sheet: &mut SmithSheetState, refused: &mut RowRefusal) {
     bar_label(ui, "Z\u{2080}");
-    let current = format!("{}", sheet.reference_ohm);
-    let mut text = sheet.reference_draft.clone().unwrap_or(current);
-    let field = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id_salt("rspice.results.smith.reference")
-            .desired_width(44.0)
-            .font(theme::field_mono()),
-    );
-    let field = field.on_hover_text("Reference impedance the responses are read against");
-    if field.has_focus() {
-        sheet.reference_draft = Some(text);
-    } else if field.lost_focus() || sheet.reference_draft.is_some() {
-        if let Ok(value) =
-            rspice_vocabulary::quantity::engineering::parse_engineering_value(text.trim())
-            && value.is_finite()
-            && value > 0.0
-        {
-            sheet.reference_ohm = value;
-        }
-        sheet.reference_draft = None;
+    let output = QuantityField::new(
+        egui::Id::new("rspice.results.smith.reference"),
+        "Reference impedance",
+        Some(sheet.reference_ohm),
+        &FieldUnit::new("\u{3a9}"),
+        REFERENCE_WIDTH,
+    )
+    .show(ui, |typed| match typed {
+        Some(ohms) if ohms > 0.0 => Ok(()),
+        _ => Err("The reference impedance has to be above 0 \u{3a9}.".to_owned()),
+    });
+    let field = output.response.clone();
+    if let Some(Some(ohms)) = refused.note(output) {
+        sheet.reference_ohm = ohms;
     }
-    bar_label(ui, "\u{3a9}");
+    field.on_hover_text("Reference impedance the responses are read against");
 }
 
 /// "+ Trace": a trace calculated from the run's signals, read onto the
-/// chart, as every viewer's add-trace button reads.
-fn expression_field(ui: &mut Ui, sheet: &mut SmithSheetState) -> Option<String> {
+/// chart, as every viewer's add-trace button reads. The field stays open
+/// over what was typed until it is entered, or put away with Escape.
+fn expression_field(
+    ui: &mut Ui,
+    sheet: &mut SmithSheetState,
+    refused: &mut RowRefusal,
+) -> Option<String> {
     let Some(mut text) = sheet.expression_draft.take() else {
         if Button::new(strip::EXPRESSION_ACTION_LABEL)
             .show(ui)
@@ -291,9 +301,6 @@ fn expression_field(ui: &mut Ui, sheet: &mut SmithSheetState) -> Option<String> 
         {
             sheet.expression_draft = Some(String::new());
             sheet.expression_error = None;
-        }
-        if let Some(error) = &sheet.expression_error {
-            error_label(ui, error);
         }
         return None;
     };
@@ -307,28 +314,31 @@ fn expression_field(ui: &mut Ui, sheet: &mut SmithSheetState) -> Option<String> 
     if text.is_empty() && !field.has_focus() && !field.lost_focus() {
         field.request_focus();
     }
-    let escaped = ui.input(|input| input.key_pressed(egui::Key::Escape));
-    if field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-        let entered = text.trim().to_owned();
+    if field.changed() {
         sheet.expression_error = None;
-        return (!entered.is_empty()).then_some(entered);
     }
-    if !escaped && !field.lost_focus() {
-        sheet.expression_draft = Some(text);
+    if field.lost_focus() {
+        let (escaped, entered) = ui.input(|input| {
+            (
+                input.key_pressed(egui::Key::Escape),
+                input.key_pressed(egui::Key::Enter),
+            )
+        });
+        let typed = text.trim();
+        if escaped || typed.is_empty() {
+            sheet.expression_error = None;
+            return None;
+        }
+        if entered {
+            sheet.expression_error = None;
+            return Some(typed.to_owned());
+        }
     }
+    sheet.expression_draft = Some(text);
     if let Some(error) = &sheet.expression_error {
-        error_label(ui, error);
+        refused.say(error, field.rect);
     }
     None
-}
-
-fn error_label(ui: &mut Ui, message: &str) {
-    let t = Tokens::get(ui.ctx());
-    ui.label(
-        egui::RichText::new(message)
-            .font(theme::sans(tokens::FS_0, FontWeight::Regular))
-            .color(t.color.err),
-    );
 }
 
 /// Gain or noise-figure circle values in dB; empty is the automatic set.
@@ -338,68 +348,61 @@ fn decibel_field(
     label: &str,
     gain: bool,
     sheet: &mut SmithSheetState,
+    refused: &mut RowRefusal,
 ) {
     bar_label(ui, label);
-    let (values, draft) = if gain {
-        (&mut sheet.gain_db, &mut sheet.gain_draft)
+    let (values, name, hover) = if gain {
+        (
+            &mut sheet.gain_db,
+            "Gain circle values",
+            "Gain circle values in dB; empty draws three below the maximum",
+        )
     } else {
-        (&mut sheet.noise_db, &mut sheet.noise_draft)
+        (
+            &mut sheet.noise_db,
+            "Noise figure circle values",
+            "Noise figure circle values in dB; empty draws three above NFmin",
+        )
     };
-    let current = values
-        .iter()
-        .map(|value| format!("{value}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut text = draft.clone().unwrap_or(current);
-    let field = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id_salt(id)
-            .desired_width(72.0)
-            .font(theme::field_mono())
-            .hint_text("auto"),
-    );
-    let field = field.on_hover_text(if gain {
-        "Gain circle values in dB; empty draws three below the maximum"
-    } else {
-        "Noise figure circle values in dB; empty draws three above NFmin"
-    });
-    if field.has_focus() {
-        *draft = Some(text);
-    } else if field.lost_focus() || draft.is_some() {
-        if let Ok(parsed) = parse_decibels(&text) {
-            *values = parsed;
-        }
-        *draft = None;
+    let output = ValuesField {
+        id: egui::Id::new(id),
+        label: name,
+        values: values.as_slice(),
+        unit: &FieldUnit::new("dB"),
+        width: DECIBELS_WIDTH,
+        hint: "auto",
     }
+    .show(ui, |_| Ok(()));
+    let field = output.response.clone();
+    if let Some(typed) = refused.note(output) {
+        *values = typed;
+    }
+    field.on_hover_text(hover);
     bar_label(ui, "dB");
 }
 
 /// The constant-Q contours' values; empty is the automatic set.
-fn q_field(ui: &mut Ui, sheet: &mut SmithSheetState) {
-    let current = sheet
-        .q_values
-        .iter()
-        .map(|value| format!("{value}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    let mut text = sheet.q_draft.clone().unwrap_or(current);
-    let field = ui
-        .add(
-            egui::TextEdit::singleline(&mut text)
-                .id_salt("rspice.results.smith.q")
-                .desired_width(56.0)
-                .font(theme::field_mono())
-                .hint_text("1 2 5"),
-        )
-        .on_hover_text("Q values of the contours; empty draws 1, 2 and 5");
-    if field.has_focus() {
-        sheet.q_draft = Some(text);
-    } else if field.lost_focus() || sheet.q_draft.is_some() {
-        if let Some(parsed) = super::state::parse_q_values(&text) {
-            sheet.q_values = parsed;
-        }
-        sheet.q_draft = None;
+fn q_field(ui: &mut Ui, sheet: &mut SmithSheetState, refused: &mut RowRefusal) {
+    let output = ValuesField {
+        id: egui::Id::new("rspice.results.smith.q"),
+        label: "Q values",
+        values: &sheet.q_values,
+        unit: &FieldUnit::new(""),
+        width: Q_WIDTH,
+        hint: "1, 2, 5",
     }
+    .show(ui, |values| {
+        if values.iter().all(|value| *value > 0.0) {
+            Ok(())
+        } else {
+            Err("The Q of a contour has to be above 0.".to_owned())
+        }
+    });
+    let field = output.response.clone();
+    if let Some(typed) = refused.note(output) {
+        sheet.q_values = typed;
+    }
+    field.on_hover_text("Q values of the contours; empty draws 1, 2 and 5");
 }
 
 /// Each |Q| = q contour: the two arcs through Γ = ±1 centred on ±j/q, each
