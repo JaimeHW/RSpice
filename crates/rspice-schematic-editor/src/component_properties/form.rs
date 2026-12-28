@@ -991,11 +991,15 @@ fn property_grid(
                 }
             })
             .collect::<Vec<_>>();
+        // What is said under a field alone on its row runs on under the
+        // empty column beside it.
+        let alone = row.len() == 1;
+        let note_width = |width: f32| if alone { single_width } else { width };
         let height = row
             .iter()
             .zip(&widths)
             .map(|(definition, width)| {
-                field_block_height(ui, definition, draft, advisories, *width)
+                field_block_height(ui, definition, draft, advisories, note_width(*width))
             })
             .fold(0.0_f32, f32::max);
 
@@ -1013,6 +1017,7 @@ fn property_grid(
                                     render_property_field(
                                         ui,
                                         definition,
+                                        note_width(*width),
                                         draft,
                                         advisories,
                                         quantity_policy,
@@ -1171,6 +1176,7 @@ fn hint_layout_job(hint: &str, width: f32) -> egui::text::LayoutJob {
         hint.to_owned(),
         egui::TextFormat {
             font_id: theme::sans(tokens::FS_0, FontWeight::Regular),
+            color: egui::Color32::PLACEHOLDER,
             ..Default::default()
         },
     );
@@ -1234,10 +1240,16 @@ fn property_is_visible(
 /// validation can replace without moving its neighbors.
 ///
 /// The caller has already sized this block for the tallest field on its row,
-/// so each track is allocated explicitly rather than left to flow.
+/// so each track is allocated explicitly rather than left to flow. The line
+/// under the control is `note_width` wide.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the field's inputs, its two presentation policies and the host's browse handler"
+)]
 fn render_property_field(
     ui: &mut Ui,
     def: &PropertyDefinition,
+    note_width: f32,
     draft: &mut ComponentPropertyDraft,
     advisories: &[SourceContractFinding],
     quantity_policy: QuantityPresentationPolicy,
@@ -1431,14 +1443,12 @@ fn render_property_field(
     let hint = field_hint(def, draft, advisories);
     if !hint.is_empty() {
         let hint_height = (ui.available_height() - TRACK_GAP).max(HINT_LINE_H);
-        let (rect, response) = ui.allocate_exact_size(vec2(width, hint_height), Sense::hover());
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(note_width, hint_height), Sense::hover());
         if ui.is_rect_visible(rect) {
-            let galley = ui.fonts_mut(|fonts| fonts.layout_job(hint_layout_job(&hint, width)));
-            ui.painter().galley(
-                rect.left_top(),
-                galley,
-                if error.is_some() { c.err } else { c.text_faint },
-            );
+            let galley = ui.fonts_mut(|fonts| fonts.layout_job(hint_layout_job(&hint, note_width)));
+            let tone = if error.is_some() { c.err } else { c.text_faint };
+            ui.painter().galley(rect.left_top(), galley, tone);
         }
         response.on_hover_text(hint);
     }
