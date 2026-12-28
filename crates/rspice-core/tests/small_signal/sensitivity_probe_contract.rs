@@ -106,6 +106,35 @@ fn resistor_sensitivity_uses_the_active_ac_field() {
     }
 }
 
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn resistor_sensitivity_counts_parallel_copies_of_the_series_resistor() {
+    // The series side is (1000 + 500) / 3 ohms.
+    let deck =
+        Netlist::parse("Copies\nV1 a 0 1 AC 1\nR1 a out 1k Rser=500 M=3\nR2 out 0 500\n.end")
+            .unwrap();
+    let engine = Engine::default();
+    let output = AcSensitivityOutput::Voltage {
+        positive: engine
+            .build_circuit(&deck)
+            .unwrap()
+            .get_node_by_name("out")
+            .unwrap(),
+        negative: None,
+    };
+    let fields = ["R1_M".into(), "RR1#SER".into()];
+    let dc = engine
+        .run_sensitivity_dc_complete_with_abort(&deck, output.clone(), &fields, &NoAbort)
+        .unwrap();
+    let ac = engine
+        .run_sensitivity_ac_complete(&deck, output, &[1e3], &fields)
+        .unwrap();
+    for (field, expected) in [("R1_M", 1. / 12.), ("RR1#SER", -1. / 6000.)] {
+        close(dc.get(field).unwrap().absolute.into(), expected.into());
+        close(ac.get(field).unwrap().absolute[0], expected.into());
+    }
+}
+
 /// A BJT model row is the slope of the operating point at the bias it solved
 /// to. The circuit rebuilt to difference the equations still owed its first
 /// Newton load, so `IS` read the junction at its critical voltage: a collector

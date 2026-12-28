@@ -712,13 +712,35 @@ impl Engine {
     }
 
     pub(super) fn linear_device_deck(netlist: &Netlist, ac: bool) -> bool {
-        netlist.spectre_statistics.variations.is_empty()
-            // These construction stages change or remove the captured owner's
-            // connections. Until they capture native field directions, use the
-            // constructed-circuit refinement path, as design replay does.
-            && !netlist.options.topology_supernode.unwrap_or(false)
-            && netlist.ast_overlay().terminal_current_probes.is_empty()
-            && netlist.elements.iter().all(|element| linear_element(&element.kind, ac, false))
+        // These construction stages change or remove the captured owner's
+        // connections. Until they capture native field directions, use the
+        // constructed-circuit refinement path, as design replay does.
+        if !netlist.spectre_statistics.variations.is_empty()
+            || netlist.options.topology_supernode.unwrap_or(false)
+            || !netlist.ast_overlay().terminal_current_probes.is_empty()
+        {
+            return false;
+        }
+        // Builder copies the final owner M to its generated parasitics.
+        // The flat fields alone then describe neither d/dM nor the helper's
+        // own direction. Keep unmultiplied helper decks on the linear path.
+        let mut copies = false;
+        let mut helpers = false;
+        netlist.elements.iter().all(|element| {
+            helpers |= matches!(
+                element.provenance,
+                crate::netlist::ElementProvenance::GeneratedPassiveHelper { .. }
+            );
+            if let ElementKind::Resistor {
+                instance_params, ..
+            } = &element.kind
+            {
+                copies |= instance_params.iter().any(|(key, _)| {
+                    key.eq_ignore_ascii_case("M") || key.eq_ignore_ascii_case("MULT")
+                });
+            }
+            !(copies && helpers) && linear_element(&element.kind, ac, false)
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
