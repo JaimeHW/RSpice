@@ -5,6 +5,16 @@
 
 use crate::Value;
 
+/// `frequency` under the SI prefix it reads shortest with, every digit of it
+/// kept: `1 GHz`, `1.000000001 GHz`, `455 kHz`.
+fn hertz(frequency: Value) -> String {
+    let (scale, unit) = [(1e9, "GHz"), (1e6, "MHz"), (1e3, "kHz")]
+        .into_iter()
+        .find(|(scale, _)| frequency >= *scale)
+        .unwrap_or((1.0, "Hz"));
+    format!("{} {unit}", frequency / scale)
+}
+
 /// Maximum useful GMRES restart.  The shared Krylov implementation retains at
 /// most this many Arnoldi vectors.
 pub(crate) const MAX_HB_GMRES_RESTART: usize = 64;
@@ -706,10 +716,27 @@ impl HbConfig {
                 || relative_error > 1.0e-9
                 || harmonic > usize::MAX as Value
             {
+                // How close two tones may stand, as [`Self::common_basis`] reads
+                // them, to three figures.
+                let closest = 1.0e-9
+                    * self
+                        .tones
+                        .iter()
+                        .fold(0.0, |highest: Value, tone| highest.max(tone.frequency));
+                let closest = format!("{closest:.2e}").parse().unwrap_or(closest);
+                let tones: Vec<String> = self
+                    .tones
+                    .iter()
+                    .map(|tone| hertz(tone.frequency))
+                    .collect();
                 return Err(HbConfigError::new(
                     "tones",
                     format!(
-                        "tone {index} frequency must be a positive integer harmonic of fundamental_freq"
+                        "{} are not whole multiples of one frequency above {}, a billionth of \
+                         the highest, so they repeat too rarely to solve for. Round them, or \
+                         move them further apart",
+                        tones.join(" and "),
+                        hertz(closest)
                     ),
                 ));
             }
@@ -1184,8 +1211,28 @@ mod tests {
         );
     }
 
-    /// Two tones that share no low-order basis are refused by name rather
-    /// than placed on a basis the spectrum cannot reach.
+    /// The engine tells a shared frequency from rounding down to a billionth
+    /// of the highest tone. Tones closer than that are refused by their own
+    /// frequencies.
+    #[test]
+    fn tones_too_close_to_share_a_frequency_are_named() {
+        let config = HbConfig::from_hb_card(
+            &tones_only(&[1.0e9, 1.000_000_001e9]),
+            &SimulationOptions::default(),
+        );
+        let message = config
+            .and_then(|config| config.validate())
+            .expect_err("tones 1 Hz apart at 1 GHz have no fundamental")
+            .to_string();
+        assert!(
+            message.starts_with(
+                "tones 1 GHz and 1.000000001 GHz are not whole multiples of one frequency above \
+                 1 Hz"
+            ),
+            "{message}"
+        );
+    }
+
     #[test]
     fn a_close_tone_pair_keeps_every_common_basis_harmonic() {
         // 1 GHz and 1.0001 GHz share a 100 kHz basis, on which the second
