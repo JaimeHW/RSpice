@@ -6,7 +6,7 @@ use crate::xspice::{
 };
 use crate::{Complex64, Value};
 use std::sync::{
-    Arc, Mutex, MutexGuard, OnceLock,
+    Arc, Mutex, MutexGuard, OnceLock, Weak,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -328,7 +328,6 @@ struct Table3DResource {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Table2DEvalSignature {
-    table_id: usize,
     order: usize,
     offset: Value,
     gain: Value,
@@ -338,13 +337,15 @@ struct Table2DEvalSignature {
 
 #[derive(Debug, Clone)]
 struct Table2DEvalResource {
+    // A second init may replace the table before the next evaluation.
+    // Keep its allocation identity alive without retaining its grid.
+    table: Weak<Table2DData>,
     signature: Table2DEvalSignature,
     result: TableEval2D,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct Table3DEvalSignature {
-    table_id: usize,
     order: usize,
     offset: Value,
     gain: Value,
@@ -355,6 +356,7 @@ struct Table3DEvalSignature {
 
 #[derive(Debug, Clone)]
 struct Table3DEvalResource {
+    table: Weak<Table3DData>,
     signature: Table3DEvalSignature,
     result: TableEval3D,
 }
@@ -1737,12 +1739,7 @@ fn table_file_param(ctx: &CmContext, kind: TableKind) -> &str {
         .unwrap_or_else(|| kind.default_file())
 }
 
-fn table_arc_id<T>(table: &Arc<T>) -> usize {
-    Arc::as_ptr(table) as usize
-}
-
 fn table2d_eval_signature(
-    table: &Arc<Table2DData>,
     order: usize,
     offset: Value,
     gain: Value,
@@ -1750,7 +1747,6 @@ fn table2d_eval_signature(
     iny: Value,
 ) -> Table2DEvalSignature {
     Table2DEvalSignature {
-        table_id: table_arc_id(table),
         order,
         offset,
         gain,
@@ -1760,7 +1756,6 @@ fn table2d_eval_signature(
 }
 
 fn table3d_eval_signature(
-    table: &Arc<Table3DData>,
     order: usize,
     offset: Value,
     gain: Value,
@@ -1768,7 +1763,6 @@ fn table3d_eval_signature(
 ) -> Table3DEvalSignature {
     let Table3DPoint { inx, iny, inz } = point;
     Table3DEvalSignature {
-        table_id: table_arc_id(table),
         order,
         offset,
         gain,
@@ -1819,8 +1813,9 @@ fn scaled_table2d_eval(ctx: &CmContext) -> CmResult<TableEval2D> {
     let (offset, gain) = table_scale_params(ctx)?;
     let inx = ctx.input("inx");
     let iny = ctx.input("iny");
-    let signature = table2d_eval_signature(&table, order, offset, gain, inx, iny);
+    let signature = table2d_eval_signature(order, offset, gain, inx, iny);
     if let Some(resource) = ctx.resource::<Table2DEvalResource>(TABLE2D_EVAL_RESOURCE)
+        && resource.table.as_ptr() == Arc::as_ptr(&table)
         && resource.signature == signature
     {
         return Ok(resource.result);
@@ -1835,8 +1830,9 @@ fn scaled_table2d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval2D> {
     let (offset, gain) = table_scale_params(ctx)?;
     let inx = ctx.input("inx");
     let iny = ctx.input("iny");
-    let signature = table2d_eval_signature(&table, order, offset, gain, inx, iny);
+    let signature = table2d_eval_signature(order, offset, gain, inx, iny);
     if let Some(resource) = ctx.resource::<Table2DEvalResource>(TABLE2D_EVAL_RESOURCE)
+        && resource.table.as_ptr() == Arc::as_ptr(&table)
         && resource.signature == signature
     {
         return Ok(resource.result);
@@ -1854,7 +1850,11 @@ fn scaled_table2d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval2D> {
     })?;
     ctx.set_resource(
         TABLE2D_EVAL_RESOURCE,
-        Arc::new(Table2DEvalResource { signature, result }),
+        Arc::new(Table2DEvalResource {
+            table: Arc::downgrade(&table),
+            signature,
+            result,
+        }),
     );
     Ok(result)
 }
@@ -1910,9 +1910,9 @@ fn scaled_table3d_eval(ctx: &CmContext) -> CmResult<TableEval3D> {
     let inx = ctx.input("inx");
     let iny = ctx.input("iny");
     let inz = ctx.input("inz");
-    let signature =
-        table3d_eval_signature(&table, order, offset, gain, Table3DPoint { inx, iny, inz });
+    let signature = table3d_eval_signature(order, offset, gain, Table3DPoint { inx, iny, inz });
     if let Some(resource) = ctx.resource::<Table3DEvalResource>(TABLE3D_EVAL_RESOURCE)
+        && resource.table.as_ptr() == Arc::as_ptr(&table)
         && resource.signature == signature
     {
         return Ok(resource.result);
@@ -1934,9 +1934,9 @@ fn scaled_table3d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval3D> {
     let inx = ctx.input("inx");
     let iny = ctx.input("iny");
     let inz = ctx.input("inz");
-    let signature =
-        table3d_eval_signature(&table, order, offset, gain, Table3DPoint { inx, iny, inz });
+    let signature = table3d_eval_signature(order, offset, gain, Table3DPoint { inx, iny, inz });
     if let Some(resource) = ctx.resource::<Table3DEvalResource>(TABLE3D_EVAL_RESOURCE)
+        && resource.table.as_ptr() == Arc::as_ptr(&table)
         && resource.signature == signature
     {
         return Ok(resource.result);
@@ -1953,7 +1953,11 @@ fn scaled_table3d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval3D> {
     })?;
     ctx.set_resource(
         TABLE3D_EVAL_RESOURCE,
-        Arc::new(Table3DEvalResource { signature, result }),
+        Arc::new(Table3DEvalResource {
+            table: Arc::downgrade(&table),
+            signature,
+            result,
+        }),
     );
     Ok(result)
 }
@@ -2531,6 +2535,7 @@ mod tests {
         ctx.set_resource(
             TABLE2D_EVAL_RESOURCE,
             Arc::new(Table2DEvalResource {
+                table: cached.table.clone(),
                 signature: cached.signature.clone(),
                 result: sentinel,
             }),
@@ -2551,6 +2556,51 @@ mod tests {
         assert_ne!(changed_input, sentinel);
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn consecutive_table_replacements_without_evaluation_cannot_reuse_old_values() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://table/consecutive-replacements";
+        for (model, mut ctx, axes, rows) in [
+            (
+                &Table2D as &dyn CodeModel,
+                table2d_context(file),
+                "2\n2\n0 1\n0 1\n",
+                2,
+            ),
+            (
+                &Table3D,
+                table3d_context(file),
+                "2\n2\n2\n0 1\n0 1\n0 1\n",
+                4,
+            ),
+        ] {
+            ctx.set_resource_limits(
+                ctx.resource_limits()
+                    .with(|limits| limits.max_shared_cache_bytes = 0),
+            );
+            for value in 1..=5 {
+                let contents = format!("{axes}{}", format!("{value} {value}\n").repeat(rows));
+                data_file::register_data_file(file, contents).unwrap();
+                model.init(&mut ctx).unwrap();
+                if value % 2 == 1 {
+                    model.evaluate(&mut ctx).unwrap();
+                    assert_eq!(ctx.output("out"), f64::from(value));
+                } else if rows == 2 {
+                    let cached = ctx
+                        .resource::<Table2DEvalResource>(TABLE2D_EVAL_RESOURCE)
+                        .unwrap();
+                    assert!(cached.table.upgrade().is_none());
+                } else {
+                    let cached = ctx
+                        .resource::<Table3DEvalResource>(TABLE3D_EVAL_RESOURCE)
+                        .unwrap();
+                    assert!(cached.table.upgrade().is_none());
+                }
+            }
+        }
+        data_file::unregister_data_file(file).unwrap();
     }
 
     #[test]
@@ -2716,6 +2766,7 @@ mod tests {
         ctx.set_resource(
             TABLE3D_EVAL_RESOURCE,
             Arc::new(Table3DEvalResource {
+                table: cached.table.clone(),
                 signature: cached.signature.clone(),
                 result: sentinel,
             }),
