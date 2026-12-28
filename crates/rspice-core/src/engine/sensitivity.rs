@@ -419,6 +419,12 @@ impl Engine {
 
         let mut small_signal =
             Self::try_build_small_signal_ac_matrix(&circuit, &matrix, &dc_solution, 0.0)?;
+        for mos in &circuit.mosfets.devices {
+            mos.stamp_dc_channel_correction(&dc_solution, |row, col, v| {
+                small_signal.add_real(row, col, v)
+            })
+            .map_err(SimulationError::Circuit)?;
+        }
         let elements = Self::collect_sensitivity_elements(&circuit);
         if elements.is_empty() {
             return Err(SimulationError::Circuit(

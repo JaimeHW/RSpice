@@ -229,34 +229,7 @@ impl Mosfet {
             gss,
             id_eq,
         );
-        self.stamp_channel_matrix(matrix, gm, gds, gmb, gss);
-
-        // Stamp RHS
-        if self.node_drain > 0 {
-            rhs[self.node_drain - 1] -= id_eq;
-        }
-        if self.node_source > 0 {
-            rhs[self.node_source - 1] += id_eq;
-        }
-
-        let (bs_anode, bs_cathode, gbs, ieq_bs) =
-            self.body_source_junction_linearization_cached(eval_vbs, cache_matches);
-        self.stamp_body_source_linearization_direct(matrix, rhs, bs_anode, bs_cathode, gbs, ieq_bs);
-
-        let (bd_anode, bd_cathode, gbd, ieq_bd) =
-            self.body_drain_junction_linearization_cached(eval_vds, eval_vbs, cache_matches);
-        self.stamp_body_drain_linearization_direct(matrix, rhs, bd_anode, bd_cathode, gbd, ieq_bd);
-    }
-
-    #[inline]
-    fn stamp_channel_matrix(
-        &self,
-        matrix: &mut StaticMatrix,
-        gm: Value,
-        gds: Value,
-        gmb: Value,
-        gss: Value,
-    ) {
+        // Stamp matrix using direct indexing
         // Drain row
         if let Some(idx) = self.indices.dd {
             matrix.stamp_direct(idx, gds);
@@ -283,15 +256,32 @@ impl Mosfet {
         if let Some(idx) = self.indices.sb {
             matrix.stamp_direct(idx, -gmb);
         }
+
+        // Stamp RHS
+        if self.node_drain > 0 {
+            rhs[self.node_drain - 1] -= id_eq;
+        }
+        if self.node_source > 0 {
+            rhs[self.node_source - 1] += id_eq;
+        }
+
+        let (bs_anode, bs_cathode, gbs, ieq_bs) =
+            self.body_source_junction_linearization_cached(eval_vbs, cache_matches);
+        self.stamp_body_source_linearization_direct(matrix, rhs, bs_anode, bs_cathode, gbs, ieq_bs);
+
+        let (bd_anode, bd_cathode, gbd, ieq_bd) =
+            self.body_drain_junction_linearization_cached(eval_vds, eval_vbs, cache_matches);
+        self.stamp_body_drain_linearization_direct(matrix, rhs, bd_anode, bd_cathode, gbd, ieq_bd);
     }
 
     /// Correct only the converged DC tangent. Newton and AC retain the
     /// classic MOS3/9 channel slopes. Body junctions and GMIN are unchanged.
+    /// Emit zero-based entries for either the real or the adjoint matrix.
     #[doc(hidden)]
     pub fn stamp_dc_channel_correction(
         &self,
-        matrix: &mut StaticMatrix,
         voltages: &[Value],
+        mut add: impl FnMut(usize, usize, Value),
     ) -> Result<(), String> {
         if !self.uses_mos3_core() || self.legacy_bsim_model.is_some() {
             return Ok(());
@@ -319,7 +309,22 @@ impl Mosfet {
                 self.name
             ));
         }
-        self.stamp_channel_matrix(matrix, gm, gds, gmb, gss);
+        for (column, value) in [
+            (self.node_drain, gds),
+            (self.node_gate, gm),
+            (self.node_source, -gss),
+            (self.node_bulk, gmb),
+        ] {
+            if column == 0 || value == 0. {
+                continue;
+            }
+            if self.node_drain != 0 {
+                add(self.node_drain - 1, column - 1, value);
+            }
+            if self.node_source != 0 {
+                add(self.node_source - 1, column - 1, -value);
+            }
+        }
         Ok(())
     }
 

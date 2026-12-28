@@ -997,7 +997,7 @@ impl Engine {
             // MOS3 and MOS9 retain approximate channel derivatives in
             // Newton and AC. Correct the DC matrix once for all directions.
             for mos in &circuit.mosfets.devices {
-                mos.stamp_dc_channel_correction(probe, solution)
+                mos.stamp_dc_channel_correction(solution, |row, col, v| probe.add(row, col, v))
                     .map_err(SimulationError::Circuit)?;
             }
             let denominator_floors = Self::dc_solve_denominator_floors(circuit, size);

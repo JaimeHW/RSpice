@@ -82,7 +82,7 @@ fn mos3_dc_sensitivity_follows_the_channel_current_through_saturation() {
         let deck = |gate: f64| {
             Netlist::parse(&format!(
                 "Saturated MOS\n.param vp={gate:.16e}\nVD d 0 {}\nVG g 0 {{vp}} AC 1\n\
-                 VS s 0 0\nVB b 0 {}\n{device} KP=200u GAMMA=.45 PHI=.61 VMAX=1e5)\n\
+                 VS s 0 0\nH1 view 0 VS 1\nVB b 0 {}\n{device} KP=200u GAMMA=.45 PHI=.61 VMAX=1e5)\n\
                  .sens I(VS) VG:DC PARAM:vp\n.end\n",
                 2. * sign,
                 -0.25 * sign
@@ -108,6 +108,17 @@ fn mos3_dc_sensitivity_follows_the_channel_current_through_saturation() {
         for name in ["VG", "PARAM:VP"] {
             close(dc.get(name).unwrap().absolute.into(), slope.into());
         }
+        // The one-ohm current-controlled source exposes the same slope
+        // to the voltage-only DC adjoint.
+        let node = engine
+            .build_circuit(&netlist)
+            .unwrap()
+            .get_node_by_name("view")
+            .unwrap();
+        let adjoint = engine
+            .run_sensitivity_linearized(&netlist, node, None)
+            .unwrap();
+        close(adjoint.get("VG").unwrap().absolute.into(), slope.into());
         if sign > 0. {
             // LTspice and QSPICE use the classic model's approximate
             // transconductance in AC, about 6% below this DC slope.
