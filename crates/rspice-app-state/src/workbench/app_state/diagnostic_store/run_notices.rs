@@ -621,7 +621,7 @@ impl Model {
                     let message = format!(
                         "{object} sampled with REF+ at or below REF- at {}, so its word clamped \
                          and OVR went high",
-                        seconds(*time)
+                        with_unit(*time, "s")
                     );
                     let fallback = if manual_deck { Some(deck()) } else { None };
                     (DiagnosticLevel::Warning, object, located, message, fallback)
@@ -1072,20 +1072,21 @@ fn boundary_supply_message(
     level: f64,
     from: Option<&str>,
 ) -> String {
-    let level = engineering(level);
+    let level = with_unit(level, "V");
+    let choose =
+        "Set the bridge supply parameter (normally .param vcc) or specify vsup in connectrules.";
     match kind {
         BoundarySupplyKind::Inferred => format!(
-            "Boundary net {boundary} converts against {level}V inferred from {}; set .param vcc, \
-             or a connect statement's vsup, to state it",
+            "Logic conversion on {boundary} uses {level} inferred from {}. {choose}",
             from.unwrap_or("the one rail that reaches it")
         ),
         BoundarySupplyKind::Defaulted => format!(
-            "No supply reaches boundary net {boundary}; it converts against the {level}V \
-             default. Set .param vcc, or a connect statement's vsup, to state it"
+            "Logic conversion on {boundary} uses the default {level} supply because no rail \
+             reaches this net. {choose}"
         ),
         BoundarySupplyKind::TemplateStatic => format!(
-            "Boundary net {boundary} converts against the static {level}V of template {}, which \
-             does not follow its supply",
+            "Logic conversion on {boundary} uses a fixed {level} from template {}. \
+             The conversion level stays fixed as the supply changes.",
             from.unwrap_or("its auto-bridge template")
         ),
     }
@@ -1217,9 +1218,9 @@ fn engineering(value: f64) -> String {
     format_engineering_display_with(value, EngineeringPrecision::Adaptive)
 }
 
-/// A time as a reader writes it, the prefix with its unit: `12.5 µs`.
-fn seconds(value: f64) -> String {
+/// Keep the engineering prefix with the unit, as in `12.5 µs` or `900 mV`.
+fn with_unit(value: f64, unit: &str) -> String {
     let text = engineering(value);
     let digits = text.trim_end_matches(char::is_alphabetic);
-    format!("{digits} {}s", &text[digits.len()..])
+    format!("{digits} {}{unit}", &text[digits.len()..])
 }

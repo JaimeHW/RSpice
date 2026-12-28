@@ -284,6 +284,22 @@ fn a_defaulted_boundary_supply_is_one_warning_naming_the_net() {
     let (code, subject, _) = &standing[0];
     assert_eq!(code, SUPPLY_DEFAULTED_CODE);
     assert_eq!(subject, "dout");
+    let warning = state
+        .model
+        .diagnostics
+        .batches()
+        .flat_map(|batch| batch.records.iter())
+        .find(|record| is_notice(record))
+        .unwrap();
+    for term in [
+        "Logic conversion on dout",
+        "default 3.3 V",
+        "no rail",
+        ".param vcc",
+        "vsup",
+    ] {
+        assert!(warning.message.contains(term), "{}", warning.message);
+    }
     let listed = listing::listing(&state);
     assert_eq!(listed.counts().warnings, 1, "{:?}", listed.counts());
 }
