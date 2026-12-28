@@ -457,6 +457,36 @@ pub fn names_read_in(text: &str) -> Vec<String> {
     names
 }
 
+/// The names the drawing `document` of the cell view `drawing` reads and
+/// neither it nor the engine gives a value, as first spelled, once each in
+/// the order they are read: the ones its cell could declare as parameters.
+/// Its sources are read as they drive under `stimuli`.
+#[must_use]
+pub fn names_without_a_value(
+    drawing: &CellViewRef,
+    document: &rspice_design::schematic::document::SchematicDocument,
+    stimuli: &TestStimuli<'_>,
+) -> Vec<String> {
+    let mut seen = parameters_defined_in(document);
+    let read_by_parts = document
+        .components
+        .iter()
+        .flat_map(|component| names_read_by(&stimuli.driven(Some(drawing), component)));
+    let read_by_cards = document
+        .design_notes
+        .iter()
+        .filter(|note| note.kind == DesignNoteKind::SpiceDirective)
+        .flat_map(|note| directive_cards(&note.text))
+        .flat_map(|(_, keyword, card)| names_in_card(&keyword.to_ascii_lowercase(), &card));
+    read_by_parts
+        .chain(read_by_cards)
+        .filter(|name| {
+            let folded = name.to_ascii_uppercase();
+            !is_known_to_the_engine(&folded) && seen.insert(folded)
+        })
+        .collect()
+}
+
 /// The names the `.param` cards of one drawing's notes define, folded to
 /// upper case.
 #[must_use]

@@ -8,8 +8,11 @@
 //! written inside the block's `.subckt` body, so they apply at every
 //! occurrence with the block's own names, as a card inside a subcircuit does
 //! in SPICE. A card SPICE applies only to a whole deck cannot be scoped that
-//! way, and a `.param` naming one of the block's own parameters would hide
-//! the value every instance passes, so a block refuses both on their lines.
+//! way, so a block refuses it on its line. It also refuses a `.param` naming
+//! one of the block's own parameters. The value a placed copy passes wins
+//! over such a card, in RSpice as in LTspice and QSPICE, but a copy that passes
+//! none would have two defaults to choose from, the card's and the block's,
+//! and the programs do not choose alike.
 
 use super::*;
 use crate::preparation::{PreparationError, PreparationStage};
