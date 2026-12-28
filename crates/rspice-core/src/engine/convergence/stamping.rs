@@ -114,16 +114,29 @@ impl Engine {
         let solution = probe.solution;
         let analysis = probe.analysis;
         let time = probe.time;
+        // Carry independent-source roundoff through the module load. Only
+        // a deferred independent/B pair belongs on the far side of A*x.
+        let (early, late) = match currents {
+            Some(BiasCurrents::Roundoff(_)) => (currents, None),
+            _ => (None, currents),
+        };
         self.try_stamp_operating_point_devices(
             circuit,
             matrix,
-            (rhs, None),
+            (rhs, early),
             probe,
             static_probe,
             true,
         )?;
         matrix.correction_rhs_into(rhs, solution, correction_rhs)?;
-        circuit.stamp_bias_sources::<true>(matrix, correction_rhs, solution, time, currents)?;
+        circuit.finish_bias_correction(
+            matrix,
+            correction_rhs,
+            solution,
+            time,
+            late,
+            circuit.shares_module_rows(),
+        )?;
         circuit.stamp_promoted_vbic_correction(matrix, correction_rhs, solution);
         if self.generated_rows_are_physical(circuit) {
             circuit
@@ -232,8 +245,18 @@ impl Engine {
             defer_physical,
             &mut tails,
         )?;
+        let shared = circuit.shares_module_rows();
         if !defer_physical {
-            circuit.stamp_bias_with_tails(matrix, rhs, solution, time, currents, &mut tails)?;
+            circuit.stamp_bias_with_tails(
+                matrix,
+                rhs,
+                solution,
+                time,
+                currents,
+                (&mut tails, shared),
+            )?;
+        } else if shared {
+            circuit.stamp_module_correction_currents(rhs, solution, time, &mut tails)?;
         }
         if !defer_physical || !self.generated_rows_are_physical(circuit) {
             circuit.stamp_generated_veriloga_companions(

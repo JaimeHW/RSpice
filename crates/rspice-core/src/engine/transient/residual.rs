@@ -350,6 +350,7 @@ impl Engine {
         let generated_physical = defer_promoted && self.generated_rows_are_physical(circuit);
         let behavioral_physical =
             defer_promoted && circuit.behavioral_sources.has_solution_dependent_sources();
+        let shared = circuit.shares_module_rows();
         let num_nodes = circuit.num_nodes();
         matrix.clear_values();
         rhs.fill(0.0);
@@ -671,8 +672,10 @@ impl Engine {
                     solution,
                     time,
                     currents.take(),
-                    &mut tails,
+                    (&mut tails, shared),
                 )?;
+            } else if shared {
+                circuit.stamp_module_correction_currents(rhs, solution, time, &mut tails)?;
             }
             if !generated_physical {
                 circuit.stamp_generated_veriloga_companions(
@@ -810,8 +813,8 @@ impl Engine {
                     ctx.xyce_one_step_order2,
                     |matrix, rows| {
                         if behavioral_physical {
-                            circuit.stamp_bias_sources::<true>(
-                                matrix, rows, solution, time, currents,
+                            circuit.finish_bias_correction(
+                                matrix, rows, solution, time, currents, shared,
                             )?;
                         }
                         if generated_physical {
@@ -906,7 +909,9 @@ impl Engine {
             // The trial temporarily owns the mixed hosts. Their static
             // rows still need the independent sources' low parts even
             // though the circuit itself sees no hosts during acceptance.
-            let mut currents = if mixed.is_some() && !circuit.has_current_mix() {
+            let shared = circuit.shares_module_rows()
+                || (mixed.is_some() && !circuit.behavioral_sources.current_sources.is_empty());
+            let mut currents = if mixed.is_some() {
                 circuit.current_sources.stamp_with_roundoff(probe_rhs, |i| {
                     circuit.current_sources.value_at_time_on_side(i, time, side)
                 })
@@ -933,40 +938,27 @@ impl Engine {
             circuit.stamp_transient_injections(probe_rhs, time);
             circuit.stamp_generic_switches_with_solution(probe, probe_rhs, solution, time);
             circuit.stamp_xyce_core_static_residual(probe, solution);
-            if circuit.has_nonlinear_devices() {
+            let nonlinear = circuit.has_nonlinear_devices();
+            if nonlinear {
                 circuit
                     .try_stamp_static_dae_nonlinear(probe, probe_rhs, solution, vbic_correction, &mut tails)
                     .map_err(SimulationError::from)?;
-                if behavioral_physical {
-                    if !generated_physical {
-                        circuit.stamp_generated_veriloga_companions(
-                            probe,
-                            probe_rhs,
-                            solution,
-                            crate::xspice::AnalysisType::Transient,
-                            crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticDaeProbe,
-                        )?;
-                    }
-                } else if generated_physical {
-                    circuit.stamp_bias_with_tails(
-                        probe, probe_rhs, solution, time, currents.take(), &mut tails,
-                    )?;
-                } else {
-                    circuit
-                        .stamp_behavioral_static_dae_probe(
-                            probe,
-                            probe_rhs,
-                            solution,
-                            time,
-                            crate::xspice::AnalysisType::Transient,
-                            (currents.take(), &mut tails),
-                        )
-                        .map_err(SimulationError::from)?;
-                }
-            } else {
-                circuit
-                    .stamp_bias_sources::<false>(probe, probe_rhs, solution, time, currents.take())
-                    .map_err(SimulationError::from)?;
+            }
+            if !behavioral_physical {
+                circuit.stamp_bias_with_tails(
+                    probe, probe_rhs, solution, time, currents.take(), (&mut tails, shared),
+                )?;
+            } else if shared {
+                circuit.stamp_module_correction_currents(probe_rhs, solution, time, &mut tails)?;
+            }
+            if nonlinear && !generated_physical {
+                circuit.stamp_generated_veriloga_companions(
+                    probe,
+                    probe_rhs,
+                    solution,
+                    crate::xspice::AnalysisType::Transient,
+                    crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticDaeProbe,
+                )?;
             }
             if circuit.has_xspice_devices() {
                 // OneStep's order-2 history term applies to the complete
@@ -985,8 +977,8 @@ impl Engine {
                 // Use the same physical sources as the Newton load. The
                 // matrix has already been read, so their slopes are discarded.
                 if behavioral_physical {
-                    circuit.stamp_bias_sources::<true>(
-                        probe, &mut correction, solution, time, currents,
+                    circuit.finish_bias_correction(
+                        probe, &mut correction, solution, time, currents, shared,
                     )?;
                 }
                 if vbic_correction {

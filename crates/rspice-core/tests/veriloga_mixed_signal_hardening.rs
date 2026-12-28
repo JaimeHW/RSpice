@@ -6591,6 +6591,28 @@ endmodule"#,
             }
         }
     }
+    // A controlled source forces the whole circuit into correction
+    // coordinates. Its own slope remains active, and the independent
+    // nodes must still receive the small current and the resistor load.
+    let deck = format!(
+        "* controlled and independent currents\n.va \"{}\"\n\
+         Xb b switched amp=1m\nRb b 0 1k\n\
+         Vu u 0 2\nBu 0 z I=V(u)/2k\nRz z 0 1k\nBcopy copy 0 V=V(z)\n\
+         I1 0 c 1m\nI2 0 c 1e20\nXc c held amp=-1e20\nRc c 0 1k\n\
+         Xd d steady amp=1m\nBd 0 d I=1e20\nXd2 d held amp=-1e20\nRd d 0 1k\n\
+         Xz z steady amp=1e20\nXz2 z held amp=-1e20\n\
+         .options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n",
+        models.deck_path()
+    );
+    let trace = xyce_edge_replay(&deck);
+    for node in ["c", "d", "z", "copy"] {
+        let values = trace.try_voltage_waveform_named(node).unwrap();
+        assert!(
+            values.iter().all(|v| (v - 1.0).abs() < 1e-8),
+            "{node}: {values:?}"
+        );
+    }
+
     // With no pure analog instances, the mixed trial owns all the
     // modules while the accepted static history is assembled.
     let deck = format!(

@@ -2891,6 +2891,21 @@ impl BehavioralCurrentSource {
             affine
         };
         self.record_stamp(solution, time);
+        self.stamp_current_slopes(matrix, time)?;
+        self.stamp_current_rhs(rhs, time, current, |side, _, sum, term| {
+            if let Some(error) = errors.get_mut(slots[side]) {
+                crate::numerics::compensated_add(sum, error, term);
+            } else {
+                *sum += term;
+            }
+        })
+    }
+
+    fn stamp_current_slopes(
+        &self,
+        matrix: &mut StaticMatrix,
+        time: Value,
+    ) -> Result<(), BehavioralEvaluationError> {
         let np = self.node_pos;
         let nn = self.node_neg;
 
@@ -2969,7 +2984,17 @@ impl BehavioralCurrentSource {
                 }
             }
         }
+        Ok(())
+    }
 
+    fn stamp_current_rhs(
+        &mut self,
+        rhs: &mut [Value],
+        time: Value,
+        current: Value,
+        mut add: impl FnMut(usize, usize, &mut Value, Value),
+    ) -> Result<(), BehavioralEvaluationError> {
+        let (np, nn) = (self.node_pos, self.node_neg);
         if np == nn {
             return Ok(());
         }
@@ -2983,11 +3008,7 @@ impl BehavioralCurrentSource {
             let sum = rhs.get_mut(row).ok_or_else(|| {
                 self.stamp_error(time, format!("RHS row {row} is outside the MNA system"))
             })?;
-            if let Some(error) = errors.get_mut(slots[side]) {
-                crate::numerics::compensated_add(sum, error, term);
-            } else {
-                *sum += term;
-            }
+            add(side, row, sum, term);
             if !sum.is_finite() {
                 return Err(self.nonfinite_error(label, time, *sum));
             }
@@ -3447,6 +3468,45 @@ impl BehavioralSources {
         scratch: &mut BehavioralRhs,
     ) -> Result<(), BehavioralEvaluationError> {
         self.stamp_system::<false>(matrix, rhs, solution, num_nodes, time, scratch)
+    }
+
+    /// Add the physical currents while the module contributions are still
+    /// available. Their slopes must wait until after forming b - A*x.
+    #[doc(hidden)]
+    pub fn stamp_correction_currents(
+        &mut self,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        mut add: impl FnMut(usize, &mut Value, Value),
+    ) -> Result<(), BehavioralEvaluationError> {
+        for cs in &mut self.current_sources {
+            cs.linearize_expression(solution, time)?;
+            cs.record_stamp(solution, time);
+            cs.stamp_current_rhs(rhs, time, cs.linearized_value, |_, row, sum, term| {
+                add(row, sum, term);
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Finish the same correction without evaluating any current twice.
+    #[doc(hidden)]
+    pub fn finish_correction_after_currents(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        num_nodes: usize,
+        time: Value,
+    ) -> Result<(), BehavioralEvaluationError> {
+        for vs in &mut self.voltage_sources {
+            vs.stamp_voltage::<true>(matrix, rhs, solution, num_nodes, time)?;
+        }
+        for cs in &self.current_sources {
+            cs.stamp_current_slopes(matrix, time)?;
+        }
+        Ok(())
     }
 
     /// With `CORRECTION`, add each source's physical `-F(x)` to the

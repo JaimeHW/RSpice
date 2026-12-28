@@ -2220,16 +2220,46 @@ impl CircuitData {
             && !self.shares_module_rows()
     }
 
-    /// A prescribed B current can join the same absolute load as runtime
-    /// modules. Solution-dependent B currents retain their physical
-    /// correction path and its deferred independent sources.
-    fn shares_module_rows(&self) -> bool {
+    /// Physical B currents and module currents can cancel in the same
+    /// equation, even if an unrelated source chose correction coordinates.
+    pub(crate) fn shares_module_rows(&self) -> bool {
         #[cfg(feature = "veriloga")]
         if self.has_veriloga_devices() || self.has_mixed_signal_hosts() {
-            return !self.behavioral_sources.current_sources.is_empty()
-                && !self.behavioral_sources.has_solution_dependent_sources();
+            return !self.behavioral_sources.current_sources.is_empty();
         }
         false
+    }
+
+    pub(crate) fn stamp_module_correction_currents(
+        &mut self,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        tails: &mut StampRemainders,
+    ) -> Result<(), StampError> {
+        self.behavioral_sources
+            .stamp_correction_currents(rhs, solution, time, |row, sum, term| {
+                tails.add(row, sum, term);
+            })
+            .map_err(behavioral_stamp_error)
+    }
+
+    pub(crate) fn finish_bias_correction(
+        &mut self,
+        matrix: &mut StaticMatrix,
+        rhs: &mut [Value],
+        solution: &[Value],
+        time: Value,
+        currents: Option<BiasCurrents>,
+        currents_stamped: bool,
+    ) -> Result<(), StampError> {
+        if !currents_stamped {
+            return self.stamp_bias_sources::<true>(matrix, rhs, solution, time, currents);
+        }
+        debug_assert!(currents.is_none());
+        self.behavioral_sources
+            .finish_correction_after_currents(matrix, rhs, solution, self.num_nodes, time)
+            .map_err(behavioral_stamp_error)
     }
 
     pub(crate) fn stamp_bias_with_tails(
@@ -2239,9 +2269,9 @@ impl CircuitData {
         solution: &[Value],
         time: Value,
         currents: Option<BiasCurrents>,
-        tails: &mut StampRemainders,
+        (tails, shared): (&mut StampRemainders, bool),
     ) -> Result<(), StampError> {
-        if !self.shares_module_rows() {
+        if !shared {
             return self.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents);
         }
         // Independent currents have already entered these rows. Every B
@@ -2393,27 +2423,6 @@ impl CircuitData {
             time,
             analysis,
             crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
-        )
-    }
-
-    /// Stamp the transient model's physical static DAE contribution while
-    /// suppressing generated dynamic operators and preserving their history.
-    pub(crate) fn stamp_behavioral_static_dae_probe(
-        &mut self,
-        matrix: &mut StaticMatrix,
-        rhs: &mut [Value],
-        solution: &[Value],
-        time: Value,
-        analysis: crate::xspice::AnalysisType,
-        (currents, tails): (Option<BiasCurrents>, &mut StampRemainders),
-    ) -> Result<(), StampError> {
-        self.stamp_bias_with_tails(matrix, rhs, solution, time, currents, tails)?;
-        self.stamp_generated_veriloga_companions(
-            matrix,
-            rhs,
-            solution,
-            analysis,
-            crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticDaeProbe,
         )
     }
 
