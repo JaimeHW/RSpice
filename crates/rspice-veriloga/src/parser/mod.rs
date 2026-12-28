@@ -2534,6 +2534,9 @@ impl<'a> Parser<'a> {
                         | PortNetType::Integer
                         | PortNetType::Time
                         | PortNetType::Real
+                        // A type name is resolved to a variable or nettype
+                        // when packages and type arguments are bound.
+                        | PortNetType::Nettype
                 )
             );
         if !input_default && !variable_initial {

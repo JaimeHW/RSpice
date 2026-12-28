@@ -180,3 +180,33 @@ fn omitted_required_unknown_and_misplaced_type_arguments_are_rejected() {
         assert!(compile(src).is_err(), "{src}");
     }
 }
+
+#[test]
+fn named_output_initializers_follow_the_resolved_type() {
+    let plan = compile(
+        "package data; typedef logic signed [4:0] delta; endpackage
+         module leaf #(parameter type T=byte)(output data::delta q=-2, output T count=3);
+         endmodule
+         module top; leaf #(bit [2:0]) dut(); endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&plan, "dut.q"), "11110");
+    assert!(signal(&plan, "dut.q").signed);
+    assert_eq!(initial(&plan, "dut.count"), "011");
+    assert!(signal(&plan, "dut.count").kind.is_two_state());
+
+    for (decl, expected) in [
+        ("nettype logic [3:0] value_t", "nettype output"),
+        ("nettype real value_t", "nettype output"),
+        (
+            "typedef enum bit [1:0] {Idle, Ready} value_t",
+            "assignment to enum",
+        ),
+    ] {
+        let source = format!(
+            "package data; {decl}; endpackage module top(output data::value_t q=2); endmodule"
+        );
+        let error = compile(&source).unwrap_err().to_string();
+        assert!(error.contains(expected), "{error}");
+    }
+}

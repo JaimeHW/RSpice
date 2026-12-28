@@ -692,8 +692,14 @@ impl BoundModule {
         for port in &mut module.port_declarations {
             if let Some(target) = &port.nettype
                 && let Some(bound) = self.net_resolutions.get(target.written().as_str())
-                && let Some(data) = &bound.packed
             {
+                if port.direction == PortDirection::Output && !port.initializers.is_empty() {
+                    return Err(error(
+                        "a nettype output cannot have a variable initializer".into(),
+                        port.span,
+                    ));
+                }
+                let Some(data) = &bound.packed else { continue };
                 port.net_type = Some(PortNetType::Wire(bound.kind));
                 port.range = data.range.clone();
                 port.signedness = data.signedness;
