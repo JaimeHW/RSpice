@@ -32,10 +32,12 @@ pub fn layout_conflicts<'s>(
     let blocks = sheet.check_blocks(generated, &mut findings);
     for name in sheet.names() {
         let label = name.label;
-        if !is_offered_sides(label) {
+        // A locked name can still collide. Leave it in the review list
+        // while the cleanup planner respects the lock.
+        if label.kind.supply_glyph().is_some() || !label.drawing.is_native() {
             continue;
         }
-        for area in ink::net_label_boxes(label) {
+        for area in ink::label_rects(label) {
             if let Some((code, message)) = sheet.text_collision(label.id, area, &blocks) {
                 findings.push(LayoutConflict {
                     id: label.id,
@@ -43,7 +45,11 @@ pub fn layout_conflicts<'s>(
                     at: label.pos,
                     code,
                     message,
-                    fix: "Arrange net labels, change the label side or give the wire more space.",
+                    fix: if label.text_offset.is_some() {
+                        "Use Move text in the Inspector or unlock the name for automatic placement."
+                    } else {
+                        "Arrange net labels, change the label side or give the wire more space."
+                    },
                 });
                 break;
             }
@@ -120,6 +126,23 @@ where
 mod tests {
     use super::*;
     use crate::schematic::{bus::BusDeclaration, document::SchematicDocument, wire::Wire};
+
+    #[test]
+    fn a_locked_name_can_be_reviewed_but_cleanup_cannot_move_it() {
+        let doc = SchematicDocument {
+            net_labels: vec![NetLabel {
+                text_offset: Some(Point::new(0, 10)),
+                ..NetLabel::new(1, Point::origin(), "SCLK")
+            }],
+            wires: vec![Wire::segment(2, Point::origin(), Point::new(100, 0))],
+            ..Default::default()
+        };
+        let ground = LabelGround::of(&doc, &|_| false);
+        let issues = layout_conflicts(ground, |_| None, |_| false);
+        assert_eq!(issues.len(), 1);
+        assert!(issues[0].fix.contains("unlock"));
+        assert!(crate::schematic::label_side::arranged_label_sides(ground, |_| None).is_empty());
+    }
 
     #[test]
     fn label_checks_follow_sheet_membership_and_route_to_the_anchor() {
