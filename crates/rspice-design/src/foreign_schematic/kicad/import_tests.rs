@@ -192,7 +192,11 @@ fn a_pin_every_unit_draws_is_joined_where_the_drawing_connects_it() {
     let texts = symbol_texts(symbol).into_iter().map(|(text, ..)| text);
     assert_eq!(
         texts.collect::<Vec<_>>(),
-        ["1", "2", "4", "4", "8", "8", "P4", "P8", "Unit B"]
+        ["1", "2", "4", "4", "8", "8", "P4", "P8", "{name}B"]
+    );
+    assert_eq!(
+        imported.document.components[0].symbol_text("{name}B"),
+        "U1B"
     );
 }
 

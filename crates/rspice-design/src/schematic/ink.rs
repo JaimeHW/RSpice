@@ -262,7 +262,8 @@ fn symbol_ink(component: &Component, symbol: &ResolvedCellSymbol) -> Vec<Ink> {
                     upward: reading
                         == rspice_design_model::symbol_geometry::SymbolTextRotation::R90,
                 };
-                ink.push(Ink::Letters(text_box(placed, text, size.height() as f32)));
+                let text = component.symbol_text(text);
+                ink.push(Ink::Letters(text_box(placed, &text, size.height() as f32)));
             }
             _ => {}
         }

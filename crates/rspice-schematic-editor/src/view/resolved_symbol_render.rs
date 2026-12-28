@@ -320,7 +320,7 @@ pub(crate) fn draw_symbol_shape(
                 to_screen_symbol(origin, scale, component, symbol, *anchor),
                 align,
                 reading,
-                text,
+                &component.symbol_text(text),
                 rspice_ui_kit::theme::mono(font_size, rspice_ui_kit::theme::FontWeight::Regular),
                 stroke.color,
             );

@@ -392,7 +392,7 @@ pub(super) fn part(
             .filter(|field| !field.effects.hidden)
             && let Some(definition) = placed.embedded.as_mut()
         {
-            let text = format!("Unit {}", letters(*unit));
+            let text = format!("{{name}}{}", letters(*unit));
             let text = field_text(frame, symbol, name, text);
             definition.texts.push(text);
         }

@@ -26,6 +26,7 @@ use crate::symbol::SymbolDocument;
 use rspice_design_model::Point;
 use rspice_design_model::symbol_geometry::SymbolTextRotation;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1472,6 +1473,16 @@ impl Component {
             && self
                 .source_symbol()
                 .is_some_and(|symbol| !symbol.document().body.is_empty())
+    }
+
+    /// A text of its symbol as this part letters it: `{name}` stands for the
+    /// part's name.
+    pub fn symbol_text<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if text.contains("{name}") {
+            Cow::Owned(text.replace("{name}", &self.name))
+        } else {
+            Cow::Borrowed(text)
+        }
     }
 
     /// Whether this part's turn lays the texts of its symbol `document` on

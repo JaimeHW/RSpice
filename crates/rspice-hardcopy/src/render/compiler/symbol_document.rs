@@ -220,9 +220,10 @@ impl SemanticSceneCompiler<'_> {
                     align,
                     rotation,
                 } => {
+                    let lettered = component.map(|component| component.symbol_text(text));
                     self.placed_lines(
                         placed_run(world(*anchor), *align, *rotation, (symbol, component)),
-                        text,
+                        lettered.as_deref().unwrap_or(text),
                         SceneFont::Monospace,
                         size.height() as f32,
                         body_stroke.color,
