@@ -507,9 +507,8 @@ fn resolve_draft_for_repaint(
         return (cached.validation, cached.bus_choices);
     }
 
-    let validation = validate_draft(&model.schematic, draft, &|id| {
-        object_is_on_active_sheet(model, id)
-    });
+    let on_sheet = |id| object_is_on_active_sheet(model, id);
+    let validation = validate_draft(&model.schematic, draft, &on_sheet);
     let bus_choices = match draft {
         ObjectPropertiesDraft::Bus(_)
         | ObjectPropertiesDraft::NetLabel(_)
@@ -517,7 +516,7 @@ fn resolve_draft_for_repaint(
         | ObjectPropertiesDraft::DesignNote(_)
         | ObjectPropertiesDraft::DocumentationShape(_) => Vec::new(),
         ObjectPropertiesDraft::BusTap(draft) => {
-            bus_choices(&model.schematic, draft.original.bus_point)
+            bus_choices(&model.schematic, draft.original.bus_point, &on_sheet)
         }
     };
     ctx.data_mut(|data| {
@@ -700,6 +699,7 @@ fn apply_commit(
                 expected.connection_point,
                 slice,
                 orientation,
+                on_sheet,
             )
             .map_err(|error| error.to_string()),
         PropertyCommit::NetLabel {
@@ -739,7 +739,7 @@ fn validate_draft(
     }
     match draft {
         ObjectPropertiesDraft::Bus(draft) => validate_bus_draft(schematic, draft, on_sheet),
-        ObjectPropertiesDraft::BusTap(draft) => validate_tap_draft(schematic, draft),
+        ObjectPropertiesDraft::BusTap(draft) => validate_tap_draft(schematic, draft, on_sheet),
         ObjectPropertiesDraft::NetLabel(draft) => validate_net_label_draft(schematic, draft),
         ObjectPropertiesDraft::NamedNet(draft) => validate_named_net_draft(schematic, draft),
         ObjectPropertiesDraft::DesignNote(draft) => validate_design_note_draft(schematic, draft),
@@ -916,6 +916,7 @@ fn validate_bus_draft(
 fn validate_tap_draft(
     schematic: &SchematicState,
     draft: &BusTapObjectPropertiesDraft,
+    on_sheet: &dyn Fn(u64) -> bool,
 ) -> DraftValidation {
     let Some(current) = schematic
         .document()
@@ -967,6 +968,7 @@ fn validate_tap_draft(
         draft.original.connection_point,
         slice.clone(),
         draft.orientation,
+        on_sheet,
     ) {
         Ok(_) => DraftValidation::Valid(
             Box::new(PropertyCommit::BusTap {
@@ -1062,12 +1064,13 @@ fn stale_validation(message: &str) -> DraftValidation {
 fn bus_choices(
     schematic: &SchematicState,
     retained_anchor: crate::state::Point,
+    on_sheet: &dyn Fn(u64) -> bool,
 ) -> Vec<(u64, String)> {
     let mut choices: Vec<_> = schematic
         .document()
         .buses
         .iter()
-        .filter(|bus| bus.contains_point(retained_anchor))
+        .filter(|bus| bus.contains_point(retained_anchor) && on_sheet(bus.id))
         // Named by its declaration. Two buses through one anchor cannot
         // share a declaration, so the internal ID told the reader nothing
         // they could not already see.
@@ -1276,7 +1279,9 @@ pub mod tests {
             slice: "DATA[2]".to_owned(),
             orientation: BusTapOrientation::Left,
         };
-        let DraftValidation::Valid(commit, None) = validate_tap_draft(&schematic, &draft) else {
+        let DraftValidation::Valid(commit, None) =
+            validate_tap_draft(&schematic, &draft, &|_| true)
+        else {
             panic!("valid tap edit was rejected")
         };
         assert!(apply_commit(&mut schematic, *commit, &|_| true).unwrap());
@@ -1294,7 +1299,7 @@ pub mod tests {
         invalid.original = schematic.document().bus_taps[0].clone();
         invalid.slice = "DATA[99]".to_owned();
         assert!(matches!(
-            validate_tap_draft(&schematic, &invalid),
+            validate_tap_draft(&schematic, &invalid, &|_| true),
             DraftValidation::Invalid {
                 field: Some(TAP_SLICE_FIELD),
                 ..

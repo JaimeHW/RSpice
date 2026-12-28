@@ -90,15 +90,17 @@ impl Schematic {
         }))
     }
 
+    /// Edit a tap against the buses and wires of the sheet `on_sheet` admits.
     pub fn edit_bus_tap_properties(
         &mut self,
         expected: &BusTap,
         geometry: BusTapGeometry,
         slice: BusSlice,
+        on_sheet: &dyn Fn(u64) -> bool,
     ) -> Result<Option<DocumentEdit<()>>, BusParseError> {
         let state = self.name_current();
         let Some(change) =
-            BusTapPropertyEdit::prepare(&mut self.document, expected, geometry, slice)?
+            BusTapPropertyEdit::prepare(&mut self.document, expected, geometry, slice, on_sheet)?
         else {
             return Ok(None);
         };

@@ -207,8 +207,10 @@ impl<'a> BusTapPropertyEdit<'a> {
         expected: &BusTap,
         geometry: BusTapGeometry,
         slice: BusSlice,
+        on_sheet: &dyn Fn(u64) -> bool,
     ) -> Result<Option<Self>, BusParseError> {
-        let candidate = build_bus_tap_property_candidate(document, expected, geometry, slice)?;
+        let candidate =
+            build_bus_tap_property_candidate(document, expected, geometry, slice, on_sheet)?;
         if &candidate == expected {
             return Ok(None);
         }
@@ -252,8 +254,10 @@ pub fn validate_bus_tap_properties(
     expected: &BusTap,
     geometry: BusTapGeometry,
     slice: BusSlice,
+    on_sheet: &dyn Fn(u64) -> bool,
 ) -> Result<bool, BusParseError> {
-    let candidate = build_bus_tap_property_candidate(document, expected, geometry, slice)?;
+    let candidate =
+        build_bus_tap_property_candidate(document, expected, geometry, slice, on_sheet)?;
     Ok(&candidate != expected)
 }
 
@@ -407,17 +411,21 @@ fn build_bus_property_candidates(
             tap.slice.notation = source_declaration.notation;
         }
         tap.validate_against_bus(source)?;
-        validate_tap_destination(&sheet_wires, &sheet_buses, tap)?;
+        validate_tap_destination(sheet_wires.iter(), sheet_buses.iter(), tap)?;
     }
     let impact = property_impact(document, &candidate_buses, &candidate_taps, connected.len());
     Ok((candidate_buses, candidate_taps, impact))
 }
 
+/// The tap as edited. `on_sheet` admits the objects of the tap's sheet:
+/// another sheet's bus or wire in the same place is neither its source nor
+/// its destination.
 fn build_bus_tap_property_candidate(
     document: &SchematicDocument,
     expected: &BusTap,
     geometry: BusTapGeometry,
     slice: BusSlice,
+    on_sheet: &dyn Fn(u64) -> bool,
 ) -> Result<BusTap, BusParseError> {
     let current = document
         .bus_taps
@@ -430,7 +438,7 @@ fn build_bus_tap_property_candidate(
     let bus = document
         .buses
         .iter()
-        .find(|bus| bus.id == geometry.bus_id)
+        .find(|bus| bus.id == geometry.bus_id && on_sheet(bus.id))
         .ok_or(BusParseError::InvalidBusReference)?;
     let candidate = BusTap::new(
         expected.id,
@@ -440,7 +448,11 @@ fn build_bus_tap_property_candidate(
         slice,
         geometry.orientation,
     )?;
-    validate_tap_destination(&document.wires, &document.buses, &candidate)?;
+    validate_tap_destination(
+        document.wires.iter().filter(|wire| on_sheet(wire.id)),
+        document.buses.iter().filter(|bus| on_sheet(bus.id)),
+        &candidate,
+    )?;
     Ok(candidate)
 }
 
@@ -576,16 +588,13 @@ fn property_impact(
     }
 }
 
-fn validate_tap_destination(
-    wires: &[Wire],
-    buses: &[Bus],
+fn validate_tap_destination<'a>(
+    mut wires: impl Iterator<Item = &'a Wire>,
+    buses: impl Iterator<Item = &'a Bus>,
     candidate: &BusTap,
 ) -> Result<(), BusParseError> {
-    let touches_wire = wires
-        .iter()
-        .any(|wire| wire.contains_point(candidate.connection_point));
+    let touches_wire = wires.any(|wire| wire.contains_point(candidate.connection_point));
     let buses_at_destination: Vec<&Bus> = buses
-        .iter()
         .filter(|bus| bus.contains_point(candidate.connection_point))
         .collect();
     let source_collision = buses_at_destination
@@ -714,6 +723,7 @@ mod tests {
                     ..geometry
                 },
                 slice,
+                &|_| true,
             )
             .unwrap()
             .unwrap(),
@@ -756,6 +766,52 @@ mod tests {
         ];
         assert!(!has_range_conflict(&document));
         document
+    }
+
+    /// A bus of another sheet lies where the tap ends, and another where it
+    /// starts. Neither is the tap's destination nor a source it may take.
+    #[test]
+    fn a_tap_edit_reads_the_buses_of_its_own_sheet() {
+        let data = || declared("DATA[7:0]");
+        let bus = Bus::segment(1, Point::new(0, 0), Point::new(100, 0), data()).unwrap();
+        let start = Point::new(50, 0);
+        let end = Point::new(50, 20);
+        let slice = |text: &str| BusSlice::parse(text).unwrap();
+        let geometry = |bus_id| BusTapGeometry {
+            bus_id,
+            bus_point: start,
+            connection_point: end,
+            orientation: BusTapOrientation::Down,
+        };
+        let tap = BusTap::new(
+            2,
+            &bus,
+            start,
+            end,
+            slice("DATA[3]"),
+            BusTapOrientation::Down,
+        )
+        .unwrap();
+        let mut document = SchematicDocument {
+            buses: vec![
+                bus,
+                Bus::segment(3, Point::new(0, 20), Point::new(100, 20), data()).unwrap(),
+                Bus::segment(4, Point::new(50, -50), Point::new(50, 5), data()).unwrap(),
+            ],
+            bus_taps: vec![tap.clone()],
+            ..SchematicDocument::default()
+        };
+        let own = |id: u64| id < 3;
+        let other_source = geometry(4);
+        assert_eq!(
+            validate_bus_tap_properties(&document, &tap, other_source, slice("DATA[5]"), &own),
+            Err(BusParseError::InvalidBusReference)
+        );
+        BusTapPropertyEdit::prepare(&mut document, &tap, geometry(1), slice("DATA[5]"), &own)
+            .expect("nothing of this sheet is in the way")
+            .expect("another bit")
+            .commit();
+        assert_eq!(document.bus_taps[0].slice, slice("DATA[5]"));
     }
 
     #[test]

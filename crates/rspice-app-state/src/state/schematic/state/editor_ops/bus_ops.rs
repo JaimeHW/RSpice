@@ -165,7 +165,8 @@ impl SchematicState {
     /// Apply a complete bus-tap property contract atomically. The guarded
     /// baseline prevents a stale dialog from overwriting a newer edit, and
     /// `BusTap::new` validates source membership, selector type, geometry and
-    /// orientation before the undo transaction begins.
+    /// orientation before the undo transaction begins. `on_sheet` admits the
+    /// objects of the tap's sheet.
     pub fn edit_bus_tap_properties(
         &mut self,
         expected: &BusTap,
@@ -174,6 +175,7 @@ impl SchematicState {
         connection_point: Point,
         slice: BusSlice,
         orientation: BusTapOrientation,
+        on_sheet: &dyn Fn(u64) -> bool,
     ) -> Result<bool, BusParseError> {
         if self.session.read_only {
             return Err(BusParseError::ReadOnly);
@@ -187,6 +189,7 @@ impl SchematicState {
                 orientation,
             },
             slice,
+            on_sheet,
         )?
         else {
             return Ok(false);
@@ -203,6 +206,7 @@ impl SchematicState {
         connection_point: Point,
         slice: BusSlice,
         orientation: BusTapOrientation,
+        on_sheet: &dyn Fn(u64) -> bool,
     ) -> Result<bool, BusParseError> {
         if self.session.read_only {
             return Err(BusParseError::ReadOnly);
@@ -217,6 +221,7 @@ impl SchematicState {
                 orientation,
             },
             slice,
+            on_sheet,
         )
     }
 }
@@ -544,6 +549,7 @@ mod tests {
                     expected.connection_point,
                     BusSlice::parse("DATA[4]").unwrap(),
                     BusTapOrientation::Left,
+                    &|_| true,
                 )
                 .unwrap()
         );
@@ -590,6 +596,7 @@ mod tests {
                     expected.connection_point,
                     BusSlice::parse("DATA[0:3]").unwrap(),
                     BusTapOrientation::Up,
+                    &|_| true,
                 )
                 .unwrap()
         );
@@ -604,6 +611,7 @@ mod tests {
                 edited.connection_point,
                 BusSlice::parse("DATA[8:9]").unwrap(),
                 edited.orientation,
+                &|_| true,
             ),
             Err(BusParseError::SelectorOutOfRange)
         );
@@ -706,6 +714,7 @@ mod tests {
                     Point::new(5, 15),
                     BusSlice::parse("ADDR[2]").unwrap(),
                     BusTapOrientation::Up,
+                    &|_| true,
                 )
                 .unwrap()
         );
@@ -726,6 +735,7 @@ mod tests {
                 expected.connection_point,
                 expected.slice.clone(),
                 expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::StaleObject)
         );
@@ -767,6 +777,7 @@ mod tests {
                 expected.connection_point,
                 BusSlice::parse("DATA[3:2]").unwrap(),
                 expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::InvalidDestination)
         );
@@ -811,6 +822,7 @@ mod tests {
                 expected.connection_point,
                 BusSlice::parse("DATA[5:4]").unwrap(),
                 expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::InvalidDestination)
         );
@@ -848,6 +860,7 @@ mod tests {
                 Point::new(10, 0),
                 scalar_expected.slice.clone(),
                 scalar_expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::InvalidDestination)
         );
@@ -871,6 +884,7 @@ mod tests {
                 scalar_expected.connection_point,
                 scalar_expected.slice.clone(),
                 scalar_expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::InvalidDestination)
         );
@@ -915,6 +929,7 @@ mod tests {
                 Point::new(5, 5),
                 vector_expected.slice.clone(),
                 vector_expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::InvalidDestination)
         );
@@ -937,6 +952,7 @@ mod tests {
                 Point::new(5, 5),
                 vector_expected.slice.clone(),
                 vector_expected.orientation,
+                &|_| true,
             ),
             Err(BusParseError::InvalidDestination)
         );
