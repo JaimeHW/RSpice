@@ -1848,6 +1848,7 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
             ("workbench/docks/console/problems.rs", "arrange"),
             ("workbench/docks/console/problems.rs", "grid"),
             ("workbench/docks/console/transcript.rs", "lines"),
+            ("workbench/docks/inspector.rs", "cell_parameters"),
             ("workbench/docks/inspector.rs", "shared"),
             ("workbench/docks/inspector.rs", "soa"),
             ("workbench/docks/navigator.rs", "rail"),
