@@ -867,11 +867,12 @@ impl<'a> SemanticSceneCompiler<'a> {
         color: SemanticColor,
         (anchor, rotation): (TextAnchor, SceneTextRotation),
     ) -> Result<(), HardcopyRenderError> {
-        let normalized = text.replace(['\r', '\n', '\t'], " ");
+        // A tab is as wide as on the canvas: four spaces.
+        let normalized = text.replace(['\r', '\n'], " ").replace('\t', "    ");
         if normalized.trim().is_empty() {
             return Ok(());
         }
-        validate_text("semantic source text", &normalized, 65_536)?;
+        validate_drawing_text(&normalized)?;
         self.primitives.push(ScenePrimitive::Text {
             origin,
             text: normalized,

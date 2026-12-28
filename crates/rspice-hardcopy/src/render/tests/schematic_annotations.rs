@@ -208,6 +208,80 @@ fn a_notes_size_and_alignment_print_as_the_canvas_letters_them() {
     );
 }
 
+/// A note prints the spaces it was typed with: the indent of a line, a space
+/// at a line's end and a run between two columns. A tab is four spaces wide,
+/// as on the canvas.
+#[test]
+fn a_notes_indents_and_columns_print_as_they_were_typed() {
+    let mut printed = sheet(Vec::new());
+    printed.design_notes = vec![
+        DesignNote::new(
+            1,
+            rspice_design_model::Point::new(100, 40),
+            DesignNoteKind::SpiceDirective,
+            ".subckt amp in out \n  R1 in out 1k\n\tC1 out 0    1p\n.ends",
+        )
+        .unwrap(),
+    ];
+    let compiled = compile(&printed);
+    let texts = compiled.texts();
+    for line in [
+        ".subckt amp in out ",
+        "  R1 in out 1k",
+        "    C1 out 0    1p",
+        ".ends",
+    ] {
+        assert!(
+            texts.iter().any(|(text, ..)| *text == line),
+            "{line:?} prints: {texts:?}"
+        );
+    }
+
+    let rightmost_ink = |text: &str| {
+        let content = extent(100_000, 60_000);
+        let metadata = HardcopySceneMetadata::try_new("Columns", "RSpice").unwrap();
+        let line = ScenePrimitive::Text {
+            origin: ScenePoint::new(
+                Length::from_micrometres(10_000),
+                Length::from_micrometres(20_000),
+            ),
+            text: text.to_owned(),
+            font: SceneFont::Monospace,
+            size: Length::from_micrometres(4_000),
+            color: SemanticColor::Foreground,
+            anchor: TextAnchor::Start,
+            rotation: SceneTextRotation::Upright,
+        };
+        let scene = HardcopyScene::try_new(content, metadata, vec![line], Vec::new()).unwrap();
+        let plan = plan_from_setup(
+            HardcopySetup::try_new(
+                setup(OutputFormat::Png { dpi: 96 }, true)
+                    .physical_page()
+                    .clone(),
+                ScaleMode::EngineeringOneToOne,
+                setup(OutputFormat::Png { dpi: 96 }, true).render().clone(),
+                DecorationSetup::new(false, false, false),
+                PrintMappingTable::default(),
+            )
+            .unwrap(),
+            content,
+        );
+        let rendered = HardcopyRenderer::render(&plan, &scene).unwrap();
+        let png = Cursor::new(rendered.single_part().unwrap().bytes());
+        let mut reader = png::Decoder::new(png).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        let page = reader.next_frame(&mut rgba).unwrap();
+        rgba.chunks_exact(4)
+            .enumerate()
+            .filter(|(_, pixel)| pixel[0] < 128)
+            .map(|(index, _)| index % page.width as usize)
+            .max()
+            .expect("the line prints")
+    };
+    assert_eq!(rightmost_ink("in     1"), rightmost_ink("output 1"));
+    assert_eq!(rightmost_ink("    1"), rightmost_ink("gnd 1"));
+}
+
 /// A Property display note prints the field it names as the sheet letters
 /// it, as the canvas shows it, not the field's name.
 #[test]

@@ -1120,6 +1120,10 @@ pub enum HardcopyRenderError {
     InvalidTimestamp,
     #[error("{field} must be trimmed printable text no longer than {maximum} bytes")]
     InvalidText { field: &'static str, maximum: usize },
+    #[error(
+        "a line of text on the drawing, starting \"{starts}\", has a control character or is longer than {maximum} bytes"
+    )]
+    InvalidDrawingText { starts: String, maximum: usize },
     #[error("hardcopy scene exceeds the {scope} limit of {maximum}")]
     ResourceLimit { scope: &'static str, maximum: u64 },
     #[error("scene primitive has empty geometry")]
@@ -1933,6 +1937,29 @@ pub(super) fn validate_text(
     }
 }
 
+/// The longest line of text a drawing prints, in bytes.
+const MAX_DRAWING_TEXT_BYTES: usize = 65_536;
+
+/// Whether a line of the drawing's own text can be printed. It stands as it
+/// was typed, so a space at either end is part of it.
+pub(super) fn validate_drawing_text(value: &str) -> Result<(), HardcopyRenderError> {
+    if value.is_empty()
+        || value.len() > MAX_DRAWING_TEXT_BYTES
+        || value.chars().any(char::is_control)
+    {
+        Err(HardcopyRenderError::InvalidDrawingText {
+            starts: value
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(40)
+                .collect(),
+            maximum: MAX_DRAWING_TEXT_BYTES,
+        })
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) fn png_dimensions(payload: &[u8]) -> Result<(u32, u32), HardcopyRenderError> {
     if payload.is_empty() || payload.len() > MAX_EMBEDDED_FIGURE_BYTES {
         return Err(HardcopyRenderError::ResourceLimit {
@@ -2110,7 +2137,7 @@ pub(super) fn validate_primitive(
             origin, text, size, ..
         } => {
             validate_point(*origin, extent)?;
-            validate_text("scene text", text, 65_536)?;
+            validate_drawing_text(text)?;
             if *size == Length::ZERO || size.micrometres() > 100_000 {
                 return Err(HardcopyRenderError::InvalidTextSize);
             }

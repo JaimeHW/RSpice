@@ -65,7 +65,7 @@ fn check_footer(plan: &HardcopyPlan, svg: &str, expected: &str) {
     let (width, height) = geometry.physical_size();
     let fragments = rows.iter().map(|row| &svg[row.range()]).collect::<String>();
     let fragment = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{}\" height=\"{}\">{}</svg>",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xml:space=\"preserve\" width=\"{}\" height=\"{}\">{}</svg>",
         width.micrometres(),
         height.micrometres(),
         fragments.replace(rows[0].attribute("font-family").unwrap(), "IBM Plex Mono"),

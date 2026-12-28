@@ -47,9 +47,10 @@ pub(super) fn render_page_svg(
         scene.primitives.len(),
         96,
     )?);
+    // Every text below keeps its runs of spaces and those at its ends.
     write!(
         output,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width_mm:.3}mm\" height=\"{height_mm:.3}mm\" viewBox=\"0 0 {width_um} {height_um}\">",
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xml:space=\"preserve\" width=\"{width_mm:.3}mm\" height=\"{height_mm:.3}mm\" viewBox=\"0 0 {width_um} {height_um}\">",
     )
     .expect("write to string");
     output.push_str("<title>");
@@ -853,7 +854,7 @@ pub(super) fn write_svg_decorations(
     for row in provenance_rows(plan, scene, page)? {
         write!(
             output,
-            "<text data-rspice-decoration=\"provenance\" x=\"{}\" y=\"{}\" fill=\"{secondary}\" font-family=\"{PUBLICATION_MONO}\" font-size=\"{PROVENANCE_TEXT_UM}\" xml:space=\"preserve\">",
+            "<text data-rspice-decoration=\"provenance\" x=\"{}\" y=\"{}\" fill=\"{secondary}\" font-family=\"{PUBLICATION_MONO}\" font-size=\"{PROVENANCE_TEXT_UM}\">",
             row.x_um, row.baseline_um
         )
         .expect("write to string");
