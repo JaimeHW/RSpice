@@ -186,6 +186,7 @@ pub(super) fn check_inputs(
         || source.analog_initial.is_some()
         || source.analog_final.is_some()
         || !source.digital_processes.is_empty()
+        || !source.clocking.is_empty()
         || !source.digital_routines.is_empty()
         || !source.pending_hierarchical_references.is_empty()
         || source.properties.is_empty()

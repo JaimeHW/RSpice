@@ -318,6 +318,7 @@ impl CanonicalDigitalPlan {
                     &self.delays,
                     &self.real_resolvers,
                     &self.properties,
+                    &self.clocking,
                 ),
             ),
         )
@@ -370,6 +371,7 @@ impl CanonicalDigitalPlan {
     fn validate_structure(&self) -> IrValidationResult {
         self.timing.validate().map_err(error)?;
         super::digital_properties::validate(self).map_err(error)?;
+        super::digital_clocking::validate(self).map_err(error)?;
         let mut parameter_names = HashSet::new();
         for parameter in &self.elaboration_parameters {
             if parameter.value.width() == 0

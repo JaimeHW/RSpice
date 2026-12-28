@@ -29,6 +29,7 @@ pub(crate) mod charge;
 pub use charge::OneStepProof;
 pub mod diagnostic;
 pub mod digital;
+pub mod digital_clocking;
 pub mod digital_eval;
 pub mod digital_evaluator;
 mod digital_event_calls;

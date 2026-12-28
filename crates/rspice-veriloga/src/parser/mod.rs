@@ -14,6 +14,7 @@ mod aggregates;
 mod assertions;
 mod bind;
 mod bits;
+mod clocking;
 mod config;
 mod digital;
 mod digital_routines;
@@ -84,6 +85,7 @@ pub struct Parser<'a> {
     /// See [`SourceFile::ignored_directives`].
     ignored_directives: Vec<(SmolStr, Span)>,
     binds: Vec<BindDirective>,
+    clockvars: std::collections::HashMap<(SmolStr, SmolStr), SmolStr>,
     /// The `` `unconnected_drive `` in force; see [`Module::unconnected_drive`].
     unconnected_drive: Option<bool>,
     /// Which value of a `min : typ : max` expression to keep.
@@ -148,6 +150,7 @@ impl<'a> Parser<'a> {
             library_order: None,
             ignored_directives: Vec::new(),
             binds: Vec::new(),
+            clockvars: Default::default(),
             unconnected_drive: None,
             delay_select: Default::default(),
             language: SourceLanguage::VerilogAms,
@@ -967,13 +970,14 @@ impl<'a> Parser<'a> {
     fn parse_module(&mut self, compilation_precision: Option<i8>) -> Result<Module, ParseError> {
         let start = self.current_span();
         let interface = self.sv_word("interface");
-        let allow_bind = self.check(TokenKind::Module);
+        let ordinary = self.check(TokenKind::Module);
         self.advance();
 
         let name = self.expect_identifier("module name")?;
         // Process identity is per module, so the counter restarts here.
         self.next_process_id = 0;
         self.hierarchical_names.clear();
+        self.clockvars.clear();
         self.escaped_cell_names.clear();
         self.reference_symbols.clear();
         let mut module = Module::new(name, start);
@@ -1038,7 +1042,11 @@ impl<'a> Parser<'a> {
                 self.time_declaration(&mut declarations, true)?;
                 continue;
             }
-            if allow_bind && self.sv_word("bind") {
+            if ordinary && self.sv_word("clocking") {
+                self.parse_clocking(&mut module)?;
+                continue;
+            }
+            if ordinary && self.sv_word("bind") {
                 self.parse_bind(Some(module.name.clone()))?;
                 continue;
             }
@@ -1100,6 +1108,7 @@ impl<'a> Parser<'a> {
                         })
             });
         }
+        self.clockvars.clear();
         module.hierarchical_names = std::mem::take(&mut self.hierarchical_names);
         Self::check_interface_names(&mut module)?;
         port_mappings::lower(&mut module, mappings)?;

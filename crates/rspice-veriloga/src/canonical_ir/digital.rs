@@ -1854,6 +1854,9 @@ pub struct CanonicalDigitalPlan {
     /// Bounded concurrent assertions, evaluated after the active regions settle.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<super::digital_properties::DigitalProperty>,
+    /// Clocking events and the input samples to publish before each event.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clocking: Vec<super::digital_clocking::DigitalClockingBlock>,
     /// Every task and function of the design, per instance, in elaboration
     /// order. A call names its entry here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

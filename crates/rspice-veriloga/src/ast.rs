@@ -514,6 +514,7 @@ pub struct Module {
     /// declaration order.
     pub timing_checks: Vec<SpecifyTimingCheck>,
     pub(crate) properties: Vec<ConcurrentAssertion>,
+    pub(crate) clocking: Vec<ClockingBlock>,
     /// Discrete-domain variable declarations (`reg`), in declaration order
     pub digital_variables: Vec<DigitalVariableDecl>,
     /// Continuous assignments (`assign`), in declaration order
@@ -807,6 +808,7 @@ impl Module {
             specify_pulse_styles: Vec::new(),
             timing_checks: Vec::new(),
             properties: Vec::new(),
+            clocking: Vec::new(),
             digital_variables: Vec::new(),
             continuous_assigns: Vec::new(),
             gate_arrays: Vec::new(),
@@ -4337,6 +4339,21 @@ pub enum EdgeKind {
 }
 
 pub(crate) const MAX_PROPERTY_DELAY: u16 = 4096;
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClockingBlock {
+    pub name: Identifier,
+    pub clock: Identifier,
+    pub edge: EdgeKind,
+    pub inputs: Vec<ClockingInput>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ClockingInput {
+    pub source: Identifier,
+    pub storage: SmolStr,
+    pub observed: bool,
+}
 
 /// A single-clock concurrent assertion. Delay bounds count clock ticks
 /// from the start of each attempt, including any non-overlap offset.

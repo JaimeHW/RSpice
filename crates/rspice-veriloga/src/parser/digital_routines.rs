@@ -27,6 +27,13 @@ impl ParameterScopes {
         self.stack.pop();
     }
 
+    pub(super) fn shadows(&self, name: &str) -> bool {
+        self.stack
+            .iter()
+            .rev()
+            .any(|(_, names)| names.contains_key(name))
+    }
+
     pub(super) fn resolve(&self, name: SmolStr) -> SmolStr {
         self.stack
             .iter()
@@ -125,6 +132,20 @@ impl ParameterScopes {
 }
 
 impl Parser<'_> {
+    // An unnamed SV block can shadow the clocking block in cb.member.
+    // Use the same lexical bindings as routine arguments and loop indices.
+    pub(super) fn enter_block_scope(&mut self, name: Option<&SmolStr>, start: Span) -> bool {
+        if let Some(name) = name {
+            self.parameter_scopes.enter(name);
+        } else if !self.clockvars.is_empty() {
+            self.parameter_scopes
+                .enter(&format!("$block@{}", start.start).into());
+        } else {
+            return false;
+        }
+        true
+    }
+
     pub(super) fn parse_scoped_parameter(&mut self) -> Result<(), ParseError> {
         let local = self.check(TokenKind::Localparam);
         let params = self.parse_parameter(&[])?;
@@ -642,9 +663,7 @@ impl Parser<'_> {
         let mut variables = Vec::new();
         let mut digital_variables = Vec::new();
         let mut statements = Vec::new();
-        if let Some(name) = &name {
-            self.parameter_scopes.enter(name);
-        }
+        let scoped = self.enter_block_scope(name.as_ref(), start);
         while !self.check(TokenKind::Join) && !self.at_end() {
             let decl_start = (variables.len(), digital_variables.len());
             if self.check(TokenKind::Identifier)
@@ -716,7 +735,7 @@ impl Parser<'_> {
                 )?;
             }
         }
-        if name.is_some() {
+        if scoped {
             self.parameter_scopes.leave();
         }
         self.expect(TokenKind::Join)?;

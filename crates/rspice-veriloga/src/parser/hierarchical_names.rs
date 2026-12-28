@@ -87,6 +87,19 @@ impl Parser<'_> {
                 break;
             }
         }
+        if !absolute
+            && !self.clockvars.is_empty()
+            && let [block, member] = segments.as_slice()
+            && block.index.is_none()
+            && member.index.is_none()
+            && branch.is_none()
+            && !self.parameter_scopes.shadows(&block.name)
+            && let Some(storage) = self
+                .clockvars
+                .get(&(block.name.clone(), member.name.clone()))
+        {
+            return Ok(storage.clone());
+        }
         if !absolute && segments.len() == 1 {
             return Ok(segments.pop().unwrap().name);
         }

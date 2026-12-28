@@ -93,6 +93,7 @@ pub struct AnalyzedDigital {
     /// own names.
     pub timing_checks: Vec<SpecifyTimingCheck>,
     pub(crate) properties: Vec<crate::ast::ConcurrentAssertion>,
+    pub(crate) clocking: Vec<crate::ast::ClockingBlock>,
     /// Instantiated child modules, elaborated flat into this module's scope.
     ///
     /// Empty as the analyzer leaves it — a module is analyzed on its own and
@@ -806,6 +807,7 @@ pub struct ElaboratedDigitalInstance {
     /// The instantiated module's timing checks, in its own names.
     pub timing_checks: Vec<SpecifyTimingCheck>,
     pub(crate) properties: Vec<crate::ast::ConcurrentAssertion>,
+    pub(crate) clocking: Vec<crate::ast::ClockingBlock>,
     /// The instantiated module's *own* integer parameters and localparams.
     ///
     /// Not the parent's, and not the parent's merged with the child's. A
@@ -1224,6 +1226,7 @@ impl SemanticAnalyzer {
             paths,
             timing_checks,
             properties: module.properties.clone(),
+            clocking: module.clocking.clone(),
             // A module is analyzed on its own, so it knows nothing yet about
             // what it instantiates; hierarchy elaboration fills this in on the
             // module it selects.

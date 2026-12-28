@@ -634,7 +634,19 @@ impl<'a> Writers<'a> {
     fn check(mut self) -> IrValidationResult {
         self.claims.sort_by_key(|(p, _)| (p.first, p.low));
         let mut active: Option<((DigitalSignalId, u32), Writer<'_>)> = None;
+        let read_only: std::collections::BTreeSet<_> = self
+            .plan
+            .clocking
+            .iter()
+            .flat_map(|block| block.storage())
+            .collect();
         for (prefix, writer) in self.claims {
+            if !read_only.is_empty() && read_only.range(prefix.first..=prefix.last).next().is_some()
+            {
+                return Err(
+                    writer.error("cannot write a clocking input or trigger its clocking block")
+                );
+            }
             if let Some((end, other)) = active
                 && (prefix.first, prefix.low) <= end
             {
@@ -664,14 +676,16 @@ impl<'a> Writers<'a> {
 }
 
 pub(super) fn validate(plan: &CanonicalDigitalPlan) -> IrValidationResult {
-    if !plan.processes.iter().any(|p| {
-        Writer::process(p).exclusive.is_some()
-            || (p.kind == DigitalProcessKind::ContinuousAssign
-                && p.function
-                    .values
-                    .iter()
-                    .any(|n| matches!(n.kind, CfgValueKind::DigitalBlockingWrite { .. })))
-    }) {
+    if plan.clocking.is_empty()
+        && !plan.processes.iter().any(|p| {
+            Writer::process(p).exclusive.is_some()
+                || (p.kind == DigitalProcessKind::ContinuousAssign
+                    && p.function
+                        .values
+                        .iter()
+                        .any(|n| matches!(n.kind, CfgValueKind::DigitalBlockingWrite { .. })))
+        })
+    {
         return Ok(());
     }
     let mut writers = Writers {

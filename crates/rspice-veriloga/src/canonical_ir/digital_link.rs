@@ -838,6 +838,11 @@ pub fn link_digital_plans(
             parameter.scope = DigitalScopeId(parameter.scope.0 + layout.tables.scopes);
             plan.dump_parameters.push(parameter);
         }
+        for block in &source.clocking {
+            let mut block = block.clone();
+            block.remap(&layout.map.signals);
+            plan.clocking.push(block);
+        }
         for property in &source.properties {
             let mut property = property.clone();
             property.scope.0 += layout.tables.scopes;

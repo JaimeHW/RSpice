@@ -96,6 +96,7 @@ mod constants;
 mod disable;
 mod expressions;
 pub(crate) use expressions::{Shape as ExpressionShape, operator_shape};
+mod clocking;
 mod indexed_updates;
 mod local_arrays;
 mod local_storage;
@@ -919,6 +920,7 @@ fn lower_with_analog_variables(
     let mut paths = Vec::new();
     let mut timing_checks = Vec::new();
     let mut properties = Vec::new();
+    let mut clocking = Vec::new();
     let mut timing_sites = Vec::new();
     let frames = std::iter::once((
         (&digital.paths, &digital.timing_checks, ""),
@@ -952,6 +954,14 @@ fn lower_with_analog_variables(
         // Translate frame numbers to module scopes after generate scopes
         // have been inserted into the hierarchy below.
         let owner = DigitalScopeId(frame as u32);
+        let blocks = if frame == 0 {
+            &digital.clocking
+        } else {
+            &digital.instances[frame - 1].clocking
+        };
+        for block in blocks {
+            clocking.push(clocking::lower(block, scope, &signals).map_err(|error| vec![error])?);
+        }
         let declarations = if frame == 0 {
             &digital.properties
         } else {
@@ -2030,6 +2040,7 @@ fn lower_with_analog_variables(
         system_calls: calls.sites,
         observers: calls.observers,
         properties,
+        clocking,
         routines: plan_routines,
         overrides: calls.overrides,
         analog_event_expressions,

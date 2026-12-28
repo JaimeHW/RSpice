@@ -68,6 +68,8 @@ pub enum TokenKind {
     RealLiteral,
     /// SystemVerilog integer or fixed-point number with an adjacent time unit.
     TimeLiteral,
+    /// One simulation precision step in a clocking skew.
+    OneStep,
     /// String literal: "hello"
     StringLiteral,
 
@@ -493,6 +495,7 @@ impl TokenKind {
             TokenKind::FourStateLiteral => "a based literal",
             TokenKind::RealLiteral => "a real number",
             TokenKind::TimeLiteral => "a time literal such as 1ns or 250ps",
+            TokenKind::OneStep => "'1step'",
             TokenKind::StringLiteral => "a string",
             TokenKind::Identifier | TokenKind::EscapedIdentifier => "an identifier",
             TokenKind::SystemIdentifier => "a system task or function name",
@@ -1298,6 +1301,19 @@ impl<'a> Lexer<'a> {
             && !has_exp
             && first != '.'
         {
+            if &self.source[start..self.pos] == "1"
+                && let Some(rest) = self.source[self.pos..].strip_prefix("step")
+                && !rest.starts_with(|c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
+            {
+                for _ in 0..4 {
+                    self.advance();
+                }
+                return Ok(Token::with_text(
+                    TokenKind::OneStep,
+                    Span::new(self.source_id, start as u32, self.pos as u32),
+                    "1step",
+                ));
+            }
             let len = match self.source.as_bytes().get(self.pos..) {
                 Some([b's', ..]) => 1,
                 Some([b'm' | b'u' | b'n' | b'p' | b'f', b's', ..]) => 2,

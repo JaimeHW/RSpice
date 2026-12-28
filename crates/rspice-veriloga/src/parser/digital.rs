@@ -1772,9 +1772,7 @@ impl Parser<'_> {
         let mut variables = Vec::new();
         let mut digital_variables = Vec::new();
         let mut statements = Vec::new();
-        if let Some(name) = &name {
-            self.parameter_scopes.enter(name);
-        }
+        let scoped = self.enter_block_scope(name.as_ref(), start);
         while !self.check(TokenKind::End) && !self.at_end() {
             let decl_start = (variables.len(), digital_variables.len());
             self.parse_attributes()?;
@@ -1829,7 +1827,7 @@ impl Parser<'_> {
                 )?;
             }
         }
-        if name.is_some() {
+        if scoped {
             self.parameter_scopes.leave();
         }
 

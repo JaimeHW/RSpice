@@ -53,24 +53,28 @@ pub(super) struct Image {
     slot: Option<Slot>,
     previous: BTreeMap<DigitalSignalId, Bit>,
     states: Vec<State>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    clocking: Vec<Option<Slot>>,
 }
 
 impl Image {
     pub(super) fn cells(&self) -> usize {
-        self.states
-            .iter()
-            .fold(self.previous.len(), |total, state| {
+        self.states.iter().fold(
+            self.previous.len().saturating_add(self.clocking.len()),
+            |total, state| {
                 state.history.iter().fold(
                     total.saturating_add(state.pending.len()),
                     |total, values| total.saturating_add(values.len()),
                 )
-            })
+            },
+        )
     }
 }
 
 #[derive(Debug, Default)]
 struct Watched {
     clocks: Vec<usize>,
+    blocks: Vec<usize>,
     resets: Vec<(usize, Bit)>,
 }
 
@@ -85,6 +89,7 @@ pub(super) struct Properties {
     index: Arc<Index>,
     image: Image,
     ready: Vec<usize>,
+    clocked: Vec<usize>,
     failures: Vec<Failure>,
 }
 
@@ -121,7 +126,7 @@ fn default_sample(plan: &CanonicalDigitalPlan, id: DigitalSignalId) -> Bit {
 
 impl Properties {
     pub(super) fn for_plan(plan: &CanonicalDigitalPlan) -> Option<Box<Self>> {
-        if plan.properties.is_empty() {
+        if plan.properties.is_empty() && plan.clocking.is_empty() {
             return None;
         }
         let mut index = Index::default();
@@ -163,10 +168,20 @@ impl Properties {
                     .collect(),
             );
         }
+        image.clocking.resize(plan.clocking.len(), None);
+        for (n, block) in plan.clocking.iter().enumerate() {
+            index.watched.entry(block.clock).or_default().blocks.push(n);
+            for input in &block.inputs {
+                if !input.observed {
+                    index.watched.entry(input.source).or_default();
+                }
+            }
+        }
         Some(Box::new(Self {
             index: Arc::new(index),
             image,
             ready: Vec::new(),
+            clocked: Vec::new(),
             failures: Vec::new(),
         }))
     }
@@ -192,7 +207,7 @@ impl Properties {
                 continue;
             };
             if self.image.slot != Some(slot) {
-                if !self.ready.is_empty() {
+                if !self.ready.is_empty() || !self.clocked.is_empty() {
                     return Err(DigitalRunError::ExternalExecution {
                         detail:
                             "a new physical clock slot started before assertion evaluation settled"
@@ -214,6 +229,23 @@ impl Properties {
             let Some(edge) = classify_edge(before, after) else {
                 continue;
             };
+            for &index in &watch.blocks {
+                let block = &plan.clocking[index];
+                if block.edge != edge {
+                    continue;
+                }
+                if self.image.clocking[index].replace(slot) == Some(slot) {
+                    return Err(DigitalRunError::ExternalExecution {
+                        detail: format!(
+                            "clocking block `{}` triggered twice at tick {} ({} s)",
+                            plan.signals[usize::from(block.event)].name,
+                            clock.tick,
+                            clock.absolute_seconds
+                        ),
+                    });
+                }
+                self.clocked.push(index);
+            }
             for &index in &watch.clocks {
                 if plan.properties[index].edge != edge {
                     continue;
@@ -244,7 +276,7 @@ impl Properties {
         store: &mut DigitalSignalStore,
         effects: &mut HdlEffects,
     ) -> Result<bool, DigitalRunError> {
-        if self.ready.is_empty() {
+        if self.ready.is_empty() && self.clocked.is_empty() {
             return Ok(false);
         }
         let slot = self.image.slot.expect("queued clock");
@@ -252,7 +284,7 @@ impl Properties {
             tick: slot.tick,
             absolute_seconds: slot.time(),
         };
-        let sample = |id| {
+        let sample = |id, store: &DigitalSignalStore| {
             if clock.absolute_seconds == 0.0 {
                 return default_sample(plan, id);
             }
@@ -271,7 +303,7 @@ impl Properties {
                 .ok_or(DigitalRunError::EventSequenceOverflow)?;
             let inputs = &self.index.histories[index];
             let operand = |id, kind: Sample| {
-                let current = sample(id);
+                let current = sample(id, store);
                 let depth = kind.history();
                 if depth == 0 {
                     return current;
@@ -342,10 +374,29 @@ impl Properties {
                 if history.len() == limit {
                     history.pop_back();
                 }
-                history.push_front(sample(id));
+                history.push_front(sample(id, store));
             }
         }
         let mut wrote = false;
+        // IEEE 1800-2017 14.13. Sample every input before the named
+        // event wakes any waiter. A reactive repair in the same time
+        // slot must not change the value already sampled for #0.
+        for index in self.clocked.drain(..) {
+            let block = &plan.clocking[index];
+            for input in &block.inputs {
+                let value = if input.observed {
+                    read(store, input.source)
+                } else {
+                    sample(input.source, store)
+                };
+                if read(store, input.storage) != value {
+                    store.write_signal(input.storage, FourStateValue::splat(1, value));
+                }
+            }
+            let next = u64::from(read(store, block.event) != Bit::One);
+            store.write_signal(block.event, FourStateValue::from_u64(1, next));
+            wrote = true;
+        }
         for failure in self.failures.drain(..) {
             let property = &plan.properties[failure.property];
             match &property.failure {
@@ -395,7 +446,7 @@ impl Properties {
         }
     }
     pub(super) fn idle(&self) -> bool {
-        self.ready.is_empty() && self.failures.is_empty()
+        self.ready.is_empty() && self.clocked.is_empty() && self.failures.is_empty()
     }
     pub(super) fn image(&self) -> &Image {
         &self.image
@@ -407,7 +458,15 @@ impl Properties {
         plan: &CanonicalDigitalPlan,
         clock: Option<DigitalClock>,
     ) -> Result<(), String> {
+        let beyond = |stamp: Slot| {
+            !stamp.valid()
+                || image
+                    .slot
+                    .is_none_or(|s| stamp.tick > s.tick || stamp.time() > s.time())
+        };
         if image.states.len() != plan.properties.len()
+            || image.clocking.len() != plan.clocking.len()
+            || image.clocking.iter().flatten().copied().any(beyond)
             || image.slot.is_some_and(|s| {
                 !s.valid()
                     || clock.is_none_or(|now| s.tick > now.tick || s.time() > now.absolute_seconds)
@@ -426,12 +485,6 @@ impl Properties {
             .zip(&plan.properties)
             .zip(&self.index.histories)
         {
-            let beyond = |stamp: Slot| {
-                !stamp.valid()
-                    || image
-                        .slot
-                        .is_none_or(|s| stamp.tick > s.tick || stamp.time() > s.time())
-            };
             if state.last.is_some() != (state.sample != 0)
                 || state.last.is_some_and(beyond)
                 || state.history.len() != inputs.len()

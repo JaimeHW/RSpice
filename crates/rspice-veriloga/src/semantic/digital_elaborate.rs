@@ -900,6 +900,7 @@ impl DigitalElaborator<'_> {
             paths: child.digital.paths.clone(),
             timing_checks: child.digital.timing_checks.clone(),
             properties: child.digital.properties.clone(),
+            clocking: child.digital.clocking.clone(),
             constants: child.digital.constants.clone(),
             span: instance.span,
         });
