@@ -7,7 +7,7 @@
 //! back into the history before the project is written, so no write takes it
 //! out of the file.
 
-use super::{LifecycleParts, LogSeverity, LogSource, Model};
+use super::{LifecycleParts, LogSeverity, LogSource};
 
 /// Put back into the history each run the project's file holds that the
 /// history lacks without having deleted it, and say so: whatever lost it,
@@ -77,7 +77,7 @@ fn report_left_out_runs(parts: &mut LifecycleParts<'_>, known: usize) {
 /// ones its file reads.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn deleted_segments(
-    model: &Model,
+    model: &super::Model,
 ) -> Vec<rspice_formats::project_results::StoredSegment> {
     let retained = &model.simulation.retained;
     retained

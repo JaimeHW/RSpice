@@ -15,13 +15,13 @@ use crate::diagnostics::{LogSeverity, LogSource};
 use crate::io::ProjectSnapshot;
 use crate::workbench::app_state::SlotFacts;
 use crate::workbench::app_state::{Model, PlatformState};
-#[cfg(not(target_arch = "wasm32"))]
-use crate::workbench::lifecycle::project_lifecycle::DestinationAuthority;
 #[cfg(target_arch = "wasm32")]
 use crate::workbench::lifecycle::project_lifecycle::PersistenceBinding;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workbench::lifecycle::project_lifecycle::{DestinationAuthority, SaveScope};
 use crate::workbench::lifecycle::project_lifecycle::{
     LifecycleHost, LifecycleParts, LifecycleSource, LifecycleSourceMut, LifecycleView,
-    ProjectLifecycleError, SaveScope,
+    ProjectLifecycleError,
 };
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::workflows::file_workflow::file_name_string;

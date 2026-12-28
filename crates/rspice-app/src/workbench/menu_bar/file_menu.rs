@@ -212,16 +212,22 @@ fn save_without_project(
     state: &mut AppState,
     file_workflow_io: &(impl FileWorkflowIo + ?Sized),
 ) -> SaveRequestOutcome {
-    let mut files = SaveRequestOutcome::CanonicalComplete;
+    let files = SaveRequestOutcome::CanonicalComplete;
     #[cfg(not(target_arch = "wasm32"))]
-    if rspice_app_code::workbench::documents::deck_files::unsaved_files(&state.code.netlist) > 0 {
-        files = state.save_project_scope(
+    let files = if rspice_app_code::workbench::documents::deck_files::unsaved_files(
+        &state.code.netlist,
+    ) > 0
+    {
+        let files = state.save_project_scope(
             rspice_app_services::workbench::lifecycle::project_lifecycle::SaveScope::AllDocuments,
         );
         if !state.standalone_dirty() {
             return files;
         }
-    }
+        files
+    } else {
+        files
+    };
     let written = crate::workbench::workflows::file_actions::action_file_save_with_io(
         state,
         file_workflow_io,
