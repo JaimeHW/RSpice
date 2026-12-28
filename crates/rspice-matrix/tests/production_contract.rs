@@ -23,6 +23,10 @@ impl Rng {
     fn signed(&mut self) -> Value {
         2.0 * self.unit() - 1.0
     }
+
+    fn index(&mut self, count: usize) -> usize {
+        (self.unit() * count as Value) as usize
+    }
 }
 
 fn options(real_backend: RealSolverBackend) -> SolverOptions {
@@ -707,43 +711,54 @@ fn extended_solves_leave_a_long_string_without_a_foot_singular() {
     assert!(matrix.solve_many_into(&rhs, 1, &mut solution).is_err());
 }
 
-/// Elimination by the largest pivots doubles the last column at every step,
-/// so 80 unknowns leave factors in one double without a right digit. The
-/// system itself is well conditioned. All of its positions are stored, so no
-/// column order avoids that growth by a shorter column.
+/// Ten entries a row over 240 binary orders, which no scaling of rows and
+/// columns evens out: pivots in one double leave each of these systems, or its
+/// transpose, without a right digit. The right-hand side is three times one
+/// column, or one row, so the solution is exact.
 #[test]
-fn complex_solves_settle_a_system_whose_elimination_grows_past_a_double() {
+fn complex_solves_settle_systems_that_no_scaling_evens_out() {
     let n = 80;
-    let pattern: Vec<_> = (0..n)
-        .flat_map(|row| (0..n).map(move |column| (row, column, 0.0)))
-        .collect();
-    let structure = StaticMatrix::from_triplets(n, n, &pattern).unwrap();
-    let mut matrix = ComplexMatrix::from_real_structure(&structure);
-    let expected: Vec<_> = (0..n)
-        .map(|k| Complex64::new((k % 7) as Value - 3.0, (k % 5) as Value - 2.0))
-        .collect();
-    let (mut rhs, mut transpose_rhs) = (vec![Complex64::ZERO; n], vec![Complex64::ZERO; n]);
-    for (row, column, _) in pattern {
-        let value = if row == column {
-            Complex64::ONE
-        } else if column == n - 1 {
-            Complex64::I
-        } else if column < row {
-            -Complex64::ONE
-        } else {
-            continue;
+    for seed in [13, 50, 63, 93] {
+        let mut rng = Rng(seed);
+        let mut entries = std::collections::BTreeMap::new();
+        for row in 0..n {
+            for entry in 0..10 {
+                let column = if entry == 0 { row } else { rng.index(n) };
+                let turn = [Complex64::ONE, Complex64::I][rng.index(2)];
+                let size = 2_f64.powi(rng.index(240) as i32 - 120);
+                entries.insert((row, column), turn * size);
+            }
+        }
+        let pattern: Vec<_> = (entries.keys())
+            .map(|&(row, column)| (row, column, 0.0))
+            .collect();
+        let structure = StaticMatrix::from_triplets(n, n, &pattern).unwrap();
+        let mut matrix = ComplexMatrix::from_real_structure(&structure);
+        let picked = rng.index(n);
+        let (mut rhs, mut transpose_rhs) = (vec![Complex64::ZERO; n], vec![Complex64::ZERO; n]);
+        for ((row, column), value) in entries {
+            matrix.add(row, column, value);
+            if column == picked {
+                rhs[row] = 3.0 * value;
+            }
+            if row == picked {
+                transpose_rhs[column] = 3.0 * value;
+            }
+        }
+        let is_right = |solution: &[Complex64]| {
+            (solution.iter().enumerate()).all(|(unknown, value)| {
+                let expected = if unknown == picked { 3.0 } else { 0.0 };
+                (value - expected).norm() <= 1e-9
+            })
         };
-        matrix.add(row, column, value);
-        rhs[row] += value * expected[column];
-        transpose_rhs[column] += value * expected[row];
+        let mut solution = Vec::new();
+        matrix.solve_into(&rhs, &mut solution).unwrap();
+        assert!(is_right(&solution), "{seed}: {solution:?}");
+        matrix
+            .solve_transpose_into(&transpose_rhs, &mut solution)
+            .unwrap();
+        assert!(is_right(&solution), "{seed} transposed: {solution:?}");
     }
-    let mut solution = Vec::new();
-    matrix.solve_into(&rhs, &mut solution).unwrap();
-    assert_eq!(solution, expected);
-    matrix
-        .solve_transpose_into(&transpose_rhs, &mut solution)
-        .unwrap();
-    assert_eq!(solution, expected);
 }
 
 #[test]
