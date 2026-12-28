@@ -4,6 +4,7 @@
 use std::time::{Duration, Instant};
 
 use super::*;
+use crate::simulation::controller::SimulationRunIntent;
 use crate::simulation::controller::test_execution::{MockExportWorkflowIo, pvt};
 use crate::simulation::controller::test_host::RunTestHost;
 use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
@@ -245,41 +246,87 @@ fn a_projects_file_holds_the_history_of_an_optimization() {
     }
 }
 
-/// Stop at the third candidate ends the search with the best of the
-/// candidates scored so far kept, and the partial candidate scores nothing.
+/// Stop at the third candidate, whether its run goes or is still being
+/// prepared, ends the search with the best of the candidates scored so far
+/// kept, and the partial candidate scores nothing.
 #[test]
 fn stop_keeps_the_best_candidate_so_far() {
+    for preparing in [false, true] {
+        let (mut state, vout, isupply) = divider_to_size();
+        let setup = &mut state.model.sim_setup.run_set.optimization;
+        setup.steps = 300;
+        setup.goals = divider_goals(vout, isupply);
+        let mut asked = false;
+        optimize(&mut state, |state, controller| {
+            let scored = controller
+                .active_optimization
+                .as_ref()
+                .map_or(0, |active| active.scored.len());
+            let simulation = &mut state.model.simulation;
+            if !asked
+                && scored >= 2
+                && simulation.execution.preparing_candidate == preparing
+                && simulation.can_request_abort_active_run()
+            {
+                asked = true;
+                simulation.request_abort_active_run().expect("it stops");
+                assert!(simulation.cancellation_is_pending());
+            }
+        });
+        assert!(asked, "the search ran long enough to stop");
+        let (_, history) = kept(&state);
+        let candidates = match history.family_metadata.as_ref() {
+            Some(AnalysisResultFamilyMetadata::Optimization { iterations, .. }) => iterations.len(),
+            _ => 0,
+        };
+        assert!(
+            (2..=3).contains(&candidates),
+            "{candidates} candidates kept"
+        );
+        assert_eq!(
+            state.model.simulation.execution.status,
+            "Optimization stopped"
+        );
+    }
+}
+
+/// Every candidate is the design and the test as they stood at Run: a part
+/// changed while the search runs, and another test opened, change none of
+/// them and do not end it.
+#[test]
+fn a_search_keeps_to_the_design_and_the_test_it_started_from() {
     let (mut state, vout, isupply) = divider_to_size();
     let setup = &mut state.model.sim_setup.run_set.optimization;
     setup.steps = 300;
+    setup.stop_when_met = false;
     setup.goals = divider_goals(vout, isupply);
-    let mut asked = false;
+    let mut edited = false;
     optimize(&mut state, |state, controller| {
         let scored = controller
             .active_optimization
             .as_ref()
             .map_or(0, |active| active.scored.len());
-        if !asked && scored >= 2 && state.model.simulation.execution.has_active_execution() {
-            asked = true;
-            let execution = &mut state.model.simulation.execution;
-            execution.abort_request = execution.active_execution;
-            execution.trigger_abort = true;
+        if !edited && scored >= 2 {
+            edited = true;
+            for component in &mut state.model.schematic.document_mut_for_test().components {
+                if component.name == "R1" {
+                    "{10*RA}".clone_into(&mut component.value);
+                }
+            }
+            state.sync_active_schematic_to_workspace();
+            let another = state.model.add_test("Another").expect("a new test");
+            state.model.open_test(another).expect("it opens");
         }
     });
-    assert!(asked, "the search ran long enough to stop");
-    let (_, history) = kept(&state);
-    let candidates = match history.family_metadata.as_ref() {
-        Some(AnalysisResultFamilyMetadata::Optimization { iterations, .. }) => iterations.len(),
-        _ => 0,
-    };
-    assert!(
-        (2..=3).contains(&candidates),
-        "{candidates} candidates kept"
-    );
+    assert!(edited, "the search ran long enough to edit");
     assert_eq!(
         state.model.simulation.execution.status,
-        "Optimization stopped"
+        "Optimization complete"
     );
+    let best = best_variables(kept(&state).1);
+    let (ra, rb) = (best["RA"], best["RB"]);
+    assert!((ra - 7.5e3).abs() / 7.5e3 < 0.01, "RA = {ra}");
+    assert!((rb - 2.5e3).abs() / 2.5e3 < 0.01, "RB = {rb}");
 }
 
 /// A goal on an output that reads a waveform rather than one number is

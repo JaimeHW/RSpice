@@ -19,6 +19,9 @@ impl SimulationState {
     /// Whether a new identity-bound cancellation request can be accepted.
     #[must_use]
     pub fn can_request_abort_active_run(&self) -> bool {
+        if self.execution.preparing_candidate {
+            return !self.execution.trigger_abort;
+        }
         self.execution.active_execution.is_some()
             && self.execution.abort_request.is_none()
             && matches!(
@@ -31,9 +34,11 @@ impl SimulationState {
     /// acknowledgement from the runner.
     #[must_use]
     pub fn cancellation_is_pending(&self) -> bool {
-        self.execution
-            .active_execution
-            .is_some_and(|identity| self.execution.abort_request == Some(identity))
+        (self.execution.preparing_candidate && self.execution.trigger_abort)
+            || self
+                .execution
+                .active_execution
+                .is_some_and(|identity| self.execution.abort_request == Some(identity))
             || matches!(
                 self.active_execution_lifecycle(),
                 Some(SimulationRunLifecycle::Cancelling)
@@ -391,10 +396,15 @@ impl SimulationState {
         self.retained.verification.revision
     }
 
-    /// Request cancellation of the exact execution active at this instant.
-    /// Returns the bound identity on success; no unbound abort request is
-    /// emitted when the controller has no authoritative active execution.
-    pub fn request_abort_active_run(&mut self) -> Result<SimulationExecutionIdentity, String> {
+    /// Request cancellation of the exact execution active at this instant, or
+    /// of the optimization that is preparing its next candidate. No other
+    /// abort request is emitted when the controller has no authoritative
+    /// active execution.
+    pub fn request_abort_active_run(&mut self) -> Result<(), String> {
+        if self.execution.preparing_candidate {
+            self.execution.trigger_abort = true;
+            return Ok(());
+        }
         let identity = self
             .execution
             .active_execution
@@ -435,7 +445,7 @@ impl SimulationState {
         }
         self.execution.abort_request = Some(identity);
         self.execution.trigger_abort = true;
-        Ok(identity)
+        Ok(())
     }
 
     // =========================================================================
@@ -2011,11 +2021,10 @@ mod tests {
             .expect("current run has job identity");
         state.execution.active_execution = Some(identity);
 
-        let requested = state
+        state
             .request_abort_active_run()
             .expect("active execution can be cancelled");
 
-        assert_eq!(requested, identity);
         assert_eq!(state.execution.abort_request, Some(identity));
         assert!(state.execution.trigger_abort);
         assert_eq!(

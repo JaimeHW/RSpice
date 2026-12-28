@@ -35,6 +35,10 @@ pub struct SimulationExecutionState {
     /// This prevents a delayed stop action from cancelling a replacement run.
     pub abort_request: Option<SimulationExecutionIdentity>,
 
+    /// An optimization is preparing its next candidate: it goes on, though no
+    /// run of it does, and is stopped as a run is.
+    pub preparing_candidate: bool,
+
     /// Which workflow requested the next simulation start.
     pub run_intent: SimulationRunIntent,
 

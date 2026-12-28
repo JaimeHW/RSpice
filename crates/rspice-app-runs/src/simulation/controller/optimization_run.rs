@@ -3,9 +3,12 @@
 //!
 //! Each candidate is a run of the test at its nominal point (the run set's
 //! rows and corners left out) with the candidate's numbers in place of the
-//! tuned variables' values. When a candidate's run ends, each goal reads its
-//! output's value there, the goals' costs add up to the candidate's, and the
-//! search names the next candidate from every one scored so far. Only the
+//! tuned variables' values, on the design and the test as they stood when Run
+//! was pressed: a worker prepares each from one copy taken then, so an edit
+//! made while the search runs changes none of them. When a candidate's run
+//! ends, each goal reads its output's value there, the goals' costs add up to
+//! the candidate's, and the search names the next candidate from every one
+//! scored so far. Only the
 //! best candidate's run is kept; once the search ends, the history of every
 //! candidate joins that run as its Optimization analysis, which Results
 //! shows with the best point named and offers to write into the variables.
@@ -18,22 +21,26 @@ use rspice_simulation::optimization::candidates::{
 use rspice_simulation_contract::design_variable_quantity::read_number;
 use rspice_simulation_contract::run_set::{OptimizationMethod, OptimizationSetup, RunMode};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 
-use super::{SimulationController, SimulationRunIntent};
+use super::SimulationController;
+use super::prepared_run::FrozenRunPreparation;
 use crate::diagnostics::LogSeverity;
-use crate::product::{DesignVariableId, ObjectRevision, SavedOutputId, SimulationPlanId};
+use crate::product::{DesignVariableId, SavedOutputId, SimulationPlanId};
 use crate::simulation::RunHost;
+use crate::simulation::execution::PreparedRunSnapshot;
 use crate::state::{
     AnalysisResult, AnalysisResultFamilyMetadata, AnalysisType, RetainedTrace, SimulationRun,
 };
 use rspice_app_state::workbench::app_state::model::Model;
 
 /// The optimization a Run press started, between its candidates' runs.
-#[derive(Debug)]
 pub(crate) struct ActiveOptimization {
-    plan: SimulationPlanId,
-    /// The test as it stood at Run; an edit to it ends the search.
-    revision: ObjectRevision,
+    /// What every candidate is prepared from; `None` while a worker has it.
+    base: Option<Box<CandidateBase>>,
+    /// The candidate a worker is preparing.
+    preparing: Option<PreparingCandidate>,
     setup: OptimizationSetup,
     search: CandidateSearch,
     /// The variables tuned, in the search's order.
@@ -45,11 +52,87 @@ pub(crate) struct ActiveOptimization {
     readings: Vec<Vec<Option<f64>>>,
     /// The size each goal's misses are measured against, set by the start.
     scales: Option<Vec<f64>>,
-    /// The candidate whose run is in flight.
+    /// The candidate being prepared, or whose run is in flight.
     in_flight: Option<Vec<f64>>,
     /// The best scored candidate and the run that holds its results.
     best: Option<(usize, u64)>,
     stopped: bool,
+}
+
+/// What every candidate of a search is prepared from: the session's model as
+/// it stood at Run, with the test at its nominal point alone.
+struct CandidateBase {
+    model: Model,
+    plan: SimulationPlanId,
+    compilation: Option<rspice_simulation::project_veriloga::receipt::ProjectCompileReceipt>,
+    machine_memory: Option<rspice_simulation::execution::preparation::MachineMemory>,
+}
+
+/// A candidate a worker is preparing. Dropped, it tells the worker to stop.
+struct PreparingCandidate {
+    receiver: mpsc::Receiver<PreparedCandidate>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for PreparingCandidate {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// What the worker hands back: the base it took, and the candidate's run or
+/// why it cannot be one.
+struct PreparedCandidate {
+    base: Box<CandidateBase>,
+    snapshot: Result<Box<PreparedRunSnapshot>, String>,
+}
+
+impl CandidateBase {
+    fn of(state: &impl RunHost, plan: SimulationPlanId) -> Self {
+        let mut model = state.model().clone();
+        let run_set = &mut model.sim_setup.run_set;
+        run_set.dimensions.clear();
+        run_set.corners.clear();
+        run_set.mode = RunMode::SweepsAndCorners;
+        Self {
+            model,
+            plan,
+            compilation: state.veriloga_compilation().cloned(),
+            machine_memory: super::machine_memory::machine_memory(),
+        }
+    }
+
+    /// The run of the candidate that gives the variables `values`.
+    fn prepare(
+        &mut self,
+        values: Vec<(DesignVariableId, String)>,
+        cancel: &Arc<AtomicBool>,
+    ) -> Result<Box<PreparedRunSnapshot>, String> {
+        // A shared variable's candidate value is set in this copy of the
+        // shared list: the test reads it there, and nothing kept changes.
+        let model = &mut self.model;
+        let mut own = Vec::with_capacity(values.len());
+        for (id, value) in values {
+            let shared = model
+                .sim_setup
+                .shared_variables
+                .iter_mut()
+                .find(|variable| variable.id == id);
+            match shared {
+                Some(variable) => variable.expression = value,
+                None => own.push((id, value)),
+            }
+        }
+        model
+            .workspace
+            .content
+            .update_design_variable_expressions(self.plan, &own)
+            .map_err(|error| error.to_string())?;
+        FrozenRunPreparation::freeze_model(model, self.compilation.clone(), self.machine_memory)
+            .and_then(|frozen| frozen.prepare(cancel, &|_| {}))
+            .map(|(snapshot, _)| Box::new(snapshot))
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// How a search ended.
@@ -223,8 +306,9 @@ fn words_of(sentence: &str) -> String {
 impl ActiveOptimization {
     /// The optimization the active test's setup asks for, or, in a few
     /// words, what to change before it can run.
-    fn resolve(model: &Model) -> Result<Self, String> {
-        let (plan, revision) = model
+    fn resolve(state: &impl RunHost) -> Result<Self, String> {
+        let model = state.model();
+        let (plan, _) = model
             .active_plan_revision()
             .ok_or_else(|| "no test is open".to_owned())?;
         let payload = model
@@ -238,8 +322,8 @@ impl ActiveOptimization {
             outputs,
         } = Readied::of(model, plan, payload).map_err(|why| why.words())?;
         Ok(Self {
-            plan,
-            revision,
+            base: Some(Box::new(CandidateBase::of(state, plan))),
+            preparing: None,
             setup: model.sim_setup.run_set.optimization.clone(),
             search,
             variables,
@@ -292,6 +376,15 @@ impl ActiveOptimization {
             Err("the goals' cost is not a number".to_owned())
         };
         (values, cost)
+    }
+
+    /// The candidate being prepared or run, as the status line says it.
+    fn candidate_words(&self) -> String {
+        format!(
+            "Optimization: candidate {} of {}",
+            self.scored.len() + 1,
+            self.setup.steps
+        )
     }
 
     /// The best cost scored so far.
@@ -421,11 +514,11 @@ impl SimulationController {
         // runs, one candidate at a time.
         self.clear_prepared_run();
         state.runs_mut().preflight.invalidate();
-        match ActiveOptimization::resolve(state.model()) {
+        match ActiveOptimization::resolve(&*state) {
             Ok(active) => {
                 let start = active.search.start();
                 self.active_optimization = Some(active);
-                self.start_candidate(state, start);
+                self.prepare_candidate(state, start);
             }
             // Run is greyed while the setup will not run, so this answers a
             // setup that changed between the press and the start.
@@ -443,83 +536,100 @@ impl SimulationController {
         }
     }
 
-    /// Start the run of the candidate `values`, or end the search where it
-    /// cannot start.
-    fn start_candidate(&mut self, state: &mut impl RunHost, values: Vec<f64>) {
-        let Some(mut active) = self.active_optimization.take() else {
+    /// Have a worker prepare the run of the candidate `values`, which starts
+    /// once it is prepared.
+    fn prepare_candidate(&mut self, state: &mut impl RunHost, values: Vec<f64>) {
+        let Some(active) = self.active_optimization.as_mut() else {
             return;
         };
-        if state.model().active_plan_revision() != Some((active.plan, active.revision)) {
-            self.finish_optimization(
-                state,
-                active,
-                Ending::Refused("the test changed while it was being optimized".to_owned()),
-            );
+        let Some(mut base) = active.base.take() else {
             return;
-        }
-        let updates: Vec<(DesignVariableId, String)> = active
+        };
+        let updates = active
             .variables
             .iter()
             .zip(&values)
             .map(|(variable, value)| (*variable, written(*value)))
             .collect();
-        let mut frozen = state.freeze();
-        let prepared = (|| {
-            let model = frozen.model_mut();
-            // A shared variable's candidate value is set in this run's copy
-            // of the shared list: the test reads it there, and nothing kept
-            // changes.
-            let (shared, own): (Vec<_>, Vec<_>) = updates.into_iter().partition(|(id, _)| {
-                model
-                    .sim_setup
-                    .shared_variables
-                    .iter()
-                    .any(|variable| variable.id == *id)
+        let (sender, receiver) = mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        active.in_flight = Some(values);
+        active.preparing = Some(PreparingCandidate {
+            receiver,
+            cancel: Arc::clone(&cancel),
+        });
+        state.model_mut().simulation.execution.status = active.candidate_words();
+        super::spawn_or_inline(move || {
+            // A constant function or a loop the preparation evaluates, and
+            // the walks of the design's nets, end with the search too.
+            rspice_core::engine::with_loop_abort(&cancel, || {
+                rspice_design::interrupt::interruptible(&cancel, || {
+                    let snapshot = base.prepare(updates, &cancel);
+                    let _ = sender.send(PreparedCandidate { base, snapshot });
+                });
             });
-            for (id, value) in shared {
-                if let Some(variable) = model
-                    .sim_setup
-                    .shared_variables
-                    .iter_mut()
-                    .find(|variable| variable.id == id)
-                {
-                    variable.expression = value;
-                }
+        });
+    }
+
+    /// Whether a worker is preparing the next candidate, so the optimization
+    /// goes on though no run of it does.
+    pub(super) fn is_preparing_candidate(&self) -> bool {
+        self.active_optimization
+            .as_ref()
+            .is_some_and(|active| active.preparing.is_some())
+    }
+
+    /// Start the run of the candidate the worker has prepared, or end the
+    /// search where it cannot start.
+    pub(super) fn start_prepared_candidate(&mut self, state: &mut impl RunHost) {
+        let Some(active) = self.active_optimization.as_mut() else {
+            return;
+        };
+        let Some(preparing) = active.preparing.as_ref() else {
+            return;
+        };
+        let snapshot = match preparing.receiver.try_recv() {
+            Ok(PreparedCandidate { base, snapshot }) => {
+                active.base = Some(base);
+                snapshot
             }
-            model
-                .workspace
-                .content
-                .update_design_variable_expressions(active.plan, &own)
-                .map_err(|error| error.to_string())?;
-            let run_set = &mut model.sim_setup.run_set;
-            run_set.dimensions.clear();
-            run_set.corners.clear();
-            run_set.mode = RunMode::SweepsAndCorners;
-            Self::build_prepared_snapshot(&frozen, SimulationRunIntent::SimulateRunSet)
-                .map_err(|error| error.to_string())
-        })();
-        let started = prepared
-            .and_then(|snapshot| self.run_authorization.authorize_campaign_member(snapshot))
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("its run could not be prepared".to_owned())
+            }
+        };
+        active.preparing = None;
+        let status = active.candidate_words();
+        let started = snapshot
+            .and_then(|snapshot| self.run_authorization.authorize_campaign_member(*snapshot))
             .and_then(|dispatch| {
                 self.start_authorized_dispatch(state, dispatch, None, None, None)
                     .map_err(|error| error.to_string())
             });
-        if let Err(reason) = started {
-            let number = active.scored.len() + 1;
-            self.finish_optimization(
-                state,
-                active,
-                Ending::Refused(format!("candidate {number} could not start: {reason}")),
-            );
-            return;
+        match started {
+            Ok(()) => state.model_mut().simulation.execution.status = status,
+            Err(reason) => {
+                if let Some(active) = self.active_optimization.take() {
+                    let number = active.scored.len() + 1;
+                    self.finish_optimization(
+                        state,
+                        active,
+                        Ending::Refused(format!("candidate {number} could not start: {reason}")),
+                    );
+                }
+            }
         }
-        state.model_mut().simulation.execution.status = format!(
-            "Optimization: candidate {} of {}",
-            active.scored.len() + 1,
-            active.setup.steps
-        );
-        active.in_flight = Some(values);
-        self.active_optimization = Some(active);
+    }
+
+    /// End the search at the candidate the worker is preparing, which no run
+    /// has started for.
+    pub(super) fn stop_preparing_candidate(&mut self, state: &mut impl RunHost) {
+        let execution = &mut state.model_mut().simulation.execution;
+        execution.trigger_abort = false;
+        execution.abort_request = None;
+        if let Some(active) = self.active_optimization.take() {
+            self.finish_optimization(state, active, Ending::Stopped);
+        }
     }
 
     /// Score the candidate whose run just ended, keep its run only while it
@@ -584,7 +694,7 @@ impl SimulationController {
         match active.search.next(&active.scored) {
             NextCandidate::Simulate(next) => {
                 self.active_optimization = Some(active);
-                self.start_candidate(state, next);
+                self.prepare_candidate(state, next);
             }
             NextCandidate::Settled => self.finish_optimization(state, active, Ending::Settled),
             NextCandidate::Refused(reason) => {

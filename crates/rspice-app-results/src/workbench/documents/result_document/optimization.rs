@@ -164,6 +164,19 @@ fn best_application(model: &Model, analysis: &AnalysisResult) -> Result<BestAppl
     let (plan, _) = model
         .active_plan_revision()
         .ok_or_else(|| "No test is open to write the best candidate into".to_owned())?;
+    // The search goes on while another test is open, so the test that was
+    // optimized is not always the one these values would go into.
+    let optimized = model
+        .simulation
+        .active_run()
+        .and_then(|run| run.prepared_receipt())
+        .and_then(rspice_app_state::state::PreparedRunReceipt::simulation_plan_id);
+    if let Some(optimized) = optimized.filter(|optimized| *optimized != plan) {
+        return Err(model.sim_setup.plan_name(optimized).map_or_else(
+            || "The test that was optimized has been deleted".to_owned(),
+            |name| format!("Open the test {} to give it these values", name.as_str()),
+        ));
+    }
     if model.workspace.content.plan_data(plan).is_none() {
         return Err("The active test holds no design variables".to_owned());
     }

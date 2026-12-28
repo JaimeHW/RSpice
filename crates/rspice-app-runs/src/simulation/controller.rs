@@ -524,6 +524,9 @@ impl SimulationController {
         }
 
         // Handle abort trigger
+        if state.model().simulation.execution.trigger_abort && self.is_preparing_candidate() {
+            self.stop_preparing_candidate(state);
+        }
         if state.model().simulation.execution.trigger_abort {
             log::info!("Simulation abort triggered!");
             let model = state.model_mut();
@@ -596,6 +599,7 @@ impl SimulationController {
         self.publish_live_transient_samples(model);
         self.publish_transient_checkpoint(model);
         self.poll_completion(state, export_io);
+        self.start_prepared_candidate(state);
         // A task started early that finished frees its core for the next.
         self.fill_pool(&*state);
         self.pool.collect_stopped();
@@ -611,7 +615,8 @@ impl SimulationController {
         self.sync_transient_post_views(state);
 
         // Update running state
-        let is_running = self.runner.is_running() || self.pool_is_solving();
+        let preparing_candidate = self.is_preparing_candidate();
+        let is_running = self.runner.is_running() || self.pool_is_solving() || preparing_candidate;
         let live_window = self
             .live_window()
             .filter(|_| is_running && self.streams_live());
@@ -633,6 +638,7 @@ impl SimulationController {
         execution.phase = match (is_running, stopping) {
             (false, _) => None,
             (true, true) => Some("stopping".to_owned()),
+            (true, false) if preparing_candidate => Some("preparing the next candidate".to_owned()),
             // A run paused for disk space says so over whatever stage it paused in.
             (true, false) => execution
                 .disk_paused
@@ -645,6 +651,7 @@ impl SimulationController {
             execution.live_preview_note = None;
         }
         execution.is_running = is_running;
+        execution.preparing_candidate = preparing_candidate;
 
         // The runs stand as the viewers will next read them: what the
         // analysis kept this frame was found to hold is theirs while they do.
@@ -1064,7 +1071,8 @@ impl SimulationController {
     }
 
     /// Whether a run's tasks are in the controller's hands: solving, waiting
-    /// their turn, or a result not yet polled or kept.
+    /// their turn, or a result not yet polled or kept. An optimization holds
+    /// it between its candidates' runs too.
     fn batch_in_flight(&self) -> bool {
         self.current_run_id.is_some()
             || self.current_spec.is_some()
@@ -1074,6 +1082,7 @@ impl SimulationController {
             || self.total_analyses != 0
             || !self.pending_analyses.is_empty()
             || !self.runner.can_accept_prepared_task()
+            || self.active_optimization.is_some()
     }
 
     fn reset_if_design_replaced(&mut self, state: &mut impl RunHost) {
@@ -1195,7 +1204,7 @@ impl SimulationController {
         if state.model().sim_setup.run_set.mode
             == rspice_simulation_contract::run_set::RunMode::Optimization
         {
-            if self.has_active_batch() || self.active_optimization.is_some() {
+            if self.has_active_batch() {
                 state.prompt_warning(
                     "A run is already in progress. Wait for it to finish, or cancel it.",
                 );

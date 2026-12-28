@@ -131,6 +131,7 @@ impl ResultKey {
                     is_running: _,
                     trigger_simulation: _,
                     trigger_abort: _,
+                    preparing_candidate: _,
                     active_execution: _,
                     abort_request: _,
                     run_intent: _,
