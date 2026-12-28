@@ -25,9 +25,7 @@ use super::bulk_filter::{
     SelectionBulkFilter, SelectionBulkFilterSession, SelectionBulkHierarchyScope,
 };
 use crate::state::bulk_edit::{SelectionBulkProperty, SelectionBulkUnsetBehavior};
-use crate::state::bulk_edit::{
-    mutate_component, parameter_key_from_filter, replace_components, validate_bulk_value,
-};
+use crate::state::bulk_edit::{mutate_component, parameter_key_from_filter, validate_bulk_value};
 use crate::state::{
     Component, ComponentDisplayMode, ComponentType, SchematicSnapshot,
     parse_replacement_parameters_strict,
@@ -483,7 +481,7 @@ fn commit_selection_bulk_edit(
         // The cell view's own step, with what changed left selected.
         let pairs = edits.into_values().flatten().collect::<Vec<_>>();
         let ids = pairs.iter().map(|(part, _)| part.id).collect::<Vec<_>>();
-        let changed = replace_components(&mut model.schematic, pairs, UNDO_STEP)?;
+        let changed = model.replace_components(pairs, UNDO_STEP)?;
         let selection = &mut model.schematic.session.editor.selection;
         selection.clear();
         for id in ids {

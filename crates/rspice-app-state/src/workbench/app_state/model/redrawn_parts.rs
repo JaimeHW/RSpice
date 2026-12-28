@@ -6,6 +6,7 @@ use crate::state::{
     Component, SchematicState, SheetDocuments, SheetId, SheetMembership, UnfollowedWiring,
 };
 use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::schematic::find_replace::Replacement;
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
@@ -117,6 +118,55 @@ impl Model {
             self.commit_components(components, description)?;
         }
         Ok(changed)
+    }
+
+    /// Make a prepared replacement of values and net names in the drawing
+    /// `key` names, as that drawing's own undo step. One that renames
+    /// instances goes through [`Self::replace_text_across_cell_views`].
+    /// Returns how many texts changed.
+    pub fn replace_text(&mut self, key: &str, replacement: &Replacement) -> Result<usize, String> {
+        let in_front = self.workspace.content.active_schematic_reference().key() == key;
+        let document = if in_front {
+            self.schematic.document()
+        } else {
+            let stored = self.workspace.content.schematic_buffers.get(key);
+            stored.ok_or("The drawing is no longer open.")?.document()
+        };
+        let (components, values) = replacement.with_values(&document.components);
+        let replaced = self.component_replacement(key, document, components);
+        let applied = {
+            let mut stored;
+            let drawing = if in_front {
+                &mut self.schematic
+            } else {
+                stored = self.workspace.schematic_editor_mut(key);
+                let stored = stored.as_mut().ok_or("The drawing is no longer open.")?;
+                &mut stored.editor
+            };
+            if drawing.session.read_only {
+                return Err("The schematic is read-only.".to_owned());
+            }
+            drawing.begin_operation("replace");
+            match replaced.apply(drawing) {
+                Ok(_) => {
+                    let nets = drawing.replace_net_names(replacement);
+                    drawing.end_operation();
+                    drawing.session.is_dirty = true;
+                    Ok(values + nets)
+                }
+                Err(change) => {
+                    drawing.cancel_operation();
+                    Err(change)
+                }
+            }
+        };
+        applied.map_err(|change| {
+            if in_front {
+                self.redraw_refusal(change)
+            } else {
+                Self::redraw_refusal_in(key, change)
+            }
+        })
     }
 
     /// The sheet each object of the drawing `key` names stands on.
@@ -304,6 +354,62 @@ mod tests {
         assert_eq!(model.schematic.document().wires, before.wires);
         assert_eq!(model.schematic.document().net_labels, before.net_labels);
         assert_eq!(model.schematic.document().components, before.components);
+    }
+
+    /// Find and replace carries the wires too, whether it changes the drawing
+    /// in front alone or several at once.
+    #[test]
+    fn a_replaced_setting_takes_the_wires_along() {
+        use rspice_design::schematic::find_replace::{FindField, FindMatch};
+        let (stood, now) = (converter(8), converter(4));
+        let mut document = wired(&stood);
+        document
+            .net_labels
+            .push(NetLabel::new(900, Point::new(-300, 0), "OLD"));
+        let found = |object_id: u64, field: FindField, before: &str, after: &str| FindMatch {
+            object_id,
+            field,
+            owner: String::new(),
+            before: before.to_owned(),
+            after: after.to_owned(),
+        };
+        let bits = FindField::Parameter("bits".to_owned());
+        let matches = [
+            found(1, bits, "8", "4"),
+            found(900, FindField::NetLabel, "OLD", "NEW"),
+        ];
+        let replacement = Replacement::prepare(&document, &matches, &|_, _| Ok(now.clone()))
+            .expect("it is legal");
+        let wired_to = |document: &SchematicDocument| {
+            let found = extract(document, |_| None, |_| None);
+            let mut nets = found.terminals.iter().map(|pin| {
+                let name = pin.net_name.to_string();
+                (pin.pin.to_string(), name)
+            });
+            outputs(&now)
+                .iter()
+                .all(|(pin, _)| nets.any(|(name, net)| name == *pin && net == *pin))
+        };
+
+        let mut model = model_of(document.clone());
+        let front = model.workspace.content.active_schematic_reference();
+        assert_eq!(model.replace_text(&front.key(), &replacement), Ok(2));
+        assert!(wired_to(model.schematic.document()));
+        assert_eq!(model.schematic.document().components, [now.clone()]);
+        let names = |model: &Model| {
+            let labels = &model.schematic.document().net_labels;
+            labels.iter().filter(|label| label.name == "NEW").count()
+        };
+        assert_eq!(names(&model), 1);
+        assert!(model.schematic.undo());
+        assert_eq!(model.schematic.document().components, document.components);
+        assert_eq!(model.schematic.document().net_labels, document.net_labels);
+
+        let mut model = model_of(document);
+        let edits = [(front, replacement)];
+        assert_eq!(model.replace_text_across_cell_views(&edits), Ok(2));
+        assert!(wired_to(model.schematic.document()));
+        assert_eq!(names(&model), 1);
     }
 
     /// A wire of another net runs where an output would stand with more bits:

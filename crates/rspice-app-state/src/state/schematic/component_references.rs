@@ -48,6 +48,26 @@ impl SchematicState {
     {
         self.design.prepare_components_transaction(edits)
     }
+
+    /// See [`rspice_design::schematic::owned::Schematic::replace_net_names`].
+    pub(crate) fn replace_net_names(
+        &mut self,
+        replacement: &rspice_design::schematic::find_replace::Replacement,
+    ) -> usize {
+        self.design.replace_net_names(replacement)
+    }
+
+    /// Change every net and instance name `replacement` lists, the other
+    /// instances that name a renamed one with it. Returns how many texts
+    /// changed.
+    pub(crate) fn replace_names(
+        &mut self,
+        replacement: &rspice_design::schematic::find_replace::Replacement,
+    ) -> Result<usize, String> {
+        let (design, changed) = self.design.replaced_names_reference_candidate(replacement)?;
+        self.design = design;
+        Ok(changed)
+    }
 }
 
 impl SchematicEditorRef<'_> {

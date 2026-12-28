@@ -6,21 +6,9 @@ use crate::state::{
 };
 use rspice_design::schematic::design_note::SymbolTextAlign;
 use rspice_design::schematic::documentation_shape::SymbolStyle;
-use rspice_design::schematic::find_replace::Replacement;
 use rspice_design::schematic::net_label::{NetLabelKind, NetLabelSide};
 
 impl SchematicState {
-    /// Make a prepared replacement of values and net names, as one undo step.
-    /// Returns how many texts changed, or why none could.
-    pub fn replace_text(&mut self, replacement: &Replacement) -> Result<usize, String> {
-        if self.session.read_only {
-            return Err("The schematic is read-only.".to_owned());
-        }
-        let edit = self.design.replace_text(replacement);
-        self.finish_document_edit(edit.committed);
-        Ok(edit.value)
-    }
-
     pub fn edit_net_label_properties(
         &mut self,
         expected: NetLabel,

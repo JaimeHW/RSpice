@@ -634,18 +634,10 @@ pub fn replace_ticked(
         locale: workbench.number_locale,
     };
     let edits = prepare_replacements(form, &found, edit_in_progress, model, reader)?;
-    let active = model.workspace.content.active_schematic_reference().key();
     let changed = match edits.as_slice() {
         // Text alone in one cell view is that cell view's own step.
         [(reference, replacement)] if replacement.renames().is_empty() => {
-            if reference.key() == active {
-                model.schematic.replace_text(replacement)?
-            } else if let Some(mut buffer) = model.workspace.schematic_editor_mut(&reference.key())
-            {
-                buffer.editor.replace_text(replacement)?
-            } else {
-                0
-            }
+            model.replace_text(&reference.key(), replacement)?
         }
         // Renames carry the references that name the instance; several
         // cell views change as one project step.

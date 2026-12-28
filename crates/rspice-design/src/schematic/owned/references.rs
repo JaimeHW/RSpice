@@ -93,16 +93,17 @@ impl Schematic {
         candidate.invalidate_topology();
         Ok(candidate)
     }
-    /// The document a prepared replacement leaves, as a reference candidate:
-    /// every listed text changed, and each instance rename carried into the
-    /// other instances that name it, as a manual rename carries it. Returns
-    /// the candidate and how many texts changed.
-    pub fn replaced_text_reference_candidate(
+    /// The document a prepared replacement leaves once its values are
+    /// changed, as a reference candidate: every listed net name changed, and
+    /// each instance rename carried into the other instances that name it, as
+    /// a manual rename carries it. Returns the candidate and how many texts
+    /// changed.
+    pub fn replaced_names_reference_candidate(
         &self,
         replacement: &Replacement,
     ) -> Result<(Self, usize), String> {
         let mut candidate = self.clone();
-        let mut changed = replacement.apply_values_and_nets(&mut candidate.document);
+        let mut changed = replacement.rename_nets(&mut candidate.document);
         let names: BTreeMap<u64, String> = (replacement.renames().iter())
             .filter(|found| {
                 candidate.document.components.iter().any(|component| {

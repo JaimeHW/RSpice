@@ -366,6 +366,47 @@ fn a_setting_is_stored_whole_and_redraws_its_parts() {
     assert_eq!(stored.len(), 1, "{stored:?}");
 }
 
+/// The wires on a converter's outputs go with the outputs when Bulk edit
+/// changes its bits, as they do when Properties does.
+#[test]
+fn a_setting_that_moves_pins_takes_their_wires_along() {
+    use crate::state::Wire;
+    use rspice_design::schematic::converter_catalog::{
+        conform_converter, converter_library_binding, converter_part,
+    };
+    let descriptor = converter_part("rspice.converter.adc").expect("it ships");
+    let mut part = Component::new(1, ComponentType::CellInstance, Point::new(300, 300))
+        .with_library_cell(converter_library_binding(descriptor))
+        .with_name_value("A1", "adc");
+    part.params = "bits=8".to_owned();
+    conform_converter(&mut part).expect("bits it takes");
+    let output = |part: &Component| {
+        let pins = part.terminal_positions_resolved(None);
+        let found = pins.into_iter().find(|(name, _)| name == "D3");
+        found.expect("the output").1
+    };
+    let stood = output(&part);
+    let mut state = DesignTestHost::default();
+    let document = state.model.schematic.document_mut_for_test();
+    document.wires = vec![Wire::segment(2, stood, Point::new(stood.x + 40, stood.y))];
+    document.components = vec![part];
+
+    apply_to_all(
+        &mut state,
+        SelectionBulkProperty::ParameterOverride,
+        "bits=4",
+    )
+    .expect("a setting");
+    let document = state.model.schematic.document();
+    let now = output(&document.components[0]);
+    assert_ne!(now, stood);
+    assert!(
+        document.wires.iter().any(|wire| wire.points.contains(&now)),
+        "{:?}",
+        document.wires
+    );
+}
+
 /// Working out what Apply would do writes nothing and opens no undo step.
 #[test]
 fn the_plan_is_exact_without_touching_the_document() {

@@ -124,11 +124,12 @@ impl Model {
                 .map(|(key, source)| (key.clone(), *source))
                 .ok_or_else(|| format!("{} is no longer open.", reference.display_path()))?;
             validate_reference_document(self, &key, source)?;
-            let (design, count) = source
-                .design
-                .replaced_text_reference_candidate(replacement)?;
-            changed += count;
-            let mut edited = source.with_design(design);
+            let (components, values) = replacement.with_values(&source.document().components);
+            let mut edited = source.clone_editor();
+            self.component_replacement(&key, source.document(), components)
+                .apply(&mut edited)
+                .map_err(|change| Self::redraw_refusal_in(&reference.display_path(), change))?;
+            changed += values + edited.replace_names(replacement)?;
             edited.session.is_dirty = true;
             before.insert(key.clone(), source.clone_editor());
             after.insert(key, edited);

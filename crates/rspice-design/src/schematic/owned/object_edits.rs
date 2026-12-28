@@ -62,20 +62,14 @@ impl Schematic {
         }))
     }
 
-    /// Make a prepared replacement of values and net names, as one undo step.
-    /// Returns how many texts changed. One that renames instances goes
-    /// through [`Self::replaced_text_reference_candidate`].
-    pub fn replace_text(&mut self, replacement: &Replacement) -> DocumentEdit<usize> {
-        let state = self.name_current();
-        self.history.begin(&self.document, Some(state), "replace");
-        let changed = replacement.apply_values_and_nets(&mut self.document);
-        if replacement.renames_nets() {
+    /// Change the net names a prepared replacement changes. Returns how many
+    /// it changed.
+    pub fn replace_net_names(&mut self, replacement: &Replacement) -> usize {
+        let changed = replacement.rename_nets(&mut self.document);
+        if changed > 0 {
             self.invalidate_topology();
         }
-        DocumentEdit {
-            value: changed,
-            committed: self.end_operation(),
-        }
+        changed
     }
 
     pub fn delete_objects(

@@ -554,19 +554,17 @@ impl Replacement {
         &self.instances
     }
 
-    pub fn renames_nets(&self) -> bool {
-        !self.nets.is_empty()
-    }
-
-    /// Change the values and the net names in `document`, and leave the
-    /// instances' names, which other parts may refer to. Returns how many
-    /// texts changed.
-    pub fn apply_values_and_nets(&self, document: &mut SchematicDocument) -> usize {
+    /// `components` with the values changed, and how many changed. The
+    /// instances keep their names, which other parts may refer to. A part
+    /// this redraws takes its wires along only when the drawing's own edit
+    /// of its parts puts it in place.
+    pub fn with_values(&self, components: &[Component]) -> (Vec<Component>, usize) {
         let mut changed = 0;
+        let mut components = components.to_vec();
         let parts: HashMap<u64, _> = (self.parts.iter())
             .map(|(expected, edited)| (expected.id, (expected, edited)))
             .collect();
-        for component in &mut document.components {
+        for component in &mut components {
             if let Some((expected, edited)) = parts.get(&component.id)
                 && component == *expected
             {
@@ -574,6 +572,12 @@ impl Replacement {
                 changed = self.values;
             }
         }
+        (components, changed)
+    }
+
+    /// Change the net names in `document`. Returns how many changed.
+    pub fn rename_nets(&self, document: &mut SchematicDocument) -> usize {
+        let mut changed = 0;
         for found in &self.nets {
             if let Some(label) = (document.net_labels.iter_mut())
                 .find(|label| label.id == found.object_id && label.name == found.before)
@@ -629,8 +633,10 @@ mod tests {
     }
 
     fn replace(document: &mut SchematicDocument, matches: &[FindMatch]) -> Result<usize, String> {
-        Replacement::prepare(document, matches, &typed)
-            .map(|prepared| prepared.apply_values_and_nets(document))
+        let prepared = Replacement::prepare(document, matches, &typed)?;
+        let (components, values) = prepared.with_values(&document.components);
+        document.components = components;
+        Ok(values + prepared.rename_nets(document))
     }
 
     fn query(find: &str, replace: &str, options: FindOptions) -> FindQuery {
