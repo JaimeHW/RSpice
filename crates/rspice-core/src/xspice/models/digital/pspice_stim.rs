@@ -69,6 +69,9 @@ enum StimOrigin {
     Absolute,
     /// An absolute time inside a GOTO loop, converted on its first pass.
     GotoAbsolute,
+    /// A converted absolute time. On a taken jump the targeted transition
+    /// runs at the GOTO's instant. An explicit +delay is still a delay.
+    GotoDelay,
     /// Offset from the previously executed command's time.
     Relative,
 }
@@ -80,11 +83,12 @@ struct StimTime {
 }
 
 impl StimTime {
-    fn resolve(&mut self, previous: Option<Value>, start: Value) -> CmResult<Value> {
+    fn resolve(&mut self, previous: Option<Value>, start: Value, jumped: bool) -> CmResult<Value> {
         let current = previous.unwrap_or_default();
         let mut next = match self.origin {
             StimOrigin::Absolute | StimOrigin::GotoAbsolute => start + self.seconds,
-            StimOrigin::Relative => current + self.seconds,
+            StimOrigin::GotoDelay if jumped => current,
+            StimOrigin::GotoDelay | StimOrigin::Relative => current + self.seconds,
         };
         if !next.is_finite() {
             return Err(stim_program_error("stimulus time overflows"));
@@ -99,7 +103,7 @@ impl StimTime {
             next = current;
         }
         if self.origin == StimOrigin::GotoAbsolute {
-            self.origin = StimOrigin::Relative;
+            self.origin = StimOrigin::GotoDelay;
             self.seconds = next - current;
         }
         Ok(next)
@@ -628,15 +632,17 @@ fn expand_program(
     let mut pc = 0usize;
     let mut repeat_stack: Vec<RepeatFrame> = Vec::new();
     let mut control_steps = 0;
+    let mut jumped = false;
     while let Some(instruction) = program.instructions.get_mut(pc) {
         if let Some(at) = instruction.time_mut() {
             let start = repeat_stack.last().map_or(0.0, |frame| frame.start);
-            let next = at.resolve(previous, start)?;
+            let next = at.resolve(previous, start, jumped)?;
             if next > horizon + STIM_TIME_EPSILON {
                 break;
             }
             previous = Some(next);
         }
+        jumped = false;
         let time = previous.unwrap_or_default();
         if matches!(
             instruction,
@@ -675,6 +681,7 @@ fn expand_program(
                         *count -= 1;
                     }
                     pc = *target;
+                    jumped = true;
                 } else {
                     pc += 1;
                 }
@@ -1001,7 +1008,7 @@ mod tests {
         let expected = [(2.0, "0"), (3.0, "1"), (5.0, "0"), (6.0, "1"), (8.0, "0")];
         for program in [
             "W1 V:A:2:0 P:2 V:A:1:1 V:A:3:0 E",
-            "W1 V:A:2:0 V:A:3:1 V:A:5:0 G:R:0:1:1",
+            "W1 V:A:2:0 V:A:3:1 V:A:5:0 G:R:1:1:1",
             "W1 V:A:2:0 P:2 V:A:1:1 P:1 V:A:2:0 E E",
         ] {
             assert_rows(&expand(program, 8.0), &expected);
@@ -1009,7 +1016,7 @@ mod tests {
         let rows = expand("W1 V:A:0:0 V:A:1:1 V:R:1:0 G:A:3:1:1", 6.0);
         assert_rows(
             &rows,
-            &[(0.0, "0"), (1.0, "1"), (2.0, "0"), (4.0, "1"), (5.0, "0")],
+            &[(0.0, "0"), (1.0, "1"), (2.0, "0"), (3.0, "1"), (4.0, "0")],
         );
     }
 
