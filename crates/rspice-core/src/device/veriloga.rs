@@ -41,29 +41,6 @@ pub(crate) mod framed;
 use crate::Value;
 use crate::device::StampError;
 
-/// Preserve small currents when large opposing instances share a row.
-/// Most stamps enter an empty slot exactly. Store only the rows that lost
-/// bits, and round once after all instances have contributed.
-#[derive(Default)]
-pub(crate) struct StampRemainders(rustc_hash::FxHashMap<usize, Value>);
-
-impl StampRemainders {
-    #[inline]
-    pub(crate) fn add(&mut self, row: usize, slot: &mut Value, term: Value) {
-        let mut error = 0.0;
-        crate::numerics::compensated_add(slot, &mut error, term);
-        if error != 0.0 {
-            *self.0.entry(row).or_default() += error;
-        }
-    }
-
-    pub(crate) fn finish(self, rows: &mut [Value]) {
-        for (row, error) in self.0 {
-            rows[row] += error;
-        }
-    }
-}
-
 /// The analog backend this build runs runtime-compiled Verilog-A on.
 pub(crate) fn runtime_analog_backend() -> crate::backends::AnalogBackend {
     use crate::backends::AnalogBackend;

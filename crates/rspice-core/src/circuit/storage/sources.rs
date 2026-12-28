@@ -7,7 +7,7 @@
 //! waveform.
 
 use super::*;
-use crate::circuit::{CircuitError, projection_changed};
+use crate::circuit::{BiasCurrents, CircuitError, StampRemainders, projection_changed};
 use crate::config::TimestepPolicy;
 use crate::device::current_rows::CurrentRows;
 
@@ -3078,6 +3078,24 @@ impl CurrentSources {
             crate::numerics::compensated_add,
         )
         .expect("transient excitations are always defined");
+    }
+
+    /// Fold the correction into each shared row and carry only what that
+    /// final addition lost, in case a later module cancels the high part.
+    pub(in crate::circuit) fn stamp_with_roundoff(
+        &self,
+        rhs: &mut [Value],
+        current: impl Fn(usize) -> Value,
+    ) -> Option<BiasCurrents> {
+        let mut parts = StampRemainders::default();
+        self.stamp_currents_with(
+            rhs,
+            |i| Some(current(i)),
+            crate::numerics::compensated_add,
+            |row, sum, error| parts.add(row, sum, error),
+        )
+        .expect("independent current values are always defined");
+        (!parts.is_empty()).then_some(BiasCurrents::Roundoff(parts))
     }
 
     /// Keep the last rounding error on a shared row until a behavioral

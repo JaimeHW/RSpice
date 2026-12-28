@@ -1040,6 +1040,48 @@ impl<'a> MatrixStamper for StaticMatrixStamper<'a> {
     }
 }
 
+/// Assembly-local rounding errors on shared current rows. Keep them
+/// through independent, runtime and mixed stamps: a later family can
+/// cancel the high part of any earlier sum. Exact additions store nothing.
+#[derive(Default)]
+pub(crate) struct StampRemainders(rustc_hash::FxHashMap<usize, Value>);
+
+impl StampRemainders {
+    #[inline]
+    pub(crate) fn add(&mut self, row: usize, slot: &mut Value, term: Value) {
+        let mut error = 0.0;
+        crate::numerics::compensated_add(slot, &mut error, term);
+        if error != 0.0 {
+            *self.0.entry(row).or_default() += error;
+        }
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub(crate) fn subtract_from(self, tails: &mut Self, rows: &mut [Value]) {
+        for (row, amount) in self.0 {
+            tails.add(row, &mut rows[row], -amount);
+        }
+    }
+
+    pub(crate) fn halve(&mut self) {
+        for value in self.0.values_mut() {
+            *value *= 0.5;
+        }
+    }
+
+    pub(crate) fn finish(self, rows: &mut [Value]) {
+        for (row, error) in self.0 {
+            rows[row] += error;
+        }
+    }
+}
+
+/// The settled mixed residual, with low terms for the full static DAE.
+pub(crate) type MixedStatic = (Vec<Value>, StampRemainders);
+
 /// The right-hand side half of [`StaticMatrixStamper`], for a residual that
 /// has already read its matrix.
 struct RhsStamper<'a> {

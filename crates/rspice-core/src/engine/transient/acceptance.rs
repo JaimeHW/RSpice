@@ -3,7 +3,7 @@
 //! parent stepper.
 
 use super::*;
-use crate::circuit::ModelDiscontinuity;
+use crate::circuit::{MixedStatic, ModelDiscontinuity};
 
 impl From<crate::circuit::ThermalUpdateError> for SimulationError {
     fn from(error: crate::circuit::ThermalUpdateError) -> Self {
@@ -99,7 +99,7 @@ impl Engine {
             let finish = |circuit: &mut crate::CircuitData,
                           solution: &mut [Value],
                           projected: &[(usize, Value)],
-                          mixed_static: Option<&[Value]>| {
+                          mixed_static: Option<MixedStatic>| {
                 let physical_event = native
                     .as_ref()
                     .is_some_and(|native| native.snapshots.physical_event.is_some());
@@ -134,14 +134,20 @@ impl Engine {
                 #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
                 circuit.settle_solved_module_charges();
                 let static_history = if capture_static_history {
-                    let mut history = if physical_event {
+                    let history = if physical_event || mixed_static.is_some() {
+                        let side = if physical_event {
+                            crate::circuit::SourceTimeSide::RightLimit
+                        } else {
+                            crate::circuit::SourceTimeSide::Published
+                        };
                         self.capture_xyce_static_residual_on_side(
                             circuit,
                             matrix,
                             solution,
                             time,
                             baseline_diag_gmin,
-                            crate::circuit::SourceTimeSide::RightLimit,
+                            side,
+                            mixed_static,
                         )
                     } else {
                         self.capture_xyce_static_residual(
@@ -152,21 +158,6 @@ impl Engine {
                             baseline_diag_gmin,
                         )
                     }?;
-                    if let Some(mixed) = mixed_static {
-                        if history.len() != mixed.len() {
-                            return Err(SimulationError::Circuit(
-                                "mixed static history has the wrong circuit dimension".into(),
-                            ));
-                        }
-                        for (value, mixed) in history.iter_mut().zip(mixed) {
-                            *value += mixed;
-                            if !value.is_finite() {
-                                return Err(SimulationError::Circuit(
-                                    "combined static history is not finite".into(),
-                                ));
-                            }
-                        }
-                    }
                     Some(history)
                 } else {
                     None

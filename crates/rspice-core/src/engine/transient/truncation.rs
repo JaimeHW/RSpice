@@ -3539,7 +3539,7 @@ impl Engine {
             return Err(SimulationError::Aborted);
         }
         let mut rhs = vec![0.0; size];
-        let mut tails = crate::device::veriloga::StampRemainders::default();
+        let mut tails = crate::circuit::StampRemainders::default();
         for host in &circuit.mixed_signal_hosts {
             if host
                 .add_discrete_read_step(

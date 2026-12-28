@@ -1812,13 +1812,17 @@ impl CircuitData {
         rhs: &mut [Value],
         voltages: &[Value],
     ) -> Result<(), StampError> {
+        let mut tails = StampRemainders::default();
         self.try_stamp_nonlinear_with_mode(
             matrix,
             rhs,
             voltages,
             NonlinearStampMode::LimitedNewton,
             false,
-        )
+            &mut tails,
+        )?;
+        tails.finish(rhs);
+        Ok(())
     }
 
     /// Checked nonlinear stamping path for residual probes.
@@ -1832,13 +1836,17 @@ impl CircuitData {
         rhs: &mut [Value],
         voltages: &[Value],
     ) -> Result<(), StampError> {
+        let mut tails = StampRemainders::default();
         self.try_stamp_nonlinear_with_mode(
             matrix,
             rhs,
             voltages,
             NonlinearStampMode::StaticProbe,
             false,
-        )
+            &mut tails,
+        )?;
+        tails.finish(rhs);
+        Ok(())
     }
 
     /// Static DAE history omits runtime Verilog-A derivatives while retaining
@@ -1851,6 +1859,7 @@ impl CircuitData {
         rhs: &mut [Value],
         voltages: &[Value],
         defer_vbic: bool,
+        tails: &mut StampRemainders,
     ) -> Result<(), StampError> {
         self.try_stamp_nonlinear_with_mode(
             matrix,
@@ -1858,24 +1867,27 @@ impl CircuitData {
             voltages,
             NonlinearStampMode::StaticDaeProbe,
             defer_vbic,
+            tails,
         )
     }
 
-    /// Leave promoted VBIC rows for the direct Newton-residual pass after
-    /// the remaining companion system has been converted to correction form.
-    pub(crate) fn try_stamp_nonlinear_deferred_vbic(
+    /// Carry assembly roundoff until the mixed trial has also stamped.
+    /// Promoted VBIC rows may be left for the direct residual pass.
+    pub(crate) fn try_stamp_nonlinear_with_tails(
         &mut self,
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
         voltages: &[Value],
         static_probe: bool,
+        defer_vbic: bool,
+        tails: &mut StampRemainders,
     ) -> Result<(), StampError> {
         let mode = if static_probe {
             NonlinearStampMode::StaticProbe
         } else {
             NonlinearStampMode::LimitedNewton
         };
-        self.try_stamp_nonlinear_with_mode(matrix, rhs, voltages, mode, true)
+        self.try_stamp_nonlinear_with_mode(matrix, rhs, voltages, mode, defer_vbic, tails)
     }
 
     pub(crate) fn stamp_promoted_vbic_correction(
@@ -1911,6 +1923,7 @@ impl CircuitData {
         voltages: &[Value],
         stamp_mode: NonlinearStampMode,
         defer_vbic: bool,
+        #[cfg_attr(not(feature = "veriloga"), allow(unused_variables))] tails: &mut StampRemainders,
     ) -> Result<(), StampError> {
         use crate::device::NonlinearDevice;
         match stamp_mode {
@@ -2000,7 +2013,6 @@ impl CircuitData {
                     crate::device::veriloga::VerilogAEvaluationMode::StaticDaeProbe
                 }
             };
-            let mut tails = crate::device::veriloga::StampRemainders::default();
             veriloga_devices.try_stamp_all_with_mode(
                 voltages,
                 |row, col, value| matrix.add(row, col, value),
@@ -2011,7 +2023,6 @@ impl CircuitData {
                 },
                 evaluation_mode,
             )?;
-            tails.finish(rhs);
         }
         Ok(())
     }

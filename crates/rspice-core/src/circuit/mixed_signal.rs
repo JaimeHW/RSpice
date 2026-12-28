@@ -1488,7 +1488,7 @@ impl CircuitData {
             &mut CircuitData,
             &mut [Value],
             &[(usize, Value)],
-            Option<&[Value]>,
+            Option<crate::circuit::MixedStatic>,
         ) -> Result<T, SimulationError>,
     ) -> Result<(super::ModelDiscontinuity, T), SimulationError> {
         let mut trial = self.open_trial(
@@ -1545,12 +1545,7 @@ impl CircuitData {
             .then(|| trial.static_residual(solution))
             .transpose()?;
         let mut prepared = trial.prepare()?;
-        let result = finish(
-            prepared.circuit_mut(),
-            solution,
-            projected,
-            static_history.as_deref(),
-        )?;
+        let result = finish(prepared.circuit_mut(), solution, projected, static_history)?;
         prepared.commit();
         Ok((discontinuity, result))
     }

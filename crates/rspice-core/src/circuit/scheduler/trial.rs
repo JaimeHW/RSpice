@@ -596,7 +596,7 @@ impl Trial<'_> {
         solution: &[Value],
         weight: Value,
     ) -> Result<(), SimulationError> {
-        let mut tails = crate::device::veriloga::StampRemainders::default();
+        let mut tails = crate::circuit::StampRemainders::default();
         self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
         for index in self.participants.iter() {
@@ -719,11 +719,11 @@ impl Trial<'_> {
     pub(in crate::circuit) fn static_residual(
         &mut self,
         solution: &[Value],
-    ) -> Result<Vec<Value>, SimulationError> {
+    ) -> Result<crate::circuit::MixedStatic, SimulationError> {
         let mut action = vec![0.0; solution.len()];
         let mut rhs = vec![0.0; solution.len()];
-        let mut action_tails = crate::device::veriloga::StampRemainders::default();
-        let mut rhs_tails = crate::device::veriloga::StampRemainders::default();
+        let mut action_tails = crate::circuit::StampRemainders::default();
+        let mut rhs_tails = crate::circuit::StampRemainders::default();
         self.participants.cover(&self.hosts, solution)?;
         let pass = &mut SolutionPass::default();
         for index in self.participants.iter() {
@@ -755,17 +755,16 @@ impl Trial<'_> {
                 )));
             }
         }
-        action_tails.finish(&mut action);
-        rhs_tails.finish(&mut rhs);
-        for (value, rhs) in action.iter_mut().zip(rhs) {
-            *value -= rhs;
+        for (row, (value, rhs)) in action.iter_mut().zip(rhs).enumerate() {
+            action_tails.add(row, value, -rhs);
             if !value.is_finite() {
                 return Err(SimulationError::Circuit(
                     "mixed static residual is not finite".into(),
                 ));
             }
         }
-        Ok(action)
+        rhs_tails.subtract_from(&mut action_tails, &mut action);
+        Ok((action, action_tails))
     }
 
     fn observe_analog_endpoint(&mut self) -> Result<(), SimulationError> {

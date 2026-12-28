@@ -367,6 +367,7 @@ impl Engine {
             ctx.source_time_side,
         );
         let mut currents = circuit.stamp_transient_currents(rhs, time, ctx.source_time_side);
+        let mut tails = crate::circuit::BiasCurrents::take_roundoff(&mut currents);
         circuit.stamp_transient_injections(rhs, time);
 
         // Xyce's OneStep order-2 residual scales the complete static DAE
@@ -654,22 +655,15 @@ impl Engine {
             let static_nonlinear_snapshot = ctx
                 .xyce_one_step_order2
                 .then(|| (matrix.values_mut().to_vec(), rhs.to_vec()));
-            if defer_promoted {
-                circuit.try_stamp_nonlinear_deferred_vbic(
-                    matrix, rhs, solution,
-                    evaluation_mode == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
-                ).map_err(SimulationError::from)?;
-            } else if evaluation_mode
-                == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe
-            {
-                circuit
-                    .try_stamp_static_probe_nonlinear(matrix, rhs, solution)
-                    .map_err(SimulationError::from)?;
-            } else {
-                circuit
-                    .stamp_nonlinear(matrix, rhs, solution)
-                    .map_err(SimulationError::from)?;
-            }
+            circuit.try_stamp_nonlinear_with_tails(
+                matrix,
+                rhs,
+                solution,
+                evaluation_mode
+                    == crate::device::veriloga_builtins::GeneratedEvaluationMode::StaticProbe,
+                defer_promoted,
+                &mut tails,
+            )?;
             if !behavioral_physical {
                 circuit.stamp_bias_sources::<false>(
                     matrix,
@@ -692,8 +686,25 @@ impl Engine {
                 for (value, before) in matrix.values_mut().iter_mut().zip(before_values) {
                     *value = before + 0.5 * (*value - before);
                 }
-                for (value, before) in rhs.iter_mut().zip(before_rhs) {
-                    *value = before + 0.5 * (*value - before);
+                if circuit.has_any_veriloga_devices() {
+                    // Half of each endpoint. Forming the difference first
+                    // can discard the small drive shared with the next stamp.
+                    tails.halve();
+                    for (row, (value, before)) in rhs.iter_mut().zip(before_rhs).enumerate() {
+                        if *value == before {
+                            continue;
+                        }
+                        if value.abs().min(before.abs()) < 2.0 * Value::MIN_POSITIVE {
+                            *value = value.midpoint(before);
+                        } else {
+                            *value *= 0.5;
+                            tails.add(row, value, 0.5 * before);
+                        }
+                    }
+                } else {
+                    for (value, before) in rhs.iter_mut().zip(before_rhs) {
+                        *value = before + 0.5 * (*value - before);
+                    }
                 }
             }
         } else {
@@ -749,6 +760,7 @@ impl Engine {
                 ctx.analysis_final_step,
             )?;
         }
+        tails.finish(rhs);
         if ctx.xyce_one_step_order2
             && let Some(history) = ctx.xyce_static_history
         {
@@ -854,6 +866,7 @@ impl Engine {
             time,
             baseline_diag_gmin,
             SourceTimeSide::Published,
+            None,
         )
     }
 
@@ -865,6 +878,7 @@ impl Engine {
         time: Value,
         baseline_diag_gmin: Value,
         side: SourceTimeSide,
+        mixed: Option<crate::circuit::MixedStatic>,
     ) -> Result<Vec<Value>, SimulationError> {
         circuit.update_bjt_static_linearizations(solution);
         circuit.update_b3soi_static_linearizations(solution);
@@ -891,12 +905,29 @@ impl Engine {
                 side,
             );
             let mut currents = circuit.stamp_transient_currents(probe_rhs, time, side);
+            let mut tails = crate::circuit::BiasCurrents::take_roundoff(&mut currents);
+            // Subtract the mixed residual on the RHS before forming A*x-b.
+            // Adding it afterwards loses both small currents and the action
+            // of the load when two large sources cancel across families.
+            if let Some((rows, errors)) = mixed {
+                if rows.len() != probe_rhs.len() {
+                    return Err(SimulationError::Circuit(
+                        "mixed static history has the wrong circuit dimension".into(),
+                    ));
+                }
+                for (row, value) in rows.into_iter().enumerate() {
+                    if value != 0.0 {
+                        tails.add(row, &mut probe_rhs[row], -value);
+                    }
+                }
+                errors.subtract_from(&mut tails, probe_rhs);
+            }
             circuit.stamp_transient_injections(probe_rhs, time);
             circuit.stamp_generic_switches_with_solution(probe, probe_rhs, solution, time);
             circuit.stamp_xyce_core_static_residual(probe, solution);
             if circuit.has_nonlinear_devices() {
                 circuit
-                    .try_stamp_static_dae_nonlinear(probe, probe_rhs, solution, vbic_correction)
+                    .try_stamp_static_dae_nonlinear(probe, probe_rhs, solution, vbic_correction, &mut tails)
                     .map_err(SimulationError::from)?;
                 if behavioral_physical {
                     if !generated_physical {
@@ -937,6 +968,7 @@ impl Engine {
                 // event-driven models at the breakpoint.
                 circuit.stamp_xspice_static_residual(solution, probe_rhs);
             }
+            tails.finish(probe_rhs);
             let mut residual = if vbic_correction || generated_physical || behavioral_physical {
                 let mut correction = Vec::with_capacity(probe_rhs.len());
                 probe
@@ -976,6 +1008,9 @@ impl Engine {
                     .map_err(|error| SimulationError::Circuit(error.to_string()))?
             };
             circuit.overwrite_xyce_core_static_residual(&mut residual, solution);
+            if residual.iter().any(|value| !value.is_finite()) {
+                return Err(SimulationError::Circuit("combined static history is not finite".into()));
+            }
             Ok(residual)
         })
     }

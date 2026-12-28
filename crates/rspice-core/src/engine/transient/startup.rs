@@ -211,16 +211,20 @@ impl Engine {
                 &mut rhs,
                 time,
                 super::SourceTimeSide::Published,
-                !circuit.behavioral_sources.current_sources.is_empty(),
+                !circuit.behavioral_sources.current_sources.is_empty()
+                    || circuit.has_any_veriloga_devices(),
             );
             circuit.stamp_generic_switches_with_solution(matrix, &mut rhs, &solution, time);
 
+            let mut tails = crate::circuit::StampRemainders::default();
             if circuit.has_nonlinear_devices() {
                 circuit.set_b3soi_operating_point_mode(true);
                 circuit.set_xyce_memristor_operating_point_mode(true);
                 circuit.update_nonlinear(&solution);
                 circuit
-                    .stamp_nonlinear(matrix, &mut rhs, &solution)
+                    .try_stamp_nonlinear_with_tails(
+                        matrix, &mut rhs, &solution, false, false, &mut tails,
+                    )
                     .map_err(SimulationError::from)?;
                 circuit
                     .stamp_behavioral(
@@ -232,9 +236,6 @@ impl Engine {
                     )
                     .map_err(SimulationError::from)?;
             }
-            for (row, tail) in current_tails {
-                rhs[row] += tail;
-            }
             if circuit.has_xspice_devices() {
                 circuit
                     .stamp_xspice_transient_trial(matrix, &mut rhs, time, 0.0, &solution)
@@ -244,6 +245,10 @@ impl Engine {
             if circuit.has_mixed_signal_hosts() {
                 circuit.stamp_mixed_operating_point(matrix, &mut rhs, &solution, time)?;
             }
+            for (row, tail) in current_tails {
+                tails.add(row, &mut rhs[row], tail);
+            }
+            tails.finish(&mut rhs);
 
             let Ok(()) = matrix.solve_into(&rhs, &mut proposal) else {
                 break;

@@ -6537,6 +6537,11 @@ module steady(p);
   inout p; electrical p; parameter real amp=0;
   analog I(p)<+ -amp;
 endmodule
+module held(p);
+  inout p; electrical p; parameter real amp=0; reg q=1;
+  initial #(64'd2000000000) q=0;
+  analog I(p)<+ -amp*q;
+endmodule
 module switched(p);
   inout p; electrical p; parameter real amp=0; reg q=0;
   initial #(64'd1000000000) q=1;
@@ -6555,9 +6560,23 @@ endmodule"#,
         for (i, amp) in amps.into_iter().enumerate() {
             deck += &format!("Xa{i} a steady amp={amp}\nXb{i} b switched amp={amp}\n");
         }
+        // Rotate the small source through plain, analog and mixed
+        // instances. A family's partial sum alone can round to 1e20.
+        deck += &format!(
+            "Rc c 0 1k\nIc 0 c {}\nXc c steady amp={}\nXch c held amp={}\n\
+             Rd d 0 1k\nId 0 d {}\nId2 0 d {}\nXd d held amp={}\n\
+             Re e 0 1k\nXe e steady amp={}\nXe2 e steady amp={}\nIe 0 e {}\n",
+            amps[0], amps[1], amps[2], amps[0], amps[1], amps[2], amps[0], amps[1], amps[2]
+        );
         deck += ".options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n";
         let trace = xyce_edge_replay(&deck);
-        for (node, switched) in [("a", false), ("b", true)] {
+        for (node, switched) in [
+            ("a", false),
+            ("b", true),
+            ("c", false),
+            ("d", false),
+            ("e", false),
+        ] {
             let v = trace
                 .try_voltage_waveform(trace.node_index_named(node).unwrap())
                 .unwrap();

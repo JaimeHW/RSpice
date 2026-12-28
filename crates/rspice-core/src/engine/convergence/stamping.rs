@@ -222,14 +222,16 @@ impl Engine {
             circuit.update_jfet_static_linearizations(solution);
         }
         circuit.stamp_generic_switches_with_solution(matrix, rhs, solution, time);
-        if defer_physical {
-            circuit.try_stamp_nonlinear_deferred_vbic(matrix, rhs, solution, static_probe)
-        } else if static_probe {
-            circuit.try_stamp_static_probe_nonlinear(matrix, rhs, solution)
-        } else {
-            circuit.try_stamp_nonlinear(matrix, rhs, solution)
-        }
-        .map_err(SimulationError::from)?;
+        let mut currents = currents;
+        let mut tails = BiasCurrents::take_roundoff(&mut currents);
+        circuit.try_stamp_nonlinear_with_tails(
+            matrix,
+            rhs,
+            solution,
+            static_probe,
+            defer_physical,
+            &mut tails,
+        )?;
         if !defer_physical {
             circuit.stamp_bias_sources::<false>(matrix, rhs, solution, time, currents)?;
         }
@@ -256,6 +258,7 @@ impl Engine {
         if circuit.has_mixed_signal_hosts() {
             circuit.stamp_mixed_operating_point(matrix, rhs, solution, time)?;
         }
+        tails.finish(rhs);
         Ok(())
     }
 

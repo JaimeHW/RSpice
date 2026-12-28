@@ -479,7 +479,11 @@ fn coupled_acceptance_refusal_restores_shared_drivers_and_models_before_retry() 
             true,
             &mut projected,
             |_, _, _, history| {
-                assert!(history.unwrap().iter().all(|value| value.is_finite()));
+                assert!({
+                    let (mut rows, tails) = history.unwrap();
+                    tails.finish(&mut rows);
+                    rows.iter().all(|value| value.is_finite())
+                });
                 assert!(
                     evaluations.load(Ordering::Relaxed) > evaluated,
                     "the code models must have run before native preparation"

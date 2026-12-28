@@ -10,18 +10,30 @@
 use super::*;
 use crate::Complex64;
 
-/// Independent currents carried by a linear load until its behavioral
-/// currents on the same rows can join them in a single compensated sum.
+/// Independent currents deferred for behavioral sources, or the low parts
+/// of currents already stamped on rows a runtime module may also drive.
 pub(crate) enum BiasCurrents {
     Dc(Value),
     Transient(Value, SourceTimeSide),
+    Roundoff(StampRemainders),
 }
 
 impl BiasCurrents {
+    pub(crate) fn take_roundoff(currents: &mut Option<Self>) -> StampRemainders {
+        if let Some(Self::Roundoff(parts)) = currents {
+            let parts = std::mem::take(parts);
+            *currents = None;
+            parts
+        } else {
+            StampRemainders::default()
+        }
+    }
+
     pub(crate) fn stamp(self, sources: &CurrentSources, rhs: &mut [Value]) {
         match self {
             Self::Dc(scale) => sources.stamp_all_scaled(rhs, scale),
             Self::Transient(time, side) => sources.stamp_transient_rhs_on_side(rhs, time, side),
+            Self::Roundoff(parts) => parts.finish(rhs),
         }
     }
 }
@@ -1083,20 +1095,27 @@ impl CircuitData {
 
     /// Stamp all linear devices for DC analysis using O(1) direct stamping
     pub fn stamp_dc_direct(&self, matrix: &mut StaticMatrix, rhs: &mut [Value]) {
-        self.stamp_dc_linear(matrix, rhs, 1., false);
+        let _ = self.stamp_dc_linear(matrix, rhs, 1., false);
     }
 
-    /// Defer independent currents when an opposite B source can expose
-    /// their low part. This token belongs to this assembly alone.
+    /// Only shared independent-source rows can have low parts to carry.
+    #[inline]
+    fn keep_current_roundoff(&self) -> bool {
+        #[cfg(feature = "veriloga")]
+        if self.current_sources.len() > 1 {
+            return self.has_veriloga_devices() || self.has_mixed_signal_hosts();
+        }
+        false
+    }
+
+    /// This token belongs to this assembly alone.
     pub(crate) fn stamp_dc_bias(
         &self,
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
         scale: Value,
     ) -> Option<BiasCurrents> {
-        let mixed = self.has_current_mix();
-        self.stamp_dc_linear(matrix, rhs, scale, mixed);
-        mixed.then_some(BiasCurrents::Dc(scale))
+        self.stamp_dc_linear(matrix, rhs, scale, true)
     }
 
     pub(crate) fn stamp_transient_currents(
@@ -1107,6 +1126,10 @@ impl CircuitData {
     ) -> Option<BiasCurrents> {
         if self.has_current_mix() {
             Some(BiasCurrents::Transient(time, side))
+        } else if self.keep_current_roundoff() {
+            self.current_sources.stamp_with_roundoff(rhs, |i| {
+                self.current_sources.value_at_time_on_side(i, time, side)
+            })
         } else {
             self.current_sources
                 .stamp_transient_rhs_on_side(rhs, time, side);
@@ -1119,8 +1142,8 @@ impl CircuitData {
         matrix: &mut StaticMatrix,
         rhs: &mut [Value],
         scale: Value,
-        defer_currents: bool,
-    ) {
+        bias: bool,
+    ) -> Option<BiasCurrents> {
         self.stamp_global_shunt_direct(matrix);
         self.resistors.stamp_all_direct(matrix);
         let num_nodes = self.num_nodes;
@@ -1132,9 +1155,15 @@ impl CircuitData {
         self.stamp_multi_winding_transformers_dc_direct(matrix, rhs);
         self.voltage_sources
             .stamp_all_direct_scaled(matrix, rhs, scale, |br_ordinal| num_nodes + br_ordinal);
-        if !defer_currents {
+        let currents = if bias && self.has_current_mix() {
+            Some(BiasCurrents::Dc(scale))
+        } else if bias && self.keep_current_roundoff() {
+            self.current_sources
+                .stamp_with_roundoff(rhs, |i| self.current_sources.dc_values[i] * scale)
+        } else {
             self.current_sources.stamp_all_scaled(rhs, scale);
-        }
+            None
+        };
 
         // Stamp controlled sources
         self.vcvs
@@ -1151,6 +1180,7 @@ impl CircuitData {
         self.stamp_nports_dc_with(|row, col, value| matrix.add(row, col, value));
         self.stamp_xyce_core_hidden_state_identity_direct(matrix, rhs);
         self.stamp_dc_initial_condition_ties_direct(matrix, rhs);
+        currents
     }
 
     /// Stamp linear devices for transient Newton iterations.
@@ -1346,7 +1376,7 @@ impl CircuitData {
         rhs: &mut [Value],
         scale: Value,
     ) {
-        self.stamp_dc_linear(matrix, rhs, scale, false);
+        let _ = self.stamp_dc_linear(matrix, rhs, scale, false);
     }
 
     /// Stamp all linear devices for DC analysis
