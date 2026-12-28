@@ -207,5 +207,7 @@ fn saved_source_bindings_are_validated_and_authenticated() {
     let mut json = serde_json::to_value(&persisted).unwrap();
     json["runs"][0]["analyses"][0]["saved_output_receipts"][0]["source_bindings"] =
         serde_json::Value::Null;
-    assert!(serde_json::from_value::<ProjectSimulationResults>(json).is_err());
+    // A run whose record does not read is left out of the history on its own.
+    let read = serde_json::from_value::<ProjectSimulationResults>(json).unwrap();
+    assert_eq!((read.runs.len(), read.runs.left_out.len()), (0, 1));
 }
