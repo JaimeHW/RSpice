@@ -28,9 +28,9 @@ use std::path::{Path, PathBuf};
 use rspice_design::foreign_schematic::ForeignTitleBlock;
 use rspice_design::foreign_schematic::{
     ForeignCard, ForeignCardRole, ForeignLibrary, ForeignNoticeSeverity, ForeignSymbolCell,
-    ForeignTool, InstalledForeignLibrary, bind_instances_to_sources, decode_foreign_text,
-    foreign_directive_cards, import_foreign_schematic, parse_asc, parse_kicad_sch,
-    parse_kicad_sch_at, parse_qsch,
+    ForeignTool, InstalledForeignLibrary, KicadDesign, bind_instances_to_sources,
+    decode_foreign_text, foreign_directive_cards, import_foreign_schematic, parse_asc,
+    parse_kicad_sch, parse_qsch,
 };
 use rspice_design::parameters::set_parameter_value;
 use rspice_design::schematic::document::SchematicDocument;
@@ -148,11 +148,19 @@ struct PlacedCells<'a> {
     /// The names the library and these cells hold, in lower case.
     taken: HashSet<String>,
     cells: Vec<ImportedCell>,
+    /// The sheets of a KiCad design, its parts in several units joined.
+    sheets: Option<KicadDesign>,
 }
 
 impl<'a> PlacedCells<'a> {
-    fn new(state: &AppState, library: &'a str, top: &'a InstalledForeignLibrary) -> Self {
+    fn new(
+        state: &AppState,
+        library: &'a str,
+        top: &'a InstalledForeignLibrary,
+        sheets: Option<KicadDesign>,
+    ) -> Self {
         Self {
+            sheets,
             library,
             top,
             taken: state
@@ -304,7 +312,7 @@ fn read_whole_drawing(
         // As a netlist opened with no project open is: a project named after
         // the file, made only once the file reads as a drawing, so a file
         // that does not leaves the landing as it was.
-        read_drawing(tool, path, None)?;
+        read_drawing(tool, path)?;
         app.state
             .create_imported_schematic_project(&source)
             .map_err(|refusal| format!("The schematic cannot be imported: {refusal}"))?;
@@ -318,7 +326,14 @@ fn read_whole_drawing(
         .library
         .clone();
     let access = InstalledForeignLibrary::for_drawing(tool, path);
-    let mut placed = PlacedCells::new(&app.state, &library, &access);
+    let sheets = (tool == ForeignTool::Kicad).then(|| {
+        KicadDesign::read(
+            path,
+            |sheet, file| access.for_another_drawing(sheet).block_schematic(file),
+            |sheet| Some(decode_foreign_text(&std::fs::read(sheet).ok()?)),
+        )
+    });
+    let mut placed = PlacedCells::new(&app.state, &library, &access, sheets);
     let mut tree = import_tree(tool, path, None, &access, &mut placed, true)?;
     tree.cells = placed.cells;
     place_sheet_cards(&app.state.model, &mut tree);
@@ -564,22 +579,17 @@ fn import_summary(
     summary
 }
 
-/// Reads the drawing at `path`; a KiCad sheet as the copy at hierarchical
-/// path `sheet_path` shows it, when it is one.
+/// Reads the drawing at `path`.
 fn read_drawing(
     tool: ForeignTool,
     path: &Path,
-    sheet_path: Option<&str>,
 ) -> Result<rspice_design::foreign_schematic::ForeignSchematic, String> {
     let bytes = std::fs::read(path)
         .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
-    match (tool, sheet_path) {
-        (ForeignTool::Ltspice, _) => parse_asc(&decode_foreign_text(&bytes)),
-        (ForeignTool::Qspice, _) => parse_qsch(&bytes),
-        (ForeignTool::Kicad, None) => parse_kicad_sch(&decode_foreign_text(&bytes)),
-        (ForeignTool::Kicad, Some(sheet)) => {
-            parse_kicad_sch_at(&decode_foreign_text(&bytes), sheet)
-        }
+    match tool {
+        ForeignTool::Ltspice => parse_asc(&decode_foreign_text(&bytes)),
+        ForeignTool::Qspice => parse_qsch(&bytes),
+        ForeignTool::Kicad => parse_kicad_sch(&decode_foreign_text(&bytes)),
     }
     .map_err(|error| {
         format!(
@@ -604,7 +614,12 @@ fn import_tree(
     placed: &mut PlacedCells<'_>,
     top: bool,
 ) -> Result<ImportedTree, String> {
-    let drawing = read_drawing(tool, path, sheet_path)?;
+    // A sheet the design could not take is read by itself, to say why.
+    let sheet = placed.sheets.as_ref();
+    let drawing = match sheet.and_then(|design| design.drawing(path, sheet_path)) {
+        Some(drawing) => drawing,
+        None => read_drawing(tool, path)?,
+    };
     let imported = import_foreign_schematic(&drawing, placed.library, access);
     let stated = StatedSheet {
         paper: drawing.paper,
@@ -706,14 +721,14 @@ fn import_tree(
         if !new {
             cell.sheet_paths.extend(copies.iter().cloned());
         }
-        if let Some((_, first)) = cell.sheet_paths.first() {
+        if let Some(((_, first), sheets)) = cell.sheet_paths.first().zip(placed.sheets.as_ref()) {
             let further = if new {
                 copies.get(1..)
             } else {
                 Some(&copies[..])
             };
             tree.notices.extend(copies_named_by_path(
-                tool,
+                sheets,
                 &block,
                 first,
                 further.unwrap_or_default(),
@@ -822,13 +837,14 @@ fn place_sheet_cards(
 /// part inside any block placed twice is. `first` is the path of the first
 /// copy and `others` are the name and the path of the further ones.
 fn copies_named_by_path(
-    tool: ForeignTool,
+    sheets: &KicadDesign,
     block: &Path,
     first: &str,
     others: &[(String, String)],
 ) -> Vec<(ForeignNoticeSeverity, String)> {
     let designators = |path: &str| {
-        read_drawing(tool, block, Some(path))
+        sheets
+            .drawing(block, Some(path))
             .map(|drawing| {
                 drawing
                     .symbols

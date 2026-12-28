@@ -21,6 +21,9 @@ mod simulation;
 mod simulation_tests;
 #[cfg(test)]
 mod tests;
+mod units;
+
+pub use units::KicadDesign;
 
 /// KiCad's standard text height, 50 mil, as a percent of imported
 /// lettering's standard size.
@@ -31,13 +34,6 @@ pub(super) fn standard_text_percent() -> u16 {
 /// Reads a `.kicad_sch` file as a foreign drawing.
 pub fn parse_kicad_sch(text: &str) -> Result<ForeignSchematic, ForeignParseError> {
     Ok(read_kicad_schematic(text)?.into_foreign())
-}
-
-/// Reads a `.kicad_sch` file as the sheet at hierarchical path `path` shows
-/// it: a child schematic, each of its parts lettered with the designator
-/// KiCad gives it in that copy.
-pub fn parse_kicad_sch_at(text: &str, path: &str) -> Result<ForeignSchematic, ForeignParseError> {
-    Ok(read_kicad_schematic(text)?.into_foreign_at(path))
 }
 
 /// KiCad's internal units in a millimetre: one unit is 100 nm.
@@ -583,6 +579,25 @@ impl Symbol {
         self.properties
             .iter()
             .find(|property| property.name.eq_ignore_ascii_case(name))
+    }
+
+    /// The designator and the unit of this symbol on the sheet at `path`, or
+    /// on the first sheet its file knows when it says nothing of that one.
+    pub fn placed_at(&self, path: &str) -> (&str, u32) {
+        let instance = self
+            .instances
+            .iter()
+            .find(|instance| instance.path == path)
+            .or_else(|| self.instances.first());
+        match instance {
+            Some(instance) if !instance.reference.is_empty() => {
+                (&instance.reference, instance.unit.max(1))
+            }
+            _ => {
+                let field = self.property("Reference");
+                (field.map_or("", |field| field.value.trim()), self.unit)
+            }
+        }
     }
 
     /// The name of the embedded symbol this one places.

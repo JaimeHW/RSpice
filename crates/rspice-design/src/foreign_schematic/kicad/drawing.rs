@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use rspice_design_model::symbol_geometry::{SymbolDash, SymbolFill};
 use rspice_design_model::symbol_pin::{SymbolElectricalType, SymbolPinStyle};
 
+use super::units::{self, Elsewhere, Role, UnitPlace};
 use super::{
     Across, Dash, Down, Effects, Fill, Graphic, KicadSchematic, Label, LabelKind, LabelShape,
     LibSymbol, Mirror, Pin, PinShape, PinType, Property, Sheet, SheetPin, Stroke, Symbol, TextBox,
@@ -102,8 +103,17 @@ impl KicadSchematic {
     /// The drawing as the sheet at hierarchical path `path` shows it: each
     /// part with the designator KiCad's instance data gives it there.
     pub fn into_foreign_at(self, path: &str) -> ForeignSchematic {
+        self.into_foreign_among(path, &Elsewhere::default())
+    }
+
+    /// The same, with what the design's other sheets hold of the parts this
+    /// one draws units of.
+    pub(super) fn into_foreign_among(self, path: &str, elsewhere: &Elsewhere) -> ForeignSchematic {
         let mut drawing = ForeignSchematic::new(ForeignTool::Kicad);
         let mut notices = self.notices.clone();
+        notices.extend(elsewhere.notices.iter().cloned());
+        // A name another sheet reaches its net by goes before the net's own.
+        drawing.flags.clone_from(&elsewhere.flags);
         drawing.wires.clone_from(&self.wires);
         drawing.buses.clone_from(&self.buses);
         drawing.bus_taps = self
@@ -116,7 +126,7 @@ impl KicadSchematic {
         let mut flags_dropped = 0;
         for label in &self.labels {
             match foreign_flag(label) {
-                Some(flag) => drawing.flags.push(flag),
+                Some(flag) => drawing.flags.push(elsewhere.label(flag)),
                 None => flags_dropped += 1,
             }
         }
@@ -134,7 +144,9 @@ impl KicadSchematic {
         let mut missing = BTreeSet::new();
         let mut dropped = BTreeSet::new();
         let mut dropped_count = 0;
-        for symbol in &self.symbols {
+        let (roles, disagreements) = units::roles(&self, path, elsewhere);
+        notices.extend(disagreements);
+        for (index, (symbol, role)) in self.symbols.iter().zip(&roles).enumerate() {
             for field in dropped_fields(symbol) {
                 dropped.insert(field);
                 dropped_count += 1;
@@ -144,7 +156,22 @@ impl KicadSchematic {
                 continue;
             };
             let resolved = self.inherited(library);
-            let mut placed = foreign_symbol(symbol, &resolved, path);
+            let others = match role {
+                Role::Part(others) => others,
+                Role::Carried => continue,
+                Role::Artwork => {
+                    let (shapes, texts) = units::artwork(&self, path, index, &resolved);
+                    drawing.shapes.extend(shapes);
+                    drawing.texts.extend(texts.into_iter().map(|mut text| {
+                        let kind = KicadText::FieldOrBox;
+                        text.position = kicad_text_point(text.position, &text.lettering, 1, kind);
+                        text
+                    }));
+                    continue;
+                }
+            };
+            let said = (&mut drawing, &mut notices);
+            let mut placed = units::part(&self, path, index, &resolved, others, elsewhere, said);
             // A power symbol is a net's flag and simulates as nothing.
             if resolved.power.is_none() {
                 let simulated = super::simulation::simulate(&mut placed);
@@ -192,31 +219,10 @@ impl KicadSchematic {
                     .filter(|field| !field.effects.hidden)
                 && let Some(definition) = placed.embedded.as_mut()
             {
-                let window = field_window(symbol.at, placed.orientation, field, 3);
-                let edge = |step: i32| match step.signum() {
-                    1 => TextEdge::Start,
-                    -1 => TextEdge::End,
-                    _ => TextEdge::Center,
-                };
-                let (across, down) = if window.vertical {
-                    (edge(-window.reach.y), edge(window.reach.x))
-                } else {
-                    (edge(window.reach.x), edge(window.reach.y))
-                };
-                definition.texts.push(ForeignText {
-                    position: window.offset,
-                    kind: ForeignTextKind::Comment,
-                    text: attribute(&placed.attributes, "Value")
-                        .unwrap_or_default()
-                        .to_owned(),
-                    line: symbol.line,
-                    lettering: ForeignLettering {
-                        size_percent: window.size_percent,
-                        justification: (across, down),
-                        by_first_line: false,
-                        upward: window.vertical,
-                    },
-                });
+                let value = attribute(&placed.attributes, "Value").unwrap_or_default();
+                let frame = (symbol.at, placed.orientation);
+                let text = field_text(frame, field, value.to_owned(), symbol.line);
+                definition.texts.push(text);
             }
             if resolved.power.is_some()
                 && let Some(pin) = placed
@@ -360,7 +366,7 @@ impl KicadSchematic {
 
     /// A library symbol with what it inherits through `extends` folded in:
     /// the parent's artwork and pins, under the child's own fields.
-    fn inherited(&self, symbol: &LibSymbol) -> LibSymbol {
+    pub(super) fn inherited(&self, symbol: &LibSymbol) -> LibSymbol {
         let mut resolved = symbol.clone();
         let mut parent = symbol.extends.clone();
         let mut depth = 0;
@@ -706,48 +712,44 @@ fn sheet_pin_outline(pin: &SheetPin, at: ForeignPoint) -> Vec<ForeignPoint> {
         .collect()
 }
 
-fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSymbol {
-    let in_unit = |unit: u32, style: u32| {
-        (unit == 0 || unit == symbol.unit) && (style == 0 || style == symbol.body_style)
-    };
-    let units = library
-        .units
-        .iter()
-        .filter(|unit| in_unit(unit.unit, unit.body_style))
-        .collect::<Vec<_>>();
-    let mut pins = units
-        .iter()
-        .flat_map(|unit| unit.pins.iter())
-        .map(|pin| foreign_pin(pin, library))
-        .collect::<Vec<_>>();
-    // Until the part's simulation fields say otherwise, its pins take their
-    // numbers' order.
-    let mut order = (0..pins.len()).collect::<Vec<_>>();
-    order.sort_by(|&a, &b| pin_number_order(&pins[a].number, &pins[b].number));
-    for (place, index) in order.into_iter().enumerate() {
-        pins[index].spice_order = place + 1;
-    }
-    let shapes = units
-        .iter()
-        .flat_map(|unit| unit.graphics.iter())
-        .filter_map(foreign_shape)
-        .collect();
-    let mut texts = pin_numbers(units.iter().flat_map(|unit| unit.pins.iter()), library);
-    texts.extend(
-        units
+/// `symbol` with the pins and artwork of the units at `places`, in its own
+/// frame.
+pub(super) fn foreign_symbol(
+    symbol: &Symbol,
+    library: &LibSymbol,
+    path: &str,
+    places: &[UnitPlace],
+) -> ForeignSymbol {
+    let mut definition = ForeignSymbolDefinition::default();
+    let mut pins = Vec::<Pin>::new();
+    for place in places {
+        let units = library
+            .units
             .iter()
-            .flat_map(|unit| unit.graphics.iter())
-            .filter_map(|graphic| match graphic {
-                Graphic::Text(text) => Some(ForeignText {
-                    position: text.at,
+            .filter(|unit| place.holds(unit.unit, unit.body_style))
+            .collect::<Vec<_>>();
+        let drawn = units.iter().flat_map(|unit| &unit.pins);
+        pins.extend(
+            drawn
+                .filter(|pin| !place.shown_elsewhere.contains(&pin.number))
+                .map(|pin| place.pin(pin)),
+        );
+        for graphic in units.iter().flat_map(|unit| &unit.graphics) {
+            if let Graphic::Text(text) = graphic {
+                definition.texts.push(ForeignText {
+                    position: place.at(text.at),
                     kind: ForeignTextKind::Comment,
                     text: text.text.clone(),
                     line: text.line,
                     lettering: lettering(&text.effects, text.angle),
-                }),
-                _ => None,
-            }),
-    );
+                });
+            } else if let Some(shape) = foreign_shape(graphic) {
+                let shape = shape.placed(|point| place.at(point), place.flipped());
+                definition.shapes.push(shape);
+            }
+        }
+    }
+    add_pins(&mut definition, &pins, library);
     // The placed symbol's fields over the library's defaults, every
     // `${FIELD}` resolved as KiCad letters it.
     let mut fields = library
@@ -766,17 +768,11 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSy
     }
     // The designator the sheet's path states wins over the field's own,
     // which KiCad keeps only as the last one shown.
-    if let Some(instance) = symbol
-        .instances
-        .iter()
-        .find(|instance| instance.path == path)
-        .or_else(|| symbol.instances.first())
-        && !instance.reference.is_empty()
-        && let Some((_, value)) = fields
-            .iter_mut()
-            .find(|(name, _)| name.eq_ignore_ascii_case("Reference"))
+    if let Some((_, value)) = fields
+        .iter_mut()
+        .find(|(name, _)| name.eq_ignore_ascii_case("Reference"))
     {
-        value.clone_from(&instance.reference);
+        symbol.placed_at(path).0.clone_into(value);
     }
     // KiCad 7 kept a part out of the simulation with `Sim.Enable` 0; later
     // versions say `exclude_from_sim`, which the field now states.
@@ -805,14 +801,6 @@ fn foreign_symbol(symbol: &Symbol, library: &LibSymbol, path: &str) -> ForeignSy
             value: value.clone(),
         });
     }
-    let definition = ForeignSymbolDefinition {
-        symbol_type: String::new(),
-        pins,
-        shapes,
-        attributes: Vec::new(),
-        windows: Vec::new(),
-        texts,
-    };
     // Reference and Value stand where the placed symbol puts them; the
     // Value is lettered as KiCad shows it, every `${FIELD}` resolved.
     let orientation = orientation(symbol.angle, symbol.mirror);
@@ -950,8 +938,40 @@ fn field_lettering(window: &ForeignWindow, orientation: ForeignOrientation) -> F
     }
 }
 
+/// `text` lettered as a symbol placed at `frame` letters its `field`, in the
+/// symbol's own frame.
+pub(super) fn field_text(
+    (at, orientation): (ForeignPoint, ForeignOrientation),
+    field: &Property,
+    text: String,
+    line: usize,
+) -> ForeignText {
+    let window = field_window(at, orientation, field, OTHER_FIELD);
+    let edge = |step: i32| match step.signum() {
+        1 => TextEdge::Start,
+        -1 => TextEdge::End,
+        _ => TextEdge::Center,
+    };
+    ForeignText {
+        position: window.offset,
+        kind: ForeignTextKind::Comment,
+        text,
+        line,
+        lettering: ForeignLettering {
+            size_percent: window.size_percent,
+            justification: if window.vertical {
+                (edge(-window.reach.y), edge(window.reach.x))
+            } else {
+                (edge(window.reach.x), edge(window.reach.y))
+            },
+            by_first_line: false,
+            upward: window.vertical,
+        },
+    }
+}
+
 /// The point in a symbol's own frame that `orientation` places at `point`.
-fn unapply(orientation: ForeignOrientation, point: ForeignPoint) -> ForeignPoint {
+pub(super) fn unapply(orientation: ForeignOrientation, point: ForeignPoint) -> ForeignPoint {
     let point = if orientation.mirrored {
         ForeignPoint::new(-point.x, point.y)
     } else {
@@ -961,7 +981,7 @@ fn unapply(orientation: ForeignOrientation, point: ForeignPoint) -> ForeignPoint
 }
 
 /// Pin numbers in KiCad's netlist order: numbers by value, names after.
-fn pin_number_order(a: &str, b: &str) -> std::cmp::Ordering {
+pub(super) fn pin_number_order(a: &str, b: &str) -> std::cmp::Ordering {
     match (a.parse::<u64>(), b.parse::<u64>()) {
         (Ok(a), Ok(b)) => a.cmp(&b),
         (Ok(_), Err(_)) => std::cmp::Ordering::Less,
@@ -972,7 +992,7 @@ fn pin_number_order(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// The lead a pin draws from its tip into the body: KiCad's angle reads
 /// counter-clockwise in its y-up frame, so down the page up is negative.
-fn lead(pin: &Pin) -> ForeignPoint {
+pub(super) fn lead(pin: &Pin) -> ForeignPoint {
     let radians = f64::from(pin.angle).to_radians();
     ForeignPoint::new(
         (radians.cos() * f64::from(pin.length)).round() as i32,
@@ -1017,6 +1037,24 @@ fn pin_numbers<'a>(pins: impl Iterator<Item = &'a Pin>, library: &LibSymbol) -> 
             }
         })
         .collect()
+}
+
+/// Adds `pins` with their numbers to a definition. Until the part's
+/// simulation fields say otherwise, its pins take their numbers' order.
+pub(super) fn add_pins(
+    definition: &mut ForeignSymbolDefinition,
+    pins: &[Pin],
+    library: &LibSymbol,
+) {
+    definition.texts.extend(pin_numbers(pins.iter(), library));
+    let drawn = pins.iter().map(|pin| foreign_pin(pin, library));
+    definition.pins.extend(drawn);
+    let pins = &mut definition.pins;
+    let mut order = (0..pins.len()).collect::<Vec<_>>();
+    order.sort_by(|&a, &b| pin_number_order(&pins[a].number, &pins[b].number));
+    for (place, index) in order.into_iter().enumerate() {
+        pins[index].spice_order = place + 1;
+    }
 }
 
 fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
@@ -1130,6 +1168,8 @@ fn dropped_fields(symbol: &Symbol) -> impl Iterator<Item = &str> {
             field.effects.hidden
                 && !names_the_part(&field.name)
                 && !field.name.to_ascii_lowercase().starts_with("sim.")
+                && !field.name.eq_ignore_ascii_case("Spice_Model")
+                && !field.name.eq_ignore_ascii_case("Spice_Primitive")
                 && !value.is_empty()
                 && value != "~"
                 && (field.name != "Fieldname" || value != "Value")

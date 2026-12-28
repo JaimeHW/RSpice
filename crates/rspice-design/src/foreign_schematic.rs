@@ -32,7 +32,7 @@ pub use import::{
     bind_instances_to_sources, import_foreign_schematic, ltspice_symbol,
 };
 pub use installed::{InstalledForeignLibrary, is_encrypted};
-pub use kicad::{parse_kicad_sch, parse_kicad_sch_at};
+pub use kicad::{KicadDesign, parse_kicad_sch};
 pub use ltspice::{parse_asc, parse_asy};
 pub use qspice::parse_qsch;
 

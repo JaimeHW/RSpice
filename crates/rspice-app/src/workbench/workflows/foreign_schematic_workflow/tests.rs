@@ -2521,6 +2521,184 @@ fn a_kicad_sheet_used_twice_is_one_cell_placed_per_sheet() {
     );
 }
 
+/// A KiCad part drawn in units is one part with every pin. U2 has both
+/// amplifiers on the top sheet, the second turned, and its supply unit
+/// nowhere. U1 has its second amplifier and its supply on another sheet,
+/// where it meets ground, a global net, the sheet's own pin, and a net whose
+/// name is another net's on the top sheet.
+#[test]
+fn a_kicad_part_in_units_is_one_part_whichever_sheets_draw_them() {
+    let folder = drawing_folder();
+    let pin = |x: f64, y: f64, angle: i32, name: &str, number: u32| {
+        format!(
+            r##"(pin passive line (at {x} {y} {angle}) (length 2.54) (name "{name}") (number "{number}"))"##
+        )
+    };
+    let amplifier = |unit: u32, [out, minus, plus]: [u32; 3]| {
+        format!(
+            r##"(symbol "DUAL_{unit}_1" (polyline (pts (xy -5.08 5.08) (xy 5.08 0) (xy -5.08 -5.08) (xy -5.08 5.08)) (stroke (width 0.254) (type default)) (fill (type background))) {} {} {})"##,
+            pin(7.62, 0.0, 180, "~", out),
+            pin(-7.62, -2.54, 0, "-", minus),
+            pin(-7.62, 2.54, 0, "+", plus),
+        )
+    };
+    let library = format!(
+        r##"(lib_symbols
+	(symbol "Device:R" (pin_numbers (hide yes)) (pin_names (offset 0) (hide yes))
+		(symbol "R_1_1" (rectangle (start -1.016 -2.54) (end 1.016 2.54) (stroke (width 0.254) (type default)) (fill (type none)))
+			{} {}))
+	(symbol "Amp:DUAL" (pin_names (offset 0.127))
+		{} {}
+		(symbol "DUAL_3_1" {} {})))"##,
+        pin(0.0, 5.08, 270, "~", 1),
+        pin(0.0, -5.08, 90, "~", 2),
+        amplifier(1, [1, 2, 3]),
+        amplifier(2, [7, 6, 5]),
+        pin(0.0, 7.62, 270, "V+", 8),
+        pin(0.0, -7.62, 90, "V-", 4),
+    );
+    let placed = |lib: &str, name: &str, value: &str, at: &str, unit: u32, fields: &str| {
+        format!(
+            r##"(symbol (lib_id "{lib}") (at {at}) (unit {unit})
+		(property "Reference" "{name}" (at 0 0 0) (effects (font (size 1.27 1.27))))
+		(property "Value" "{value}" (at 0 2.54 0) (effects (font (size 1.27 1.27)))) {fields})"##
+        )
+    };
+    let two = |name: &str, value: &str, at: &str| placed("Device:R", name, value, at, 1, "");
+    let model = r##"(property "Sim.Library" "dual.lib" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))
+		(property "Sim.Name" "DUAL" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))"##;
+    let amp = |name: &str, at: &str, unit: u32| placed("Amp:DUAL", name, "DUAL", at, unit, model);
+    let label = |kind: &str, name: &str, x: f64, y: f64| {
+        format!(
+            r##"({kind} "{name}" (shape input) (at {x} {y} 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"##
+        )
+    };
+    let drawing = |uuid: &str, items: &[String]| {
+        format!(
+            r##"(kicad_sch (version 20250114) (generator "eeschema") (uuid "{uuid}") (paper "A3") {library}
+	{})"##,
+            items.join("\n\t")
+        )
+    };
+    let write = |name: &str, text: String| std::fs::write(folder.join(name), text).expect(name);
+    write(
+        "top.kicad_sch",
+        drawing(
+            "root",
+            &[
+                two("V1", "1", "50.8 50.8 0"),
+                label("label", "a", 50.8, 45.72),
+                label("label", "0", 50.8, 55.88),
+                two("V2", "5", "50.8 101.6 0"),
+                label("global_label", "VCC", 50.8, 96.52),
+                label("label", "0", 50.8, 106.68),
+                two("R1", "1k", "76.2 101.6 0"),
+                label("label", "a", 76.2, 96.52),
+                label("label", "res", 76.2, 106.68),
+                amp("U1", "101.6 50.8 0", 1),
+                label("label", "a", 93.98, 48.26),
+                label("label", "0", 93.98, 53.34),
+                label("label", "mid", 109.22, 50.8),
+                amp("U2", "101.6 127 0", 1),
+                label("label", "a", 93.98, 124.46),
+                label("label", "0", 93.98, 129.54),
+                label("label", "k", 109.22, 127.0),
+                amp("U2", "152.4 127 90", 2),
+                label("label", "k", 149.86, 134.62),
+                label("label", "0", 154.94, 134.62),
+                label("label", "n", 152.4, 119.38),
+                r##"(sheet (at 152.4 45.72) (size 15.24 10.16) (stroke (width 0.1524) (type solid)) (fill (color 0 0 0 0)) (uuid "one")
+		(property "Sheetname" "rest" (at 152.4 45 0) (effects (font (size 1.27 1.27))))
+		(property "Sheetfile" "rest.kicad_sch" (at 152.4 57 0) (effects (font (size 1.27 1.27))))
+		(pin "in" input (at 152.4 50.8 180) (effects (font (size 1.27 1.27)))))"##
+                    .to_owned(),
+                label("label", "mid", 152.4, 50.8),
+                r##"(text ".op" (at 20.32 20.32 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"##
+                    .to_owned(),
+            ],
+        ),
+    );
+    write(
+        "rest.kicad_sch",
+        drawing(
+            "child",
+            &[
+                amp("U1", "101.6 50.8 0", 2),
+                label("hierarchical_label", "in", 93.98, 48.26),
+                label("label", "0", 93.98, 53.34),
+                label("label", "res", 109.22, 50.8),
+                amp("U1", "101.6 101.6 0", 3),
+                label("global_label", "VCC", 101.6, 93.98),
+                label("label", "0", 101.6, 109.22),
+            ],
+        ),
+    );
+    write(
+        "dual.lib",
+        ".subckt DUAL 1 2 3 4 5 6 7 8\nE1 1 0 3 2 2\nE2 7 0 5 6 3\nR1 8 4 1k\nR2 4 0 1meg\n.ends\n"
+            .to_owned(),
+    );
+    let mut app = RSpiceApp::test_instance();
+    app.state.open_project_session();
+    import_foreign_schematic_file(
+        &mut app,
+        &folder.join("top.kicad_sch"),
+        ForeignTool::Kicad,
+        &mut as_the_file_says,
+    )
+    .expect("the schematic imports");
+    let document = app.state.model.schematic.document();
+    let amplifiers = document
+        .components
+        .iter()
+        .filter(|part| part.name.starts_with(['U', 'X']))
+        .map(|part| part.name.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(amplifiers, ["U1", "U2"]);
+    let log = app
+        .state
+        .model
+        .log_buffer
+        .entries()
+        .map(|entry| entry.message.clone())
+        .collect::<Vec<_>>();
+    for said in [
+        "U1 is one part drawn in units on several sheets. This sheet carries it, and global nets join it to units B and C on \u{201c}rest.kicad_sch\u{201d}.",
+        "U2: this sheet does not draw unit C. A box beside the part shows pins 4 and 8, connected to nothing.",
+    ] {
+        assert!(log.iter().any(|message| message == said), "{log:#?}");
+    }
+
+    run_the_active_plan(&mut app);
+    std::fs::remove_dir_all(&folder).ok();
+    let run = app.state.model.simulation.active_run().expect("a run");
+    assert!(run.success, "{:?}", run.analyses);
+    let op = run
+        .analyses
+        .iter()
+        .find_map(|analysis| analysis.dc_op.as_ref())
+        .expect("the run retained its operating point");
+    // A net of the whole design ends in `!` in a result.
+    let volts = |net: &str| {
+        op.node_voltages
+            .iter()
+            .find(|value| {
+                value
+                    .name
+                    .replace('!', "")
+                    .eq_ignore_ascii_case(&format!("V({net})"))
+            })
+            .unwrap_or_else(|| panic!("no {net} in {:?}", op.node_voltages))
+            .value
+    };
+    for (net, expected) in [("k", 2.0), ("n", 6.0), ("mid", 2.0), ("U1_7", 6.0)] {
+        let solved = volts(net);
+        assert!((solved - expected).abs() < 1e-6, "V({net}) = {solved}");
+    }
+    let supply = source_current(&app, "v2");
+    assert!((supply - 5e-3).abs() < 1e-8, "V2 gives {supply} A");
+}
+
 /// An imported drawing opens framed whole: every part's name and value is
 /// on the canvas, the value that runs right of the last part included, and
 /// the drawing fills the canvas rather than standing small on its paper.

@@ -124,6 +124,54 @@ pub(super) fn terminals(imported: &ForeignImport) -> BTreeMap<(String, String), 
         .collect()
 }
 
+/// A pin every unit of a part draws is one pin, at the unit whose copy is
+/// connected; a second connected copy is named in the report.
+#[test]
+fn a_pin_every_unit_draws_is_joined_where_the_drawing_connects_it() {
+    let font = "(effects (font (size 1.27 1.27)))";
+    let pin = |x: f64, y: f64, angle: i32, number: u32| {
+        format!(
+            r#"(pin passive line (at {x} {y} {angle}) (length 2.54) (name "P{number}" {font}) (number "{number}" {font}))"#
+        )
+    };
+    let library = format!(
+        r#"(symbol "Buf:TWO" (symbol "TWO_0_1" {} {}) (symbol "TWO_1_1" {}) (symbol "TWO_2_1" {}))"#,
+        pin(0.0, 5.08, 270, 8),
+        pin(0.0, -5.08, 90, 4),
+        pin(-7.62, 0.0, 0, 1),
+        pin(-7.62, 0.0, 0, 2),
+    );
+    let unit = |at: &str, unit: u32| {
+        placed("Buf:TWO", "U1", "TWO", at).replace("(unit 1)", &format!("(unit {unit})"))
+    };
+    let label = |name: &str, x: f64, y: f64| format!(r#"(label "{name}" (at {x} {y} 0) {font})"#);
+    let drawing = schematic(&[
+        unit("101.6 50.8 0", 1),
+        unit("152.4 50.8 0", 2),
+        label("one", 93.98, 50.8),
+        label("two", 144.78, 50.8),
+        label("supply", 152.4, 45.72),
+        label("low", 101.6, 55.88),
+        label("other", 152.4, 55.88),
+    ])
+    .replacen("(lib_symbols", &format!("(lib_symbols\n{library}"), 1);
+    let imported = import(&drawing);
+    let nets = terminals(&imported)
+        .into_iter()
+        .map(|((part, pin), (net, _))| format!("{part}.{pin} {net}"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        nets,
+        ["U1.P1 one", "U1.P2 two", "U1.P4 low", "U1.P8 supply"]
+    );
+    assert!(
+        imported.notices.iter().any(|notice| notice.message
+            == "U1: every unit draws pin 4, and more than one of them has a connection there. The import joins only that of the first."),
+        "{:#?}",
+        imported.notices
+    );
+}
+
 /// A SPICE text goes to ngspice as it is typed, which reads `10MHz` as 10
 /// milli and `10x` as ten, and ignores the 7 of `4k7`.
 #[test]

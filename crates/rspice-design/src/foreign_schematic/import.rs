@@ -401,10 +401,12 @@ pub fn import_foreign_schematic(
                     .offset(symbol.orientation.apply(pin.position)),
             );
             *builder.pin_points.entry(at).or_default() += 1;
-            let inward = symbol.orientation.apply(ForeignPoint::new(
-                centre.x - pin.position.x,
-                centre.y - pin.position.y,
-            ));
+            // A lead the source tool draws says its own way; the body's
+            // middle stands in where the artwork draws the leads.
+            let lead = pin.lead.filter(|lead| *lead != ForeignPoint::default());
+            let inward = symbol.orientation.apply(lead.unwrap_or_else(|| {
+                ForeignPoint::new(centre.x - pin.position.x, centre.y - pin.position.y)
+            }));
             builder
                 .pin_leads
                 .entry(at)
@@ -1863,14 +1865,12 @@ impl<'a> Builder<'a> {
         model: Option<&str>,
         device: bool,
     ) -> (usize, Option<SymbolDocument>) {
-        // A KiCad sheet's box, name and file belong to the sheet symbol, not
-        // to the sheet file it places: every sheet symbol of one file with
-        // the same pins is one cell, whatever its box.
-        let sheet_file = schematic
-            .as_ref()
-            .filter(|_| self.drawing.tool == ForeignTool::Kicad);
-        let key = match sheet_file {
-            Some(file) => {
+        let kicad = self.drawing.tool == ForeignTool::Kicad;
+        let key = match schematic.as_ref() {
+            // A KiCad sheet's box, name and file belong to the sheet symbol,
+            // not to the sheet file it places: every sheet symbol of one file
+            // with the same pins is one cell, whatever its box.
+            Some(file) if kicad => {
                 let mut pins = definition
                     .pins
                     .iter()
@@ -1879,9 +1879,21 @@ impl<'a> Builder<'a> {
                 pins.sort();
                 format!("{}|{pins:?}", file.display())
             }
+            // The units of a KiCad part stand where each part's drawing has
+            // them: one cell for the parts of one symbol, whatever they draw.
+            None if kicad => {
+                let pins = definition.ordered_pins();
+                let pins = pins.iter().map(|pin| (&pin.number, &pin.name));
+                format!(
+                    "{}|{:?}|{}",
+                    symbol.symbol.to_ascii_lowercase(),
+                    pins.collect::<Vec<_>>(),
+                    model.unwrap_or_default().to_ascii_lowercase()
+                )
+            }
             // QSPICE embeds a symbol per component, so two components under
             // one name may differ; their drawings decide.
-            None => format!(
+            _ => format!(
                 "{}|{:?}|{}",
                 symbol.symbol.to_ascii_lowercase(),
                 definition.pins,
@@ -1896,9 +1908,9 @@ impl<'a> Builder<'a> {
         });
         if let Some(index) = self.cell_index.get(&key).copied() {
             self.cells[index].sheet_paths.extend(sheet_path);
-            let own = sheet_file
-                .is_some()
-                .then(|| self.cell_symbol(symbol, definition, true, false).0)
+            let block = schematic.is_some();
+            let own = kicad
+                .then(|| self.cell_symbol(symbol, definition, block, false).0)
                 .filter(|document| *document != self.cells[index].symbol);
             return (index, own);
         }
