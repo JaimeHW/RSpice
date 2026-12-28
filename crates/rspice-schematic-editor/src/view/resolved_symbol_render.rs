@@ -104,6 +104,56 @@ pub fn resolved_symbol_world_bounds(
     bounds.finish()
 }
 
+/// How far apart two items of a symbol's artwork may stand and still be one
+/// drawing to point at: three terminal pitches.
+const PIECE_GAP: i32 = 60;
+
+/// Whether `component`, drawn by `symbol`, stands at `pos`: within one of
+/// the pieces its artwork is drawn in. Most symbols are one piece, their
+/// whole extent. A part drawn in units has one at each unit, and the sheet
+/// between them is the other parts'.
+pub(super) fn resolved_symbol_stands_at(
+    component: &Component,
+    symbol: &ResolvedCellSymbol,
+    pos: Point,
+) -> bool {
+    let holds = |(min, max): &(Point, Point)| {
+        pos.x >= min.x && pos.x <= max.x && pos.y >= min.y && pos.y <= max.y
+    };
+    let Some(extent) = resolved_symbol_world_bounds(component, symbol) else {
+        return false;
+    };
+    if !holds(&extent) {
+        return false;
+    }
+    let mut items: Vec<BoundsAccumulator> = Vec::new();
+    fold_symbol_artwork(symbol, |item, point| {
+        if items.len() <= item {
+            items.resize_with(item + 1, BoundsAccumulator::default);
+        }
+        items[item].include(component.pos + component.transform_point(point));
+    });
+    let near = |a: &(Point, Point), b: &(Point, Point)| {
+        a.0.x - PIECE_GAP <= b.1.x
+            && b.0.x - PIECE_GAP <= a.1.x
+            && a.0.y - PIECE_GAP <= b.1.y
+            && b.0.y - PIECE_GAP <= a.1.y
+    };
+    let mut pieces: Vec<(Point, Point)> = Vec::new();
+    for item in items.into_iter().filter_map(BoundsAccumulator::finish) {
+        let mut piece = item;
+        while let Some(index) = pieces.iter().position(|other| near(other, &piece)) {
+            let (min, max) = pieces.swap_remove(index);
+            piece = (
+                Point::new(min.x.min(piece.0.x), min.y.min(piece.0.y)),
+                Point::new(max.x.max(piece.1.x), max.y.max(piece.1.y)),
+            );
+        }
+        pieces.push(piece);
+    }
+    pieces.len() < 2 || pieces.iter().any(|piece| holds(piece))
+}
+
 /// The symbol's artwork: every shape shaded with a background first, so the
 /// tint lies under every other line, pin and run of lettering the symbol
 /// draws, then the rest in the order the symbol keeps them. `ground` is what
@@ -877,7 +927,15 @@ fn fold_symbol_extent_points(symbol: &ResolvedCellSymbol, mut include: impl FnMu
 /// The extent of a symbol's artwork: pins and body, and none of the
 /// instance's labels.
 fn fold_symbol_artwork_points(symbol: &ResolvedCellSymbol, mut include: impl FnMut(Point)) {
+    fold_symbol_artwork(symbol, |_, point| include(point));
+}
+
+/// [`fold_symbol_artwork_points`] with each point's own item: the pins, then
+/// the body's shapes, each counted once.
+fn fold_symbol_artwork(symbol: &ResolvedCellSymbol, mut point_of: impl FnMut(usize, Point)) {
+    let mut item = 0;
     for pin in symbol.connectable_pins() {
+        let mut include = |point| point_of(item, point);
         include(symbol.effective_pin_offset(pin));
         include(symbol.pin_lead_inner(pin));
         let drawing = symbol.pin_drawing(pin);
@@ -887,9 +945,11 @@ fn fold_symbol_artwork_points(symbol: &ResolvedCellSymbol, mut include: impl FnM
             }
         }
         drawing.wedge.into_iter().flatten().for_each(&mut include);
+        item += 1;
     }
 
     for shape in &symbol.document().body {
+        let mut include = |point| point_of(item, point);
         match shape {
             SymbolShape::Polyline {
                 points: shape_points,
@@ -941,6 +1001,7 @@ fn fold_symbol_artwork_points(symbol: &ResolvedCellSymbol, mut include: impl FnM
             // leaves out the name and value.
             SymbolShape::Label { .. } => {}
         }
+        item += 1;
     }
 }
 

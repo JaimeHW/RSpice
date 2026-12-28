@@ -1,7 +1,7 @@
 //! Resolved symbol geometry and selection queries over a borrowed design view.
 
 use super::geometry::{point_in_rect, rects_intersect, segment_intersects_rect};
-use super::resolved_symbol_render::resolved_symbol_world_bounds;
+use super::resolved_symbol_render::{resolved_symbol_stands_at, resolved_symbol_world_bounds};
 use super::{design_notes, documentation_shapes, net_labels};
 use rspice_design::{
     resolved_symbol::{ResolvedCellSymbol, ResolvedSymbolSource},
@@ -197,7 +197,7 @@ impl SchematicSymbolContext {
     }
 
     /// The topmost of `components` with a terminal at `pos`, else the topmost
-    /// whose drawn extent holds it.
+    /// drawn there.
     pub fn component_at_resolved_symbol<C: Borrow<Component>>(
         &self,
         components: &[C],
@@ -209,12 +209,17 @@ impl SchematicSymbolContext {
                     .iter()
                     .map(<C as Borrow<Component>>::borrow)
                     .rev()
-                    .map(|component| (component.id, self.component_bounds(component)))
-                    .find(|(_, (min, max))| {
-                        pos.x >= min.x && pos.x <= max.x && pos.y >= min.y && pos.y <= max.y
-                    })
-                    .map(|(id, _)| id)
+                    .find(|component| self.component_stands_at(component, pos))
+                    .map(|component| component.id)
             })
+    }
+
+    fn component_stands_at(&self, component: &Component, pos: Point) -> bool {
+        if let Some(symbol) = self.resolved_symbol(component) {
+            return resolved_symbol_stands_at(component, symbol, pos);
+        }
+        let (min_x, min_y, max_x, max_y) = component.bounding_box();
+        pos.x >= min_x && pos.x <= max_x && pos.y >= min_y && pos.y <= max_y
     }
 
     pub fn component_bounds(&self, component: &Component) -> (Point, Point) {
@@ -645,6 +650,41 @@ mod tests {
             context.component_at_resolved_symbol(&[component], Point::new(200, 50)),
             Some(1)
         );
+    }
+
+    /// A part drawn in units is picked at each of them, and a part that
+    /// stands between them keeps its own place.
+    #[test]
+    fn a_part_drawn_in_pieces_is_picked_at_each_and_not_between_them() {
+        let box_at = |x: i32| SymbolShape::Rectangle {
+            min: Point::new(x, -20),
+            max: Point::new(x + 40, 20),
+            style: Default::default(),
+        };
+        let amplifier = Component::new(2, ComponentType::CellInstance, Point::new(0, 0));
+        let resistor = Component::new(1, ComponentType::Resistor, Point::new(200, 0));
+        let context = SchematicSymbolContext {
+            resolved_by_component_id: HashMap::from([(
+                amplifier.id,
+                ResolvedCellSymbol::from_authored_document(
+                    SymbolDocument {
+                        body: vec![box_at(0), box_at(80), box_at(400)],
+                        ..SymbolDocument::default()
+                    },
+                    &[],
+                ),
+            )]),
+            resolved_by_binding: Vec::new(),
+            pending_library_symbol: None,
+            revision: 0,
+        };
+        let parts = [resistor, amplifier];
+        let at = |x: i32| context.component_at_resolved_symbol(&parts, Point::new(x, 5));
+        assert_eq!(at(20), Some(2));
+        assert_eq!(at(60), Some(2), "two boxes a pitch apart are one piece");
+        assert_eq!(at(420), Some(2));
+        assert_eq!(at(200), Some(1));
+        assert_eq!(at(300), None);
     }
 
     #[test]
