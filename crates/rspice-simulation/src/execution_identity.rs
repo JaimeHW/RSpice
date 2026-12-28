@@ -1149,6 +1149,7 @@ fn drc_violation_type_tag(violation_type: DrcViolationType) -> u8 {
         DrcViolationType::PinOrderChanged => 43,
         DrcViolationType::RefusedSetting => 44,
         DrcViolationType::TiedInterfacePin => 45,
+        DrcViolationType::JoinedNetNames => 46,
     }
 }
 

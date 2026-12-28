@@ -279,7 +279,7 @@ fn the_lowest_numbered_label_wins_a_conflict() {
     let conflict = extracted
         .diagnostics
         .iter()
-        .find(|diagnostic| diagnostic.kind == ConnectivityDiagnosticKind::NetNaming)
+        .find(|diagnostic| diagnostic.kind == ConnectivityDiagnosticKind::JoinedNetNames)
         .expect("the second label is refused rather than applied");
     assert!(!conflict.blocking, "the deck still emits under the winner");
 }

@@ -149,6 +149,8 @@ pub enum DrcViolationType {
     /// An interface pin wired to another pin of the cell, or to ground, inside
     /// the cell: a placed copy could not connect it.
     TiedInterfacePin,
+    /// Two different names are written on one net, or a name on ground.
+    JoinedNetNames,
     /// A node that joins declared inputs and nothing that drives them.
     UndrivenNet,
     /// A global net tied to ground in one cellview — a ground symbol on the
@@ -233,7 +235,7 @@ impl DrcViolationType {
     /// The array's fixed length does not make it exhaustive — a variant added
     /// to the enum and not here still compiles — so a test in `rules` holds it
     /// to the variants serde's derive declares.
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 42] = [
         Self::FloatingNode,
         Self::UnconnectedPin,
         Self::UndrivenInput,
@@ -255,6 +257,7 @@ impl DrcViolationType {
         Self::SourceToSource,
         Self::ShortedPart,
         Self::TiedInterfacePin,
+        Self::JoinedNetNames,
         Self::UndrivenNet,
         Self::SupplyTiedToGround,
         Self::RecursiveInstantiation,
@@ -307,7 +310,8 @@ impl DrcViolationType {
             Self::DuplicateName
             | Self::EmptyName
             | Self::InvalidName
-            | Self::CaseCollidingNetNames => DrcRuleCategory::Naming,
+            | Self::CaseCollidingNetNames
+            | Self::JoinedNetNames => DrcRuleCategory::Naming,
             Self::MissingParameter
             | Self::ValueOutOfRange
             | Self::RefusedSetting
@@ -396,6 +400,7 @@ impl DrcViolationType {
             Self::SourceToSource => "Voltage sources form a closed loop",
             Self::ShortedPart => "One wire runs through both pins of a part",
             Self::TiedInterfacePin => "Interface pin is wired to another pin or to ground",
+            Self::JoinedNetNames => "Two names are written on one net",
             Self::DuplicateName => "Multiple components have the same name",
             Self::EmptyName => "Component has no reference designator",
             Self::InvalidName => "Component name contains invalid characters",
@@ -460,6 +465,9 @@ impl DrcViolationType {
                 "Put a series element in the loop, or remove one of its sources"
             }
             Self::ShortedPart => "Break the wire between the pins, or move the part off it",
+            Self::JoinedNetNames => {
+                "Take the connection between the two names away, or remove one of the names"
+            }
             Self::TiedInterfacePin => {
                 "Separate the pin from the other pin or from ground, or remove it"
             }

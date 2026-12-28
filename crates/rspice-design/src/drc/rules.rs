@@ -437,12 +437,26 @@ impl DrcViolationType {
                     carry as written. Where the netlister writes the instance under a name it \
                     chose, it is a warning a deck may lower; where the instance cannot be written \
                     at all, the run is refused and the finding is an error whatever the deck \
-                    sets. An object that writes no card is not checked. Use letters, digits and \
-                    underscores.",
+                    sets. So it is for a net label or a pin of the cell with a name the deck \
+                    cannot carry, or a pin with none. An object that writes no card is not \
+                    checked. Use letters, digits and underscores.",
                 default_severity: DrcSeverity::Warning,
                 floor: UNWRITTEN_REFUSES,
                 max_severity: DrcSeverity::Critical,
                 waivable: false,
+            },
+            Self::JoinedNetNames => &DrcRule {
+                code: "DRC-JOINED-NET-NAMES",
+                title: "Two names on one net",
+                explanation: "Two different names are written on one net: two rails are wired \
+                    together, or a ground symbol stands on a net that has a name. Every net \
+                    with either name is one node in the deck, which goes by one of them. Take \
+                    the connection away where the nets are meant to be apart, remove one of the \
+                    names where they are not, or waive the finding.",
+                default_severity: DrcSeverity::Warning,
+                floor: ANY,
+                max_severity: DrcSeverity::Critical,
+                waivable: true,
             },
             Self::CaseCollidingNetNames => &DrcRule {
                 code: "DRC-CASE-COLLIDING-NET-NAMES",
@@ -667,6 +681,7 @@ mod tests {
             DrcViolationType::DuplicateName => "DRC-DUPLICATE-NAME",
             DrcViolationType::EmptyName => "DRC-EMPTY-NAME",
             DrcViolationType::InvalidName => "DRC-INVALID-NAME",
+            DrcViolationType::JoinedNetNames => "DRC-JOINED-NET-NAMES",
             DrcViolationType::CaseCollidingNetNames => "DRC-CASE-COLLIDING-NET-NAMES",
             DrcViolationType::MissingParameter => "DRC-MISSING-PARAMETER",
             DrcViolationType::ValueOutOfRange => "DRC-VALUE-OUT-OF-RANGE",

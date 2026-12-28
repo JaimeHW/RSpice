@@ -127,6 +127,8 @@ pub enum ConnectivityDiagnosticKind {
     /// A name the deck cannot carry: an anonymous interface port, an invalid
     /// label, or two labels claiming one net.
     NetNaming,
+    /// Two names are written on one net, which goes by one of them.
+    JoinedNetNames,
     /// A net label, pin or bus-tap end on a crossing of two wire interiors
     /// with no junction: the drawing does not say which wire it means.
     AmbiguousCrossing,
@@ -1001,12 +1003,26 @@ where
             {
                 continue;
             }
+            let label = schematic
+                .net_labels
+                .iter()
+                .find(|label| name.right != Right::Bit && label.id == name.order);
+            let to_ground = kept.right == Right::Ground;
             let (kept, other) = (shown(kept), shown(name));
-            self.report(
-                ConnectivityDiagnosticKind::NetNaming,
+            let anchor = label.map_or_else(
+                || ConnectivityAnchor::Net(other.clone()),
+                |label| ConnectivityAnchor::NetLabel(label.name.clone()),
+            );
+            self.report_about(
+                ConnectivityDiagnosticKind::JoinedNetNames,
                 false,
-                format!("'{kept}' and '{other}' name one net; the netlist calls it '{kept}'"),
-                ConnectivityAnchor::Net(kept),
+                if to_ground {
+                    format!("'{other}' is connected to ground, so the netlist calls it 0")
+                } else {
+                    format!("'{kept}' and '{other}' name one net; the netlist calls it '{kept}'")
+                },
+                anchor,
+                vec![ConnectivityAnchor::Net(kept)],
             );
         }
     }

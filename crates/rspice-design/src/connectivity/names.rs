@@ -47,8 +47,9 @@ pub(super) struct WrittenName {
     /// The name as the netlist writes it.
     pub(super) spelling: String,
     pub(super) right: Right,
-    /// Which of two names of equal right stands: the lower.
-    order: u64,
+    /// Which of two names of equal right stands: the lower. A label's id,
+    /// where a label wrote it.
+    pub(super) order: u64,
     /// The interface pin that wrote it, by its place in the drawing.
     pub(super) pin: Option<usize>,
     pub(super) by_tap: bool,

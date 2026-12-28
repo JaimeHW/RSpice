@@ -315,3 +315,53 @@ fn a_global_tied_to_ground_is_a_finding_only_where_the_design_parts_it() {
     returned.components.push(instance(9, "X1", "tie"));
     assert_eq!(tied(&returned, &views), (0, 0));
 }
+
+/// Two names on one net are one node, which goes by one of them. The check
+/// says so once, at the name the deck does not write.
+#[test]
+fn two_names_written_on_one_net_are_reported_once() {
+    let one_net = "'A' and 'B' name one net; the netlist calls it 'A'";
+    let grounded = "'VSS' is connected to ground, so the netlist calls it 0";
+    for (drawing, other, message) in [
+        (named_twice("A", "B"), "B", one_net),
+        (tied_to_ground("VSS"), "VSS", grounded),
+    ] {
+        let result = checked(&drawing, &buffers([]));
+        let joined = of_type(&result, DrcViolationType::JoinedNetNames);
+        let [joined] = joined.as_slice() else {
+            panic!("one finding for the pair: {:?}", result.violations());
+        };
+        assert_eq!(joined.message, message);
+        assert_eq!(joined.severity, DrcSeverity::Warning);
+        let name = other.to_owned();
+        assert_eq!(joined.location, DrcLocation::NetLabel { name });
+    }
+    for same in [named_twice("A", "A"), named_twice("A", "a")] {
+        let result = checked(&same, &buffers([]));
+        let joined = of_type(&result, DrcViolationType::JoinedNetNames);
+        assert!(joined.is_empty(), "{joined:?}");
+    }
+}
+
+/// The deck is refused over a name it cannot carry, so the check calls it an
+/// error at the label that writes it, whatever the project sets the rule to.
+#[test]
+fn a_net_name_the_deck_cannot_carry_is_an_error_at_its_label() {
+    let drawing = named_twice("A 1", "A 1");
+    let views = buffers([]);
+    let libraries = LibraryCatalog::default();
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+    let mut lowered = DrcConfig::default();
+    let rule = DrcViolationType::InvalidName;
+    lowered.severity_overrides.insert(rule, DrcSeverity::Info);
+    for config in [DrcConfig::default(), lowered] {
+        let result = run_check_with_hierarchy(&drawing, &hierarchy, config);
+        let invalid = of_type(&result, rule);
+        assert!(!invalid.is_empty(), "{:?}", result.violations());
+        for finding in invalid {
+            assert_eq!(finding.severity, DrcSeverity::Error, "{finding:?}");
+            let name = "A 1".to_owned();
+            assert_eq!(finding.location, DrcLocation::NetLabel { name });
+        }
+    }
+}

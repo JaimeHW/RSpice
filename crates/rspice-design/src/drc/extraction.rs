@@ -1474,11 +1474,13 @@ fn append_connectivity_diagnostics(
             ),
             // The checker raises the orphan label itself, under the gate that
             // governs attachment findings. A width mismatch is raised by
-            // `append_vector_width_violations`. A name the deck cannot carry
-            // blocks emission and has no electrical rule of its own.
+            // `append_vector_width_violations`.
             ConnectivityDiagnosticKind::OrphanNetLabel
-            | ConnectivityDiagnosticKind::VectorWidthMismatch
-            | ConnectivityDiagnosticKind::NetNaming => continue,
+            | ConnectivityDiagnosticKind::VectorWidthMismatch => continue,
+            ConnectivityDiagnosticKind::NetNaming => (DrcViolationType::InvalidName, None),
+            ConnectivityDiagnosticKind::JoinedNetNames => {
+                (DrcViolationType::JoinedNetNames, Some(DrcRelation::NetName))
+            }
         };
         let related = relation.map_or_else(Vec::new, |relation| {
             diagnostic
@@ -1494,8 +1496,14 @@ fn append_connectivity_diagnostics(
             diagnostic_location(&diagnostic.anchor),
         )
         .with_related(related);
+        // The deck is refused over a name it cannot carry, whatever the
+        // project sets the rule to.
+        let written = diagnostic.kind != ConnectivityDiagnosticKind::NetNaming;
+        if !written {
+            violation = violation.with_instance_severity(written);
+        }
         if let Some(severity) = severity_overrides.get(&violation_type) {
-            violation.severity = *severity;
+            violation.severity = (*severity).max(violation_type.floor_for_instance(written));
         }
         result.add_violation(violation);
         next_id += 1;
