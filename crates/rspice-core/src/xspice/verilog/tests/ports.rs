@@ -172,3 +172,38 @@ endmodule
     );
     assert_eq!(stdout(&report), "00 z0 00\n01 z1 01\n10 z0 10\n11 z1 11\n");
 }
+
+#[test]
+fn sv_integer_and_time_ports_follow_the_declared_or_default_net_kind() {
+    for (src, expected) in [
+        (
+            r#"module top(input [3:0] nibble, [1:0] pair, integer count, time timestamp, wire flag);
+    initial begin
+        #1 $display("%0d %0d %0d %0d %0d %b %b",$bits(nibble),$bits(pair),
+            $bits(count),$bits(timestamp),$bits(flag), count === 'z, timestamp === 'z);
+    end
+endmodule"#,
+            "4 2 32 64 1 1 1\n",
+        ),
+        (
+            r#"`default_nettype tri1
+module top(input integer count, wire integer other);
+    initial #1 $display("%b %b", count === '1, other === 'z);
+endmodule"#,
+            "1 1\n",
+        ),
+        (
+            r#"module child(input integer a, integer unsigned b, time signed ts, output integer out);
+   initial #1 begin out = a; $display("%b %b %b %0d",a<0,b<0,ts<0,out); end
+endmodule
+module top;
+   wire [31:0] result;
+   child dut(-1,32'hffffffff,64'hffffffffffffffff,result);
+endmodule"#,
+            "1 0 1 -1\n",
+        ),
+    ] {
+        let report = testbench(&[("ports.sv", src)], &Default::default());
+        assert_eq!(stdout(&report), expected, "{src}");
+    }
+}

@@ -24,7 +24,7 @@ pub(super) fn default_type(name: &str, span: Span) -> Result<Option<DigitalNetKi
         })
 }
 
-fn kind_at(defaults: &Defaults, span: Span) -> Option<DigitalNetKind> {
+pub(super) fn kind_at(defaults: &Defaults, span: Span) -> Option<DigitalNetKind> {
     let index = defaults.partition_point(|(offset, _)| *offset <= span.start);
     defaults[..index]
         .last()

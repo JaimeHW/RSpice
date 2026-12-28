@@ -203,3 +203,65 @@ fn unpacked_port_grammar_stays_out_of_verilog() {
         .to_string();
     assert!(error.contains("unpacked dimensions"), "{error}");
 }
+
+#[test]
+fn four_state_atom_ports_keep_width_sign_kind_and_unpacked_shape() {
+    for source in [
+        "module top(input integer a, b[1:0], c[2:0][3:0], time t,
+            integer unsigned u, wire integer n, var integer v, var time stamp,
+            inout time io, output integer count, time deadline);",
+        "module top(a,b,c,t,u,n,v,stamp,io,count,deadline);
+            input integer a,b[1:0],c[2:0][3:0]; input time t;
+            input integer unsigned u; input wire integer n; input var integer v; input var time stamp;
+            inout time io; output integer count; output time deadline;",
+    ] {
+        let plan = compile(&format!("{source}
+            logic [5:0] facts={{$bits(a)==32, $bits(b)==64, $bits(c)==384,
+                 $dimensions(a)==1, $dimensions(b)==2, $dimensions(c)==3}};
+            endmodule")).unwrap();
+        assert_eq!(initial(&plan, "facts"), "111111");
+        for (name, width, signed, variable, input) in [
+            ("a", 32, true, false, false),
+            ("t", 64, false, false, false),
+            ("u", 32, false, false, false),
+            ("n", 32, true, false, false),
+            ("v", 32, true, true, true),
+            ("stamp", 64, false, true, true),
+            ("io", 64, false, false, false),
+            ("count", 32, true, true, false),
+            ("deadline", 64, false, true, false),
+        ] {
+            let s = signal(&plan, name);
+            assert_eq!(
+                (s.width, s.signed, s.procedurally_assignable, s.input_variable),
+                (width, signed, variable, input),
+                "{name} in {source}"
+            );
+            assert!(!s.kind.is_two_state());
+        }
+    }
+}
+
+#[test]
+fn four_state_atom_ports_respect_mode_net_defaults_and_variable_ownership() {
+    for source in [
+        "module top(inout var integer a); endmodule",
+        "module top(input integer [7:0] a); endmodule",
+        "module top(input var time stamp); initial stamp=1; endmodule",
+        "module top(input var integer a); assign a=1; endmodule",
+        "`default_nettype none\nmodule top(input integer a); endmodule",
+    ] {
+        assert!(compile(source).is_err(), "{source}");
+    }
+    compile("`default_nettype none\nmodule top(input wire integer a, input var time b); endmodule")
+        .unwrap();
+    for ty in ["time", "integer"] {
+        let v = format!("module top(input {ty} x); endmodule");
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("old.v".into(), v)], SourceLanguage::Verilog2005, None)
+                .and_then(|unit| unit.compile(Some("top")))
+                .is_err()
+        );
+    }
+}

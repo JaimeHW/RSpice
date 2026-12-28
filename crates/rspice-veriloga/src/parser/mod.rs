@@ -44,9 +44,8 @@ pub(crate) use generate::{
 };
 pub(crate) use paramset::PARAMSET_OVERLOAD_MARK;
 
-/// Declared attributes carried forward to the bare names that follow a typed
-/// port in an ANSI port list.
-struct AnsiPortContext {
+/// Direction, object kind and packed shape inherited by bare port names.
+struct PortContext {
     direction: PortDirection,
     discipline: Option<SmolStr>,
     signedness: Signedness,
@@ -1166,7 +1165,7 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::LParen)?;
 
         // Direction/discipline carried forward for ANSI-style bare names
-        let mut ansi_context: Option<AnsiPortContext> = None;
+        let mut ansi_context: Option<PortContext> = None;
         let mut inherited_interface = false;
         let mut seen = std::collections::HashSet::new();
 
@@ -1195,6 +1194,7 @@ impl<'a> Parser<'a> {
                     && (self.sv_var()
                         || self.named_port_type_follows()
                         || self.sv_integral().is_some()
+                        || Self::port_atom(self.current())
                         || matches!(
                             self.current().kind,
                             TokenKind::Wire
@@ -1241,39 +1241,39 @@ impl<'a> Parser<'a> {
                 };
 
                 if let Some(direction) = direction {
-                    let nettype = self.parse_port_nettype()?;
-                    let (net_type, discipline) = if nettype.is_some() {
-                        (Some(PortNetType::Nettype), None)
-                    } else {
-                        self.parse_port_type_and_discipline(direction)?
-                    };
-                    let (signedness, range) = self.parse_port_shape(net_type, span)?;
-                    let inner =
-                        self.port_packed_dimensions(module, discipline.is_some(), net_type)?;
+                    ansi_context = Some(self.port_context(module, direction, span)?);
                     attributes.extend(self.parse_attributes()?);
-
+                }
+                if let Some(context) = &ansi_context {
                     let name: SmolStr = self.expect_identifier("port name")?.into();
-                    let dimensions = self.port_dimensions(&name, discipline.is_some(), net_type)?;
-                    if !inner.is_empty() {
-                        module.packed_rows.insert(name.clone(), inner.clone());
+                    // Only the packed shape is common to consecutive ports.
+                    let dimensions = self.port_dimensions(
+                        &name,
+                        context.discipline.is_some(),
+                        context.net_type,
+                    )?;
+                    if !context.inner.is_empty() {
+                        module
+                            .packed_rows
+                            .insert(name.clone(), context.inner.clone());
                     }
                     module.ports.push(Port {
                         name: name.clone(),
                         span,
                     });
                     let initializers = self.parse_port_initializer(
-                        direction,
-                        net_type,
+                        context.direction,
+                        context.net_type,
                         &name,
-                        discipline.is_none(),
+                        context.discipline.is_none(),
                     )?;
                     let mut declaration = PortDeclaration {
-                        direction,
-                        discipline: discipline.clone(),
-                        range: range.clone(),
-                        signedness,
-                        net_type,
-                        nettype: nettype.clone(),
+                        direction: context.direction,
+                        discipline: context.discipline.clone(),
+                        range: context.range.clone(),
+                        signedness: context.signedness,
+                        net_type: context.net_type,
+                        nettype: context.nettype.clone(),
                         names: vec![name],
                         initializers,
                         attributes,
@@ -1281,58 +1281,8 @@ impl<'a> Parser<'a> {
                     };
                     Self::expand_port_net_type(module, &mut declaration, [dimensions]);
                     module.port_declarations.push(declaration);
-                    ansi_context = Some(AnsiPortContext {
-                        direction,
-                        discipline,
-                        signedness,
-                        range,
-                        inner,
-                        net_type,
-                        nettype,
-                    });
-                } else if ansi_context.is_none() {
-                    self.parse_non_ansi_port(module, mappings, &mut seen)?;
                 } else {
-                    let name: SmolStr = self.expect_identifier("port name")?.into();
-                    module.ports.push(Port {
-                        name: name.clone(),
-                        span,
-                    });
-                    // In an ANSI list, bare names inherit the direction,
-                    // discipline, and vector shape of the preceding declared
-                    // port.
-                    if let Some(context) = &ansi_context {
-                        if !context.inner.is_empty() {
-                            module
-                                .packed_rows
-                                .insert(name.clone(), context.inner.clone());
-                        }
-                        let dimensions = self.port_dimensions(
-                            &name,
-                            context.discipline.is_some(),
-                            context.net_type,
-                        )?;
-                        let initializers = self.parse_port_initializer(
-                            context.direction,
-                            context.net_type,
-                            &name,
-                            context.discipline.is_none(),
-                        )?;
-                        let mut declaration = PortDeclaration {
-                            direction: context.direction,
-                            discipline: context.discipline.clone(),
-                            range: context.range.clone(),
-                            signedness: context.signedness,
-                            net_type: context.net_type,
-                            nettype: context.nettype.clone(),
-                            names: vec![name],
-                            initializers,
-                            attributes: Vec::new(),
-                            span: span.extend(self.previous_span()),
-                        };
-                        Self::expand_port_net_type(module, &mut declaration, [dimensions]);
-                        module.port_declarations.push(declaration);
-                    }
+                    self.parse_non_ansi_port(module, mappings, &mut seen)?;
                 }
 
                 if !self.match_token(TokenKind::Comma) {
@@ -2185,16 +2135,15 @@ impl<'a> Parser<'a> {
             _ => return Err(self.error(ParseErrorKind::InvalidPort)),
         };
 
-        let nettype = self.parse_port_nettype()?;
-        let (net_type, discipline) = if nettype.is_some() {
-            (Some(PortNetType::Nettype), None)
-        } else {
-            self.parse_port_type_and_discipline(direction)?
-        };
-
-        // IEEE 1364-2005 section 12.3.3: `input [signed] [range] names;`
-        let (signedness, range) = self.parse_port_shape(net_type, start)?;
-        let inner = self.port_packed_dimensions(module, discipline.is_some(), net_type)?;
+        let PortContext {
+            discipline,
+            signedness,
+            range,
+            inner,
+            net_type,
+            nettype,
+            ..
+        } = self.port_context(module, direction, start)?;
         // Cadence's placement of a port's attributes, after its type.
         let attributes = self.parse_attributes()?;
 
@@ -2231,6 +2180,106 @@ impl<'a> Parser<'a> {
             },
             dimensions,
         ))
+    }
+
+    fn port_atom(token: &Token) -> bool {
+        token.kind == TokenKind::Integer
+            || token.kind == TokenKind::AmsDigital && token.text.as_deref() == Some("time")
+    }
+
+    fn port_context(
+        &mut self,
+        module: &Module,
+        direction: PortDirection,
+        span: Span,
+    ) -> Result<PortContext, ParseError> {
+        // IEEE 1800-2017 23.2.2.3. An integer or time here specifies the
+        // data type. Only an explicit kind or the direction makes it a net
+        // or variable. The 1364 output-variable rule remains separate.
+        if self.language == SourceLanguage::SystemVerilog
+            && (Self::port_atom(self.current())
+                || ((self.check(TokenKind::Wire) || self.sv_var())
+                    && self.tokens.get(self.pos + 1).is_some_and(Self::port_atom)))
+        {
+            let wire = if self.check(TokenKind::Wire) {
+                self.parse_port_storage_type()
+            } else {
+                None
+            };
+            let var = self.sv_var();
+            if var {
+                if direction == PortDirection::Inout {
+                    return Err(self.error(ParseErrorKind::InvalidPort));
+                }
+                self.advance();
+            }
+            let integer = self.check(TokenKind::Integer);
+            self.advance();
+            let signedness =
+                if matches!(self.current().kind, TokenKind::Signed | TokenKind::Unsigned) {
+                    self.parse_signedness()
+                } else if integer {
+                    Signedness::Signed
+                } else {
+                    Signedness::Unsigned
+                };
+            if self.check(TokenKind::LBracket) {
+                return Err(
+                    self.unsupported_current("integer and time ports have a fixed packed width")
+                );
+            }
+            let net_type = if let Some(kind) = wire {
+                kind
+            } else if var || direction == PortDirection::Output {
+                if integer && signedness == Signedness::Signed && direction == PortDirection::Output
+                {
+                    PortNetType::Integer
+                } else if !integer
+                    && signedness == Signedness::Unsigned
+                    && direction == PortDirection::Output
+                {
+                    PortNetType::Time
+                } else {
+                    PortNetType::Variable(SvIntegralType::Logic)
+                }
+            } else {
+                PortNetType::Wire(implicit_nets::kind_at(&self.net_defaults, span).ok_or_else(
+                    || {
+                        self.unsupported_current(
+                            "declare the port kind explicitly under `default_nettype none`",
+                        )
+                    },
+                )?)
+            };
+            return Ok(PortContext {
+                direction,
+                discipline: None,
+                signedness,
+                range: (net_type != PortNetType::Integer)
+                    .then(|| digital_routines::fixed_range(if integer { 31 } else { 63 }, span)),
+                inner: Vec::new(),
+                net_type: Some(net_type),
+                nettype: None,
+            });
+        }
+
+        let nettype = self.parse_port_nettype()?;
+        let (net_type, discipline) = if nettype.is_some() {
+            (Some(PortNetType::Nettype), None)
+        } else {
+            self.parse_port_type_and_discipline(direction)?
+        };
+        let (signedness, range) = self.parse_port_shape(net_type, span)?;
+        let inner = self.port_packed_dimensions(module, discipline.is_some(), net_type)?;
+        Ok(PortContext {
+            direction,
+            discipline,
+            signedness,
+            range,
+            inner,
+            net_type,
+            nettype,
+        })
     }
 
     /// VAMS-2023 6.5.2 puts the discipline before a net/reg type. Preserve the
