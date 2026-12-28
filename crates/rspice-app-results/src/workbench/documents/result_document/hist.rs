@@ -960,13 +960,15 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     };
     let before = state.analysis.histogram_state.reading();
     let current_range = active_histogram(state.results_reads()).map(|histogram| histogram.range());
-    if view::range_controls(ui, &mut state.analysis.histogram_state, current_range) {
+    let mut plan = hist_plan(state.results_reads(), &name);
+    let settings = &mut state.analysis.histogram_state;
+    if view::range_controls(ui, settings, current_range, &plan.unit) {
         state
             .results
             .session
             .reset_plot_view(super::ResultViewer::Hist, 0);
+        plan = hist_plan(state.results_reads(), &name);
     }
-    let plan = hist_plan(state.results_reads(), &name);
     let settings = &state.analysis.histogram_state;
     let model = plan
         .histogram

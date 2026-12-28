@@ -5,23 +5,22 @@
 
 use super::HistogramState;
 use crate::presentation::{PlotView, well_hint};
+use crate::quantity_field::{QuantityField, RowRefusal};
 use crate::requirement_lines::{self, RequirementLine};
 use crate::strip::{self, LegendChip};
 use egui::Ui;
 use rspice_results::histogram::display::{HistogramDisplay, hist_axis};
 use rspice_results::histogram::{Histogram, HistogramDisplayMode, SampleMoments};
 use rspice_results::monte_carlo::{MonteCarloMeanConfidence, MonteCarloMeanInterval};
+use rspice_results::number_format::typed::FieldUnit;
 use rspice_results::population::{self, ProbabilityPlot};
 use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::panels::section_header;
-use rspice_ui_kit::panels::{
-    panel_body, panel_inset, property_row_control_columns, property_row_height,
-};
+use rspice_ui_kit::panels::{panel_body, property_row_control};
 use rspice_ui_kit::plot::{
     self, Axis, PlotSpec, XScale, fmt_column_reading, fmt_si_significant, padded_fit,
 };
-use rspice_ui_kit::theme::{self, FontWeight};
-use rspice_ui_kit::tokens::{self, Tokens};
+use rspice_ui_kit::tokens::Tokens;
 use rspice_vocabulary::source_revision::SourceRevision;
 
 /// Why the host cannot supply a qualified selected distribution.
@@ -894,11 +893,13 @@ fn show_probability(
     out
 }
 
-/// Draw local range controls; true requests a fitted view before rebuilding.
+/// Draw the display range's controls, its values in `unit`; true requests a
+/// fitted view before rebuilding.
 pub fn range_controls(
     ui: &mut Ui,
     settings: &mut HistogramState,
     current_range: Option<(f64, f64)>,
+    unit: &str,
 ) -> bool {
     section_header(ui, "Display range", None);
     let mut range_changed = panel_body(ui, |ui| {
@@ -910,104 +911,83 @@ pub fn range_controls(
         && let Some((min, max)) = current_range
         && min < max
     {
-        settings.custom_min = min;
-        settings.custom_max = max;
+        (settings.custom_min, settings.custom_max) = rounded_out(min, max);
     }
     if settings.custom_range {
-        range_changed |= bound_row(ui, "Minimum", &mut settings.custom_min);
-        range_changed |= bound_row(ui, "Maximum", &mut settings.custom_max);
+        let unit = FieldUnit::new(unit);
+        let in_order = |min: f64, max: f64| {
+            if min < max {
+                Ok(())
+            } else {
+                Err("The minimum has to be below the maximum.".to_owned())
+            }
+        };
+        let (min, max) = (settings.custom_min, settings.custom_max);
+        let typed = quantity_row(ui, "Minimum", Some(min), &unit, None, |typed| {
+            in_order(typed.unwrap_or(min), max)
+        });
+        if let Some(Some(min)) = typed {
+            settings.custom_min = min;
+            range_changed = true;
+        }
+        let min = settings.custom_min;
+        let typed = quantity_row(ui, "Maximum", Some(max), &unit, None, |typed| {
+            in_order(min, typed.unwrap_or(max))
+        });
+        if let Some(Some(max)) = typed {
+            settings.custom_max = max;
+            range_changed = true;
+        }
     }
     range_changed
 }
 
-/// One bound of the custom range as a property row: its name in the label
-/// column and the drag field that sets it in the value column.
-fn bound_row(ui: &mut Ui, label: &str, value: &mut f64) -> bool {
-    property_field(ui, label, |ui| ui.add(egui::DragValue::new(value)))
+/// The range from `min` to `max`, widened to whole steps of at most a
+/// thousandth of it, so that a reader who is to change its ends finds round
+/// numbers there.
+fn rounded_out(min: f64, max: f64) -> (f64, f64) {
+    let decade = ((max - min) / 1000.0).log10().floor() as i32;
+    let whole = |value: f64, round: fn(f64) -> f64| {
+        if decade < 0 {
+            let steps = 10.0_f64.powi(-decade);
+            round(value * steps) / steps
+        } else {
+            let step = 10.0_f64.powi(decade);
+            round(value / step) * step
+        }
+    };
+    let (low, high) = (whole(min, f64::floor), whole(max, f64::ceil));
+    if low.is_finite() && high.is_finite() {
+        (low, high)
+    } else {
+        (min, max)
+    }
 }
 
-/// A property row: `label` in the label column and the field `add` draws in
-/// the value column.
-fn property_field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> egui::Response) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let width = ui.available_width().max(1.0);
-    let trailing = panel_inset(ui);
-    let (label_left, value_left) = property_row_control_columns(ui, width);
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(width, property_row_height(ui)),
-        egui::Sense::hover(),
-    );
-    ui.painter().text(
-        egui::pos2(rect.left() + label_left, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        theme::sans(tokens::FS_0, FontWeight::Regular),
-        t.color.text_dim,
-    );
-    let value_rect = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + value_left, rect.top()),
-        egui::pos2(rect.right() - trailing, rect.bottom()),
-    );
-    let field = ui
-        .scope_builder(
-            egui::UiBuilder::new()
-                .max_rect(value_rect)
-                .layout(egui::Layout::left_to_right(egui::Align::Center)),
-            add,
-        )
-        .inner;
-    ui.ctx()
-        .accesskit_node_builder(field.id, |node| node.set_label(label));
-    field.changed()
-}
-
-/// A limit the reader types in engineering notation ("1.2m", "950 mV"),
-/// taken when the field loses focus; empty clears it. True when it changed.
-fn limit_field(
+/// A property row for a quantity the reader types: `label` in the label
+/// column, the field in the value column, and under them why it was refused.
+/// What was entered; `None` in it is an emptied field, which `means` lets by
+/// and says what it stands for.
+fn quantity_row(
     ui: &mut Ui,
     label: &str,
-    limit: &mut Option<f64>,
-    unit: &str,
-    digits: usize,
-) -> bool {
-    let id = ui.id().with(("rspice.results.hist.limit", label));
-    let mut changed = false;
-    property_field(ui, label, |ui| {
-        let shown = limit.map_or_else(String::new, |value| said(value, unit, digits));
-        let mut text = ui
-            .data(|data| data.get_temp::<String>(id))
-            .unwrap_or_else(|| shown.clone());
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut text)
-                .id(id.with("field"))
-                .font(theme::field_mono())
-                .hint_text("none")
-                .desired_width(f32::INFINITY),
-        );
-        if response.has_focus() {
-            ui.data_mut(|data| data.insert_temp(id, text.clone()));
-        } else if response.lost_focus() {
-            ui.data_mut(|data| data.remove::<String>(id));
-            let trimmed = text.trim();
-            let typed = trimmed.strip_suffix(unit).unwrap_or(trimmed).trim();
-            let parsed = if typed.is_empty() {
-                Some(None)
-            } else {
-                rspice_vocabulary::quantity::parse_engineering_value(typed)
-                    .ok()
-                    .filter(|value| value.is_finite())
-                    .map(Some)
-            };
-            if let Some(parsed) = parsed
-                && parsed != *limit
-            {
-                *limit = parsed;
-                changed = true;
-            }
+    value: Option<f64>,
+    unit: &FieldUnit,
+    means: Option<&str>,
+    check: impl FnOnce(Option<f64>) -> Result<(), String>,
+) -> Option<Option<f64>> {
+    let output = property_row_control(ui, label, |ui| {
+        let id = egui::Id::new("rspice.results.hist").with(label);
+        let mut field = QuantityField::new(id, label, value, unit, ui.available_width());
+        if let Some(means) = means {
+            field = field.may_be_empty(means);
         }
-        response
+        field.show(ui, check)
     });
-    changed
+    let mut refused = RowRefusal::default();
+    let entered = refused.note(output);
+    refused.in_panel(ui);
+    entered
 }
 
 /// Render descriptive and specification evidence already qualified by the
@@ -1127,8 +1107,27 @@ pub fn right_panel(
         .is_none_or(|limits| limits.source == LimitSource::Reader);
     if editable {
         let (mut lower, mut upper) = model.reader_limits;
-        let mut changed = limit_field(ui, "LSL", &mut lower, unit, digits);
-        changed |= limit_field(ui, "USL", &mut upper, unit, digits);
+        let typed_in = FieldUnit::new(unit);
+        let in_order = |lower: Option<f64>, upper: Option<f64>| match (lower, upper) {
+            (Some(lower), Some(upper)) if lower > upper => {
+                Err("The lower limit has to be below the upper one.".to_owned())
+            }
+            _ => Ok(()),
+        };
+        let mut changed = false;
+        let none = Some("none");
+        if let Some(typed) = quantity_row(ui, "LSL", lower, &typed_in, none, |typed| {
+            in_order(typed, upper)
+        }) {
+            lower = typed;
+            changed = true;
+        }
+        if let Some(typed) = quantity_row(ui, "USL", upper, &typed_in, none, |typed| {
+            in_order(lower, typed)
+        }) {
+            upper = typed;
+            changed = true;
+        }
         if changed {
             out.reader_limits = Some((lower, upper));
         }
@@ -1209,6 +1208,20 @@ pub fn right_panel(
 mod tests {
     use super::*;
     use rspice_ui_kit::raster::HeadlessContext as _;
+
+    #[test]
+    fn a_custom_range_starts_from_round_numbers_around_the_data() {
+        assert_eq!(
+            rounded_out(3.123_456e-9, 3.287_654e-9),
+            (3.1234e-9, 3.2877e-9)
+        );
+        assert_eq!(rounded_out(-0.012, 4.0), (-0.012, 4.0));
+        assert_eq!(
+            rounded_out(1_234_567.0, 9_876_543.0),
+            (1_234_000.0, 9_877_000.0)
+        );
+    }
+
     /// The histogram a zero-variation Monte Carlo produces.
     ///
     /// `VariableStatistics::compute_histogram` returns `(vec![n], vec![v, v])`
