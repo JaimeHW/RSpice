@@ -15,7 +15,7 @@ impl HbNoiseReference {
         if self.source_resistor.trim().is_empty()
             || self.source_resistor.chars().any(char::is_whitespace)
         {
-            return Err("HBNOISE noise figure requires one source resistor name".into());
+            return Err("Name the source resistor of the noise figure".into());
         }
         if !self.temperature_kelvin.is_finite() || self.temperature_kelvin <= 0.0 {
             return Err("HBNOISE reference temperature must be finite and positive kelvin".into());
