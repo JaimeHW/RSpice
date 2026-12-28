@@ -48,6 +48,37 @@ fn behavioral_resistor_ac_replaces_direct_conductance_and_retains_control_partia
 }
 
 #[test]
+fn resistor_instance_scaling_retains_the_product_until_division_by_m() {
+    let engine = Engine::default();
+    // R * SCALE overflows, underflows or rounds to a subnormal before
+    // division by M. Every final resistance is in the normal range.
+    for (card, load, dc, ac) in [
+        ("1e157 AC=3e157 SCALE=1e154 M=1e308", "1k", 0.5, 0.25),
+        ("1e157 AC=3e157 SCALE=1e154 M=-1e308", "2k", 2., -2.),
+        ("1e-160 AC=3e-160 SCALE=1e-170 M=1e-300", "1e-30", 0.5, 0.25),
+        ("1e-160 AC=3e-160 SCALE=1e-160 M=1e-300", "1e-20", 0.5, 0.25),
+    ] {
+        let mut deck = Netlist::parse(&format!(
+            "Divider\nV1 in 0 1 AC 1\nRwire in a 0\nR1 a b {card}\nR2 b 0 {load}\n.end"
+        ))
+        .unwrap();
+        deck.options.topology_supernode = Some(true);
+        deck.options.device_zero_resistance_tol = Some(0.);
+        close(
+            engine
+                .run_dc_op(&deck)
+                .unwrap()
+                .try_voltage_named("b")
+                .unwrap(),
+            dc,
+        );
+        let response = engine.run_ac(&deck, &[1e3]).unwrap().remove(0);
+        let index = response.node_names.iter().position(|n| n == "B").unwrap();
+        close(response.voltages[index].re, ac);
+    }
+}
+
+#[test]
 fn dc_sensitivity_ignores_resistor_ac_overrides() {
     let engine = Engine::default();
     // At V(a) = 1 V the divider has two 1 kΩ arms. With R1 = 1k * V(a)

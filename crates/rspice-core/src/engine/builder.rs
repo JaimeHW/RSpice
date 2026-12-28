@@ -6686,6 +6686,33 @@ impl Engine {
             )
     }
 
+    /// Apply the validated instance scale and parallel copy count. Keep
+    /// the exponent of R * SCALE until division by M, even when the
+    /// intermediate alone would look like a short or an open circuit.
+    pub(in crate::engine) fn scaled_resistance(
+        value: Value,
+        scale: Option<Value>,
+        multiplier: Option<Value>,
+    ) -> Value {
+        use rspice_veriloga_runtime::arithmetic::ScaledValue;
+        match (scale, multiplier) {
+            (None, None) => value,
+            (Some(s), None) => value * s,
+            (None, Some(m)) => value / m,
+            (Some(s), Some(m)) => {
+                let product = value * s;
+                if product.is_normal() || value == 0. || !value.is_finite() {
+                    product / m
+                } else {
+                    ScaledValue::new(value)
+                        .multiply(s.into())
+                        .divide(m.into())
+                        .binary64()
+                }
+            }
+        }
+    }
+
     /// Effective resistor parameters after parameter substitution.
     ///
     /// Answers "what values did this device actually receive?" once `.PARAM`

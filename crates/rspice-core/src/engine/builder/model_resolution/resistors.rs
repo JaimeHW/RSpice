@@ -482,31 +482,32 @@ fn resolve_level2_resistor_electrical_subset(
 fn apply_resistor_instance_scaling(
     element_name: &str,
     quantity_label: &str,
-    mut resistance: f64,
+    resistance: f64,
     instance_params: &[(String, f64)],
 ) -> Result<f64, SimulationError> {
-    if let Some(scale) = instance_param(instance_params, &["SCALE"]) {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "Resistor '{}' has invalid SCALE={} (must be finite and > 0)",
-                element_name, scale
-            )));
-        }
-        resistance *= scale;
+    let scale = instance_param(instance_params, &["SCALE"]);
+    if let Some(scale) = scale
+        && (!scale.is_finite() || scale <= 0.0)
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Resistor '{}' has invalid SCALE={} (must be finite and > 0)",
+            element_name, scale
+        )));
     }
 
     // A negative M is a negative conductance `M/R`, as in ngspice and
     // LTspice, the same element a negative R is.
-    if let Some(mult) = instance_param(instance_params, &["M", "MULT"]) {
-        if !mult.is_finite() || mult == 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "Resistor '{}' has invalid multiplicity M={} (must be finite and nonzero)",
-                element_name, mult
-            )));
-        }
-        resistance /= mult;
+    let mult = instance_param(instance_params, &["M", "MULT"]);
+    if let Some(mult) = mult
+        && (!mult.is_finite() || mult == 0.0)
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Resistor '{}' has invalid multiplicity M={} (must be finite and nonzero)",
+            element_name, mult
+        )));
     }
 
+    let resistance = Engine::scaled_resistance(resistance, scale, mult);
     if resistance.is_infinite() && resistance.is_sign_positive() {
         return Ok(resistance);
     }

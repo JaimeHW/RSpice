@@ -53,6 +53,11 @@ impl LiteralResistor {
         Some(fields)
     }
 
+    fn resistance(&self, raw: Value) -> Option<Value> {
+        let resistance = Engine::scaled_resistance(raw, self.scale, self.multiplier);
+        (resistance.is_finite() && (raw == 0. || resistance != 0.)).then_some(resistance)
+    }
+
     fn direction(
         self,
         netlist: &Netlist,
@@ -66,10 +71,7 @@ impl LiteralResistor {
         let scale = self.scale.unwrap_or(1.);
         let multiplier = self.multiplier.unwrap_or(1.);
         let raw = selected.unwrap_or(value);
-        let resistance = raw * scale / multiplier;
-        if !resistance.is_finite() || (raw != 0. && resistance == 0.) {
-            return None;
-        }
+        let resistance = self.resistance(raw)?;
         let unit = Derivative::from(scale) / multiplier;
         let direction = match parameter {
             "R" if selected.is_none() => unit,
@@ -119,7 +121,10 @@ fn linear_element(kind: &ElementKind, ac: bool, parameter: bool) -> bool {
                     value_expr.is_none()
                         && value.is_finite()
                         && *value >= 0.
-                        && LiteralResistor::fields(instance_params).is_some()
+                        // DC skips the residual probe when this deck qualifies.
+                        // AC can still refine a single refused field by itself.
+                        && LiteralResistor::fields(instance_params)
+                            .is_some_and(|fields| ac || fields.resistance(*value).is_some())
                 }
         }
         ElementKind::Capacitor {
