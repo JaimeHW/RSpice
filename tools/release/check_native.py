@@ -23,6 +23,8 @@ from verify_native import verify_identity
 PRODUCTS = {"rspice-cli": "cli", "rspice-app": "ui"}
 # A fresh Windows has none of the libraries that Visual C++ redistributes.
 VISUAL_CPP = ("vcruntime", "msvcp", "msvcr", "concrt", "vcomp")
+# Windows opens a console beside a program of subsystem 3 that has none, and not beside one of 2.
+SUBSYSTEMS = {"rspice-app.exe": 2, "rspice.exe": 3}
 
 
 def catalog() -> set[str]:
@@ -123,8 +125,8 @@ def extract(directory: Path, destination: Path, target: str, commit: str) -> Pat
     return root
 
 
-def windows_libraries(data: bytes) -> set[str]:
-    """The libraries a 64-bit Windows program loads, at its start or later."""
+def windows_program(data: bytes) -> tuple[int, set[str]]:
+    """The subsystem of a 64-bit Windows program and the libraries it loads, at its start or later."""
     (header,) = struct.unpack_from("<I", data, 0x3C)
     optional = header + 24
     if data[header:header + 4] != b"PE\0\0" or data[optional:optional + 2] != b"\x0b\x02":
@@ -148,7 +150,7 @@ def windows_libraries(data: bytes) -> set[str]:
             name = offset(address)
             libraries.add(data[name:data.index(b"\0", name)].decode("ascii").lower())
             entry += stride
-    return libraries
+    return struct.unpack_from("<H", data, optional + 68)[0], libraries
 
 
 def check_programs(root: Path) -> None:
@@ -156,11 +158,13 @@ def check_programs(root: Path) -> None:
     for path in sorted(path for path in root.rglob("*") if path.is_file()):
         data = path.read_bytes()
         if data.startswith(b"MZ"):
-            libraries = windows_libraries(data)
+            subsystem, libraries = windows_program(data)
             missing = sorted(name for name in libraries if name.startswith(VISUAL_CPP))
             if missing:
                 raise PackageError(f"{path.name} needs the Visual C++ runtime: {', '.join(missing)}")
-            print(f"{path.name} loads {', '.join(sorted(libraries))}")
+            if subsystem != SUBSYSTEMS.get(path.name, subsystem):
+                raise PackageError(f"{path.name} has the wrong Windows subsystem: {subsystem}")
+            print(f"{path.name}: subsystem {subsystem}, loads {', '.join(sorted(libraries))}")
 
 
 def smoke(root: Path, target: str, commit: str) -> dict:

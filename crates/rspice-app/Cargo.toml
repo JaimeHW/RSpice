@@ -165,6 +165,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_Console",
     "Win32_System_Shutdown",
     "Win32_UI_Accessibility",
     "Win32_UI_Input_KeyboardAndMouse",

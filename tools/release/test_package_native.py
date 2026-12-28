@@ -200,7 +200,7 @@ class ProgramRequirementTests(unittest.TestCase):
     """What the packaged programs ask of the computer they are started on."""
 
     @staticmethod
-    def windows(started: list[str], delayed: list[str]) -> bytes:
+    def windows(started: list[str], delayed: list[str], subsystem: int = 3) -> bytes:
         """The headers and the one section of a program that loads these libraries."""
         base, position = 0x1000, 0x200
         names = b"".join(name.encode() + b"\0" for name in started + delayed)
@@ -213,6 +213,7 @@ class ProgramRequirementTests(unittest.TestCase):
             tables.append(table + bytes(size))
         section = b"".join(tables) + names
         optional = bytearray(b"\x0b\x02".ljust(240, b"\0"))
+        struct.pack_into("<H", optional, 68, subsystem)
         struct.pack_into("<I", optional, 112 + 8, base)
         struct.pack_into("<I", optional, 112 + 8 * 13, base + len(tables[0]))
         header = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0"
@@ -235,6 +236,13 @@ class ProgramRequirementTests(unittest.TestCase):
         ):
             with self.subTest(missing=missing), self.assertRaisesRegex(PackageError, missing):
                 self.check("rspice.exe", self.windows(started, delayed))
+
+    def test_only_the_windows_command_line_is_a_console_program(self) -> None:
+        for name, subsystem, other in (("rspice-app.exe", 2, 3), ("rspice.exe", 3, 2)):
+            with self.subTest(name=name):
+                self.check(name, self.windows(["KERNEL32.dll"], [], subsystem))
+                with self.assertRaisesRegex(PackageError, "subsystem"):
+                    self.check(name, self.windows(["KERNEL32.dll"], [], other))
 
 
 class NativePublisherTests(unittest.TestCase):

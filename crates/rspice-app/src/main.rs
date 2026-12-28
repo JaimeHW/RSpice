@@ -3,6 +3,9 @@
 //! Cross-platform entry point for RSpice UI.
 //! Uses egui for commercial-grade GPU-accelerated rendering.
 
+// The release program is a windowed one, so Windows opens no console beside it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 // =============================================================================
 // Desktop Entry Point - Commercial-grade GPU-native UI
 // =============================================================================
@@ -99,8 +102,42 @@ fn menu_item_sending(
         })
 }
 
+/// Print to the console RSpice was started from, if it was started from one.
+///
+/// Windows gives a windowed program no console, so what it says would be lost
+/// there. Attaching also points the standard streams at that console, even one
+/// the caller sent to a file or a pipe: those are put back.
+#[cfg(all(windows, not(debug_assertions)))]
+fn attach_to_the_console_of_the_caller() {
+    use windows_sys::Win32::System::Console::{
+        ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+        STD_OUTPUT_HANDLE, SetConsoleCtrlHandler, SetStdHandle,
+    };
+
+    // SAFETY: plain calls on this process's own console and streams, made
+    // before any other thread starts.
+    unsafe {
+        let given = [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+            .map(|stream| (stream, GetStdHandle(stream)));
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        for (stream, handle) in given {
+            if !handle.is_null() {
+                SetStdHandle(stream, handle);
+            }
+        }
+        // The prompt is back while RSpice runs, so a Ctrl+C typed there is
+        // meant for the command line and must not end RSpice.
+        SetConsoleCtrlHandler(None, 1);
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
+    #[cfg(all(windows, not(debug_assertions)))]
+    attach_to_the_console_of_the_caller();
+
     // Keep RSpice diagnostics visible while suppressing routine GPU backend
     // probe warnings from normal desktop stderr — and carry what the engine
     // logs during a run into that run's Console, which is the only place a
