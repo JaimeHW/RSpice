@@ -97,14 +97,12 @@ fn encode(field: &PackedField, value: Expression) -> Expression {
     if field.kind == PackedKind::Real {
         return real_conversion("$realtobits", value);
     }
-    let width = field.width().expect("validated member");
-    let size = Box::new(number(width.into(), value.span()));
-    let bits = IntegralCastTarget::Width(size).apply(value);
-    if field.kind == PackedKind::TwoState {
-        IntegralCastTarget::TwoStateElement.apply(bits)
-    } else {
-        bits
+    IntegralCastTarget::RecordField {
+        width: field.width().expect("validated member"),
+        signed: field.signed,
+        two_state: field.kind == PackedKind::TwoState,
     }
+    .apply(value)
 }
 
 impl RecordAccess {

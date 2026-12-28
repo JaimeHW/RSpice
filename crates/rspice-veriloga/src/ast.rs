@@ -3453,6 +3453,13 @@ pub enum IntegralCastTarget {
     SignedMember,
     /// A real field viewed through its writable IEEE 754 storage.
     RealMember,
+    /// Assignment to an integral field accepts a real operand and rounds
+    /// directly to the field's width before any two-state conversion.
+    RecordField {
+        width: u32,
+        signed: bool,
+        two_state: bool,
+    },
     /// A constant positive size. Keep the operand's signedness.
     Width(Box<Expression>),
 }

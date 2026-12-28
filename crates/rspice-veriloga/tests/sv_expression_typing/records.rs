@@ -518,6 +518,43 @@ fn real_member_steps_and_copy_back_convert_only_at_the_record_boundary() {
 }
 
 #[test]
+fn unpacked_integral_members_round_real_assignments_at_the_declared_width() {
+    let source = r#"module m;
+        typedef struct {logic h; logic signed [39:0] narrow; bit signed [79:0] wide; logic l;} t;
+        t q;
+        logic [39:0] narrow;
+        logic [79:0] positive, negative;
+        logic [7:0] half, sum, binary;
+        logic [1:0] tag;
+        initial begin
+            q='{1'b1,-2147483648.5,36893488147419103232.0,1'b0};
+            narrow=q.narrow; positive=q.wide;
+            q.wide=-18446744073709555712.0; negative=q.wide;
+            q.narrow=-0.5; half=q.narrow;
+            q.narrow+=3.5; sum=q.narrow;
+            q.wide=4'sb1x1z; binary=q.wide;
+            tag={q.h,q.l};
+        end
+    endmodule"#;
+    let [narrow, positive, negative, half, sum, binary, tag] = execute(
+        source,
+        [
+            "narrow", "positive", "negative", "half", "sum", "binary", "tag",
+        ],
+    );
+    assert_eq!(narrow, format!("{:040b}", (1u64 << 40) - 2_147_483_649));
+    assert_eq!(positive, format!("{:080b}", 1u128 << 65));
+    assert_eq!(
+        negative,
+        format!("{:080b}", (1u128 << 80) - (1u128 << 64) - 4096)
+    );
+    assert_eq!(
+        [half, sum, binary, tag],
+        ["11111111", "00000011", "11111010", "10"]
+    );
+}
+
+#[test]
 fn real_member_storage_is_hidden_from_concatenations_and_explicit_conversions() {
     for statement in [
         "put({q.v,q.tag});",
