@@ -895,6 +895,44 @@ fn differential_port_noise_preserves_the_observed_branch_selector() {
 }
 
 #[test]
+fn port_noise_keeps_small_cross_terms_and_large_finite_correlations() {
+    let cy = |gains: &[(f64, f64)]| {
+        let mut deck = String::from("Independent thermal sources\nVP p 0 0\nVQ q 0 0\n");
+        for (i, (p, q)) in gains.iter().enumerate() {
+            deck.push_str(&format!(
+                "R{i} a{i} 0 1\nGP{i} p 0 a{i} 0 {p:e}\nGQ{i} q 0 a{i} 0 {q:e}\n"
+            ));
+        }
+        let netlist = Netlist::parse(&(deck + ".end")).unwrap();
+        Engine::default()
+            .run_port_noise_correlation_with_abort(
+                &netlist,
+                &["VP".into(), "VQ".into()],
+                &[1.],
+                300.15,
+                &NoAbort,
+            )
+            .map(|mut points| points.remove(0).current_correlation)
+    };
+    let kt4 = 4. * rspice_core::constants::K_BOLTZMANN * 300.15;
+    let mut gains = [(1e9, 1e9), (1., 1.), (1e9, -1e9)];
+    for _ in 0..gains.len() {
+        let small = cy(&gains).unwrap();
+        assert!((small[0][1] / kt4 - 1.).norm() < 1e-12);
+        assert_eq!(small[0][1], small[1][0].conj());
+        gains.rotate_left(1);
+    }
+
+    let large = cy(&[(8e163, -8e163)]).unwrap();
+    let expected = kt4 * 8e163 * 8e163;
+    assert!((large[0][1] / expected + 1.).norm() < 1e-12);
+    assert_eq!(large[0][1], large[1][0].conj());
+    assert!(
+        matches!(cy(&[(8e163, 8e163); 2]), Err(SimulationError::Circuit(message)) if message.contains("covariance overflowed"))
+    );
+}
+
+#[test]
 fn sp_noise_excludes_port_loading_and_termination_noise() {
     // A passive RC star has Cy = 4 k T Re(Y). Eliminating the star node gives
     // Yij = delta_ij gi - gi gj / (g_ground + sum(g) + j omega C).

@@ -1387,8 +1387,11 @@ impl Engine {
         compensation: &mut [Vec<Complex64>],
         amplitude: &[Complex64],
     ) -> Result<(), SimulationError> {
+        // Every outer product is Hermitian. Accumulate one triangle,
+        // retaining a small cross term even if the next term cancels
+        // the entire leading sum.
         for row in 0..amplitude.len() {
-            for column in 0..amplitude.len() {
+            for column in row..amplitude.len() {
                 let contribution = amplitude[row] * amplitude[column].conj();
                 if !contribution.re.is_finite() || !contribution.im.is_finite() {
                     return Err(SimulationError::Circuit(
@@ -1397,13 +1400,10 @@ impl Engine {
                     ));
                 }
 
-                // Compensated complex summation preserves small mechanisms in
-                // the presence of much larger contributors and reduces loss of
-                // precision in off-diagonal cancellation.
-                let corrected = contribution - compensation[row][column];
-                let updated = covariance[row][column] + corrected;
-                compensation[row][column] = (updated - covariance[row][column]) - corrected;
-                covariance[row][column] = updated;
+                let sum = &mut covariance[row][column];
+                let correction = &mut compensation[row][column];
+                crate::numerics::compensated_add(&mut sum.re, &mut correction.re, contribution.re);
+                crate::numerics::compensated_add(&mut sum.im, &mut correction.im, contribution.im);
             }
         }
         Ok(())

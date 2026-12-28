@@ -672,17 +672,23 @@ impl PortNoiseLinearization {
             Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
         }
 
-        // Make the mathematical Hermitian invariant exact in the public
-        // result and remove only impossible signed zero on its diagonal.
-        // Hermitian symmetrization writes `[row][column]` and its
-        // transpose together, which are in different rows.
+        // Complete both triangles from each corrected value. Averaging
+        // two copies would overflow near the top of the finite range.
         #[allow(clippy::needless_range_loop)]
         for row in 0..self.num_ports {
-            covariance[row][row] = Complex64::new(covariance[row][row].re.max(0.0), 0.0);
-            for column in (row + 1)..self.num_ports {
-                let value = (covariance[row][column] + covariance[column][row].conj()) * 0.5;
-                covariance[row][column] = value;
-                covariance[column][row] = value.conj();
+            for column in row..self.num_ports {
+                let value = covariance[row][column] + compensation[row][column];
+                if !value.is_finite() {
+                    return Err(SimulationError::Circuit(format!(
+                        "Port-noise covariance overflowed at {frequency} Hz"
+                    )));
+                }
+                if row == column {
+                    covariance[row][row] = Complex64::new(value.re.max(0.), 0.);
+                } else {
+                    covariance[row][column] = value;
+                    covariance[column][row] = value.conj();
+                }
             }
         }
 
