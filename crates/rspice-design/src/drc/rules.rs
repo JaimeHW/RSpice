@@ -119,8 +119,8 @@ impl DrcViolationType {
                 title: "Unconnected pin",
                 explanation: "A terminal no conductor reaches, on a pin no interface gives a \
                     direction: a passive leg, a primitive device terminal, or a pin declared \
-                    inout. The deck gives it a node of its own. Connect it, or mark the pin \
-                    no-connect where it is meant to be left open.",
+                    inout; or a pin of the cell itself that nothing in the cell reaches. The \
+                    deck gives it a node of its own. Connect it, or mark the pin no-connect where it is meant to be left open.",
                 default_severity: DrcSeverity::Warning,
                 floor: ANY,
                 max_severity: DrcSeverity::Critical,

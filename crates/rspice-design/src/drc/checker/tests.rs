@@ -722,15 +722,20 @@ fn a_node_that_continues_outside_the_cellview_is_not_floating() {
         ..DrcConfig::default()
     };
 
-    // The port alone on its net — bare, or with a stub of wire and nothing on
-    // it — is not an open pin and not a floating node.
+    // The port alone on its net is not a floating node. Bare, it is a pin
+    // nothing in the cell reaches; with a stub of wire on it, it is not.
     for attached in [false, true] {
-        let unused_port = check(&[interface_port(1, "IN", attached)], config.clone());
-        assert!(
-            unused_port.violations().is_empty(),
-            "{:?}",
-            unused_port.violations()
+        let mut port = interface_port(1, "IN", attached);
+        port.name = "IN".to_owned();
+        let unused_port = check(&[port], config.clone());
+        let said = (unused_port.violations().iter())
+            .map(|finding| (finding.violation_type, finding.message.as_str()))
+            .collect::<Vec<_>>();
+        let open = (
+            DrcViolationType::UnconnectedPin,
+            "Pin IN is not connected to anything in this cell",
         );
+        assert_eq!(said, if attached { vec![] } else { vec![open] });
     }
     // The port and one leg: two terminals here, and the parent's net beyond
     // makes three, which is what a rule asking for three connections needs.

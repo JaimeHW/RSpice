@@ -640,22 +640,43 @@ impl DrcChecker {
     /// other than its source's is deliberate body bias, and nothing here
     /// judges it.
     ///
-    /// Three terminals are not open pins at all. An input the netlister
-    /// writes `null` for when nothing meets it may legally stay open. A pin
-    /// the author marked no-connect is meant to. And an interface port's own
-    /// terminal is where the node leaves for the parent, so nothing inside
-    /// the cellview has to meet it.
+    /// A pin of the cell itself is read from the inside: the parent reaches
+    /// it whatever the cell draws, but one that nothing in the cell meets
+    /// carries nothing in or out, so it is a warning whatever its direction.
+    ///
+    /// Two terminals are not open pins at all. An input the netlister writes
+    /// `null` for when nothing meets it may legally stay open, and a pin the
+    /// author marked no-connect is meant to.
     ///
     /// A pin marked no-connect that something does meet is a finding of its
     /// own, as KiCad's and Virtuoso's checks make it: the mark says the pin
     /// stays open and the drawing says otherwise.
     fn check_unconnected_pins(&mut self, components: &[ComponentInfo], result: &mut DrcResult) {
-        let mut ordered_components = components
-            .iter()
-            .filter(|component| !component.is_interface_port)
-            .collect::<Vec<_>>();
+        let mut ordered_components = components.iter().collect::<Vec<_>>();
         ordered_components.sort_by_key(|component| component.id);
         for component in ordered_components {
+            if component.is_interface_port {
+                for pin in component
+                    .pins
+                    .iter()
+                    .filter(|pin| !pin.attached && !pin.optional)
+                {
+                    let id = self.next_id();
+                    self.add_violation(
+                        result,
+                        DrcViolation::new(
+                            id,
+                            DrcViolationType::UnconnectedPin,
+                            format!(
+                                "Pin {} is not connected to anything in this cell",
+                                component_identity(component)
+                            ),
+                            pin_location(component, pin),
+                        ),
+                    );
+                }
+                continue;
+            }
             let mut pins = component.pins.iter().collect::<Vec<_>>();
             pins.sort_by(|left, right| {
                 left.name

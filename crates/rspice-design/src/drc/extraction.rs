@@ -990,6 +990,8 @@ fn extract_components(
             pin.optional = true;
         }
 
+        // A pin of the cell is called by the name it declares.
+        let port = comp.port_spec();
         let is_voltage_source = is_voltage_source(comp.kind);
         let reference_required = !comp.kind.spice_prefix().is_empty();
         // The reference is validated as written, surrounding blanks and all:
@@ -1000,7 +1002,8 @@ fn extract_components(
 
         components.push(ComponentInfo {
             id: comp.id,
-            name: comp.name.clone(),
+            is_interface_port: port.is_some(),
+            name: port.map_or_else(|| comp.name.clone(), |port| port.name),
             component_type: comp.kind_name().into_owned(),
             pins,
             is_voltage_source,
@@ -1013,7 +1016,6 @@ fn extract_components(
             written_cards: reference_required
                 .then(|| deck_cards(comp, cards.remove(&comp.id).unwrap_or_default()))
                 .flatten(),
-            is_interface_port: comp.port_spec().is_some(),
             component_known: component_known(comp, hierarchy, context),
             missing_parameters: missing_parameters(comp, &property_registry),
             out_of_range_parameters: out_of_range_parameters(comp, &property_registry, context),
