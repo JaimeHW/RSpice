@@ -9,7 +9,7 @@ use rspice_app_code::workbench::documents::netlist_document::{
 };
 use rspice_app_code::workbench::documents::source_editing::disk_changes::{self, HeldSave};
 use rspice_app_state::state::workspace::{ChangedSourceFile, source_files_changed_on_disk};
-use rspice_app_workbench::ui::widgets::{Button, Dialog, DialogChoice, DialogSize};
+use rspice_app_workbench::ui::widgets::{Dialog, DialogChoice, DialogSize};
 use rspice_app_workbench::workbench::localization::MessageId;
 
 /// What the reader answered the question about one file.
@@ -157,13 +157,8 @@ impl AppState {
         .primary_on_enter(false)
         .secondary(messages.text(MessageId::NetlistDeckReload))
         .ghost(messages.text(MessageId::CommonCancel))
-        .show(ctx, |ui| {
-            deck_question(ui, &sentence, &path);
-            comparing = Button::new(&messages.text(MessageId::NetlistDeckCompare))
-                .compact()
-                .show(ui)
-                .clicked();
-        });
+        .leading(messages.text(MessageId::NetlistDeckCompare), &mut comparing)
+        .show(ctx, |ui| deck_question(ui, &sentence, &path));
         let answer = match choice {
             _ if comparing => ChangedSourceAnswer::Compare,
             DialogChoice::Primary => ChangedSourceAnswer::KeepMine,
