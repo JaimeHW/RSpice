@@ -982,6 +982,7 @@ struct WindowsGdiSpoolBackend {
     expected_height: u32,
     offset_x: i32,
     offset_y: i32,
+    printable_height: i32,
     pixels_per_metre: i32,
     /// The number of the job in progress.
     job: Option<i32>,
@@ -1009,7 +1010,7 @@ impl WindowsGdiSpoolBackend {
             }
         };
         let (expected_width, expected_height) = geometry.physical_size_px();
-        let (offset_x, offset_y, _, _) = geometry.printable_rect_px();
+        let (offset_x, offset_y, _, printable_height) = geometry.printable_rect_px();
         if dpi_x != i32::from(job.resolution_dpi)
             || dpi_y != i32::from(job.resolution_dpi)
             || geometry != job.raster_geometry
@@ -1028,6 +1029,7 @@ impl WindowsGdiSpoolBackend {
             expected_height,
             offset_x: offset_x as i32,
             offset_y: offset_y as i32,
+            printable_height: printable_height as i32,
             pixels_per_metre: dpi_to_pixels_per_metre(job.resolution_dpi),
             job: None,
         })
@@ -1088,6 +1090,13 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
                 top.saturating_add(height),
             )));
         }
+        // Rows wholly above or below what the printer can print carry no ink,
+        // which was checked as the job was made. GDI may answer 0 for them,
+        // as it does for a transfer that failed.
+        let first = top as i32 - self.offset_y;
+        if first + height as i32 <= 0 || first >= self.printable_height {
+            return Ok(());
+        }
         let mut bgrx = rows.into_rgba();
         rgba_to_bgrx(&mut bgrx);
         let info = BITMAPINFO {
@@ -1113,7 +1122,7 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
             SetDIBitsToDevice(
                 self.hdc,
                 -self.offset_x,
-                top as i32 - self.offset_y,
+                first,
                 width,
                 height,
                 0,
