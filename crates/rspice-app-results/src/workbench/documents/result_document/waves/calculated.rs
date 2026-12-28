@@ -3,6 +3,7 @@
 //! An export names them, counts them and checks where they stand on the frame, reading nothing;
 //! it evaluates them where it reads its samples, over every sample of the analysis.
 
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use super::*;
