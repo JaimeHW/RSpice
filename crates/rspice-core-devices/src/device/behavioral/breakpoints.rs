@@ -785,7 +785,9 @@ impl BehavioralSources {
                         (Function::Min | Function::Max, [a, b]) => test(BinaryOp::Ge, a, b),
                         (Function::Pwl | Function::Table, [x, points @ ..]) => {
                             for pair in points.chunks_exact(2) {
-                                test(BinaryOp::Ge, x, &pair[0]);
+                                // A magnitude touches a knot at zero without
+                                // ever falling below it. Its peak still matters.
+                                test(BinaryOp::Gt, x, &pair[0]);
                             }
                         }
                         _ => {}
@@ -823,7 +825,7 @@ impl BehavioralSources {
                             if let Some((_, func)) = magnitude {
                                 group(
                                     &terms,
-                                    &mut xs.flat_map(|x| magnitude_levels(func, offset, x, true)),
+                                    &mut xs.flat_map(|x| magnitude_levels(func, offset, x, false)),
                                 );
                             } else {
                                 group(

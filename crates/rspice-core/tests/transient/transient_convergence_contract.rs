@@ -966,6 +966,8 @@ fn pwl_voltage_driven_tables_and_clamps_keep_the_triangle_charge() {
     for pulse in [
         "table(V(p),0,0,V(ref)-100u,0,V(ref),1,V(ref)+100u,0,1.2,0)",
         "pwl(V(p,ref),-1,0,-100u,0,0,1,100u,0,1,0)",
+        "table(abs(V(p,ref)),0,1,100u,0)",
+        "pwl(abs(V(p,ref)),0,1,100u,0,1,0)",
         "limit(1e4*V(p,ref)+1,0,1)-u2(1e4*V(p,ref))",
     ] {
         let net = Netlist::parse(&format!(
@@ -1080,6 +1082,14 @@ fn file_pwl_comparisons_use_the_scaled_knots_and_repeat_seam() {
     let gate = "IF(abs(V(p)-.5003)<.0002,1,0)";
     check_pwl_windows(
         &format!("Vp p 0 AC 1 PWL(FILE='{path}' TSCALE=1m VSCALE=2 TD=100u)"),
+        gate,
+        2.1e-3,
+        &[600.1e-6, 1599.5e-6],
+    );
+    // Both ramps now precede TD. The native dialect applies the
+    // offset to the whole waveform, including the reversal at 1.1 ms.
+    check_pwl_windows(
+        &format!("Vp p 0 PWL(FILE='{path}' TSCALE=1m VSCALE=2 TOFFSET=-2m TD=2.1m)"),
         gate,
         2.1e-3,
         &[600.1e-6, 1599.5e-6],
