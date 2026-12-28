@@ -46,12 +46,9 @@ pub(super) fn printer_properties_body(ui: &mut Ui, draft: &mut HardcopyDialogSta
                 if let Some(device_id) = selected_device {
                     action = BodyAction::SelectPrinter(device_id);
                 }
-                if let (Some(capabilities), Some(current_job)) = (
-                    draft.printer_capabilities.clone(),
-                    draft.printer_job.clone(),
-                ) {
-                    let paper_id = current_job.selected_paper_id().to_owned();
-                    let mut media = current_job.media_source().clone();
+                if let Some(capabilities) = draft.printer_capabilities.clone() {
+                    let shown = draft.printer_choices.on(&capabilities);
+                    let mut media = shown.media_source.clone();
                     field(ui, "Media source", |ui| {
                         crate::ui::widgets::Combo::from_id_salt("hardcopy-printer-media")
                             .selected_text(media_label(&media))
@@ -84,10 +81,10 @@ pub(super) fn printer_properties_body(ui: &mut Ui, draft: &mut HardcopyDialogSta
                                 }
                             });
                     });
-                    let mut dpi = current_job.resolution_dpi();
+                    let mut dpi = shown.resolution_dpi;
                     field(ui, "Resolution", |ui| {
                         crate::ui::widgets::Combo::from_id_salt("hardcopy-printer-resolution")
-                            .selected_text(format!("{dpi} dpi"))
+                            .selected_text(dpi.map_or_else(String::new, |dpi| format!("{dpi} dpi")))
                             .width(ui.available_width())
                             .show_ui(ui, |ui| {
                                 for resolution in
@@ -96,11 +93,15 @@ pub(super) fn printer_properties_body(ui: &mut Ui, draft: &mut HardcopyDialogSta
                                     })
                                 {
                                     let value = resolution.horizontal_dpi();
-                                    ui.selectable_value(&mut dpi, value, format!("{value} dpi"));
+                                    ui.selectable_value(
+                                        &mut dpi,
+                                        Some(value),
+                                        format!("{value} dpi"),
+                                    );
                                 }
                             });
                     });
-                    let mut duplex = current_job.duplex();
+                    let mut duplex = shown.duplex;
                     field(ui, "Duplex", |ui| {
                         crate::ui::widgets::Combo::from_id_salt("hardcopy-printer-duplex")
                             .selected_text(duplex_label(duplex))
@@ -111,21 +112,19 @@ pub(super) fn printer_properties_body(ui: &mut Ui, draft: &mut HardcopyDialogSta
                                 }
                             });
                     });
-                    if paper_id != current_job.selected_paper_id()
-                        || media != *current_job.media_source()
-                        || dpi != current_job.resolution_dpi()
-                        || duplex != current_job.duplex()
-                    {
-                        apply_printer_job(
-                            draft,
-                            &capabilities,
-                            &paper_id,
-                            media,
-                            dpi,
-                            duplex,
-                            current_job.copies(),
-                            current_job.collate(),
-                        );
+                    let choices = &mut draft.printer_choices;
+                    let before = choices.clone();
+                    if media != shown.media_source {
+                        choices.media_source = media;
+                    }
+                    if dpi != shown.resolution_dpi {
+                        choices.resolution_dpi = dpi;
+                    }
+                    if duplex != shown.duplex {
+                        choices.duplex = duplex;
+                    }
+                    if *choices != before {
+                        draft.refresh_preview();
                     }
                 }
             }
@@ -282,7 +281,7 @@ pub(super) fn custom_paper_body(ui: &mut Ui, draft: &mut HardcopyDialogState) {
             {
                 draft.margins_choice = Some(MarginsChoice::Custom);
             }
-            let native_job_ok = reconcile_native_printer_job(draft);
+            let native_job_ok = draft.remake_printer_job();
             super::settings::follow_margins_choice(draft);
             let native_target = draft.format == OutputFormat::NativePrinter;
             // Page validity is a semantic setup/plan contract. It must not

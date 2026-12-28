@@ -100,7 +100,7 @@ fn document_type_choice_prefers_active_extent_over_selection() {
 /// under it, and stays chosen with its margins while the printer takes no
 /// paper of the size chosen, where the dialog refuses to print and says so.
 #[test]
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn narrow_margins_stay_chosen_as_the_paper_changes() {
     use crate::state::{SchematicPageOrientation, SchematicPageSize, SchematicSheetFormat};
     use crate::workbench::hardcopy_adapters::print::{
@@ -226,9 +226,13 @@ fn narrow_margins_stay_chosen_as_the_paper_changes() {
             supports_color: true,
         })
         .unwrap();
-    let geometry =
-        resolve_native_printer_mode(&capabilities, "1", 300, ResolvedOrientation::Landscape)
-            .unwrap();
+    let geometry = resolve_native_printer_mode(
+        &capabilities,
+        "1",
+        300,
+        rspice_hardcopy_contract::ResolvedOrientation::Landscape,
+    )
+    .unwrap();
     draft.printer_job = Some(
         PrinterJobSettings::try_new(
             capabilities.content_digest(),
@@ -280,7 +284,7 @@ fn narrow_margins_stay_chosen_as_the_paper_changes() {
 
     // A4 prints no nearer its edge than 5 mm: Narrow follows it.
     draft.paper = PaperDraft::Standard(StandardPaper::A4);
-    assert!(reconcile_native_printer_job(&mut draft));
+    assert!(draft.remake_printer_job());
     assert_eq!(lit(&margins_row(&ctx, &mut draft, Vec::new())), ["Narrow"]);
     assert_eq!(left_margin(&draft), Length::from_micrometres(5_080));
 
@@ -288,7 +292,7 @@ fn narrow_margins_stay_chosen_as_the_paper_changes() {
     // print, so Narrow stays chosen with the margins it had, and the dialog
     // names the paper the printer lacks.
     draft.paper = PaperDraft::MatchAuthoredSheets;
-    assert!(!reconcile_native_printer_job(&mut draft));
+    assert!(!draft.remake_printer_job());
     assert_eq!(lit(&margins_row(&ctx, &mut draft, Vec::new())), ["Narrow"]);
     assert_eq!(left_margin(&draft), Length::from_micrometres(5_080));
     draft.refresh_preview();

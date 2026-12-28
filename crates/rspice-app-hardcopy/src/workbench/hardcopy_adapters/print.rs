@@ -1050,6 +1050,17 @@ pub fn resolve_native_printer_mode(
     resolution_dpi: u16,
     orientation: ResolvedOrientation,
 ) -> Result<PrinterRasterGeometry, HardcopyPrintError> {
+    // A printer the tests make up has no driver to ask: the margins its
+    // papers state answer for it.
+    #[cfg(test)]
+    if capabilities.port_name == "TESTPORT:" {
+        return cups::resolve_native_printer_mode(
+            capabilities,
+            selected_paper_id,
+            resolution_dpi,
+            orientation,
+        );
+    }
     windows_backend::resolve_native_printer_mode(
         capabilities,
         selected_paper_id,

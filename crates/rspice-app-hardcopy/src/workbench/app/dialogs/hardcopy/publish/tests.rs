@@ -26,14 +26,3 @@ fn selected_export_name_receives_the_contract_extension() {
     crate::io::file_exchange::ensure_file_extension(&mut path, "pdf");
     assert_eq!(path, std::path::PathBuf::from("review-output.pdf"));
 }
-
-#[test]
-fn default_printer_resolution_prefers_600_then_a_bounded_highest_mode() {
-    assert_eq!(preferred_resolution(vec![300, 600, 1_200]), Some(600));
-    assert_eq!(
-        preferred_resolution(vec![300, 720, 1_200, 2_400]),
-        Some(1_200)
-    );
-    assert_eq!(preferred_resolution(vec![2_400, 4_800]), Some(2_400));
-    assert_eq!(preferred_resolution(Vec::new()), None);
-}

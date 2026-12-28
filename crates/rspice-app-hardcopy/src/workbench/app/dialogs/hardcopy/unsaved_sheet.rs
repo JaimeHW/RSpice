@@ -7,7 +7,7 @@
 //! cannot print, so a print with nothing saved is never refused for ink the
 //! printer cannot reach. Only a 1:1 the user chose can be. The dialog lays
 //! the page out again only while it is exactly as the dialog last laid it;
-//! anything the user changed stays.
+//! anything the user changed stays, and goes along to another source.
 
 use super::*;
 use crate::workbench::hardcopy_adapters::print::{
@@ -20,17 +20,22 @@ use rspice_hardcopy_contract::PrinterRasterGeometry;
 /// printer selection matches them.
 const PAPER_MATCH_UM: u64 = 100;
 
-/// How a drawing sheet with nothing saved was drawn, and how the dialog last
-/// laid it out.
+/// How the dialog last laid the page out and, for a drawing sheet with
+/// nothing saved, how the sheet was drawn.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct UnsavedSheetLayout {
-    as_drawn: HardcopySetup,
+pub(crate) struct PageAsLaid {
+    as_drawn: Option<HardcopySetup>,
     laid_out: HardcopySetup,
 }
 
-impl UnsavedSheetLayout {
-    pub(super) const fn new(as_drawn: HardcopySetup, laid_out: HardcopySetup) -> Self {
+impl PageAsLaid {
+    pub(super) const fn new(as_drawn: Option<HardcopySetup>, laid_out: HardcopySetup) -> Self {
         Self { as_drawn, laid_out }
+    }
+
+    /// Whether `page` is laid out as the dialog last did.
+    pub(super) fn is_same_page(&self, page: &HardcopySetup) -> bool {
+        same_page(page, &self.laid_out)
     }
 }
 
@@ -46,15 +51,14 @@ impl HardcopyDialogState {
         capabilities: &PrinterCapabilitySnapshot,
         default_paper: Option<i16>,
     ) -> bool {
-        let Some(sheet) = self.followed_unsaved_sheet() else {
+        let Some((as_drawn, _)) = self.followed_unsaved_sheet() else {
             return false;
         };
-        let Some(paper) =
-            unsaved_sheet_paper(&sheet.as_drawn, capabilities.papers(), default_paper)
+        let Some(paper) = unsaved_sheet_paper(&as_drawn, capabilities.papers(), default_paper)
         else {
             return false;
         };
-        let Ok(fitted) = fitted_to(&sheet.as_drawn, paper, Length::ZERO) else {
+        let Ok(fitted) = fitted_to(&as_drawn, paper, Length::ZERO) else {
             return false;
         };
         self.lay_out_unsaved_sheet(&fitted)
@@ -64,10 +68,10 @@ impl HardcopyDialogState {
     /// driver cannot print, the same on every side so the sheet stays centred
     /// on its paper.
     pub fn keep_unsaved_sheet_inside(&mut self, geometry: PrinterRasterGeometry, dpi: u16) {
-        let Some(sheet) = self.followed_unsaved_sheet() else {
+        let Some((_, laid_out)) = self.followed_unsaved_sheet() else {
             return;
         };
-        let physical = sheet.laid_out.physical_page();
+        let physical = laid_out.physical_page();
         let Ok(page) = PhysicalPageSetup::try_new(
             physical.paper().clone(),
             PageMargins::uniform(widest_unprintable_margin(geometry, dpi, self.display_unit)),
@@ -75,7 +79,6 @@ impl HardcopyDialogState {
         ) else {
             return;
         };
-        let laid_out = &sheet.laid_out;
         let Ok(inside) = HardcopySetup::try_new_with_schematic(
             page,
             laid_out.scale(),
@@ -158,11 +161,14 @@ impl HardcopyDialogState {
             })
     }
 
-    /// The unsaved sheet, while the page is still as the dialog last laid it.
-    fn followed_unsaved_sheet(&self) -> Option<UnsavedSheetLayout> {
-        let sheet = self.unsaved_sheet.as_ref()?;
+    /// How the unsaved sheet was drawn and how it is laid out, while the page
+    /// is still as the dialog last laid it.
+    fn followed_unsaved_sheet(&self) -> Option<(HardcopySetup, HardcopySetup)> {
+        let laid = self.page_as_laid.as_ref()?;
+        let as_drawn = laid.as_drawn.as_ref()?;
         let current = self.page_layout().ok()?;
-        same_page(&current, &sheet.laid_out).then(|| UnsavedSheetLayout::clone(sheet))
+        laid.is_same_page(&current)
+            .then(|| (as_drawn.clone(), laid.laid_out.clone()))
     }
 
     /// Lay the page out as `layout` does, leaving where it is sent, its
@@ -188,13 +194,13 @@ impl HardcopyDialogState {
         self.include_cursors_markers = decorations.includes_cursors_and_markers();
         self.include_notes = decorations.includes_notes();
         let laid_out = self.page_layout().ok();
-        match (self.unsaved_sheet.as_mut(), laid_out) {
+        match (self.page_as_laid.as_mut(), laid_out) {
             (Some(sheet), Some(laid_out)) => {
                 sheet.laid_out = laid_out;
                 true
             }
             _ => {
-                self.unsaved_sheet = None;
+                self.page_as_laid = None;
                 false
             }
         }

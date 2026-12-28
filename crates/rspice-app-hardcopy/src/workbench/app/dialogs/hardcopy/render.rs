@@ -34,8 +34,8 @@ use rspice_hardcopy::render::{HardcopyPreviewPage, HardcopyRenderError, max_rast
 use rspice_hardcopy_contract::{
     AuthoredSheetMedia, BackgroundMode, ColorMapping, HardcopyDocumentKind, HardcopyScope, Length,
     LengthUnit, MAX_RASTER_DPI, MIN_RASTER_DPI, Orientation, OutputFormat,
-    OutsideSheetContentPolicy, PaperSize, PrinterJobSettings, ResolvedOrientation, ScaleMode,
-    SchematicHardcopyExtent, SchematicHardcopySetup, StandardPaper,
+    OutsideSheetContentPolicy, PaperSize, PrinterJobSettings, ScaleMode, SchematicHardcopyExtent,
+    SchematicHardcopySetup, StandardPaper,
 };
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 use rspice_hardcopy_contract::{DuplexMode, PrinterMediaSource};
@@ -138,6 +138,7 @@ struct ContentInputs {
     schematic: SchematicHardcopySetup,
     printer_id: String,
     printer_job: Option<PrinterJobSettings>,
+    printer_choices: super::printer_job::PrinterChoices,
     page_range: Option<(u32, u32)>,
 }
 
@@ -283,7 +284,7 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
                 })
                 .map(|entry| entry.capabilities().clone());
             if let Some(capabilities) = capabilities {
-                publish::select_printer_capabilities(parts, capabilities, None);
+                parts.dialog.choose_printer(capabilities, None);
             }
         }
         BodyAction::DriverProperties => {
@@ -303,11 +304,9 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
                             &capabilities,
                             suggestion.paper_platform_id,
                         );
-                        publish::select_printer_capabilities(
-                            parts,
-                            *capabilities,
-                            Some(suggestion),
-                        );
+                        parts
+                            .dialog
+                            .choose_printer(*capabilities, Some(suggestion));
                     }
                     Ok(crate::workbench::hardcopy_adapters::print::PrinterDriverPropertiesOutcome::Cancelled) => {}
                     Err(error) => {
@@ -330,7 +329,7 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
         DialogChoice::Primary => {
             if page == HardcopyDialogPage::PrinterProperties
                 && parts.dialog.format == OutputFormat::NativePrinter
-                && !reconcile_native_printer_job(parts.dialog)
+                && !parts.dialog.remake_printer_job()
             {
                 parts.dialog.error = Some(
                     "The selected paper, orientation, and resolution are not supported by the current printer."
@@ -752,7 +751,7 @@ fn main_body(ui: &mut Ui, draft: &mut HardcopyDialogState) -> BodyAction {
     if draft.format == OutputFormat::NativePrinter
         && (before_content.paper != draft.paper || before_content.orientation != draft.orientation)
     {
-        reconcile_native_printer_job(draft);
+        draft.remake_printer_job();
     }
     follow_margins_choice(draft);
     if content_inputs(draft) != before_content || rendering_inputs(draft) != before_render {
@@ -853,6 +852,7 @@ fn content_inputs(draft: &HardcopyDialogState) -> ContentInputs {
         ),
         printer_id: draft.printer_id.clone(),
         printer_job: draft.printer_job.clone(),
+        printer_choices: draft.printer_choices.clone(),
         page_range: draft.page_range,
     }
 }
@@ -1174,134 +1174,6 @@ fn custom_from_current(draft: &HardcopyDialogState) -> PaperDraft {
 
 fn format_length_local(length: Length, unit: LengthUnit) -> String {
     super::format_length(length, unit)
-}
-
-#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-fn apply_printer_job(
-    draft: &mut HardcopyDialogState,
-    capabilities: &crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot,
-    paper_id: &str,
-    media: PrinterMediaSource,
-    dpi: u16,
-    duplex: DuplexMode,
-    copies: u16,
-    collate: bool,
-) {
-    let orientation = match draft.orientation {
-        Orientation::Portrait => ResolvedOrientation::Portrait,
-        Orientation::Landscape => ResolvedOrientation::Landscape,
-        Orientation::AutomaticPerPage => {
-            if draft
-                .content_extent
-                .is_some_and(|extent| extent.width() > extent.height())
-            {
-                ResolvedOrientation::Landscape
-            } else {
-                ResolvedOrientation::Portrait
-            }
-        }
-    };
-    let geometry = crate::workbench::hardcopy_adapters::print::resolve_native_printer_mode(
-        capabilities,
-        paper_id,
-        dpi,
-        orientation,
-    );
-    let job = geometry
-        .map_err(|error| error.to_string())
-        .and_then(|geometry| {
-            PrinterJobSettings::try_new(
-                capabilities.content_digest(),
-                paper_id,
-                geometry,
-                media,
-                dpi,
-                duplex,
-                copies,
-                collate && copies > 1 && capabilities.supports_collation(),
-            )
-            .map_err(|error| error.to_string())
-        });
-    match job {
-        Ok(job) => {
-            apply_suggested_paper(draft, capabilities, paper_id.parse::<i16>().ok());
-            draft.set_printer(capabilities.device_id().to_owned(), job);
-        }
-        Err(error) => draft.error = Some(error.to_string()),
-    }
-}
-
-fn reconcile_native_printer_job(draft: &mut HardcopyDialogState) -> bool {
-    if draft.format != OutputFormat::NativePrinter {
-        return true;
-    }
-    let (Some(capabilities), Some(current_job)) = (
-        draft.printer_capabilities.as_ref(),
-        draft.printer_job.as_ref(),
-    ) else {
-        return false;
-    };
-    let authored_media = draft
-        .resolved_document
-        .as_ref()
-        .and_then(|document| document.authored_sheet_output_media().ok());
-    let Ok(paper) = draft.paper.build(draft.display_unit, authored_media) else {
-        draft.printer_job = None;
-        return false;
-    };
-    let (width, height) = paper.portrait_dimensions();
-    let Some(capability_paper) = capabilities.papers().iter().find(|candidate| {
-        let (candidate_width, candidate_height) = candidate.portrait_dimensions_um();
-        candidate_width.abs_diff(width.micrometres()) <= 100
-            && candidate_height.abs_diff(height.micrometres()) <= 100
-    }) else {
-        draft.printer_job = None;
-        return false;
-    };
-    let orientation = match draft.orientation {
-        Orientation::Portrait => ResolvedOrientation::Portrait,
-        Orientation::Landscape => ResolvedOrientation::Landscape,
-        Orientation::AutomaticPerPage => {
-            if draft
-                .content_extent
-                .is_some_and(|extent| extent.width() > extent.height())
-            {
-                ResolvedOrientation::Landscape
-            } else {
-                ResolvedOrientation::Portrait
-            }
-        }
-    };
-    let paper_id = capability_paper.platform_id().to_string();
-    let Ok(geometry) = crate::workbench::hardcopy_adapters::print::resolve_native_printer_mode(
-        capabilities,
-        &paper_id,
-        current_job.resolution_dpi(),
-        orientation,
-    ) else {
-        draft.printer_job = None;
-        return false;
-    };
-    let rebuilt = PrinterJobSettings::try_new(
-        capabilities.content_digest(),
-        paper_id,
-        geometry,
-        current_job.media_source().clone(),
-        current_job.resolution_dpi(),
-        current_job.duplex(),
-        current_job.copies(),
-        current_job.collate(),
-    );
-    match rebuilt {
-        Ok(job) => {
-            draft.printer_job = Some(job);
-            true
-        }
-        Err(_) => {
-            draft.printer_job = None;
-            false
-        }
-    }
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]

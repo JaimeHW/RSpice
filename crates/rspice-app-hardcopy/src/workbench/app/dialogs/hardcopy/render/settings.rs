@@ -460,35 +460,27 @@ const fn runtime_print_label() -> &'static str {
     }
 }
 
-/// Copies only for a printer: a file is written once.
+/// Copies only for a printer, a file being written once, and no more than the
+/// printer makes of one job.
 fn copies_row(rows: &mut Rows<'_>, draft: &mut HardcopyDialogState) {
-    let printer = draft.format == OutputFormat::NativePrinter;
-    let job = draft.printer_job.clone().filter(|_| printer);
-    let mut copies = job.as_ref().map_or(1, |job| u32::from(job.copies()));
+    let to_printer = draft.format == OutputFormat::NativePrinter;
+    let printer = draft.printer_capabilities.as_ref();
+    let most = printer.map_or(1, |printer| u32::from(printer.maximum_copies()));
+    let mut copies =
+        u32::from(printer.map_or(1, |printer| draft.printer_choices.on(printer).copies));
+    let known = printer.is_some();
     let changed = rows
-        .row_when(printer, "Copies", |ui, _| {
-            ui.add_enabled_ui(job.is_some(), |ui| {
-                whole_number(ui, &mut copies, 1..=999, "Copies")
+        .row_when(to_printer, "Copies", |ui, _| {
+            ui.add_enabled_ui(known, |ui| {
+                whole_number(ui, &mut copies, 1..=most, "Copies")
             })
             .inner
         })
         .unwrap_or(false);
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-    if changed && let (Some(job), Some(capabilities)) = (job, draft.printer_capabilities.clone()) {
-        let copies = u16::try_from(copies).unwrap_or(1);
-        apply_printer_job(
-            draft,
-            &capabilities,
-            job.selected_paper_id(),
-            job.media_source().clone(),
-            job.resolution_dpi(),
-            job.duplex(),
-            copies,
-            copies > 1,
-        );
+    if changed {
+        draft.printer_choices.copies = u16::try_from(copies).unwrap_or(1);
+        draft.printer_choices.collate = copies > 1;
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    let _ = changed;
 }
 
 /// A page range only where there is more than one page to choose from,

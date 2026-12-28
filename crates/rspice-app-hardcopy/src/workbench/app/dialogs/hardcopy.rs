@@ -21,6 +21,7 @@ pub(crate) mod clipboard;
 pub mod execution;
 #[cfg(not(target_arch = "wasm32"))]
 mod finalize;
+mod printer_job;
 pub mod publish;
 pub mod render;
 #[cfg(test)]
@@ -243,6 +244,14 @@ pub enum HardcopyDialogError {
         allow(dead_code)
     )]
     PrinterLacksPaper { paper: String },
+    /// What the printer's driver answered when asked for the page.
+    #[error("{0}")]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(
+        not(any(target_os = "windows", target_os = "macos", target_os = "linux")),
+        allow(dead_code)
+    )]
+    PrinterRefusedPage(String),
     #[error(
         "something is drawn past the drawing sheet's edge; choose in Extent whether the sheet is clipped at its edge or extended past it"
     )]
@@ -265,7 +274,9 @@ impl HardcopyDialogError {
         match self {
             Self::Contract(error) => contract_section(error),
             #[cfg(not(target_arch = "wasm32"))]
-            Self::MissingPrinterCapabilities => Some(HardcopySection::Output),
+            Self::MissingPrinterCapabilities | Self::PrinterRefusedPage(_) => {
+                Some(HardcopySection::Output)
+            }
             #[cfg(not(target_arch = "wasm32"))]
             Self::PrinterLacksPaper { .. } => Some(HardcopySection::Page),
             Self::OutsideSheetContentDecisionRequired => Some(HardcopySection::DrawingSheet),
@@ -386,6 +397,7 @@ pub(crate) enum HardcopySubflowSnapshot {
     Printer {
         printer_id: String,
         printer_job: Option<PrinterJobSettings>,
+        printer_choices: printer_job::PrinterChoices,
         printer_capabilities:
             Option<crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot>,
         paper: PaperDraft,
@@ -401,6 +413,7 @@ pub(crate) enum HardcopySubflowSnapshot {
         margins_choice: Option<MarginsChoice>,
         printer_id: String,
         printer_job: Option<PrinterJobSettings>,
+        printer_choices: printer_job::PrinterChoices,
         printer_capabilities:
             Option<crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot>,
     },
@@ -418,10 +431,10 @@ pub struct HardcopyDialogState {
     pub source: Option<ActiveHardcopySource>,
     pub(crate) content_extent: Option<ContentExtent>,
     pub resolved_document: Option<std::sync::Arc<ResolvedHardcopyDocument>>,
-    /// A drawing sheet opened with nothing saved: how it was drawn, and how
-    /// the dialog last laid it out for its target. Boxed: two whole setups
-    /// would hold the dialog over its inline stack budget.
-    pub(crate) unsaved_sheet: Option<Box<unsaved_sheet::UnsavedSheetLayout>>,
+    /// How the dialog last laid the page out, which tells a page the reader
+    /// changed from one they left. Boxed: two whole setups would hold the
+    /// dialog over its inline stack budget.
+    pub(crate) page_as_laid: Option<Box<unsaved_sheet::PageAsLaid>>,
     pub(crate) source_candidates:
         Vec<crate::workbench::hardcopy_adapters::sources::RetainedHardcopySourceDescriptor>,
     pub paper: PaperDraft,
@@ -445,7 +458,11 @@ pub struct HardcopyDialogState {
     pub(crate) include_sheet_zones: bool,
     pub(crate) include_schematic_grid: bool,
     pub(crate) printer_id: String,
+    /// The job made for the chosen printer and the page as it is, while the
+    /// printer has the page's paper.
     pub printer_job: Option<PrinterJobSettings>,
+    pub(crate) printer_choices: printer_job::PrinterChoices,
+    pub(crate) printer_mode: Option<printer_job::AnsweredMode>,
     pub printer_report: Option<crate::workbench::hardcopy_adapters::print::PrinterDiscoveryReport>,
     pub(crate) printer_capabilities:
         Option<crate::workbench::hardcopy_adapters::print::PrinterCapabilitySnapshot>,
@@ -565,7 +582,7 @@ impl HardcopyDialogState {
             source: None,
             content_extent: None,
             resolved_document: None,
-            unsaved_sheet: None,
+            page_as_laid: None,
             source_candidates: Vec::new(),
             paper: PaperDraft::from_paper(physical.paper(), display_unit),
             display_unit,
@@ -585,7 +602,12 @@ impl HardcopyDialogState {
             include_sheet_zones: schematic.includes_zones(),
             include_schematic_grid: schematic.includes_grid(),
             printer_id,
+            printer_choices: printer_job
+                .as_ref()
+                .map(printer_job::PrinterChoices::from)
+                .unwrap_or_default(),
             printer_job,
+            printer_mode: None,
             printer_report: None,
             printer_capabilities: None,
             printer_discovery_busy: false,
@@ -727,11 +749,10 @@ impl HardcopyDialogState {
         self.set_display_unit(display_unit)?;
         self.resolved_document = Some(std::sync::Arc::new(document));
         self.print_mapping = mapping;
-        self.unsaved_sheet = as_drawn.and_then(|as_drawn| {
-            self.page_layout().ok().map(|laid_out| {
-                Box::new(unsaved_sheet::UnsavedSheetLayout::new(as_drawn, laid_out))
-            })
-        });
+        self.page_as_laid = self
+            .page_layout()
+            .ok()
+            .map(|laid_out| Box::new(unsaved_sheet::PageAsLaid::new(as_drawn, laid_out)));
         self.refresh_preview();
         Ok(())
     }
@@ -747,7 +768,7 @@ impl HardcopyDialogState {
         self.source = None;
         self.content_extent = None;
         self.resolved_document = None;
-        self.unsaved_sheet = None;
+        self.page_as_laid = None;
         self.source_candidates.clear();
         self.error = None;
         self.error_section = None;
@@ -756,11 +777,12 @@ impl HardcopyDialogState {
         self.cancellation.cancel();
     }
 
-    /// Atomically bind a driver capability snapshot to its printer identity.
-    /// Callers must never update the visible printer name independently from
-    /// the authenticated job settings.
+    /// Print to `printer_id` as `job` says, as a saved setup does until its
+    /// printer is found.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn set_printer(&mut self, printer_id: String, job: PrinterJobSettings) {
         self.printer_id = printer_id;
+        self.printer_choices = printer_job::PrinterChoices::from(&job);
         self.printer_job = Some(job);
         self.refresh_preview();
     }
@@ -768,6 +790,7 @@ impl HardcopyDialogState {
     pub(crate) fn clear_printer(&mut self) {
         self.printer_id.clear();
         self.printer_job = None;
+        self.printer_capabilities = None;
         self.refresh_preview();
     }
 
@@ -776,6 +799,7 @@ impl HardcopyDialogState {
             HardcopyDialogPage::PrinterProperties => HardcopySubflowSnapshot::Printer {
                 printer_id: self.printer_id.clone(),
                 printer_job: self.printer_job.clone(),
+                printer_choices: self.printer_choices.clone(),
                 printer_capabilities: self.printer_capabilities.clone(),
                 paper: self.paper.clone(),
             },
@@ -790,6 +814,7 @@ impl HardcopyDialogState {
                 margins_choice: self.margins_choice,
                 printer_id: self.printer_id.clone(),
                 printer_job: self.printer_job.clone(),
+                printer_choices: self.printer_choices.clone(),
                 printer_capabilities: self.printer_capabilities.clone(),
             },
             HardcopyDialogPage::Main => {
@@ -820,11 +845,13 @@ impl HardcopyDialogState {
                 HardcopySubflowSnapshot::Printer {
                     printer_id,
                     printer_job,
+                    printer_choices,
                     printer_capabilities,
                     paper,
                 } => {
                     self.printer_id = printer_id;
                     self.printer_job = printer_job;
+                    self.printer_choices = printer_choices;
                     self.printer_capabilities = printer_capabilities;
                     self.paper = paper;
                 }
@@ -839,6 +866,7 @@ impl HardcopyDialogState {
                     margins_choice,
                     printer_id,
                     printer_job,
+                    printer_choices,
                     printer_capabilities,
                 } => {
                     self.paper = paper;
@@ -851,6 +879,7 @@ impl HardcopyDialogState {
                     self.margins_choice = margins_choice;
                     self.printer_id = printer_id;
                     self.printer_job = printer_job;
+                    self.printer_choices = printer_choices;
                     self.printer_capabilities = printer_capabilities;
                 }
             }
@@ -1026,51 +1055,6 @@ impl HardcopyDialogState {
         })
     }
 
-    /// The paper the page is laid on, as a refusal names it ("ISO A3",
-    /// "Tabloid"), when the chosen printer lists its papers and none is that
-    /// size: a printer job is only ever made on a paper the printer has.
-    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
-    fn paper_the_printer_lacks(&self) -> Option<String> {
-        let capabilities = self.printer_capabilities.as_ref()?;
-        let authored_media = self
-            .resolved_document
-            .as_ref()
-            .and_then(|document| document.authored_sheet_output_media().ok());
-        let paper = self.paper.build(self.display_unit, authored_media).ok()?;
-        let (width, height) = paper.portrait_dimensions();
-        let stocked = capabilities.papers().iter().any(|candidate| {
-            let (candidate_width, candidate_height) = candidate.portrait_dimensions_um();
-            candidate_width.abs_diff(width.micrometres()) <= 100
-                && candidate_height.abs_diff(height.micrometres()) <= 100
-        });
-        // "ISO A3 landscape · 420 × 297 mm" reads "ISO A3": a printer takes a
-        // paper whichever way the sheet is turned.
-        let short = |name: &str| {
-            let name = name.split(" · ").next().unwrap_or_default();
-            name.strip_suffix(" landscape")
-                .or_else(|| name.strip_suffix(" portrait"))
-                .unwrap_or(name)
-                .to_owned()
-        };
-        (!stocked).then(|| match &paper {
-            PaperSize::Standard(standard) => short(render::standard_paper_label(*standard)),
-            PaperSize::MatchAuthoredSheets(media) => media
-                .first()
-                .map(|sheet| short(sheet.name()))
-                .unwrap_or_default(),
-            PaperSize::Custom(_) => {
-                let PaperDraft::Custom { width, height, .. } = &self.paper else {
-                    return String::new();
-                };
-                let unit = match self.display_unit {
-                    LengthUnit::Inches => "in",
-                    LengthUnit::Millimetres => "mm",
-                };
-                format!("{width} × {height} {unit}")
-            }
-        })
-    }
-
     fn validate_schematic_output_contract(&self) -> Result<(), HardcopyDialogError> {
         let Some(document) = self.resolved_document.as_ref() else {
             return Ok(());
@@ -1092,6 +1076,7 @@ impl HardcopyDialogState {
 
     pub fn refresh_preview(&mut self) {
         self.invalidate_preview_raster();
+        self.remake_printer_job();
         match self.compile_preview_plan() {
             Ok(plan) => {
                 self.preview_page = self
@@ -1177,13 +1162,10 @@ fn sheet_as_drawn(document: &ResolvedHardcopyDocument) -> Option<HardcopySetup> 
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn runtime_print_target(draft: &HardcopyDialogState) -> Result<RenderTarget, HardcopyDialogError> {
-    let job = draft.printer_job.clone().ok_or_else(|| {
-        draft
-            .paper_the_printer_lacks()
-            .map_or(HardcopyDialogError::MissingPrinterCapabilities, |paper| {
-                HardcopyDialogError::PrinterLacksPaper { paper }
-            })
-    })?;
+    let job = draft
+        .printer_job
+        .clone()
+        .ok_or_else(|| draft.no_printer_job())?;
     Ok(RenderTarget::SystemPrinter {
         printer_id: draft.printer_id.trim().to_owned(),
         job,
@@ -1473,7 +1455,6 @@ mod tests {
             })
             .unwrap(),
         );
-        draft.printer_job = None;
         for (paper, said) in [
             (
                 PaperDraft::MatchAuthoredSheets,
@@ -1482,11 +1463,6 @@ mod tests {
             (
                 PaperDraft::Standard(StandardPaper::Tabloid),
                 "this printer takes no Tabloid paper; choose a Size it takes",
-            ),
-            // A paper it has leaves only the printer to be chosen again.
-            (
-                PaperDraft::Standard(StandardPaper::A4),
-                "choose a printer to print to",
             ),
         ] {
             draft.paper = paper;

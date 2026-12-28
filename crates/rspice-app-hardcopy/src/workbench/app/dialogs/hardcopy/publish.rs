@@ -24,14 +24,12 @@ fn repaint_context() -> egui::Context {
         .unwrap_or_default()
 }
 use crate::product::ContentDigest;
+use crate::workbench::hardcopy_adapters::print::HardcopyCancellationToken;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::workbench::hardcopy_adapters::print::discover_native_printers;
 #[cfg(target_arch = "wasm32")]
 use crate::workbench::hardcopy_adapters::print::{
     BrowserPrintReservation, finalize_browser_print, reserve_browser_print_window,
-};
-use crate::workbench::hardcopy_adapters::print::{
-    HardcopyCancellationToken, PrinterCapabilitySnapshot,
 };
 use crate::workbench::hardcopy_adapters::sources::{
     ResolvedHardcopyDocument, RetainedHardcopySourceAvailability,
@@ -45,8 +43,7 @@ use rspice_hardcopy::render::{HardcopyPublicationTimestamp, HardcopySceneMetadat
 #[cfg(target_arch = "wasm32")]
 use rspice_hardcopy_contract::HardcopyArtifactIdentity;
 use rspice_hardcopy_contract::{
-    DuplexMode, HardcopyFailureCode, HardcopyOutcome, HardcopyPlan, HardcopyReceipt, LengthUnit,
-    Orientation, OutputFormat, PrinterJobSettings, PrinterMediaSource, ResolvedOrientation,
+    HardcopyFailureCode, HardcopyOutcome, HardcopyPlan, HardcopyReceipt, LengthUnit, OutputFormat,
 };
 
 fn retain_hardcopy_receipt(
@@ -650,7 +647,6 @@ fn apply_selected_resolved(
     parts: &mut HardcopyParts<'_>,
     resolved: ResolvedHardcopyDocument,
 ) -> Result<(), String> {
-    let workflow = parts.dialog.workflow;
     let saved = parts
         .model
         .workspace
@@ -664,7 +660,7 @@ fn apply_selected_resolved(
     let unit = project_length_unit(parts.model);
     parts
         .dialog
-        .open_resolved(workflow, resolved, saved.as_ref(), unit)
+        .change_source(resolved, saved.as_ref(), unit)
         .map_err(|error| error.to_string())?;
     parts.dialog.metadata = Some(metadata);
     parts.dialog.source_candidates = source_candidates;
@@ -805,7 +801,6 @@ pub(super) fn refresh_printer_catalog(parts: &mut HardcopyParts<'_>) {
         != crate::workbench::hardcopy_adapters::print::NativePrintPlatformSupport::Available
     {
         parts.dialog.printer_report = None;
-        parts.dialog.printer_capabilities = None;
         parts.dialog.clear_printer();
         parts.dialog.error =
             Some("System printers are available on Windows, macOS and Linux only.".to_owned());
@@ -863,10 +858,9 @@ pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
                 .map(|entry| entry.capabilities().clone());
             parts.dialog.printer_report = Some(report);
             match preferred {
-                Some(capabilities) => select_printer_capabilities(parts, capabilities, None),
+                Some(capabilities) => parts.dialog.choose_printer(capabilities, None),
                 None => {
                     parts.dialog.clear_printer();
-                    parts.dialog.printer_capabilities = None;
                     parts.dialog.error = Some(
                         "Windows did not report an available printer whose capabilities could be read."
                             .to_owned(),
@@ -876,7 +870,6 @@ pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
         }
         Err(error) => {
             parts.dialog.printer_report = None;
-            parts.dialog.printer_capabilities = None;
             parts.dialog.clear_printer();
             parts.dialog.error = Some(error);
         }
@@ -885,217 +878,6 @@ pub(super) fn poll_printer_catalog(parts: &mut HardcopyParts<'_>) {
 
 #[cfg(target_arch = "wasm32")]
 pub(super) fn poll_printer_catalog(_parts: &mut HardcopyParts<'_>) {}
-
-pub(super) fn select_printer_capabilities(
-    parts: &mut HardcopyParts<'_>,
-    capabilities: PrinterCapabilitySnapshot,
-    suggested: Option<crate::workbench::hardcopy_adapters::print::PrinterDriverSettingsSuggestion>,
-) {
-    let previous = parts.dialog.printer_job.clone();
-    let media_source = suggested
-        .as_ref()
-        .map(|value| value.media_source.clone())
-        .or_else(|| previous.as_ref().map(|value| value.media_source().clone()))
-        .filter(|source| media_supported(source, &capabilities))
-        .unwrap_or(PrinterMediaSource::AutomaticCompatibleTray);
-    let resolution = suggested
-        .as_ref()
-        .and_then(|value| value.resolution_dpi)
-        .or_else(|| previous.as_ref().map(PrinterJobSettings::resolution_dpi))
-        .filter(|dpi| {
-            capabilities.resolutions().iter().any(|resolution| {
-                resolution.horizontal_dpi() == *dpi && resolution.vertical_dpi() == *dpi
-            })
-        })
-        .or_else(|| preferred_default_resolution(&capabilities))
-        .unwrap_or(300);
-    let duplex = suggested
-        .as_ref()
-        .map(|value| value.duplex)
-        .or_else(|| previous.as_ref().map(PrinterJobSettings::duplex))
-        .filter(|duplex| capabilities.duplex_modes().contains(duplex))
-        .unwrap_or(DuplexMode::Off);
-    let copies = suggested
-        .as_ref()
-        .map(|value| value.copies)
-        .or_else(|| previous.as_ref().map(PrinterJobSettings::copies))
-        .unwrap_or(1)
-        .clamp(1, capabilities.maximum_copies());
-    let collate = copies > 1
-        && capabilities.supports_collation()
-        && suggested
-            .as_ref()
-            .map(|value| value.collate)
-            .or_else(|| previous.as_ref().map(PrinterJobSettings::collate))
-            .unwrap_or(false);
-    // A sheet with nothing saved prints fitted to this printer's paper,
-    // unless the driver's own settings just named one.
-    let fitted = suggested.is_none() && {
-        let default_paper = parts
-            .dialog
-            .printer_report
-            .as_ref()
-            .and_then(|report| {
-                report
-                    .printers()
-                    .iter()
-                    .find(|entry| entry.capabilities().device_id() == capabilities.device_id())
-            })
-            .and_then(|entry| entry.default_paper_platform_id());
-        parts
-            .dialog
-            .fit_unsaved_sheet_to_printer(&capabilities, default_paper)
-    };
-    let selected_paper_id = suggested
-        .as_ref()
-        .and_then(|value| value.paper_platform_id)
-        .map(|value| value.to_string())
-        .or_else(|| selected_printer_paper_id(parts, &capabilities));
-    let Some(selected_paper_id) = selected_paper_id else {
-        parts.dialog.printer_capabilities = Some(capabilities);
-        parts.dialog.clear_printer();
-        parts.dialog.error = Some(
-            "The selected printer does not report the page size configured in Custom paper and margins."
-                .to_owned(),
-        );
-        return;
-    };
-    let orientation = resolved_orientation(parts);
-    let raster_geometry =
-        match crate::workbench::hardcopy_adapters::print::resolve_native_printer_mode(
-            &capabilities,
-            &selected_paper_id,
-            resolution,
-            orientation,
-        ) {
-            Ok(geometry) => geometry,
-            Err(error) => {
-                parts.dialog.printer_capabilities = Some(capabilities);
-                parts.dialog.clear_printer();
-                parts.dialog.error = Some(error.to_string());
-                return;
-            }
-        };
-    if fitted {
-        parts
-            .dialog
-            .keep_unsaved_sheet_inside(raster_geometry, resolution);
-    }
-    match PrinterJobSettings::try_new(
-        capabilities.content_digest(),
-        selected_paper_id,
-        raster_geometry,
-        media_source,
-        resolution,
-        duplex,
-        copies,
-        collate,
-    ) {
-        Ok(job) => {
-            let id = capabilities.device_id().to_owned();
-            parts.dialog.printer_capabilities = Some(capabilities);
-            // The page previews in the colors the chosen printer prints,
-            // not only once Output is opened.
-            parts.dialog.fit_colors_to_printer();
-            parts.dialog.set_printer(id, job);
-        }
-        Err(error) => {
-            parts.dialog.printer_capabilities = None;
-            parts.dialog.clear_printer();
-            parts.dialog.error = Some(error.to_string());
-        }
-    }
-}
-
-fn preferred_default_resolution(capabilities: &PrinterCapabilitySnapshot) -> Option<u16> {
-    preferred_resolution(
-        capabilities
-            .resolutions()
-            .iter()
-            .filter(|resolution| resolution.horizontal_dpi() == resolution.vertical_dpi())
-            .map(|resolution| resolution.horizontal_dpi())
-            .collect(),
-    )
-}
-
-fn preferred_resolution(mut square: Vec<u16>) -> Option<u16> {
-    square.sort_unstable();
-    square.dedup();
-    if square.binary_search(&600).is_ok() {
-        Some(600)
-    } else {
-        square
-            .iter()
-            .copied()
-            .filter(|dpi| *dpi <= 1_200)
-            .max()
-            .or_else(|| square.first().copied())
-    }
-}
-
-fn selected_printer_paper_id(
-    parts: &HardcopyParts<'_>,
-    capabilities: &PrinterCapabilitySnapshot,
-) -> Option<String> {
-    let paper = parts
-        .dialog
-        .paper
-        .build(
-            parts.dialog.display_unit,
-            parts
-                .dialog
-                .resolved_document
-                .as_ref()
-                .and_then(|document| document.authored_sheet_output_media().ok()),
-        )
-        .ok()?;
-    let (width, height) = paper.portrait_dimensions();
-    capabilities
-        .papers()
-        .iter()
-        .find(|candidate| {
-            let (candidate_width, candidate_height) = candidate.portrait_dimensions_um();
-            candidate_width.abs_diff(width.micrometres()) <= 100
-                && candidate_height.abs_diff(height.micrometres()) <= 100
-        })
-        .map(|paper| paper.platform_id().to_string())
-}
-
-fn resolved_orientation(parts: &HardcopyParts<'_>) -> ResolvedOrientation {
-    match parts.dialog.orientation {
-        Orientation::Portrait => ResolvedOrientation::Portrait,
-        Orientation::Landscape => ResolvedOrientation::Landscape,
-        Orientation::AutomaticPerPage => {
-            if parts
-                .dialog
-                .content_extent
-                .is_some_and(|extent| extent.width() > extent.height())
-            {
-                ResolvedOrientation::Landscape
-            } else {
-                ResolvedOrientation::Portrait
-            }
-        }
-    }
-}
-
-fn media_supported(source: &PrinterMediaSource, capabilities: &PrinterCapabilitySnapshot) -> bool {
-    match source {
-        PrinterMediaSource::AutomaticCompatibleTray => true,
-        PrinterMediaSource::NamedTray(name) => capabilities
-            .trays()
-            .iter()
-            .any(|tray| tray.display_name() == name),
-        PrinterMediaSource::ManualFeed => capabilities
-            .trays()
-            .iter()
-            .any(|tray| matches!(tray.platform_id(), 4 | 6)),
-        PrinterMediaSource::Roll { width } => capabilities.papers().iter().any(|paper| {
-            let (paper_width, _) = paper.portrait_dimensions_um();
-            paper_width.abs_diff(width.micrometres()) <= 100
-        }),
-    }
-}
 
 pub(super) fn commit_hardcopy_workflow(parts: &mut HardcopyParts<'_>) {
     if parts.dialog.busy {
