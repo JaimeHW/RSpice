@@ -2,6 +2,7 @@
 //! the view no longer holds fails.
 
 use super::*;
+use crate::results::visualization_document::DocumentEdit;
 
 fn view_markers(state: &ResultsTestHost) -> usize {
     state
@@ -31,6 +32,45 @@ fn a_frame_with_nothing_changed_puts_no_marker_back() {
         held,
         "frames that change nothing leave the drawn markers alone"
     );
+}
+
+/// Two windows over one run draw its view in turn, each on its own sheet. A
+/// marker on a signal taken off the plot has a curve on neither, and is
+/// looked for once on each, not on every frame.
+#[test]
+fn a_marker_without_a_curve_is_looked_for_once_on_each_sheet() {
+    let signal = |name: &str| RetainedTrace::new(name, vec![0.0, 1.0], vec![0.0, 1.0], "#ffbd2e");
+    let mut state = state_with_analysis(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN")
+            .with_waveforms(vec![signal("V(out)"), signal("V(in)")]),
+    );
+    state.quick_frame();
+    state.place_marker("V(out)", 0.5).expect("a marker");
+    state.place_marker("V(in)", 0.5).expect("a marker");
+    let view = state.working_view().expect("the run has a view");
+    let (id, revision, pane_id) = (view.id(), view.revision(), view.panes()[0].id);
+    let take_off = DocumentEdit::SetSignalsPlotted {
+        pane_id,
+        signals: vec!["V(in)".to_owned()],
+        plotted: false,
+    };
+    view_edits::apply(&mut state.results_parts(), id, revision, vec![take_off])
+        .expect("the view takes the signal off");
+    let mut draw = |sheet: ResultViewer| {
+        state.results.results.session.viewer = sheet;
+        state.quick_frame();
+        let session = &state.results.results.session;
+        assert_eq!(session.viewer, sheet);
+        assert_eq!(session.document_markers.len(), 1, "V(out) keeps its marker");
+        session.document_markers.as_ptr()
+    };
+    draw(ResultViewer::Waves);
+    let drawn = draw(ResultViewer::Table);
+    // Drawn from the view again, the markers would be a new list.
+    for _ in 0..2 {
+        assert_eq!(draw(ResultViewer::Waves), drawn);
+        assert_eq!(draw(ResultViewer::Table), drawn);
+    }
 }
 
 #[test]

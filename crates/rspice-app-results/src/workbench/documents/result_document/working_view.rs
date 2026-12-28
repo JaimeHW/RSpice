@@ -98,10 +98,12 @@ pub(crate) struct QuickViewBinding {
     /// a marker sits on its signal only while the signal is drawn, so the
     /// markers are drawn from the view again, and nothing else.
     remark: bool,
-    /// The sheet a marker or a note of the view found no curve on: each
-    /// sheet draws the curves of its own analyses, so on another they are
-    /// drawn from the view again.
-    unplaced: Option<super::ResultViewer>,
+    /// The sheets looked over for the curve of a marker or a note that has
+    /// found none: each sheet draws the curves of its own analyses, so on
+    /// another they are drawn from the view again. Empty once all are
+    /// placed. Two windows draw one view on two sheets in turn, so each
+    /// sheet is looked over once, not whenever the other was drawn last.
+    unplaced: Vec<super::ResultViewer>,
 }
 
 impl QuickViewBinding {
@@ -1963,12 +1965,11 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
     let drawn = held.filter(|binding| {
         binding.runs == runs || (binding.signals.is_some() && binding.signals == signals)
     });
-    if drawn.is_some_and(|binding| {
-        binding.generation == generation
-            && binding.retake.is_none()
-            && !binding.remark
-            && binding.unplaced.is_none_or(|sheet| sheet == viewer)
-    }) {
+    let as_it_stands = drawn.filter(|binding| {
+        binding.generation == generation && binding.retake.is_none() && !binding.remark
+    });
+    let mut sheets = as_it_stands.map_or_else(Vec::new, |binding| binding.unplaced.clone());
+    if as_it_stands.is_some() && (sheets.is_empty() || sheets.contains(&viewer)) {
         let results = &mut *state.results;
         if let Some(binding) = results.working_view.as_deref_mut() {
             binding.runs = runs;
@@ -2341,6 +2342,11 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
             })
         })
         .collect();
+    if unplaced {
+        sheets.push(viewer);
+    } else {
+        sheets.clear();
+    }
     let session = &mut state.results.session;
     session.project_document_markers(anchored);
     session.project_document_notes(notes);
@@ -2365,7 +2371,7 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         redraw: false,
         retake: None,
         remark: false,
-        unplaced: unplaced.then_some(viewer),
+        unplaced: sheets,
     }));
 }
 
