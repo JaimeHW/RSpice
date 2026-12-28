@@ -616,6 +616,10 @@ pub fn lettering_boxes<L: AsRef<str>>(
 
 /// The boxes a net label's name, connector tab and supply symbol take.
 pub(crate) fn net_label_boxes(label: &NetLabel) -> Vec<LayoutRect> {
+    label_rects(label).collect()
+}
+
+pub(super) fn label_rects(label: &NetLabel) -> impl Iterator<Item = LayoutRect> {
     let layout = net_label_layout(label);
     let name = text_box(
         PlacedText {
@@ -634,7 +638,6 @@ pub(crate) fn net_label_boxes(label: &NetLabel) -> Vec<LayoutRect> {
     ]
     .into_iter()
     .flatten()
-    .collect()
 }
 
 /// The box a note's words take with its anchor at `pos`.
@@ -689,14 +692,16 @@ pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
             }));
         }
     }
-    if let (Some(placed), Some(declared)) = (bus_declaration_placement(bus), &bus.declaration) {
-        ink.push(Ink::Letters(text_box(
-            placed,
-            &declared.to_string(),
-            SMALL_TEXT_WORLD,
-        )));
-    }
+    ink.extend(bus_title(bus).map(Ink::Letters));
     ink
+}
+
+pub(super) fn bus_title(bus: &Bus) -> Option<LayoutRect> {
+    Some(text_box(
+        bus_declaration_placement(bus)?,
+        &bus.declaration.as_ref()?.to_string(),
+        SMALL_TEXT_WORLD,
+    ))
 }
 
 /// The ink of a bus tap: its run from the bus, and the signals it takes

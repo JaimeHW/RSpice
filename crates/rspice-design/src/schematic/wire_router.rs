@@ -13,6 +13,8 @@ use std::cell::OnceCell;
 use rspice_design_model::Point;
 
 use super::document::SchematicDocument;
+use super::ink::{self, Ink};
+use super::label_layout::{LayoutPoint, LayoutRect};
 use super::movement::{
     MAX_SHOVE_LANES, endpoint_rubber_band_route, orthogonal_route_for_corresponding_points,
     segment_enters_body,
@@ -582,7 +584,61 @@ struct Placed<'a> {
     extent: Extent,
 }
 
+/// Text is a soft obstacle. Electrical joins, terminal access and the
+/// original route always take precedence over a cosmetic improvement.
+#[derive(Default)]
+struct Lettering {
+    boxes: Vec<LayoutRect>,
+    widest: f32,
+}
+
+impl Lettering {
+    fn near(document: &SchematicDocument, reach: Extent) -> Self {
+        let mut boxes = Vec::new();
+        let inside = |r: &LayoutRect| {
+            r.min.x <= reach.high.x as f32
+                && r.max.x >= reach.low.x as f32
+                && r.min.y <= reach.high.y as f32
+                && r.max.y >= reach.low.y as f32
+        };
+        boxes.extend(
+            document
+                .net_labels
+                .iter()
+                .flat_map(ink::label_rects)
+                .filter(inside),
+        );
+        boxes.extend(
+            document
+                .buses
+                .iter()
+                .filter_map(ink::bus_title)
+                .filter(inside),
+        );
+        boxes.sort_unstable_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        let widest = boxes.iter().map(LayoutRect::width).fold(0.0, f32::max);
+        Self { boxes, widest }
+    }
+
+    fn crosses(&self, route: &[Point]) -> bool {
+        let world = |p: Point| LayoutPoint::new(p.x as f32, p.y as f32);
+        !self.boxes.is_empty()
+            && segments(route).any(|run| {
+                let stroke = Ink::Stroke(world(run.start), world(run.end));
+                let area = stroke.bounds();
+                let from = self
+                    .boxes
+                    .partition_point(|r| r.min.x < area.min.x - self.widest);
+                self.boxes[from..]
+                    .iter()
+                    .take_while(|r| r.min.x <= area.max.x)
+                    .any(|r| stroke.meets(*r))
+            })
+    }
+}
+
 struct Scene<'a> {
+    lettering: Lettering,
     document: &'a SchematicDocument,
     things: &'a [Thing<'a>],
     /// The bodies within reach, in order of their left edges.
@@ -662,6 +718,7 @@ impl<'a> Scene<'a> {
         Self {
             document,
             things,
+            lettering: Lettering::near(document, reach),
             widest: bodies.iter().map(width).max().unwrap_or_default(),
             moved_bodies: (bodies.iter().map(|placed| placed.body))
                 .filter(|body| body.moved)
@@ -746,6 +803,24 @@ impl<'a> Scene<'a> {
     fn lay_strand(&self, strand: &Strand<'_>, laid: &[Laid]) -> Choice {
         let banded = self.rubber_band(strand, laid);
         if banded.is_clear() && banded.entered == 0 {
+            // Try only nearby, electrically equivalent turns. Crowded text
+            // must never trigger the expensive detour or slanted fallback.
+            if strand.square && !strand.travels_whole() && self.lettering.crosses(&banded.way.0) {
+                for (place, way) in strand
+                    .turned(self.stop(strand), self.grid)
+                    .into_iter()
+                    .take(MAX_SHOVE_LANES as usize)
+                    .enumerate()
+                {
+                    if self.lettering.crosses(&way.0) || self.entered(&self.bodies, &way.0) != 0 {
+                        continue;
+                    }
+                    let choice = self.judge(strand, way, Effort::Turned(place), laid);
+                    if choice.is_clear() && choice.entered == 0 {
+                        return choice;
+                    }
+                }
+            }
             return banded;
         }
         // What a moved end now stands on it is joined to whichever way the
@@ -1579,4 +1654,35 @@ fn turns_from_end(drawn: &[Point], pin: Point, stop: Option<Point>, grid: i32) -
         .into_iter()
         .map(|way| turned_round(way, drawn.len()))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::net_label::{NetLabel, NetLabelSide};
+
+    #[test]
+    fn carried_wire_turns_clear_of_a_nearby_name_without_changing_ends() {
+        let mut sheet = SchematicDocument::default();
+        let start = Point::new(0, 40);
+        let end = Point::new(160, 0);
+        let wires = [CarriedWire {
+            id: 1,
+            drawn: &[Point::origin(), end],
+            moved: vec![start, end],
+            named: vec![],
+            square: true,
+        }];
+        let plain = lay_wires(&sheet, &[], &[], &wires);
+        sheet.net_labels.push(NetLabel {
+            side: NetLabelSide::Right,
+            ..NetLabel::new(3, Point::new(-20, 30), "SCLK")
+        });
+        let lettering = Lettering::near(&sheet, Extent::of([start, end].into_iter(), 50));
+        assert!(lettering.crosses(&plain[0].points), "{plain:?}");
+        let laid = lay_wires(&sheet, &[], &[], &wires);
+        assert!(!lettering.crosses(&laid[0].points), "{laid:?}");
+        assert_eq!(laid[0].points.first(), Some(&start));
+        assert_eq!(laid[0].points.last(), Some(&end));
+    }
 }
