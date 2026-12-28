@@ -108,16 +108,17 @@ pub(in crate::workbench::surfaces::simulate) fn field_cell<R>(
 }
 
 /// Why the field above cannot run, on the line under it: the error mark,
-/// then the sentence, in the field's column. One line, wrapped only where
-/// the column is too narrow for the sentence, so nothing of it is cut.
+/// then the sentence, across the whole row, its label's column included. One
+/// line, wrapped only where the row is too narrow for the sentence, so
+/// nothing of it is cut.
 pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason: &str) {
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width();
-    let (label_left, value_left) = control_columns(ui, width);
+    let (left, _) = control_columns(ui, width);
     let side = rspice_ui_kit::widgets::PROBLEM_MARK_SIDE;
     let advance = rspice_ui_kit::widgets::PROBLEM_MARK_ADVANCE;
     let ink = t.color.err;
-    let room = (width - value_left - advance - label_left).max(1.0);
+    let room = (width - 2.0 * left - advance).max(1.0);
     let galley = ui.painter().layout(
         reason.to_owned(),
         theme::sans(tokens::FS_0, FontWeight::Regular),
@@ -139,16 +140,13 @@ pub(in crate::workbench::surfaces::simulate) fn refusal_line(ui: &mut Ui, reason
     rspice_ui_kit::widgets::paint_problem_mark(
         ui.painter(),
         Rect::from_center_size(
-            egui::pos2(
-                rect.left() + value_left + side * 0.5,
-                rect.top() + line * 0.5,
-            ),
+            egui::pos2(rect.left() + left + side * 0.5, rect.top() + line * 0.5),
             vec2(side, side),
         ),
         rspice_ui_kit::widgets::Problem::Failure,
     );
     ui.painter().galley(
-        egui::pos2(rect.left() + value_left + advance, rect.top() + pad),
+        egui::pos2(rect.left() + left + advance, rect.top() + pad),
         galley,
         ink,
     );

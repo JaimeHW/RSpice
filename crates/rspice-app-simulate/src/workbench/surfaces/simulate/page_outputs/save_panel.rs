@@ -721,8 +721,6 @@ fn edited_field(
                 Stroke::new(1.0, t.color.err),
                 egui::StrokeKind::Inside,
             );
-            let left = response.rect.left();
-            ui.data_mut(|data| data.insert_temp(refusal_slot(salt).with("left"), left));
         } else {
             forget_refusal(ui.ctx(), salt);
         }
@@ -826,18 +824,13 @@ fn forget_refusals(ctx: &egui::Context) {
 }
 
 /// Under a row, the reason one of its fields `salts` refused what was
-/// typed, from that field's left edge. Nothing when none did.
+/// typed, across the row. Nothing when none did.
 fn refusal_under_row(ui: &mut Ui, salts: &[&str]) {
-    let Some((salt, refusal)) = salts
-        .iter()
-        .find_map(|salt| field_refusal(ui.ctx(), salt).map(|refusal| (*salt, refusal)))
-    else {
-        return;
-    };
-    let left = ui
-        .data(|data| data.get_temp::<f32>(refusal_slot(salt).with("left")))
-        .unwrap_or(ui.cursor().left() + CONTROL_X);
-    crate::ui::widgets::compact_field_refusal(ui, left, LABEL_X, &refusal.reason);
+    let refused = salts.iter().find_map(|salt| field_refusal(ui.ctx(), salt));
+    if let Some(refusal) = refused {
+        let left = ui.cursor().left() + LABEL_X;
+        crate::ui::widgets::compact_field_refusal(ui, left, LABEL_X, &refusal.reason);
+    }
 }
 
 /// One row of the Blocks table: a block, a fold of an instance array, a

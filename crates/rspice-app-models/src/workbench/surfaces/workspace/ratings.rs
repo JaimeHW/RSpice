@@ -267,6 +267,6 @@ fn range_row(ui: &mut Ui, range: &mut RatingRange, take_keyboard: bool) {
         }
     }
     if let Some(refusal) = refusal {
-        compact_field_refusal(ui, rect.left() + FROM_LEFT, HEAD_LEFT, &refusal);
+        compact_field_refusal(ui, rect.left() + HEAD_LEFT, HEAD_LEFT, &refusal);
     }
 }

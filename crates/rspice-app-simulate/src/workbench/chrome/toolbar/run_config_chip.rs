@@ -1423,7 +1423,8 @@ fn reference_section(ui: &mut Ui, rows: &PopoverRows, opening: bool) -> Option<R
     // Why the nominal temperature typed was refused, under its row, while
     // the field still holds it.
     if let Some((_, reason)) = temperature_refusal(ui.ctx()) {
-        compact_field_refusal(ui, field.left(), TABLE_EDGE_INSET, &reason);
+        let left = ui.cursor().left() + TABLE_EDGE_INSET;
+        compact_field_refusal(ui, left, TABLE_EDGE_INSET, &reason);
     }
     match asked? {
         Err(words) => Some(RunChipRequest::Unreadable(words)),

@@ -34,6 +34,8 @@ use crate::workbench::framework::requests::SheetRequest;
 /// navigator's icon slot and label column.
 const NUMBER_CENTRE_X: f32 = 33.5;
 const NAME_LEFT: f32 = 47.0;
+/// Air at either end of the line that says why a name was refused.
+const REFUSAL_INSET: f32 = 12.0;
 /// The drop caret's thickness.
 const CARET_HEIGHT: f32 = 2.0;
 /// Why a read-only drawing's sheets take no change, as Design > Sheet says.
@@ -476,7 +478,12 @@ fn rename_row(
             egui::Stroke::new(1.0, t.color.err),
             egui::StrokeKind::Inside,
         );
-        crate::ui::widgets::compact_field_refusal(ui, rect.left() + NAME_LEFT, 6.0, reason);
+        crate::ui::widgets::compact_field_refusal(
+            ui,
+            rect.left() + REFUSAL_INSET,
+            REFUSAL_INSET,
+            reason,
+        );
     }
     let entered = ui.input(|input| input.key_pressed(Key::Enter));
     if ui.input(|input| input.key_pressed(Key::Escape)) {

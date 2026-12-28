@@ -182,8 +182,8 @@ pub fn compact_mono_input_with_unit(
 
 /// The line under a compact field that refused what was typed, in a popover
 /// or a table-like section rather than a form's rows: the problem's mark,
-/// then `reason`, from `left`, the field's left edge, to the room's right
-/// edge less `right_inset`, in the problem's colour at the small size. A
+/// then `reason`, from `left`, where the row's own words start, to the room's
+/// right edge less `right_inset`, in the problem's colour at the small size. A
 /// reason longer than that wraps under itself, so all of it is read. The
 /// field itself is ringed in the same colour by its owner.
 pub fn compact_field_refusal(ui: &mut Ui, left: f32, right_inset: f32, reason: &str) {
