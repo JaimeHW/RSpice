@@ -722,6 +722,8 @@ define_messages! {
     NetlistInsideControl => "in a .control block",
     NetlistInsideString => "inside a string",
     NetlistInsideExpression => "inside an expression",
+    NetlistInsideLongerName => "inside a longer name",
+    NetlistAsPlainWord => "as a plain word",
     NetlistRenameStep => "the rename of {old} to {new}",
     NetlistRenamed => "Renamed {old} to {new} in {places} in {files}.",
     NetlistReplaceNoDeck => "No deck is open; nothing was changed.",

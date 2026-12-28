@@ -184,6 +184,66 @@ fn a_rename_refuses_a_name_written_inside_a_string_and_names_its_line() {
     );
 }
 
+/// The rename of the word at the caret, with its new name typed.
+fn renamed_to(harness: &mut SourceHarness, after: &str, word: &str, new_name: &str) -> DeckRename {
+    caret_on(harness, after, word);
+    let mut rename = DeckRename::at_caret(
+        &harness.model,
+        &mut harness.state.netlist,
+        harness.wb.messages(),
+    )
+    .expect("the name can be renamed");
+    rename.replacement = new_name.to_owned();
+    rename
+}
+
+#[test]
+fn a_rename_moves_the_cards_that_sweep_print_and_start_the_name() {
+    let root = format!(
+        "amp_tb\n{INCLUDE_INCLUDE}.param rload=1k\nVdd in 0 1\nR1 in out 1k\nR2 out 0 {{rload}}\n\
+         .step param rload list 1k 2k 5k\n.ic v(out)=0\n.nodeset out=0\n.noise v(out) Vdd dec 5 1 1k\n\
+         .print ac vdb(out)\n.save out\n.meas ac out max vm(out)\n.end\n"
+    );
+    let mut harness = deck(&root, "* models\n");
+
+    let mut rename = renamed_to(&mut harness, ".param", "rload", "rl");
+    commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)
+        .expect("the parameter is renamed");
+    let swept = root.replace("rload", "rl");
+    assert_eq!(file_text(&harness, None), swept);
+
+    let mut rename = renamed_to(&mut harness, "R2 ", "out", "vo");
+    commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)
+        .expect("the node is renamed");
+    assert_eq!(
+        file_text(&harness, None),
+        swept
+            .replace("out", "vo")
+            // The measurement has a name of its own.
+            .replace(".meas ac vo max", ".meas ac out max")
+    );
+}
+
+#[test]
+fn a_rename_refuses_a_name_it_cannot_follow_on_a_card_and_names_its_line() {
+    let root = format!(
+        "amp_tb\n{INCLUDE_INCLUDE}.param tstop=1u\n.subckt cell a b\nR1 a mid 1k\nR2 mid b 1k\n\
+         .ends cell\nV1 in 0 1\nX1 in 0 cell\n.tran 1n tstop\n.print tran v(x1.mid)\n.end\n"
+    );
+    let mut harness = deck(&root, "* models\n");
+    for (after, word, line, inside) in [
+        (".param", "tstop", "line 10", "as a plain word"),
+        ("R1 a", "mid", "line 11", "inside a longer name"),
+    ] {
+        let mut rename = renamed_to(&mut harness, after, word, "other");
+        let refusal = rename.plan().clone().expect_err("it refuses");
+        assert!(
+            refusal.contains(line) && refusal.contains(inside),
+            "{refusal}"
+        );
+    }
+}
+
 #[test]
 fn a_rename_to_a_name_a_reader_already_sees_is_refused() {
     let root = format!(

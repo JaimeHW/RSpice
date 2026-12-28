@@ -6,15 +6,18 @@
 //! the index binds to another definition of the same name is not one of
 //! them. A rename refuses, and says where and why, rather than leave the
 //! deck reading something else: a read of the name the index cannot bind
-//! (inside a string, an expression it does not read, a `.control` block),
-//! a file not open beside the deck, or a new name a reader of the old one
-//! would already see.
+//! (inside a string, an expression it does not read, a `.control` block, a
+//! longer name such as `x1.mid`, or bare on a card), a file not open beside
+//! the deck, or a new name a reader of the old one would already see.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use rspice_core::netlist::{DeckCardKind, DeckIndex, DeckNameAt, DeckSymbolKind, DeckTokenKind};
+use rspice_core::netlist::{
+    DeckCard, DeckCardKind, DeckIndex, DeckNameAt, DeckSymbolKind, DeckToken, DeckTokenKind,
+    OutputAnalysisKind,
+};
 
 use super::language::{NetlistProjectIndex, project_index_now};
 use super::{
@@ -462,7 +465,6 @@ fn plan(
     messages: MessageCatalog,
     writable: impl Fn(&str) -> bool,
 ) -> Result<RenamePlan, String> {
-    let deck = caret.index.deck();
     let old = caret.written.as_str();
     let where_ = |file: usize, byte: usize| {
         let text = caret.texts.get(file).map_or("", String::as_str);
@@ -517,7 +519,7 @@ fn plan(
             ));
         }
     }
-    if let Some((file, byte, inside)) = unbound_read(deck, &caret.texts, old, &places) {
+    if let Some((file, byte, inside)) = unbound_read(caret, &places) {
         return Err(messages.format(
             MessageId::NetlistRenameUnbound,
             &[
@@ -600,15 +602,21 @@ fn collision(
     }
 }
 
-/// A read of `name` the index binds to nothing it knows, outside `places`:
-/// inside a string, an expression it does not read, or a `.control` block.
-/// Its file, byte, and where it is, in words.
-fn unbound_read(
-    deck: &DeckIndex,
-    texts: &[String],
-    name: &str,
-    places: &[DeckPlace],
-) -> Option<(usize, usize, MessageId)> {
+/// A read of the name `caret` names that the index binds to nothing it knows,
+/// outside `places`: inside a string, an expression it does not read, a
+/// `.control` block or a longer name, or bare on a card. Its file, byte, and
+/// where it is, in words.
+fn unbound_read(caret: &NameAtCaret, places: &[DeckPlace]) -> Option<(usize, usize, MessageId)> {
+    let deck = caret.index.deck();
+    let texts = &caret.texts;
+    let name = caret.written.as_str();
+    let (kind, scope) = match &caret.name {
+        DeckName::Node { scope, .. } => (None, *scope),
+        DeckName::Symbol(symbol) => {
+            let symbol = deck.symbol(*symbol)?;
+            (Some(symbol.kind()), symbol.scope())
+        }
+    };
     // A word starts at `byte`, so a name the index knows covers it when one
     // is written over it at all.
     let known = |file: usize, byte: usize| {
@@ -636,28 +644,180 @@ fn unbound_read(
                 }
             }
             _ => {
-                for token in card.tokens() {
-                    // A string is text, whatever reads it: a word in it may
-                    // be the name or only look like it.
-                    let (inside, bound_counts) = match token.kind {
-                        DeckTokenKind::String => (MessageId::NetlistInsideString, false),
-                        DeckTokenKind::Expression => (MessageId::NetlistInsideExpression, true),
-                        _ => continue,
-                    };
+                let tokens = card.tokens();
+                for (at, token) in tokens.iter().enumerate() {
                     let Some(written) = text.get(token.span.clone()) else {
                         continue;
                     };
-                    if let Some(at) = words(written, name)
-                        .map(|at| token.span.start + at)
-                        .find(|byte| !bound_counts || !known(file, *byte))
-                    {
-                        return Some((file, at, inside));
+                    let start = token.span.start;
+                    // A string is text, whatever reads it: a word in it may
+                    // be the name or only look like it.
+                    let found = match token.kind {
+                        DeckTokenKind::String => words(written, name)
+                            .next()
+                            .map(|at| (at, MessageId::NetlistInsideString)),
+                        DeckTokenKind::Expression => words(written, name)
+                            .find(|at| !known(file, start + at))
+                            .map(|at| (at, MessageId::NetlistInsideExpression)),
+                        DeckTokenKind::Name => {
+                            let bound = known(file, start);
+                            let in_places = places
+                                .iter()
+                                .any(|place| place.file == file && place.span.start == start);
+                            let read =
+                                matches!(deck.name_at(file, start), Some(DeckNameAt::Reference(_)));
+                            (written.eq_ignore_ascii_case(name)
+                                && (names_two_things(deck, kind, name, &card, in_places, read)
+                                    || !bound
+                                        && may_name(deck, kind, name, text, &card, &tokens, at)))
+                            .then_some((0, MessageId::NetlistAsPlainWord))
+                        }
+                        _ => None,
+                    };
+                    let found = found.or_else(|| {
+                        matches!(token.kind, DeckTokenKind::Name | DeckTokenKind::Expression)
+                            .then(|| {
+                                longer_names(written, name).find(|(_, path)| {
+                                    scope_through(deck, path, card.scope()) == Some(scope)
+                                        || kind == Some(DeckSymbolKind::Model)
+                                            && path.eq_ignore_ascii_case("ako")
+                                })
+                            })
+                            .flatten()
+                            .map(|(at, _)| (at, MessageId::NetlistInsideLongerName))
+                    });
+                    if let Some((at, inside)) = found {
+                        return Some((file, start + at, inside));
                     }
                 }
             }
         }
     }
     None
+}
+
+/// Whether the word `tokens[at]` of `card`, written as the name `name` of
+/// something of `kind` (a node for `None`) and bound to nothing the index
+/// knows, may name it: it is no word of the card's own, and no device has
+/// the name.
+fn may_name(
+    deck: &DeckIndex,
+    kind: Option<DeckSymbolKind>,
+    name: &str,
+    text: &str,
+    card: &DeckCard<'_>,
+    tokens: &[DeckToken],
+    at: usize,
+) -> bool {
+    let next = tokens.get(at + 1);
+    let called = next.is_some_and(|next| text.get(next.span.clone()) == Some("("));
+    let assigned = card.kind() != DeckCardKind::Conditional
+        && next.is_some_and(|next| next.kind == DeckTokenKind::Equals);
+    let form_fits = match kind {
+        Some(DeckSymbolKind::Function) => called,
+        None | Some(DeckSymbolKind::Parameter) => !called,
+        Some(_) => true,
+    };
+    let of_the_card = match card.kind() {
+        DeckCardKind::Option | DeckCardKind::LibrarySection | DeckCardKind::EndLibrarySection => {
+            true
+        }
+        // `.model nch nmos`: the type.
+        DeckCardKind::Model => at == 2,
+        // `.meas tran peak max v(out)`: the measurement's own name.
+        DeckCardKind::Measurement => {
+            let after_an_analysis = tokens
+                .get(1)
+                .and_then(|token| text.get(token.span.clone()))
+                .is_some_and(|word| OutputAnalysisKind::from_keyword(word).is_some());
+            at <= 1 + usize::from(after_an_analysis)
+        }
+        // `.func gain(x) {x*2}`: the formals.
+        DeckCardKind::Function => !tokens[..at]
+            .iter()
+            .any(|token| text.get(token.span.clone()) == Some(")")),
+        _ => false,
+    };
+    form_fits
+        && !assigned
+        && !of_the_card
+        && !CARD_WORDS
+            .iter()
+            .any(|word| word.eq_ignore_ascii_case(name))
+        && deck
+            .resolve(DeckSymbolKind::Instance, name, card.scope())
+            .is_none()
+}
+
+/// The words a card reads as its own where a name could stand.
+const CARD_WORDS: &[&str] = &[
+    "ac", "all", "am", "avg", "cross", "cur", "data", "dc", "dec", "deriv", "exp", "fall", "find",
+    "freq", "from", "integ", "laplace", "lin", "list", "max", "min", "model", "noise", "oct",
+    "off", "on", "op", "param", "params", "pol", "poly", "pp", "pulse", "pwl", "pz", "rise", "rms",
+    "sffm", "sin", "sp", "startup", "steady", "table", "targ", "temp", "to", "tran", "trig", "uic",
+    "value", "vol", "when", "zer",
+];
+
+/// Whether an output card lists the name bare and the deck has both a node
+/// and a parameter of it: the simulator prints the node, and the index binds
+/// the parameter. `in_places` and `read` say whether the word is one of the
+/// name's places and whether the index binds it as a read.
+fn names_two_things(
+    deck: &DeckIndex,
+    kind: Option<DeckSymbolKind>,
+    name: &str,
+    card: &DeckCard<'_>,
+    in_places: bool,
+    read: bool,
+) -> bool {
+    card.kind() == DeckCardKind::Output
+        && match kind {
+            None => {
+                !in_places
+                    && read
+                    && deck
+                        .resolve(DeckSymbolKind::Parameter, name, card.scope())
+                        .is_some()
+            }
+            Some(DeckSymbolKind::Parameter) => {
+                in_places
+                    && deck
+                        .nodes()
+                        .any(|node| node.name().eq_ignore_ascii_case(name))
+            }
+            Some(_) => false,
+        }
+}
+
+/// The scope the instances `path` names one inside the other (`x1.x2`) open,
+/// as a card in `scope` sees them.
+fn scope_through(deck: &DeckIndex, path: &str, scope: usize) -> Option<usize> {
+    path.split(['.', ':']).try_fold(scope, |scope, instance| {
+        let instance = deck.resolve(DeckSymbolKind::Instance, instance, scope)?;
+        let of = deck.symbol(instance)?.target()?;
+        deck.symbol(of)?.opens()
+    })
+}
+
+/// Each longer name in `text` that ends in `name`, as `x1.mid` ends in
+/// `mid`: the byte `name` starts at, and what is written before it.
+fn longer_names<'a>(text: &'a str, name: &str) -> impl Iterator<Item = (usize, &'a str)> {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | ':' | '#');
+    let ends = text
+        .to_ascii_lowercase()
+        .match_indices(&name.to_ascii_lowercase())
+        .map(|(at, found)| (at, at + found.len()))
+        .collect::<Vec<_>>();
+    ends.into_iter().filter_map(move |(at, end)| {
+        let before = text[..at].strip_suffix(['.', ':'])?;
+        if text[end..].starts_with(part) {
+            return None;
+        }
+        let path = before.rfind(|c: char| !part(c)).map_or(0, |last| {
+            last + before[last..].chars().next().map_or(1, char::len_utf8)
+        });
+        (path < before.len()).then(|| (at, &before[path..]))
+    })
 }
 
 /// The bytes of `text` each whole-word `name` starts at, ignoring case. A
