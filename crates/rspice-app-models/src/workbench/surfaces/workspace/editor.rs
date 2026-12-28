@@ -1022,7 +1022,12 @@ fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], sub
         && let Some(row) = named(&open.parameter)
     {
         let text = edit.text.to_string();
-        let changed = set_parameter(&text, &rows[row], &deck_number_spelling(&open.typed));
+        let changed = set_parameter(
+            &text,
+            subcircuit,
+            &rows[row],
+            &deck_number_spelling(&open.typed),
+        );
         if changed != text {
             edit.replace_text(changed);
         }
@@ -1141,9 +1146,15 @@ fn report(edit: &ModelEdit, read: &WrittenDefinition) -> (String, Option<Problem
     }
 }
 
-/// `text` with `parameter` set to `value`: where the card writes it, in
-/// place; where it does not, added to the card's last line.
-pub(super) fn set_parameter(text: &str, parameter: &ParameterRow, value: &str) -> String {
+/// `text`, a card or a subcircuit when `subcircuit`, with `parameter` set to
+/// `value`: where the card writes it, in place; where it does not, added at
+/// the end of the card itself, before any comment.
+pub(super) fn set_parameter(
+    text: &str,
+    subcircuit: bool,
+    parameter: &ParameterRow,
+    value: &str,
+) -> String {
     if let Some(written) = &parameter.written {
         let (Some(before), Some(after)) =
             (text.get(..written.span.start), text.get(written.span.end..))
@@ -1156,23 +1167,13 @@ pub(super) fn set_parameter(text: &str, parameter: &ParameterRow, value: &str) -
             format!("{before}{}={value}{after}", written.name)
         };
     }
-    let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
-    if value.is_empty() {
+    let (before, after) = text.split_at(card::written_definition(text, subcircuit).end);
+    if value.is_empty() || before.is_empty() {
         return text.to_owned();
     }
-    let Some(last) = lines.last_mut() else {
-        return text.to_owned();
-    };
-    let addition = format!("{}={value}", parameter.name);
-    match last.rfind(')') {
-        Some(close) => {
-            let before = last[..close].trim_end();
-            let gap = if before.ends_with('(') { "" } else { " " };
-            *last = format!("{before}{gap}{addition}{}", &last[close..]);
-        }
-        None => last.push_str(&format!(" {addition}")),
-    }
-    lines.join("\n")
+    let before = before.trim_end();
+    let gap = if before.ends_with('(') { "" } else { " " };
+    format!("{before}{gap}{}={value}{after}", parameter.name)
 }
 
 /// One line of a part's text, coloured: its dot word, its parameters'
@@ -1237,4 +1238,58 @@ pub(crate) fn card_job(line: &str, font: FontId, c: &Palette) -> LayoutJob {
         put(&mut job, "", c.text);
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn set(text: &str, name: &str, value: &str) -> String {
+        let read = card::written_definition(text, false);
+        let rows = card::parameter_rows(&read, false);
+        let row = rows.iter().find(|row| row.name == name).expect(name);
+        set_parameter(text, false, row, value)
+    }
+
+    #[test]
+    fn a_parameter_the_card_leaves_out_is_added_to_the_card_and_not_to_a_comment() {
+        for (text, now) in [
+            (
+                ".model D1 D(IS=1n) ; fast diode (new)",
+                ".model D1 D(IS=1n RS=5) ; fast diode (new)",
+            ),
+            (
+                ".model D1 D IS=1n ; fast diode",
+                ".model D1 D IS=1n RS=5 ; fast diode",
+            ),
+            (
+                ".model D1 D(IS=1n)\n* a note (of mine)\n",
+                ".model D1 D(IS=1n RS=5)\n* a note (of mine)\n",
+            ),
+            (".model D1 D IS={a*(b+1)}", ".model D1 D IS={a*(b+1)} RS=5"),
+            (".model D1 D()", ".model D1 D(RS=5)"),
+        ] {
+            assert_eq!(set(text, "RS", "5"), now);
+            let read = card::written_definition(now, false);
+            assert!(read.parameters.iter().any(|written| written.name == "RS"));
+        }
+    }
+
+    #[test]
+    fn a_parameter_is_changed_where_the_card_writes_it() {
+        let text = "* note\n.model X VDMOS(pchan Vto={-2 *\n+ k} Rds = 1meg)\n";
+        assert_eq!(
+            set(".model Q NPN(BF 20 IS=1f)", "BF", "30"),
+            ".model Q NPN(BF=30 IS=1f)"
+        );
+        assert_eq!(set(text, "PCHAN", "0"), text.replace("pchan", "pchan=0"));
+        assert_eq!(
+            set(text, "RDS", "2meg"),
+            text.replace("Rds = 1meg", "Rds=2meg")
+        );
+        assert_eq!(
+            set(text, "VTO", "-3"),
+            "* note\n.model X VDMOS(pchan Vto=-3 Rds = 1meg)\n"
+        );
+    }
 }

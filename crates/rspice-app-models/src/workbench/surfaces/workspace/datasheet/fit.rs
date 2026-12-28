@@ -644,7 +644,7 @@ impl FitView {
         if ticked.is_empty() {
             return Some("Tick the parameters Fit may change in the list beside it.".to_owned());
         }
-        let (marked, parameters) = marked(text, ticked);
+        let (marked, parameters) = marked(text, edit.subcircuit, ticked);
         let model = match make(&marked) {
             Ok(model) => model,
             Err(why) => return Some(format!("Fit could not measure the model. {why}")),
@@ -748,7 +748,7 @@ impl FitView {
             return;
         }
         let names = candidates.iter().map(|(row, _)| row.name.clone()).collect();
-        let (marked, parameters) = marked(text, &candidates);
+        let (marked, parameters) = marked(text, card.subcircuit, &candidates);
         let Ok(model) = make(&marked) else {
             return;
         };
@@ -842,7 +842,11 @@ fn number(text: &str) -> Option<f64> {
 /// parameters as a fit is asked of them. The written ones are set from the
 /// last back, so none moves another; those the card leaves out are added
 /// after them.
-fn marked(text: &str, ticked: &[(&ParameterRow, f64)]) -> (String, Vec<FitParameter>) {
+fn marked(
+    text: &str,
+    subcircuit: bool,
+    ticked: &[(&ParameterRow, f64)],
+) -> (String, Vec<FitParameter>) {
     let mut order = (0..ticked.len()).collect::<Vec<_>>();
     order.sort_by_key(|at| {
         std::cmp::Reverse(
@@ -855,7 +859,7 @@ fn marked(text: &str, ticked: &[(&ParameterRow, f64)]) -> (String, Vec<FitParame
     });
     let mut marked = text.to_owned();
     for at in order {
-        marked = set_parameter(&marked, ticked[at].0, &marker(at));
+        marked = set_parameter(&marked, subcircuit, ticked[at].0, &marker(at));
     }
     let parameters = ticked
         .iter()
@@ -975,7 +979,7 @@ fn written_text(
     });
     let mut text = text.to_owned();
     for at in order {
-        text = set_parameter(&text, ticked[at].0, &ticked[at].1);
+        text = set_parameter(&text, subcircuit, ticked[at].0, &ticked[at].1);
     }
     text
 }
