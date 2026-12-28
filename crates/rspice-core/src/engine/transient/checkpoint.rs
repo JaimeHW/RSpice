@@ -1149,7 +1149,8 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     // v137 separates historical T sampling from the integration policy.
     // v138 integrates excess phase as a network of two states.
     // v139 binds shunt charge and numerical controls omitted by earlier images.
-    hasher.update(b"rspice-transient-resolved-config-v139\0");
+    // v140 binds HDL run inputs and keeps pre-boundary-fix event state out.
+    hasher.update(b"rspice-transient-resolved-config-v140\0");
     hash_field(&mut hasher, "diode_constants", config.diode_constants);
     hash_field(&mut hasher, "gp_constants", config.gp_constants);
     hash_field(
@@ -1159,10 +1160,24 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     );
     hash_field(&mut hasher, "classic_mos_model", config.classic_mos_model);
     hash_field(&mut hasher, "mos_noise_model", config.mos_noise_model);
+    // A process may consult a plusarg or open a file on both sides of
+    // a checkpoint. Keep the input order (first match wins) and effective
+    // file root, but leave output sinks and run bookkeeping replaceable.
+    let hdl = &config.hdl;
     hash_field(
         &mut hasher,
-        "foreign_event_tick",
-        config.hdl.foreign_event_tick,
+        "hdl_inputs",
+        (
+            &hdl.plusargs,
+            hdl.seed,
+            hdl.delay_select,
+            hdl.foreign_event_tick,
+            hdl.path_delays,
+            hdl.timing_checks,
+            hdl.run_directory.as_ref().or(hdl.deck_directory.as_ref()),
+            hdl.unrestricted_io,
+            &hdl.library_map,
+        ),
     );
     #[cfg(feature = "veriloga")]
     hash_field(

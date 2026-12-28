@@ -315,6 +315,69 @@ fn a_resumed_mixed_run_takes_the_steps_of_the_run_it_continues() {
 }
 
 #[test]
+fn checkpoint_binds_hdl_inputs_across_suspended_processes() {
+    use rspice_core::config::{HdlDelaySelect, HdlOutputCollector, HdlRunConfig};
+    use rspice_core::{NoAbort, SimulationConfig};
+    let fixture = Fixture::new("hdl_inputs");
+    let netlist = deck(
+        &fixture,
+        "sample.v",
+        r#"`timescale 1ns/1ps
+module sample(x);
+ output reg x;
+ integer first;
+ initial begin
+   first=$test$plusargs("drive");
+   x=0;
+   #10 x=(first!=$test$plusargs("drive"));
+ end
+endmodule"#,
+        "* inputs\n.hdl \"{source}\"\nX1 x sample\nR1 x 0 1k\n.end\n",
+    );
+    let engine = Engine::default();
+    let (_, saved) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 5e-9, 1e-10, &NoAbort)
+        .unwrap();
+    let saved = packed(&saved.into_checkpoint().unwrap());
+    let resume = |config| {
+        Engine::new(config).run_tran_resume_with_abort(&netlist, &saved, 15e-9, 1e-10, &NoAbort)
+    };
+    let mut config = SimulationConfig::default();
+    config.hdl.output = Some(std::sync::Arc::new(HdlOutputCollector::new()));
+    let (suffix, _) = resume(config.clone()).unwrap();
+    assert!(
+        suffix
+            .try_voltage_waveform_named("x")
+            .unwrap()
+            .iter()
+            .all(|v| v.abs() < 1e-12)
+    );
+
+    // Re-reading a changed plusarg after the delay would drive x high,
+    // a state that neither uninterrupted run can reach.
+    let changes: [fn(&mut HdlRunConfig); 7] = [
+        |hdl| hdl.plusargs.push("+drive".into()),
+        |hdl| hdl.seed ^= 1,
+        |hdl| hdl.delay_select = HdlDelaySelect::Max,
+        |hdl| hdl.path_delays = !hdl.path_delays,
+        |hdl| hdl.timing_checks = !hdl.timing_checks,
+        |hdl| hdl.run_directory = Some("other".into()),
+        |hdl| hdl.unrestricted_io = !hdl.unrestricted_io,
+    ];
+    for change in changes {
+        let mut other = config.clone();
+        change(&mut other.hdl);
+        let error = resume(other).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("different resolved simulation configuration"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn computed_event_baselines_survive_packed_checkpoint_while_selected_bit_is_high() {
     let fixture = Fixture::new("expression_resume");
     let netlist = deck(
