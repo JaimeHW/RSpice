@@ -22,7 +22,7 @@ impl Instance {
 		if !self.multiplicity.is_finite() || self.multiplicity <= 0.0 {
 			return Err(GeneratedNoiseEvaluationError::InvalidMultiplicity { value: self.multiplicity });
 		}
-		let mut prepared = [0.0; 1790];
+		let mut prepared = [0.0; 1803];
 		let produced = canonical_model_preprocess(
 			&self.params.values,
 			&self.param_given[..],
@@ -65,46 +65,46 @@ impl Instance {
 	let CQ=staged[206];let CR=staged[217];let CS=staged[228];let D0=staged[507];let D1=staged[523];
 	let D2=staged[539];let GY=staged[511];let GZ=staged[527];let Ga=staged[543];let Gb=staged[512];
 	let Gc=staged[528];let Gd=staged[544];let Me=parameters[294];let Mf=parameters[316];
-	let Mg=staged[906]!=0.0;let Mj=staged[907]!=0.0;let Ml=staged[908]!=0.0;let AA=1e-6f64;
-	let Mo=staged[914]!=0.0;let Mr=staged[915]!=0.0;let Mv=staged[935]!=0.0;let Gj=parameters[160];
-	let D=0.3333333333333333f64;let M0=staged[938];let M1=staged[942]!=0.0;let D4=staged[318];
+	let Mg=staged[919]!=0.0;let Mj=staged[920]!=0.0;let Ml=staged[921]!=0.0;let AA=1e-6f64;
+	let Mo=staged[927]!=0.0;let Mr=staged[928]!=0.0;let Mv=staged[948]!=0.0;let Gj=parameters[160];
+	let D=0.3333333333333333f64;let M0=staged[951];let M1=staged[955]!=0.0;let D4=staged[318];
 	let Ay=staged[319];let D5=staged[326];let AL=staged[327];let Gk=staged[329];let BV=staged[364];
-	let BW=staged[363];let Gl=staged[382];let M2=staged[1010]!=0.0;let M4=staged[1011]!=0.0;
-	let M5=staged[1012]!=0.0;let Ab=staged[550];let U=staged[316];let Az=staged[311];let A0=100f64;
+	let BW=staged[363];let Gl=staged[382];let M2=staged[1023]!=0.0;let M4=staged[1024]!=0.0;
+	let M5=staged[1025]!=0.0;let Ab=staged[550];let U=staged[316];let Az=staged[311];let A0=100f64;
 	let N=staged[549];let Gp=staged[305];let AH=staged[349];let AI=staged[355];
 	let Ac=0.7071067811865475f64;let D6=staged[348];let D7=staged[354];let CT=1e-5f64;
 	let Gq=staged[347];let Gr=staged[353];let CU=staged[336];let Gs=staged[324];let Gt=staged[323];
-	let Gu=staged[325];let Gv=staged[317];let Gw=staged[322];let D8=staged[1035]!=0.0;
+	let Gu=staged[325];let Gv=staged[317];let Gw=staged[322];let D8=staged[1048]!=0.0;
 	let Gx=staged[320];let D9=staged[328];let Gy=staged[369];let Gz=staged[330];let EA=staged[332];
-	let EB=staged[361];let G0=staged[372];let EC=staged[1036]!=0.0;let G1=staged[360];
+	let EB=staged[361];let G0=staged[372];let EC=staged[1049]!=0.0;let G1=staged[360];
 	let G2=staged[564];let Ad=1.25f64;let G3=staged[351];let G4=staged[357];
-	let M8=staged[1044]!=0.0;let G=230.25850929940458f64;let F=1e-100f64;let P=1e100f64;
+	let M8=staged[1057]!=0.0;let G=230.25850929940458f64;let F=1e-100f64;let P=1e100f64;
 	let ED=0.2f64;let A1=0.375f64;let G5=node_potentials[6];let G6=node_potentials[9];
-	let G7=node_potentials[10];let G8=node_potentials[7];let M9=staged[1046]!=0.0;
-	let AV=node_potentials[2];let CW=node_potentials[0];let NM=-1f64;let NO=staged[1617]!=0.0;
+	let G7=node_potentials[10];let G8=node_potentials[7];let M9=staged[1059]!=0.0;
+	let AV=node_potentials[2];let CW=node_potentials[0];let NM=-1f64;let NO=staged[1630]!=0.0;
 	let HH=staged[314];let CX=460.51701859880916f64;let AM=0.16666666666666666f64;let A3=8f64;
 	let AF=12f64;let A4=0.25f64;let Af=1e-40f64;let Hw=staged[321];let Bh=staged[331];
-	let Pc=staged[571]!=0.0;let Pd=staged[1622];let JG=staged[359];let P8=staged[1626]!=0.0;
-	let BE=staged[362];let QY=staged[1628]!=0.0;let Qy=staged[1629]!=0.0;let Rr=staged[1631]!=0.0;
-	let Ru=staged[1634]!=0.0;let Jp=staged[387];let Jq=staged[391];let SB=staged[1636]!=0.0;
+	let Pc=staged[571]!=0.0;let Pd=staged[1635];let JG=staged[359];let P8=staged[1639]!=0.0;
+	let BE=staged[362];let QY=staged[1641]!=0.0;let Qy=staged[1642]!=0.0;let Rr=staged[1644]!=0.0;
+	let Ru=staged[1647]!=0.0;let Jp=staged[387];let Jq=staged[391];let SB=staged[1649]!=0.0;
 	let Jr=staged[394];let Js=staged[396];let Jt=staged[399];let Ju=staged[403];
-	let Sd=staged[1637]!=0.0;let Jv=staged[406];let Jw=staged[408];let Sp=staged[1652]!=0.0;
-	let Sq=staged[1651]!=0.0;let Jx=staged[437];let J2=staged[442];let S9=staged[1656];
-	let J4=staged[1657]!=0.0;let TG=staged[1658]!=0.0;let TH=staged[1659]!=0.0;
-	let TZ=staged[1660]!=0.0;let Ta=staged[1661]!=0.0;let Tm=staged[1662]!=0.0;
-	let T0=staged[1654]!=0.0;let T2=staged[1666];let KI=staged[1667]!=0.0;let T9=staged[1668]!=0.0;
-	let UA=staged[1669]!=0.0;let US=staged[1670]!=0.0;let UT=staged[1671]!=0.0;
-	let Uf=staged[1672]!=0.0;let Ut=staged[1664]!=0.0;let Uv=staged[1676];let Ka=staged[1677]!=0.0;
-	let U2=staged[1678]!=0.0;let U3=staged[1679]!=0.0;let VL=staged[1680]!=0.0;
-	let VM=staged[1681]!=0.0;let VY=staged[1682]!=0.0;let Vq=staged[1685]!=0.0;
-	let Vr=staged[1684]!=0.0;let Ks=staged[494];let Kx=staged[498];let WA=staged[1689];
-	let Kz=staged[1690]!=0.0;let WH=staged[1691]!=0.0;let WI=staged[1692]!=0.0;
-	let Wa=staged[1693]!=0.0;let Wb=staged[1694]!=0.0;let Wn=staged[1695]!=0.0;
-	let W1=staged[1687]!=0.0;let W3=staged[1699];let LH=staged[1700]!=0.0;let XA=staged[1701]!=0.0;
-	let XB=staged[1702]!=0.0;let XT=staged[1703]!=0.0;let XU=staged[1704]!=0.0;
-	let Xg=staged[1705]!=0.0;let Xu=staged[1697]!=0.0;let Xw=staged[1708];let LZ=staged[1709]!=0.0;
-	let X3=staged[1710]!=0.0;let X8=staged[1711]!=0.0;let YT=staged[1712]!=0.0;
-	let YU=staged[1713]!=0.0;let Yg=staged[1714]!=0.0;let Lu=1e-20f64;
+	let Sd=staged[1650]!=0.0;let Jv=staged[406];let Jw=staged[408];let Sp=staged[1665]!=0.0;
+	let Sq=staged[1664]!=0.0;let Jx=staged[437];let J2=staged[442];let S9=staged[1669];
+	let J4=staged[1670]!=0.0;let TG=staged[1671]!=0.0;let TH=staged[1672]!=0.0;
+	let TZ=staged[1673]!=0.0;let Ta=staged[1674]!=0.0;let Tm=staged[1675]!=0.0;
+	let T0=staged[1667]!=0.0;let T2=staged[1679];let KI=staged[1680]!=0.0;let T9=staged[1681]!=0.0;
+	let UA=staged[1682]!=0.0;let US=staged[1683]!=0.0;let UT=staged[1684]!=0.0;
+	let Uf=staged[1685]!=0.0;let Ut=staged[1677]!=0.0;let Uv=staged[1689];let Ka=staged[1690]!=0.0;
+	let U2=staged[1691]!=0.0;let U3=staged[1692]!=0.0;let VL=staged[1693]!=0.0;
+	let VM=staged[1694]!=0.0;let VY=staged[1695]!=0.0;let Vq=staged[1698]!=0.0;
+	let Vr=staged[1697]!=0.0;let Ks=staged[494];let Kx=staged[498];let WA=staged[1702];
+	let Kz=staged[1703]!=0.0;let WH=staged[1704]!=0.0;let WI=staged[1705]!=0.0;
+	let Wa=staged[1706]!=0.0;let Wb=staged[1707]!=0.0;let Wn=staged[1708]!=0.0;
+	let W1=staged[1700]!=0.0;let W3=staged[1712];let LH=staged[1713]!=0.0;let XA=staged[1714]!=0.0;
+	let XB=staged[1715]!=0.0;let XT=staged[1716]!=0.0;let XU=staged[1717]!=0.0;
+	let Xg=staged[1718]!=0.0;let Xu=staged[1710]!=0.0;let Xw=staged[1721];let LZ=staged[1722]!=0.0;
+	let X3=staged[1723]!=0.0;let X8=staged[1724]!=0.0;let YT=staged[1725]!=0.0;
+	let YU=staged[1726]!=0.0;let Yg=staged[1727]!=0.0;let Lu=1e-20f64;
 	let Mh=if Mg{
 	Mf
 	}else{

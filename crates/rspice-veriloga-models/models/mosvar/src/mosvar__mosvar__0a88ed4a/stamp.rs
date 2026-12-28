@@ -197,11 +197,11 @@ pub(super) fn canonical_temperature_preprocess(
     thermal_voltage_per_kelvin: f64,
 ) -> [f64; 69] {
 	let Y=staged[0];let Z=100f64;let B=1f64;let D=1e-3f64;let Aj=0.7071067811865475f64;
-	let Ao=460.51701859880916f64;let AF=0.5f64;let BW=parameters[16];let Aq=parameters[0];
+	let Ao=460.51701859880916f64;let AF=0.5f64;let BX=parameters[16];let Aq=parameters[0];
 	let Ar=parameters[1];let A=0f64;let I=1e3f64;let Ax=20f64;let Ay=parameters[49];
-	let A1=parameters[17];let Bu=staged[95]!=0.0;let Bv=true;let Bw=true;let Bz=true;let B0=true;
+	let A1=parameters[17];let Bv=staged[95]!=0.0;let Bw=true;let Bx=true;let B0=true;let B1=true;
 	let A6=staged[70]!=0.0;let A9=parameters[18];let BA=staged[73]!=0.0;let BC=parameters[64];
-	let CA=true;let BH=parameters[59];let CD=false;
+	let CB=true;let BH=parameters[59];let CE=false;
 	let mut oAK=false;
 	let mut oAL=false;
 	let mut oAM=false;
@@ -240,102 +240,103 @@ pub(super) fn canonical_temperature_preprocess(
 	let BQ=parameters[38]*G.va_powf(parameters[45]);let BR=parameters[39]*G.va_powf(parameters[46]);
 	let AA=parameters[40]*Ae.va_powf(parameters[47]);
 	let C=1.179f64-(E*(9.025e-5f64+(E*3.05e-7f64)));
-	let Ah=(if !(((((1.045f64+(4.5e-4f64*E))*((0.523f64+(0.0014f64*E))-(1.48e-6f64*Ad)))*Ad)/9e4f64)).is_nan()&&(((((1.045f64+(4.5e-4f64*E))*((0.523f64+(0.0014f64*E))-(1.48e-6f64*Ad)))*Ad)/9e4f64)>=D||(D).is_nan()){((((1.045f64+(4.5e-4f64*E))*((0.523f64+(0.0014f64*E))-(1.48e-6f64*Ad)))*Ad)/9e4f64)}else{D}).sqrt();
-	let O=B/((2.5e25f64*Ah)*Ah.sqrt());let P=2f64*F;let BS=C+(P*(parameters[24]*O).va_ln());
-	let BT=C+(6f64*F);let Q=K.sqrt();let L=staged[1]*Q;let AB=L*L;let Ai=B/AB;let R=B+(L*Aj);
-	let Ak=B/R;let Al=1e-5f64*R;let M=(C+(P*(parameters[29]*O).va_ln()))*K;let H=staged[2]*Q;
-	let Am=H*H;let AC=B+(H*Aj);let An=1e-5f64*AC;let AD=M<Ao;
+	let BS=if !(((((1.045f64+(4.5e-4f64*E))*((0.523f64+(0.0014f64*E))-(1.48e-6f64*Ad)))*Ad)/9e4f64)).is_nan()&&(((((1.045f64+(4.5e-4f64*E))*((0.523f64+(0.0014f64*E))-(1.48e-6f64*Ad)))*Ad)/9e4f64)>=D||(D).is_nan()){((((1.045f64+(4.5e-4f64*E))*((0.523f64+(0.0014f64*E))-(1.48e-6f64*Ad)))*Ad)/9e4f64)}else{D};
+	let Ah=BS.sqrt();let O=B/((2.5e25f64*Ah)*Ah.sqrt());let P=2f64*F;
+	let BT=C+(P*(parameters[24]*O).va_ln());let BU=C+(6f64*F);let Q=K.sqrt();let L=staged[1]*Q;
+	let AB=L*L;let Ai=B/AB;let R=B+(L*Aj);let Ak=B/R;let Al=1e-5f64*R;
+	let M=(C+(P*(parameters[29]*O).va_ln()))*K;let H=staged[2]*Q;let Am=H*H;let AC=B+(H*Aj);
+	let An=1e-5f64*AC;let AD=M<Ao;
 	let Ap=if AD{
-	let BU=(-M).va_exp();
-	BU
-	}else{
-	let AE=M-Ao;let BV=1e-200f64/(B+(AE*(B+((AF*AE)*(B+(AE*0.3333333333333333f64))))));
+	let BV=(-M).va_exp();
 	BV
+	}else{
+	let AE=M-Ao;let BW=1e-200f64/(B+(AE*(B+((AF*AE)*(B+(AE*0.3333333333333333f64))))));
+	BW
 	};
 	let As;
 	let At;
 	let Au;
 	let Av;
 	let Aw;
-	if BW!=0.0{
+	if BX!=0.0{
 	let AG=(BO*Aq)/staged[3];let AH=BP/staged[4];let AI=BQ/staged[5];let AJ=(BR*Ar)/staged[6];
 	let AK=AG>D;
 	oAK=AK;
-	let BX;
+	let BY;
 	if AK{
 	let AL=AG<I;
 	oAL=AL;
-	let BY=if AL{
+	let BZ=if AL{
 	AG
 	}else{
 	I
 	};
-	BX=BY;
+	BY=BZ;
 	}else{
-	BX=D;
+	BY=D;
 	}
 	let AM=AH>D;
 	oAM=AM;
-	let BZ;
+	let Ba;
 	if AM{
 	let AN=AH<Z;
 	oAN=AN;
-	let Ba=if AN{
+	let Bb=if AN{
 	AH
 	}else{
 	Z
 	};
-	BZ=Ba;
+	Ba=Bb;
 	}else{
-	BZ=D;
+	Ba=D;
 	}
 	let AO=AI>D;
 	oAO=AO;
-	let Bb;
+	let Bc;
 	if AO{
 	let AP=AI<I;
 	oAP=AP;
-	let Bc=if AP{
+	let Bd=if AP{
 	AI
 	}else{
 	I
 	};
-	Bb=Bc;
+	Bc=Bd;
 	}else{
-	Bb=D;
+	Bc=D;
 	}
 	let AQ=AJ>D;
 	oAQ=AQ;
-	let Bd;
+	let Be;
 	if AQ{
 	let AR=AJ<I;
 	oAR=AR;
-	let Be=if AR{
+	let Bf=if AR{
 	AJ
 	}else{
 	I
 	};
-	Bd=Be;
+	Be=Bf;
 	}else{
-	Bd=D;
+	Be=D;
 	}
 	let AS=AA>D;
 	oAS=AS;
-	let Bf;
+	let Bg;
 	if AS{
 	let AT=AA<Ax;
 	oAT=AT;
-	let Bl=if AT{
+	let Bm=if AT{
 	AA
 	}else{
 	Ax
 	};
-	Bf=Bl;
+	Bg=Bm;
 	}else{
-	Bf=D;
+	Bg=D;
 	}
-	let Bg=B/BX;let Bh=B/BZ;let Bi=B/Bb;let Bj=B/Bd;let Bk=((12f64*Bf)*Aq)/Ar;
-	As=Bg;At=Bh;Au=Bi;Av=Bj;Aw=Bk;
+	let Bh=B/BY;let Bi=B/Ba;let Bj=B/Bc;let Bk=B/Be;let Bl=((12f64*Bg)*Aq)/Ar;
+	As=Bh;At=Bi;Au=Bj;Av=Bk;Aw=Bl;
 	}else{
 	As=A;At=A;Au=A;Av=A;Aw=A;
 	}
@@ -348,34 +349,34 @@ pub(super) fn canonical_temperature_preprocess(
 	let AU;
 	let V;
 	if Ay!=0.0{
-	let S=Ae.va_powf(parameters[52]);let Bm=staged[9]*S;let Bn=staged[10]*S;let Bo=staged[11]*S;
-	let Bp=staged[12]*S;
-	let Bq=AF*((A1*BS)+C);let Br=AF*((A1*BT)+C);let Bs=parameters[57]*F;let Bt=parameters[62]*F;
-	N=Bn;J=Bp;Az=Bt;T=Br;U=Bq;A0=Bs;AU=Bm;V=Bo;
+	let S=Ae.va_powf(parameters[52]);let Bn=staged[9]*S;let Bo=staged[10]*S;let Bp=staged[11]*S;
+	let Bq=staged[12]*S;
+	let Br=AF*((A1*BT)+C);let Bs=AF*((A1*BU)+C);let Bt=parameters[57]*F;let Bu=parameters[62]*F;
+	N=Bo;J=Bq;Az=Bu;T=Bs;U=Br;A0=Bt;AU=Bn;V=Bp;
 	}else{
 	N=A;J=A;Az=A;T=A;U=A;A0=A;AU=A;V=A;
 	}
 	let A2=1.25f64+(H*0.7324648775608221f64);
 	let A3=G.sqrt();
 	let AW;
-	let Bx;
 	let By;
-	if Bu{
-	AW=A;Bx=Bv;By=Bw;
+	let Bz;
+	if Bv{
+	AW=A;By=Bw;Bz=Bx;
 	}else{
 	let AV=N>A;
 	oAV=AV;
-	let B2;
 	let B3;
 	let B4;
+	let B5;
 	if AV{
-	B2=B;B3=Bz;B4=B0;
+	B3=B;B4=B0;B5=B1;
 	}else{
-	let B1=!((!((J>A))));let A4=J!=A;
-	B2=(B1 as u8 as f64);B3=A4;B4=A4;
+	let B2=!((!((J>A))));let A4=J!=A;
+	B3=(B2 as u8 as f64);B4=A4;B5=A4;
 	}
-	let B5=!((!(B2!=0.0)));let A5=N!=A;let B6=A5&&B3;let B7=A5&&B4;
-	AW=(B5 as u8 as f64);Bx=B6;By=B7;
+	let B6=!((!(B3!=0.0)));let A5=N!=A;let B7=A5&&B4;let B8=A5&&B5;
+	AW=(B6 as u8 as f64);By=B7;Bz=B8;
 	}
 	if AW!=0.0{
 	let A7=A6||(A6||(!(K!=0.0)));
@@ -389,8 +390,8 @@ pub(super) fn canonical_temperature_preprocess(
 	let AX=if W{
 	B
 	}else{
-	let B8=!((!((J>A))));
-	(B8 as u8 as f64)
+	let B9=!((!((J>A))));
+	(B9 as u8 as f64)
 	};
 	oAX=AX;
 	if AX!=0.0{
@@ -399,16 +400,16 @@ pub(super) fn canonical_temperature_preprocess(
 	let AZ=if AY{
 	A
 	}else{
-	let B9=!((!((J>A))));
-	(B9 as u8 as f64)
+	let CA=!((!((J>A))));
+	(CA as u8 as f64)
 	};
 	oAZ=AZ;
 	if AZ!=0.0{
-	let BB=BA&&Bx;
+	let BB=BA&&By;
 	oBB=BB;
 	let BD=BC<A;
 	oBD=BD;
-	if CA{
+	if CB{
 	let BE=C-T;
 	oBE=BE;
 	}else{
@@ -417,7 +418,7 @@ pub(super) fn canonical_temperature_preprocess(
 	}
 	}
 	if W{
-	let BG=BA&&By;
+	let BG=BA&&Bz;
 	oBG=BG;
 	let BI=BH<A;
 	oBI=BI;
@@ -428,8 +429,8 @@ pub(super) fn canonical_temperature_preprocess(
 	let Aa=if X{
 	B
 	}else{
-	let CB=!((!((V>A))));
-	(CB as u8 as f64)
+	let CC=!((!((V>A))));
+	(CC as u8 as f64)
 	};
 	oAa=Aa;
 	if Aa!=0.0{
@@ -438,14 +439,14 @@ pub(super) fn canonical_temperature_preprocess(
 	let Ac=if Ab{
 	A
 	}else{
-	let CC=!((!((V>A))));
-	(CC as u8 as f64)
+	let CD=!((!((V>A))));
+	(CD as u8 as f64)
 	};
 	oAc=Ac;
 	if Ac!=0.0{
 	let BJ=BC<A;
 	oBJ=BJ;
-	if CD{
+	if CE{
 	let BK=C-T;
 	oBK=BK;
 	}else{

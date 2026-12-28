@@ -844,9 +844,9 @@ impl Instance {
 	let Hd=P4*AB;let P5=Hd.va_exp();let ABL=P6*P5;
 	let ABM=(((AG*P4)*(if (Hd<G){H}else{A}))*(if Hd< -709.0{(Hd+709.0).va_exp()}else{P5}))*P6;
 	let P7=Dk*AM;let He=P8*AB;let P9=He.va_exp();let QA=P9-B;let Hf=P7*QA;let Dr=Hf.va_exp();
+	let ABN=(dot2q((A3*Dk),QA,(((AG*P8)*(if (He<G){H}else{A}))*(if He< -709.0{(He+709.0).va_exp()}else{P9})),P7,A)*(if (Hf<G){H}else{A}))*(if Hf< -709.0{(Hf+709.0).va_exp()}else{Dr});
 	let Hg=QB/Dr;let Hh=Hg.abs()<C;
-	let ABN=((dot2q((A3*Dk),QA,(((AG*P8)*(if (He<G){H}else{A}))*(if He< -709.0{(He+709.0).va_exp()}else{P9})),P7,A)*(if (Hf<G){H}else{A}))*(if Hf< -709.0{(Hf+709.0).va_exp()}else{Dr}))*(if Hh{E}else{A});
-	let ABO=muldiv(ABN,(-(if Hh{((QB*(if Hh{D}else{A}))/Dr)}else{Hg})),Dr);
+	let ABO=muldiv((ABN*(if Hh{E}else{A})),(-(if Hh{((QB*(if Hh{D}else{A}))/Dr)}else{Hg})),Dr);
 	let QG;
 	let QH;
 	if Nh{
