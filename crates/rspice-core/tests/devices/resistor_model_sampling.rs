@@ -48,6 +48,54 @@ fn behavioral_resistor_ac_replaces_direct_conductance_and_retains_control_partia
 }
 
 #[test]
+fn dc_sensitivity_ignores_resistor_ac_overrides() {
+    let engine = Engine::default();
+    // At V(a) = 1 V the divider has two 1 kΩ arms. With R1 = 1k * V(a)
+    // its output is V(a)/(1 + V(a)), so its slope falls from 1/2 to 1/4.
+    for (r1, slope, ac_gain) in [
+        ("1k AC=3k", 0.5, 0.25),
+        ("1k AC=0", 0.5, 1.0),
+        ("{1k*V(a)} AC=3k", 0.25, -0.125),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "divider\nV1 a 0 1 AC 1\nR1 a b {r1}\nR2 b 0 1k\n.end\n"
+        ))
+        .unwrap();
+        let output = engine
+            .build_circuit(&deck)
+            .unwrap()
+            .get_node_by_name("b")
+            .unwrap();
+        let sens = engine
+            .run_sensitivity_linearized(&deck, output, None)
+            .unwrap();
+        close(sens.output_value, 0.5);
+        close(sens.get("V1").unwrap().absolute, slope);
+        close(sens.get("R2").unwrap().absolute, 2.5e-4);
+        if r1.starts_with("1k") {
+            close(sens.get("R1").unwrap().absolute, -2.5e-4);
+        }
+
+        let ac = engine.run_ac(&deck, &[1.]).unwrap();
+        close(ac[0].voltages[output - 1].re, ac_gain);
+    }
+}
+
+#[test]
+fn dc_transfer_retains_the_resistor_ac_override() {
+    // LTspice 26.1.1 gives the same divider gain for .TF as for .AC.
+    let deck =
+        Netlist::parse("divider\nV1 a 0 1 AC 1\nR1 a b 1k AC=3k\nR2 b 0 1k\n.tf V(b) V1\n.end\n")
+            .unwrap();
+    let tf = Engine::default()
+        .run_transfer_function_with_abort(&deck, "b", None, false, "V1", &rspice_core::NoAbort)
+        .unwrap();
+    close(tf.gain, 0.25);
+    close(tf.input_impedance, 4000.);
+    close(tf.output_impedance, 750.);
+}
+
+#[test]
 fn behavioral_resistor_noise_matches_the_scalar_policy_at_zero_bias() {
     use rspice_core::{NoAbort, constants::K_BOLTZMANN};
     for (options, r, temperature) in [

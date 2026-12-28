@@ -354,11 +354,16 @@ impl CircuitData {
         self.global_shunt_conductance
     }
 
-    /// An analysis that linearizes the DC solution itself keeps
-    /// `.OPTIONS GSHUNT` and the value of every integral in its small-signal
-    /// matrix, and lets a transistor's base resistance follow its bias, so
-    /// its answer is the slope of the operating point it was taken at.
+    /// DC sensitivity differentiates the actual resistor laws at the bias.
     pub(crate) fn linearize_the_operating_point(&mut self) {
+        self.linearize_for_dc_transfer();
+        self.use_bias_resistances();
+    }
+
+    /// LTspice's `.TF` retains a resistor's `AC=` override even at zero
+    /// frequency. Keep the DC shunts and integral values, and let a
+    /// transistor's base resistance follow its bias.
+    pub(crate) fn linearize_for_dc_transfer(&mut self) {
         self.large_signal_shunt_conductance = 0.0;
         self.capacitors.holds_states_at_dc = true;
         for bjt in &mut self.bjts.devices {
@@ -366,16 +371,21 @@ impl CircuitData {
         }
     }
 
-    /// Make the small-signal matrix the derivative of the equations a
-    /// transient step solves: a resistor's `AC=` and the absence of
-    /// `.OPTIONS GSHUNT` belong to the frequency-domain analyses alone.
+    /// Make the small-signal matrix the derivative of a transient step.
     pub(crate) fn linearize_as_the_transient_solves(&mut self) {
+        self.large_signal_shunt_conductance = 0.0;
+        self.use_bias_resistances();
+    }
+
+    fn use_bias_resistances(&mut self) {
         let resistors = &mut self.resistors;
         (resistors.small_signal_conductances).clone_from(&resistors.conductances);
         resistors.unsupported_ac_short = None;
         let branches = &mut self.resistor_branches;
         (branches.small_signal_resistances).clone_from(&branches.resistances);
-        self.large_signal_shunt_conductance = 0.0;
+        for resistor in self.behavioral_resistors.values_mut() {
+            resistor.ac_resistance = None;
+        }
     }
 
     /// Whether this zero-based matrix row owns an authored RSHUNT resistor.

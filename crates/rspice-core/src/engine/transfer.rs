@@ -133,7 +133,7 @@ impl Engine {
             abort,
         )?;
         engine.ensure_result_shape(1, 3)?;
-        circuit.linearize_the_operating_point();
+        circuit.linearize_for_dc_transfer();
         let mut workspace = ComplexMatrix::from_real_structure(&matrix);
         let solve = |circuit: &mut CircuitData, final_step| {
             linearization.prepare_frequency(circuit, &mut workspace, 0.0, final_step, abort)?;
