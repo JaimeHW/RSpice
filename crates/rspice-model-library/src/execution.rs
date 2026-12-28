@@ -352,77 +352,33 @@ fn mask_materialized_definition(
     cards: &str,
     definition: &MaterializedDefinition,
 ) -> Result<String, String> {
-    if definition.name_span.end > cards.len() {
-        return Err(format!(
+    let before = cards.get(..definition.name_span.start).ok_or_else(|| {
+        format!(
             "cannot leave out '{}' because its source span is invalid",
+            definition.exact_name
+        )
+    })?;
+    let lines = cards.lines().collect::<Vec<_>>();
+    let taken =
+        rspice_core_netlist::library::definition_lines(&lines, before.matches('\n').count());
+    if !taken.closed {
+        return Err(format!(
+            "cannot leave out subcircuit '{}' because it has no matching .ENDS",
             definition.exact_name
         ));
     }
-    let bytes = cards.as_bytes();
-    let start = bytes[..definition.name_span.start]
-        .iter()
-        .rposition(|byte| *byte == b'\n')
-        .map_or(0, |index| index + 1);
-    let mut end = physical_line_end(bytes, start);
-    match definition.kind {
-        DefinitionKind::Model => {
-            while end < bytes.len() {
-                let next_end = physical_line_end(bytes, end);
-                let line = std::str::from_utf8(&bytes[end..next_end]).map_err(|error| {
-                    format!("materialized model source is not UTF-8 at continuation: {error}")
-                })?;
-                if line.trim_start().starts_with('+') {
-                    end = next_end;
-                } else {
-                    break;
-                }
-            }
-        }
-        DefinitionKind::Subcircuit => {
-            let mut cursor = start;
-            let mut depth = 0_usize;
-            let mut closed = false;
-            while cursor < bytes.len() {
-                let next = physical_line_end(bytes, cursor);
-                let line = std::str::from_utf8(&bytes[cursor..next]).map_err(|error| {
-                    format!("materialized subcircuit source is not UTF-8: {error}")
-                })?;
-                let head = line.split_whitespace().next().unwrap_or("");
-                if head.eq_ignore_ascii_case(".subckt") {
-                    depth += 1;
-                } else if head.eq_ignore_ascii_case(".ends") {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        end = next;
-                        closed = true;
-                        break;
-                    }
-                }
-                cursor = next;
-            }
-            if !closed {
-                return Err(format!(
-                    "cannot leave out subcircuit '{}' because it has no matching .ENDS",
-                    definition.exact_name
-                ));
-            }
+    let mut masked = String::with_capacity(cards.len());
+    for (index, line) in cards.split_inclusive('\n').enumerate() {
+        if taken.lines.contains(&index) {
+            masked.extend(line.chars().map(|character| match character {
+                '\n' | '\r' => character,
+                _ => ' ',
+            }));
+        } else {
+            masked.push_str(line);
         }
     }
-    let mut masked = bytes.to_vec();
-    for byte in &mut masked[start..end] {
-        if *byte != b'\n' && *byte != b'\r' {
-            *byte = b' ';
-        }
-    }
-    String::from_utf8(masked)
-        .map_err(|error| format!("resolved model materialization is not UTF-8: {error}"))
-}
-
-fn physical_line_end(bytes: &[u8], start: usize) -> usize {
-    bytes[start..]
-        .iter()
-        .position(|byte| *byte == b'\n')
-        .map_or(bytes.len(), |offset| start + offset + 1)
+    Ok(masked)
 }
 
 #[cfg(test)]
@@ -474,6 +430,45 @@ mod tests {
         assert!(cards.contains(FIRST.trim()), "{cards}");
         assert!(!cards.contains("IS=2e-14"), "{cards}");
         assert!(cards.contains(".model spare D (IS=3e-14)"), "{cards}");
+    }
+
+    /// The Predictive Technology Model files part a card from its `+` lines
+    /// by blank lines and head its groups with comments, and vendor files
+    /// define a subcircuit's helpers inside it. Every line of the losing
+    /// definition goes, so none is left to continue the card before it.
+    #[test]
+    fn a_losing_definition_goes_whole() {
+        let ptm = |node: &str| {
+            format!(
+                ".model nmos nmos level=54\n\n* {node}\n+vth0=0.{node}\n\n+toxe=1n\n\
+                 .model pmos pmos level=54\n\n+vth0=-0.{node}\n\
+                 .subckt reg in out\n.subckt reg_en a b\nR1 a b {node}\n.ends reg_en\n\
+                 X1 in out reg_en\n.ends reg\n"
+            )
+        };
+        let bindings = resolve_materialized_definition_namespace(
+            vec![
+                provider("n45", ModelSections::chosen(), &ptm("45")),
+                provider(
+                    "n32",
+                    ModelSections::chosen(),
+                    &format!("{}.model spare D\n", ptm("32")),
+                ),
+            ],
+            &NamedModelSources::new(),
+        )
+        .expect("resolved");
+        let cards = joined(&bindings);
+        assert_eq!(
+            cards
+                .lines()
+                .filter(|line| !line.trim().is_empty())
+                .collect::<Vec<_>>(),
+            format!("{}.model spare D\n", ptm("45"))
+                .lines()
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<_>>()
+        );
     }
 
     /// The source a component names is used over an earlier one.

@@ -72,6 +72,7 @@ pub fn save_edit(
                 .to_owned(),
         );
     }
+    opened_whole(edit, model)?;
     let held = edit
         .library
         .as_deref()
@@ -192,6 +193,7 @@ fn write_in_place(
         edit.site.as_ref(),
     )?;
     let mut after = held.with_member_bytes(&member, bytes.clone())?;
+    keeps_every_definition(held, &after, edit.subcircuit, &card, &file)?;
     // The part goes on under the name its text gives it, its points with
     // it; one size bin of a family keeps the family's name.
     let part = if edit.name == edit.card {
@@ -262,6 +264,91 @@ fn write_in_place(
     } else {
         format!("Saved {part} in the project's copy of {file}. Undo takes the save back.")
     })
+}
+
+/// Refuse a save after which `file`, read again as `after`, would not define
+/// `card` or would have more definitions a run passes over than it has as
+/// `held`.
+fn keeps_every_definition(
+    held: &ModelLibrary,
+    after: &ModelLibrary,
+    subcircuit: bool,
+    card: &str,
+    file: &str,
+) -> Result<(), String> {
+    let defines = if subcircuit {
+        after
+            .subcircuits
+            .values()
+            .any(|block| block.name.eq_ignore_ascii_case(card))
+    } else {
+        after
+            .top_level_models
+            .values()
+            .chain(
+                after
+                    .section_models
+                    .values()
+                    .flat_map(|cards| cards.values()),
+            )
+            .any(|kept| kept.name.eq_ignore_ascii_case(card))
+    };
+    let passed_over = after
+        .skipped_definitions
+        .iter()
+        .find(|skipped| {
+            !held
+                .skipped_definitions
+                .iter()
+                .any(|before| before.name == skipped.name && before.reason == skipped.reason)
+        })
+        .filter(|_| after.skipped_definitions.len() > held.skipped_definitions.len());
+    match passed_over {
+        Some(skipped) => Err(format!(
+            "With this text a run would pass over {} in {file}. {}",
+            skipped.name, skipped.reason
+        )),
+        None if !defines => Err(format!("With this text {file} would not define {card}.")),
+        None => Ok(()),
+    }
+}
+
+/// Refuse to save an edit whose text, as it was opened, does not read as the
+/// card it was opened from: what was typed since went into a part of it.
+fn opened_whole(edit: &ModelEdit, model: &Model) -> Result<(), String> {
+    let catalog = model.parts_index();
+    let Some((part, library)) = catalog
+        .part(&edit.key)
+        .filter(|part| !edit.subcircuit && part.text.as_deref() == Some(edit.saved.as_str()))
+        .and_then(|part| Some((part, part.file(&model.model_library_manager)?)))
+        .filter(|(_, library)| !library.source_authority.is_project_owned())
+    else {
+        return Ok(());
+    };
+    let cards = match &part.section {
+        Some(section) => library.section_models.get(section),
+        None => Some(&library.top_level_models),
+    };
+    let Some(card) = cards.and_then(|cards| cards.get(&part.card)) else {
+        return Ok(());
+    };
+    let read = rspice_core::library::LibParser::new(PathBuf::new()).parse_string(&edit.saved);
+    let same = read.top_level_models.first().is_some_and(|opened| {
+        let opened = DeviceModel::from_parsed(opened, Path::new("model.lib"), None);
+        opened.spice_type == card.spice_type
+            && opened.spice_level == card.spice_level
+            && opened.parameters == card.parameters
+            && opened.string_parameters == card.string_parameters
+    });
+    if same {
+        Ok(())
+    } else {
+        Err(format!(
+            "The text opened for {} is not the whole of its model card in {}, so it cannot be \
+             saved.",
+            edit.name, part.source_name
+        ))
+    }
 }
 
 /// The digest of the linked file `member` of `held`, named `file`, as the

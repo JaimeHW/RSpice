@@ -133,15 +133,8 @@ fn definition(text: &str, name: &str, recorded_line: Option<usize>) -> (Option<u
     else {
         return (None, text.to_owned());
     };
-    let end = (start + 1..lines.len())
-        .find(|index| {
-            lines[*index]
-                .split_whitespace()
-                .next()
-                .is_some_and(|word| word.eq_ignore_ascii_case(".ends"))
-        })
-        .unwrap_or(lines.len() - 1);
-    (Some(start + 1), lines[start..=end].join("\n"))
+    let taken = rspice_core::library::definition_lines(&lines, start).lines;
+    (Some(start + 1), lines[taken].join("\n"))
 }
 
 /// The subcircuit's text, read-only: selectable and copyable, never a

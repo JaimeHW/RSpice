@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rspice_core::library::definition_lines;
 use rspice_design::schematic::component_palette::device_class_keywords;
 use rspice_model_library::DatasheetCurve;
 use rspice_model_library::shipped::{DeviceRecord, RSPICE_LIBRARY, device_record};
@@ -2125,40 +2126,38 @@ fn part_text_at(
     source_line: Option<usize>,
 ) -> Option<PartText> {
     let opener = if subcircuit { ".subckt" } else { ".model" };
-    let opens = |line: &str| {
-        let mut words = line.split_whitespace();
-        words
+    let starts_with_word = |line: &str, word: &str| {
+        line.split_whitespace()
             .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case(opener))
-            && words
-                .next()
+            .is_some_and(|first| first.eq_ignore_ascii_case(word))
+    };
+    let opens = |line: &str| {
+        starts_with_word(line, opener)
+            && line
+                .split_whitespace()
+                .nth(1)
                 .is_some_and(|word| word.eq_ignore_ascii_case(name))
     };
     let first = if let Some(line) = source_line {
         let index = line.checked_sub(1)?;
         opens(lines.get(index)?).then_some(index)?
     } else {
-        let mut matches = lines.iter().enumerate().filter(|(_, l)| opens(l));
-        let (first, _) = matches.next()?;
-        if matches.next().is_some() {
-            return None;
-        }
-        first
-    };
-    let mut last = first;
-    if subcircuit {
-        while last + 1 < lines.len() {
-            last += 1;
-            let word = lines[last].split_whitespace().next().unwrap_or_default();
-            if word.eq_ignore_ascii_case(".ends") {
-                break;
+        // What a subcircuit defines inside itself is no part of the file.
+        let mut found = None;
+        let mut at = 0;
+        while at < lines.len() {
+            if opens(lines[at]) && found.replace(at).is_some() {
+                return None;
             }
+            at = if starts_with_word(lines[at], ".subckt") {
+                definition_lines(lines, at).lines.end
+            } else {
+                at + 1
+            };
         }
-    } else {
-        while last + 1 < lines.len() && lines[last + 1].trim_start().starts_with('+') {
-            last += 1;
-        }
-    }
+        found?
+    };
+    let range = definition_lines(lines, first).lines;
     // The comment paragraph above it, as the reader takes a description.
     let above = lines[..first]
         .iter()
@@ -2167,7 +2166,7 @@ fn part_text_at(
         .count();
     Some(PartText {
         first_line: first,
-        text: lines[first..=last].join("\n"),
+        text: lines[range].join("\n"),
         said: described::own_line(&lines[first - above..first], name),
     })
 }

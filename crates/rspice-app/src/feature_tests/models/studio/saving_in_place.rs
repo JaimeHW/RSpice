@@ -259,6 +259,50 @@ fn a_part_saved_in_a_linked_file_changes_only_its_own_lines() {
     );
 }
 
+/// A card of the Predictive Technology Model, whose parameter lines follow
+/// blank lines, opens whole and is saved whole: in place, only the line
+/// typed over changes, and a copy in the project has every parameter of the
+/// card it was made from.
+#[test]
+fn a_card_with_blank_lines_inside_it_is_opened_and_saved_whole() {
+    let folder = Folder::new();
+    let file = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/iscas85/technology/45nm_HP.pm"
+    ))
+    .expect("the technology file");
+    let (app, library) = linked_project(&folder.0, "ptm.lib", file.as_bytes());
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nmos,"));
+    studio.click(|label| label == "Edit");
+    let opened = |studio: &ModelsStudio| {
+        let edit = studio.app.state.models.workspace.editing.as_ref();
+        edit.expect("a model is being edited").text.to_string()
+    };
+    let (was, now) = ("+vth0    = 0.46893", "+vth0    = 0.5    ");
+    let text = opened(&studio);
+    assert_eq!(text.matches(was).count(), 1, "{text}");
+    type_text(&mut studio, &text.replace(was, now));
+    studio.click(|label| label == "Save");
+    assert_eq!(said(&studio), "Saved nmos in ptm.lib.");
+    assert_eq!(
+        std::fs::read_to_string(folder.0.join("ptm.lib")).expect("the file reads"),
+        file.replacen(was, now, 1)
+    );
+
+    studio.click(|label| label == "Parts");
+    studio.click(|label| label.starts_with("Name: pmos,"));
+    studio.click(|label| label == "Edit a copy in this project");
+    studio.click(|label| label == "Save");
+    assert!(saved_cleanly(&studio), "{}", said(&studio));
+    let manager = &studio.app.state.model.model_library_manager;
+    let parameters = |library: &str| {
+        &manager.get_library(library).expect("the library").models["pmos"].parameters
+    };
+    assert!(parameters(&library).len() > 100);
+    assert_eq!(parameters("pmos project"), parameters(&library));
+}
+
 /// A linked file written after the project read it is not written over:
 /// Save says so, the file keeps what was written there, and the edit keeps
 /// its changes.

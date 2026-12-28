@@ -42,11 +42,13 @@ impl SubcircuitMosfet {
 /// The cards of a subcircuit's body, each split into its words, without the
 /// `.subckt` line, the `.ends` line and any comment after a card: one after
 /// a `;`, or after a `$` standing alone, as ngspice reads `$`; a `$` that
-/// begins a word is a PSpice global node's name, `$G_DPWR`.
-fn cards(content: &str) -> Vec<Vec<&str>> {
+/// begins a word is a PSpice global node's name, `$G_DPWR`. The cards of a
+/// subcircuit defined inside the body come with it only where `inner`.
+fn cards(content: &str, inner: bool) -> Vec<Vec<&str>> {
     let mut lines = content.lines();
     // The first line is the `.subckt` line the parser keeps with the body.
     lines.next();
+    let mut depth = 0_usize;
     lines
         .map(|line| {
             let line = line.split(';').next().unwrap_or_default();
@@ -63,9 +65,19 @@ fn cards(content: &str) -> Vec<Vec<&str>> {
             line.split_whitespace().collect::<Vec<_>>()
         })
         .filter(|words| {
-            words
-                .first()
-                .is_some_and(|first| !first.to_ascii_lowercase().starts_with(".ends"))
+            let Some(first) = words.first() else {
+                return false;
+            };
+            if first.eq_ignore_ascii_case(".ends") {
+                depth = depth.saturating_sub(1);
+                return false;
+            }
+            let own = depth == 0;
+            if first.eq_ignore_ascii_case(".subckt") {
+                depth += 1;
+                return false;
+            }
+            own || inner
         })
         .collect()
 }
@@ -82,7 +94,7 @@ fn letter(words: &[&str]) -> Option<char> {
 /// calls them.
 pub(crate) fn calls(content: &str) -> Vec<String> {
     let mut called: Vec<String> = Vec::new();
-    for words in cards(content) {
+    for words in cards(content, true) {
         if letter(&words) != Some('x') {
             continue;
         }
@@ -173,7 +185,7 @@ pub(crate) fn lone_mosfet(
     if ports.len() < 3 {
         return None;
     }
-    let cards = cards(content);
+    let cards = cards(content, false);
     let mut transistors = cards
         .iter()
         .filter(|words| matches!(letter(words), Some('m' | 'q' | 'j' | 'z')));

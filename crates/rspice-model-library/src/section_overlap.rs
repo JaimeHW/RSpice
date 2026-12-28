@@ -114,13 +114,12 @@ impl ModelLibrary {
         if one.line().is_some() && (one.file(), one.line()) == (other.file(), other.line()) {
             return true;
         }
-        let subcircuit = matches!(one, Card::Subcircuit(_));
-        if subcircuit != matches!(other, Card::Subcircuit(_)) {
+        if matches!(one, Card::Subcircuit(_)) != matches!(other, Card::Subcircuit(_)) {
             return false;
         }
         let text = |card: Card<'a>, texts: &mut SourceLines<'a>| {
             let lines = texts.of(self, card.file())?;
-            card_text(lines, card.line()?, subcircuit)
+            card_text(lines, card.line()?)
         };
         match (text(one, texts), text(other, texts)) {
             (Some(one), Some(other)) => one == other,
@@ -163,35 +162,23 @@ impl<'a> SourceLines<'a> {
     }
 }
 
-/// The text of the card that starts on the one-based line `line`, in a form
-/// two copies of it agree in: each line trimmed, its spacing made single and
-/// its letters lower case, with blank and comment lines left out. A model
-/// runs on through its `+` lines; a subcircuit, to its `.ends`.
-fn card_text(lines: &[&str], line: usize, subcircuit: bool) -> Option<String> {
-    let normal = |text: &str| {
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_ascii_lowercase()
-    };
-    let (head, rest) = lines.get(line.checked_sub(1)?..)?.split_first()?;
-    let mut card = vec![normal(head)];
-    for text in rest {
-        let text = text.trim();
-        if text.is_empty() || text.starts_with('*') {
-            continue;
-        }
-        if subcircuit {
-            card.push(normal(text));
-            if text.to_ascii_lowercase().starts_with(".ends") {
-                break;
-            }
-        } else if let Some(continued) = text.strip_prefix('+') {
-            card.push(normal(continued));
-        } else {
-            break;
-        }
-    }
+/// The text of the definition that starts on the one-based line `line`, in a
+/// form two copies of it agree in: each line trimmed, its spacing made single
+/// and its letters lower case, with blank and comment lines left out.
+pub(crate) fn card_text(lines: &[&str], line: usize) -> Option<String> {
+    let start = line.checked_sub(1).filter(|start| *start < lines.len())?;
+    let card = lines[rspice_core_netlist::library::definition_lines(lines, start).lines]
+        .iter()
+        .map(|text| text.trim())
+        .filter(|text| !text.is_empty() && !text.starts_with('*'))
+        .map(|text| {
+            text.trim_start_matches('+')
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase()
+        })
+        .collect::<Vec<_>>();
     Some(card.join("\n"))
 }
 

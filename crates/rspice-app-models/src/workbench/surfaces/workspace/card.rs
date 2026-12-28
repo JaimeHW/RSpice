@@ -82,15 +82,15 @@ pub(crate) struct ReadCard {
 /// `+` lines that continue it.
 pub(crate) fn read_card(text: &str, subcircuit: bool) -> ReadCard {
     let mut card = ReadCard::default();
-    let mut header = true;
-    for (line, source) in text.lines().enumerate() {
-        header &= line == 0 || source.trim_start().starts_with('+');
+    let lines = text.lines().collect::<Vec<_>>();
+    let header = rspice_core::library::card_lines(&lines, 0);
+    for (line, source) in lines.into_iter().enumerate() {
         let code = if source.trim_start().starts_with('*') {
             ""
         } else {
             source.split(';').next().unwrap_or_default()
         };
-        let code = if subcircuit && !header {
+        let code = if subcircuit && !header.contains(&line) {
             ""
         } else if line == 0 && !subcircuit {
             // `.model NAME TYPE(`: the type is the third word.
