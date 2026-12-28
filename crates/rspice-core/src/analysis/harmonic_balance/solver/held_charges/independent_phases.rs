@@ -245,9 +245,12 @@ impl HbSolver {
         let mut unsettled = open.beyond.is_some();
         self.hold(open.held).map_err(device_error)?;
         let mut solved = solve(self, seed, iterations);
-        let kept = self.held_charges.first().map(|held| held.stores);
-        if kept.is_some() && solved.as_ref().is_err_and(no_answer) {
+        let mut kept = None;
+        if let (Some(held), Err(error)) = (self.held_charges.first(), &solved)
+            && no_answer(error)
+        {
             // The start can leave a charge open that the orbit settles.
+            kept = Some((held.stores, error.to_string()));
             self.held_charges.clear();
             if let Some(primitives) = &mut self.quasi_prescribed_integrals {
                 primitives.leave(Vec::new());
@@ -255,18 +258,29 @@ impl HbSolver {
             unsettled = true;
             solved = solve(self, seed, iterations);
         }
-        if let Err(Error::LinearSolve(crate::solver::SolverError::SingularMatrix)) = solved {
-            // Neither the balances alone nor the start settle the charge.
-            let refusal = match (open.beyond, kept) {
-                (Some(row), _) => Some(self.unsettled_refusal(row)),
-                (None, Some(row)) => Some(self.partly_settled_refusal(row)),
-                (None, None) => None,
-            };
-            if let Some(refusal) = refusal {
-                return Err(device_error(refusal));
+        let mut solution = match solved {
+            Err(error) if is_singular(&error) => {
+                return Err(match (open.beyond, kept) {
+                    (Some(row), _) => device_error(self.unsettled_refusal(row)),
+                    (None, Some((row, ended))) => Error::InvalidCircuit(format!(
+                        "nothing in the circuit settles {}, and the solve that keeps it at the \
+                         value a transient starts from ended without an answer: {ended}. A limit \
+                         or a switch can settle it over a part of the orbit only: run a transient \
+                         until it repeats instead.",
+                        self.charge_name(row)
+                    )),
+                    // Balances that move with the state can leave a charge open
+                    // without cancelling at every point.
+                    (None, None) => match self.open_over_phases(grid, around, 1, abort) {
+                        Ok(open) if !open.held.is_empty() => {
+                            device_error(self.unsettled_refusal(open.held[0].stores))
+                        }
+                        _ => error,
+                    },
+                });
             }
-        }
-        let mut solution = solved?;
+            solved => solved?,
+        };
         let mut used = solution.iterations();
         for pass in 1.. {
             if !unsettled && self.held_charges.is_empty() {
@@ -275,7 +289,8 @@ impl HbSolver {
             if self.held_charges_fit_phases(problem, solution.spectra(), pass)? {
                 break;
             }
-            let next = solve(self, Some(solution.spectra()), iterations - used)?;
+            let left = iterations.saturating_sub(used);
+            let next = solve(self, Some(solution.spectra()), left)?;
             used += next.iterations();
             solution = next;
         }
@@ -353,6 +368,14 @@ pub(in crate::analysis::harmonic_balance::solver) fn growth_refusal(name: &str) 
          every second, and nothing in the circuit brings it back. Take the mean out of what feeds \
          it, or give it a DC path."
     ))
+}
+
+/// Whether a solve ended on equations that do not settle every unknown.
+fn is_singular(error: &Error) -> bool {
+    matches!(
+        error,
+        Error::LinearSolve(crate::solver::SolverError::SingularMatrix) | Error::Numerical(_)
+    )
 }
 
 /// Whether a solve ended without an answer, which another start may have.

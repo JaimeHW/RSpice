@@ -543,6 +543,8 @@ fn qpss_constant_constraints_preserve_small_spectral_residuals() {
         residual: vec![],
         charge: vec![],
         jacobian,
+        origin: vec![],
+        sizes: vec![],
         merit: 0.0,
     };
     for reordered in [false, true] {

@@ -1116,6 +1116,39 @@ fn a_loop_sets_the_mean_of_its_integral_under_two_tones() {
     }
 }
 
+/// Sources that do not cancel where a transient starts leave no current that a
+/// winding across them has there, and an integral that runs into its limit
+/// keeps no start. Neither has an answer, and both are named.
+#[test]
+fn a_charge_without_a_start_to_keep_is_refused_under_two_tones() {
+    let drive = two_tone_drive();
+    for (body, name) in [
+        (
+            format!(
+                "V1 a m SIN(0 1 1k 0 0 90)\nV2 m 0 SIN(0 0.5 {SECOND:e})\nL1 a 0 1m\nR1 a 0 1k\n"
+            ),
+            "the flux of 'L1'",
+        ),
+        (
+            format!(
+                "{drive}A1 a out im\n.model im int(in_offset=-0.5 gain=1000 out_lower_limit=-5 \
+                 out_upper_limit=2.01 limit_range=1e-4 out_ic=2)\n"
+            ),
+            "the integral in 'A1'",
+        ),
+    ] {
+        let tones = QpssConfig::new(vec![F0, SECOND], vec![1, 1]);
+        let refusal = Engine::default()
+            .run_qpss(&parse(&body), tones)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            refusal.contains(&format!("nothing in the circuit settles {name}")),
+            "{refusal}\n{body}"
+        );
+    }
+}
+
 /// `u = 0.7 + 0.2 sin ω₁t + 0.1 sin ω₂t` solves `u' = 1000(V(a) - u(u + 1))`.
 /// Each factor is an integral of its own, and only their starts say that they
 /// differ by one.

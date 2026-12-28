@@ -439,13 +439,16 @@ fn qpss_filtered_integrals_preserve_network_phase_current_and_response() {
     let close = |a: Complex64, b: Complex64| {
         assert!((a - b).norm() < 2e-7 * b.norm().max(1e-3), "{a} != {b}")
     };
-    for name in ["out", "current"] {
+    // From rest, the integral of V(filtered) is that of the input less R times
+    // the charge and the flux, which have no mean, and the integral of the
+    // current is the capacitor's charge.
+    let input_mean = 1.0 + 0.4 / std::f64::consts::SQRT_2;
+    for (name, mean) in [("out", input_mean), ("current", 0.0)] {
         let row = point
             .node_names()
             .iter()
             .position(|n| n.eq_ignore_ascii_case(name))
             .unwrap();
-        let mut dc = 0.0;
         for (tuple, ratio, amplitude) in [
             (vec![1, 0], 1.0, 1.0),
             (vec![0, 1], std::f64::consts::SQRT_2, 0.4),
@@ -461,11 +464,10 @@ fn qpss_filtered_integrals_preserve_network_phase_current_and_response() {
                 point.spectra()[row][grid.index_of(&tuple).unwrap()],
                 expected,
             );
-            dc -= 2.0 * expected.re;
         }
         close(
             point.spectra()[row][grid.dc_index()],
-            Complex64::new(dc, 0.0),
+            Complex64::new(mean, 0.0),
         );
         let tuple = vec![-1, 1];
         let ratio = 0.13 + std::f64::consts::SQRT_2 - 1.0;

@@ -1232,17 +1232,13 @@ impl HbSolver {
                 .map(|held| held.stores)
                 .next()
                 .unwrap_or(0);
-            return Err(self.partly_settled_refusal(row));
+            return Err(HbError::InvalidCircuit(format!(
+                "the circuit settles {} over a part of its orbit only, so nothing tells what \
+                 value it takes. Run a transient until it repeats instead.",
+                self.charge_name(row)
+            )));
         }
         Ok(same)
-    }
-
-    fn partly_settled_refusal(&self, row: usize) -> HbError {
-        HbError::InvalidCircuit(format!(
-            "the circuit settles {} over a part of its orbit only, so nothing tells what value it \
-             takes. Run a transient until it repeats instead.",
-            self.charge_name(row)
-        ))
     }
 
     /// Refuse a charge that the sources fill or drain in every period.

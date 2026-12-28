@@ -77,6 +77,40 @@ fn runtime_filters_and_charges_follow_the_signed_two_tone_lattice() {
     assert_eq!(active, 13);
 }
 
+/// The loop sets the mean of its integral, whatever the initial condition.
+#[test]
+fn a_loop_sets_the_mean_of_a_runtime_integral_under_two_tones() {
+    use rspice_core::analysis::quasi_periodic::QuasiPeriodicGrid;
+    let orbit = two_tones("qp_loop", "idt(1.0e6*(V(in)+0.5-V(out)),2.0)").unwrap();
+    let grid = QuasiPeriodicGrid::new_with_abort(
+        orbit.resolved_grid_config().unwrap(),
+        &ResourceLimits::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    let out = orbit
+        .node_names()
+        .iter()
+        .position(|n| n.eq_ignore_ascii_case("out"))
+        .unwrap();
+    let answer = |amplitude: f64, frequency: f64| {
+        let s = Complex64::new(0.0, std::f64::consts::TAU * frequency);
+        1e6 / (s + 1e6) * Complex64::new(0.0, -amplitude / 2.0)
+    };
+    for (tuple, expected) in [
+        ([0, 0], Complex64::new(0.5, 0.0)),
+        ([1, 0], answer(1.0, 1e6)),
+        ([0, 1], answer(0.5, 1.3e6)),
+        ([1, 1], Complex64::ZERO),
+    ] {
+        let actual = orbit.spectra()[out][grid.index_of(&tuple).unwrap()];
+        assert!(
+            (actual - expected).norm() < 1e-9,
+            "line {tuple:?}: {actual} vs {expected}"
+        );
+    }
+}
+
 #[test]
 fn runtime_quasi_periodic_refuses_clock_reads_and_ramps() {
     for (test, expression, reason) in [
