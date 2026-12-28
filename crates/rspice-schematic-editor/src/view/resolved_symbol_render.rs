@@ -2145,6 +2145,67 @@ mod tests {
         }
     }
 
+    #[test]
+    fn scoreboard_pin_names_stay_in_their_rows_on_the_canvas() {
+        let symbol = ResolvedCellSymbol::from_generated(&[
+            port("rx[7:0]", PortDirection::In),
+            port("valid", PortDirection::In),
+            port("bad", PortDirection::In),
+            port("pass", PortDirection::Out),
+            port("fail", PortDirection::Out),
+        ]);
+        let (min, max) = symbol.document().drawn_body_bounds().unwrap();
+        let origin = pos2(160.0, 160.0);
+        for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+            for (scale, mirror_h, mirror_v) in
+                [(1.0, false, false), (1.5, true, false), (2.5, false, true)]
+            {
+                let component = Component::new(1, ComponentType::CellInstance, Point::origin())
+                    .with_rotation(rotation)
+                    .with_mirror_h(mirror_h)
+                    .with_mirror_v(mirror_v);
+                let canvas = rspice_ui_kit::raster::render(egui::vec2(320.0, 320.0), |ui, _| {
+                    draw_symbol_pins(
+                        ui.painter(),
+                        origin,
+                        scale,
+                        &component,
+                        &symbol,
+                        Stroke::new(1.2, Color32::WHITE),
+                        true,
+                        &PinLeads::NONE,
+                    );
+                });
+                let screen = |point| to_screen(origin, scale, &component, point);
+                let body = egui::Rect::from_two_pos(screen(min), screen(max));
+                let mut names = Vec::new();
+                for pin in symbol.connectable_pins() {
+                    let label =
+                        pin_name_lettering(1.0, origin, scale, &component, &symbol, pin).unwrap();
+                    let bounds = label.rect();
+                    let tip = screen(symbol.effective_pin_offset(pin));
+                    let context = format!("{rotation:?}, {scale}x, {} at {bounds:?}", pin.name);
+                    assert!(body.contains_rect(bounds), "{context} outside {body:?}");
+                    assert!(
+                        names.iter().all(|other| !bounds.intersects(*other)),
+                        "{context} overlaps {names:?}"
+                    );
+                    let offset = bounds.center() - tip;
+                    assert!(
+                        offset.x.abs().min(offset.y.abs()) < 0.01,
+                        "{context} off pin axis"
+                    );
+                    assert!(
+                        painted_pixels(&canvas, bounds).1 > 0,
+                        "{context} drew no letters"
+                    );
+                    names.push(bounds);
+                }
+                assert_eq!(names.len(), 5);
+            }
+        }
+    }
+
     /// Two name columns inside one body must never print over each other.
     #[test]
     fn long_names_on_both_edges_stay_in_separate_columns() {

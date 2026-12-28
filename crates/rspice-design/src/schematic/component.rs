@@ -1523,48 +1523,45 @@ impl Component {
     /// drawing set it, turned with the part; one the drawing lettered on its
     /// side reads upward, unless a quarter turn of the part stands it
     /// upright. Where the symbol's texts turn with the part, such a turn lays
-    /// a level name on its side.
+    /// a level name on its side. A name nobody placed keeps to its pin's row,
+    /// which turns with the body.
     pub fn pin_name_hang(&self, document: &SymbolDocument, pin: &ResolvedSymbolPin) -> PinNameHang {
         let edge = |step: i32| match step.signum() {
             1 => TextEdge::Start,
             -1 => TextEdge::End,
             _ => TextEdge::Center,
         };
-        if let Some(at) = pin.name_at {
-            let reach = self.transform_point(at.reach);
-            let upward = match self.rotation {
-                Rotation::R0 | Rotation::R180 => at.upward,
-                _ => !at.upward && self.turns_texts_of(document),
-            };
-            // A run read upward goes up the page, and its feet are on the right.
-            let (along, across) = if upward {
-                (-reach.y, reach.x)
+        let quarter_turn = matches!(self.rotation, Rotation::R90 | Rotation::R270);
+        let turns_texts = self.turns_texts_of(document);
+        let (reach, upward) = if let Some(at) = pin.name_at {
+            let upward = if quarter_turn {
+                !at.upward && turns_texts
             } else {
-                (reach.x, reach.y)
+                at.upward
             };
-            return PinNameHang {
-                horizontal: edge(along),
-                vertical: edge(across),
-                upward,
-            };
-        }
-        let inward = self.transform_point(crate::symbol_generation::inward_step(pin.side));
-        if self.turns_texts_of(document) && inward.y != 0 {
-            return PinNameHang {
-                horizontal: edge(-inward.y),
-                vertical: TextEdge::Center,
-                upward: true,
-            };
-        }
-        let (horizontal, vertical) = if inward.x.abs() >= inward.y.abs() {
-            (edge(if inward.x >= 0 { 1 } else { -1 }), TextEdge::Center)
+            (self.transform_point(at.reach), upward)
         } else {
-            (TextEdge::Center, edge(if inward.y >= 0 { 1 } else { -1 }))
+            let step = self.transform_point(crate::symbol_generation::inward_step(pin.side));
+            // Texts that turn with the part follow the pin's own line. A generated
+            // body reserves a row for each pin instead: turn the row with the body,
+            // or a long name will run across adjacent pins.
+            let upward = if turns_texts {
+                step.y != 0
+            } else {
+                quarter_turn
+            };
+            (step, upward)
+        };
+        // A run read upward goes up the page, and its feet are on the right.
+        let (along, across) = if upward {
+            (-reach.y, reach.x)
+        } else {
+            (reach.x, reach.y)
         };
         PinNameHang {
-            horizontal,
-            vertical,
-            upward: false,
+            horizontal: edge(along),
+            vertical: edge(across),
+            upward,
         }
     }
 

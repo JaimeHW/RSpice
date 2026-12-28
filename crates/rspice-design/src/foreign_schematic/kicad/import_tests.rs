@@ -1381,16 +1381,18 @@ fn the_lettering_of_a_turned_kicad_part_turns_with_it() {
         })
     };
     // Turned counter-clockwise, the left pin stands at the bottom and the top
-    // one at the left: each name starts at its lead.
-    assert_eq!(
-        hangs(true),
-        [
-            (TextEdge::Start, TextEdge::Center, true),
-            (TextEdge::Start, TextEdge::Center, false),
-        ]
-    );
-    // A symbol of RSpice's own letters its names level.
-    assert!(hangs(false).iter().all(|(.., upward)| !upward));
+    // one at the left: each name starts at its lead and reads along it, also in
+    // a symbol whose other texts stay level.
+    for texts_turn in [true, false] {
+        assert_eq!(
+            hangs(texts_turn),
+            [
+                (TextEdge::Start, TextEdge::Center, true),
+                (TextEdge::Start, TextEdge::Center, false),
+            ],
+            "texts turn: {texts_turn}"
+        );
+    }
     let reading = |rotation| part.symbol_text_reading(&cell.symbol, rotation);
     assert_eq!(reading(SymbolTextRotation::R0), SymbolTextRotation::R90);
     assert_eq!(reading(SymbolTextRotation::R90), SymbolTextRotation::R0);

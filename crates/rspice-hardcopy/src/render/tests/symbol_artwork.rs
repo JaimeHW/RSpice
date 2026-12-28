@@ -83,6 +83,88 @@ fn a_sources_circle_prints_round_and_a_turned_grounds_bars_print_level() {
     }
 }
 
+#[test]
+fn scoreboard_pin_names_print_along_their_leads_after_each_turn_and_mirror() {
+    use crate::sources::{SemanticComponent, SemanticSymbolSource};
+    use rspice_design::symbol_generation::{generate_symbol_with_roles, pin_label_anchor};
+    use rspice_design_model::port::{PortDirection, PortSpec};
+
+    let port = |name: &str, direction| PortSpec {
+        name: name.to_owned(),
+        direction,
+    };
+    let block = generate_symbol_with_roles(
+        &[
+            port("rx[7:0]", PortDirection::In),
+            port("valid", PortDirection::In),
+            port("bad", PortDirection::In),
+            port("pass", PortDirection::Out),
+            port("fail", PortDirection::Out),
+        ],
+        &[],
+    );
+    let symbol = SymbolDocument::from_generated(block.clone());
+    for rotation in [Rotation::R0, Rotation::R90, Rotation::R180, Rotation::R270] {
+        let turned = matches!(rotation, Rotation::R90 | Rotation::R270);
+        for (h, v) in [(false, false), (true, false), (false, true)] {
+            let component =
+                Component::new(1, ComponentType::CellInstance, SchematicPoint::origin())
+                    .with_rotation(rotation)
+                    .with_mirror_h(h)
+                    .with_mirror_v(v);
+            let mut page = sheet(Vec::new());
+            page.components.push(SemanticComponent {
+                component: component.clone(),
+                symbol_source: Some(SemanticSymbolSource::Generated),
+                resolved_symbol: Some(symbol.clone()),
+                stimulus: None,
+            });
+            let compiled = compile(&page);
+            for pin in &block.pins {
+                let at = component.transform_point(pin_label_anchor(
+                    pin.offset,
+                    pin.side,
+                    Some(block.body_bounds()),
+                ));
+                let (x, y) = compiled.at(at.x.into(), at.y.into());
+                let mut letters =
+                    compiled
+                        .primitives
+                        .iter()
+                        .filter_map(|primitive| match primitive {
+                            ScenePrimitive::Text {
+                                text,
+                                origin,
+                                anchor,
+                                rotation,
+                                ..
+                            } if text == &pin.name => Some((origin, anchor, rotation)),
+                            _ => None,
+                        });
+                let (origin, anchor, orientation) = letters.next().expect("printed pin name");
+                assert!(letters.next().is_none());
+                let starts = if turned {
+                    assert_eq!(*orientation, SceneTextRotation::CounterClockwise90);
+                    assert_eq!(origin.y.micrometres() as i64, y);
+                    at.y > 0
+                } else {
+                    assert_eq!(*orientation, SceneTextRotation::Upright);
+                    assert_eq!(origin.x.micrometres() as i64, x);
+                    at.x < 0
+                };
+                assert_eq!(
+                    *anchor,
+                    if starts {
+                        TextAnchor::Start
+                    } else {
+                        TextAnchor::End
+                    }
+                );
+            }
+        }
+    }
+}
+
 /// A functional part prints its own symbol, not a plain block, and its pins'
 /// names print where the canvas letters them, level on a turned part.
 #[test]
