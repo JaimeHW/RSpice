@@ -1698,6 +1698,35 @@ endmodule
     }
 }
 
+#[test]
+fn generated_checkpoint_shape_tracks_transition_sites_and_their_tolerances() {
+    let shape = |body: &str| {
+        let source =
+            format!("module s(x,y); inout x,y; electrical x,y; analog I(y)<+{body}; endmodule");
+        let artifact = VerilogACompiler::default()
+            .compile_canonical_ir(&source)
+            .unwrap();
+        rspice_veriloga::rust_backend::RustTranspiler::default()
+            .transpile(&artifact)
+            .unwrap()
+            .accepted_state_shape_identity
+    };
+    let single = "transition(V(x),0,1)";
+    assert_ne!(shape("V(x)"), shape(single));
+    assert_ne!(
+        shape(single),
+        shape("transition(V(x),0,1)+transition(-V(x),0,1)")
+    );
+    // Equal source spans, so the two tolerance lanes determine the order.
+    let pair = "transition(V(x),0,1,1,0)+transition(-V(x),0,1,1,1)";
+    let expected = shape(pair);
+    assert_ne!(
+        expected,
+        shape("transition(V(x),0,1,1,1)+transition(-V(x),0,1,1,0)")
+    );
+    assert_eq!(shape(pair), expected);
+}
+
 /// A rate-limited call must own history, even when both rates are literals.
 /// The real-runtime host additionally checks saturation, retry and errors.
 #[test]

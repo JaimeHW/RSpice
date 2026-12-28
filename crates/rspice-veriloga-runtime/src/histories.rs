@@ -13,7 +13,11 @@ mod transition;
 pub use slew::GeneratedSlew;
 pub use transition::GeneratedTransition;
 const VERSION: f64 = 1.;
-const VERSION_WITH_TRANSITIONS: f64 = 2.;
+
+/// History taken before the corrected transition, slew and Zi timing
+/// can have the right layout and still hold a premature output. Keep the
+/// revision local to instances that actually own one of these filters.
+const TIMING_HISTORY_VERSION: f64 = 3.;
 
 #[derive(Clone, Debug)]
 pub struct GeneratedHistories {
@@ -278,10 +282,10 @@ impl GeneratedHistories {
     }
 
     fn version(&self) -> f64 {
-        if self.transition.is_empty() {
+        if self.transition.is_empty() && self.slew.is_empty() && self.zi.is_empty() {
             VERSION
         } else {
-            VERSION_WITH_TRANSITIONS
+            TIMING_HISTORY_VERSION
         }
     }
 
@@ -445,6 +449,32 @@ impl Lanes<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_timing_filters_require_the_new_history_revision() {
+        let empty = GeneratedHistories::new([0; 8], &[]).unwrap();
+        assert_eq!(empty.clone().with_delay(&[false]).version(), 1.);
+        for (history, prior) in [
+            (
+                GeneratedHistories::new([0; 8], &[ZiRuntimeLayout::unit_coefficients(0)]).unwrap(),
+                1.,
+            ),
+            (empty.clone().with_slew(1), 1.),
+            (empty.with_transition(&[None]).unwrap(), 2.),
+        ] {
+            let mut lanes = Vec::new();
+            history.write_accepted(&mut lanes, &[], &[]);
+            history.read_accepted(&lanes, &[], &[]).unwrap();
+            lanes[0] = prior;
+            lanes.truncate(lanes.len() - 2);
+            let sum = checksum(&lanes);
+            write_u64(&mut lanes, sum);
+            assert_eq!(
+                history.read_accepted(&lanes, &[], &[]).unwrap_err(),
+                "generated filter history version mismatch"
+            );
+        }
+    }
+
     #[test]
     fn repeated_trial_refresh_retains_typed_storage() {
         let store = GeneratedHistories::new([0; 8], &[ZiRuntimeLayout::unit_coefficients(0)])

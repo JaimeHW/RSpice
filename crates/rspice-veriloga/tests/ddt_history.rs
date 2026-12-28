@@ -400,7 +400,9 @@ fn rejected_nested_trial_and_checkpoint_resume_keep_the_same_companions() {
     assert_eq!(saved, loaded);
     resumed.validate_checkpoint_state(&loaded).unwrap();
     resumed.apply_validated_checkpoint_state(&loaded);
-    words[0] -= 1;
+    words[0] = 21;
+    assert_eq!(decode(&words).unwrap(), loaded);
+    words[0] = 20;
     assert!(
         decode(&words)
             .unwrap_err()

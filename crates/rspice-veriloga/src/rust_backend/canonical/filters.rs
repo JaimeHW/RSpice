@@ -28,7 +28,7 @@ pub(super) struct FilterPlan {
     sampled_delays: Vec<usize>,
     parameterized_samples: Vec<(usize, BTreeSet<usize>)>,
     pub(super) slew: Vec<ExprId>,
-    transition: Vec<Option<f64>>,
+    pub(super) transition: Vec<(ExprId, Option<f64>)>,
     history_fields: HashMap<ExprId, &'static str>,
     pub(super) coupled_tolerances: Vec<(usize, f64)>,
     pub(super) slots: HashMap<ExprId, usize>,
@@ -66,7 +66,7 @@ impl FilterPlan {
                 };
                 plan.slots.insert(*operator, plan.transition.len());
                 plan.history_fields.insert(*operator, "transition");
-                plan.transition.push(tolerance);
+                plan.transition.push((*operator, tolerance));
             }
             if let CfgValueKind::Slew { operator, .. } = &value.kind
                 && !plan.slots.contains_key(operator)
@@ -471,6 +471,9 @@ impl FilterPlan {
                 ext.new_initializers,
                 ".with_transition(&{:?})?",
                 self.transition
+                    .iter()
+                    .map(|&(_, tolerance)| tolerance)
+                    .collect::<Vec<_>>()
             )
             .unwrap();
             ext.impl_methods.push_str(r#"    /// Date a discrete input change at its accepted step, or clear its origin.

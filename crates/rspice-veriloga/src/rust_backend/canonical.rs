@@ -2529,8 +2529,29 @@ impl ModelPlan {
                 shape.u64(u64::from(bounded));
             }
         }
+        if !self.filters.transition.is_empty() {
+            shape.section("transition-v1", self.filters.transition.len());
+            for (slot, &(operator, tolerance)) in self.filters.transition.iter().enumerate() {
+                shape.operator(
+                    "transition",
+                    slot,
+                    expression(operator)?.span,
+                    None,
+                    &[
+                        "input:f64",
+                        "output:f64",
+                        "time:f64",
+                        "initialized:bool",
+                        "active:optional-segment",
+                        "pending:ordered-edges",
+                    ],
+                );
+                // The persistent lane uses -1 for an omitted time tolerance.
+                shape.u64(tolerance.unwrap_or(-1.).to_bits());
+            }
+        }
         if !self.filters.slew.is_empty() {
-            shape.section("slew-v1", self.filters.slew.len());
+            shape.section("slew-v2", self.filters.slew.len());
             for (slot, &operator) in self.filters.slew.iter().enumerate() {
                 shape.operator(
                     "slew",
@@ -2538,9 +2559,11 @@ impl ModelPlan {
                     expression(operator)?.span,
                     None,
                     &[
-                        "initialized:bool",
-                        "previous_time:f64",
                         "output:f64",
+                        "input:f64",
+                        "input_slope:f64",
+                        "previous_time:f64",
+                        "initialized:bool",
                         "corner:optional",
                     ],
                 );

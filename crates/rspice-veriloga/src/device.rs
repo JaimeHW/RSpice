@@ -691,22 +691,30 @@ mod runtime_checkpoint_codec_tests {
     }
 
     #[test]
-    fn prior_event_histories_require_a_restart_even_with_the_same_shape() {
+    fn version_21_upgrades_only_without_obsolete_timing_histories() {
+        let decode = |state: &VerilogADeviceCheckpoint| {
+            let mut words = state.to_words();
+            words[0] = 21;
+            VerilogADeviceCheckpoint::from_words(
+                state.instance_name.clone(),
+                state.model_name.clone(),
+                state.source_digest.clone(),
+                state.shape_identity.clone(),
+                &words,
+            )
+        };
         let mut old = checkpoint_with_slew_entries();
-        let prior = RUNTIME_CHECKPOINT_STATE_VERSION - 1;
-        old.state_version = prior;
-        let words = old.to_words();
-        let err = VerilogADeviceCheckpoint::from_words(
-            old.instance_name,
-            old.model_name,
-            old.source_digest,
-            old.shape_identity,
-            &words,
-        )
-        .unwrap_err();
-        assert!(err.contains(&format!(
-            "unsupported runtime Verilog-A state version {prior}"
-        )));
+        assert!(decode(&old).unwrap_err().contains("restart from time zero"));
+        let slew = std::mem::take(&mut old.accepted.slew_filters);
+        assert!(decode(&old).unwrap_err().contains("restart from time zero"));
+        old.accepted.transition_filters.clear();
+        assert_eq!(decode(&old).unwrap(), old);
+        old.accepted.slew_filters = slew;
+        assert!(decode(&old).unwrap_err().contains("restart from time zero"));
+        old.accepted.slew_filters.clear();
+        let zi = crate::zfilter::ZiFilter::new(vec![1.], vec![1.], 1.).unwrap();
+        old.accepted.zi_filters.push(zi.checkpoint());
+        assert!(decode(&old).unwrap_err().contains("restart from time zero"));
     }
 
     #[test]
@@ -1656,7 +1664,9 @@ impl Clone for VerilogADevice {
 /// Version 20 records histories produced by ordered mixed Active rounds.
 /// Older images can have identical shapes and different accepted samples.
 /// Version 21 changes parameter, derivative and mixed-event evaluation.
-pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 21;
+/// Version 22 rejects premature transition corners, slew limits and Zi
+/// samples. Version 21 remains readable for devices without those filters.
+pub const RUNTIME_CHECKPOINT_STATE_VERSION: u32 = 22;
 
 /// What one charge slot held immediately before an accepted-state rotation.
 ///
@@ -1909,7 +1919,7 @@ impl VerilogADeviceCheckpoint {
 
         let mut decoder = CheckpointWordDecoder::new(words);
         let state_version = decoder.u32("state version")?;
-        if state_version != RUNTIME_CHECKPOINT_STATE_VERSION {
+        if !matches!(state_version, 21 | RUNTIME_CHECKPOINT_STATE_VERSION) {
             return Err(format!(
                 "unsupported runtime Verilog-A state version {state_version}; expected version {RUNTIME_CHECKPOINT_STATE_VERSION}"
             ));
@@ -2100,6 +2110,14 @@ impl VerilogADeviceCheckpoint {
         }
 
         let zi_count = decoder.length("Zi filters", 12)?;
+        // DC continuation can remap a device's terminals and parameters.
+        // Reject obsolete samples here, before its shape can be retargeted.
+        if state_version == 21 && (transition_count != 0 || slew_count != 0 || zi_count != 0) {
+            return Err(
+                "unsupported runtime Verilog-A state version 21 with transition, slew or Zi histories, restart from time zero"
+                    .into(),
+            );
+        }
         let mut zi_filters = Vec::with_capacity(zi_count);
         for index in 0..zi_count {
             zi_filters.push(decoder.zi(index)?);
