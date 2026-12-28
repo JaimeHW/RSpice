@@ -235,34 +235,32 @@ impl DigitalSignalStore {
         }
         // The contribution table is grouped by declared net and driver order.
         // Rebuild locations from that same plan, never from serialized offsets.
-        let mut slot = 0;
-        for signal in &self.plan.signals {
-            for driver in self.plan.drivers_of(signal.id) {
-                if let Some(image) = &image.contributions[slot] {
-                    let value = reader
-                        .restore_scalar(image)
-                        .map_err(|error| error.to_string())?;
-                    restored.contributions[slot].value = match value {
-                        DigitalScalar::Real(value) if signal.kind.is_real() => {
-                            ContributionValue::Real(Some(RealSlot::from_abi(value)))
-                        }
-                        // A gated driver's enable rides above its data.
-                        DigitalScalar::FourState(value)
-                            if !signal.kind.is_real()
-                                && value.width()
-                                    == driver_width(signal, &driver.target.select)?
-                                        + u32::from(restored.slot_gate(slot).is_some()) =>
-                        {
-                            ContributionValue::FourState(Some(value))
-                        }
-                        _ => {
-                            return Err(
-                                "digital driver contribution domain or width differs".into()
-                            );
-                        }
-                    };
-                }
-                slot += 1;
+        for driver in &self.plan.drivers {
+            let signal = &self.plan.signals[usize::from(driver.id.signal)];
+            let slot = restored
+                .contribution_slot(driver.id)
+                .expect("validated driver index");
+            if let Some(image) = &image.contributions[slot] {
+                let value = reader
+                    .restore_scalar(image)
+                    .map_err(|error| error.to_string())?;
+                restored.contributions[slot].value = match value {
+                    DigitalScalar::Real(value) if signal.kind.is_real() => {
+                        ContributionValue::Real(Some(RealSlot::from_abi(value)))
+                    }
+                    // A gated driver's enable rides above its data.
+                    DigitalScalar::FourState(value)
+                        if !signal.kind.is_real()
+                            && value.width()
+                                == driver_width(signal, &driver.target.select)?
+                                    + u32::from(restored.slot_gate(slot).is_some()) =>
+                    {
+                        ContributionValue::FourState(Some(value))
+                    }
+                    _ => {
+                        return Err("digital driver contribution domain or width differs".into());
+                    }
+                };
             }
         }
         restored.analog_samples = image
@@ -428,7 +426,10 @@ mod tests {
             r#"
 module stored;
 reg [3:0] a,b; wire [3:0] bus; real left,right,state; wrealsum total;
-assign bus=a; assign bus=b; assign total=left; assign total=right;
+// Interleaved digital and real drivers must keep per-net checkpoint order.
+wire [7:4] part;
+assign total=left; assign part[7:6]=a[3:2]; assign bus=a;
+assign total=right; assign bus=b; assign part[5:4]=b[1:0];
 initial begin a=4'bz01x; b=4'b1z1z; left=2; right=3; state=0; @(a ^ b) a=0; end
 endmodule
 "#,
@@ -450,6 +451,8 @@ endmodule
         };
         let token = original.register_expression_wait(wait, DigitalEventCount::one());
         run_drivers(&mut original);
+        let part = signal(&original, "part");
+        assert_eq!(original.value(part).unwrap().spelling(), "z01z");
         let state = signal(&original, "state");
         let nan = 0xfff8_1234_5678_9abcu64;
         original.write_real_signal(state, f64::from_bits(nan));
@@ -458,6 +461,7 @@ endmodule
         let image = transport(&original.checkpoint().unwrap());
         let mut resumed = restore(&original, &image).unwrap();
         assert_eq!(resumed.real_value(state).unwrap().to_bits(), nan);
+        assert_eq!(resumed.value(part).unwrap().spelling(), "z01z");
         assert_eq!(resumed.checkpoint().unwrap(), image);
         let a = signal(&original, "a");
         for store in [&mut original, &mut resumed] {

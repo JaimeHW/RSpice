@@ -392,19 +392,23 @@ impl DigitalSignalStore {
         // A module path's destination is a delayed net for this purpose.
         let tables = Arc::clone(&self.delays.tables);
         let mut nets = BTreeSet::new();
-        for (index, span) in self.spans.iter().enumerate() {
-            let signal = DigitalSignalId::from(index);
-            for slot in span.start..span.start + span.count {
-                if tables.drivers[slot].is_none() || self.is_real(signal) {
-                    continue;
-                }
-                let width = self.contribution_width(slot, signal)
-                    + u32::from(self.slot_gate(slot).is_some());
-                self.contributions[slot].value = ContributionValue::FourState(Some(
-                    FourStateValue::splat(width.max(1), FourStateBit::Unknown),
-                ));
-                nets.insert(signal);
+        for driver in &self.plan.drivers {
+            let signal = driver.id.signal;
+            let slot = self
+                .contribution_slot(driver.id)
+                .expect("validated driver index");
+            if tables.drivers[slot].is_none() || self.is_real(signal) {
+                continue;
             }
+            let width = match driver.target.select {
+                DigitalWriteSelect::Whole => self.widths[usize::from(signal)],
+                DigitalWriteSelect::Bit(_) => 1,
+                DigitalWriteSelect::Part { msb, lsb } => (msb.abs_diff(lsb) + 1) as u32,
+            } + u32::from(self.slot_gate(slot).is_some());
+            self.contributions[slot].value = ContributionValue::FourState(Some(
+                FourStateValue::splat(width.max(1), FourStateBit::Unknown),
+            ));
+            nets.insert(signal);
         }
         for signal in nets {
             self.settle(signal, 0);
@@ -419,19 +423,6 @@ impl DigitalSignalStore {
         self.delays.requests.clear();
         self.transitions.clear();
         self.take_charge_changes();
-    }
-
-    /// The width a driver of `signal` in `slot` writes.
-    fn contribution_width(&self, slot: usize, signal: DigitalSignalId) -> u32 {
-        let index = slot - self.spans[usize::from(signal)].start;
-        self.plan
-            .drivers_of(signal)
-            .nth(index)
-            .map_or(1, |driver| match driver.target.select {
-                DigitalWriteSelect::Whole => self.widths[usize::from(signal)],
-                DigitalWriteSelect::Bit(_) => 1,
-                DigitalWriteSelect::Part { msb, lsb } => (msb.abs_diff(lsb) + 1) as u32,
-            })
     }
 }
 

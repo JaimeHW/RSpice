@@ -109,7 +109,6 @@ use real_bindings::{ExternalReals, RealConnections};
 pub(crate) mod strength;
 use strength::{NetResolution, StrengthBit};
 
-use rspice_veriloga::canonical_ir::VectorBounds;
 use rspice_veriloga::canonical_ir::cfg::CfgValueKind;
 use rspice_veriloga::canonical_ir::digital::{
     CanonicalDigitalPlan, DigitalDriver, DigitalDriverId, DigitalProcessKind,
@@ -842,16 +841,14 @@ impl DigitalSignalStore {
     /// and Icarus elaborates it away, so the net never changes and an
     /// `always @(v)` does not wake.
     pub(crate) fn start_driven_nets_unknown(&mut self) {
-        let plan = Arc::clone(&self.plan);
-        for (index, span) in self.spans.iter().enumerate() {
+        for driver in &self.plan.drivers {
+            let index = usize::from(driver.id.signal);
             let width = self.widths[index];
-            if span.count > 0
-                && !self.variables[index]
+            if !self.variables[index]
                 && !self.kinds[index].is_real()
+                && self.values[index].bit(0) == FourStateBit::HighImpedance
                 && self.values[index] == FourStateValue::splat(width, FourStateBit::HighImpedance)
-                && !plan
-                    .drivers_of(DigitalSignalId::from(index))
-                    .all(|driver| assigns_constant_high_impedance(&plan, driver))
+                && !assigns_constant_high_impedance(&self.plan, driver)
             {
                 self.values[index] = FourStateValue::splat(width, FourStateBit::Unknown);
             }
@@ -935,30 +932,36 @@ impl DigitalSignalStore {
 
         // Grouped by net so resolution reads one contiguous slice, and sized
         // from the plan so a driver that has never run still occupies its slot.
-        let mut contributions = Vec::with_capacity(plan.drivers.len());
-        let mut spans = Vec::with_capacity(count);
-        for index in 0..count {
-            let signal = DigitalSignalId::from(index);
-            let start = contributions.len();
-            let declared = plan.signal(signal);
-            let real = declared.is_some_and(|signal| signal.kind.is_real());
-            let range = declared.map_or(VectorBounds::SCALAR, DigitalSignal::declared_range);
-            for driver in plan.drivers_of(signal) {
-                contributions.push(Contribution {
-                    low: driver.target.select.low_position(range),
-                    value: if real {
-                        ContributionValue::Real(None)
-                    } else {
-                        ContributionValue::FourState(None)
-                    },
-                });
-            }
-            spans.push(DriverSpan {
-                start,
-                count: contributions.len() - start,
-            });
+        // IDs are dense within each signal, but successive drivers need
+        // not target the same net. Count and prefix-sum once, then scatter
+        // by local driver index, preserving resolver and checkpoint order.
+        let mut spans = vec![DriverSpan { start: 0, count: 0 }; count];
+        for driver in &plan.drivers {
+            spans[usize::from(driver.id.signal)].count += 1;
         }
-        // Before the store is built, because the plan moves into it.
+        let mut start = 0;
+        for span in &mut spans {
+            span.start = start;
+            start += span.count;
+        }
+        let mut contributions = vec![
+            Contribution {
+                low: 0,
+                value: ContributionValue::FourState(None)
+            };
+            start
+        ];
+        for driver in &plan.drivers {
+            let index = usize::from(driver.id.signal);
+            let slot = spans[index].start + driver.id.index as usize;
+            let declared = &plan.signals[index];
+            let contribution = &mut contributions[slot];
+            if declared.kind.is_real() {
+                contribution.value = ContributionValue::Real(None);
+            } else {
+                contribution.low = driver.target.select.low_position(declared.declared_range());
+            }
+        }
         let real_resolvers: Arc<[RealResolverRuntime]> = plan
             .real_resolvers
             .iter()

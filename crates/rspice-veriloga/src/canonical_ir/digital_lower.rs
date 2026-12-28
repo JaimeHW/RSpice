@@ -1063,7 +1063,7 @@ fn lower_with_analog_variables(
     let no_analog_variables = HashMap::new();
 
     let mut processes = Vec::new();
-    let mut drivers = Vec::new();
+    let mut drivers = DriverTable::default();
     // Drive strengths and gated drivers; the net types join them below.
     let mut driver_strengths = super::digital::DigitalStrengthPlan::default();
     let mut driver_delays = DriverDelays {
@@ -1757,6 +1757,7 @@ fn lower_with_analog_variables(
         );
         driver_updates.push(super::digital::DigitalDriverUpdate { port, counter });
     }
+    let drivers = drivers.entries;
     diagnostics.extend(check_net_drivers(&signals, &drivers));
     // IEEE 1364-2005 section 4.6.2: a `uwire` admits one driver per bit, so
     // two drivers of different bits are legal.
@@ -2015,6 +2016,26 @@ fn lower_with_analog_variables(
             .map(DigitalLoweringDiagnostic::from_plan)
             .collect()
     })
+}
+
+/// One identity per contribution, in declaration order for each net.
+/// Signals may still be appended during lowering, so grow on first use.
+#[derive(Default)]
+struct DriverTable {
+    entries: Vec<DigitalDriver>,
+    counts: Vec<u32>,
+}
+
+impl DriverTable {
+    fn allocate(&mut self, signal: DigitalSignalId) -> DigitalDriverId {
+        let slot = usize::from(signal);
+        if slot >= self.counts.len() {
+            self.counts.resize(slot + 1, 0);
+        }
+        let index = self.counts[slot];
+        self.counts[slot] += 1;
+        DigitalDriverId { signal, index }
+    }
 }
 
 /// Driver indices are dense per target. Only an invalid design needs the
@@ -2557,7 +2578,7 @@ fn lower_continuous_assign(
     analog_variables: &HashMap<SmolStr, AnalogVariable>,
     id: DigitalProcessId,
     (drivers, strengths, delays): (
-        &mut Vec<DigitalDriver>,
+        &mut DriverTable,
         &mut super::digital::DigitalStrengthPlan,
         &mut DriverDelays,
     ),
@@ -2624,7 +2645,7 @@ fn lower_continuous_assign(
         let value = lowerer.assigned_value(entry, &assignment.assignment.value, context);
         (value, None)
     };
-    let first_driver = drivers.len();
+    let first_driver = drivers.entries.len();
     lowerer.drive(
         entry,
         &assignment.assignment.target,
@@ -2632,7 +2653,7 @@ fn lower_continuous_assign(
         id,
         drivers,
     );
-    let drivers = &drivers[first_driver..];
+    let drivers = &drivers.entries[first_driver..];
     if assignment.assignment.gate.is_some()
         || assignment.assignment.strength.is_some()
         || assignment
@@ -5298,7 +5319,7 @@ impl ProcessLowerer<'_> {
         target: &DigitalLValue,
         (value, enable): (ValueId, Option<ValueId>),
         process: DigitalProcessId,
-        drivers: &mut Vec<DigitalDriver>,
+        drivers: &mut DriverTable,
     ) {
         if self.refuse_real_in_concatenation(target) {
             return;
@@ -5347,15 +5368,8 @@ impl ProcessLowerer<'_> {
                 }
                 // Declaration order among this net's drivers, which is what
                 // makes the identity stable across a recompilation.
-                let index = drivers
-                    .iter()
-                    .filter(|driver| driver.id.signal == resolved.signal)
-                    .count() as u32;
-                let driver = DigitalDriverId {
-                    signal: resolved.signal,
-                    index,
-                };
-                drivers.push(DigitalDriver {
+                let driver = drivers.allocate(resolved.signal);
+                drivers.entries.push(DigitalDriver {
                     id: driver,
                     target: resolved.clone(),
                     process,
