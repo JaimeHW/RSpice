@@ -2361,6 +2361,10 @@ impl<R: std::ops::Deref<Target = [NoiseResult]>> IntegratedNoise<R> {
 pub(crate) struct SpiceNoiseBand {
     output: Value,
     input: Value,
+    // Keep the ordinary SPICE summation order. Only exceptional steps need
+    // an exponent beyond binary64 before the RMS square root is taken.
+    scaled_output: ScaledPositiveSum,
+    scaled_input: ScaledPositiveSum,
 }
 
 impl SpiceNoiseBand {
@@ -2378,39 +2382,134 @@ impl SpiceNoiseBand {
             &point.contributions,
             &last.contributions,
             |source, previous| {
-                if let (Some(source), Some(previous)) = (source, previous) {
-                    let density = source.output_contribution;
-                    let step_output =
-                        step.integral(density, ln(density), ln(previous.output_contribution));
-                    self.output += step_output;
-                    if density < Value::MIN_POSITIVE
-                        && previous.output_contribution <= 1e-38
-                        && source.input_contribution > 0.
-                    {
-                        // Both endpoint logs hit N_MINLOG, so this step is
-                        // flat. Use the upper point's unrounded referral
-                        // before multiplying by the bandwidth.
-                        self.input += source.input_contribution * step.del_freq;
-                    } else if point.input_gain_squared >= Value::MIN_POSITIVE {
-                        self.input += step_output / point.input_gain_squared;
+                let (Some(source), Some(previous)) = (source, previous) else {
+                    return;
+                };
+                let density = source.output_contribution;
+                let prior = previous.output_contribution;
+                let ln_density = ln(density);
+                // Adjacent frequencies can have identical binary64 logs.
+                // A flat spectrum still has a nonzero physical bandwidth.
+                let rise = ln_density - ln(prior);
+                let slope = if rise == 0. {
+                    0.
+                } else {
+                    rise / (step.ln_freq - step.ln_last_freq)
+                };
+                let flat = slope.abs() < FLAT_NOISE_SLOPE;
+                let recover = flat
+                    && density < Value::MIN_POSITIVE
+                    && point.input_gain_squared < 1.
+                    && source.input_contribution > 0.;
+                if !recover && let Some(output) = step.integral(density, ln_density, slope) {
+                    let input = if point.input_gain_squared >= Value::MIN_POSITIVE {
+                        output / point.input_gain_squared
                     } else if point.input_gain_magnitude > 0.0 {
-                        self.input +=
-                            step_output / point.input_gain_magnitude / point.input_gain_magnitude;
+                        output / point.input_gain_magnitude / point.input_gain_magnitude
+                    } else {
+                        0.
+                    };
+                    let next_output = self.output + output;
+                    let next_input = self.input + input;
+                    if next_output.is_finite()
+                        && next_input.is_finite()
+                        && ((flat && output == 0. && density == 0.)
+                            || (output >= Value::MIN_POSITIVE
+                                && (input >= Value::MIN_POSITIVE
+                                    || !point.input_referral_available())))
+                    {
+                        self.output = next_output;
+                        self.input = next_input;
+                        return;
                     }
                 }
+                self.add_scaled_step(last.frequency, point, prior, source, flat, recover);
             },
         );
     }
 
+    /// Divide the step's power by the upper gain, keeping both exponents
+    /// until after the root. Preserve N_MINLOG for the power-law slope and
+    /// the actual upper density for a flat step.
+    #[cold]
+    fn add_scaled_step(
+        &mut self,
+        last_frequency: Value,
+        point: &NoiseResult,
+        prior: Value,
+        source: &NoiseContribution,
+        flat: bool,
+        recover: bool,
+    ) {
+        let width = point.frequency - last_frequency;
+        let density = source.output_contribution;
+        if !width.is_finite()
+            || width <= 0.
+            || !density.is_finite()
+            || density < 0.
+            || !prior.is_finite()
+            || prior < 0.
+            || !source.input_contribution.is_finite()
+            || !point.input_gain_squared.is_finite()
+            || !point.input_gain_magnitude.is_finite()
+        {
+            self.output = Value::NAN;
+            self.input = Value::NAN;
+            return;
+        }
+        let gain = if point.input_gain_squared >= Value::MIN_POSITIVE {
+            Some(ScaledPositiveSum::decompose(point.input_gain_squared))
+        } else if point.input_gain_magnitude > 0. {
+            let (m, e) = ScaledPositiveSum::decompose(point.input_gain_magnitude);
+            Some((m * m, 2 * e))
+        } else {
+            None
+        };
+        let mut power = ScaledPositiveSum::default();
+        if recover && let Some((m, e)) = gain {
+            // The upper output itself rounded away. Its input-side
+            // equivalent still carries the signal before attenuation.
+            power.add_product(source.input_contribution, width, 1.);
+            if let Some((value, exponent)) = power.parts() {
+                self.scaled_input.add_binary(value, exponent);
+                self.scaled_output.add_binary(value * m, exponent + e);
+            }
+            return;
+        }
+        if flat {
+            power.add_product(density, width, 1.);
+        } else {
+            add_noise_step(
+                &mut power,
+                (last_frequency.max(1e-38), prior.max(1e-38)),
+                (point.frequency.max(1e-38), density.max(1e-38)),
+            );
+        }
+        if let Some((value, exponent)) = power.parts() {
+            self.scaled_output.add_binary(value, exponent);
+            if let Some((m, e)) = gain {
+                self.scaled_input.add_binary(value / m, exponent - e);
+            }
+        }
+    }
+
     pub(crate) fn totals(&self, points: &[NoiseResult]) -> (Value, Value) {
+        let rms = |sum: Value, mut scaled: ScaledPositiveSum| {
+            if scaled.populated && sum.is_finite() {
+                scaled.add_product(sum, 1., 1.);
+                scaled.square_root()
+            } else {
+                sum.sqrt()
+            }
+        };
         // This check also covers a null at the first frequency, which
         // never supplies the upper endpoint divisor of a SPICE step.
         let input = if points.iter().all(NoiseResult::input_referral_available) {
-            self.input.sqrt()
+            rms(self.input, self.scaled_input)
         } else {
             Value::NAN
         };
-        (self.output.sqrt(), input)
+        (rms(self.output, self.scaled_output), input)
     }
 }
 
@@ -2422,28 +2521,22 @@ struct SpiceNoiseStep {
 }
 
 impl SpiceNoiseStep {
-    /// ngspice Nintegrate (spicelib/analysis/ninteg.c:27).
-    fn integral(&self, density: Value, ln_density: Value, ln_last: Value) -> Value {
-        // ninteg.c:24
-        let limexp = |x: Value| {
-            if x > 700.0 {
-                700.0_f64.exp() * (1.0 + x - 700.0)
-            } else {
-                x.exp()
-            }
-        };
-        let exponent = (ln_density - ln_last) / (self.ln_freq - self.ln_last_freq);
-        // noisedef.h:109 N_INTFTHRESH and :113 N_INTUSELOG.
-        if exponent.abs() < 1e-10 {
-            return density * self.del_freq;
+    /// ngspice Nintegrate (spicelib/analysis/ninteg.c:27). Switch to the
+    /// endpoint form before clipping an intermediate exponential.
+    fn integral(&self, density: Value, ln_density: Value, slope: Value) -> Option<Value> {
+        let exp = |x: Value| (-700.0..=700.0).contains(&x).then(|| x.exp());
+        if slope.abs() < FLAT_NOISE_SLOPE {
+            return Some(density * self.del_freq);
         }
-        let a = limexp(ln_density - exponent * self.ln_freq);
-        let exponent = exponent + 1.0;
+        let a = exp(ln_density - slope * self.ln_freq)?;
+        let exponent = slope + 1.0;
         if exponent.abs() < 1e-10 {
-            a * (self.ln_freq - self.ln_last_freq)
+            Some(a * (self.ln_freq - self.ln_last_freq))
         } else {
-            a * ((limexp(exponent * self.ln_freq) - limexp(exponent * self.ln_last_freq))
-                / exponent)
+            Some(
+                a * ((exp(exponent * self.ln_freq)? - exp(exponent * self.ln_last_freq)?)
+                    / exponent),
+            )
         }
     }
 }
@@ -3168,6 +3261,39 @@ mod summary_tests {
         assert_eq!(summary[0].integrated_power, 10.);
         assert_eq!(rms, band.total_output_noise());
         assert_eq!(band.spice_band_totals(), (14_f64.sqrt(), 14_f64.sqrt()));
+    }
+
+    #[test]
+    fn spice_band_does_not_round_power_before_referral_and_square_root() {
+        for (start, stop, first, last, gain, expected) in [
+            (1., 1e20, 1e291, 1e291, 1e154, 1e155 * 10_f64.sqrt()),
+            // 1/f through a range where the implied 1 Hz coefficient is > f64::MAX.
+            (1e20, 2e20, 1e290, 5e289, 1e154, 1e155 * 2_f64.ln().sqrt()),
+            (1e20, 2e20, 1e290, 2e290, 1e154, 1e155 * 1.5_f64.sqrt()),
+            (1e-20, 2e-20, 1e-307, 1e-307, 1e-150, 1e-164 * 10_f64.sqrt()),
+            (1e-20, 2e-20, 1e-307, 1e-307, 1., 1e-164 * 10_f64.sqrt()),
+            (1e20, 1e20_f64.next_up(), 1e-100, 1e-100, 1., 1.28e-48),
+        ] {
+            let point = |frequency: f64, output: f64| {
+                let mut row = result_at(frequency, output, 0.);
+                row.input_gain_squared = gain * gain;
+                row.input_gain_magnitude = gain;
+                row.input_referred_density = output / gain / gain;
+                row.contributions[0].input_contribution = row.input_referred_density;
+                row
+            };
+            let points = [point(start, first), point(stop, last)];
+            let band = IntegratedNoise::from_slice(&points);
+            let (out, input) = band.spice_band_totals();
+            assert!(
+                (out / expected - 1.).abs() < 1e-12,
+                "{out:e} != {expected:e}"
+            );
+            assert!(
+                (input / (expected / gain) - 1.).abs() < 1e-12,
+                "{input:e} at gain {gain:e}"
+            );
+        }
     }
 
     #[test]
