@@ -45,7 +45,6 @@ pub struct CornerRunConfig {
     pub supply_source_names: Vec<String>,
     pub temperatures_c: Vec<Value>,
     pub full_matrix: bool,
-    pub nominal_voltage: Option<Value>,
     pub base_mode: CornerBaseMode,
     /// Explicit model sources keyed to the sections the points read. A point
     /// that names sections must be backed by a real library section; RSpice
@@ -125,7 +124,6 @@ impl Default for CornerRunConfig {
             supply_source_names: Vec::new(),
             temperatures_c: vec![25.0],
             full_matrix: true,
-            nominal_voltage: Some(1.0),
             base_mode: CornerBaseMode::default(),
             model_bindings: Vec::new(),
             points: Vec::new(),
@@ -181,13 +179,6 @@ impl CornerRunConfig {
         }
         if self.temperatures_c.iter().any(|t| !t.is_finite()) {
             return Err("Corner analysis temperature corners must be finite values".to_string());
-        }
-        if let Some(vnom) = self.nominal_voltage
-            && (!vnom.is_finite() || vnom <= 0.0)
-        {
-            return Err(
-                "Corner analysis nominal voltage must be a positive finite value".to_string(),
-            );
         }
         for point in &self.points {
             if !point.voltage.is_finite() || point.voltage <= 0.0 {

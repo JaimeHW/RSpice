@@ -304,11 +304,15 @@ pub fn apply_voltage_corner(
     })
 }
 
+/// The voltage `netlist` gives the supplies `supply_source_names`: the
+/// largest of their DC values, without its sign. A listed supply voltage is
+/// scaled from it, so the largest supply takes exactly the voltage listed
+/// and the others keep their ratio to it.
 pub fn infer_nominal_supply_voltage(
     netlist: &rspice_core::Netlist,
     supply_source_names: &[String],
     abort: &dyn AbortSignal,
-) -> ServiceRunResult<Option<Value>> {
+) -> ServiceRunResult<Value> {
     ensure_not_aborted(abort)?;
     if supply_source_names.is_empty() {
         return Err(ServiceRunError::Failure(
@@ -316,7 +320,7 @@ pub fn infer_nominal_supply_voltage(
         ));
     }
     let mut seen = std::collections::BTreeSet::new();
-    let mut values = Vec::with_capacity(supply_source_names.len());
+    let mut nominal: Value = 0.0;
     for (index, source_name) in supply_source_names.iter().enumerate() {
         poll_periodically(abort, index)?;
         if source_name.trim().is_empty()
@@ -344,19 +348,19 @@ pub fn infer_nominal_supply_voltage(
         };
         let Some(dc) = dc_value_from_source(spec) else {
             return Err(ServiceRunError::Failure(format!(
-                "Bound supply source {source_name:?} has no scalable DC value"
+                "The supply {source_name} has no DC voltage, so it cannot be set to the voltages listed for it."
             )));
         };
         let abs_dc = dc.abs();
         if abs_dc <= 1e-15 {
             return Err(ServiceRunError::Failure(format!(
-                "Bound supply source {source_name:?} has a zero nominal magnitude"
+                "The supply {source_name} is 0 V in the design, so it cannot be scaled to the voltages listed for it. Give it a DC voltage."
             )));
         }
-        values.push(abs_dc);
+        nominal = nominal.max(abs_dc);
     }
     ensure_not_aborted(abort)?;
-    Ok(values.into_iter().max_by(|a, b| a.total_cmp(b)))
+    Ok(nominal)
 }
 
 fn dc_value_from_source(spec: &SourceSpec) -> Option<Value> {
@@ -521,7 +525,6 @@ mod tests {
             section_sets: vec![reads("FF")],
             voltages: vec![1.0],
             temperatures_c: vec![27.0],
-            nominal_voltage: Some(1.0),
             base_mode: CornerBaseMode::Op,
             model_bindings: vec![CornerModelBinding {
                 sections: reads("FF"),
@@ -575,7 +578,6 @@ mod tests {
             section_sets: vec![reads("SS"), reads("FF")],
             voltages: vec![1.0],
             temperatures_c: vec![27.0],
-            nominal_voltage: Some(1.0),
             base_mode: CornerBaseMode::Op,
             model_bindings: vec![binding("SS", "3k", "2u"), binding("FF", "500", "0.5u")],
             ..CornerRunConfig::default()

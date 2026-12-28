@@ -288,12 +288,6 @@ pub fn corner_run_config_from_dialog(
         .collect();
     let model_bindings = sealed_model_sources.corner_model_bindings(&section_sets)?;
 
-    let nominal_voltage = match corner_cfg.voltages.len() {
-        0 => None,
-        1 => Some(corner_cfg.voltages[0]),
-        n => Some(corner_cfg.voltages[n / 2]),
-    };
-
     // A run set's points carry no analysis of their own: every analysis of
     // the plan runs at each point, so the contract's base is the bias solve.
     if corner_cfg.base_analysis != CornerBaseAnalysis::Op {
@@ -307,7 +301,6 @@ pub fn corner_run_config_from_dialog(
         supply_source_names: corner_cfg.supply_source_names.clone(),
         temperatures_c: corner_cfg.temperatures.clone(),
         full_matrix: corner_cfg.full_matrix,
-        nominal_voltage,
         base_mode,
         model_bindings,
         points,

@@ -286,7 +286,6 @@ fn global_supply_temperature_run_set(supply: &str, temperature: &str) -> Prepare
     let contract = crate::sweeps::CornerRunConfig {
         voltages: vec![supply.parse().unwrap()],
         temperatures_c: vec![temperature.parse().unwrap()],
-        nominal_voltage: Some(1.0),
         supply_source_names: vec!["VDD".to_owned()],
         ..Default::default()
     };
@@ -2201,4 +2200,87 @@ fn execution_resource_policy_is_authenticated_and_reaches_dispatch() {
         .unwrap();
     let actual = task.into_runner_parts().execution_limits;
     assert_eq!(actual, expected);
+}
+
+/// A supply row sets a single supply to exactly the voltage it lists. Of
+/// several supplies the largest takes it and the others keep their ratio to
+/// it. The two ways a run takes a point's supply agree: scaled in the parsed
+/// deck, and written into the deck's text.
+#[test]
+fn a_supply_row_sets_its_sources_to_the_voltage_it_lists() {
+    let limits = rspice_core::ResourceLimits::default();
+    let prepare = |supplies: &[&str], listed: f64| {
+        let names: Vec<String> = (0..supplies.len()).map(|at| format!("VS{at}")).collect();
+        let sources = supplies
+            .iter()
+            .enumerate()
+            .map(|(at, value)| format!("VS{at} n{at} 0 DC {value}\nR{at} n{at} 0 1k\n"))
+            .collect::<String>();
+        let deck = format!("supplies\n.param rail=2.5\n{sources}.op\n.end\n");
+        let mut point = reference_pvt_point(27.0);
+        point.voltage = Some(listed);
+        point.supply_source_names = names.clone();
+        point.parameter_overrides = vec![("rail".to_owned(), "3".to_owned())];
+        point.corner_contract = Some(crate::sweeps::CornerRunConfig {
+            voltages: vec![listed],
+            supply_source_names: names.clone(),
+            ..Default::default()
+        });
+        prepare_pvt_point_source(&deck, &point, &Default::default(), limits)
+            .map(|(own, nominal)| (own.unwrap_or(deck), nominal.expect("a nominal"), names))
+    };
+    let solve = |netlist: &rspice_core::Netlist, count: usize| -> Vec<f64> {
+        let point = rspice_core::Engine::default()
+            .run_dc_op(netlist)
+            .expect("solves");
+        (0..count)
+            .map(|at| point.try_voltage_named(&format!("n{at}")).expect("a node"))
+            .collect()
+    };
+    for (supplies, listed, expected) in [
+        (&["5"][..], 3.3, &[3.3][..]),
+        (&["{2*rail}"], 3.3, &[3.3]),
+        (&["15", "-15"], 12.0, &[12.0, -12.0]),
+        (&["2.5", "5"], 4.0, &[2.0, 4.0]),
+    ] {
+        let (deck, nominal, names) = prepare(supplies, listed).expect("prepares");
+        let mut scaled = rspice_core::Netlist::parse(&deck).expect("parses");
+        crate::netlist_preparation::apply_voltage_corner(
+            &mut scaled,
+            listed,
+            nominal,
+            &names,
+            &rspice_core::NoAbort,
+        )
+        .expect("scales");
+        let written = materialize_spec_run_environment_source(
+            &deck,
+            &crate::runner::AnalysisExecutionEnvironment {
+                temperature_celsius: 27.0,
+                supply_voltage: Some(listed),
+                nominal_supply_voltage: Some(nominal),
+                supply_source_names: names,
+            },
+            0,
+            1,
+            limits,
+        )
+        .expect("writes the supplies");
+        let written = rspice_core::Netlist::parse(&written).expect("parses");
+        for netlist in [&scaled, &written] {
+            let solved = solve(netlist, supplies.len());
+            assert!(
+                solved
+                    .iter()
+                    .zip(expected)
+                    .all(|(solved, expected)| (solved - expected).abs() < 1e-9),
+                "{supplies:?} at {listed} V: {solved:?}"
+            );
+        }
+    }
+    let refusal = prepare(&["0"], 3.3).unwrap_err().to_string();
+    assert!(
+        refusal.contains("The supply VS0 is 0 V in the design"),
+        "{refusal}"
+    );
 }

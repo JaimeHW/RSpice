@@ -178,3 +178,53 @@ fn a_point_switched_off_is_not_run() {
         "the five points left on run, each once"
     );
 }
+
+/// A supply row that lists one voltage runs the 1.8 V source at that
+/// voltage, and one that lists two runs it at each.
+#[test]
+fn a_supply_row_runs_the_circuit_at_the_voltages_it_lists() {
+    use crate::simulation::controller::test_execution::{
+        pvt::run_set_divider, run_generated_batch,
+    };
+    use crate::simulation::plan::{AnalysisDraft, AnalysisKind};
+
+    for listed in ["3.3", "3.3\n1.8"] {
+        let mut state = run_set_divider(
+            AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
+            &["27"],
+        );
+        state.model.sim_setup.run_set.dimensions[0]
+            .set_values(listed)
+            .expect("the voltages read");
+        let run = run_generated_batch(
+            state,
+            rspice_results::run::SimulationRunLifecycle::Completed,
+        );
+        let solved = run
+            .analyses
+            .iter()
+            .map(|analysis| {
+                let point = analysis
+                    .provenance
+                    .as_ref()
+                    .and_then(|provenance| provenance.pvt_point())
+                    .expect("a point");
+                let out = analysis
+                    .waveforms
+                    .iter()
+                    .find(|wave| wave.name.eq_ignore_ascii_case("V(out)"))
+                    .and_then(|wave| wave.y.sample(0))
+                    .expect("V(out)");
+                (point.supply_voltage().expect("a supply"), out)
+            })
+            .collect::<Vec<_>>();
+        let voltages: Vec<f64> = listed.lines().map(|text| text.parse().unwrap()).collect();
+        assert_eq!(
+            solved.iter().map(|(supply, _)| *supply).collect::<Vec<_>>(),
+            voltages
+        );
+        for (supply, out) in solved {
+            assert!((out - supply / 2.0).abs() < 1e-6, "{supply} V: {out}");
+        }
+    }
+}

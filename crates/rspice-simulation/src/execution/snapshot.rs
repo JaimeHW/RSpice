@@ -692,8 +692,8 @@ struct PreparedPvtPoint {
     part_names: Vec<(String, String)>,
     /// Exact independent source values materialized into the task deck.
     source_overrides: Vec<(String, String)>,
-    /// Exact corner contract that owns process-model and nominal-voltage
-    /// semantics for this point. Temperature-only axes do not carry one.
+    /// Exact corner contract that owns process-model semantics for this
+    /// point. Temperature-only axes do not carry one.
     corner_contract: Option<crate::sweeps::CornerRunConfig>,
     /// This point's identity in the Studio's global Run Set, as the point table
     /// and a per-analysis point selection both name it. Only the global
@@ -2748,10 +2748,7 @@ fn reference_pvt_point(temperature_celsius: f64) -> PreparedPvtPoint {
 }
 
 fn corner_contract_digest(contract: &crate::sweeps::CornerRunConfig) -> ContentDigest {
-    let mut writer = CanonicalWriter::new("rspice.op-pvt-corner-contract/v2");
-    writer.option(contract.nominal_voltage.as_ref(), |writer, voltage| {
-        writer.f64(*voltage);
-    });
+    let mut writer = CanonicalWriter::new("rspice.op-pvt-corner-contract/v3");
     writer.sequence(contract.supply_source_names.len());
     for source in &contract.supply_source_names {
         writer.string(source);

@@ -418,6 +418,11 @@ pub(super) fn prepare_pvt_point_source(
     })?;
     let source = corner_veriloga.bind_sections(source, &point.sections)?;
 
+    let source = materialize_source_overrides(&source, &point.source_overrides, limits)?;
+    let source = materialize_parameter_overrides(&source, &point.parameter_overrides);
+    // The voltage the point's own deck gives its supplies, before a trial
+    // spreads it, is what the listed voltage is scaled from: a single supply
+    // runs at exactly the voltage listed.
     let nominal_supply_voltage = if point.voltage.is_some() {
         let parsed = crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
             PreparationError::new(
@@ -426,32 +431,18 @@ pub(super) fn prepare_pvt_point_source(
             )
             .at_line(super::super::parse_error_line(&error))
         })?;
-        Some(match contract.nominal_voltage {
-            Some(voltage) => voltage,
-            None => crate::netlist_preparation::infer_nominal_supply_voltage(
-                &parsed,
-                &point.supply_source_names,
-                &rspice_core::NoAbort,
-            )
-            .map_err(|error| {
-                PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    format!("Failed to resolve nominal PVT supply voltage: {error}"),
-                )
-            })?
-            .ok_or_else(|| {
-                PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    "A PVT supply axis requires a non-zero independent DC supply or an explicit nominal voltage",
-                )
-            })?,
-        })
+        let nominal = crate::netlist_preparation::infer_nominal_supply_voltage(
+            &parsed,
+            &point.supply_source_names,
+            &rspice_core::NoAbort,
+        )
+        .map_err(|error| {
+            PreparationError::new(PreparationStage::AnalysisPlan, error.to_string())
+        })?;
+        Some(nominal)
     } else {
         None
     };
-
-    let source = materialize_source_overrides(&source, &point.source_overrides, limits)?;
-    let source = materialize_parameter_overrides(&source, &point.parameter_overrides);
     let source = materialize_trial(source, point);
     let source_override = (source != executable_netlist).then_some(source);
     Ok((source_override, nominal_supply_voltage))
