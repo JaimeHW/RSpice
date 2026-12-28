@@ -277,3 +277,40 @@ fn sheets_carry_tolerance_and_parasitic_rows_where_they_apply() {
     let resistor = registry.get(ComponentType::Resistor).expect("sheet");
     assert!(resistor.get("cpar").is_some() && resistor.get("lser").is_some());
 }
+
+/// A drawing saved while every part had a value field opens without the values
+/// that no field shows. The voltage a port ran with is in its DC voltage
+/// field, and a value that names a model, a net or a cell stays.
+#[test]
+fn a_loaded_drawing_keeps_no_value_without_a_field() {
+    use crate::schematic::document::SchematicDocument;
+    use crate::schematic::owned::Schematic;
+    use ComponentType as Kind;
+    let cases = [
+        (Kind::TransmissionLine, "75", "z0=50", "", "z0=50"),
+        (Kind::RfPort, "2", "port=1", "", "port=1 dc=2"),
+        (Kind::RfPort, "{vb + 1}", "", "", "dc={vb + 1}"),
+        (Kind::RfPort, "2", "dc=3", "", "dc=3"),
+        (Kind::VSwitch, "SMOD", "", "SMOD", ""),
+        (Kind::VSwitch, "7", "model=SMOD", "", "model=SMOD"),
+        (Kind::Resistor, "1k", "", "1k", ""),
+        (Kind::Ground, "vss", "", "vss", ""),
+        (Kind::CellInstance, "amp", "", "amp", ""),
+    ];
+    for (kind, value, params, left, held) in cases {
+        let mut part = Component::new(1, kind, Point::origin()).with_name_value("X1", value);
+        part.params = params.to_owned();
+        let drawing = Schematic::from_document(SchematicDocument {
+            components: vec![part],
+            ..Default::default()
+        });
+        let stored = serde_json::to_string(&drawing).expect("stores");
+        let loaded: Schematic = serde_json::from_str(&stored).expect("loads");
+        let part = &loaded.document().components[0];
+        assert_eq!(
+            (part.value.as_str(), part.params.as_str()),
+            (left, held),
+            "{kind:?} {value} {params}"
+        );
+    }
+}

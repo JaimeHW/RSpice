@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use super::{PropertyCatalog, PropertyDefinition, PropertySheet, PropertyValue};
-use crate::parameters::parse_params_string;
-use crate::schematic::component::{Component, InstanceMultiplicity};
+use crate::parameters::{parse_params_string, set_parameter_value};
+use crate::schematic::component::{Component, InstanceMultiplicity, explicit_component_model};
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::tolerance::TOLERANCE_KEY;
 use crate::schematic::transfer;
@@ -120,6 +120,41 @@ pub fn value_is_a_field(kind: ComponentType) -> bool {
     PropertyCatalog::shared()
         .get(kind)
         .is_some_and(|sheet| sheet.get(get_primary_property_name(kind)).is_some())
+}
+
+/// Take the value an older drawing left in `part` out of a part that has no
+/// value. The voltage of an RF port, which its line states, moves into its DC
+/// voltage field. A value nothing reads goes, and one that names the part's
+/// model stays.
+pub fn settle_leftover_value(part: &mut Component) {
+    let value = part.value.trim();
+    // The value of these is a name: of a net, of a pin, of a cell.
+    let is_a_name = matches!(
+        part.kind,
+        ComponentType::Ground | ComponentType::Port | ComponentType::CellInstance
+    );
+    if value.is_empty()
+        || is_a_name
+        || value_is_a_field(part.kind)
+        || explicit_component_model(part).as_deref() == Some(value)
+    {
+        return;
+    }
+    if part.kind == ComponentType::RfPort {
+        const DC: &str = "dc";
+        let states_dc = parse_params_string(&part.params)
+            .get(DC)
+            .is_some_and(|dc| !dc.trim().is_empty());
+        if !states_dc {
+            // Parameters that cannot be read keep the value where the
+            // netlist finds it.
+            let Ok(params) = set_parameter_value(&part.params, DC, value) else {
+                return;
+            };
+            part.params = params;
+        }
+    }
+    part.value.clear();
 }
 
 /// The property form reserves `name` for the reference designator. Keep

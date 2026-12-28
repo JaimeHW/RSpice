@@ -112,8 +112,13 @@ impl Schematic {
         }
     }
 
-    /// Loading retains the legacy zero allocator cursor until repair/allocation.
-    pub fn from_loaded_document(document: SchematicDocument) -> Self {
+    /// Loading retains the legacy zero allocator cursor until repair/allocation,
+    /// and takes the values an older drawing left out of parts that have none.
+    pub fn from_loaded_document(mut document: SchematicDocument) -> Self {
+        document
+            .components
+            .iter_mut()
+            .for_each(crate::properties::component::settle_leftover_value);
         Self {
             identity: SchematicIdentity::default(),
             ..Self::from_document(document)

@@ -156,9 +156,9 @@ fn identity_section_with(
         instance_rejection.as_deref(),
     );
     // A built-in or a generated module runs the model its contract names, and
-    // the Model row under Parameters states it; it has no value. A value that
-    // is a property of the part's sheet is that property's row, under its
-    // own name, among the parameters.
+    // the Model row under Parameters states it; it has no value. The value of
+    // any part but a cell is a property of its sheet, and that property's row,
+    // under its own name, stands among the parameters.
     let runs_contract = component
         .library_cell
         .as_ref()
@@ -169,24 +169,20 @@ fn identity_section_with(
         .model
         .module_instance_cell(component)
         .map(|(cell, library, view)| (cell.to_owned(), library.to_owned(), view.to_owned()));
-    if !runs_contract
+    if component.kind == ComponentType::CellInstance
+        && !runs_contract
         && module_cell.is_none()
-        && !value_is_a_parameter(cx.state, cx.model, component)
         && !component.value.trim().is_empty()
     {
-        if component.kind == ComponentType::CellInstance {
-            // What a cell letters in place of its own name.
-            let rejection = edit_row(ui, cx, component, InlineEditField::Value, "Caption");
-            field_rejection_slot(
-                ui,
-                cx.wb,
-                component.id,
-                &InlineEditField::Value,
-                rejection.as_deref(),
-            );
-        } else {
-            stray_value_row(ui, cx, component);
-        }
+        // What a cell letters in place of its own name.
+        let rejection = edit_row(ui, cx, component, InlineEditField::Value, "Caption");
+        field_rejection_slot(
+            ui,
+            cx.wb,
+            component.id,
+            &InlineEditField::Value,
+            rejection.as_deref(),
+        );
     }
     if let Some((cell, library, view)) = module_cell {
         crate::workbench::design_system::property_row_noted(
@@ -248,49 +244,6 @@ pub(super) fn simulation_exclusion_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeatur
             &mut cx.runs.preflight,
             &mut *cx.handles.run_controller,
         );
-    }
-}
-
-/// The value an older drawing left in a part whose sheet has no field for
-/// one, with a button that takes it off: the DC voltage of an RF port, and
-/// nothing the netlist writes in any other part. A model's name there is the
-/// Model row's to show, and a ground's is its net.
-fn stray_value_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Component) {
-    use rspice_design::schematic::component::explicit_component_model;
-    let value = component.value.trim();
-    let held = crate::state::parse_params_string(&component.params);
-    let states = |key: &str| held.get(key).is_some_and(|value| !value.trim().is_empty());
-    let names_the_model =
-        !states("model") && explicit_component_model(component).as_deref() == Some(value);
-    if component.kind == ComponentType::Ground || names_the_model {
-        return;
-    }
-    let (label, note) = if component.kind == ComponentType::RfPort && !states("dc") {
-        let note = "From an older drawing. The port still runs with it.";
-        ("DC voltage", note)
-    } else {
-        ("Unused value", "The netlist does not use it.")
-    };
-    let editable = !cx.model.schematic_edit_read_only();
-    if leftover_row(ui, label, value, note, editable)
-        && commit_pending_inspector_edit(cx.model, cx.wb)
-    {
-        let mut without = component.clone();
-        without.value.clear();
-        match cx
-            .model
-            .edit_component_transaction(component, without, "remove an unused value")
-        {
-            Ok(true) => rspice_app_runs::workbench::preflight::invalidate(
-                &mut cx.runs.preflight,
-                &mut *cx.handles.run_controller,
-            ),
-            Ok(false) => {}
-            Err(error) => cx.wb.prompt_warning(format!(
-                "{value} was not removed from {}: {error}",
-                component.name
-            )),
-        }
     }
 }
 
@@ -2105,13 +2058,6 @@ fn primary_value_definition<'a>(
     sheet
         .get(primary)
         .filter(|definition| definition.display_mode != DisplayMode::Hidden)
-}
-
-/// Whether the part's value is edited in the parameter rows, under its
-/// property's name.
-pub fn value_is_a_parameter(design: &DesignState, model: &Model, component: &Component) -> bool {
-    inspector_property_sheet(design, model, component)
-        .is_some_and(|sheet| primary_value_definition(&sheet, component).is_some())
 }
 
 /// How the component editor edits `definition`.
