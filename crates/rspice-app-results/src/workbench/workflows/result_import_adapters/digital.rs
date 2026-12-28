@@ -1,13 +1,47 @@
 //! Application policy and presentation for decoded VCD/FST results.
 
 use super::*;
-use rspice_formats::digital::{DecodedDigital, DigitalImportLimits};
+use rspice_formats::digital::{DecodedDigital, DigitalImportLimits, DigitalReadError};
+use rspice_simulation_contract::run_set::format_bytes;
 
 /// A dump expands to at most what its bytes can hold; a declaration past that is damaged.
 fn digital_import_limits() -> DigitalImportLimits {
     DigitalImportLimits {
         max_bytes: u64::try_from(source_capacity()).unwrap_or(u64::MAX),
         samples: waveform_import_limits(),
+        free_memory: free_memory(),
+    }
+}
+
+/// The memory an import can have: what the machine has free, or what is left of the four
+/// gibibytes a browser gives a page.
+fn free_memory() -> Option<u64> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        const PAGE_BYTES: u64 = 65_536;
+        let used = core::arch::wasm32::memory_size(0) as u64 * PAGE_BYTES;
+        Some((1_u64 << 32).saturating_sub(used))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rspice_app_runs::simulation::controller::machine_memory().map(|memory| memory.free_bytes)
+    }
+}
+
+fn refusal(error: DigitalReadError) -> String {
+    match error {
+        DigitalReadError::Memory {
+            format,
+            changes,
+            needed,
+            free,
+        } => format!(
+            "{} import: its {changes} changes need about {} of memory, and {} is free",
+            format.label(),
+            format_bytes(needed),
+            format_bytes(free)
+        ),
+        error => error.to_string(),
     }
 }
 
@@ -27,7 +61,7 @@ pub(in crate::workbench::workflows) fn parse_vcd(
     let _source = super::super::ReadingSource::of(bytes.len());
     rspice_formats::digital::decode_vcd(bytes, format, digital_import_limits())
         .map(|decoded| present_digital(format, decoded))
-        .map_err(|error| error.to_string())
+        .map_err(refusal)
 }
 
 pub(in crate::workbench::workflows) fn parse_fst(
@@ -37,7 +71,7 @@ pub(in crate::workbench::workflows) fn parse_fst(
     let _source = super::super::ReadingSource::of(bytes.len());
     rspice_formats::digital::decode_fst(bytes, format, digital_import_limits())
         .map(|decoded| present_digital(format, decoded))
-        .map_err(|error| error.to_string())
+        .map_err(refusal)
 }
 
 #[cfg(test)]

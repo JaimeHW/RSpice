@@ -2,7 +2,7 @@
 
 use super::ResultImportFormat;
 use crate::analysis_type::AnalysisType;
-use crate::waveform::RetainedWaveform;
+use crate::waveform::{RetainedWaveform, SampleChanges, SharedWaveformValues};
 use rspice_vocabulary::signal_name::signal_identity;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -50,54 +50,19 @@ pub fn assemble_imported_waveforms(
     limits: WaveformImportLimits,
 ) -> Result<ImportedWaveforms, String> {
     let WaveformImportLimits {
-        min_rows,
-        max_rows,
-        max_columns,
         max_values,
         max_signal_name_bytes,
+        ..
     } = limits;
     let coordinate_name = coordinate_name.into();
-    validate_name(
+    check_coordinate(
         format,
-        "coordinate",
+        analysis_type,
         &coordinate_name,
-        max_signal_name_bytes,
+        &coordinate,
+        signals.len(),
+        limits,
     )?;
-    if coordinate.len() < min_rows {
-        return Err(adapter_error(
-            format,
-            format_args!(
-                "the '{coordinate_name}' coordinate carries no samples, so the source holds no \
-                 result to import"
-            ),
-        ));
-    }
-    if coordinate.len() > max_rows {
-        return Err(adapter_error(
-            format,
-            format_args!(
-                "the coordinate contains {} samples; the limit is {max_rows}",
-                coordinate.len()
-            ),
-        ));
-    }
-    if signals.is_empty() {
-        return Err(adapter_error(
-            format,
-            "the source contains no importable signals",
-        ));
-    }
-    if signals.len() + 1 > max_columns {
-        return Err(adapter_error(
-            format,
-            format_args!(
-                "the source contains {} columns; the limit is {max_columns}",
-                signals.len() + 1
-            ),
-        ));
-    }
-    validate_finite(format, &coordinate_name, &coordinate)?;
-    validate_coordinate(format, analysis_type, &coordinate)?;
 
     // The coordinate is shared. Each real trace owns one array; each complex
     // trace retains both components and a derived magnitude array.
@@ -194,6 +159,107 @@ pub fn assemble_imported_waveforms(
     Ok(ImportedWaveforms {
         coordinate_name,
         sample_count: coordinate.len(),
+        waveforms,
+    })
+}
+
+/// Check the coordinate `signals` signals share, before any of them is.
+fn check_coordinate(
+    format: ResultImportFormat,
+    analysis_type: AnalysisType,
+    coordinate_name: &str,
+    coordinate: &[f64],
+    signals: usize,
+    limits: WaveformImportLimits,
+) -> Result<(), String> {
+    let WaveformImportLimits {
+        min_rows,
+        max_rows,
+        max_columns,
+        max_signal_name_bytes,
+        ..
+    } = limits;
+    validate_name(format, "coordinate", coordinate_name, max_signal_name_bytes)?;
+    if coordinate.len() < min_rows {
+        return Err(adapter_error(
+            format,
+            format_args!(
+                "the '{coordinate_name}' coordinate carries no samples, so the source holds no \
+                 result to import"
+            ),
+        ));
+    }
+    if coordinate.len() > max_rows {
+        return Err(adapter_error(
+            format,
+            format_args!(
+                "the coordinate contains {} samples; the limit is {max_rows}",
+                coordinate.len()
+            ),
+        ));
+    }
+    if signals == 0 {
+        return Err(adapter_error(
+            format,
+            "the source contains no importable signals",
+        ));
+    }
+    if signals + 1 > max_columns {
+        return Err(adapter_error(
+            format,
+            format_args!(
+                "the source contains {} columns; the limit is {max_columns}",
+                signals + 1
+            ),
+        ));
+    }
+    validate_finite(format, coordinate_name, coordinate)?;
+    validate_coordinate(format, analysis_type, coordinate)
+}
+
+/// The transient waveforms of signals each kept as its changes over the rows of `time`, checked
+/// as [`assemble_imported_waveforms`] checks samples. No number of values is refused: the memory
+/// they take is their changes', which the source holds one by one.
+pub fn assemble_imported_changes(
+    format: ResultImportFormat,
+    time: Vec<f64>,
+    signals: Vec<(String, SampleChanges)>,
+    limits: WaveformImportLimits,
+) -> Result<ImportedWaveforms, String> {
+    check_coordinate(
+        format,
+        AnalysisType::Transient,
+        "time",
+        &time,
+        signals.len(),
+        limits,
+    )?;
+    let time = SharedWaveformValues::from(time);
+    let mut names = HashSet::with_capacity(signals.len());
+    let mut waveforms = Vec::with_capacity(signals.len());
+    for (name, changes) in signals {
+        validate_name(format, "signal", &name, limits.max_signal_name_bytes)?;
+        if !names.insert(signal_identity(&name)) {
+            return Err(adapter_error(
+                format,
+                format_args!("duplicate signal identity '{name}'"),
+            ));
+        }
+        if changes.rows() != time.len() {
+            return Err(adapter_error(
+                format,
+                format_args!(
+                    "signal '{name}' has {} samples; expected {}",
+                    changes.rows(),
+                    time.len()
+                ),
+            ));
+        }
+        waveforms.push(RetainedWaveform::new(name, time.clone(), changes));
+    }
+    Ok(ImportedWaveforms {
+        coordinate_name: "time".to_owned(),
+        sample_count: time.len(),
         waveforms,
     })
 }

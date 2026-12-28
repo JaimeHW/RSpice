@@ -118,17 +118,29 @@ impl ResultImportSampleFacts {
     /// The facts of `waveforms`, read from their samples.
     #[must_use]
     pub fn read(waveforms: &[crate::state::RetainedTrace]) -> Self {
+        let is_grid = |x: &rspice_results::waveform::WaveformValues| {
+            !x.is_empty()
+                && x.samples(..)
+                    .all(|frequency| frequency.is_finite() && frequency > 0.0)
+                && x.samples(..)
+                    .zip(x.samples(1..))
+                    .all(|(left, right)| left < right)
+        };
+        // The signals of a source share its coordinate, which is read once.
+        let mut read = None;
         Self {
             frequency_grid: waveforms
                 .iter()
                 .map(|waveform| {
-                    let x = &waveform.x;
-                    !x.is_empty()
-                        && x.samples(..)
-                            .all(|frequency| frequency.is_finite() && frequency > 0.0)
-                        && x.samples(..)
-                            .zip(x.samples(1..))
-                            .all(|(left, right)| left < right)
+                    let shared = waveform.x.sharing_key();
+                    match read {
+                        Some((x, grid)) if x == shared => grid,
+                        _ => {
+                            let grid = is_grid(&waveform.x);
+                            read = Some((shared, grid));
+                            grid
+                        }
+                    }
                 })
                 .collect(),
             first_rows: waveforms

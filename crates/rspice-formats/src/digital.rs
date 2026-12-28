@@ -2,15 +2,13 @@
 
 use crate::numeric::MAX_EXACT_F64_INTEGER;
 use rspice_results::analysis_payload::AnalysisResultPayload;
-use rspice_results::analysis_type::AnalysisType;
 use rspice_results::events::{imported_event_dump, imported_event_payload};
 use rspice_results::result_import::waveforms::{
-    ImportedSignal, ImportedWaveforms, WaveformImportLimits, assemble_imported_waveforms,
-    validate_name,
+    ImportedWaveforms, WaveformImportLimits, assemble_imported_changes, validate_name,
 };
 use rspice_results::result_import::{ImportedEventDump, ResultImportFormat};
-use rspice_results::waveform::RetainedWaveform;
-use std::collections::{BTreeSet, HashSet};
+use rspice_results::waveform::{RetainedWaveform, SampleChanges};
+use std::collections::HashSet;
 use std::io::Cursor;
 
 /// Resource policy supplied by the importing host, including decoded sample limits.
@@ -18,6 +16,8 @@ use std::io::Cursor;
 pub struct DigitalImportLimits {
     pub max_bytes: u64,
     pub samples: WaveformImportLimits,
+    /// The memory the import can have, where the host knows it.
+    pub free_memory: Option<u64>,
 }
 
 /// Decoded samples and exact evidence before the host grants import authority.
@@ -54,6 +54,13 @@ pub enum DigitalReadError {
         format: ResultImportFormat,
         tick: u64,
     },
+    /// The changes the dump records need more memory than the import can have.
+    Memory {
+        format: ResultImportFormat,
+        changes: u64,
+        needed: u64,
+        free: u64,
+    },
     #[cfg(feature = "fst")]
     Fst(crate::fst::FstReadError),
     ResultData(String),
@@ -86,6 +93,16 @@ impl std::fmt::Display for DigitalReadError {
             Self::InexactTimestamp { format, tick } => write!(
                 f,
                 "{} import: tick {tick} is a time past 2^53 ticks that cannot be represented exactly",
+                format.label()
+            ),
+            Self::Memory {
+                format,
+                changes,
+                needed,
+                free,
+            } => write!(
+                f,
+                "{} import: its {changes} changes need about {needed} bytes of memory; {free} are free",
                 format.label()
             ),
             #[cfg(feature = "fst")]
@@ -135,20 +152,113 @@ fn adapter_error(format: ResultImportFormat, detail: impl std::fmt::Display) -> 
     }
 }
 
-#[derive(Debug)]
-struct DigitalSignal {
-    name: String,
-    /// Bits this signal's values are mapped from onto one exact `f64` sample,
-    /// or `None` when the source already carries the sample as a real number
-    /// and no integer mapping is involved.
-    width: Option<usize>,
+/// The memory an import takes at its peak for each change it keeps: a point of the history the
+/// codec gives, one of the evidence made of it and one of the column, 16 bytes each, and the room
+/// they grow into. 35 million changes of a 5,000-signal dump took 55 bytes each.
+const BYTES_PER_CHANGE: u64 = 56;
+
+/// The changes an import of `document` keeps: a vector's are those of each of its bits.
+fn recorded_changes(document: &rspice_core::io::VcdDocument) -> u64 {
+    let mut kept = 0_u64;
+    for signal in &document.signals {
+        let mut before: Option<&[rspice_core::io::VcdBit]> = None;
+        for change in &signal.changes {
+            kept += match &change.value {
+                rspice_core::io::VcdValue::Real(_) => 1,
+                rspice_core::io::VcdValue::Logic(bits) => {
+                    let changed = match before.replace(bits) {
+                        Some(before) => bits.iter().zip(before).filter(|(a, b)| a != b).count(),
+                        None => bits.len(),
+                    };
+                    changed as u64
+                }
+            };
+        }
+    }
+    kept
 }
 
-#[derive(Debug)]
-struct DigitalEvent {
-    tick: u64,
-    signal: usize,
-    value: f64,
+/// The rows of the projection: every distinct tick a signal of the dump changes at.
+struct TickRows(Vec<u64>);
+
+impl TickRows {
+    fn of(document: &rspice_core::io::VcdDocument) -> Self {
+        let changes = document.signals.iter().flat_map(|signal| &signal.changes);
+        let mut ticks: Vec<u64> = changes.map(|change| change.tick).collect();
+        ticks.sort_unstable();
+        ticks.dedup();
+        Self(ticks)
+    }
+
+    /// The time of each row, checked against the rows an import takes.
+    fn seconds(
+        &self,
+        timescale_seconds: f64,
+        format: ResultImportFormat,
+        limits: WaveformImportLimits,
+    ) -> Result<Vec<f64>, DigitalReadError> {
+        if !timescale_seconds.is_finite() || timescale_seconds <= 0.0 {
+            return Err(adapter_error(
+                format,
+                "digital timescale is not finite and positive",
+            ));
+        }
+        if self.0.len() < limits.min_rows || self.0.len() > limits.max_rows {
+            return Err(DigitalReadError::EventTimeCount {
+                format,
+                count: self.0.len(),
+                min: limits.min_rows,
+                max: limits.max_rows,
+            });
+        }
+        let ticks = self.0.iter().map(|&tick| {
+            if tick > MAX_EXACT_F64_INTEGER {
+                return Err(DigitalReadError::InexactTimestamp { format, tick });
+            }
+            let time = tick_seconds(tick, timescale_seconds);
+            if !time.is_finite() {
+                return Err(adapter_error(
+                    format,
+                    "scaled digital timestamp is not finite",
+                ));
+            }
+            Ok(time)
+        });
+        ticks.collect()
+    }
+
+    /// The column of a signal that takes each value of `changes` at its tick: the last of those
+    /// at one tick, and none that repeats the one before.
+    fn column(
+        &self,
+        changes: impl Iterator<Item = (u64, f64)>,
+        format: ResultImportFormat,
+    ) -> Result<SampleChanges, DigitalReadError> {
+        let (mut at, mut values) = (Vec::new(), Vec::<f64>::new());
+        for (tick, value) in changes {
+            let row = self.0.partition_point(|known| *known < tick);
+            if at.last() == Some(&row) {
+                at.pop();
+                values.pop();
+            }
+            if values.last() != Some(&value) {
+                at.push(row);
+                values.push(value);
+            }
+        }
+        if at.first() != Some(&0) {
+            let tick = self.0.first().copied().unwrap_or_default();
+            return Err(adapter_error(
+                format,
+                format_args!(
+                    "not every digital signal has a known 0/1/vector value at initial tick {tick}"
+                ),
+            ));
+        }
+        at.shrink_to_fit();
+        values.shrink_to_fit();
+        SampleChanges::new(self.0.len(), at, values).map_err(|detail| adapter_error(format, detail))
+    }
 }
 
 /// The sample an unknown or high-impedance logic value imports as.
@@ -185,7 +295,8 @@ const MAX_EXACT_VECTOR_BITS: u32 = 53;
 ///   `Import` bus declaration over `name[k]` member traces. Nothing is
 ///   flattened and nothing is refused for width here.
 /// - the **analog-grid projection** the table and waveform sheets read: one
-///   union grid of event times, one `f64` per column per row. That grid has
+///   union grid of event times and one column per signal, kept as the rows it
+///   changes at, so its memory follows the dump and not signals times times. That grid has
 ///   no four-state value and no word wider than [`MAX_EXACT_VECTOR_BITS`], so
 ///   an `x` or `z` lands at [`UNKNOWN_LOGIC_LEVEL`] and a wider vector is
 ///   spread over one column per bit. Both are counted and stated in the
@@ -215,6 +326,18 @@ fn present_document(
     format: ResultImportFormat,
     policy: DigitalImportLimits,
 ) -> Result<DecodedDigital, DigitalReadError> {
+    if let Some(free) = policy.free_memory {
+        let changes = recorded_changes(&document);
+        let needed = changes.saturating_mul(BYTES_PER_CHANGE);
+        if needed > free {
+            return Err(DigitalReadError::Memory {
+                format,
+                changes,
+                needed,
+                free,
+            });
+        }
+    }
     // The evidence first, and from the whole document: every refusal a bus
     // can earn — a width past the engine's ceiling, a declared range that
     // disagrees with the variable's width, two variables that reduce to one
@@ -226,9 +349,14 @@ fn present_document(
         .flatten();
     let event_dump = imported_event_dump(&histories);
 
-    let mut signals: Vec<DigitalSignal> = Vec::new();
+    if document.signals.is_empty() {
+        return Err(adapter_error(format, "digital source declares no signals"));
+    }
+    let rows = TickRows::of(&document);
+    let time = rows.seconds(timescale_seconds, format, policy.samples)?;
+    let mut signals: Vec<(String, SampleChanges)> = Vec::new();
     let mut aliases = Vec::new();
-    let mut events = Vec::new();
+    let mut change_count = 0_usize;
     let mut unknown_changes = 0_usize;
     let mut expanded_vectors = 0_usize;
     // The codec pushes one declaration per vector variable in the order the
@@ -249,7 +377,7 @@ fn present_document(
         };
         let wide = signal.kind == rspice_core::io::VcdSignalKind::Logic
             && signal.width > MAX_EXACT_VECTOR_BITS;
-        let columns: Vec<(String, Option<usize>)> = if wide {
+        let columns: Vec<String> = if wide {
             let bus = wide_buses.next().ok_or_else(|| {
                 adapter_error(
                     format,
@@ -269,74 +397,54 @@ fn present_document(
                 .iter()
                 .map(|member| {
                     let suffix = member.get(bus.name.len()..).unwrap_or_default();
-                    (format!("{scoped_base}{suffix}"), Some(1))
+                    format!("{scoped_base}{suffix}")
                 })
                 .collect()
         } else {
-            let width = match signal.kind {
-                rspice_core::io::VcdSignalKind::Real => None,
-                rspice_core::io::VcdSignalKind::Logic => Some(signal.width as usize),
-            };
-            vec![(name, width)]
+            vec![name]
         };
         if signals.len() + columns.len() > policy.samples.max_columns.saturating_sub(1) {
             return Err(adapter_error(format, "signal-count limit exceeded"));
         }
-        let first = signals.len();
-        for (name, width) in columns {
-            signals.push(DigitalSignal { name, width });
+        change_count =
+            change_count.saturating_add(signal.changes.len().saturating_mul(columns.len()));
+        if change_count > policy.samples.max_values {
+            return Err(adapter_error(format, "event-count limit exceeded"));
         }
         // An alias of a spread vector names the whole word, which no single
         // column of the grid is; it is dropped there and kept in the evidence.
         if !wide {
-            aliases.extend(names.map(|alias| (first, alias)));
+            let column = signals.len();
+            aliases.extend(names.map(|alias| (column, alias)));
         }
-        for change in signal.changes {
-            if events.len() >= policy.samples.max_values {
-                return Err(adapter_error(format, "event-count limit exceeded"));
-            }
-            match change.value {
-                rspice_core::io::VcdValue::Real(value) => events.push(DigitalEvent {
-                    tick: change.tick,
-                    signal: first,
-                    value,
-                }),
-                rspice_core::io::VcdValue::Logic(bits) if wide => {
-                    for (offset, bit) in bits.iter().enumerate() {
-                        events.push(DigitalEvent {
-                            tick: change.tick,
-                            signal: first + offset,
-                            value: match bit {
-                                rspice_core::io::VcdBit::Zero => 0.0,
-                                rspice_core::io::VcdBit::One => 1.0,
-                                _ => {
-                                    unknown_changes += 1;
-                                    UNKNOWN_LOGIC_LEVEL
-                                }
-                            },
-                        });
+        let mut known = |value: Option<f64>| {
+            value.unwrap_or_else(|| {
+                unknown_changes += 1;
+                UNKNOWN_LOGIC_LEVEL
+            })
+        };
+        for (offset, name) in columns.into_iter().enumerate() {
+            let changes = signal.changes.iter().filter_map(|change| {
+                let value = match &change.value {
+                    rspice_core::io::VcdValue::Real(value) => *value,
+                    rspice_core::io::VcdValue::Logic(bits) if wide => {
+                        known(vcd_bits_to_f64(bits.get(offset..=offset)?))
                     }
-                }
-                rspice_core::io::VcdValue::Logic(bits) => {
-                    let value = match vcd_bits_to_f64(&bits) {
-                        Some(value) => value,
-                        None => {
-                            unknown_changes += 1;
-                            UNKNOWN_LOGIC_LEVEL
-                        }
-                    };
-                    events.push(DigitalEvent {
-                        tick: change.tick,
-                        signal: first,
-                        value,
-                    });
-                }
-            }
+                    rspice_core::io::VcdValue::Logic(bits) => known(vcd_bits_to_f64(bits)),
+                };
+                Some((change.tick, value))
+            });
+            signals.push((name, rows.column(changes, format)?));
         }
     }
 
-    let mut parsed =
-        digital_events_to_dataset(format, timescale_seconds, signals, events, policy.samples)?;
+    let mut parsed = DecodedDigital {
+        data: assemble_imported_changes(format, time, signals, policy.samples)
+            .map_err(DigitalReadError::ResultData)?,
+        notes: Vec::new(),
+        event_payload: None,
+        event_dump: None,
+    };
     append_digital_aliases(format, &mut parsed.data, aliases, policy.samples)?;
     parsed.notes.extend(unknown_values_note(unknown_changes));
     if expanded_vectors > 0 {
@@ -549,141 +657,6 @@ fn tick_seconds(tick: u64, timescale_seconds: f64) -> f64 {
     }
 }
 
-fn digital_events_to_dataset(
-    format: ResultImportFormat,
-    timescale_seconds: f64,
-    signals: Vec<DigitalSignal>,
-    mut events: Vec<DigitalEvent>,
-    limits: WaveformImportLimits,
-) -> Result<DecodedDigital, DigitalReadError> {
-    let min_rows = limits.min_rows;
-    let max_rows = limits.max_rows;
-    if !timescale_seconds.is_finite() || timescale_seconds <= 0.0 {
-        return Err(adapter_error(
-            format,
-            "digital timescale is not finite and positive",
-        ));
-    }
-    if signals.is_empty() {
-        return Err(adapter_error(format, "digital source declares no signals"));
-    }
-    for signal in &signals {
-        validate_name(format, "signal", &signal.name, limits.max_signal_name_bytes)
-            .map_err(DigitalReadError::ResultData)?;
-        if let Some(width) = signal.width
-            && (width == 0 || width > MAX_EXACT_VECTOR_BITS as usize)
-        {
-            return Err(adapter_error(
-                format,
-                format_args!(
-                    "signal '{}' width {width} cannot be represented exactly",
-                    signal.name
-                ),
-            ));
-        }
-    }
-    events.sort_by_key(|event| event.tick);
-    let ticks = events
-        .iter()
-        .map(|event| event.tick)
-        .collect::<BTreeSet<_>>();
-    if ticks.len() < min_rows || ticks.len() > max_rows {
-        return Err(DigitalReadError::EventTimeCount {
-            format,
-            count: ticks.len(),
-            min: min_rows,
-            max: max_rows,
-        });
-    }
-    // Sparse events can expand to every signal at every distinct tick. Admit
-    // that dense storage before allocating columns or walking their samples.
-    let columns = signals
-        .len()
-        .checked_add(1)
-        .ok_or_else(|| adapter_error(format, "digital column count overflow"))?;
-    if columns > limits.max_columns {
-        return Err(adapter_error(format, "digital signal-count limit exceeded"));
-    }
-    let retained_values = ticks
-        .len()
-        .checked_mul(columns)
-        .ok_or_else(|| adapter_error(format, "digital retained-value count overflow"))?;
-    if retained_values > limits.max_values {
-        return Err(adapter_error(
-            format,
-            format_args!(
-                "the source expands to {retained_values} numeric values; the limit is {}",
-                limits.max_values
-            ),
-        ));
-    }
-    let mut states = vec![None; signals.len()];
-    // Cloning an empty Vec does not preserve its reserved capacity.
-    let mut values = (0..signals.len())
-        .map(|_| Vec::with_capacity(ticks.len()))
-        .collect::<Vec<_>>();
-    let mut coordinate = Vec::with_capacity(ticks.len());
-    let mut events = events.into_iter().peekable();
-    for tick in ticks {
-        if tick > MAX_EXACT_F64_INTEGER {
-            return Err(DigitalReadError::InexactTimestamp { format, tick });
-        }
-        while events.peek().is_some_and(|event| event.tick == tick) {
-            let event = events.next().expect("peeked event exists");
-            if event.signal >= states.len() {
-                return Err(adapter_error(
-                    format,
-                    "digital event references an unknown signal",
-                ));
-            }
-            states[event.signal] = Some(event.value);
-        }
-        if states.iter().any(Option::is_none) {
-            return Err(adapter_error(
-                format,
-                format_args!(
-                    "not every digital signal has a known 0/1/vector value at initial tick {tick}"
-                ),
-            ));
-        }
-        let time = tick_seconds(tick, timescale_seconds);
-        if !time.is_finite() {
-            return Err(adapter_error(
-                format,
-                "scaled digital timestamp is not finite",
-            ));
-        }
-        coordinate.push(time);
-        for (column, state) in values.iter_mut().zip(&states) {
-            column.push(state.expect("all states checked"));
-        }
-    }
-    let signals = signals
-        .into_iter()
-        .zip(values)
-        .map(|(signal, real)| ImportedSignal {
-            name: signal.name,
-            real,
-            imag: None,
-            unit: None,
-        })
-        .collect();
-    Ok(DecodedDigital {
-        data: assemble_imported_waveforms(
-            format,
-            AnalysisType::Transient,
-            "time",
-            coordinate,
-            signals,
-            limits,
-        )
-        .map_err(DigitalReadError::ResultData)?,
-        notes: Vec::new(),
-        event_payload: None,
-        event_dump: None,
-    })
-}
-
 fn append_digital_aliases(
     format: ResultImportFormat,
     parsed: &mut ImportedWaveforms,
@@ -741,7 +714,27 @@ mod tests {
                 max_values: 64 * 1024 * 1024 / std::mem::size_of::<f64>(),
                 max_signal_name_bytes: 1_024,
             },
+            free_memory: None,
         }
+    }
+
+    /// A dump whose changes the memory left cannot hold is refused before they are kept, with
+    /// what they need. A bit that keeps its value while its vector changes needs none.
+    #[test]
+    fn a_dump_the_memory_cannot_hold_is_refused_with_what_it_needs() {
+        let vcd = b"$timescale 1 ns $end\n$var wire 1 ! a $end\n$var wire 4 # d [3:0] $end\n$enddefinitions $end\n#0\n0!\nb0000 #\n#1\n1!\nb0001 #\n#2\nb1001 #\n";
+        let mut policy = limits();
+        policy.free_memory = Some(8 * BYTES_PER_CHANGE - 1);
+        let error = decode_vcd(vcd, ResultImportFormat::Vcd, policy).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                DigitalReadError::Memory { changes: 8, needed, .. } if needed == 8 * BYTES_PER_CHANGE
+            ),
+            "{error}"
+        );
+        policy.free_memory = Some(8 * BYTES_PER_CHANGE);
+        decode_vcd(vcd, ResultImportFormat::Vcd, policy).expect("what fits is read");
     }
 
     /// A dump written from an imported one declares its variables in the source's scope and in
@@ -754,7 +747,7 @@ mod tests {
         let mut analysis: rspice_results::analysis_result::AnalysisResult =
             rspice_results::analysis_result::AnalysisResult::new(
                 1,
-                AnalysisType::Transient,
+                rspice_results::analysis_type::AnalysisType::Transient,
                 "Imported VCD",
                 0.0,
             );
@@ -777,87 +770,60 @@ mod tests {
         assert_eq!(declared, ["level", "clk", "data", "en"], "{text}");
     }
 
+    /// A dump of many signals that change at many times is as large as its changes, not as its
+    /// signals times its times.
     #[test]
-    fn sparse_vcd_checks_the_expanded_grid_budget() {
-        let mut source = String::from(
-            "$timescale 1 ns $end\n$scope module top $end\n$var wire 1 ! a $end\n$var wire 1 \" b $end\n$var wire 1 # c $end\n$upscope $end\n$enddefinitions $end\n#0\n0!\n0\"\n0#\n",
-        );
-        for tick in 1..20 {
-            source.push_str(&format!("#{tick}\n{}!\n", tick % 2));
+    fn a_dump_is_kept_as_its_changes_whatever_its_signals_and_times() {
+        const NETS: usize = 100;
+        const TIMES: usize = 2_000;
+        let mut source = String::from("$timescale 1 ns $end\n$scope module top $end\n");
+        for net in 0..NETS {
+            source.push_str(&format!("$var wire 1 n{net}_ n{net} $end\n"));
         }
+        source.push_str("$upscope $end\n$enddefinitions $end\n#0\n");
+        for net in 0..NETS {
+            source.push_str(&format!("0n{net}_\n"));
+        }
+        for tick in 1..TIMES {
+            source.push_str(&format!("#{tick}\n{}n{}_\n", tick / NETS % 2, tick % NETS));
+        }
+        // The changes, and not the 200,000 values they stand for.
         let mut policy = limits();
-        policy.samples.max_values = 79;
-        let error = decode_vcd(source.as_bytes(), ResultImportFormat::Vcd, policy).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("expands to 80 numeric values; the limit is 79"),
-            "{error}"
-        );
-        policy.samples.max_values = 80;
+        policy.samples.max_values = 8 * TIMES;
         let decoded = decode_vcd(source.as_bytes(), ResultImportFormat::Vcd, policy).unwrap();
-        assert_eq!(decoded.data.sample_count, 20);
-        assert_eq!(decoded.data.waveforms.len(), 3);
-        assert!(
-            decoded.data.waveforms[1]
-                .y
-                .in_memory()
-                .unwrap()
-                .iter()
-                .all(|value| *value == 0.0)
-        );
+        assert_eq!(decoded.data.sample_count, TIMES);
+        assert_eq!(decoded.data.waveforms.len(), NETS);
+        let bytes: u64 = decoded
+            .data
+            .waveforms
+            .iter()
+            .map(|w| w.y.memory_bytes())
+            .sum();
+        assert!(bytes <= 16 * (NETS + TIMES) as u64, "{bytes} bytes");
+        let samples: Vec<f64> = decoded.data.waveforms[7].y.samples(..).collect();
+        let expected = (0..TIMES).map(|tick| {
+            let last = (0..=tick).rev().find(|tick| tick % NETS == 7).unwrap_or(0);
+            (last / NETS % 2) as f64
+        });
+        assert!(samples.into_iter().eq(expected));
         assert!(decoded.event_payload.is_some());
     }
 
+    /// The last value of a tick is the one the signal takes there, and a value it already holds
+    /// is no change.
     #[test]
-    fn dense_digital_expansion_is_admitted_before_allocating_or_projecting_samples() {
-        let mut policy = limits().samples;
-        policy.max_values = 3;
-        let signals = || {
-            vec![DigitalSignal {
-                name: "clock".into(),
-                width: Some(1),
-            }]
+    fn a_column_keeps_the_last_value_of_a_tick_and_no_repeats() {
+        let rows = TickRows(vec![0, 5, 9]);
+        let column = |changes: &[(u64, f64)]| {
+            rows.column(changes.iter().copied(), ResultImportFormat::Vcd)
+                .map(|column| (column.at().to_vec(), column.values().to_vec()))
         };
-        let events = |signal| {
-            vec![
-                DigitalEvent {
-                    tick: 0,
-                    signal,
-                    value: 0.0,
-                },
-                DigitalEvent {
-                    tick: 1,
-                    signal,
-                    value: 1.0,
-                },
-            ]
-        };
-        // Two sparse events retain two coordinates and two signal values. A bad
-        // signal reference must not be visited before the dense budget refusal.
-        let error = digital_events_to_dataset(
-            ResultImportFormat::Vcd,
-            1e-9,
-            signals(),
-            events(usize::MAX),
-            policy,
-        )
-        .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("expands to 4 numeric values; the limit is 3"),
-            "{error}"
-        );
-        policy.max_values = 4;
-        let decoded =
-            digital_events_to_dataset(ResultImportFormat::Vcd, 1e-9, signals(), events(0), policy)
-                .unwrap();
         assert_eq!(
-            decoded.data.waveforms[0].x.in_memory().unwrap(),
-            [0.0, 1e-9]
+            column(&[(0, 0.0), (0, 1.0), (5, 0.0), (5, 1.0), (9, 1.0), (9, 0.5)]).unwrap(),
+            (vec![0, 2], vec![1.0, 0.5])
         );
-        assert_eq!(decoded.data.waveforms[0].y.in_memory().unwrap(), [0.0, 1.0]);
+        let error = column(&[(5, 1.0)]).unwrap_err().to_string();
+        assert!(error.contains("at initial tick 0"), "{error}");
     }
 
     #[test]
@@ -865,13 +831,10 @@ mod tests {
         let vcd = b"$timescale 1 ns $end\n$scope module top $end\n$var wire 1 ! a $end\n$var wire 2 \" bus $end\n$upscope $end\n$enddefinitions $end\n#0\nx!\nb0x \"\n#1\n1!\nb01 \"\n#2\nz!\nb11 \"\n";
         let parsed =
             decode_vcd(vcd, ResultImportFormat::Vcd, limits()).expect("four-state VCD imports");
+        assert_eq!(parsed.data.waveforms[0].y, vec![0.5, 1.0, 0.5]);
         assert_eq!(
-            parsed.data.waveforms[0].y.in_memory().unwrap(),
-            &[0.5, 1.0, 0.5]
-        );
-        assert_eq!(
-            parsed.data.waveforms[1].y.in_memory().unwrap(),
-            &[0.5, 1.0, 3.0],
+            parsed.data.waveforms[1].y,
+            vec![0.5, 1.0, 3.0],
             "a vector with any unknown bit denotes no integer"
         );
         let note = &parsed.notes[0];
@@ -992,7 +955,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         let parsed = decode_fst(&bytes, ResultImportFormat::Fst, limits()).unwrap();
-        let column = |index: usize| parsed.data.waveforms[index].y.in_memory().unwrap().to_vec();
+        let column = |index: usize| parsed.data.waveforms[index].y.clone().into_vec();
         assert_eq!(
             parsed.data.waveforms[0].x.in_memory().unwrap(),
             &[0.0, 3e-9, 7e-9]
@@ -1210,8 +1173,8 @@ mod tests {
         let parsed =
             decode_vcd(vcd, ResultImportFormat::Vcd, limits()).expect("VCD with a dump block");
         assert_eq!(
-            parsed.data.waveforms[0].y.in_memory().unwrap(),
-            &[0.0, 1.0, 0.5],
+            parsed.data.waveforms[0].y,
+            vec![0.0, 1.0, 0.5],
             "a $dumpoff block records that the signals stopped being dumped"
         );
         assert_eq!(parsed.data.sample_count, 3);
