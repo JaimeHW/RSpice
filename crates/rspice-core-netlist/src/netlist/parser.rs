@@ -5939,6 +5939,9 @@ fn process_card(
     }
     let earlier_warnings = state.diagnostics.len();
     let read = process_line_with_abort(line, line_num, origin, state, abort);
+    if let Some(definition) = state.subckt_stack.first_mut() {
+        definition.text.read(line);
+    }
     state.keep_warnings_with_branch(earlier_warnings);
     let error = match read {
         Err(ParseWithAbortError::Parse(error)) => error,

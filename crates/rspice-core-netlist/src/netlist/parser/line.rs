@@ -467,6 +467,7 @@ pub(super) fn process_line_with_abort(
         state.scopes.open();
         state.subckt_stack.push(SubcktFrame {
             role: state::FrameRole::Subcircuit,
+            text: Default::default(),
             def: subckt,
             qualified_name,
             opened_at: origin.clone(),
@@ -541,6 +542,8 @@ pub(super) fn process_line_with_abort(
             let declared = &mut parent.def.body.open().declared;
             declared.declare_subcircuit(&original_name, &finalized.name);
             parent.def.nested_subcircuits.push(finalized.clone());
+        } else {
+            state.warn_of_another_definition(&finalized.name, frame.opened_at, frame.text);
         }
 
         state.subcircuits.push(finalized);

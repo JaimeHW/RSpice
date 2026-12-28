@@ -877,6 +877,40 @@ struct MasterClaim {
     veriloga: Option<(std::path::PathBuf, NetlistSourceLocation)>,
 }
 
+impl ParseState {
+    /// Say once that the subcircuit `name` is defined again at `at`, where
+    /// the definition there says something else than the first, which is the
+    /// one every instance gets.
+    pub(super) fn warn_of_another_definition(
+        &mut self,
+        name: &str,
+        at: NetlistSourceLocation,
+        text: state::DefinitionText,
+    ) {
+        use std::collections::hash_map::Entry;
+        match self.root_definitions.entry(name.to_ascii_uppercase()) {
+            Entry::Vacant(first) => {
+                first.insert((at, Some(text)));
+            }
+            Entry::Occupied(mut first) => {
+                let (defined_at, said) = first.get_mut();
+                if said.is_some_and(|said| said != text) {
+                    *said = None;
+                    let message = format!(
+                        "Subcircuit {name} is defined at {defined_at} and again, with other \
+                         cards, at {at}; the first definition is used"
+                    );
+                    self.diagnostics.push(ParseDiagnostic::warning_at(
+                        at,
+                        "subcircuit-defined-twice",
+                        message,
+                    ));
+                }
+            }
+        }
+    }
+}
+
 /// `.subckt`, `.VERILOGA` and the build-time generated catalog are three
 /// independent instance-master namespaces, and a name defined in two of them
 /// resolves silently by precedence. Spectre warns when a master is defined
@@ -1093,6 +1127,35 @@ fn strip_leading_directive<'a>(line: &'a str, directive: &str) -> Option<&'a str
     let rest = &line[directive.len()..];
     rest.starts_with(char::is_whitespace)
         .then(|| rest.trim_start())
+}
+
+#[cfg(test)]
+mod definitions_of_one_name {
+    use super::*;
+
+    /// LTspice refuses such a deck and QSPICE takes the last definition, so
+    /// the one RSpice takes is said. A copy of a definition, as two files
+    /// carry one, says nothing, and neither does a name another subcircuit
+    /// has for a definition inside itself.
+    #[test]
+    fn a_subcircuit_defined_twice_with_other_cards_is_said_once() {
+        let deck = "two dividers\nV1 a 0 1\nX1 a b div\n\
+                    .subckt div in out\nR1 in out 1k\nR2 out 0 1k\n.ends\n\
+                    .subckt other in out\n.subckt div p q\nR1 p q 5\n.ends\nX1 in out div\n.ends\n\
+                    .subckt DIV in out\nr1  in out 1K\nR2 out 0 1k\n.ends div\n\
+                    .subckt div in out\nR1 in out 3k\nR2 out 0 1k\n.ends\n.end\n";
+        let netlist = Netlist::parse(deck).unwrap();
+        let said = netlist
+            .diagnostics
+            .iter()
+            .filter(|found| found.code == "subcircuit-defined-twice")
+            .collect::<Vec<_>>();
+        let [said] = said.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert_eq!(said.line, 18);
+        assert!(said.message.contains("the first definition is used"));
+    }
 }
 
 #[cfg(test)]

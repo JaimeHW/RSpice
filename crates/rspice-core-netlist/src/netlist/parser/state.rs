@@ -110,11 +110,37 @@ impl ElementNameRegistry {
     }
 }
 
+/// What the cards of a subcircuit say, as a number that two definitions share
+/// when they differ in spacing and letter case alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct DefinitionText(u64);
+
+impl Default for DefinitionText {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+}
+
+impl DefinitionText {
+    /// Take in one more card.
+    pub(super) fn read(&mut self, card: &str) {
+        let mut take = |byte: u8| self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        for word in card.split_whitespace() {
+            word.bytes()
+                .for_each(|byte| take(byte.to_ascii_lowercase()));
+            take(b' ');
+        }
+        take(b'\n');
+    }
+}
+
 /// A subcircuit being read, or a branch of an `.if` in it that each instance
 /// decides, whose cards are kept apart.
 #[derive(Debug, Clone)]
 pub(super) struct SubcktFrame {
     pub(super) role: FrameRole,
+    /// What the cards read so far say, where no subcircuit is around it.
+    pub(super) text: DefinitionText,
     /// The definition; a branch has the header of the subcircuit it is in.
     pub(super) def: SubcircuitDef,
     /// What the names and elements written here are filed under.
@@ -181,6 +207,10 @@ pub(super) struct ParseState {
     pub(super) pending_xyce_diode_model_warnings: Vec<PendingXyceDiodeModelWarning>,
     pub(super) pending_ako_models: Vec<PendingAkoModel>,
     pub(super) subcircuits: Vec<SubcircuitDef>,
+    /// Where each name in `subcircuits` was first defined outside a
+    /// subcircuit, and what that definition says until another one is said to
+    /// differ from it, by the name in capitals.
+    pub(super) root_definitions: HashMap<String, (NetlistSourceLocation, Option<DefinitionText>)>,
     pub(super) params: ParamContext,
     pub(super) spectre_statistics: SpectreStatisticsPlan,
     pub(super) initial_conditions: Vec<InitialCondition>,
@@ -299,6 +329,7 @@ impl ParseState {
             spice_dialect: crate::config::SpiceDialect::BestAvailable,
             dialect_defaults: Default::default(),
             enforce_subckt_end_names: true,
+            root_definitions: HashMap::new(),
             subckt_stack: Vec::new(),
             conditional_stack: Vec::new(),
             unread_source: Vec::new(),

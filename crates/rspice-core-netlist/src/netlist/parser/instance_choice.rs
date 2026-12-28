@@ -210,6 +210,7 @@ impl ParseState {
                 unread: None,
                 warnings: Vec::new(),
             }),
+            text: Default::default(),
             def: SubcircuitDef {
                 name: owner.name.clone(),
                 ports: owner.ports.clone(),
