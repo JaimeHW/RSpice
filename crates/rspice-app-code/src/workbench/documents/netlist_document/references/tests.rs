@@ -225,14 +225,31 @@ fn a_rename_moves_the_cards_that_sweep_print_and_start_the_name() {
 }
 
 #[test]
+fn a_rename_follows_a_parameter_written_bare_as_a_value() {
+    let root = format!(
+        "amp_tb\n{INCLUDE_INCLUDE}.param tstop=1u rload=1k\nV1 in 0 1\nR1 in out 1k\n\
+         R2 out 0 rload\n.tran 1n tstop\n.end\n"
+    );
+    let mut harness = deck(&root, "* models\n");
+    let mut expected = root;
+    for (old, new) in [("tstop", "t_end"), ("rload", "rl")] {
+        let mut rename = renamed_to(&mut harness, ".param", old, new);
+        commit_rename(&mut harness.model, &mut harness.state.netlist, &mut rename)
+            .expect("the parameter is renamed");
+        expected = expected.replace(old, new);
+        assert_eq!(file_text(&harness, None), expected);
+    }
+}
+
+#[test]
 fn a_rename_refuses_a_name_it_cannot_follow_on_a_card_and_names_its_line() {
     let root = format!(
-        "amp_tb\n{INCLUDE_INCLUDE}.param tstop=1u\n.subckt cell a b\nR1 a mid 1k\nR2 mid b 1k\n\
-         .ends cell\nV1 in 0 1\nX1 in 0 cell\n.tran 1n tstop\n.print tran v(x1.mid)\n.end\n"
+        "amp_tb\n{INCLUDE_INCLUDE}.param rl=1k\n.subckt cell a b\nR1 a mid 1k\nR2 mid b 1k\n\
+         .ends cell\nV1 in 0 1\nX1 in 0 cell\nD1 in 0 dx rl\n.print tran v(x1.mid)\n.end\n"
     );
     let mut harness = deck(&root, "* models\n");
     for (after, word, line, inside) in [
-        (".param", "tstop", "line 10", "as a plain word"),
+        (".param", "rl", "line 10", "as a plain word"),
         ("R1 a", "mid", "line 11", "inside a longer name"),
     ] {
         let mut rename = renamed_to(&mut harness, after, word, "other");

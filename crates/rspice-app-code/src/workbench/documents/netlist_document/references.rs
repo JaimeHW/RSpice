@@ -7,7 +7,8 @@
 //! them. A rename refuses, and says where and why, rather than leave the
 //! deck reading something else: a read of the name the index cannot bind
 //! (inside a string, an expression it does not read, a `.control` block, a
-//! longer name such as `x1.mid`, or bare on a card), a file not open beside
+//! longer name such as `x1.mid`, or bare on a card where it may name
+//! something else), a file not open beside
 //! the deck, or a new name a reader of the old one would already see.
 
 use std::collections::BTreeMap;
@@ -210,8 +211,9 @@ pub(crate) fn name_at_caret(
 
 /// Every place `name` is written in the deck and its includes, in file and
 /// source order: a definition and the reads the index binds to it, with the
-/// `name=value` an instance of a subcircuit gives one of its parameters; or
-/// every place a node of one scope is written.
+/// `name=value` an instance of a subcircuit gives one of its parameters and
+/// a parameter written bare as a value; or every place a node of one scope is
+/// written.
 fn places(deck: &DeckIndex, texts: &[String], name: &DeckName) -> Vec<DeckPlace> {
     let mut places = match name {
         DeckName::Node { name, scope } => deck
@@ -234,6 +236,7 @@ fn places(deck: &DeckIndex, texts: &[String], name: &DeckName) -> Vec<DeckPlace>
                 })
                 .collect::<Vec<_>>();
             places.extend(instance_assignments(deck, texts, *symbol));
+            places.extend(bare_values(deck, texts, *symbol));
             places
         }
     };
@@ -284,6 +287,63 @@ fn instance_assignments(deck: &DeckIndex, texts: &[String], symbol: usize) -> Ve
                 .collect::<Vec<_>>()
         })
         .collect()
+}
+
+/// Where the parameter `symbol` is written bare as a card's value: `tstop` in
+/// `.tran 1u tstop`, `rload` in `R2 out 0 rload`. Only where nothing but a
+/// parameter reads: on an analysis card, and as the value of a resistor, a
+/// capacitor, an inductor or an independent source.
+fn bare_values(deck: &DeckIndex, texts: &[String], symbol: usize) -> Vec<DeckPlace> {
+    let Some(parameter) = deck
+        .symbol(symbol)
+        .filter(|symbol| symbol.kind() == DeckSymbolKind::Parameter)
+    else {
+        return Vec::new();
+    };
+    let name = parameter.name();
+    let kind = Some(DeckSymbolKind::Parameter);
+    let mut places = Vec::new();
+    for card in deck.cards() {
+        let file = card.file();
+        let Some(text) = texts.get(file) else {
+            continue;
+        };
+        let takes_a_value = match card.kind() {
+            DeckCardKind::Analysis => true,
+            DeckCardKind::Instance => card
+                .head()
+                .starts_with(['R', 'r', 'C', 'c', 'L', 'l', 'V', 'v', 'I', 'i']),
+            _ => false,
+        };
+        // Its text first: most cards do not hold the name, and reading a
+        // card's tokens costs more than looking.
+        if !takes_a_value
+            || text
+                .get(card.bytes())
+                .is_none_or(|written| words(written, &name).next().is_none())
+            || deck.resolve(DeckSymbolKind::Parameter, &name, card.scope()) != Some(symbol)
+        {
+            continue;
+        }
+        let tokens = card.tokens();
+        for (at, token) in tokens.iter().enumerate() {
+            let start = token.span.start;
+            if token.kind == DeckTokenKind::Name
+                && text
+                    .get(token.span.clone())
+                    .is_some_and(|written| written.eq_ignore_ascii_case(&name))
+                && deck.name_at(file, start).is_none()
+                && deck.node_at(file, start).is_none()
+                && may_name(deck, kind, &name, text, &card, &tokens, at)
+            {
+                places.push(DeckPlace {
+                    file,
+                    span: token.span.clone(),
+                });
+            }
+        }
+    }
+    places
 }
 
 /// The one-based line and column `byte` of `text` is at.
