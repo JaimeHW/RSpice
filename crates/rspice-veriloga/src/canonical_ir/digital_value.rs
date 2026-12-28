@@ -418,7 +418,6 @@ impl FourStateValue {
 
     /// The two planes of a value of at most [`INLINE_VALUE_BITS`] bits as
     /// machine words, LSB first; `None` for a wider value.
-    #[cfg(any(feature = "native", feature = "wasm-jit"))]
     pub(crate) fn narrow_planes(&self) -> Option<(u64, u64)> {
         match &self.planes {
             Planes::Inline { aval, bval } => Some((
@@ -556,14 +555,17 @@ impl FourStateValue {
     /// reader calls it is [`Self::to_integer`]'s question rather than this
     /// one's.
     pub fn from_integer(width: u32, bits: i128) -> Self {
-        let bits = bits as u128;
-        let mut value = Self::zero(width);
-        for index in 0..width.min(128) {
-            if bits >> index & 1 == 1 {
-                value.set_bit(index, FourStateBit::One);
-            }
+        if width <= INLINE_VALUE_BITS {
+            return Self::from_narrow_planes(width, bits as u64, 0);
         }
-        value
+        let bits = bits as u128;
+        let words = [
+            bits as u32,
+            (bits >> 32) as u32,
+            (bits >> 64) as u32,
+            (bits >> 96) as u32,
+        ];
+        Self::from_planes(width, &words, &[])
     }
 
     pub const fn width(&self) -> u32 {
@@ -1409,6 +1411,33 @@ pub fn conditional(
 pub fn part_select(value: &FourStateValue, msb: i64, lsb: i64) -> FourStateValue {
     let (low, high) = if msb <= lsb { (msb, lsb) } else { (lsb, msb) };
     let width = (high - low + 1).max(0) as u32;
+    if low >= 0 && high < i64::from(value.width) {
+        if width == value.width {
+            return value.clone();
+        }
+        if let Some((a, b)) = value.narrow_planes() {
+            return FourStateValue::from_narrow_planes(width, a >> low, b >> low);
+        }
+        let (first, shift) = FourStateValue::position(low as u32);
+        let (a, b) = value.plane_words();
+        if shift == 0 {
+            return FourStateValue::from_planes(width, &a[first..], &b[first..]);
+        }
+        // Slices of a wide record can start at any bit. Pull in the next
+        // plane word for the high bits and mask once at the end.
+        let mut out = FourStateValue::zero(width);
+        let (dst_a, dst_b) = out.plane_words_mut();
+        let pull = |words: &[u32], i: usize| {
+            (words[i] >> shift)
+                | (words.get(i + 1).copied().unwrap_or(0) << (PLANE_WORD_BITS - shift))
+        };
+        for i in 0..FourStateValue::words_for(width) {
+            dst_a[i] = pull(a, first + i);
+            dst_b[i] = pull(b, first + i);
+        }
+        out.mask_top_word();
+        return out;
+    }
     let mut out = FourStateValue::zero(width);
     for offset in 0..width {
         let source = low + i64::from(offset);
@@ -1428,13 +1457,49 @@ pub fn part_select(value: &FourStateValue, msb: i64, lsb: i64) -> FourStateValue
 /// order in `{a, b}`.
 pub fn concat(parts: &[FourStateValue]) -> FourStateValue {
     let width: u32 = parts.iter().map(FourStateValue::width).sum();
-    let mut out = FourStateValue::zero(width);
-    let mut offset = width;
-    for part in parts {
-        offset -= part.width();
-        for index in 0..part.width() {
-            out.set_bit(offset + index, part.bit(index));
+    if let [part] = parts {
+        return part.clone();
+    }
+    if width <= INLINE_VALUE_BITS {
+        let (mut a, mut b) = (0_u64, 0_u64);
+        let mut offset = 0;
+        for part in parts.iter().rev() {
+            if part.width == 0 {
+                continue;
+            }
+            let (x, y) = part
+                .narrow_planes()
+                .expect("narrow result has narrow operands");
+            a |= x << offset;
+            b |= y << offset;
+            offset += part.width;
         }
+        return FourStateValue::from_narrow_planes(width, a, b);
+    }
+    let mut out = FourStateValue::zero(width);
+    let (a, b) = out.plane_words_mut();
+    let mut offset = 0;
+    // Write least significant first. Each input already has zero padding,
+    // so only the first destination word can overlap an earlier part.
+    for part in parts.iter().rev() {
+        let (first, shift) = FourStateValue::position(offset);
+        let (src_a, src_b) = part.plane_words();
+        let count = FourStateValue::words_for(part.width);
+        if shift == 0 {
+            a[first..first + count].copy_from_slice(&src_a[..count]);
+            b[first..first + count].copy_from_slice(&src_b[..count]);
+        } else {
+            for i in 0..count {
+                let at = first + i;
+                a[at] |= src_a[i] << shift;
+                b[at] |= src_b[i] << shift;
+                if at + 1 < a.len() {
+                    a[at + 1] = src_a[i] >> (PLANE_WORD_BITS - shift);
+                    b[at + 1] = src_b[i] >> (PLANE_WORD_BITS - shift);
+                }
+            }
+        }
+        offset += part.width;
     }
     out
 }
@@ -2106,6 +2171,55 @@ mod tests {
             shift(ShiftOp::Left, &parse("0011"), &parse("1000")).spelling(),
             "0000"
         );
+    }
+
+    #[test]
+    fn unaligned_slices_and_concatenations_preserve_both_planes() {
+        let mut seed = 0x36d1_0729_u32;
+        let mut bits = Vec::new();
+        for _ in 0..259 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            bits.push(
+                [
+                    FourStateBit::Zero,
+                    FourStateBit::One,
+                    FourStateBit::Unknown,
+                    FourStateBit::HighImpedance,
+                ][(seed >> 30) as usize],
+            );
+        }
+        let word = FourStateValue::from_bits_msb_first(&bits);
+        for end in 0..=64 {
+            let value = FourStateValue::from_bits_msb_first(&bits[..end]);
+            for split in 0..=end {
+                let prefix = FourStateValue::from_bits_msb_first(&bits[..split]);
+                let suffix = FourStateValue::from_bits_msb_first(&bits[split..end]);
+                if split != end {
+                    assert_eq!(part_select(&value, (end - split - 1) as i64, 0), suffix)
+                }
+                if split != 0 {
+                    assert_eq!(
+                        part_select(&value, (end - split) as i64, (end - 1) as i64),
+                        prefix
+                    )
+                }
+                assert_eq!(concat(&[prefix, suffix]), value);
+            }
+        }
+        for width in [1, 2, 17, 31, 32, 33, 63, 64, 65, 96, 127, 128, 160, 193] {
+            for start in 0..=65 {
+                let high = start + width - 1;
+                let expected = FourStateValue::from_bits_msb_first(
+                    &bits[bits.len() - 1 - high..bits.len() - start],
+                );
+                for (msb, lsb) in [(high, start), (start, high)] {
+                    assert_eq!(part_select(&word, msb as i64, lsb as i64), expected);
+                }
+                let prefix = FourStateValue::from_bits_msb_first(&bits[..bits.len() - 1 - high]);
+                let suffix = FourStateValue::from_bits_msb_first(&bits[bits.len() - start..]);
+                assert_eq!(concat(&[prefix, expected, suffix]), word);
+            }
+        }
     }
 
     #[test]
