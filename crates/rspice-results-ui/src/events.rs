@@ -2,7 +2,7 @@
 
 use crate::{
     chrome::bars::bar_label,
-    fft::view::columns::fitted_to,
+    fft::view::columns::{fitted_rows, fitted_to},
     presentation::{panel_note, stat_table, table_row_menu, well_hint, with_table_state},
     quantity_field::{QuantityField, RowRefusal},
     waves::logic::RunMarkers,
@@ -376,6 +376,34 @@ pub fn event_messages(checks: &RunChecks, axis: (f64, f64)) -> Vec<EventMessage>
     });
     let mut messages: Vec<EventMessage> = records.chain(violations).chain(unchecked).collect();
     messages.sort_by(|a, b| a.time.total_cmp(&b.time));
+    messages
+}
+
+/// [`event_messages`] of the analysis `result` names, made once and kept
+/// while the result and its axis hold: the sheet and its bar read the one
+/// list, and a frame that changes nothing makes none.
+pub fn held_event_messages(
+    ctx: &egui::Context,
+    result: ResultIdentity,
+    checks: &RunChecks,
+    axis: (f64, f64),
+) -> Arc<Vec<EventMessage>> {
+    let id = egui::Id::new("rspice.results.events.messages");
+    let revision = result
+        .part((
+            "event-messages",
+            (axis.0.to_bits(), axis.1.to_bits()),
+            (checks.hdl.len(), checks.assertions.len()),
+        ))
+        .value();
+    if let Some((held, messages)) =
+        ctx.data(|data| data.get_temp::<(u64, Arc<Vec<EventMessage>>)>(id))
+        && held == revision
+    {
+        return messages;
+    }
+    let messages = Arc::new(event_messages(checks, axis));
+    ctx.data_mut(|data| data.insert_temp(id, (revision, Arc::clone(&messages))));
     messages
 }
 
@@ -880,20 +908,41 @@ pub fn show_message_list(
     numbers: EventNumbers,
     result: ResultIdentity,
 ) -> EventResponse {
-    let kept: Vec<usize> = messages
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| {
-            filter.keeps_time(message.time)
-                && filter.keeps_words([
-                    message.severity,
-                    message.text.as_str(),
-                    message.scope.as_str(),
-                    message.source.as_str(),
-                ])
-        })
-        .map(|(index, _)| index)
-        .collect();
+    // The messages the search and the window keep, found again only when the
+    // messages or the filter change.
+    let kept_key = result
+        .part((
+            "messages",
+            messages.len(),
+            filter.search.trim(),
+            filter.from.map(f64::to_bits),
+            filter.to.map(f64::to_bits),
+        ))
+        .value();
+    let kept_messages = egui::Id::new("rspice.results.events.kept-messages");
+    let kept = match ui.data(|data| data.get_temp::<(u64, Arc<Vec<usize>>)>(kept_messages)) {
+        Some((held, kept)) if held == kept_key => kept,
+        _ => {
+            let kept: Arc<Vec<usize>> = Arc::new(
+                messages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, message)| {
+                        filter.keeps_time(message.time)
+                            && filter.keeps_words([
+                                message.severity,
+                                message.text.as_str(),
+                                message.scope.as_str(),
+                                message.source.as_str(),
+                            ])
+                    })
+                    .map(|(index, _)| index)
+                    .collect(),
+            );
+            ui.data_mut(|data| data.insert_temp(kept_messages, (kept_key, Arc::clone(&kept))));
+            kept
+        }
+    };
     let counted = if kept.len() == messages.len() {
         format!("{} messages", messages.len())
     } else {
@@ -908,34 +957,35 @@ pub fn show_message_list(
         well_hint(ui, "No message matches the search and window");
         return EventResponse::default();
     }
-    let rows: Vec<Vec<Cell>> = kept
-        .iter()
-        .map(|&index| {
-            let message = &messages[index];
-            let words = |text: &str| {
-                if text.is_empty() {
-                    Cell::empty()
-                } else {
-                    Cell::text(text)
-                }
-            };
-            vec![
-                Cell::quantity(numbers.shown(message.time, "s"))
-                    .hint(numbers.exact(message.time, "s"))
-                    .sort_by(SortKey::Number(message.time)),
-                Cell::text(message.severity).toned(severity_tone(message.severity)),
-                words(&message.text),
-                words(&message.scope),
-                if message.source.is_empty() {
-                    Cell::empty()
-                } else {
-                    Cell::number(message.source.as_str())
-                },
-            ]
-        })
-        .collect();
-    let columns = fitted_to(
+    let row_cells = |row: usize| -> Vec<Cell> {
+        let message = &messages[kept[row]];
+        let words = |text: &str| {
+            if text.is_empty() {
+                Cell::empty()
+            } else {
+                Cell::text(text)
+            }
+        };
+        vec![
+            Cell::quantity(numbers.shown(message.time, "s"))
+                .hint(numbers.exact(message.time, "s"))
+                .sort_by(SortKey::Number(message.time)),
+            Cell::text(message.severity).toned(severity_tone(message.severity)),
+            words(&message.text),
+            words(&message.scope),
+            if message.source.is_empty() {
+                Cell::empty()
+            } else {
+                Cell::number(message.source.as_str())
+            },
+        ]
+    };
+    let revision = result
+        .part(("messages", kept_key, numbers.significant_digits))
+        .value();
+    let columns = fitted_rows(
         ui,
+        ("event-messages", revision),
         &[
             ("Time", Align::Right, true),
             ("Severity", Align::Left, false),
@@ -943,16 +993,16 @@ pub fn show_message_list(
             ("Instance", Align::Left, false),
             ("Source", Align::Left, true),
         ],
-        &rows,
+        kept.len(),
+        row_cells,
     );
-    let revision = result.part(("messages", &kept, numbers.significant_digits));
     let response = with_table_state(ui, "event-messages", |ui, state| {
         DataTable::new("rspice.results.event-messages", &columns, kept.len())
             .state(state)
             .freeze(1)
             .revision(revision)
             .max_height(ui.available_height())
-            .show(ui, |row| rows[row].clone())
+            .show(ui, row_cells)
     });
     let time_of = |row: usize| kept.get(row).map(|&index| messages[index].time);
     let mut out = EventResponse {
@@ -1589,6 +1639,15 @@ mod tests {
         assert_eq!(messages[1].text, "late edge");
         assert_eq!(messages[1].scope, "tb.dut");
         assert_eq!(messages[1].source, "dut.va:12");
+
+        // The bar and the sheet read one list, made once for the result.
+        let ctx = egui::Context::default();
+        let result = ResultIdentity::fixture();
+        let held = |axis| held_event_messages(&ctx, result, &checks, axis);
+        let list = held((0.0, 20.0e-9));
+        assert_eq!(list.len(), messages.len());
+        assert!(Arc::ptr_eq(&held((0.0, 20.0e-9)), &list));
+        assert!(!Arc::ptr_eq(&held((0.0, 5.0e-9)), &list));
 
         let analysis = clock();
         let order =

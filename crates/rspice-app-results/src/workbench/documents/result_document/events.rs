@@ -191,7 +191,7 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             .active_analysis()
             .expect("active analysis resolved above");
         let axis = viewer::waveform_axis(&analysis.data).unwrap_or_default();
-        let messages = viewer::event_messages(&analysis.data.checks, axis);
+        let messages = viewer::held_event_messages(ui.ctx(), result, &analysis.data.checks, axis);
         viewer::show_message_list(
             ui,
             &messages,
@@ -208,7 +208,9 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             .simulation
             .active_analysis()
             .expect("active analysis resolved above");
-        let messages = viewer::event_messages(
+        let messages = viewer::held_event_messages(
+            ui.ctx(),
+            result,
             &analysis.data.checks,
             viewer::event_axis(&analysis.data, &cache),
         );
@@ -324,9 +326,11 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
         })
         .map(|cache| viewer::event_axis(&analysis.data, &cache.order))
         .or_else(|| (!events).then(|| viewer::waveform_axis(&analysis.data).unwrap_or_default()));
-    let messages = axis.map_or(0, |axis| {
-        viewer::event_messages(&analysis.data.checks, axis).len()
-    });
+    let messages =
+        axis.zip(super::shown_result(state.results_reads()))
+            .map_or(0, |(axis, result)| {
+                viewer::held_event_messages(ui.ctx(), result, &analysis.data.checks, axis).len()
+            });
     let session = &mut state.results.session;
     let bar = viewer::domain_bar(
         ui,
