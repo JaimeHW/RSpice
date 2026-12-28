@@ -67,6 +67,59 @@ fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn mos3_dc_sensitivity_follows_the_channel_current_through_saturation() {
+    let engine = Engine::default();
+    for (device, sign) in [
+        (
+            "M1 d g s b fet W=40u L=1u\n.model fet NMOS(level=3 VTO=.7",
+            1.,
+        ),
+        (
+            "M1 s g d b fet W=40u L=1u\n.model fet PMOS(level=9 VTO=-.7 U0=450 THETA=.2 NSUB=1e16 TOX=20n RD=2 RS=3",
+            -1.,
+        ),
+    ] {
+        let deck = |gate: f64| {
+            Netlist::parse(&format!(
+                "Saturated MOS\n.param vp={gate:.16e}\nVD d 0 {}\nVG g 0 {{vp}} AC 1\n\
+                 VS s 0 0\nVB b 0 {}\n{device} KP=200u GAMMA=.45 PHI=.61 VMAX=1e5)\n\
+                 .sens I(VS) VG:DC PARAM:vp\n.end\n",
+                2. * sign,
+                -0.25 * sign
+            ))
+            .unwrap()
+        };
+        let gate = 2. * sign;
+        let netlist = deck(gate);
+        let SensitivityCardResult::Dc(dc) = engine
+            .run_sensitivity_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let current = |v| {
+            engine
+                .run_dc_op(&deck(v))
+                .unwrap()
+                .branch_current_named("VS")
+                .unwrap()
+        };
+        let slope = (current(gate + 1e-4) - current(gate - 1e-4)) / 2e-4;
+        for name in ["VG", "PARAM:VP"] {
+            close(dc.get(name).unwrap().absolute.into(), slope.into());
+        }
+        if sign > 0. {
+            // LTspice and QSPICE use the classic model's approximate
+            // transconductance in AC, about 6% below this DC slope.
+            let ac = engine.run_ac(&netlist, &[1.]).unwrap();
+            let vs = ac[0].branch_names.iter().position(|n| n == "VS").unwrap();
+            close(ac[0].currents[vs].re.into(), 4.213432595565e-3.into());
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sensitivity_of_an_ideal_resistor_branch_uses_its_current_and_signed_scale() {
     let engine = Engine::default();
     let y = ComplexValue::new(1e-6, std::f64::consts::TAU * 1e-6);

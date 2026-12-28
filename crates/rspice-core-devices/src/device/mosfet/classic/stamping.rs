@@ -229,7 +229,34 @@ impl Mosfet {
             gss,
             id_eq,
         );
-        // Stamp matrix using direct indexing
+        self.stamp_channel_matrix(matrix, gm, gds, gmb, gss);
+
+        // Stamp RHS
+        if self.node_drain > 0 {
+            rhs[self.node_drain - 1] -= id_eq;
+        }
+        if self.node_source > 0 {
+            rhs[self.node_source - 1] += id_eq;
+        }
+
+        let (bs_anode, bs_cathode, gbs, ieq_bs) =
+            self.body_source_junction_linearization_cached(eval_vbs, cache_matches);
+        self.stamp_body_source_linearization_direct(matrix, rhs, bs_anode, bs_cathode, gbs, ieq_bs);
+
+        let (bd_anode, bd_cathode, gbd, ieq_bd) =
+            self.body_drain_junction_linearization_cached(eval_vds, eval_vbs, cache_matches);
+        self.stamp_body_drain_linearization_direct(matrix, rhs, bd_anode, bd_cathode, gbd, ieq_bd);
+    }
+
+    #[inline]
+    fn stamp_channel_matrix(
+        &self,
+        matrix: &mut StaticMatrix,
+        gm: Value,
+        gds: Value,
+        gmb: Value,
+        gss: Value,
+    ) {
         // Drain row
         if let Some(idx) = self.indices.dd {
             matrix.stamp_direct(idx, gds);
@@ -256,22 +283,44 @@ impl Mosfet {
         if let Some(idx) = self.indices.sb {
             matrix.stamp_direct(idx, -gmb);
         }
+    }
 
-        // Stamp RHS
-        if self.node_drain > 0 {
-            rhs[self.node_drain - 1] -= id_eq;
+    /// Correct only the converged DC tangent. Newton and AC retain the
+    /// classic MOS3/9 channel slopes. Body junctions and GMIN are unchanged.
+    #[doc(hidden)]
+    pub fn stamp_dc_channel_correction(
+        &self,
+        matrix: &mut StaticMatrix,
+        voltages: &[Value],
+    ) -> Result<(), String> {
+        if !self.uses_mos3_core() || self.legacy_bsim_model.is_some() {
+            return Ok(());
         }
-        if self.node_source > 0 {
-            rhs[self.node_source - 1] += id_eq;
+        let (vgs, vds, vbs) = self.branch_voltages(voltages);
+        let [gm, gds, gmb] = self.mos3_dc_channel_correction(vgs, vds, vbs);
+        let (gm, gds, gmb, gss) =
+            Self::terminal_channel_derivatives(self.polarity() * vds < 0., gm, gds, gmb);
+        let (gm, gds, gmb, gss, _) = Self::channel_stamp_terms(
+            [
+                self.node_drain,
+                self.node_gate,
+                self.node_source,
+                self.node_bulk,
+            ],
+            gm,
+            gds,
+            gmb,
+            gss,
+            0.,
+        );
+        if ![gm, gds, gmb, gss].iter().all(|d| d.is_finite()) {
+            return Err(format!(
+                "MOSFET '{}' has a non-finite DC channel slope",
+                self.name
+            ));
         }
-
-        let (bs_anode, bs_cathode, gbs, ieq_bs) =
-            self.body_source_junction_linearization_cached(eval_vbs, cache_matches);
-        self.stamp_body_source_linearization_direct(matrix, rhs, bs_anode, bs_cathode, gbs, ieq_bs);
-
-        let (bd_anode, bd_cathode, gbd, ieq_bd) =
-            self.body_drain_junction_linearization_cached(eval_vds, eval_vbs, cache_matches);
-        self.stamp_body_drain_linearization_direct(matrix, rhs, bd_anode, bd_cathode, gbd, ieq_bd);
+        self.stamp_channel_matrix(matrix, gm, gds, gmb, gss);
+        Ok(())
     }
 
     /// Stamp using O(1) direct indexing (call after link).
