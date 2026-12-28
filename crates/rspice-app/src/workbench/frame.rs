@@ -862,6 +862,7 @@ const NOTHING_RETAINED: &str =
 fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Option<RunNotice> {
     use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
     use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
+    use rspice_results::run::UnmetSpecifications;
 
     let run = state.model.simulation.retained.run_by_stable_id(run_id)?;
     let sequence = run.id;
@@ -889,6 +890,9 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
             run.elapsed_time,
         ),
     };
+    let unmet = run
+        .unmet_specifications()
+        .filter(|_| run.lifecycle == Lifecycle::Completed);
     let (kind, title, detail) = match run.lifecycle {
         // The reader's own Stop. The Console and the status bar already say
         // it, and a warning for doing what they asked would be noise.
@@ -918,6 +922,20 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         // One of the enabled tests that finished is counted in their
         // summary; a notice per test would bury the one that failed.
         Lifecycle::Completed if membership.is_some() => return None,
+        // It simulated, and what it found is not what the test asks for:
+        // that is the news, and the warnings follow it.
+        Lifecycle::Completed if unmet.is_some() => (
+            ToastKind::Error,
+            format!(
+                "Run {sequence} {}",
+                unmet.map(UnmetSpecifications::said_of_run).unwrap_or_default()
+            ),
+            match run.log.findings(LogSeverity::Warning) {
+                0 => saved,
+                1 => format!("{saved} \u{b7} 1 warning"),
+                warnings => format!("{saved} \u{b7} {warnings} warnings"),
+            },
+        ),
         Lifecycle::Completed => match run.log.findings(LogSeverity::Warning) {
             0 => (
                 ToastKind::Success,
@@ -984,7 +1002,11 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
         ),
         _ => (title, detail),
     };
-    let action = if retained > 0 {
+    let action = if unmet.is_some() {
+        Some(NotificationAction::OpenRunInVerify {
+            run_sequence: sequence,
+        })
+    } else if retained > 0 {
         Some(NotificationAction::OpenRunInResults {
             run_sequence: sequence,
         })
@@ -1008,11 +1030,14 @@ fn run_notice(state: &AppState, run_id: rspice_app_state::product::RunId) -> Opt
 }
 
 /// What an outcome of the enabled tests the controller reported announces.
-/// Both offer the Console line that says what happened.
+/// Each offers the Console line that says what happened, but for tests that
+/// do not meet their specifications: that offers the first one's in Verify.
 fn campaign_notice(
     outcome: rspice_app_runs::simulation::controller::prepared_run::CampaignOutcome,
 ) -> RunNotice {
-    use rspice_app_runs::simulation::controller::prepared_run::CampaignOutcome;
+    use rspice_app_runs::simulation::controller::prepared_run::{
+        CampaignOutcome, unmet_test_names,
+    };
     use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
     match outcome {
@@ -1032,17 +1057,11 @@ fn campaign_notice(
             completed,
             failed,
             skipped,
-            unmet: _,
+            unmet,
             elapsed_seconds,
             log_id,
-        } => RunNotice {
-            kind: if failed == 0 && skipped == 0 {
-                ToastKind::Success
-            } else {
-                ToastKind::Error
-            },
-            title: "Enabled tests finished".to_owned(),
-            detail: format!(
+        } => {
+            let counts = format!(
                 "{completed} completed, {failed} failed{} \u{b7} {}",
                 if skipped == 0 {
                     String::new()
@@ -1050,10 +1069,32 @@ fn campaign_notice(
                     format!(", {skipped} skipped")
                 },
                 rspice_app_state::quantity::format_elapsed(elapsed_seconds)
-            ),
-            action: Some(NotificationAction::ShowInConsole { log_id }),
-            elapsed_seconds,
-        },
+            );
+            let (title, detail) = if unmet.is_empty() {
+                ("Enabled tests finished".to_owned(), counts)
+            } else {
+                (
+                    shell_host::unmet_tests_title(unmet.len(), completed + failed + skipped),
+                    format!("{} \u{b7} {counts}", unmet_test_names(&unmet)),
+                )
+            };
+            RunNotice {
+                kind: if failed == 0 && skipped == 0 && unmet.is_empty() {
+                    ToastKind::Success
+                } else {
+                    ToastKind::Error
+                },
+                title,
+                detail,
+                action: Some(match unmet.first() {
+                    Some(first) => NotificationAction::OpenRunInVerify {
+                        run_sequence: first.run_sequence,
+                    },
+                    None => NotificationAction::ShowInConsole { log_id },
+                }),
+                elapsed_seconds,
+            }
+        }
     }
 }
 
@@ -1773,6 +1814,15 @@ mod tests {
     fn plan_receipt(
         plan_id: rspice_app_state::product::SimulationPlanId,
     ) -> rspice_app_state::state::PreparedRunReceipt {
+        limited_receipt(plan_id, &[])
+    }
+
+    /// The receipt of a run of `plan_id` that asks for at least 10 of each
+    /// of `measurements`.
+    fn limited_receipt(
+        plan_id: rspice_app_state::product::SimulationPlanId,
+        measurements: &[&str],
+    ) -> rspice_app_state::state::PreparedRunReceipt {
         use rspice_app_state::product::{AnalysisInstanceId, ContentDigest, ObjectRevision};
         use rspice_app_state::state::{PreparedRunTaskReceipt, PreparedSourceCheckReceipt};
 
@@ -1787,7 +1837,22 @@ mod tests {
                     ContentDigest::from_bytes([3; 32]),
                 ),
                 project_model_sources: Vec::new(),
-                specifications: Vec::new(),
+                specifications: measurements
+                    .iter()
+                    .map(|measurement| {
+                        rspice_app_state::state::PreparedSpecification::new(
+                            rspice_app_state::state::SpecEntry {
+                                measurement: (*measurement).to_owned(),
+                                expression: format!("param='{measurement}'"),
+                                min: Some(10.0),
+                                max: None,
+                                unit: "dB".to_owned(),
+                                scope: rspice_app_state::state::SpecPointScope::AllPoints,
+                            },
+                        )
+                        .expect("a limit")
+                    })
+                    .collect(),
                 specification_policy: rspice_app_state::state::PreparedSpecificationPolicy::default(
                 ),
                 tasks: vec![
@@ -2340,6 +2405,164 @@ mod tests {
         assert_eq!(
             newest.message(),
             "2 completed, 0 failed, 1 skipped \u{b7} 40.00 s"
+        );
+    }
+
+    /// A run that simulated without an error and does not meet a limit of its
+    /// test is not announced as a success, and its notice opens Verify on it,
+    /// with its test open; the enabled tests say how many of them do not, and
+    /// which, and lead to the first. The status bar says both as well.
+    #[test]
+    fn a_run_that_does_not_meet_its_limits_is_not_announced_as_a_success() {
+        use rspice_app_runs::simulation::controller::UnmetTest;
+        use rspice_app_runs::simulation::controller::prepared_run::CampaignOutcome;
+        use rspice_app_state::state::{
+            SimulationCampaignMembership, SimulationRunLifecycle as Lifecycle,
+        };
+        use rspice_app_state::workbench::workspace::Workspace;
+        use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
+
+        let ctx = Context::default();
+        let mut app = RSpiceApp::test_instance();
+        let open = app
+            .state
+            .model
+            .sim_setup
+            .stable_analysis_plan()
+            .expect("the open test")
+            .id();
+        let bias = app.state.model.add_test("Bias").expect("a second test");
+        let start = |app: &mut RSpiceApp, plan, limits: &[&str]| {
+            let run = app
+                .state
+                .model
+                .simulation
+                .start_prepared_run(limited_receipt(plan, limits))
+                .expect("a run");
+            run.lifecycle = Lifecycle::Running;
+            run.id
+        };
+        let end = |app: &mut RSpiceApp, run: u64| {
+            app.state
+                .model
+                .simulation
+                .retained
+                .run_by_sequence_mut(run)
+                .expect("the run")
+                .finish_lifecycle(Lifecycle::Completed)
+                .expect("it ends");
+        };
+        let newest = |app: &RSpiceApp| {
+            let queued = app.state.workbench.toasts.queued();
+            let toast = queued.last().expect("a notice");
+            (
+                toast.kind(),
+                toast.title().to_owned(),
+                toast.message().to_owned(),
+                toast.action(),
+            )
+        };
+
+        // It has no result, so neither of its two limits is met.
+        let run = start(&mut app, open, &["gain", "bandwidth"]);
+        announce_run_completion(&ctx, &mut app);
+        end(&mut app, run);
+        announce_run_completion(&ctx, &mut app);
+        let (kind, title, _, action) = newest(&app);
+        assert_eq!(kind, ToastKind::Error);
+        assert_eq!(
+            title,
+            format!("Run {run} does not meet any of its 2 specifications")
+        );
+        assert_eq!(
+            action,
+            Some(NotificationAction::OpenRunInVerify { run_sequence: run })
+        );
+
+        // The notice opens Verify on the run and opens the run's test.
+        assert_eq!(
+            app.state
+                .model
+                .sim_setup
+                .stable_analysis_plan()
+                .unwrap()
+                .id(),
+            bias,
+            "the test added last is open"
+        );
+        rspice_app_results::workbench::results::ResultsFeature::perform_notification_action(
+            &mut crate::workbench::features::cx(&mut app),
+            action.expect("the offer"),
+        );
+        app.after_contribution();
+        assert_eq!(app.state.workbench.workspace, Workspace::Verify);
+        assert_eq!(
+            app.state
+                .model
+                .sim_setup
+                .stable_analysis_plan()
+                .unwrap()
+                .id(),
+            open
+        );
+        assert_eq!(
+            app.state.model.simulation.active_run().map(|run| run.id),
+            Some(run)
+        );
+
+        // Two enabled tests, of which the first does not meet its limit.
+        let campaign = rspice_app_state::product::SimulationCampaignId::new();
+        let member = |app: &mut RSpiceApp, plan, limits: &[&str], index| {
+            let run = start(app, plan, limits);
+            app.state
+                .model
+                .simulation
+                .retained
+                .run_by_sequence_mut(run)
+                .expect("the run")
+                .set_campaign_membership(
+                    SimulationCampaignMembership::new(campaign, index, 2).expect("a place"),
+                )
+                .expect("it joins the tests");
+            announce_run_completion(&ctx, app);
+            end(app, run);
+            announce_run_completion(&ctx, app);
+            run
+        };
+        let first = member(&mut app, open, &["gain"], 1);
+        member(&mut app, bias, &[], 2);
+        app.state
+            .runs
+            .run_watch
+            .campaign_outcome(CampaignOutcome::Finished {
+                completed: 2,
+                failed: 0,
+                skipped: 0,
+                unmet: vec![UnmetTest {
+                    test: "Default test".to_owned(),
+                    run_sequence: first,
+                }],
+                elapsed_seconds: 40.0,
+                log_id: 0,
+            });
+        announce_run_completion(&ctx, &mut app);
+        assert_eq!(
+            newest(&app),
+            (
+                ToastKind::Error,
+                "1 of 2 tests does not meet its specifications".to_owned(),
+                "Default test \u{b7} 2 completed, 0 failed \u{b7} 40.00 s".to_owned(),
+                Some(NotificationAction::OpenRunInVerify {
+                    run_sequence: first
+                }),
+            )
+        );
+        assert_eq!(
+            crate::workbench::shell_host::last_run_words(&app),
+            Some((
+                first,
+                "1 of 2 tests does not meet its specifications".to_owned()
+            ))
         );
     }
 

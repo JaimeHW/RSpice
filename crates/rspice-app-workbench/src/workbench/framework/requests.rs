@@ -313,6 +313,19 @@ pub struct OpenInVerify {
     pub check: Option<SoaCheckRef>,
 }
 
+/// Open Verify on the run of sequence `run_sequence`, with the test it is of
+/// open, whose limits Verify judges it by. Raised by the notice of a run
+/// that does not meet its specifications, and taken straight after the call
+/// that raised it by the simulate feature, whose view it is.
+#[derive(Clone, Copy, Debug)]
+pub struct ShowRunInVerify {
+    pub run_sequence: u64,
+}
+
+impl Request for ShowRunInVerify {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// One SOA check of the active run, as the Checks view lists it: a device's
 /// rule on one parameter, from the analysis at `analysis` in the run.
 #[derive(Clone, Debug, PartialEq, Eq)]

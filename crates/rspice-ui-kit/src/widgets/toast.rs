@@ -52,6 +52,9 @@ impl ToastKind {
 pub enum NotificationAction {
     /// Activate the retained dataset of the run with this display sequence.
     OpenRunInResults { run_sequence: u64 },
+    /// Open Verify on the run with this display sequence and the test it is
+    /// of, whose specifications the run does not meet.
+    OpenRunInVerify { run_sequence: u64 },
     /// Show the plot pane beside the drawing on the run with this display
     /// sequence, for a run that ended while the reader had the pane closed.
     ShowPlot { run_sequence: u64 },
@@ -77,6 +80,7 @@ impl NotificationAction {
     pub const fn label(self) -> &'static str {
         match self {
             Self::OpenRunInResults { .. } => "Open in Results",
+            Self::OpenRunInVerify { .. } => "Open in Verify",
             Self::ShowPlot { .. } => "Show plot",
             Self::ShowInConsole { .. } => "Show in Console",
             Self::LocateModelFile => "Locate\u{2026}",

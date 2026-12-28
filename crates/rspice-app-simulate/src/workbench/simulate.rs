@@ -387,6 +387,32 @@ impl SimulateFeature {
         std::mem::take(&mut state.form_committed)
     }
 
+    /// Open Verify's Specifications on the run `run_sequence`, with the test
+    /// it is of open: Verify judges a run by the open test's limits. Where
+    /// the test cannot be opened, what stops it is said and nothing moves.
+    pub fn show_run_in_verify(cx: &mut Cx<'_, Self>, run_sequence: u64) {
+        let Some(run) = cx.model.simulation.retained.run_by_sequence(run_sequence) else {
+            cx.wb
+                .prompt(crate::state::RetainedSimulationState::retired_run_message(
+                    run_sequence,
+                ));
+            return;
+        };
+        let test = run
+            .prepared_receipt()
+            .and_then(crate::state::PreparedRunReceipt::simulation_plan_id);
+        if let Some(test) = test {
+            crate::workbench::surfaces::simulate::tests_list::open_test(cx, test);
+            let open = cx.model.sim_setup.stable_analysis_plan().ok();
+            if open.map(|plan| plan.id()) != Some(test) {
+                return;
+            }
+        }
+        let _ = cx.model.simulation.select_run_by_sequence(run_sequence);
+        cx.state.verification_page = crate::state::VerificationPage::Specifications;
+        cx.wb.activate(Workspace::Verify);
+    }
+
     /// Commit the open Simulate field before a command that reads what it
     /// holds. False when its text does not read: the field keeps the text
     /// and takes the keyboard back, and the status line names it.

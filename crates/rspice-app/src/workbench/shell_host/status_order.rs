@@ -644,6 +644,12 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
     let run = simulation
         .retained
         .run_by_stable_id(app.state.runs.run_watch.last_ended?)?;
+    if let Some(tests) = tests_outcome(app, run) {
+        return Some(tests);
+    }
+    let unmet = run
+        .unmet_specifications()
+        .map(rspice_results::run::UnmetSpecifications::count_words);
     let count = |severity, one: &str, many: &str| match run.log.findings(severity) {
         0 => None,
         1 => Some(format!("1 {one}")),
@@ -697,6 +703,12 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
                 StatusMark::Problem(Problem::Failure),
             )
         }
+        // It ran, and what it found is not what its test asks for.
+        Lifecycle::Completed if unmet.is_some() => (
+            Cow::Borrowed("complete"),
+            unmet,
+            StatusMark::Problem(Problem::Failure),
+        ),
         Lifecycle::Completed => (
             Cow::Borrowed("complete"),
             warnings.clone(),
@@ -752,6 +764,63 @@ fn run_outcome(app: &RSpiceApp, availability: &EngineAvailability) -> Option<Run
         text,
         mark,
     })
+}
+
+/// `1 of 2 tests does not meet its specifications`, as the notice of the
+/// enabled tests and the status bar say it.
+pub(in crate::workbench) fn unmet_tests_title(unmet: usize, tests: u32) -> String {
+    match (unmet, tests) {
+        (1, 1) => "The test does not meet its specifications".to_owned(),
+        (1, tests) => format!("1 of {tests} tests does not meet its specifications"),
+        (unmet, tests) => format!("{unmet} of {tests} tests do not meet their specifications"),
+    }
+}
+
+/// How the enabled tests went, once `run`, the last of them, has ended and
+/// one of them does not meet its specifications. The run it names is the
+/// first that does not.
+fn tests_outcome(
+    app: &RSpiceApp,
+    run: &rspice_app_state::state::SimulationRun,
+) -> Option<RunOutcome> {
+    use rspice_app_state::state::SimulationRunLifecycle as Lifecycle;
+
+    let tests = run.campaign_membership()?;
+    if app.simulation_controller.active_campaign.is_some()
+        || !matches!(run.lifecycle, Lifecycle::Completed | Lifecycle::Failed)
+    {
+        return None;
+    }
+    let unmet = app
+        .state
+        .model
+        .simulation
+        .retained
+        .runs
+        .iter()
+        .filter(|other| {
+            other.lifecycle == Lifecycle::Completed
+                && other
+                    .campaign_membership()
+                    .is_some_and(|of| of.campaign_id() == tests.campaign_id())
+                && other.unmet_specifications().is_some()
+        })
+        .map(|other| other.id);
+    let (first, count) = unmet.fold((None, 0), |(first, count): (Option<u64>, usize), id| {
+        (Some(first.map_or(id, |first| first.min(id))), count + 1)
+    });
+    Some(RunOutcome {
+        run: first?,
+        text: unmet_tests_title(count, tests.member_count()),
+        mark: StatusMark::Problem(Problem::Failure),
+    })
+}
+
+/// What the run segment says of the last run that ended, and the run it
+/// leads to.
+#[cfg(test)]
+pub(crate) fn last_run_words(app: &RSpiceApp) -> Option<(u64, String)> {
+    run_outcome(app, &EngineAvailability::Ready).map(|outcome| (outcome.run, outcome.text))
 }
 
 /// Whether a preflight check is building its decks, and how far it is.

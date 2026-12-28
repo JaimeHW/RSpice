@@ -126,6 +126,9 @@ struct TestRow {
     run: Option<RunNow>,
     /// The sequence of its newest kept run.
     last_run: Option<u64>,
+    /// What is said of that run where it does not meet the test's
+    /// specifications: `does not meet 1 of its 3 specifications`.
+    unmet: Option<String>,
 }
 
 /// Where a test's run stands while it goes or waits to.
@@ -185,6 +188,7 @@ fn test_rows(model: &Model) -> Vec<TestRow> {
                     .contains(&id)
                     .then_some(RunNow::Queued)
             };
+            let last_run = newest_run(model, id);
             TestRow {
                 id,
                 name: setup
@@ -195,7 +199,11 @@ fn test_rows(model: &Model) -> Vec<TestRow> {
                 open: open == Some(id),
                 revision: plan.map(|plan| plan.revision()),
                 run,
-                last_run: newest_run(model, id),
+                last_run,
+                unmet: last_run
+                    .and_then(|sequence| model.simulation.retained.run_by_sequence(sequence))
+                    .and_then(|run| run.unmet_specifications())
+                    .map(rspice_results::run::UnmetSpecifications::said_of_run),
             }
         })
         .collect()
@@ -345,12 +353,19 @@ pub(crate) fn tests_list(
     let mut focused = None;
     for (index, row) in rows.iter().enumerate() {
         // The right end says the first of these that holds: the test runs,
-        // it waits to, the last check found something in it, it has run.
+        // it waits to, the last check found something in it, its last run
+        // does not meet its specifications, it has run.
         let (meta, problem) = match (&row.run, list.findings_for(row)) {
             (Some(run), _) => (run.words(), None),
             (None, Some(findings)) if findings.count > 0 => {
                 (problem_count(findings.count), findings.worst)
             }
+            (None, _) if row.unmet.is_some() => (
+                row.last_run
+                    .map(|sequence| format!("Run {sequence} \u{b7} Fail"))
+                    .unwrap_or_default(),
+                Some(Problem::Failure),
+            ),
             (None, _) => (
                 row.last_run
                     .map(|sequence| format!("Run {sequence}"))
@@ -390,6 +405,13 @@ pub(crate) fn tests_list(
             crate::workbench::app_state::session::shortcuts::report_escape_owner(field);
         }
         let response = &shown.response;
+        if row.run.is_none()
+            && let (Some(sequence), Some(unmet)) = (row.last_run, &row.unmet)
+        {
+            response
+                .clone()
+                .on_hover_text(format!("Run {sequence} {unmet}."));
+        }
         row_ids.push(response.id);
         if response.has_focus() {
             focused = Some(index);

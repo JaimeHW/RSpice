@@ -179,6 +179,12 @@ pub(crate) fn follow_notification_action(
             }
             selected
         }
+        NotificationAction::OpenRunInVerify { run_sequence } => {
+            workbench
+                .outbox
+                .push(crate::workbench::framework::requests::ShowRunInVerify { run_sequence });
+            false
+        }
         // The dock's plot, where the reader is still on a page that plots in
         // the dock; elsewhere, Results, so the offer always shows the plot
         // it names.

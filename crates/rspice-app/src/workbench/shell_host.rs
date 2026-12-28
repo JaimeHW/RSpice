@@ -14,6 +14,9 @@ mod menus;
 mod palette_icons;
 pub(crate) mod project;
 mod status_order;
+#[cfg(test)]
+pub(crate) use status_order::last_run_words;
+pub(in crate::workbench) use status_order::unmet_tests_title;
 
 use egui::Ui;
 use egui::os::OperatingSystem;
