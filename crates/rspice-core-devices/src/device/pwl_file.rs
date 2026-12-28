@@ -438,6 +438,9 @@ impl PwlWaveform {
     }
 
     fn time_component<const DERIVATIVE: bool>(&self, time: Value, source_delay: Value) -> Value {
+        if self.time_scale == 1.0 && self.time_offset == 0.0 && source_delay == 0.0 {
+            return self.raw_component::<DERIVATIVE>(time, |_| false);
+        }
         let delta = (time - source_delay) - self.time_offset;
         let t = if !time.is_finite() || !source_delay.is_finite() {
             time - source_delay
@@ -451,10 +454,7 @@ impl PwlWaveform {
                 self.time_scale,
             )
         };
-        let transformed = self.time_offset != 0.0 || self.time_scale != 1.0 || source_delay != 0.0;
-        self.raw_component::<DERIVATIVE>(t, |raw| {
-            transformed && self.project_time(raw, source_delay) == time
-        })
+        self.raw_component::<DERIVATIVE>(t, |raw| self.project_time(raw, source_delay) == time)
     }
 
     fn scale_value(&self, value: Value) -> Value {
@@ -482,22 +482,23 @@ impl PwlWaveform {
             };
         }
 
-        let mut position = if t < self.times[0] {
-            Err(0)
+        let i = if t <= self.times[0] {
+            0
         } else if t > self.times[self.times.len() - 1] {
-            Err(self.times.len())
+            self.times.len()
         } else {
-            self.times.binary_search_by(|probe| probe.total_cmp(&t))
+            self.times.partition_point(|&raw| raw < t)
         };
-        // Inverting the physical clock can place a scheduled knot just
-        // inside either neighbour. Recognize it by exact forward projection.
-        if let Err(i) = position {
-            if i < self.times.len() && on_knot(self.times[i]) {
-                position = Ok(i);
-            } else if i > 0 && on_knot(self.times[i - 1]) {
-                position = Ok(i - 1);
-            }
-        }
+        // Compare numerically so signed zeros share a clock. Inverting a
+        // transformed knot can land on either side of it. Authenticate the
+        // neighbouring candidates by exact forward projection.
+        let position = if i < self.times.len() && (self.times[i] == t || on_knot(self.times[i])) {
+            Ok(i)
+        } else if i > 0 && on_knot(self.times[i - 1]) {
+            Ok(i - 1)
+        } else {
+            Err(i)
+        };
         if DERIVATIVE {
             let upper = match position {
                 Ok(index) if self.time_scale > 0.0 => index + 1,
@@ -947,6 +948,33 @@ pub fn registered_table(path: &str) -> Option<RegisteredTable> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pwl_signed_zero_knot_has_the_same_value_and_slope_on_either_representation() {
+        for zero in [0.0, -0.0] {
+            let raw = PwlWaveform::new(vec![(-1., -1.), (zero, 2.), (1., 3.)]).unwrap();
+            for scale in [1.0, -1.0] {
+                let wave = raw.clone().with_scaling(scale, 1., 0., 0.);
+                for time in [0., -0.] {
+                    let (left, right) = if scale > 0. { (3., 1.) } else { (-1., -3.) };
+                    assert_eq!(wave.value_at(time), 2.);
+                    assert_eq!(
+                        wave.derivative_limit_at_repeating(time, None, false, 0.),
+                        left
+                    );
+                    assert_eq!(
+                        wave.derivative_limit_at_repeating(time, None, true, 0.),
+                        right
+                    );
+                    assert_eq!(
+                        wave.right_derivative_at_repeating(time, None),
+                        right,
+                        "zero={zero:?} time={time:?} scale={scale}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn pwl_clocks_preserve_projected_knots_and_outgoing_slopes() {
