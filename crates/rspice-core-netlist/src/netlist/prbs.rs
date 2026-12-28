@@ -338,31 +338,41 @@ impl Prbs {
                 (delta, 1.0 - delta)
             }
         };
-        let span = self.high - self.low;
-        let (rate, slope) = if rises + falls == 1 {
-            if rises == 1 {
-                (1.0, span / self.timing.rise)
+        let evaluate = |low: Value, high: Value| {
+            let span = high - low;
+            let (rate, slope) = if rises + falls == 1 {
+                if rises == 1 {
+                    (1.0, span / self.timing.rise)
+                } else {
+                    (-1.0, -span / self.timing.fall)
+                }
             } else {
-                (-1.0, -span / self.timing.fall)
+                let rate = rises as Value / self.timing.rise - falls as Value / self.timing.fall;
+                (rate, span * rate)
+            };
+            // At a crossing only the side outside the rails is flat.
+            let direction = if left { -rate } else { rate };
+            if from_low < 0.0 || (from_low == 0.0 && direction <= 0.0) {
+                return (low, 0.0);
             }
-        } else {
-            let rate = rises as Value / self.timing.rise - falls as Value / self.timing.fall;
-            (rate, span * rate)
+            if from_high < 0.0 || (from_high == 0.0 && direction >= 0.0) {
+                return (high, 0.0);
+            }
+            let value = if from_low <= from_high {
+                low + span * from_low
+            } else {
+                high - span * from_high
+            };
+            (value, slope)
         };
-        // At a crossing only the side outside the rails is flat.
-        let direction = if left { -rate } else { rate };
-        if from_low < 0.0 || (from_low == 0.0 && direction <= 0.0) {
-            return (self.low, 0.0);
-        }
-        if from_high < 0.0 || (from_high == 0.0 && direction >= 0.0) {
-            return (self.high, 0.0);
-        }
-        let value = if from_low <= from_high {
-            self.low + span * from_low
+        if (self.high - self.low).is_finite() {
+            evaluate(self.low, self.high)
         } else {
-            self.high - span * from_high
-        };
-        (value, slope)
+            // Opposite finite levels can span more than f64::MAX even
+            // when both the interpolated voltage and slope are finite.
+            let (value, slope) = evaluate(0.5 * self.low, 0.5 * self.high);
+            (2.0 * value, 2.0 * slope)
+        }
     }
 
     /// Both corners of every ramp starting by `stop`, in edge order.

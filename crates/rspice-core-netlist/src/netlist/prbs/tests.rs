@@ -179,6 +179,27 @@ fn prbs_ramps_reach_their_levels_on_the_scheduled_clocks() {
 }
 
 #[test]
+fn prbs_wide_levels_can_have_finite_ramp_values_and_slopes() {
+    for high in [1e308, -Value::MAX] {
+        let prbs = Prbs::new(
+            [-high, high],
+            timing(0.0, 8.0, 4.0, 4.0),
+            &[2, 5],
+            3,
+            Jitter::default(),
+        )
+        .unwrap();
+        for (start, level) in [(16.0, high), (40.0, -high)] {
+            for i in 0..=4 {
+                let t = start + Value::from(i);
+                let expected = (1.0 - Value::from(i) * 0.5) * level;
+                assert_eq!(prbs.value_and_slope(t, i == 4), (expected, -0.5 * level));
+            }
+        }
+    }
+}
+
+#[test]
 fn clipped_prbs_ramps_hold_the_rail_until_the_last_overlap_ends() {
     for [low, high] in [[0.0, 1.0], [1.0, 0.0]] {
         // The fall from t=2 to 8 overlaps the rise from 5 to 6.5.
