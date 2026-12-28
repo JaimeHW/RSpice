@@ -857,6 +857,9 @@ impl VoltageSources {
                 )
             }
             SourceSpec::ExpTrain(train) => {
+                if !DERIVATIVE && side == SourceTimeSide::Published {
+                    return train.published_value(time);
+                }
                 let (value, slope) = train.value_and_slope(time, side == SourceTimeSide::LeftLimit);
                 if DERIVATIVE { slope } else { value }
             }

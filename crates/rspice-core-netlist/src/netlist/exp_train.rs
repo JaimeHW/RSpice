@@ -222,8 +222,37 @@ impl ExpTrain {
     pub fn first_edge(&self) -> Value {
         match self.dialect {
             ExpTrainDialect::Qspice => self.td1,
-            ExpTrainDialect::Ltspice => self.td1.min(self.td2),
+            ExpTrainDialect::Ltspice => {
+                let [rise, fall] = self.ltspice_clocks();
+                rise.min(fall)
+            }
         }
+    }
+
+    // LTspice 26.1.1 applies the delays to each pulse after its period
+    // begins. Negative TD1 precharges the pulse, and a negative TD2 is
+    // already decaying when TD1 opens it. Keep the signed delays for age.
+    fn ltspice_clocks(&self) -> [Value; 2] {
+        let rise = self.td1.max(0.0);
+        [rise, if self.td2 < 0.0 { rise } else { self.td2 }]
+    }
+
+    // A negative delay can be much shorter than a tick at a late
+    // repeat. Subtract the start clock before applying that precharge.
+    #[inline]
+    fn age(time: Value, offset: Value, delay: Value) -> Value {
+        if delay < 0.0 {
+            (time - offset) - delay
+        } else {
+            time - (delay + offset)
+        }
+    }
+
+    /// LTspice publishes the incoming value at a jump after startup.
+    #[doc(hidden)]
+    pub fn published_value(&self, time: Value) -> Value {
+        self.value_and_slope(time, time > 0.0 && self.dialect == ExpTrainDialect::Ltspice)
+            .0
     }
 
     /// Scale the levels, as a source multiplier does.
@@ -256,48 +285,29 @@ impl ExpTrain {
         pulse + burst
     }
 
-    // Reduce only whole cycles before t=0. Keep two earlier cycles for
-    // QSPICE's first-pulse distinction and incoming limit, and every
-    // unsettled tail in LTspice's additive waveform.
+    // Only QSPICE can start a repeat before t=0. Keep two earlier
+    // cycles for its first-pulse distinction and incoming limit.
     fn advanced_playback(&self, from: Value) -> Option<Self> {
         let spacing = self.burst.unwrap_or(self.period);
-        let additive = self.dialect == ExpTrainDialect::Ltspice;
-        let last = if additive {
-            self.td1.max(self.td2)
-        } else {
-            self.td1
-        };
-        if spacing <= 0.0 || last >= -2.0 * spacing || from < -spacing {
+        let origin = self.td1;
+        if self.dialect != ExpTrainDialect::Qspice
+            || spacing <= 0.0
+            || origin >= -2.0 * spacing
+            || from < -spacing
+        {
             return None;
         }
         // Keep the zero seam exact when an authored absolute delay is an
         // integral number of periods. At enormous indices the rounded
         // product ceases to distinguish a true seam from a partial cycle.
-        let whole = |origin: Value| {
-            let cycles = -origin / spacing;
-            cycles < 0.125 / Value::EPSILON && spacing * cycles.round() == -origin
-        };
-        let first = self.first_edge();
-        let origin = if whole(first) { first } else { last };
-        let keep = if additive {
-            let span = if self.burst.is_some() {
-                (self.pulses? - 1) as Value * self.period
-            } else {
-                0.0
-            };
-            let tail = SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
-            ((last - origin + span + tail) / spacing).ceil().max(2.0)
-        } else {
-            2.0
-        };
         let cycles = -origin / spacing;
-        let aligned = whole(origin);
+        let aligned = cycles < 0.125 / Value::EPSILON && spacing * cycles.round() == -origin;
         let skip = if aligned {
             cycles.round()
         } else {
             cycles.floor()
-        } - keep;
-        if skip < 1.0 || !keep.is_finite() {
+        } - 2.0;
+        if skip < 1.0 {
             return None;
         }
         let mut local = self.clone();
@@ -309,11 +319,7 @@ impl ExpTrain {
             }
             local.pulses = Some(count - skip as u64);
         }
-        let anchor = -keep * spacing + if aligned { 0.0 } else { origin % spacing };
-        local.td1 = anchor + (self.td1 - origin);
-        if additive {
-            local.td2 = anchor + (self.td2 - origin);
-        }
+        local.td1 = -2.0 * spacing + if aligned { 0.0 } else { origin % spacing };
         Some(local)
     }
 
@@ -449,8 +455,8 @@ impl ExpTrain {
             return false;
         }
         let count = self.pulses.unwrap_or(u64::MAX) as Value;
-        let span = (self.td1 - self.td2).abs()
-            + SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
+        let [rise, fall] = self.ltspice_clocks();
+        let span = (rise - fall).abs() + SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
         let active = age.min(span);
         if let Some(burst) = self.burst {
             return (1.0 + active / burst) * count.min(1.0 + active / self.period) > DIRECT;
@@ -464,7 +470,7 @@ impl ExpTrain {
     fn summed_ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
         let grid = self.grid();
         let tail = grid.offset(0, grid.columns - 1);
-        let onsets = [self.td1, self.td2].map(|td| {
+        let onsets = self.ltspice_clocks().map(|td| {
             let end = |offset| {
                 let first = td + offset;
                 if time < first || (left && time == first) {
@@ -499,17 +505,18 @@ impl ExpTrain {
             let rows = (end - row) as Value;
             let common = rises.min(falls);
             let extra = rises.max(falls) - common;
-            let log_decay = |edge: Value, tau: Value, columns: u64| {
+            let log_decay = |age: Value, tau: Value, columns: u64| {
                 if tau <= 0.0 {
                     return Value::NEG_INFINITY;
                 }
-                -(time - edge) / tau
+                -age / tau
                     + log_mean_decay(grid.period / tau, columns as Value)
                     + log_mean_decay(grid.spacing / tau, rows)
             };
             if common != 0 {
                 let offset = grid.offset(end - 1, common - 1);
-                let (r, f) = (self.td1 + offset, self.td2 + offset);
+                let r = Self::age(time, offset, self.td1);
+                let f = Self::age(time, offset, self.td2);
                 let size = rows * common as Value;
                 let a = log_decay(r, self.tau1, common);
                 let b = log_decay(f, self.tau2, common);
@@ -527,7 +534,7 @@ impl ExpTrain {
                     0.0
                 };
                 let delta = if close {
-                    (r - f) / self.tau1 - relative * ((time - f) / self.tau1)
+                    (self.td1 - self.td2 - relative * f) / self.tau1
                         + log_mean_ratio(grid.period, common as Value, self.tau1, self.tau2)
                         + log_mean_ratio(grid.spacing, rows, self.tau1, self.tau2)
                 } else if a == b {
@@ -560,7 +567,7 @@ impl ExpTrain {
                     (self.td2, self.tau2, -1.0)
                 };
                 let scale = sign * rows * extra as Value;
-                let decay = log_decay(td + offset, tau, extra);
+                let decay = log_decay(Self::age(time, offset, td), tau, extra);
                 shape -= scale * decay.exp_m1();
                 if tau > 0.0 {
                     slope += scale * decay.exp() / tau;
@@ -572,13 +579,17 @@ impl ExpTrain {
     }
 
     fn ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
+        let first = self.first_edge();
+        if time < first || (left && time == first) {
+            return (0.0, 0.0);
+        }
         if self.long_ltspice_history(time) {
             return self.summed_ltspice_shape(time, left);
         }
         let (mut shape, mut slope) = (0.0, 0.0);
-        self.visit_ltspice_pulses(time, |start| {
-            let x = time - (self.td1 + start);
-            let y = time - (self.td2 + start);
+        self.visit_ltspice_pulses(time, left, |start| {
+            let x = Self::age(time, start, self.td1);
+            let y = Self::age(time, start, self.td2);
             if x.min(y) > 0.0 || (!left && x.min(y) == 0.0) {
                 let (weight, numerator, divisor) = Self::exp_tail(
                     [x, self.tau1.max(0.0), y, self.tau2.max(0.0)],
@@ -600,15 +611,15 @@ impl ExpTrain {
 
     /// Newest first within each train. A true result means that no
     /// older pulse can change the answer.
-    fn visit_ltspice_pulses(&self, time: Value, mut done: impl FnMut(Value) -> bool) {
+    fn visit_ltspice_pulses(&self, time: Value, left: bool, mut done: impl FnMut(Value) -> bool) {
         let first = self.first_edge();
         let spacing = self.burst.unwrap_or(0.0);
         let latest_train = self
             .burst
-            .map_or(0, |burst| latest_index(time, first, burst, false));
+            .map_or(0, |burst| latest_index(time, first, burst, left));
         for train in (0..=latest_train).rev() {
             let train_start = train as Value * spacing;
-            let mut latest = latest_offset_index(time, first, train_start, self.period, false);
+            let mut latest = latest_offset_index(time, first, train_start, self.period, left);
             if let Some(pulses) = self.pulses {
                 latest = latest.min(pulses - 1);
             }
@@ -643,21 +654,8 @@ impl ExpTrain {
                 [rise.max(start), fall.max(start).max(rise)].map(|t| (t <= time).then_some(t))
             }
             ExpTrainDialect::Ltspice => {
-                if self.long_ltspice_history(time) {
-                    let grid = self.grid();
-                    return [self.td1, self.td2].map(|td| grid.latest(time, td));
-                }
-                let mut recent: [Option<Value>; 2] = [None; 2];
-                self.visit_ltspice_pulses(time, |start| {
-                    for (latest, td) in recent.iter_mut().zip([self.td1, self.td2]) {
-                        let edge = td + start;
-                        if edge <= time && latest.is_none_or(|t| t < edge) {
-                            *latest = Some(edge);
-                        }
-                    }
-                    time >= self.td1 + start && time >= self.td2 + start
-                });
-                recent
+                let grid = self.grid();
+                self.ltspice_clocks().map(|td| grid.latest(time, td))
             }
         }
     }
@@ -688,10 +686,12 @@ impl ExpTrain {
             let trains = (stop - origin.max(from)).max(0.0) / burst;
             trains.max(pulses(current)).max(pulses(current + burst))
         };
-        let rises = starts(self.td1);
         match self.dialect {
-            ExpTrainDialect::Qspice => rises,
-            ExpTrainDialect::Ltspice => rises.max(starts(self.td2)),
+            ExpTrainDialect::Qspice => starts(self.td1),
+            ExpTrainDialect::Ltspice => {
+                let [rise, fall] = self.ltspice_clocks();
+                starts(rise).max(starts(fall))
+            }
         }
     }
 
@@ -702,8 +702,9 @@ impl ExpTrain {
         let active = advanced.as_ref().unwrap_or(self);
         let grid = active.grid();
         let (origins, tail) = if active.dialect == ExpTrainDialect::Ltspice {
+            let [rise, fall] = active.ltspice_clocks();
             (
-                [active.td1.max(active.td2), active.td1.min(active.td2)],
+                [rise.max(fall), rise.min(fall)],
                 grid.offset(0, grid.columns - 1),
             )
         } else {
@@ -736,7 +737,7 @@ impl ExpTrain {
     fn pulse_corners(&self, train: u64, index: u64) -> [Option<Value>; 3] {
         let [start, fall] = self.pulse_edges(train, index);
         if self.dialect == ExpTrainDialect::Ltspice {
-            return [Some(start), None, Some(fall)];
+            return [Some(start), None, (fall != start).then_some(fall)];
         }
         let shift = self.repeat_shift(train, index);
         let [rise, _] = self.qspice_onsets(start, shift);
@@ -766,7 +767,7 @@ impl ExpTrain {
             }
             ExpTrainDialect::Ltspice => {
                 let offset = train_offset + index as Value * self.period;
-                [self.td1 + offset, self.td2 + offset]
+                self.ltspice_clocks().map(|td| td + offset)
             }
         }
     }
@@ -952,12 +953,12 @@ mod tests {
             let train = ExpTrain::new(
                 ExpTrainDialect::Ltspice,
                 [0.0, 1.0],
-                [-n, t1, -n + 0.125, t2, 1.0],
+                [0.0, t1, 0.125, t2, 1.0],
                 None,
                 None,
             )
             .unwrap();
-            let (v, s) = train.value_and_slope(0.0, false);
+            let (v, s) = train.value_and_slope(n, false);
             assert!((v / voltage - 1.0).abs() < 1e-10, "{v} vs {voltage}");
             assert!((s / slope - 1.0).abs() < 1e-10, "{s} vs {slope}");
         }
@@ -998,44 +999,78 @@ mod tests {
     }
 
     #[test]
-    fn advanced_exp_trains_preserve_the_active_waveform_and_its_clocks() {
+    fn advanced_exp_trains_preserve_qspice_waveforms_and_clocks() {
         let unit = 2.0_f64.powi(-34);
         let width = 5.0 * unit;
-        for dialect in [ExpTrainDialect::Qspice, ExpTrainDialect::Ltspice] {
-            for burst in [None, Some(8.0 * width)] {
-                let make = |td1: Value| {
-                    let td2 = match dialect {
-                        ExpTrainDialect::Qspice => width,
-                        // At this offset one representable tick is four units.
-                        ExpTrainDialect::Ltspice => td1 + 4.0 * unit,
-                    };
-                    ExpTrain::new(
-                        dialect,
-                        [0.0, 1.0],
-                        [td1, width / 4.0, td2, width / 4.0, 2.0 * width],
-                        burst.map(|_| 3),
-                        burst,
-                    )
-                    .unwrap()
-                };
-                let ordinary = make(-128.0 * width);
-                let advanced = make(-1_310_720.0); // 2^51 periods
-                let clocks =
-                    |train: &ExpTrain| train.edges_between(0.0, 20.0 * width).collect::<Vec<_>>();
-                let edges = clocks(&advanced);
-                assert_eq!(edges, clocks(&ordinary));
-                assert_eq!(edges[0], 0.0);
-                for edge in edges {
-                    for t in [edge.next_down(), edge, edge.next_up(), edge + unit] {
-                        for left in [false, true] {
-                            assert_eq!(
-                                advanced.value_and_slope(t, left),
-                                ordinary.value_and_slope(t, left)
-                            );
-                        }
+        for burst in [None, Some(8.0 * width)] {
+            let make = |td1: Value| {
+                ExpTrain::new(
+                    ExpTrainDialect::Qspice,
+                    [0.0, 1.0],
+                    [td1, width / 4.0, width, width / 4.0, 2.0 * width],
+                    burst.map(|_| 3),
+                    burst,
+                )
+                .unwrap()
+            };
+            let ordinary = make(-128.0 * width);
+            let advanced = make(-1_310_720.0); // 2^51 periods
+            let clocks =
+                |train: &ExpTrain| train.edges_between(0.0, 20.0 * width).collect::<Vec<_>>();
+            let edges = clocks(&advanced);
+            assert_eq!(edges, clocks(&ordinary));
+            assert_eq!(edges[0], 0.0);
+            for edge in edges {
+                for t in [edge.next_down(), edge, edge.next_up(), edge + unit] {
+                    for left in [false, true] {
+                        assert_eq!(
+                            advanced.value_and_slope(t, left),
+                            ordinary.value_and_slope(t, left)
+                        );
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ltspice_signed_delays_apply_inside_each_repeat() {
+        // LTspice 26.1.1: a pulse with a negative delay is already
+        // evolving at the start of its own period, never in an earlier one.
+        let make = |rise, fall| {
+            ExpTrain::new(
+                ExpTrainDialect::Ltspice,
+                [0.0, 1.0],
+                [rise, 1.0, fall, 1.0, 5.0],
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        let advanced = make(-1.0, 1.0);
+        let held = make(1.0, -1.0);
+        assert_eq!(
+            advanced.edges_until(11.0).collect::<Vec<_>>(),
+            [0., 1., 5., 6., 10., 11.]
+        );
+        assert_eq!(held.edges_until(11.0).collect::<Vec<_>>(), [1., 6., 11.]);
+        assert_eq!(held.published_value(1.0), 0.0);
+        assert_eq!(advanced.published_value(0.0), -(-1.0_f64).exp_m1());
+        let mut tiny = make(-1e-20, 1.0);
+        tiny.tau1 = 1e-20;
+        tiny.tau2 = 1e-20;
+        assert_eq!(tiny.value_and_slope(5.0, false).0, -(-1.0_f64).exp_m1());
+        for (train, at, jump) in [
+            (advanced, 5.0, -(-1.0_f64).exp_m1()),
+            (held, 6.0, (-2.0_f64).exp_m1()),
+            (make(-6.0, -4.0), 5.0, (-4.0_f64).exp() - (-6.0_f64).exp()),
+        ] {
+            let incoming = train.value_and_slope(at, true).0;
+            let outgoing = train.value_and_slope(at, false).0;
+            assert_eq!(train.published_value(at), incoming);
+            assert!((outgoing - incoming - jump).abs() < 1e-14);
+            assert!((train.published_value(at.next_down()) - incoming).abs() < 1e-14);
+            assert!((train.published_value(at.next_up()) - outgoing).abs() < 1e-14);
         }
     }
 
