@@ -547,7 +547,7 @@ fn validated_port_contract_places_once_and_undo_redo_is_exact() {
 
     assert_eq!(state.model.schematic.document().components.len(), 1);
     let placed = state.model.schematic.document().components[0].clone();
-    assert_eq!(placed.pos, Point::new(20, 30));
+    assert_eq!(placed.terminal_positions()[0].1, Point::new(20, 30));
     assert_eq!(placed.value, "BIAS_EN");
     let contract = placed.port_contract().expect("typed interface contract");
     assert_eq!(contract.direction, PortDirection::In);
@@ -574,6 +574,64 @@ fn validated_port_contract_places_once_and_undo_redo_is_exact() {
     assert!(state.model.schematic.document().components.is_empty());
     assert!(state.model.schematic.redo());
     assert_eq!(state.model.schematic.document().components, [placed]);
+}
+
+/// A cell's pins and a ground set down on what they connect to are connected
+/// to it: they hung on the pointer by the middle of their drawing, which put
+/// the connection point one step beside the click.
+#[test]
+fn a_pin_or_ground_set_down_on_a_wire_or_a_pin_is_connected_to_it() {
+    let mut state = DesignTestHost::default();
+    let schematic = &mut state.model.schematic;
+    schematic.add_component(ComponentType::Resistor, Point::new(100, 0));
+    schematic.add_component(ComponentType::Resistor, Point::new(200, 0));
+    for (from, to) in [(20, 80), (120, 180)] {
+        schematic
+            .add_wire(vec![Point::new(from, 0), Point::new(to, 0)])
+            .expect("wire");
+    }
+    arm_pins(&mut state, &["IN", "OUT"], PortDirection::In);
+    for (kind, at, rotation) in [
+        (
+            ComponentType::Port,
+            Point::new(20, 0),
+            crate::state::Rotation::R180,
+        ),
+        (
+            ComponentType::Port,
+            Point::new(150, 0),
+            crate::state::Rotation::R90,
+        ),
+        (
+            ComponentType::Ground,
+            Point::new(220, 0),
+            crate::state::Rotation::R0,
+        ),
+    ] {
+        state.model.schematic.session.editor.preview_rotation = rotation;
+        place_component(&mut canvas_parts(&mut state), kind, at);
+    }
+    let netlist = crate::workbench::app_state::Model::hierarchy_netlist(
+        &state.model.schematic,
+        &state.model.workspace.content.schematic_buffers,
+        &state.model.library_manager,
+        &state.model.source_data(),
+    )
+    .netlist;
+    let resistors = netlist
+        .lines()
+        .filter(|line| line.starts_with('R'))
+        .map(|line| {
+            let words = line.split_whitespace().collect::<Vec<_>>();
+            (words[1].to_owned(), words[2].to_owned())
+        })
+        .collect::<Vec<_>>();
+    let nets = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        resistors,
+        [nets("IN", "OUT"), nets("OUT", "0")],
+        "{netlist}"
+    );
 }
 
 /// The batch: one click per name, one undo record per click, the interface

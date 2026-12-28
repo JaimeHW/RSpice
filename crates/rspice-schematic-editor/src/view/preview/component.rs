@@ -96,6 +96,12 @@ pub fn draw_component_preview(
             hover_pos,
         )
         .snapped_position;
+        let grid_pos = Component::held_at(
+            component_type,
+            grid_pos,
+            view.editor.preview_rotation,
+            preview_mirror_h,
+        );
         let preview_pos = viewport.schematic_to_screen(grid_pos);
 
         // Ghost the symbol in the held-back selection colour until it is placed.
@@ -242,10 +248,11 @@ pub fn draw_shelf_drag_preview(
         pointer_pos,
     )
     .snapped_position;
-    let preview_pos = viewport.schematic_to_screen(grid_pos);
     let rotation = view.editor.preview_rotation;
     let rotation_degrees = rotation.degrees();
     let mirror_h = view.editor.preview_mirror_h;
+    let grid_pos = Component::held_at(payload.component_type, grid_pos, rotation, mirror_h);
+    let preview_pos = viewport.schematic_to_screen(grid_pos);
     let preview_stroke = Stroke::new(
         ghost_width(painter, viewport),
         rspice_ui_kit::tokens::Tokens::get(painter.ctx())

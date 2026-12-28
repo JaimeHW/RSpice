@@ -743,11 +743,22 @@ pub(super) fn connect_pins_inside_wires(
     });
 }
 
+/// Where a part of `kind` set down at `at`, turned as the ghost is, stands.
+pub(super) fn held_place(
+    schematic: &crate::state::SchematicState,
+    kind: ComponentType,
+    at: Point,
+) -> Point {
+    let editor = &schematic.session.editor;
+    crate::state::Component::held_at(kind, at, editor.preview_rotation, editor.preview_mirror_h)
+}
+
 pub(super) fn place_component(
     state: &mut CanvasParts<'_>,
     component_type: ComponentType,
     grid_pos: Point,
 ) {
+    let grid_pos = held_place(&state.model.schematic, component_type, grid_pos);
     match component_type {
         ComponentType::Port => place_pending_port(state, grid_pos),
         ComponentType::CellInstance => {

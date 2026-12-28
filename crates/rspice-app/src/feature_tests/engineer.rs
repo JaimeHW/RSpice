@@ -490,7 +490,7 @@ impl Engineer {
     /// A ground symbol on the pin at `at`, hanging below it.
     pub(super) fn ground(&mut self, at: Point) {
         self.command("Place ground");
-        self.tap(Point::new(at.x, at.y + 10));
+        self.tap(at);
         self.escape();
         let ground = self.last_part();
         assert_eq!(ground.kind, ComponentType::Ground);

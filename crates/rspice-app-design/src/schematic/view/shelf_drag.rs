@@ -223,7 +223,8 @@ pub(super) fn commit_shelf_drop(
         SchematicShelfDragPayload::Primitive(kind) => state.model.schematic.with_undo(
             format!("drop {}", rspice_schematic_editor::primitive_name(*kind)),
             |schematic| {
-                let id = schematic.add_component(*kind, grid_pos);
+                let at = super::interaction::held_place(schematic, *kind, grid_pos);
+                let id = schematic.add_component(*kind, at);
                 connect_pins_inside_wires(workspace, schematic, id, &symbols);
             },
         ),

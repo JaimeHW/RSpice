@@ -977,6 +977,19 @@ impl Component {
             .collect()
     }
 
+    /// Where a part of `kind`, turned so, stands when the pointer holding it
+    /// is at `place`. A part with one pin is held by that pin, so a click on a
+    /// wire or a pin connects it there; any other is held by its origin.
+    pub fn held_at(kind: ComponentType, place: Point, rotation: Rotation, mirror_h: bool) -> Point {
+        let part = Self::new(0, kind, Point::origin())
+            .with_rotation(rotation)
+            .with_mirror_h(mirror_h);
+        match part.terminal_positions().as_slice() {
+            [(_, pin)] => Point::new(place.x.saturating_sub(pin.x), place.y.saturating_sub(pin.y)),
+            _ => place,
+        }
+    }
+
     /// Get terminal positions in world coordinates, using a resolved authored
     /// cell symbol when one is available for a placed cell instance.
     pub fn terminal_positions_resolved(
