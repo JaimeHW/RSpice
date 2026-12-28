@@ -123,9 +123,8 @@ mod tests {
                     model.name,
                     offered.name
                 );
-                let said = declared.declaration.as_ref().expect("a compiled module");
                 assert!(
-                    said.description.is_some(),
+                    declared.description.is_some(),
                     "{}.{}",
                     model.name,
                     offered.name

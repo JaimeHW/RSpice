@@ -17,6 +17,7 @@ use crate::workbench::app_state::model::{
 };
 use crate::workbench::state::WorkbenchSession;
 use rspice_app_state::veriloga_library::{builtin_parameter_meaning, builtin_parameter_range};
+use rspice_design::library::metadata::CellParameter;
 use rspice_design::properties::field_edit::{
     FieldEdit, NumberInput, edited_part, part_with_parameters, refused_field,
 };
@@ -143,22 +144,37 @@ fn cell_contract_property_sheet(
         .into_iter()
         .enumerate()
     {
-        let mut description = format!("Instance override for the {} parameter.", parameter.name);
-        if !parameter.aliases.is_empty() {
-            description.push_str(&format!(" Aliases: {}.", parameter.aliases.join(", ")));
-        }
-        let mut definition = cell_parameter_definition(
-            &parameter.name,
-            &parameter.default_value.unwrap_or_default(),
-            index,
-        )
-        .with_description(description);
-        if parameter.required {
-            definition = definition.required();
-        }
-        sheet.add(definition);
+        sheet.add(declared_parameter_definition(&parameter, index));
     }
     Ok(sheet)
+}
+
+/// The field a placed copy sets `parameter` in, with the unit and the
+/// description the cell gives it.
+pub(crate) fn declared_parameter_definition(
+    parameter: &CellParameter,
+    index: usize,
+) -> PropertyDefinition {
+    let mut description = parameter
+        .description
+        .clone()
+        .unwrap_or_else(|| format!("Instance override for the {} parameter.", parameter.name));
+    if !parameter.aliases.is_empty() {
+        description.push_str(&format!(" Aliases: {}.", parameter.aliases.join(", ")));
+    }
+    let mut definition = cell_parameter_definition(
+        &parameter.name,
+        parameter.default_value.as_deref().unwrap_or_default(),
+        index,
+    )
+    .with_description(description);
+    if let Some(unit) = parameter.units.as_deref() {
+        definition = definition.with_unit(unit);
+    }
+    if parameter.required {
+        definition = definition.required();
+    }
+    definition
 }
 
 /// Property contract for a part placed from a model file: its multiplicity

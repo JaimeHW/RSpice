@@ -311,8 +311,8 @@ fn a_clean_compile_states_the_modules_parameters_and_an_unchanged_one_writes_not
         (
             gain.value_type,
             gain.scope,
-            gain.units.as_deref(),
-            gain.description.as_deref()
+            stated[0].units.as_deref(),
+            stated[0].description.as_deref()
         ),
         (
             ParameterValueType::Real,

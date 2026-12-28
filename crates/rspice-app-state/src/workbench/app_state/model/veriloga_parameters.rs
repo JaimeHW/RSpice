@@ -377,10 +377,10 @@ impl ModuleParameterFacts {
                 .as_deref()
                 .and_then(|text| text.parse::<f64>().ok())
                 .filter(|value| value.is_finite()),
-            units: text(declaration.and_then(|declaration| declaration.units.as_ref())),
+            units: text(parameter.units.as_ref()),
             kind,
             notes,
-            description: text(declaration.and_then(|declaration| declaration.description.as_ref())),
+            description: text(parameter.description.as_ref()),
             numeric: declaration.is_none_or(|declaration| {
                 declaration.value_type != ParameterValueType::String && !declaration.is_array
             }),
@@ -491,6 +491,12 @@ fn parameter_property(parameter: &CellParameter, order: i32) -> PropertyDefiniti
                 parameter.name
             ))
             .with_category("Cell parameters");
+        if let Some(units) = stated(&parameter.units) {
+            definition = definition.with_unit(units);
+        }
+        if let Some(description) = stated(&parameter.description) {
+            definition = definition.with_description(description);
+        }
         if parameter.required {
             definition = definition.required();
         }
@@ -502,11 +508,7 @@ fn parameter_property(parameter: &CellParameter, order: i32) -> PropertyDefiniti
             ParameterScope::Model => "Model parameters",
         })
         .with_description(parameter_description(parameter, declaration));
-    if let Some(units) = declaration
-        .units
-        .as_deref()
-        .filter(|units| !units.is_empty())
-    {
+    if let Some(units) = stated(&parameter.units) {
         definition = definition.with_unit(units);
     }
     let default = parameter.default_value.as_deref();
@@ -575,17 +577,18 @@ fn parameter_property(parameter: &CellParameter, order: i32) -> PropertyDefiniti
 /// What a parameter whose range names other parameters says of it.
 const DEPENDENT_RANGE: &str = "Terms that name other parameters are checked by the compiled module when a run binds their values.";
 
+fn stated(text: &Option<String>) -> Option<&str> {
+    text.as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
 /// The module's own description, then what the field cannot show: the
 /// parameter's type and scope, its default, and its declared range, with the
 /// terms only the compiled module can check called out as such.
 fn parameter_description(parameter: &CellParameter, declaration: &ParameterDeclaration) -> String {
     let mut text = String::new();
-    if let Some(described) = declaration
-        .description
-        .as_deref()
-        .map(str::trim)
-        .filter(|described| !described.is_empty())
-    {
+    if let Some(described) = stated(&parameter.description) {
         text.push_str(described);
         if !described.ends_with('.') {
             text.push('.');

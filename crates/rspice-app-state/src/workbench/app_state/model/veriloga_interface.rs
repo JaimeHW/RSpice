@@ -777,6 +777,8 @@ pub fn compiled_parameters(abi: &RuntimeAbiSummary) -> Vec<CellParameter> {
                 RuntimeAbiParameterValue::Integer(value) => value.to_string(),
                 RuntimeAbiParameterValue::String(text) => text.to_string(),
             }),
+            units: parameter.units.as_ref().map(ToString::to_string),
+            description: parameter.description.as_ref().map(ToString::to_string),
             declaration: Some(ParameterDeclaration {
                 value_type: match parameter.value_type {
                     CanonicalValueType::Integer => ParameterValueType::Integer,
@@ -801,8 +803,6 @@ pub fn compiled_parameters(abi: &RuntimeAbiSummary) -> Vec<CellParameter> {
                     upper: bound(&range.upper),
                     exclude: range.exclude.iter().map(value).collect(),
                 }),
-                units: parameter.units.as_ref().map(ToString::to_string),
-                description: parameter.description.as_ref().map(ToString::to_string),
                 authored_default: parameter.default_text.as_ref().map(ToString::to_string),
                 is_array: parameter.is_array,
                 array_length: parameter.array_length,

@@ -423,20 +423,21 @@ fn parameter_row(parameter: &CellParameter, messages: MessageCatalog) -> Vec<Cel
         })
         .unwrap_or_else(|| Cell::faint(messages.text(MessageId::VerilogAParameterAnyValue)));
     let mut name = Cell::identifier(&parameter.name);
-    if let Some(description) = declaration
-        .and_then(|declaration| declaration.description.as_deref())
+    if let Some(description) = parameter
+        .description
+        .as_deref()
         .filter(|description| !description.trim().is_empty())
     {
         name = name.hint(description);
         range = range.hint(description);
     }
-    let units = declaration.and_then(|declaration| declaration.units.as_deref());
     vec![
         name,
         Cell::text(messages.text(kind)).secondary(),
         default,
         range,
-        units.map_or_else(Cell::empty, |units| Cell::text(units).secondary()),
+        (parameter.units.as_deref())
+            .map_or_else(Cell::empty, |units| Cell::text(units).secondary()),
     ]
 }
 

@@ -124,8 +124,8 @@ impl Declared {
                         .default_display()
                         .map_or_else(computed, Cell::quantity),
                     said(&range.map(module_parameter_range).unwrap_or_default()),
-                    text(declared.and_then(|declared| declared.units.as_ref())),
-                    text(declared.and_then(|declared| declared.description.as_ref())),
+                    text(parameter.units.as_ref()),
+                    text(parameter.description.as_ref()),
                 ]
             }
         })

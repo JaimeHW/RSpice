@@ -20,8 +20,11 @@ pub struct CellParameter {
     /// The default as source text; `None` for a compiled module's parameter
     /// means its module computes it from other parameters.
     pub default_value: Option<String>,
-    /// What a compiled module declares beyond the name: type, scope, range,
-    /// units and description. An authored CDF contract states none of it.
+    /// The unit a value of it is in, as its declaration writes it.
+    pub units: Option<String>,
+    pub description: Option<String>,
+    /// What a compiled module declares beyond these: type, scope and range.
+    /// An authored contract states none of it.
     pub declaration: Option<ParameterDeclaration>,
 }
 
@@ -53,8 +56,6 @@ pub struct ParameterDeclaration {
     pub scope: ParameterScope,
     /// The values the module accepts; `None` when it accepts any.
     pub range: Option<ParameterRange>,
-    pub units: Option<String>,
-    pub description: Option<String>,
     /// The default as the module spells it, when it wrote a literal.
     pub authored_default: Option<String>,
     /// Whether the parameter is an array, set one value per element.
@@ -248,9 +249,13 @@ pub const VERILOGA_PARAMETER_CONTRACT_KEY: &str = "veriloga.parameter_contract";
 /// A model-bound symbol's emitted parameter fields, in instance-line order.
 const MODEL_BOUND_PARAMETER_ORDER_KEY: &str = "netlist.parameter_order";
 
+/// Metadata key under which a cell or a view states the parameters its author
+/// gave it.
+pub const PARAMETER_CONTRACT_KEY: &str = "cdf.parameter_contract";
+
 /// Every key a cell or view states a parameter contract under.
 const PARAMETER_CONTRACT_KEYS: [&str; 6] = [
-    "cdf.parameter_contract",
+    PARAMETER_CONTRACT_KEY,
     "netlist.parameter_contract",
     VERILOGA_PARAMETER_CONTRACT_KEY,
     "cdf.parameters",
@@ -301,8 +306,8 @@ pub fn encode_veriloga_parameter_contract(parameters: &[CellParameter]) -> Resul
                 scope: declaration.scope,
                 default: parameter.default_value.clone(),
                 range: declaration.range.clone(),
-                units: declaration.units.clone(),
-                description: declaration.description.clone(),
+                units: parameter.units.clone(),
+                description: parameter.description.clone(),
                 aliases: parameter.aliases.clone(),
                 authored_default: declaration.authored_default.clone(),
                 is_array: declaration.is_array,
@@ -324,12 +329,12 @@ fn decode_veriloga_parameter_contract(encoded: &str) -> Result<Vec<CellParameter
             aliases: parameter.aliases,
             required: false,
             default_value: parameter.default,
+            units: parameter.units,
+            description: parameter.description,
             declaration: Some(ParameterDeclaration {
                 value_type: parameter.value_type,
                 scope: parameter.scope,
                 range: parameter.range,
-                units: parameter.units,
-                description: parameter.description,
                 authored_default: parameter.authored_default,
                 is_array: parameter.is_array,
                 array_length: parameter.array_length,
@@ -338,16 +343,40 @@ fn decode_veriloga_parameter_contract(encoded: &str) -> Result<Vec<CellParameter
         .collect())
 }
 
-#[derive(Debug, Clone, Deserialize)]
+/// One entry of a [`PARAMETER_CONTRACT_KEY`] value.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EncodedParameterContract {
     name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     aliases: Vec<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     required: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     default: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    units: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+}
+
+/// `parameters` as a [`PARAMETER_CONTRACT_KEY`] value, or why they cannot be
+/// one contract: a name that cannot be written, or one given twice.
+pub fn encode_parameter_contract(parameters: &[CellParameter]) -> Result<String, String> {
+    validate_parameter_contract(parameters)?;
+    let encoded = parameters
+        .iter()
+        .map(|parameter| EncodedParameterContract {
+            name: parameter.name.clone(),
+            aliases: parameter.aliases.clone(),
+            required: parameter.required,
+            default: parameter.default_value.clone(),
+            units: parameter.units.clone(),
+            description: parameter.description.clone(),
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&encoded)
+        .map_err(|error| format!("the parameters could not be written: {error}"))
 }
 
 /// Metadata key under which a Verilog-A view states its interface.
@@ -585,7 +614,7 @@ fn metadata_parameter_contract(
     metadata: &HashMap<String, String>,
 ) -> Result<Vec<CellParameter>, String> {
     if let Some(encoded) = metadata
-        .get("cdf.parameter_contract")
+        .get(PARAMETER_CONTRACT_KEY)
         .or_else(|| metadata.get("netlist.parameter_contract"))
     {
         let encoded = serde_json::from_str::<Vec<EncodedParameterContract>>(encoded)
@@ -597,6 +626,8 @@ fn metadata_parameter_contract(
                 aliases: parameter.aliases,
                 required: parameter.required,
                 default_value: parameter.default,
+                units: parameter.units,
+                description: parameter.description,
                 declaration: None,
             })
             .collect::<Vec<_>>();
@@ -623,6 +654,8 @@ fn metadata_parameter_contract(
                             aliases: Vec::new(),
                             required: false,
                             default_value: None,
+                            units: None,
+                            description: None,
                             declaration: None,
                         })
                         .collect()
@@ -680,7 +713,9 @@ fn validate_parameter_contract(parameters: &[CellParameter]) -> Result<(), Strin
     Ok(())
 }
 
-fn validate_parameter_name(name: &str) -> Result<(), String> {
+/// Refuse `name` when no parameter can have it: a deck reads it as something
+/// else, or every instance already carries it.
+pub fn validate_parameter_name(name: &str) -> Result<(), String> {
     let mut chars = name.chars();
     let valid_first = chars
         .next()
@@ -752,12 +787,12 @@ mod tests {
             aliases: Vec::new(),
             required: false,
             default_value: default.map(str::to_owned),
+            units: None,
+            description: None,
             declaration: Some(ParameterDeclaration {
                 value_type: ParameterValueType::Real,
                 scope: ParameterScope::Instance,
                 range: None,
-                units: None,
-                description: None,
                 authored_default: authored.map(str::to_owned),
                 is_array: false,
                 array_length: None,
@@ -855,23 +890,32 @@ mod tests {
     }
 
     #[test]
-    fn structured_parameter_contract_preserves_required_defaults_and_aliases() {
-        let mut metadata = HashMap::new();
-        metadata.insert(
-            "cdf.parameter_contract".to_owned(),
-            r#"[{"name":"gain","aliases":["av"],"required":true,"default":"10"}]"#.to_owned(),
-        );
-        let parameters = metadata_parameter_contract(&metadata).unwrap();
+    fn an_authored_contract_reads_back_as_it_was_written_and_refuses_a_name_twice() {
+        let gain = CellParameter {
+            name: "gain".to_owned(),
+            aliases: vec!["av".to_owned()],
+            required: true,
+            default_value: Some("10".to_owned()),
+            units: Some("V/V".to_owned()),
+            description: Some("Voltage gain".to_owned()),
+            declaration: None,
+        };
+        let encoded = encode_parameter_contract(std::slice::from_ref(&gain)).unwrap();
         assert_eq!(
-            parameters,
-            [CellParameter {
-                name: "gain".to_owned(),
-                aliases: vec!["av".to_owned()],
-                required: true,
-                default_value: Some("10".to_owned()),
-                declaration: None,
-            }]
+            encoded,
+            r#"[{"name":"gain","aliases":["av"],"required":true,"default":"10","units":"V/V","description":"Voltage gain"}]"#
         );
+        let metadata = HashMap::from([(PARAMETER_CONTRACT_KEY.to_owned(), encoded)]);
+        assert_eq!(
+            metadata_parameter_contract(&metadata).unwrap(),
+            [gain.clone()]
+        );
+        let again = CellParameter {
+            name: "AV".to_owned(),
+            aliases: Vec::new(),
+            ..gain.clone()
+        };
+        assert!(encode_parameter_contract(&[gain, again]).is_err());
     }
 
     fn declared(
@@ -885,12 +929,12 @@ mod tests {
             aliases: Vec::new(),
             required: false,
             default_value: default.map(str::to_owned),
+            units: None,
+            description: None,
             declaration: Some(ParameterDeclaration {
                 value_type,
                 scope: ParameterScope::Model,
                 range,
-                units: None,
-                description: None,
                 authored_default: None,
                 is_array: false,
                 array_length: None,
@@ -915,9 +959,9 @@ mod tests {
         );
         if let Some(declaration) = gain.declaration.as_mut() {
             declaration.scope = ParameterScope::Instance;
-            declaration.units = Some("V".to_owned());
-            declaration.description = Some("Small-signal gain".to_owned());
         }
+        gain.units = Some("V".to_owned());
+        gain.description = Some("Small-signal gain".to_owned());
         gain.aliases = vec!["av".to_owned()];
         let parameters = vec![
             gain,
