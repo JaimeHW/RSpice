@@ -28,6 +28,7 @@ const PASSIVE_LOAD: u16 = 128;
 const SEEN_SOURCE: u16 = 256;
 const ONE_LINK: u16 = 512;
 const MORE_LINKS: u16 = 1024;
+const BIASED_WINDING: u16 = 2048;
 
 fn at_risk(strong: Value, weak: Value) -> bool {
     strong * (Value::EPSILON / RELATIVE_CURRENT_ERROR) > weak
@@ -705,7 +706,7 @@ impl CircuitData {
             let (p, n) = (coils.node_pos[i], coils.node_neg[i]);
             if p != n {
                 let kind = if ic.is_some_and(|v| v != 0.) {
-                    CURRENT_LOAD
+                    CURRENT_LOAD | BIASED_WINDING
                 } else {
                     PASSIVE_LOAD
                 };
@@ -1335,7 +1336,7 @@ impl CircuitData {
                         contacts[node] |= PASSIVE_LOAD;
                     }
                     let local = contacts[node];
-                    contacts[owner] |= local & GENERATED;
+                    contacts[owner] |= local & (GENERATED | BIASED_WINDING);
                     if local & (CURRENT_LOAD | PASSIVE_LOAD) != 0 {
                         // Distinct load nodes can supply a common mode to
                         // one another only if one injects a current.
@@ -1398,15 +1399,18 @@ impl CircuitData {
                 return load;
             }
             let flags = contacts[id];
-            // Only a passive group is bounded by its held voltages.
-            let passive = flags & (SEEN_LOAD | SEEN_SOURCE) == SEEN_LOAD;
-            let budget = if passive && !levels.is_empty() {
+            // Keep a winding's bias as a source for other loads. When it
+            // is the only load, budget for the link drop vanishing at a
+            // current zero crossing, just as for a passive load.
+            let use_drive_bound = flags & (SEEN_LOAD | SEEN_SOURCE) == SEEN_LOAD
+                || flags & (GENERATED | BIASED_WINDING) == BIASED_WINDING;
+            let budget = if use_drive_bound && !levels.is_empty() {
                 absolute / levels[id]
             } else {
                 0.
             };
             if flags & GENERATED == 0 {
-                return if passive && !levels.is_empty() && !self.has_global_shunt() {
+                return if use_drive_bound && !levels.is_empty() && !self.has_global_shunt() {
                     load.min(budget)
                 } else {
                     load

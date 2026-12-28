@@ -248,15 +248,18 @@ fn a_ramp_preserves_each_link_current_as_a_winding_starts_conducting() {
     // The 1 H winding gains k/12 nA on step k. At 1 V the 10 nΩ
     // drop is below one ulp, even with all the current in one link.
     for (links, initial, probes) in [
-        ("R1 rail z 10n", " IC=0", &[("R1", 1.)][..]),
-        ("R1 z rail 1u", "", &[("R1", -1.)][..]),
+        ("R1 rail z 10n", Some(0.), &[("R1", 1.)][..]),
+        ("R1 rail z 10n", Some(1e-9), &[("R1", 1.)][..]),
+        ("R1 z rail 1u", None, &[("R1", -1.)][..]),
         (
             "R1 rail z 10n\nR2 rail z 10n",
-            "",
+            None,
             &[("R1", 0.5), ("R2", 0.5)][..],
         ),
-        ("G1 rail z rail z 100Meg", "", &[("G1", 1.)][..]),
+        ("G1 rail z rail z 100Meg", None, &[("G1", 1.)][..]),
     ] {
+        let expected = initial.unwrap_or(0.) + 6.5e-9;
+        let initial = initial.map_or_else(String::new, |i| format!(" IC={i:e}"));
         let deck = Netlist::parse(&format!(
             "winding ramp\nV1 rail 0 PWL(0 0 12n 1)\n{links}\nL1 z 0 1{initial}\n.ic V(z)=0\n.end"
         ))
@@ -274,8 +277,8 @@ fn a_ramp_preserves_each_link_current_as_a_winding_starts_conducting() {
             let current = trace.try_branch_current_waveform_named(name).unwrap();
             let end = current.last().unwrap();
             assert!(
-                (end - fraction * 6.5e-9).abs() < 1e-14,
-                "{links} {name} {end:e}"
+                (end - fraction * expected).abs() < 1e-14,
+                "{links}{initial} {name} {end:e}"
             );
         }
     }
