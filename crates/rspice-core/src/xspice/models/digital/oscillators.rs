@@ -425,9 +425,10 @@ fn interpolate_table(table: &ControlTableData, control: Value) -> Value {
     let right_value = points[right].value;
     // Keep the oscillator's slope-first arithmetic on ordinary intervals.
     // A valid control spacing can be smaller than machine epsilon, or so
-    // small that the slope itself is not representable.
+    // small that the slope itself is not representable. Outside the table
+    // the extrapolation can cancel almost the entire endpoint value.
     let slope = (right_value - left_value) / (right_control - left_control);
-    if slope.is_normal() {
+    if slope.is_normal() && (left_control..=right_control).contains(&control) {
         let value = if (control - left_control).abs() <= (control - right_control).abs() {
             left_value + (control - left_control) * slope
         } else {
@@ -1128,6 +1129,27 @@ mod tests {
                 ctx.set_input_analog("cntl_in", control);
                 assert!((d_osc_period(&mut ctx).unwrap() * freq - 1.0).abs() < 1e-14);
                 assert_eq!(d_pwm_duty_cycle(&mut ctx).unwrap(), duty);
+            }
+        }
+    }
+
+    #[test]
+    fn d_osc_keeps_the_residual_frequency_when_extrapolating_past_a_knot() {
+        for (points, frequencies, sign) in [
+            ([1.0, 2.0], [1e18, 2e18], 1.0),
+            ([-2.0, -1.0], [2e18, 1e18], -1.0),
+        ] {
+            let mut ctx = CmContext::new();
+            ctx.set_real_vector_param("cntl_array", points.to_vec());
+            ctx.set_real_vector_param("freq_array", frequencies.to_vec());
+            for (control, expected) in [
+                (1e-18, sign),
+                (-1e-18, -sign),
+                (points[0], 1.0 / frequencies[0]),
+                (points[1], 1.0 / frequencies[1]),
+            ] {
+                ctx.set_input_analog("cntl_in", control);
+                assert_eq!(d_osc_period(&mut ctx).unwrap(), expected);
             }
         }
     }
