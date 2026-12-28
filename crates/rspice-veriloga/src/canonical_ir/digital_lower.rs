@@ -3588,6 +3588,9 @@ impl ProcessLowerer<'_> {
     }
 
     fn two_state_name(&self, name: &str) -> bool {
+        if let Some(shape) = self.driver_shape(name) {
+            return shape.two_state;
+        }
         match self.lookup_local(name) {
             Some(local) => self.locals[usize::from(local)].two_state,
             None => self
@@ -6110,8 +6113,10 @@ impl ProcessLowerer<'_> {
     }
 
     fn array_rank(&self, name: &str) -> usize {
-        self.array_dimensions(name)
-            .map_or(0, |dimensions| dimensions.len().max(1))
+        self.array_dimensions(name).map_or_else(
+            || usize::from(self.is_driver_array(name)),
+            |dimensions| dimensions.len().max(1),
+        )
     }
 
     fn selects_array_element(&self, access: &crate::ast::ArraySelectExpr) -> bool {

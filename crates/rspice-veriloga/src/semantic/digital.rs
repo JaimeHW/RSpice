@@ -3523,6 +3523,7 @@ impl SemanticAnalyzer {
         index: &HashMap<SmolStr, usize>,
     ) -> usize {
         match self.resolve_digital_name(name, index) {
+            Resolution::ProcessLocal(local) if local.dynamic_array => 1,
             Resolution::ProcessLocal(local) => local.dimensions.len(),
             Resolution::Digital(position) => signals[position].dimensions.len(),
             Resolution::Analog(SymbolKind::Variable | SymbolKind::Parameter) => self
@@ -3555,7 +3556,8 @@ impl SemanticAnalyzer {
         }
         let range = match self.resolve_digital_name(&select.name, index) {
             Resolution::ProcessLocal(local)
-                if local.unpacked.is_some() && local.kind.is_selectable() =>
+                if (local.unpacked.is_some() || local.dynamic_array)
+                    && local.kind.is_selectable() =>
             {
                 let range = local.range.or_else(|| {
                     (local.kind == ProcessLocalKind::Integer).then_some(INTEGER_BOUNDS)

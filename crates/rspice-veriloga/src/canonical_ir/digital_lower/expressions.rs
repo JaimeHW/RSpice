@@ -1204,7 +1204,14 @@ pub(super) fn lower_prepared(
                     values.push(lowerer.unknown(1));
                     continue;
                 };
-                let range = if let Some(id) = lowerer.frame_array(&access.name) {
+                let range = if let Some(driver) = lowerer.driver_shape(&access.name) {
+                    if !driver.packed || driver.real || packed.is_none() {
+                        lowerer.error("a packed driver select needs vector elements", access.span);
+                        values.push(lowerer.unknown(1));
+                        continue;
+                    }
+                    driver.bounds
+                } else if let Some(id) = lowerer.frame_array(&access.name) {
                     if packed.is_some() && lowerer.local_is_real(id) {
                         lowerer.error(
                             "packed selection requires integral array elements",
@@ -1241,12 +1248,12 @@ pub(super) fn lower_prepared(
                 if packed.is_some() {
                     pending.push(Work::ArraySelect(block, access, range));
                 }
-                pending.push(Work::ArrayRead(
-                    block,
-                    &access.name,
-                    access.span,
-                    rank == 1 && shapes.get(indices[0]).signed,
-                ));
+                let signed = rank == 1 && shapes.get(indices[0]).signed;
+                pending.push(if lowerer.is_driver_array(&access.name) {
+                    Work::ResolverDriver(block, signed)
+                } else {
+                    Work::ArrayRead(block, &access.name, access.span, signed)
+                });
                 if rank > 1 {
                     let dimensions = lowerer
                         .array_dimensions(&access.name)

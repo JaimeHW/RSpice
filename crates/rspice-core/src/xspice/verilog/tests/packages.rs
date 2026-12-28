@@ -421,6 +421,43 @@ fn integral_resolvers_check_the_whole_signature_and_reject_side_effects() {
 }
 
 #[test]
+fn integral_resolvers_select_bits_and_parts_in_the_declared_direction() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function automatic logic [2:5] merge(input logic [2:5] d[]);
+    merge = 0;
+    foreach (d[i]) begin
+      merge[2] = merge[2] | d[i][4];
+      merge[3:4] = merge[3:4] | d[i][2:3];
+    end
+    merge[5] = d[-1][4];
+  endfunction
+  nettype logic [2:5] bus_t with merge;
+endpackage
+module top;
+  import pk::*;
+  function automatic bit [3:0] fold(input bit [3:0] d[]);
+    fold = 0;
+    foreach (d[i]) fold[1] = fold[1] ^ d[i][2];
+    fold[3] = d[999][2];
+  endfunction
+  nettype bit [3:0] sum_t with fold;
+  bus_t data;
+  sum_t folded;
+  assign data = 4'b1000;
+  assign data = 4'b0011;
+  assign folded = 4'bx10z;
+  assign folded = 4'b1010;
+  initial #1 $display("%b %b", data, folded);
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "110x 0010\n");
+}
+
+#[test]
 fn integral_net_drivers_and_port_identity_are_checked_before_execution() {
     for (decl, reason) in [
         (
