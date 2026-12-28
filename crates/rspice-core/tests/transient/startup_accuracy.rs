@@ -81,6 +81,49 @@ C1 a 0 1p IC=0
 }
 
 #[test]
+fn coupled_startup_keeps_every_windings_mutual_flux() {
+    // Opposing currents in a pair see L-M. The signed common mode of
+    // three windings sees L+2|M|, with two mutual terms per winding.
+    for (method, signs, drive, couplings, factor) in [
+        ("gear", &[1., -1.][..], 1., "K12 L1 L2 0.5", 0.5),
+        (
+            "trap",
+            &[1., 1., -1.][..],
+            2.,
+            "K12 L1 L2 0.625\nK13 L1 L3 -0.625\nK23 L2 L3 -0.625",
+            2.25,
+        ),
+    ] {
+        let mut deck = String::from("* coupled startup\n");
+        for (index, sign) in signs.iter().enumerate() {
+            let i = index + 1;
+            let source = sign * drive;
+            let initial = sign * (drive - 1.) / 50.;
+            deck.push_str(&format!(
+                "V{i} x{i} 0 {source}\nR{i} x{i} a{i} 50\nL{i} a{i} 0 0.5n IC={initial}\n"
+            ));
+        }
+        let netlist = Netlist::parse(&format!(
+            "{deck}{couplings}\n.options method={method} reltol=1e-6 abstol=1e-14 vntol=1e-9\n\
+             .tran 0 100n\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&netlist, 1e-7, 1e-9).unwrap();
+        for (index, sign) in signs.iter().enumerate() {
+            let name = format!("L{}", index + 1);
+            let current = result.try_branch_current_waveform_named(&name).unwrap();
+            for (&t, &i) in result.time.iter().zip(current) {
+                let expected = sign * (drive - (-t / (factor * 1e-11)).exp());
+                assert!(
+                    (50. * i - expected).abs() < 5e-4,
+                    "{name} at {t:e}: 50*{i} vs {expected} for {couplings}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn matched_line_startup_resolves_initial_charge_and_flux() {
     // The matched source absorbs every returning wave. Its loaded end
     // follows the same 10 ps exponential as a local 50 ohm source, even

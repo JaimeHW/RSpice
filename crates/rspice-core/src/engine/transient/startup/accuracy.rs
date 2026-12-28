@@ -40,8 +40,13 @@ impl FirstInterval<'_> {
     fn can_replay(&self) -> bool {
         let c = self.circuit;
         self.replay_allowed
-            && c.couplings.is_empty()
-            && c.coupled_inductor_pairs.is_empty()
+            // The flux estimator builds these rows only for a positive
+            // definite inductance matrix. Singular modes and prescribed
+            // rates cannot be advanced as independent BE currents.
+            && ((c.couplings.is_empty() && c.coupled_inductor_pairs.is_empty())
+                || (!c.inductors.mutual_flux_terms.is_empty()
+                    && c.inductors.prescribed.is_none()
+                    && c.capacitors.prescribed.is_none()))
             && c.capacitors.ic_branch_indices.iter().all(Option::is_none)
             && PreparedEventCircuit::has_linear_equations_except_lines(c)
             // Both probes see only the accepted prehistory before the
@@ -85,6 +90,7 @@ impl FirstInterval<'_> {
                 .stamp_transient_rhs_on_side(rhs, time, side);
             Engine::stamp_tline_companions(c, probe, rhs, time, &[]);
             c.inductors.stamp_transient_companion(probe, rhs, h, &be, n);
+            c.stamp_coupled_inductor_pairs_transient(probe, rhs, h, &be);
             let caps = &c.capacitors;
             caps.stamp_transient_norton_companions(probe, rhs, h, &be);
             // The second half has the same matrix. Replace only its BE
@@ -104,6 +110,15 @@ impl FirstInterval<'_> {
                 for (i, &ordinal) in c.inductors.branch_indices.iter().enumerate() {
                     let branch = n + ordinal - 1;
                     rhs[branch] = -be.inductor_req(c.inductors.inductances[i], h) * mid[branch];
+                }
+                // Each pair contributes the opposite winding's flux.
+                // Accumulate all pairs after replacing every self term.
+                for pair in &c.coupled_inductor_pairs {
+                    let first = n + pair.branch1_ordinal - 1;
+                    let second = n + pair.branch2_ordinal - 1;
+                    let mutual = be.inductor_req(pair.device.m, h);
+                    rhs[first] -= mutual * mid[second];
+                    rhs[second] -= mutual * mid[first];
                 }
             }
             probe.solve(rhs).map_err(SimulationError::Solver)
