@@ -253,6 +253,16 @@ fn physical_source_events_include_pwl_activation_and_retained_flat_repeat_end() 
 }
 
 #[test]
+fn positive_prbs_ramps_must_remain_distinct_through_the_requested_stop() {
+    let circuit = circuit(
+        "clock precision\nV1 a 0 LFSR(0 1 0 8e-26 8e-26 2e9 3 [2,5])\n.end\n",
+        SpiceDialect::BestAvailable,
+    );
+    assert!(!may_jump(&circuit, 250e-12, &NoAbort).unwrap());
+    assert!(may_jump(&circuit, 2e-9, &NoAbort).unwrap());
+}
+
+#[test]
 fn physical_source_events_keep_structural_order_bounds_conservative() {
     let circuit = circuit(
         "source continuity declarations\nV1 a 0 DC 2 PWL(0 0 1 1 2 0)\nV2 b 0 PWL(0 0 1 1 1 1 2 0)\nV3 c 0 PULSE(0 1 .125 .25 .25 .5 2)\nV4 d 0 EXP(0 1 .25 0 .75 .5)\nV5 e 0 EXP(0 1 .75 .5 .25 .5)\n.end\n",
@@ -426,6 +436,7 @@ fn physical_source_events_refuse_context_mismatch_limits_and_cancellation() {
             &points,
             SourceTimeBasis::new(0.1, 4.0),
             SpiceDialect::Xyce.into(),
+            4.0,
             &signal
         ),
         Err(SimulationError::Aborted)

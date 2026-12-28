@@ -549,6 +549,48 @@ fn forced_capacitor_jump_owns_charge_once_with_other_devices_and_after_resume() 
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn collapsed_source_ramps_preserve_capacitor_charge_when_extending_a_checkpoint() {
+    let engine = Engine::default();
+    // All four waveforms fall from 1 V to 0 V at 1 ns. The positive
+    // durations in the last three cards disappear on the source clock.
+    // The PRBS ramp would still be distinct at the original stop of 250 ps.
+    for source in [
+        "PWL(0 1 1n 1 1n 0)",
+        "LFSR(0 1 0 8e-26 8e-26 2e9 3 [2,5])",
+        "PULSE(0 1 -1n 1n 1e-27 1n 4n)",
+        "PWL(0 1 1e-27 0 4n 0) TD=1n",
+    ] {
+        // A behavioral device takes the nonlinear charge-event path.
+        let deck = Netlist::parse(&format!(
+            "forced charge\nV1 a 0 {source}\nC1 a 0 1p\nR1 a 0 1k\nB1 a 0 I=0\n.tran 100p 2n\n.end"
+        ))
+        .unwrap();
+        let verify = |result: &TransientResult| {
+            assert!(result.current_impulses.is_some(), "{source}");
+            for (name, charge) in [("C1", -1e-12), ("V1", 1e-12)] {
+                let trace = action_current(result, name);
+                assert!(trace.complete);
+                assert_eq!(trace.points.len(), 1, "{source}");
+                assert_eq!(trace.points[0].time, 1e-9);
+                action_close(trace.points[0].charge_coulombs, charge);
+            }
+            let current = result.try_branch_current_waveform_named("C1").unwrap();
+            assert!(current.iter().all(|i| i.abs() < 1e-10), "{source}");
+        };
+        verify(&engine.run_tran(&deck, 2e-9, 100e-12).unwrap());
+        let (_, saved) = engine
+            .run_tran_checkpointed_with_abort(&deck, 250e-12, 100e-12, &NoAbort)
+            .unwrap();
+        let checkpoint = saved.into_checkpoint().unwrap();
+        let (resumed, _) = engine
+            .run_tran_resume_with_abort(&deck, &checkpoint, 2e-9, 100e-12, &NoAbort)
+            .unwrap();
+        verify(&resumed);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn a_series_resistor_prevents_a_forced_capacitor_jump() {
     let deck = Netlist::parse(
         "finite charging current\nV1 in 0 PWL(0 0 1n 0 1n 1)\nR1 in a 1k\nC1 a 0 1p\n\

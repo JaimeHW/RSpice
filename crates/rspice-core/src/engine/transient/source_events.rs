@@ -139,6 +139,7 @@ fn continuous(
     spec: &SourceSpec,
     basis: SourceTimeBasis,
     rules: SourceRules,
+    stop: Value,
     abort: &dyn AbortSignal,
 ) -> Result<bool, SimulationError> {
     if abort.is_aborted() {
@@ -155,15 +156,19 @@ fn continuous(
         }
         | SourceSpec::DcAcTransient {
             transient: inner, ..
-        } => return continuous(inner, basis, rules, abort),
+        } => return continuous(inner, basis, rules, stop, abort),
         SourceSpec::Dc(_)
         | SourceSpec::Ac { .. }
         | SourceSpec::DcAc { .. }
         | SourceSpec::Sin { .. }
         | SourceSpec::MultiTone(_) => true,
-        // Every ramp takes a positive time, and ramps that overlap add and
-        // clamp, which keeps the level continuous.
-        SourceSpec::Prbs(_) => true,
+        // A positive duration can disappear when added to an edge clock.
+        // Use this run's horizon, since a restart can extend beyond the
+        // original TSTOP that still supplies the waveform defaults.
+        SourceSpec::Prbs(prbs) => {
+            let timing = prbs.timing();
+            timing.rise.min(timing.fall) > (stop.next_up() - stop) * 0.5
+        }
         SourceSpec::Pulse { pulse_count, .. } => {
             let (_, rise, fall, width, period) =
                 VoltageSources::resolve_source_pulse_timing_with_defaults(
@@ -173,13 +178,18 @@ fn continuous(
                     rules,
                 )
                 .expect("PULSE source");
+            let spacing = stop.next_up() - stop;
+            let resolved_rise = rise.is_finite() && rise > spacing * 0.5;
             if VoltageSources::pulse_holds_v2(spec) {
-                return Ok(rise > 0.0 && rise.is_finite());
+                return Ok(resolved_rise);
             }
-            rise > 0.0
-                && fall > 0.0
+            // The fall's two offsets are each added to the cycle clock.
+            // They can coincide either before or after that translation.
+            let plateau = rise + width;
+            resolved_rise
+                && (plateau + fall) - plateau > spacing
                 && width >= 0.0
-                && [rise, fall, width].into_iter().all(Value::is_finite)
+                && [fall, width].into_iter().all(Value::is_finite)
                 && (!period.is_finite() || period == 0.0 || period >= rise + width + fall)
                 && (*pulse_count <= 0.0 || pulse_count.fract() == 0.0)
         }
@@ -199,13 +209,14 @@ fn continuous(
                 if index.is_multiple_of(1024) && abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                if !time.is_finite()
+                let clock = time + delay;
+                if !clock.is_finite()
                     || !value.is_finite()
-                    || previous.is_some_and(|old| old >= time)
+                    || previous.is_some_and(|old| old >= clock)
                 {
                     return Ok(false);
                 }
-                previous = Some(time);
+                previous = Some(clock);
             }
             true
         }
@@ -260,6 +271,7 @@ fn pwl_jumps_at_activation(spec: &SourceSpec, rules: SourceRules) -> bool {
 /// continuous from time zero. Check actual limits only on landed clocks.
 pub(super) fn may_jump(
     circuit: &crate::CircuitData,
+    stop: Value,
     abort: &dyn AbortSignal,
 ) -> Result<bool, SimulationError> {
     if circuit.voltage_sources.is_empty() && circuit.current_sources.is_empty() {
@@ -273,7 +285,7 @@ pub(super) fn may_jump(
         .chain(&circuit.current_sources.source_specs)
         .flatten()
     {
-        if !continuous(spec, basis, rules, abort)? || activation(spec, basis, rules) > 0.0 {
+        if !continuous(spec, basis, rules, stop, abort)? || activation(spec, basis, rules) > 0.0 {
             return Ok(true);
         }
     }
@@ -301,7 +313,7 @@ impl Engine {
         let (basis, rules) = circuit.independent_source_event_basis().map_err(failure)?;
         for (i, spec) in vs.source_specs.iter().enumerate() {
             let Some(spec) = spec else { continue };
-            if continuous(spec, basis, rules, abort)? {
+            if continuous(spec, basis, rules, stop, abort)? {
                 let time = activation(spec, basis, rules);
                 let value = |side| vs.transient_value_at_on_side(i, time, side);
                 if time > stop
@@ -448,7 +460,7 @@ impl Engine {
                 abort,
                 remaining,
             )?;
-            let base_order = u32::from(continuous(spec, basis, rules, abort)?);
+            let base_order = u32::from(continuous(spec, basis, rules, stop, abort)?);
             let initial_jump = pwl_jumps_at_activation(spec, rules);
             let activation_time = clocks.minimum;
             for (ordinal, bits) in clocks.times.into_iter().enumerate() {

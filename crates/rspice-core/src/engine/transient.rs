@@ -7175,7 +7175,7 @@ impl Engine {
         let mut current_limits = if physical_sources.is_some()
             || (incoming_source_limits
                 && !netlist.measurements.is_empty()
-                && source_events::may_jump(&circuit, abort)?)
+                && source_events::may_jump(&circuit, tstop, abort)?)
         {
             current_limits::plan(
                 netlist,
