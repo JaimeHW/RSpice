@@ -812,9 +812,12 @@ fn turning_a_part_turns_the_labels_on_its_pins() {
 
     bench.select(|selection| selection.select_component(resistor));
     bench.turn_selection(SelectionTransform::RotateClockwise);
+    // Two quarter turns are a half turn, in which the pins change places and
+    // what was connected there first stays.
     let [left, right] = ends_of(&bench.app, resistor);
-    assert_eq!(reading(&bench.app, input), (right, NetLabelSide::Right));
-    assert_eq!(reading(&bench.app, output), (left, NetLabelSide::Left));
+    assert_eq!(rotation_of(&bench.app, resistor), Rotation::R180);
+    assert_eq!(reading(&bench.app, input), (left, NetLabelSide::Left));
+    assert_eq!(reading(&bench.app, output), (right, NetLabelSide::Right));
 
     bench.undo();
     assert_eq!(rotation_of(&bench.app, resistor), Rotation::R90);

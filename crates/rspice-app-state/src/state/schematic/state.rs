@@ -42,6 +42,7 @@ mod stimulus_placement;
 mod undo;
 mod viewport;
 
+use editor_ops::TurnRow;
 pub use editor_ops::{ActiveSheetTopology, SheetMembership, SymbolChange, UnfollowedWiring};
 pub(crate) use editor_ops::{InterfaceRefusal, master_interface_of};
 pub use stimulus_placement::PendingStimulusPlacement;
@@ -177,6 +178,9 @@ pub struct SchematicSession {
     /// Editor selection and dirty baseline for the current document transaction.
     pub(in crate::state::schematic) operation_cancel:
         Option<super::undo_history::OperationCancelState>,
+
+    /// The turns and flips made one after another of what is selected.
+    pub(in crate::state::schematic) turn_row: Option<Box<TurnRow>>,
 
     // The canvas memos below are boxed: together they are over a kilobyte,
     // and the session sits inline in the application root, which test

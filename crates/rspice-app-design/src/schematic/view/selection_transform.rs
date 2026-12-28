@@ -10,7 +10,7 @@ use super::parts::CanvasParts;
 use super::sheet_visibility::{follow_net_labels_on_active_sheet, with_active_wire_topology_in};
 use super::shelf_drag::PlacementTransform;
 use super::{Model, SchematicSymbolContext, WorkbenchSession, sync_active_schematic};
-use crate::state::{ActiveSheetTopology, Point, SchematicState};
+use crate::state::{ActiveSheetTopology, Component, Point, SchematicState};
 use crate::workbench::slots::DesignState;
 pub use rspice_design::schematic::component_edit::SelectionTransform;
 use rspice_design::schematic::component_edit::SelectionTurn;
@@ -65,8 +65,9 @@ pub(crate) fn turn_selection_in_scope(
 }
 
 /// Turn or flip everything selected on the active sheet as one body about
-/// the grid-snapped middle of its bounds, in one undo step. Returns whether
-/// anything moved.
+/// the grid-snapped middle of its bounds, in one undo step. Turns made one
+/// after another are laid as one turn of the drawing before the first.
+/// Returns whether anything moved.
 pub fn transform_selection_on_active_sheet(
     model: &mut Model,
     wb: &mut WorkbenchSession,
@@ -77,34 +78,40 @@ pub fn transform_selection_on_active_sheet(
         return false;
     }
     model.retain_selection_on_active_sheet();
-    if selection_pivot(&model.schematic, symbol_context).is_none() {
+    let row_pivot = model.schematic.turn_row_pivot();
+    let Some(pivot) = row_pivot.or_else(|| selection_pivot(&model.schematic, symbol_context))
+    else {
         return false;
-    }
+    };
     // The undo step opens with every sheet present; the other sheets step
     // out of reach only while the wires are rerouted and tidied.
     model.schematic.begin_operation(transform.description());
-    let turned = with_active_wire_topology_in(
-        &model.workspace,
-        &mut model.schematic,
-        |schematic, scope| {
-            turn_selection_in_scope(
-                schematic,
-                scope,
-                symbol_context,
-                &[transform],
-                Point::origin(),
-            )
-        },
-    );
-    if let Err(change) = turned {
-        model.schematic.cancel_operation();
-        wb.prompt(model.net_change_refusal(symbol_context, change));
-        return false;
+    let turns = model.schematic.begin_turn(transform, pivot);
+    if !turns.is_empty() {
+        let turned = with_active_wire_topology_in(
+            &model.workspace,
+            &mut model.schematic,
+            |schematic, scope| {
+                let turn = SelectionTurn {
+                    turns: &turns,
+                    pivot,
+                    travel: Point::origin(),
+                };
+                let pins = |component: &Component| symbol_context.terminal_points(component);
+                schematic.transform_selection(turn, pins, scope)
+            },
+        );
+        if let Err(change) = turned {
+            model.schematic.cancel_operation();
+            wb.prompt(model.net_change_refusal(symbol_context, change));
+            return false;
+        }
+        follow_net_labels_on_active_sheet(model, symbol_context);
     }
-    follow_net_labels_on_active_sheet(model, symbol_context);
     let recorded = model.schematic.end_operation();
     if recorded {
         sync_active_schematic(model, wb);
+        model.schematic.end_turn(turns);
     }
     recorded
 }
@@ -142,11 +149,117 @@ const fn placement_transform(transform: SelectionTransform) -> PlacementTransfor
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::workbench::design::test_host::DesignTestHost;
 
     #[test]
     fn the_pivot_is_the_middle_of_the_bounds_on_the_grid() {
         assert_eq!(snapped_middle((0, 0, 30, 20), 10), Point::new(20, 10));
         assert_eq!(snapped_middle((-40, -10, 0, 10), 10), Point::new(-20, 0));
+    }
+
+    /// A resistor with a wire on each pin, or an op-amp with one on each of
+    /// its three, the wires leaving the part and then turning off.
+    fn wired_part(kind: crate::state::ComponentType) -> DesignTestHost {
+        use crate::state::Wire;
+
+        let mut state = DesignTestHost::default();
+        let part = Component::new(1, kind, Point::new(200, 200));
+        let symbols = super::super::schematic_symbol_context(&state);
+        let pins = symbols.terminal_points(&part);
+        let document = state.model.schematic.document_mut_for_test();
+        for (id, pin) in (2..).zip(pins) {
+            let away = if pin.x < part.pos.x { -60 } else { 60 };
+            let down = if pin.y < part.pos.y { -80 } else { 80 };
+            let corner = Point::new(pin.x + away, pin.y);
+            let end = Point::new(corner.x, corner.y + down);
+            document.wires.push(Wire::new(id, vec![end, corner, pin]));
+        }
+        document.components.push(part);
+        state.model.schematic.init_undo_history();
+        let editor = &mut state.model.schematic.session.editor;
+        editor.selection.select_component(1);
+        state
+    }
+
+    fn turn(state: &mut DesignTestHost, transform: SelectionTransform) -> bool {
+        let symbols = super::super::schematic_symbol_context(state);
+        transform_selection_on_active_sheet(
+            &mut state.model,
+            &mut state.workbench,
+            &symbols,
+            transform,
+        )
+    }
+
+    fn corners(state: &DesignTestHost) -> usize {
+        let wires = &state.model.schematic.document().wires;
+        wires.iter().map(|wire| wire.points.len()).sum()
+    }
+
+    /// R pressed again and again: the wires are laid as one turn lays them,
+    /// not wound round the part, and the fourth gives back the drawing. Each
+    /// press is a step of its own to undo.
+    #[test]
+    fn quarter_turns_one_after_another_do_not_wind_the_wires_round_the_part() {
+        use crate::state::ComponentType::{OpAmp, Resistor};
+        use SelectionTransform::RotateClockwise;
+
+        for kind in [Resistor, OpAmp] {
+            let mut state = wired_part(kind);
+            let before = state.model.schematic.document().clone();
+            let mut half_turned = wired_part(kind);
+            let symbols = super::super::schematic_symbol_context(&half_turned);
+            let model = &mut half_turned.model;
+            let turned = with_active_wire_topology_in(
+                &model.workspace,
+                &mut model.schematic,
+                |schematic, scope| {
+                    let half = [RotateClockwise; 2];
+                    turn_selection_in_scope(schematic, scope, &symbols, &half, Point::origin())
+                },
+            );
+            assert_eq!(turned, Ok(true));
+
+            assert!(turn(&mut state, RotateClockwise));
+            let quarter = state.model.schematic.document().clone();
+            assert!(turn(&mut state, RotateClockwise));
+            assert!(corners(&state) <= corners(&half_turned), "{kind:?}");
+
+            assert!(state.model.schematic.undo());
+            assert_eq!(state.model.schematic.document().wires, quarter.wires);
+            for _ in 0..3 {
+                assert!(turn(&mut state, RotateClockwise));
+            }
+            let after = state.model.schematic.document();
+            assert_eq!(after.components, before.components, "{kind:?}");
+            assert_eq!(after.wires, before.wires, "{kind:?}");
+
+            assert!(turn(&mut state, RotateClockwise));
+            assert_eq!(
+                state.model.schematic.document().components,
+                quarter.components
+            );
+            assert_eq!(
+                corners(&state),
+                quarter.wires.iter().map(|w| w.points.len()).sum::<usize>()
+            );
+        }
+    }
+
+    /// A turn after a move turns the part where it now stands.
+    #[test]
+    fn a_move_between_two_turns_is_kept() {
+        let mut state = wired_part(crate::state::ComponentType::Resistor);
+        let place = |state: &DesignTestHost| state.model.schematic.document().components[0].pos;
+        assert!(turn(&mut state, SelectionTransform::RotateClockwise));
+        state.model.schematic.begin_operation("move");
+        state.model.schematic.move_selection(Point::new(0, 40));
+        assert!(state.model.schematic.end_operation());
+        let moved = place(&state);
+        for _ in 0..4 {
+            assert!(turn(&mut state, SelectionTransform::RotateClockwise));
+        }
+        assert_eq!(place(&state), moved);
     }
 
     /// Sheet 2 shares Sheet 1's coordinates: one of its wires ends on the
