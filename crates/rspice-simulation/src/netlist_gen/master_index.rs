@@ -10,7 +10,7 @@
 //! one's rendering as a string so existing consumers keep working, but the
 //! typed value is what a repair action can be attached to.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
@@ -287,6 +287,7 @@ impl<'a> MasterIndex<'a> {
         root: &'a SchematicDocument,
         root_view: Option<&CellViewRef>,
         root_path: &InstancePath,
+        source_data: NetlistSourceData<'_>,
     ) -> Self {
         let mut walk = MasterWalk {
             hierarchy,
@@ -299,6 +300,7 @@ impl<'a> MasterIndex<'a> {
             keys: vec![None],
             visits: HashMap::new(),
             reserved: HashSet::new(),
+            included: BTreeSet::new(),
             ancestors: Vec::new(),
             defects: Vec::new(),
         };
@@ -312,13 +314,32 @@ impl<'a> MasterIndex<'a> {
             mut nodes,
             keys,
             mut reserved,
+            included,
             defects,
             ..
         } = walk;
 
-        // A plan that governs this root has already named its masters, and
-        // adopting those names is what keeps the receipt and the deck from
-        // disagreeing about what the design executed. Every name the plan
+        // The model files' text and the included SPICE files stand in the
+        // deck with the cells, and the engine reads one definition of a name.
+        // A cell drawn here under a name of theirs would run inside a
+        // vendor's part, or theirs in place of the cell, so the cell takes
+        // another name.
+        let mut in_files = HashSet::new();
+        if !discovered.is_empty() {
+            in_files.extend(
+                source_data
+                    .model_definitions
+                    .map(ModelDefinitions::subcircuit_names)
+                    .unwrap_or_default(),
+            );
+            for path in &included {
+                in_files.extend(source_data.files.subcircuits_in(path));
+            }
+        }
+        reserved.extend(in_files.iter().cloned());
+
+        // A plan that governs this root has already named its masters, and a
+        // master keeps that name unless a file has it. Every name the plan
         // assigned is reserved, including one for a master this walk never
         // reached, so a name can never mean two things across two decks of
         // one design.
@@ -332,10 +353,10 @@ impl<'a> MasterIndex<'a> {
         let mut unnamed = Vec::new();
         for (key, reference) in &discovered {
             match plan.and_then(|plan| plan.master(key)) {
-                Some(record) => {
+                Some(record) if !in_files.contains(&record.name().to_ascii_lowercase()) => {
                     names.insert(key.clone(), record.name().to_owned());
                 }
-                None => unnamed.push((key, reference)),
+                _ => unnamed.push((key, reference)),
             }
         }
         names.extend(assign_master_names(unnamed, &reserved));
@@ -594,6 +615,8 @@ struct MasterWalk<'a> {
     visits: HashMap<VisitContext, (Option<ContentDigest>, usize)>,
     /// Folded names already spoken for by model-bound engine modules.
     reserved: HashSet<String>,
+    /// The SPICE files placements bring with them.
+    included: BTreeSet<String>,
     /// The cell views on the path from the root to here, folded key first.
     ancestors: Vec<(String, CellViewRef)>,
     defects: Vec<(Option<DrawnPart>, NetlistDefect)>,
@@ -704,6 +727,12 @@ impl<'a> MasterWalk<'a> {
                 .filter(|module| !module.is_empty())
             {
                 self.reserved.insert(module.to_ascii_lowercase());
+            }
+            if let Some(source) = binding.source_path.as_deref()
+                && !rspice_design::schematic::component::names_verilog_family_source(source)
+                && !self.hierarchy.placed_from_a_model_file(&binding)
+            {
+                self.included.insert(source.to_string_lossy().into_owned());
             }
             return None;
         }

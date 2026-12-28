@@ -19,7 +19,9 @@ use rspice_design::stimulus_library::definition::StoredDataFile;
 use rspice_design::stimulus_library::library::StimulusLibrary;
 use rspice_design::stimulus_library::test_choice::TestStimuli;
 use rspice_design_model::stimulus::StimulusChoice;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 /// Host operations needed to resolve and validate file-backed source tables.
 pub trait NetlistSourceHost {
@@ -34,12 +36,56 @@ pub trait NetlistSourceHost {
     /// channel `wav_channel` of a WAV when a wave file names one.
     fn engine_refusal(&self, path: &str, wav_channel: Option<u16>) -> Option<String>;
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool>;
+    /// The subcircuits an `.include` of the file at `path` brings into the
+    /// deck, in lower case; none when it cannot be read, which the run says.
+    /// A host that reads files answers with [`included_subcircuits`].
+    fn subcircuits_in(&self, path: &str) -> BTreeSet<String>;
     /// Whether this host reads the files lines name. One that reads only the
     /// tables stimuli store (the browser's) has no other route to a table,
     /// so its runs are not told they took the stored copy. Every host
     /// answers: a wrapper that took a default here would tell the browser's
     /// runs they read a copy.
     fn reads_named_files(&self) -> bool;
+}
+
+/// The subcircuits the SPICE file at `path` defines outside its sections,
+/// with the files it includes, in lower case. What a file defines is kept
+/// until it, or a file it includes, changes on the disk.
+#[must_use]
+pub fn included_subcircuits(path: &str) -> BTreeSet<String> {
+    type Stamp = Option<(std::time::SystemTime, u64)>;
+    type Read = (Vec<(PathBuf, Stamp)>, BTreeSet<String>);
+    static READ: Mutex<BTreeMap<String, Read>> = Mutex::new(BTreeMap::new());
+
+    let stamp = |file: &Path| -> Stamp {
+        let metadata = std::fs::metadata(file).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    };
+    let mut kept = READ
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((files, names)) = kept.get(path)
+        && files.iter().all(|(file, then)| stamp(file) == *then)
+    {
+        return names.clone();
+    }
+    let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+    let Ok(parsed) = rspice_core::library::LibParser::new(folder).parse_file(path) else {
+        kept.remove(path);
+        return BTreeSet::new();
+    };
+    let names = parsed
+        .top_level_subcircuits
+        .iter()
+        .map(|subcircuit| subcircuit.name.to_ascii_lowercase())
+        .collect::<BTreeSet<_>>();
+    let files = parsed
+        .resolved_sources
+        .iter()
+        .map(|source| (source.path.clone(), stamp(&source.path)))
+        .collect();
+    kept.insert(path.to_owned(), (files, names.clone()));
+    names
 }
 
 /// The file a line's table is read from, and whose it is.
@@ -144,6 +190,20 @@ impl<'a> ModelDefinitions<'a> {
             catalog,
             lookup: rspice_model_library::lookup::ModelLookup::for_test(catalog, choices, rows),
         }
+    }
+
+    /// Every subcircuit the files the test reads define, in any of their
+    /// sections, in lower case: the names the model files' text takes in the
+    /// deck at one point of the run or another.
+    #[must_use]
+    pub(crate) fn subcircuit_names(&self) -> HashSet<String> {
+        self.lookup
+            .sources()
+            .iter()
+            .filter_map(|defined| self.catalog.get_library(defined.source().name()))
+            .flat_map(|library| library.subcircuits.values())
+            .map(|subcircuit| subcircuit.name.to_ascii_lowercase())
+            .collect()
     }
 
     /// The subcircuit `name` is, for a part that names the source `named`,

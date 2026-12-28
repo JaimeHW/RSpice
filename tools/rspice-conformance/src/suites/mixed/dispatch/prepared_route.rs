@@ -51,6 +51,9 @@ impl NetlistSourceHost for NoSchematicFiles {
     fn reads_named_files(&self) -> bool {
         true
     }
+    fn subcircuits_in(&self, _: &str) -> std::collections::BTreeSet<String> {
+        panic!("a manual deck asked what a schematic's file defines")
+    }
 }
 
 fn corpus_design(slug: &str) -> Design {
@@ -67,6 +70,7 @@ fn prepared_manual_run(source: &str, origin: &Path) -> Vec<Observation> {
         analysis: AnalysisInputs {
             sim_setup: &Default::default(),
             schematic: &Default::default(),
+            testbench: &Default::default(),
             selected_components: &Default::default(),
             selection_occurrence: None,
             runs: &[],

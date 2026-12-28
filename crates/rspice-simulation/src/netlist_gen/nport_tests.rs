@@ -82,6 +82,9 @@ impl NetlistSourceHost for Files<'_> {
     fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
         None
     }
+    fn subcircuits_in(&self, path: &str) -> std::collections::BTreeSet<String> {
+        super::included_subcircuits(path)
+    }
     fn reads_named_files(&self) -> bool {
         true
     }

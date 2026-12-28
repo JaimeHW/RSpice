@@ -1134,6 +1134,9 @@ mod tests {
         ) -> Option<bool> {
             Some(true)
         }
+        fn subcircuits_in(&self, _: &str) -> std::collections::BTreeSet<String> {
+            std::collections::BTreeSet::new()
+        }
         fn reads_named_files(&self) -> bool {
             true
         }

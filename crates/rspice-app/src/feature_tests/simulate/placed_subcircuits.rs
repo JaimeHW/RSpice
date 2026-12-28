@@ -202,6 +202,55 @@ fn measured(e: &mut Engineer, name: &str) -> f64 {
         .expect("the output is measured")
 }
 
+/// A model file's part is built from a subcircuit of the file's own, `core`,
+/// and the design has a cell drawn under that name. The part runs with the
+/// file's, a half, and the cell as it is drawn, two thirds.
+#[test]
+fn a_cell_drawn_under_a_name_the_model_file_uses_inside_runs_as_drawn() {
+    let folder = std::env::temp_dir().join(format!("rspice-helper-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&folder).expect("the fixture folder is made");
+    let file = folder.join("parts.lib");
+    std::fs::write(
+        &file,
+        ".subckt half in out\nx1 in out core\n.ends\n\
+         .subckt core in out\nr1 in out 1k\nr2 out 0 1k\n.ends\n",
+    )
+    .expect("the model file is written");
+
+    let mut e = Engineer::new_project("helper-name");
+    let library = e.add_model_file(&file).expect("the model file is added");
+    e.schematic_cell("core");
+    for (name, value, x, nets) in [
+        ("R1", "1k", 360, ["in", "out"]),
+        ("R2", "2k", 560, ["out", "0"]),
+    ] {
+        let pins = e.place(
+            "resistor",
+            "Resistor",
+            (x, 220),
+            &[("Name", name), ("Resistance, Ω", value)],
+        );
+        e.connect(&pins, &nets);
+    }
+    e.pins("in", "Input", &[(100, 400)]);
+    e.pins("out", "Output", &[(250, 400)]);
+    e.symbol_from_schematic("core");
+    placed_between_six_volts_and_b(&mut e, library, &[], "half");
+    e.top_sheet();
+    let pins = e.place("core", "core", (500, 300), &[("Name", "x2")]);
+    let nets = pins
+        .iter()
+        .map(|(pin, _)| if pin == "in" { "a" } else { "c" })
+        .collect::<Vec<_>>();
+    e.connect(&pins, &nets);
+    e.plan_measurement("vc", ".meas tran vc find v(c) at=10u");
+
+    let vb = measured(&mut e, "vb");
+    assert!((vb - 3.0).abs() < 1e-6, "the file's part gives {vb} V");
+    let vc = measured(&mut e, "vc");
+    assert!((vc - 4.0).abs() < 1e-6, "the drawn cell gives {vc} V");
+}
+
 /// A vendor's op-amp, added to the project with Add model file on the
 /// toolbar, placed from its row on Models and wired as a follower, settles
 /// at its input.

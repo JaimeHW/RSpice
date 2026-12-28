@@ -648,6 +648,10 @@ enum SourceFileAnswer {
         table: StoredDataFile,
         answer: Option<bool>,
     },
+    SubcircuitsIn {
+        path: String,
+        answer: std::collections::BTreeSet<String>,
+    },
 }
 
 impl SourceFileAnswer {
@@ -682,6 +686,10 @@ impl SourceFileAnswer {
                 table: table.clone(),
                 answer: host.named_file_matches(path, table),
             },
+            Self::SubcircuitsIn { path, .. } => Self::SubcircuitsIn {
+                path: path.clone(),
+                answer: host.subcircuits_in(path),
+            },
         }
     }
 
@@ -690,7 +698,8 @@ impl SourceFileAnswer {
             Self::Route { stored, .. } => stored,
             Self::IsFile { path, .. }
             | Self::EngineRefusal { path, .. }
-            | Self::NamedFileMatches { path, .. } => path,
+            | Self::NamedFileMatches { path, .. }
+            | Self::SubcircuitsIn { path, .. } => path,
         }
     }
 }
@@ -744,6 +753,15 @@ impl NetlistSourceHost for RecordingSourceFiles {
         self.record(SourceFileAnswer::EngineRefusal {
             path: path.to_owned(),
             wav_channel,
+            answer: answer.clone(),
+        });
+        answer
+    }
+
+    fn subcircuits_in(&self, path: &str) -> std::collections::BTreeSet<String> {
+        let answer = crate::simulation::table_route::SourceFiles.subcircuits_in(path);
+        self.record(SourceFileAnswer::SubcircuitsIn {
+            path: path.to_owned(),
             answer: answer.clone(),
         });
         answer

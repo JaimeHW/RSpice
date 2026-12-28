@@ -16,6 +16,7 @@ impl<'a> NetlistGenerator<'a> {
             self.schematic,
             self.cell_view.as_ref(),
             &self.hierarchy_path,
+            self.source_data,
         ));
         self.record_defects(index.defects().to_vec());
         self.emission_map = index.emission_map().clone();

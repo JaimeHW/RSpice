@@ -24,9 +24,9 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::diagnostics::display_source_path;
-use std::collections::HashMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -64,6 +64,9 @@ impl NetlistSourceHost for SourceFiles {
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         named_file_matches(path, table)
     }
+    fn subcircuits_in(&self, path: &str) -> BTreeSet<String> {
+        rspice_simulation::netlist_gen::included_subcircuits(path)
+    }
     fn reads_named_files(&self) -> bool {
         true
     }
@@ -87,6 +90,9 @@ impl NetlistSourceHost for SourceFiles {
     }
     fn named_file_matches(&self, path: &str, table: &StoredDataFile) -> Option<bool> {
         KeptTables.named_file_matches(path, table)
+    }
+    fn subcircuits_in(&self, path: &str) -> BTreeSet<String> {
+        KeptTables.subcircuits_in(path)
     }
     fn reads_named_files(&self) -> bool {
         KeptTables.reads_named_files()
@@ -133,6 +139,10 @@ impl NetlistSourceHost for KeptTables {
     /// There is no named file to disagree with the stored bytes.
     fn named_file_matches(&self, _: &str, _: &StoredDataFile) -> Option<bool> {
         None
+    }
+    /// A browser reads no file a line names; preparation refuses the line.
+    fn subcircuits_in(&self, _: &str) -> BTreeSet<String> {
+        BTreeSet::new()
     }
     /// The stored copy is the only table there is, so a run is not told it
     /// read one.

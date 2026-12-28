@@ -68,6 +68,9 @@ impl NetlistSourceHost for NoSchematicFiles {
     ) -> Option<bool> {
         panic!("a manual deck asked for a retained-file comparison")
     }
+    fn subcircuits_in(&self, _: &str) -> std::collections::BTreeSet<String> {
+        panic!("a manual deck asked for the subcircuits of a schematic's file")
+    }
     fn reads_named_files(&self) -> bool {
         true
     }
