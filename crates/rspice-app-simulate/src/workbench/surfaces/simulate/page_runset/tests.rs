@@ -932,11 +932,7 @@ fn a_trial_corner_warns_once_the_circuit_differs_from_its_runs() {
     let warning = "The circuit has changed since Run 3, so this corner may not reproduce trial 8.";
     let words = painted_words(&mut harness);
     let of = format!("8 of {}", MonteCarloSetup::default().last_trial());
-    for said in [
-        "Monte Carlo trial",
-        "Monte Carlo trial 8 of Run 3",
-        of.as_str(),
-    ] {
+    for said in ["Monte Carlo run", "Run 3", "Trial", of.as_str()] {
         assert!(words.iter().any(|word| word == said), "{said}: {words:?}");
     }
     assert!(!words.iter().any(|word| word == warning));

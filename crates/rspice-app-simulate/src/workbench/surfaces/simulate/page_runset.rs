@@ -105,7 +105,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .chain(warnings.map(|warning| warning.message.as_str()))
             .collect();
         table_notes(ui, &notes);
-        axes::trial_facts(ui, cx, design);
+        axes::trial_warnings(ui, &cx.model.sim_setup.run_set, design);
         points::show(ui, cx, &frame);
     });
 }
