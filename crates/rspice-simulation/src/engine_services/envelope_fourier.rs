@@ -26,12 +26,6 @@ pub use initialization::EnvelopeShootingIntegration;
 use rspice_core::engine::Engine;
 use trajectory::EnvelopeTrajectory;
 
-/// Conservative upper bound for dense least-squares work performed by one
-/// projection extraction. The estimate deliberately over-counts elimination so
-/// extreme tone lists fail before transient execution or allocation can
-/// monopolize a desktop or browser process.
-const MAX_ENVELOPE_PROJECTION_WORK: usize = 100_000_000;
-
 /// Configuration for envelope analysis.
 #[derive(Debug, Clone)]
 pub struct EnvelopeRunConfig {
@@ -199,23 +193,27 @@ pub fn run_envelope_analysis_with_context(
                 config.stop_time,
                 config.envelope_step.unwrap_or(step_time),
             )?,
-            // Exact event enumeration is resource-bounded separately. A single
-            // point still exercises the dense matrix/cubic tone-count guard here.
+            // Exact event enumeration is resource-bounded separately.
             EnvelopeAdaptiveMode::EventAlignedOnly => 1,
         }
     };
-    validate_projection_workload(
+    ensure_projection_workspace(
         estimated_transient_points,
-        estimated_output_points,
         carrier_tones.len(),
-        1,
         context.limits,
     )?;
-    Engine::new(context.engine_config(&parsed))
+    let engine = Engine::new(context.engine_config(&parsed));
+    engine
         .validate_transient_source_names_with_abort(&parsed, &config.modulation_sources, abort)
         .map_err(|error| {
             ServiceRunError::from_core("it could not check its modulation sources", error)
         })?;
+    ensure_envelope_fits(
+        estimated_output_points,
+        saved_signal_count(&engine, &parsed, abort)?,
+        carrier_tones.len(),
+        context.limits,
+    )?;
 
     let integration_netlist = if parsed.options.output_interval_schedule.is_some()
         || !parsed.options.output_time_points.is_empty()
@@ -268,13 +266,10 @@ pub fn run_envelope_analysis_with_context(
         Some(times) => times,
         None => envelope_output_times(&parsed, &transient.time, config, step_time, context)?,
     };
-    validate_projection_workload(
-        transient.time.len(),
-        requested_output_time.len(),
-        carrier_tones.len(),
-        transient.signals.len(),
-        context.limits,
-    )?;
+    ensure_projection_workspace(transient.time.len(), carrier_tones.len(), context.limits)?;
+    // The solve is over; projecting a long carrier transient of many signals
+    // takes long enough to be named.
+    abort.observe_phase(rspice_core::EnginePhase::Finishing);
     let output_time = centered_projection_output_times(
         &requested_output_time,
         transient.time[0],
@@ -367,6 +362,69 @@ fn ensure_envelope_limit(
     } else {
         Ok(())
     }
+}
+
+/// How many signals of `netlist` a transient keeps for the envelope to be
+/// taken of: those its save list selects, or every net voltage and branch
+/// current where it selects none.
+fn saved_signal_count(
+    engine: &Engine,
+    netlist: &rspice_core::Netlist,
+    abort: &dyn AbortSignal,
+) -> ServiceRunResult<usize> {
+    let circuit = engine
+        .build_circuit_with_abort(netlist, abort)
+        .map_err(|error| ServiceRunError::from_core("it could not build its circuit", error))?;
+    let saves = &netlist.saves;
+    let nets = circuit.node_names_sorted();
+    let branches = circuit.branch_names_sorted();
+    if saves.keeps_everything() {
+        return Ok(nets.len() + branches.len());
+    }
+    let nets = nets
+        .iter()
+        .filter(|name| saves.retains_voltage_operand(name))
+        .count();
+    let branches = branches
+        .iter()
+        .filter(|name| saves.selects(&format!("I({name})")))
+        .count();
+    Ok(nets + branches)
+}
+
+/// Refuse an envelope of `points` times that would hold more values than
+/// `limits` admit, before the transient it is taken of is solved, naming the
+/// settings that make it smaller.
+fn ensure_envelope_fits(
+    points: usize,
+    signals: usize,
+    tones: usize,
+    limits: ResourceLimits,
+) -> ServiceRunResult<()> {
+    let values = envelope_retained_value_count(points, signals.saturating_mul(tones))?;
+    if values <= limits.max_result_values {
+        return Ok(());
+    }
+    let grouped = |count: usize| {
+        let digits = count.to_string();
+        let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+        for (index, digit) in digits.chars().enumerate() {
+            if index > 0 && (digits.len() - index).is_multiple_of(3) {
+                text.push(',');
+            }
+            text.push(digit);
+        }
+        text
+    };
+    Err(ServiceRunError::Failure(format!(
+        "The envelope of {} saved signal{} at {} times would hold {} values, and at most {} fit \
+         here. Set an earlier stop time, a longer step or fewer harmonics, or save fewer signals",
+        grouped(signals),
+        if signals == 1 { "" } else { "s" },
+        grouped(points),
+        grouped(values),
+        grouped(limits.max_result_values),
+    )))
 }
 
 fn envelope_retained_value_count(
@@ -689,13 +747,7 @@ fn compute_carrier_envelopes_with_context(
         .len()
         .checked_add(current.map_or(0, |trace| trace.points().len().saturating_add(1)))
         .ok_or_else(|| ServiceRunError::Failure("Envelope observation count overflowed".into()))?;
-    validate_projection_workload(
-        observed_points,
-        output_time.len(),
-        carrier_frequencies.len(),
-        1,
-        context.limits,
-    )?;
+    ensure_projection_workspace(observed_points, carrier_frequencies.len(), context.limits)?;
     let projection_window = carrier_projection_window(carrier_frequencies, abort)?;
     let span_tolerance = 128.0
         * Value::EPSILON
@@ -902,11 +954,12 @@ fn centered_projection_output_times(
     Ok(centered)
 }
 
-fn validate_projection_workload(
+/// Refuse a projection whose working arrays would hold more values than
+/// `limits` admit. How long it takes is no reason to refuse it: it answers a
+/// Stop at every output time.
+fn ensure_projection_workspace(
     sample_count: usize,
-    output_count: usize,
     carrier_count: usize,
-    signal_count: usize,
     limits: ResourceLimits,
 ) -> ServiceRunResult<()> {
     let basis_count = carrier_count
@@ -930,26 +983,7 @@ fn validate_projection_workload(
         ResourceKind::ResultValues,
         prefix_values,
         limits.max_result_values,
-    )?;
-    let prefix_work = prefix_values.checked_mul(signal_count).ok_or_else(|| {
-        ServiceRunError::Failure("Envelope projection work estimate overflowed".to_string())
-    })?;
-    let solve_work = matrix_values
-        .checked_mul(basis_count)
-        .and_then(|work| work.checked_mul(output_count.max(1)))
-        .and_then(|work| work.checked_mul(signal_count))
-        .ok_or_else(|| {
-            ServiceRunError::Failure("Envelope projection work estimate overflowed".to_string())
-        })?;
-    let estimated_work = prefix_work.checked_add(solve_work).ok_or_else(|| {
-        ServiceRunError::Failure("Envelope projection work estimate overflowed".to_string())
-    })?;
-    if estimated_work > MAX_ENVELOPE_PROJECTION_WORK {
-        return Err(ServiceRunError::Failure(format!(
-            "Envelope projection requires an estimated {estimated_work} dense operations, exceeding the workload limit {MAX_ENVELOPE_PROJECTION_WORK}; reduce carrier tones or retained output points"
-        )));
-    }
-    Ok(())
+    )
 }
 
 fn carrier_projection_basis(tone_count: usize) -> Vec<EnvelopeProjectionBasis> {
@@ -1669,19 +1703,60 @@ mod tests {
     }
 
     #[test]
-    fn projection_workload_rejects_excessive_dense_work_before_allocation() {
-        let error = validate_projection_workload(2, 10_000, 64, 1, ResourceLimits::default())
-            .expect_err("excessive cubic work must fail closed");
-        assert!(error.to_string().contains("dense operations"));
-    }
+    fn an_envelope_that_does_not_fit_is_refused_before_it_is_solved() {
+        // The form's own values: 10 ms of a 1 MHz carrier at 144 steps a
+        // cycle, of two nets and a source.
+        let points = estimated_schedule_points(10e-3, 1e-6 / 144.0).expect("the points count");
+        ensure_envelope_fits(points, 3, 1, ResourceLimits::default())
+            .expect("the form's own values fit in a browser");
 
-    #[test]
-    fn projection_workload_accounts_for_every_extracted_signal() {
-        validate_projection_workload(2, 100_000, 2, 1, ResourceLimits::default())
-            .expect("one small-basis signal remains within the projection workload budget");
-        let error = validate_projection_workload(2, 100_000, 2, 9, ResourceLimits::default())
-            .expect_err("the same projection across nine signals must include all work");
-        assert!(error.to_string().contains("dense operations"));
+        let netlist = "two nets and a source
+V1 in 0 SIN(0 1 1meg)
+R1 in out 1k
+C1 out 0 1n
+.end
+";
+        let config = EnvelopeRunConfig {
+            multirate: None,
+            initialization: EnvelopeInitializationConfig::default(),
+            fundamental_freq: 1e6,
+            additional_carrier_tones: Vec::new(),
+            stop_time: 10e-3,
+            num_harmonics: 9,
+            envelope_step: Some(1e-6),
+            modulation_sources: vec!["V1".to_owned()],
+            initial_periodic_solve: EnvelopeInitialPeriodicSolve::TransientSpectralEstimate,
+            adaptive_mode: EnvelopeAdaptiveMode::Enabled,
+            extraction_path: EnvelopeExtractionPath::Projection,
+        };
+        let refusal = |netlist: &str, most: usize| {
+            let mut limits = ResourceLimits::default();
+            limits.max_result_values = most;
+            run_envelope_analysis_with_context(
+                netlist,
+                &config,
+                ServiceContext {
+                    source_path: None,
+                    limits,
+                    abort: &NoAbort,
+                    hdl: None,
+                },
+            )
+            .expect_err("it does not fit")
+            .to_string()
+        };
+        let whole = refusal(netlist, 10_000_000);
+        assert!(
+            whole.contains("The envelope of 3 saved signals at 1,440,0")
+                && whole.contains("at most 10,000,000 fit here"),
+            "{whole}"
+        );
+        // A save list decides how many signals there are.
+        let saved = refusal(&netlist.replace(".end", ".save V(out)\n.end"), 5_000_000);
+        assert!(
+            saved.contains("The envelope of 1 saved signal at"),
+            "{saved}"
+        );
     }
 
     #[test]
