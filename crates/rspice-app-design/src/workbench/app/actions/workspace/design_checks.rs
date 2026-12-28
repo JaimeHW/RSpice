@@ -35,7 +35,7 @@ pub(crate) fn check_cellview(model: &mut Model, wb: &mut WorkbenchSession, facts
     report(model, wb, "Cellview checks", checked);
     match layout {
         Some((false, Ok(n))) if n > 0 => wb.prompt_warning(format!(
-            "Layout overlaps on this sheet · {n} · See Problems"
+            "Layout warnings on this sheet · {n} · See Problems"
         )),
         Some((_, Err(reason))) => wb.prompt_warning(format!("Could not check layout · {reason}")),
         _ => {}
@@ -57,9 +57,23 @@ fn check_layout(model: &mut Model, facts: SlotFacts) -> Result<usize, String> {
     let context = model.frame_symbol_context();
     let view = model_design_view(model);
     let visible = view.visibility_test();
-    let findings = layout_conflicts(LabelGround::of(view.document, &|id| !visible(id)), |part| {
-        context.resolved_symbol(part)
-    });
+    let findings = layout_conflicts(
+        LabelGround::of(view.document, &|id| !visible(id)),
+        |part| context.resolved_symbol(part),
+        |part| {
+            use rspice_design::symbol::generated::{GENERATED_SYMBOL_VIEW, is_generated_symbol};
+            part.library_cell
+                .as_ref()
+                .and_then(|binding| {
+                    model
+                        .library_manager
+                        .get_library(&binding.library)?
+                        .get_cell(&binding.cell)
+                })
+                .and_then(|cell| cell.get_view(GENERATED_SYMBOL_VIEW))
+                .is_some_and(is_generated_symbol)
+        },
+    );
     let count = findings.len();
     if count == 0 {
         model.withdraw_diagnostics(&inputs);

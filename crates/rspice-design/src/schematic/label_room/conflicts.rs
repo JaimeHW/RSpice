@@ -2,7 +2,8 @@
 //! names. No canvas frames, topology edits or simulation passes run these.
 
 use super::*;
-use crate::schematic::label_layout::{SMALL_TEXT_WORLD, bus_declaration_placement, text_box};
+
+mod blocks;
 
 /// One place the reader can visit to repair the drawing.
 #[derive(Debug)]
@@ -20,6 +21,7 @@ pub struct LayoutConflict {
 pub fn layout_conflicts<'s>(
     ground: LabelGround<'_>,
     symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+    generated: impl Fn(&Component) -> bool,
 ) -> Vec<LayoutConflict> {
     let all = LayoutRect {
         min: LayoutPoint::new(f32::NEG_INFINITY, f32::NEG_INFINITY),
@@ -27,13 +29,14 @@ pub fn layout_conflicts<'s>(
     };
     let sheet = SheetInk::of(ground, symbol, all);
     let mut findings = Vec::new();
+    let blocks = sheet.check_blocks(generated, &mut findings);
     for name in sheet.names() {
         let label = name.label;
         if !is_offered_sides(label) {
             continue;
         }
         for area in ink::net_label_boxes(label) {
-            if let Some((code, message)) = sheet.text_collision(label.id, area) {
+            if let Some((code, message)) = sheet.text_collision(label.id, area, &blocks) {
                 findings.push(LayoutConflict {
                     id: label.id,
                     name: label.name.clone(),
@@ -47,18 +50,16 @@ pub fn layout_conflicts<'s>(
         }
     }
     for bus in ground.buses.iter().filter(|bus| !(ground.hidden)(bus.id)) {
-        let Some(placed) = bus_declaration_placement(bus) else {
+        let Some(area) = ink::bus_title(bus) else {
             continue;
         };
         let Some(declaration) = &bus.declaration else {
             continue;
         };
-        let name = declaration.to_string();
-        let area = text_box(placed, &name, SMALL_TEXT_WORLD);
-        if sheet.text_collision(bus.id, area).is_some() {
+        if sheet.text_collision(bus.id, area, &blocks).is_some() {
             findings.push(LayoutConflict {
                 id: bus.id,
-                name,
+                name: declaration.to_string(),
                 at: Point::new(
                     area.center().x.round() as i32,
                     area.center().y.round() as i32,
@@ -76,7 +77,12 @@ impl<'s, S> SheetInk<'_, S>
 where
     S: Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
 {
-    fn text_collision(&self, id: u64, area: LayoutRect) -> Option<(&'static str, &'static str)> {
+    fn text_collision(
+        &self,
+        id: u64,
+        area: LayoutRect,
+        blocks: &FastMap<u64, LayoutRect>,
+    ) -> Option<(&'static str, &'static str)> {
         self.near(area).into_iter().find_map(|index| {
             let index = index as usize;
             if let Some(object) = self.objects.get(index) {
@@ -84,7 +90,11 @@ where
                     return None;
                 }
                 let ink = object.ink.get_or_init(|| self.ink_of(object.drawn));
-                if !ink.iter().any(|item| item.meets(area)) {
+                if !ink.iter().any(|item| item.meets(area))
+                    && !blocks
+                        .get(&object.id)
+                        .is_some_and(|&body| ink::overlaps(body, area))
+                {
                     return None;
                 }
                 Some(match object.drawn {
@@ -130,10 +140,12 @@ mod tests {
             ],
             ..Default::default()
         };
-        let findings = layout_conflicts(LabelGround::of(&doc, &|_| false), |_| None);
+        let findings = layout_conflicts(LabelGround::of(&doc, &|_| false), |_| None, |_| false);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].code, "LAYOUT-LABEL-WIRE");
         assert_eq!(findings[0].at, Point::origin());
-        assert!(layout_conflicts(LabelGround::of(&doc, &|id| id == 3), |_| None).is_empty());
+        assert!(
+            layout_conflicts(LabelGround::of(&doc, &|id| id == 3), |_| None, |_| false).is_empty()
+        );
     }
 }
