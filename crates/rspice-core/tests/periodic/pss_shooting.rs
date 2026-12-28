@@ -862,6 +862,50 @@ fn rounded_periods_preserve_and_qualify_adjacent_source_clocks() {
     }
 }
 
+/// A fired switch holds its gate drive on the mains, so the capacitor's
+/// companion conductance and the switch's stand beside the 50 nS that hold the
+/// same nodes while it blocks. The orbit is a divider at every instant.
+#[test]
+fn a_gate_that_floats_on_a_mains_switch_has_a_periodic_orbit() {
+    let deck = Netlist::parse(
+        "mains switch\nV1 in 0 SIN(0 155 50)\nB1 in m I={V(in,m)*(50n+1.6*V(s))}\n\
+         V2 gg m PULSE(0 5 3m 10u 10u 200u 20m)\nRg gg g 1k\nCG g m 0.25n\n\
+         A1 g m 0 0 0 0 s 0 SCHMITT VT=.8 VH=.5m TRISE=10n TFALL=10n\n\
+         Rs s 0 1Meg\nR1 m 0 2\n.end\n",
+    )
+    .unwrap();
+    let pss = Engine::default()
+        .run_pss(&deck, PssConfig::new(50.0))
+        .unwrap();
+    let node = |name: &str| {
+        (pss.result.node_names.iter())
+            .position(|node| node.eq_ignore_ascii_case(name))
+            .unwrap()
+    };
+    let (input, output) = (node("in"), node("m"));
+    let mut fired = 0;
+    for (index, &time) in pss.result.time.iter().enumerate() {
+        // The gate follows its drive with 0.25 us, and the drive ends its
+        // edges at 3.01 ms and 3.22 ms.
+        let conductance = if (3.015e-3..3.21e-3).contains(&time) {
+            fired += 1;
+            1.6 + 50e-9
+        } else if !(3e-3..3.225e-3).contains(&time) {
+            50e-9
+        } else {
+            continue;
+        };
+        let expected = pss.result.waveforms[input].values[index] * 2.0 * conductance
+            / (1.0 + 2.0 * conductance);
+        let actual = pss.result.waveforms[output].values[index];
+        assert!(
+            (actual - expected).abs() <= 1e-3 * expected.abs() + 1e-6,
+            "t={time:e}: {actual:e} V, expected {expected:e} V"
+        );
+    }
+    assert!(fired > 0);
+}
+
 #[test]
 fn unresolvable_source_intervals_cannot_pass_by_sharing_the_same_mesh() {
     let interval = 0.5_f64.next_up() - 0.5;
