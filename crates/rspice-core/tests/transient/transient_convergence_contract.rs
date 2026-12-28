@@ -941,6 +941,58 @@ fn check_pwl_windows(drive: &str, predicate: &str, stop: f64, starts: &[f64]) {
 }
 
 #[test]
+fn pwl_step_functions_keep_narrow_windows_on_both_slopes() {
+    for gate in [
+        "u(V(p)-.5001)-u(V(p)-.5005)",
+        "(sgn(V(p)-.5001)-sgn(V(p)-.5005))/2",
+        "gt0(V(p)-.5001)-ge0(V(p)-.5005)",
+        // The 1e-12 expression tolerance moves these edges by 1 mV.
+        "stp(1n*(V(p)-.4991))-stp(1n*(V(p)-.4995))",
+        "eq0(5n*(V(p)-.5003))",
+    ] {
+        check_pwl_windows(
+            "Vp p 0 PWL(0 0 1m 1 2m 0) R=0",
+            gate,
+            4e-3,
+            &[500.1e-6, 1499.5e-6, 2500.1e-6, 3499.5e-6],
+        );
+    }
+}
+
+#[test]
+fn pwl_voltage_driven_tables_and_clamps_keep_the_triangle_charge() {
+    // V(p)-V(ref) crosses zero at 501.378 us with a slope of 1 V/ms.
+    // The 1 mA triangle is only 200 ns wide, well inside one proposed step.
+    for pulse in [
+        "table(V(p),0,0,V(ref)-100u,0,V(ref),1,V(ref)+100u,0,1.2,0)",
+        "pwl(V(p,ref),-1,0,-100u,0,0,1,100u,0,1,0)",
+        "limit(1e4*V(p,ref)+1,0,1)-u2(1e4*V(p,ref))",
+    ] {
+        let net = Netlist::parse(&format!(
+            "* triangle\nVp p 0 PWL(0 0 1m 1.2)\nVref ref 0 PWL(0 .501378 1m .701378)\n\
+             B1 0 out I=1m*({pulse})\nR1 out 0 1G\nC1 out 0 1n\n.tran 0 1m\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default()
+            .run_tran(&net, 1e-3, 1e-3 / 1024.)
+            .unwrap();
+        for knot in [501.278e-6, 501.378e-6, 501.478e-6] {
+            assert!(
+                result.time.iter().any(|t| (t - knot).abs() < 1e-15),
+                "{pulse}: {knot}"
+            );
+        }
+        let last = result
+            .try_voltage_waveform_named("out")
+            .unwrap()
+            .last()
+            .unwrap();
+        let expected = 0.1 * (-498.622e-6_f64).exp();
+        assert!((last - expected).abs() < 5e-5, "{pulse}: {last} V");
+    }
+}
+
+#[test]
 fn magnitude_windows_keep_both_crossings_of_the_control() {
     // A 100 ns window is shorter than the default step ceiling. Both
     // ends of a trial can be outside it even on a strictly linear ramp.

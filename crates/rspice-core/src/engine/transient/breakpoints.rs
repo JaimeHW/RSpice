@@ -1541,7 +1541,10 @@ impl Engine {
                     )?;
                 }
             }
-            levels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            // On a rising ramp >= changes before > at the same level.
+            // Visit crossings in time order so a merged pair retains the
+            // incoming value, even for u(x) and sgn(x) with a distinct zero.
+            levels.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)));
             levels.dedup();
             let voltage = |time, side| {
                 terms
@@ -1586,10 +1589,10 @@ impl Engine {
                         continue;
                     }
                     let first = levels.partition_point(|&(v, _)| v < lo.min(hi));
-                    for &(level, inclusive) in &levels[first..] {
-                        if level > lo.max(hi) {
-                            break;
-                        }
+                    let rest = &levels[first..];
+                    let count = rest.partition_point(|&(v, _)| v <= lo.max(hi));
+                    for i in 0..count {
+                        let (level, inclusive) = rest[if lo < hi { i } else { count - i - 1 }];
                         let high = |v| v > level || (inclusive && v == level);
                         if high(lo) == high(hi) {
                             continue;

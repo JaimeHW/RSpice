@@ -584,8 +584,8 @@ impl BehavioralSources {
         });
     }
 
-    /// Visit each affine voltage comparison, including those under an inactive
-    /// IF. The sum of the weighted zero-based voltage inputs is compared to
+    /// Visit each affine voltage comparison or knot, including those under
+    /// an inactive IF. The sum of the weighted voltage inputs is compared to
     /// the level. The flag says whether equality belongs on the high side.
     /// The circuit determines which of these voltages are known before Newton.
     #[doc(hidden)]
@@ -697,8 +697,54 @@ impl BehavioralSources {
                     visit(right, test);
                 }
                 Expr::Unary { operand, .. } => visit(operand, test),
-                Expr::LookupTable { input, .. } => visit(input, test),
-                Expr::Function { args, .. } => {
+                Expr::LookupTable { input, table } => {
+                    if let LookupInterpolation::Smoothed(law) = &table.interpolation {
+                        for &knot in law.breakpoints() {
+                            test(BinaryOp::Ge, input, &Expr::Const(knot));
+                        }
+                    } else if table.transient_breakpoints {
+                        for &(knot, _) in table.points.iter() {
+                            test(BinaryOp::Ge, input, &Expr::Const(knot));
+                        }
+                    }
+                    visit(input, test);
+                }
+                Expr::Function { func, args } => {
+                    // These functions compare their inputs even when no
+                    // explicit comparison appears in the expression.
+                    let zero = &Expr::Const(0.0);
+                    match (func, args.as_slice()) {
+                        (Function::Gt0 | Function::Le0 | Function::Uramp, [x]) => {
+                            test(BinaryOp::Gt, x, zero);
+                        }
+                        (Function::Ge0 | Function::Lt0, [x]) => test(BinaryOp::Ge, x, zero),
+                        (Function::Stp, [x]) => {
+                            test(BinaryOp::Gt, x, &Expr::Const(EXPR_ZERO_TOLERANCE));
+                        }
+                        (Function::Eq0 | Function::Ne0, [x]) => test(BinaryOp::Eq, x, zero),
+                        (Function::Sign | Function::Ustep, [x])
+                        | (Function::HspiceSign, [_, x]) => {
+                            // Equality is a third value. Bracket both
+                            // entering and leaving a plateau at zero.
+                            test(BinaryOp::Ge, x, zero);
+                            test(BinaryOp::Gt, x, zero);
+                        }
+                        (Function::U2, [x]) => {
+                            test(BinaryOp::Ge, x, zero);
+                            test(BinaryOp::Ge, x, &Expr::Const(1.0));
+                        }
+                        (Function::Limit, [x, lo, hi]) => {
+                            test(BinaryOp::Ge, x, lo);
+                            test(BinaryOp::Ge, x, hi);
+                        }
+                        (Function::Min | Function::Max, [a, b]) => test(BinaryOp::Ge, a, b),
+                        (Function::Pwl | Function::Table, [x, points @ ..]) => {
+                            for pair in points.chunks_exact(2) {
+                                test(BinaryOp::Ge, x, &pair[0]);
+                            }
+                        }
+                        _ => {}
+                    }
                     for arg in args {
                         visit(arg, test);
                     }
