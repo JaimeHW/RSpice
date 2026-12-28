@@ -120,15 +120,16 @@ impl SchematicIdentity {
 
     pub fn commit_array(&mut self, document: &SchematicDocument, next_id: u64) {
         self.next_id = next_id;
+        self.count_reference_names(document);
+    }
+
+    /// Count the number of every part's name in `document` as used, so none
+    /// is given again while some of the parts are out of reach.
+    pub fn count_reference_names(&mut self, document: &SchematicDocument) {
         for component in &document.components {
             let prefix = component.kind.spice_prefix();
-            if let Some(number) = component
-                .name
-                .strip_prefix(prefix)
-                .and_then(|suffix| suffix.parse::<u32>().ok())
-            {
-                let counter = self.component_counters.entry(prefix).or_insert(0);
-                *counter = (*counter).max(number);
+            if let Some(number) = reference_number(&component.name, prefix) {
+                self.record_component_number(prefix, number);
             }
         }
     }

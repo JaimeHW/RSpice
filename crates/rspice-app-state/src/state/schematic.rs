@@ -99,8 +99,9 @@ pub use generated_veriloga_catalog::{
 };
 pub use hierarchy::SheetMoveConnectivityPlan;
 pub use hierarchy::{
-    HierarchyExtractionPlan, HierarchyExtractionTerminal, HierarchyNetConnectivity,
-    hierarchy_terminal_direction, terminal_signal,
+    HierarchyExtractionCandidate, HierarchyExtractionError, HierarchyExtractionPlan,
+    HierarchyExtractionTerminal, HierarchyNetConnectivity, hierarchy_terminal_direction,
+    terminal_signal,
 };
 pub use net_highlight::NetHighlightState;
 #[cfg(any(test, feature = "test-support"))]

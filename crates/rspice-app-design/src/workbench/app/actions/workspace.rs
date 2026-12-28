@@ -492,9 +492,11 @@ pub(crate) fn rebuild_active_connections_from_symbols(model: &mut Model) {
             })
             .collect::<Vec<_>>()
     };
+    let sheets =
+        model.sheet_membership(&model.workspace.content.active_schematic_reference().key());
     model
         .schematic
-        .rebuild_connections_from_terminals(&terminals);
+        .rebuild_connections_from_terminals(&terminals, &sheets);
 }
 
 /// Take up the active view's schematic from the workspace's working copy,

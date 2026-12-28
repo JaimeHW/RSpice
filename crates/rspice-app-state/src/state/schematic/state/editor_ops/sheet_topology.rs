@@ -7,7 +7,7 @@
 //! [`ActiveSheetTopology`], and the only way to hold one is inside
 //! [`SchematicState::with_active_wire_topology`], with the other sheets'
 //! conductors already out of reach.
-use crate::state::SchematicState;
+use crate::state::{HierarchyExtractionCandidate, SchematicState};
 
 /// Proof that the cell view's other sheets are out of reach.
 ///
@@ -28,6 +28,30 @@ impl SchematicState {
         let result = operation(self, &ActiveSheetTopology(()));
         hidden.restore(&mut self.design);
         result
+    }
+
+    /// A copy of the drawing with the objects `hidden` names taken out.
+    pub(crate) fn copy_without(&self, hidden: impl Fn(u64) -> bool) -> SchematicState {
+        let mut copy = self.clone();
+        // What was taken out of the copy is never put back.
+        let _ = copy.design.take_hidden_wire_topology(hidden);
+        copy
+    }
+
+    /// Cut a cell out of the drawing with the objects `hidden` names out of
+    /// reach. They stand in the parent as they were, and none of their names
+    /// is given to the instance.
+    pub(crate) fn cut_apart<E>(
+        &self,
+        hidden: impl Fn(u64) -> bool,
+        cut: impl FnOnce(&SchematicState) -> Result<HierarchyExtractionCandidate, E>,
+    ) -> Result<HierarchyExtractionCandidate, E> {
+        let mut source = self.clone();
+        source.design.count_reference_names();
+        let hidden = source.design.take_hidden_wire_topology(hidden);
+        let mut candidate = cut(&source)?;
+        hidden.restore(&mut candidate.parent.design);
+        Ok(candidate)
     }
 
     /// A document with one sheet hides nothing; tests build those.

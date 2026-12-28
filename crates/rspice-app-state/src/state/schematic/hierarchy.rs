@@ -33,7 +33,7 @@ impl HierarchyExtractionCandidate {
     pub fn validate_connectivity(
         &self,
         plan: &HierarchyExtractionPlan,
-        parent_point_to_net: &HashMap<Point, String>,
+        parent: &HierarchyNetConnectivity,
         child_point_to_net: &HashMap<Point, String>,
     ) -> Result<(), HierarchyExtractionError> {
         hierarchy_edit::validate_candidate_connectivity(
@@ -41,7 +41,7 @@ impl HierarchyExtractionCandidate {
             &self.instance_pins,
             plan,
             self.child_step,
-            parent_point_to_net,
+            parent,
             child_point_to_net,
         )
     }
@@ -79,6 +79,7 @@ mod tests {
         HierarchyNetConnectivity {
             point_to_net: result.point_to_net,
             net_segments: result.net_segments,
+            elsewhere: HashMap::new(),
         }
     }
 
@@ -270,10 +271,10 @@ mod tests {
             })
         );
 
-        let parent = generate_netlist(&candidate.parent);
+        let parent = connectivity(&candidate.parent);
         let child = generate_netlist(&candidate.child);
         candidate
-            .validate_connectivity(&plan, &parent.point_to_net, &child.point_to_net)
+            .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("electrical partition remains exact");
     }
 
@@ -319,10 +320,10 @@ mod tests {
         );
         assert!(candidate.child.interface_ports().is_empty());
 
-        let parent = generate_netlist(&candidate.parent);
+        let parent = connectivity(&candidate.parent);
         let child = generate_netlist(&candidate.child);
         candidate
-            .validate_connectivity(&plan, &parent.point_to_net, &child.point_to_net)
+            .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("closed topology remains exact");
     }
 
@@ -364,10 +365,10 @@ mod tests {
                 .iter()
                 .any(|component| component.kind == ComponentType::Ground)
         );
-        let parent = generate_netlist(&candidate.parent);
+        let parent = connectivity(&candidate.parent);
         let child = generate_netlist(&candidate.child);
         candidate
-            .validate_connectivity(&plan, &parent.point_to_net, &child.point_to_net)
+            .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("global node zero remains exact");
     }
 
@@ -544,10 +545,10 @@ mod tests {
                 .count(),
             2
         );
-        let parent = generate_netlist(&candidate.parent);
+        let parent = connectivity(&candidate.parent);
         let child = generate_netlist(&candidate.child);
         candidate
-            .validate_connectivity(&plan, &parent.point_to_net, &child.point_to_net)
+            .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("repeated labels retain the exact logical connection");
     }
 
@@ -580,10 +581,10 @@ mod tests {
                 |_| Point::origin(),
             )
             .expect("the exact pin contact is a valid route endpoint");
-        let parent = generate_netlist(&candidate.parent);
+        let parent = connectivity(&candidate.parent);
         let child = generate_netlist(&candidate.child);
         candidate
-            .validate_connectivity(&plan, &parent.point_to_net, &child.point_to_net)
+            .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("direct pin boundary remains connected");
     }
 
@@ -631,10 +632,10 @@ mod tests {
                 .iter()
                 .any(|wire| { wire.points == [Point::new(20, 0), Point::new(80, 0)] })
         );
-        let parent = generate_netlist(&candidate.parent);
+        let parent = connectivity(&candidate.parent);
         let child = generate_netlist(&candidate.child);
         candidate
-            .validate_connectivity(&plan, &parent.point_to_net, &child.point_to_net)
+            .validate_connectivity(&plan, &parent, &child.point_to_net)
             .expect("boundary extraction retains the electrical contract");
     }
 

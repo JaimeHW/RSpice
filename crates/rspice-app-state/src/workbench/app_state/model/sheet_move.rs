@@ -7,19 +7,22 @@
 //! netlist joins them by. A boundary net then receives the same typed
 //! contract whichever surface asked for the move.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::Model;
 use crate::state::{
     CellViewRef, Component, ComponentType, CrossSheetDiscipline, CrossSheetPortAnchor,
     CrossSheetPortDefinition, CrossSheetPortDirection, CrossSheetPortEndpoint,
-    CrossSheetSignalType, HierarchyExtractionPlan, HierarchyExtractionTerminal,
-    HierarchyNetConnectivity, LibraryManager, MoveBoundaryResolution, PortDirection,
-    PortDiscipline, SchematicState, SheetId, SheetMoveConnectivityPlan,
-    hierarchy_terminal_direction, terminal_signal,
+    CrossSheetSignalType, HierarchyExtractionCandidate, HierarchyExtractionError,
+    HierarchyExtractionPlan, HierarchyExtractionTerminal, HierarchyNetConnectivity, LibraryManager,
+    MoveBoundaryResolution, Point, PortDirection, PortDiscipline, SchematicState, SheetId,
+    SheetMoveConnectivityPlan, hierarchy_terminal_direction, terminal_signal,
 };
 use rspice_design::hierarchy::HierarchySource;
-use rspice_design::schematic::owned::Schematic;
+use rspice_design::resolved_symbol::ResolvedCellSymbol;
+use rspice_design::schematic::document::SchematicDocument;
+use rspice_design::schematic::owned::{Schematic, projected_point_sheet};
 use rspice_simulation::netlist_gen::{NetlistResult, generate_netlist_hierarchical};
 
 /// Why a selection of more than whole instances does not move to another
@@ -79,68 +82,173 @@ impl Model {
             })
     }
 
-    /// The selection's extraction plan: every terminal of the open drawing
-    /// with its resolved contract, joined by the nets the hierarchical
-    /// netlist finds.
+    /// What Create hierarchy takes out of the open drawing: the selected
+    /// instances' terminals with their resolved contracts, joined by the nets
+    /// a run finds. A net that goes on to another sheet by its name is one
+    /// the new cell must be connected to.
     pub fn hierarchy_source_plan(&self) -> Result<HierarchyExtractionPlan, String> {
-        let symbols = self.schematic_symbol_context();
-        let component_bounds = self
-            .schematic
-            .document()
-            .components
-            .iter()
-            .map(|component| (component.id, symbols.component_bounds_tuple(component)))
-            .collect::<HashMap<_, _>>();
-        let terminals =
-            self.schematic
-                .document()
-                .components
-                .iter()
-                .flat_map(|component| {
-                    symbols.named_terminal_points(component).into_iter().map(
-                        move |(name, point)| {
-                            let (direction, discipline) =
-                                self.resolved_terminal_contract(component, &name);
-                            HierarchyExtractionTerminal {
-                                component_id: component.id,
-                                direction,
-                                discipline,
-                                terminal_name: name,
-                                point,
-                            }
-                        },
-                    )
-                })
-                .collect::<Vec<_>>();
-        let result = Self::hierarchy_netlist(
-            &self.schematic,
+        let sheets_apart = self.laid_apart(&self.schematic)?;
+        let nets = self.drawing_nets(Self::hierarchy_netlist(
+            &sheets_apart,
             &self.workspace.content.schematic_buffers,
             &self.library_manager,
             &self.source_data(),
-        );
-        self.schematic
-            .plan_hierarchy_extraction(
-                &terminals,
-                &HierarchyNetConnectivity {
-                    point_to_net: result.point_to_net,
-                    net_segments: result.net_segments,
-                },
-                &component_bounds,
-            )
+        ));
+        self.plan_extraction(&self.sheet_in_view(), &nets)
+    }
+
+    /// Plan the selection's extraction from `sheet`, the open drawing with
+    /// its other sheets taken out.
+    fn plan_extraction(
+        &self,
+        sheet: &SchematicState,
+        nets: &HierarchyNetConnectivity,
+    ) -> Result<HierarchyExtractionPlan, String> {
+        let symbols = self.schematic_symbol_context();
+        let components = &sheet.document().components;
+        let component_bounds = components
+            .iter()
+            .map(|component| (component.id, symbols.component_bounds_tuple(component)))
+            .collect::<HashMap<_, _>>();
+        let terminals = components
+            .iter()
+            .flat_map(|component| {
+                symbols
+                    .named_terminal_points(component)
+                    .into_iter()
+                    .map(move |(name, point)| {
+                        let (direction, discipline) =
+                            self.resolved_terminal_contract(component, &name);
+                        HierarchyExtractionTerminal {
+                            component_id: component.id,
+                            direction,
+                            discipline,
+                            terminal_name: name,
+                            point,
+                        }
+                    })
+            })
+            .collect::<Vec<_>>();
+        sheet
+            .plan_hierarchy_extraction(&terminals, nets, &component_bounds)
             .map_err(|error| error.to_string())
     }
 
-    /// Resolve the live selected-instance partition through the same
-    /// canonical connectivity authority used by transactional hierarchy
-    /// extraction. Sheet management consumes this result to preserve
-    /// internal conductors and create exact typed contracts for every
-    /// source/destination boundary terminal.
+    /// The parent and child `plan` makes of the open drawing. Only the sheet
+    /// in view is cut: the others are out of reach meanwhile, and stand in
+    /// the parent as they were.
+    pub fn materialize_hierarchy_extraction<'s>(
+        &self,
+        plan: &HierarchyExtractionPlan,
+        library: &str,
+        cell: &str,
+        view: &str,
+        symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+        place_child: impl FnOnce(&SchematicDocument) -> Point,
+    ) -> Result<HierarchyExtractionCandidate, HierarchyExtractionError> {
+        self.schematic.cut_apart(self.out_of_view(), |sheet| {
+            sheet.materialize_hierarchy_extraction(plan, library, cell, view, symbol, place_child)
+        })
+    }
+
+    /// The open drawing with the objects of its other sheets taken out.
+    fn sheet_in_view(&self) -> Cow<'_, SchematicState> {
+        if self.multi_sheet_catalog().is_none() {
+            return Cow::Borrowed(&self.schematic);
+        }
+        Cow::Owned(self.schematic.copy_without(self.out_of_view()))
+    }
+
+    fn out_of_view(&self) -> impl Fn(u64) -> bool {
+        let sheets =
+            self.sheet_membership(&self.workspace.content.active_schematic_reference().key());
+        move |id| sheets.out_of_view(id)
+    }
+
+    /// `drawing`, the open cell view's, as a run reads it: its sheets side by
+    /// side, where nothing on one touches anything on another.
+    pub fn laid_apart<'a>(
+        &self,
+        drawing: &'a SchematicState,
+    ) -> Result<Cow<'a, SchematicDocument>, String> {
+        if self.multi_sheet_catalog().is_none() {
+            return Ok(Cow::Borrowed(drawing.document()));
+        }
+        drawing
+            .editor_ref()
+            .design
+            .materialize_design_management_schematic(
+                &self.workspace.content.design_management,
+                &self.workspace.content.active_schematic_reference().key(),
+            )
+            .map(|(document, _)| Cow::Owned(document))
+            .map_err(|error| error.to_string())
+    }
+
+    /// The nets of the open cell view, read from `result`, the netlist of
+    /// its drawing [`Self::laid_apart`]: those of the sheet in view where the
+    /// canvas draws them, the other sheets' where they were laid.
+    pub fn drawing_nets(&self, result: NetlistResult) -> HierarchyNetConnectivity {
+        let NetlistResult {
+            point_to_net,
+            net_segments,
+            ..
+        } = result;
+        let Some(catalog) = self.multi_sheet_catalog() else {
+            return HierarchyNetConnectivity {
+                point_to_net,
+                net_segments,
+                elsewhere: HashMap::new(),
+            };
+        };
+        let in_view = |point: Point| {
+            projected_point_sheet(catalog, point)
+                .filter(|(sheet, _)| Some(*sheet) == catalog.active_sheet_id())
+                .map(|(_, point)| point)
+        };
+        let mut nets = HierarchyNetConnectivity {
+            point_to_net: HashMap::new(),
+            net_segments: HashMap::new(),
+            elsewhere: HashMap::new(),
+        };
+        for (point, net) in point_to_net {
+            match in_view(point) {
+                Some(drawn) => nets.point_to_net.insert(drawn, net),
+                None => nets.elsewhere.insert(point, net),
+            };
+        }
+        for (net, segments) in net_segments {
+            let segments = segments
+                .into_iter()
+                .filter_map(|(start, end)| in_view(start).zip(in_view(end)))
+                .collect::<Vec<_>>();
+            if !segments.is_empty() {
+                nets.net_segments.insert(net, segments);
+            }
+        }
+        nets
+    }
+
+    /// What a move of the selected instances to another sheet carries, by the
+    /// same reading of the drawing: the conductors that only they reach, and
+    /// an exact typed contract for every terminal on a net they leave. A net
+    /// that reaches another sheet by its name does so from any sheet, so that
+    /// alone keeps none of it behind.
     pub fn selected_component_sheet_move_plan(&self) -> Result<SheetMoveConnectivityPlan, String> {
         if !self.sheet_move_available() {
             return Err(SHEET_MOVE_REFUSAL.to_owned());
         }
-        self.hierarchy_source_plan()?
-            .sheet_move_connectivity(self.schematic.document(), self.schematic.topology_version())
+        let sheets_apart = self.laid_apart(&self.schematic)?;
+        let mut nets = self.drawing_nets(Self::hierarchy_netlist(
+            &sheets_apart,
+            &self.workspace.content.schematic_buffers,
+            &self.library_manager,
+            &self.source_data(),
+        ));
+        nets.elsewhere.clear();
+        let sheet = self.sheet_in_view();
+        self.plan_extraction(&sheet, &nets)?
+            .sheet_move_connectivity(sheet.document(), self.schematic.topology_version())
             .map_err(|error| error.to_string())
     }
 
@@ -199,7 +307,7 @@ impl Model {
     /// The hierarchical netlist of `schematic` among `buffers` and
     /// `libraries`, which joins an extraction's terminals into nets.
     pub fn hierarchy_netlist(
-        schematic: &SchematicState,
+        schematic: &impl AsRef<SchematicDocument>,
         buffers: &HashMap<String, Schematic>,
         libraries: &LibraryManager,
         source_data: &rspice_simulation::netlist_gen::NetlistSourceData<'_>,

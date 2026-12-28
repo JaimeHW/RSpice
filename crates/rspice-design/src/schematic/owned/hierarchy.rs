@@ -19,6 +19,12 @@ impl Schematic {
         }
     }
 
+    /// Count the names of the parts held now as used, before some of them are
+    /// taken out of reach of an edit that names a new part.
+    pub fn count_reference_names(&mut self) {
+        self.identity.count_reference_names(&self.document);
+    }
+
     pub fn clone_with_hierarchy_document(&self, candidate: HierarchyDocument) -> Self {
         Self {
             document: candidate.document.into(),

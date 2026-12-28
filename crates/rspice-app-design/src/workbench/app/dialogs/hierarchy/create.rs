@@ -484,7 +484,6 @@ pub fn commit_create_hierarchy(
     // descended through; the View choice decides only which view opens.
     let symbols = schematic_symbol_context(model);
     let candidate = model
-        .schematic
         .materialize_hierarchy_extraction(
             &plan,
             &library_name,
@@ -532,8 +531,16 @@ pub fn commit_create_hierarchy(
         &model.schematic,
     );
     let baseline_failures = unresolved_hierarchy(&baseline_resolution);
+    // Both sides are read as a run reads them, each sheet in a place of its
+    // own.
+    let baseline = model.laid_apart(&model.schematic)?;
+    let parent = model.laid_apart(&candidate.parent).map_err(|_| {
+        "Create would take away a pin or wire that connects this sheet to another. Put an \
+         off-sheet connector with the same name on both sheets for that net first."
+            .to_owned()
+    })?;
     let baseline_generation = Model::hierarchy_netlist(
-        &model.schematic,
+        &baseline,
         &model.workspace.content.schematic_buffers,
         &model.library_manager,
         &model.source_data(),
@@ -556,7 +563,7 @@ pub fn commit_create_hierarchy(
         return Err(format!("Create would break the binding of {failure}."));
     }
     let parent_generation = Model::hierarchy_netlist(
-        &candidate.parent,
+        &parent,
         &next_workspace.content.schematic_buffers,
         &next_libraries,
         &model.source_data(),
@@ -581,8 +588,8 @@ pub fn commit_create_hierarchy(
         &parent_generation.warnings,
     )?;
     validate_candidate_drc(
-        &model.schematic,
-        &candidate.parent,
+        &baseline,
+        &parent,
         &model.workspace.content.schematic_buffers,
         &next_workspace.content.schematic_buffers,
         &model.library_manager,
@@ -596,7 +603,7 @@ pub fn commit_create_hierarchy(
     candidate
         .validate_connectivity(
             &plan,
-            &parent_generation.point_to_net,
+            &model.drawing_nets(parent_generation),
             &child_generation.point_to_net,
         )
         .map_err(|error| sentence(&error.to_string()))?;
@@ -690,7 +697,10 @@ fn source_schematic_with_canonical_connections(model: &Model) -> crate::state::S
         })
         .collect::<Vec<_>>();
     let mut schematic = model.schematic.clone();
-    schematic.rebuild_connections_from_terminals(&terminals);
+    schematic.rebuild_connections_from_terminals(
+        &terminals,
+        &model.sheet_membership(&model.workspace.content.active_schematic_reference().key()),
+    );
     schematic
 }
 
@@ -775,8 +785,8 @@ fn canonical_hierarchy_diagnostic(diagnostic: &str) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn validate_candidate_drc(
-    baseline: &crate::state::SchematicState,
-    parent: &crate::state::SchematicState,
+    baseline: &impl AsRef<SchematicDocument>,
+    parent: &impl AsRef<SchematicDocument>,
     baseline_buffers: &std::collections::HashMap<
         String,
         rspice_design::schematic::owned::Schematic,
@@ -1396,6 +1406,130 @@ mod tests {
             }
         }
         cards
+    }
+
+    /// Two sheets drawn over the same places. The first holds R1, R2 and R3
+    /// wired in a row, with the net between R1 and R2 named "share". On the
+    /// second, in front, R4 and R5 stand where R1 and R2 do with no wire
+    /// between them, R5 is wired to R6, and R4's free pin is named "share".
+    /// Returns the ids on the first sheet, R4 and R5, and the wire to R6.
+    fn two_sheets_over_each_other() -> (DesignTestHost, Vec<u64>, [u64; 2], u64) {
+        let mut state = DesignTestHost::default();
+        let schematic = &mut state.model.schematic;
+        let row = |schematic: &mut crate::state::SchematicState| {
+            [0, 80, 160].map(|x| schematic.add_component(ComponentType::Resistor, Point::new(x, 0)))
+        };
+        let wire = |schematic: &mut crate::state::SchematicState, from, to| {
+            let ends = vec![Point::new(from, 0), Point::new(to, 0)];
+            // The other sheet's wires are at the same places.
+            let id = schematic.document().wires.iter().map(|wire| wire.id).max();
+            let id = 100 + id.unwrap_or_default();
+            schematic
+                .document_mut_for_test()
+                .wires
+                .push(rspice_design::schematic::wire::Wire::new(id, ends));
+            id
+        };
+        let mut first = row(schematic).to_vec();
+        first.push(wire(schematic, 20, 60));
+        first.push(wire(schematic, 100, 140));
+        first.push(schematic.add_net_label(Point::new(40, 0), "share".to_owned()));
+        let [r4, r5, r6] = row(schematic);
+        let to_r6 = wire(schematic, 100, 140);
+        let named = schematic.add_net_label(Point::new(-20, 0), "share".to_owned());
+
+        let key = state.model.workspace.content.active_view.key();
+        let catalogs = &mut state.model.workspace.content.design_management;
+        let main = catalogs
+            .bootstrap_for_cell_view(&key, "Sheet 1", first.iter().copied())
+            .expect("a catalog");
+        let catalog = catalogs.sheet_catalog_mut(&key).expect("the catalog");
+        let second = catalog
+            .create_sheet(
+                rspice_design_model::design_management::SheetDefinition {
+                    name: "Sheet 2".to_owned(),
+                },
+                Some(main),
+            )
+            .expect("a second sheet");
+        catalog
+            .assign_objects(catalog.revision(), second, [r4, r5, r6, to_r6, named])
+            .expect("assigned");
+        catalog.set_active(second).expect("in front");
+        rebuild_active_connections_from_symbols(&mut state.model);
+        let selection = &mut state.model.schematic.session.editor.selection;
+        selection.select_component(r4);
+        selection.select_component(r5);
+        (state, first, [r4, r5], to_r6)
+    }
+
+    /// The cut was worked out with the sheets lying over each other: a wire of
+    /// the first sheet joined R4 and R5, was copied into the cell and was
+    /// taken off its own sheet, and the net R4 shares with the first sheet by
+    /// its name got no pin. Only the sheet in front is cut, the other keeps
+    /// every object as it was, and the circuit netlists as it did.
+    #[test]
+    fn a_cell_is_cut_from_the_sheet_in_front_alone() {
+        let (mut state, first, _, _) = two_sheets_over_each_other();
+        let netlist = |model: &Model| {
+            Model::hierarchy_netlist(
+                &model.laid_apart(&model.schematic).expect("laid apart"),
+                &model.workspace.content.schematic_buffers,
+                &model.library_manager,
+                &model.source_data(),
+            )
+            .netlist
+        };
+        let on_the_first = |model: &Model| {
+            let mut sheet = model.schematic.document().clone();
+            sheet.components.retain(|part| first.contains(&part.id));
+            sheet.wires.retain(|wire| first.contains(&wire.id));
+            sheet.net_labels.retain(|label| first.contains(&label.id));
+            (sheet.components, sheet.wires, sheet.net_labels)
+        };
+        let (before, sheet) = (
+            connections(&netlist(&state.model)),
+            on_the_first(&state.model),
+        );
+        open_create_hierarchy_dialog(&mut state.design.create_hierarchy, &mut state.model);
+        let mut ports = (state.design.create_hierarchy.ports.iter())
+            .map(|port| port.name.clone())
+            .collect::<Vec<_>>();
+        ports.sort();
+        assert_eq!(ports, ["R5_n", "share"]);
+        commit_create_hierarchy(
+            &mut state.design.create_hierarchy,
+            &mut state.design.symbol,
+            &mut state.model,
+            &state.workbench,
+        )
+        .expect("the two parts become a cell");
+        assert_eq!(connections(&netlist(&state.model)), before);
+        assert_eq!(on_the_first(&state.model), sheet);
+    }
+
+    /// Moving the same two parts to another sheet carries nothing of the
+    /// first sheet with them, and ties the one net they leave behind to the
+    /// wire on their own sheet.
+    #[test]
+    fn a_move_to_another_sheet_is_worked_out_on_the_sheet_in_front_alone() {
+        let (state, first, parts, to_r6) = two_sheets_over_each_other();
+        let plan = (state.model)
+            .selected_component_sheet_move_plan()
+            .expect("the parts can move");
+        assert!(
+            !plan.moved_object_ids.iter().any(|id| first.contains(id)),
+            "{plan:?}"
+        );
+        assert!(
+            parts
+                .iter()
+                .all(|part| plan.moved_object_ids.contains(part))
+        );
+        let cut = (plan.boundaries.iter())
+            .map(|cut| (cut.stationary_wire_id, cut.moved_component_id))
+            .collect::<Vec<_>>();
+        assert_eq!(cut, [(to_r6, parts[1])]);
     }
 
     /// Parts wired as any ordinary circuit is were refused as a cell: the

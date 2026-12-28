@@ -99,7 +99,8 @@ impl Model {
         Ok(changed)
     }
 
-    pub(crate) fn sheet_membership(&self, key: &str) -> SheetMembership {
+    /// The sheet each object of the drawing `key` names stands on.
+    pub fn sheet_membership(&self, key: &str) -> SheetMembership {
         SheetMembership::of(self.workspace.content.design_management.sheet_catalog(key))
     }
 

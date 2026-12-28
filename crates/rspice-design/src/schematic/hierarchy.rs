@@ -141,8 +141,13 @@ pub struct HierarchyExtractionTerminal {
 /// Immutable connectivity facts produced by the canonical net extractor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HierarchyNetConnectivity {
+    /// The net at each place of the sheet in view.
     pub point_to_net: HashMap<Point, String>,
     pub net_segments: HashMap<String, Vec<(Point, Point)>>,
+    /// The net at each place of the drawing's other sheets, which lie beside
+    /// the one in view: the same net on both goes from sheet to sheet by its
+    /// name.
+    pub elsewhere: HashMap<Point, String>,
 }
 
 /// One inferred child interface port.
@@ -170,6 +175,7 @@ pub struct HierarchyExtractionPlan {
     pub origin: Point,
     pub ports: Vec<HierarchyExtractionPort>,
     point_to_net: HashMap<Point, String>,
+    elsewhere: HashMap<Point, String>,
     source_segments_by_net: HashMap<String, Vec<(Point, Point)>>,
     source_bus_segments: Vec<(Point, Point)>,
     source_terminals: Vec<HierarchyExtractionTerminal>,
@@ -432,7 +438,7 @@ pub fn validate_candidate_connectivity(
     instance_pins: &[Point],
     plan: &HierarchyExtractionPlan,
     child_step: Point,
-    parent_point_to_net: &HashMap<Point, String>,
+    parent: &HierarchyNetConnectivity,
     child_point_to_net: &HashMap<Point, String>,
 ) -> Result<(), HierarchyExtractionError> {
     if instance_pins.len() != plan.ports.len() {
@@ -440,19 +446,21 @@ pub fn validate_candidate_connectivity(
             "the generated hierarchy symbol does not match the inferred interface".to_owned(),
         ));
     }
-    let retained_sources = plan
+    let taken_whole = plan
         .nets
         .iter()
-        .filter(|net| net.boundary || net.global_ground)
+        .filter(|net| !net.boundary && !net.global_ground)
         .map(|net| net.source_name.as_str())
         .collect::<HashSet<_>>();
+    let on_the_sheet = (plan.point_to_net.iter())
+        .filter(|(_, source)| !taken_whole.contains(source.as_str()))
+        .map(|(point, source)| (source, parent.point_to_net.get(point)));
+    let on_the_others =
+        (plan.elsewhere.iter()).map(|(point, source)| (source, parent.elsewhere.get(point)));
     let mut source_by_candidate = HashMap::<&str, &str>::new();
     let mut candidate_by_source = HashMap::<&str, &str>::new();
-    for (point, source) in &plan.point_to_net {
-        if !retained_sources.contains(source.as_str()) {
-            continue;
-        }
-        let Some(candidate) = parent_point_to_net.get(point) else {
+    for (source, candidate) in on_the_sheet.chain(on_the_others) {
+        let Some(candidate) = candidate else {
             continue;
         };
         if let Some(previous) = source_by_candidate.insert(candidate, source)
@@ -476,7 +484,7 @@ pub fn validate_candidate_connectivity(
     // wire it was cut from no longer reaches the cut.
     let mut parent_nets = HashSet::new();
     for (port, &terminal) in plan.ports.iter().zip(instance_pins) {
-        let pin_net = parent_point_to_net.get(&terminal).ok_or_else(|| {
+        let pin_net = parent.point_to_net.get(&terminal).ok_or_else(|| {
             HierarchyExtractionError::CandidateConnectivity(format!(
                 "parent pin '{}' is disconnected",
                 port.name
@@ -722,6 +730,7 @@ impl HierarchySource<'_> {
                     .cloned()
             })
             .collect::<HashSet<_>>();
+        let nets_elsewhere = connectivity.elsewhere.values().collect::<HashSet<_>>();
         let mut reserved_names = HashSet::<String>::new();
         let mut ports = Vec::new();
         let mut nets = Vec::with_capacity(terminals_by_net.len());
@@ -743,7 +752,8 @@ impl HierarchySource<'_> {
                 && (terminals.iter().any(|terminal| {
                     !selected.contains(&terminal.component_id)
                         && connectivity.point_to_net.get(&terminal.point) == Some(&source_name)
-                }) || bus_bound_nets.contains(&source_name));
+                }) || bus_bound_nets.contains(&source_name)
+                    || nets_elsewhere.contains(&source_name));
             let mut external_terminal_points = terminals
                 .iter()
                 .filter(|terminal| {
@@ -907,6 +917,7 @@ impl HierarchySource<'_> {
             origin,
             ports,
             point_to_net: connectivity.point_to_net.clone(),
+            elsewhere: connectivity.elsewhere.clone(),
             source_segments_by_net: connectivity.net_segments.clone(),
             source_bus_segments: self
                 .document
@@ -3103,6 +3114,7 @@ mod tests {
         // named, so both cross the selection's boundary.
         let nets = ["net4", "out"];
         let connectivity = HierarchyNetConnectivity {
+            elsewhere: HashMap::new(),
             point_to_net: terminals
                 .iter()
                 .map(|terminal| {
@@ -3175,6 +3187,7 @@ mod tests {
             _ => "out",
         };
         let connectivity = HierarchyNetConnectivity {
+            elsewhere: HashMap::new(),
             point_to_net: (terminals.iter())
                 .map(|terminal| (terminal.point, net_at(terminal.point).to_owned()))
                 .collect(),
@@ -3258,6 +3271,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let connectivity = HierarchyNetConnectivity {
+            elsewhere: HashMap::new(),
             point_to_net: HashMap::from([
                 (r1_in, "VDD".to_owned()),
                 (r1_out, "mid".to_owned()),
@@ -3324,6 +3338,7 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let connectivity = HierarchyNetConnectivity {
+            elsewhere: HashMap::new(),
             point_to_net: terminals
                 .iter()
                 .enumerate()
