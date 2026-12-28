@@ -136,7 +136,7 @@ pub(crate) fn run_select_same(
     criterion: SameCriterion,
 ) -> bool {
     if let Some(refusal) = select_same_reference_refusal(state, model, criterion) {
-        wb.prompt(format!("Nothing selected: {refusal}."));
+        wb.prompt_warning(format!("Nothing selected: {refusal}."));
         return false;
     }
     let Some(reference) = same_reference(state, model) else {

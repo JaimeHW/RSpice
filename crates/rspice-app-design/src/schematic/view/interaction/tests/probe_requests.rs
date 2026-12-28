@@ -1016,7 +1016,7 @@ fn two_nets_and_a_run(shown: &[&str], other: &[&str]) -> DesignTestHost {
 /// A two-net probe plots its difference on the analysis both nets' traces
 /// come from, as a single net's probe follows its trace, not on the
 /// analysis shown; two nets held only in different analyses plot nothing,
-/// and the status line says why.
+/// and a notice says why.
 #[test]
 fn a_two_net_probe_plots_where_its_nets_are() {
     let drag = |state: &mut DesignTestHost| {

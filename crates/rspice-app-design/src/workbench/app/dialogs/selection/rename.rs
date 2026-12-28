@@ -226,7 +226,7 @@ pub(in crate::workbench) fn render_rename_selection_dialog(
     }
     let Some(target) = dialog.target.as_ref() else {
         dialog.close();
-        workbench.prompt("Rename closed: the object it was renaming is gone.");
+        workbench.prompt_warning("Rename closed: the object it was renaming is gone.");
         return;
     };
 
@@ -611,7 +611,7 @@ pub mod tests {
     }
 
     /// A name nobody has changed says what Rename waits for, as a fact; a
-    /// refusal is stated as one. Both in the footer, so the body ends at the
+    /// refusal is stated as one. Both over the footer, so the body ends at the
     /// field.
     #[test]
     fn an_unchanged_name_says_what_rename_waits_for() {

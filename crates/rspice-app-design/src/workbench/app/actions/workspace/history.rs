@@ -309,7 +309,7 @@ pub fn take_history_step<H>(
     {
         let parts = lend(host);
         if parts.design.schematic_edit_in_progress {
-            parts.wb.prompt(format!(
+            parts.wb.prompt_warning(format!(
                 "Finish or cancel the edit in progress before {}.",
                 direction.gerund()
             ));

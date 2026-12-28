@@ -672,7 +672,7 @@ impl DesignState {
                     workbench.prompt("Restored the previous schematic visibility on this device.");
                 }
                 Err(error) => {
-                    workbench.prompt(error);
+                    workbench.prompt_warning(error);
                 }
             },
             DialogChoice::None => {}

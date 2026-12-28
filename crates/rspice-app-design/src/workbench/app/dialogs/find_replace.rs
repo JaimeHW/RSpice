@@ -426,7 +426,7 @@ pub(crate) fn step_hit(
     let found = match find_hits(find, &design.find_replace, model) {
         Ok(found) => found,
         Err(reason) => {
-            wb.prompt(reason);
+            wb.prompt_warning(reason);
             return;
         }
     };

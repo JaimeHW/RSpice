@@ -1888,7 +1888,7 @@ fn named_signal_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool {
 /// the engine's path through it, `V(x1.n1)`, so the row first descends to
 /// the occurrence the design draws for that block, as a Results row shows a
 /// signal read there. What has no one place on the drawing opens its row in
-/// the test's outputs, and the status line says why.
+/// the test's outputs, and a notice says why.
 fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expression: &str) {
     if let Some(scope) = cx.model.signal_read_elsewhere(expression) {
         let drawn = cx
@@ -1922,7 +1922,7 @@ fn reveal_probe_expression(cx: &mut Cx<'_, DesignFeature>, name: &str, expressio
             .occurrence_path()
             .same_engine_scope(&scope)
         {
-            cx.wb.prompt(format!(
+            cx.wb.prompt_warning(format!(
                 "{drawn} could not be opened, so {name} cannot be shown there."
             ));
             return;

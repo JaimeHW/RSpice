@@ -60,7 +60,7 @@ pub(crate) fn snap_block_reason(model: &Model) -> Option<&'static str> {
 /// for the Design menu, the palette and the canvas menu.
 pub(crate) fn run_snap_to_standard_value(model: &mut Model, wb: &mut WorkbenchSession) {
     if model.schematic_edit_read_only() {
-        wb.prompt("The active schematic is read-only.");
+        wb.prompt_warning("The active schematic is read-only.");
         return;
     }
     model.retain_selection_on_active_sheet();
@@ -83,7 +83,7 @@ pub(crate) fn run_snap_to_standard_value(model: &mut Model, wb: &mut WorkbenchSe
                 series.label()
             ));
         }
-        Err(error) => wb.prompt(error),
+        Err(error) => wb.prompt_warning(error),
     }
 }
 

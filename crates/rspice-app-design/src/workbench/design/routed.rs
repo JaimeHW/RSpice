@@ -586,7 +586,7 @@ fn chosen_stimuli(cx: &Cx<'_, DesignFeature>) -> Vec<StimulusId> {
 fn cut_selection(cx: &mut Cx<'_, DesignFeature>) {
     if cx.wb.workspace == Workspace::Stimulus {
         if let Some(refusal) = cx.model.stimuli_refusal() {
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
             return;
         }
         let chosen = chosen_stimuli(cx);

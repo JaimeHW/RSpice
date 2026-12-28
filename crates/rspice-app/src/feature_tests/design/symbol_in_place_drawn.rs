@@ -87,17 +87,8 @@ fn canvas_centre(controls: &[Control]) -> egui::Pos2 {
         .center
 }
 
-/// The status bar's prompt.
-fn prompt(controls: &[Control]) -> String {
-    controls
-        .iter()
-        .find(|control| control.role == Role::Status)
-        .map(|control| control.value.clone())
-        .unwrap_or_default()
-}
-
 /// A line half drawn in place holds the session when the breadcrumb is
-/// pressed: the prompt names what is in flight, the line keeps its point,
+/// pressed: a notice names what is in flight, the line keeps its point,
 /// and Escape then cancels the line, as it would anywhere.
 #[test]
 fn a_shape_in_flight_holds_the_in_place_edit_by_name() {
@@ -120,7 +111,7 @@ fn a_shape_in_flight_holds_the_in_place_edit_by_name() {
         Some("a shape is being drawn")
     );
 
-    let after = fixture.replay.click("top", Role::Link);
+    fixture.replay.click("top", Role::Link);
     assert_eq!(
         fixture.replay.app.state.model.workspace.content.active_view, fixture.symbol,
         "the breadcrumb did not leave"
@@ -138,11 +129,8 @@ fn a_shape_in_flight_holds_the_in_place_edit_by_name() {
         1,
         "the line kept its point"
     );
-    assert!(
-        prompt(&after).contains("a shape is being drawn"),
-        "{}",
-        prompt(&after)
-    );
+    let said = fixture.replay.app.state.prompt_text().unwrap_or_default();
+    assert!(said.contains("a shape is being drawn"), "{said}");
 
     fixture.replay.key(egui::Key::Escape, egui::Modifiers::NONE);
     assert_eq!(
@@ -438,7 +426,7 @@ fn a_deleted_pin_leaves_its_wire_open_and_says_so() {
     // A press on the pin's tip selects it and gives the canvas the keyboard.
     let tip = fixture.screen(Point::new(60, 70));
     click_at(&mut fixture.replay, tip);
-    let after = fixture.replay.key(egui::Key::Delete, egui::Modifiers::NONE);
+    fixture.replay.key(egui::Key::Delete, egui::Modifiers::NONE);
     let document = fixture
         .replay
         .app
@@ -448,8 +436,8 @@ fn a_deleted_pin_leaves_its_wire_open_and_says_so() {
         .unwrap();
     assert!(document.pin("A").is_none(), "the pin is deleted");
     assert_eq!(
-        prompt(&after),
-        "1 wire end left unconnected where pin A stood."
+        fixture.replay.app.state.prompt_text(),
+        Some("1 wire end left unconnected where pin A stood.")
     );
     let parent = fixture
         .replay

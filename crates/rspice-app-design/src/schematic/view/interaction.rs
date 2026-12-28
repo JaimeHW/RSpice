@@ -227,10 +227,12 @@ pub fn handle_tool_interactions(
                             if let Err(error) =
                                 state.start_canvas_bus(ui.ctx(), bus_pos, declaration)
                             {
-                                state.prompt(format!("Bus not started: {error}"));
+                                state.prompt_warning(format!("Bus not started: {error}"));
                             }
                         }
-                        Err(error) => state.prompt(format!("Bus not started: Name: {error}.")),
+                        Err(error) => {
+                            state.prompt_warning(format!("Bus not started: Name: {error}."))
+                        }
                     }
                 }
             }
@@ -416,7 +418,7 @@ fn finish_active_route(ui: &Ui, state: &mut CanvasParts<'_>) -> bool {
         return match state.model.schematic.finish_bus() {
             Ok(bus) => bus.is_some(),
             Err(error) => {
-                state.prompt(format!("Bus not committed: {error}"));
+                state.prompt_warning(format!("Bus not committed: {error}"));
                 false
             }
         };
@@ -577,12 +579,12 @@ fn finish_bus_on(state: &mut CanvasParts<'_>, bus_id: u64) {
         state.model.schematic.session.editor.bus_drawing.declaration = joined;
     }
     if let Err(error) = state.model.schematic.finish_bus() {
-        state.prompt(format!("Bus not committed: {error}"));
+        state.prompt_warning(format!("Bus not committed: {error}"));
     }
 }
 
 fn report_bus_candidate_error(state: &mut CanvasParts<'_>, error: BusTapCandidateError) {
-    state.prompt(error.message());
+    state.prompt_warning(error.message());
 }
 
 fn report_unrepresentable_conductor_attachment(state: &mut CanvasParts<'_>) {
@@ -618,7 +620,7 @@ fn handle_net_label_click(
             .design_view()
             .names_a_signal_at(symbol_context, anchor)
     {
-        state.prompt(if tool == Tool::OffSheetConnector {
+        state.prompt_warning(if tool == Tool::OffSheetConnector {
             "Nothing placed: click a wire, a bus or a pin to carry it to another sheet."
         } else {
             "Nothing placed: click a wire, a bus or a pin to name it."
@@ -693,7 +695,7 @@ pub(super) fn flip_route_corner(state: &mut CanvasParts<'_>) {
         WireRoutingMode::HorizontalFirst => WireRoutingMode::VerticalFirst,
         WireRoutingMode::VerticalFirst => WireRoutingMode::HorizontalFirst,
         WireRoutingMode::FortyFiveDegree | WireRoutingMode::Diagonal => {
-            state.prompt(
+            state.prompt_warning(
                 "Only a square bend flips. Choose Horizontal first or Vertical first in Grid, snap and routing.",
             );
             return;
@@ -830,12 +832,12 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
         .pending_design_note
         .clone()
     else {
-        state.prompt("No note is armed. Reopen Place text or note.");
+        state.prompt_warning("No note is armed. Reopen Place text or note.");
         state.model.schematic.cancel_tool();
         return;
     };
     if state.schematic_edit_read_only() {
-        state.prompt("Note not placed: the active schematic is read-only.");
+        state.prompt_warning("Note not placed: the active schematic is read-only.");
         state.model.schematic.cancel_tool();
         return;
     }
@@ -866,7 +868,7 @@ fn place_pending_design_note(state: &mut CanvasParts<'_>, grid_pos: Point) {
             state.prompt(format!("{kind} placed."));
         }
         Err(error) => {
-            state.prompt(format!("Note not placed: {error}"));
+            state.prompt_warning(format!("Note not placed: {error}"));
             state.model.schematic.cancel_tool();
         }
     }
@@ -899,7 +901,7 @@ fn handle_documentation_shape_click(
         .pending_documentation_shape
         .as_ref()
     else {
-        state.prompt("No shape is armed. Choose one from Place, Shape.");
+        state.prompt_warning("No shape is armed. Choose one from Place, Shape.");
         state.model.schematic.cancel_tool();
         return;
     };
@@ -1150,7 +1152,7 @@ fn shape_authority_refusal(
 fn stop_shape(state: &mut CanvasParts<'_>, refusal: ShapeRefusal) {
     match refusal {
         ShapeRefusal::ReadOnly => {
-            state.prompt("Shape not placed: the active schematic is read-only.");
+            state.prompt_warning("Shape not placed: the active schematic is read-only.");
         }
         ShapeRefusal::ArmedElsewhere(notice) => {
             state.model.report_warning("Shape not placed", notice);
@@ -1178,7 +1180,7 @@ fn report_documentation_shape_error(
     state: &mut CanvasParts<'_>,
     error: crate::state::DocumentationShapeError,
 ) {
-    state.prompt(format!("Shape not placed: {error}"));
+    state.prompt_warning(format!("Shape not placed: {error}"));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1289,7 +1291,7 @@ fn on_one_net(state: &CanvasParts<'_>, point: Point) -> String {
 
 pub(super) fn handle_junction_click(state: &mut CanvasParts<'_>, requested: Point) {
     // What a click did goes to the status line; why it did nothing is said
-    // beside the pointer as well, where the red ring stands.
+    // beside the pointer, where the red ring stands.
     let refusal = match commit_explicit_junction(state, requested) {
         JunctionPlacementOutcome::Placed(point) => {
             let done = format!("Added a junction{}.", on_one_net(state, point));
@@ -1969,7 +1971,7 @@ pub(crate) fn toggle_probe_with_feedback(
     display: &str,
 ) -> bool {
     if let Some(refusal) = net_plot_refusal(state.model, name, display) {
-        state.prompt(refusal);
+        state.prompt_warning(refusal);
         return false;
     }
     crate::state::one_undo_step(|| {
@@ -2045,7 +2047,7 @@ pub(crate) fn toggle_kept_net_with_feedback(
 
 fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str) -> bool {
     if let Err(reason) = probe_edit_identity_is_current(state) {
-        state.prompt(format!("{display} not kept: {reason}."));
+        state.prompt_warning(format!("{display} not kept: {reason}."));
         return false;
     }
     if probe_is_kept(state.model, name, display) {
@@ -2073,18 +2075,18 @@ fn toggle_kept_net_steps(state: &mut CanvasParts<'_>, name: &str, display: &str)
         return true;
     }
     let Some(place) = net_flag_place(state, name) else {
-        state.prompt(format!("{display} not kept: {NO_WIRE_FOR_FLAG}."));
+        state.prompt_warning(format!("{display} not kept: {NO_WIRE_FOR_FLAG}."));
         return false;
     };
     let (spelling, outcome) =
         commit_probe_request(state, name, display, keep_probe_signal, ProbePlot::Show);
     if let ProbeSignalOutcome::Rejected { reason } = outcome {
-        state.prompt(format!("{display} not kept: {reason}."));
+        state.prompt_warning(format!("{display} not kept: {reason}."));
         return false;
     }
     let binding = current_probe_output_binding(state, spelling.engine());
     if let Err(reason) = retain_probe_flag(state, place, Some(&spelling), binding) {
-        state.prompt(format!("{display} not kept: {reason}."));
+        state.prompt_warning(format!("{display} not kept: {reason}."));
         return false;
     }
     state.prompt(format!("{display} is saved on every run."));
@@ -2505,14 +2507,11 @@ pub fn selected_net(
 pub fn highlight_selected_net(
     model: &mut Model,
     net_highlighting: SchematicNetHighlighting,
-) -> String {
-    match selected_net(model, net_highlighting) {
-        Ok(name) => {
-            highlight_canvas_net(model, |net| net.name == name);
-            format!("Highlighted net {name}.")
-        }
-        Err(reason) => format!("No net highlighted: {reason}."),
-    }
+) -> Result<String, String> {
+    let name = selected_net(model, net_highlighting)
+        .map_err(|reason| format!("No net highlighted: {reason}."))?;
+    highlight_canvas_net(model, |net| net.name == name);
+    Ok(format!("Highlighted net {name}."))
 }
 
 fn exactly_one_net_name<'a>(mut matches: impl Iterator<Item = &'a DesignNet>) -> Option<String> {
@@ -3361,7 +3360,7 @@ fn probe_difference_steps(
                 state.model.schematic.mark_probe_difference_end(id, end);
                 kept.push(id);
             }
-            Err(reason) => state.prompt(format!("Probe marker not kept: {reason}")),
+            Err(reason) => state.prompt_warning(format!("Probe marker not kept: {reason}")),
         }
     }
     state.model.schematic.end_operation();
@@ -3822,7 +3821,7 @@ fn finish_probe(
     if retain_marker {
         let binding = current_probe_output_binding(state, spelling.engine());
         if let Err(reason) = retain_probe_flag(state, grid_pos, Some(spelling), binding) {
-            state.prompt(format!("Probe marker not kept: {reason}"));
+            state.prompt_warning(format!("Probe marker not kept: {reason}"));
         }
     }
 }

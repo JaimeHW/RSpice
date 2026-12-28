@@ -441,7 +441,7 @@ fn a_pasted_probe_binds_to_the_signal_under_its_new_place() {
 }
 
 /// A probe pasted where no wire, pin or part is under it is not pasted, and
-/// the status line says why.
+/// a notice says why.
 #[test]
 fn a_probe_pasted_on_no_signal_is_left_out() {
     let (mut state, original) = two_net_host();

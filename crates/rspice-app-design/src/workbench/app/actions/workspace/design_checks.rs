@@ -73,11 +73,10 @@ fn run_design_check(
     outcome
 }
 
-/// Record what `check` found and say it on the status line, as a run states
-/// its outcome there, and take the reader to the findings when it found
-/// errors, the way a preflight that blocks a run does. Nothing is toasted:
-/// the reader asked, and the status line and the Problems page are the
-/// answer. A check that found nothing, or only what the live pass already
+/// Record what `check` found and say it: on the status line when it passed,
+/// as a run states its outcome there. One that found errors says so in a
+/// notice and takes the reader to them, the way a preflight that blocks a run
+/// does. A check that found nothing, or only what the live pass already
 /// marked, would otherwise change nothing on screen.
 pub fn report(
     model: &mut Model,
@@ -88,9 +87,11 @@ pub fn report(
     if let Some((line, errors)) =
         rspice_app_runs::workbench::preflight::record_design_check(model, check, checked)
     {
-        wb.prompt(line);
         if errors {
+            wb.prompt_warning(line);
             wb.show_problem_findings();
+        } else {
+            wb.prompt(line);
         }
     }
 }

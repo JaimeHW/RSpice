@@ -111,7 +111,7 @@ pub fn select_all_symbol_items(
     let document = match model.load_active_symbol_document() {
         Ok(document) => document,
         Err(error) => {
-            wb.prompt(error);
+            wb.prompt_warning(error);
             return;
         }
     };
@@ -221,7 +221,7 @@ pub fn arm_symbol_move(symbol: &mut SymbolUiState, model: &Model, wb: &mut Workb
         return;
     }
     if symbol.editor.effective_selection().is_empty() {
-        wb.prompt("Select what to move first.");
+        wb.prompt_warning("Select what to move first.");
         return;
     }
     symbol.editor.clear_drag_state();
@@ -271,7 +271,7 @@ fn selected_symbol_items(
     let document = match model.load_active_symbol_document() {
         Ok(document) => document,
         Err(error) => {
-            wb.prompt(error);
+            wb.prompt_warning(error);
             return None;
         }
     };
@@ -367,7 +367,7 @@ pub fn apply_symbol_edit_request(
     let mut document = match model.load_active_symbol_document() {
         Ok(document) => document,
         Err(error) => {
-            wb.prompt(error);
+            wb.prompt_warning(error);
             return;
         }
     };
@@ -378,7 +378,7 @@ pub fn apply_symbol_edit_request(
         match load_active_symbol_editor_metadata(model, &document) {
             Ok(metadata) => Some(metadata),
             Err(error) => {
-                wb.prompt(error);
+                wb.prompt_warning(error);
                 return;
             }
         }
@@ -398,7 +398,7 @@ pub fn apply_symbol_edit_request(
         capabilities,
     );
     if let Some(refusal) = outcome.refusal {
-        wb.prompt(refusal);
+        wb.prompt_warning(refusal);
     }
     if let Some(before) = outcome.undo_before {
         let folded = naming

@@ -209,7 +209,7 @@ pub fn highlight_failed_run_sites(
 ) -> bool {
     match crate::schematic::view::select_failure_sites(model, nets, devices) {
         Ok(selection) if selection.is_empty() => {
-            wb.prompt(format!(
+            wb.prompt_warning(format!(
                 "This sheet draws none of the objects that run named ({}).",
                 selection.unlocated.join(", ")
             ));
@@ -234,7 +234,7 @@ pub fn highlight_failed_run_sites(
                 .map(String::as_str)
                 .collect::<Vec<_>>()
                 .join(", ");
-            wb.prompt(error.message(&named));
+            wb.prompt_warning(error.message(&named));
             false
         }
     }
@@ -409,7 +409,7 @@ pub fn deny_read_only_edit(model: &Model, wb: &mut WorkbenchSession) -> bool {
     } else {
         "The active schematic is read-only; no design data was changed.".to_owned()
     };
-    wb.prompt(message);
+    wb.prompt_warning(message);
     true
 }
 

@@ -85,7 +85,7 @@ pub(crate) fn new_definition(
     let (name, id) = match library.new_definition(family, kind) {
         Ok(definition) => (definition.name().to_owned(), definition.id()),
         Err(error) => {
-            wb.prompt(error.to_string());
+            wb.prompt_warning(error.to_string());
             return;
         }
     };
@@ -114,7 +114,7 @@ pub(crate) fn duplicate_definitions(
         match library.duplicate(id) {
             Ok(copy) => copies.push((copy.name().to_owned(), copy.id())),
             Err(error) => {
-                wb.prompt(error.to_string());
+                wb.prompt_warning(error.to_string());
                 return;
             }
         }
@@ -157,7 +157,7 @@ pub(crate) fn request_delete(
     // Refused before anything is asked: a question whose answer is then
     // refused would have asked for nothing.
     if let Some(refusal) = model.stimuli_delete_refusal(&ids) {
-        wb.prompt(refusal);
+        wb.prompt_warning(refusal);
         return;
     }
     if delete_question(model, wb.messages(), &ids).is_none() {
@@ -466,7 +466,7 @@ pub fn edit_name(
         return;
     };
     if let Err(error) = rename(id, selection, model, wb, name) {
-        wb.prompt(error);
+        wb.prompt_warning(error);
     }
 }
 
@@ -834,14 +834,14 @@ pub(super) fn edit_stimulus(
     };
     let mut candidate = held.clone();
     if let Err(refusal) = edit(&mut candidate) {
-        wb.prompt(refusal);
+        wb.prompt_warning(refusal);
         return false;
     }
     if candidate.normalized() == held.normalized() {
         return false;
     }
     if let Err(error) = library.replace(candidate) {
-        wb.prompt(error.to_string());
+        wb.prompt_warning(error.to_string());
         return false;
     }
     publish(
@@ -863,7 +863,7 @@ fn publish(
     match model.publish_stimulus_library(library, Vec::new(), description) {
         Ok(changed) => changed,
         Err(refusal) => {
-            wb.prompt(refusal);
+            wb.prompt_warning(refusal);
             false
         }
     }

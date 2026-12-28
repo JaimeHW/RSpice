@@ -38,7 +38,7 @@ pub(crate) fn run_snap_selection_to_grid(
             "Snapped {moved} {} to the grid.",
             if moved == 1 { "object" } else { "objects" }
         )),
-        Err(error) => wb.prompt(error),
+        Err(error) => wb.prompt_warning(error),
     }
 }
 

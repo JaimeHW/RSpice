@@ -150,7 +150,7 @@ pub(super) enum ShelfDropOutcome {
     Placed,
     ReadOnly,
     RequiresConfiguration,
-    /// The drop placed nothing and the status line says why.
+    /// The drop placed nothing and a notice says why.
     Refused,
 }
 
@@ -199,7 +199,7 @@ pub(super) fn commit_shelf_drop(
                 outcome
             }
             Err(refusal) => {
-                state.prompt(refusal);
+                state.prompt_warning(refusal);
                 ShelfDropOutcome::Refused
             }
         };
@@ -208,7 +208,7 @@ pub(super) fn commit_shelf_drop(
     if let SchematicShelfDragPayload::Supply { name, .. } = payload {
         let policy = state.model.schematic.document().document_policy.net_naming;
         if let Err(reason) = NetLabel::validate_name(name, policy) {
-            state.prompt(format!("{name}: net name: {reason}."));
+            state.prompt_warning(format!("{name}: net name: {reason}."));
             return ShelfDropOutcome::Refused;
         }
     }

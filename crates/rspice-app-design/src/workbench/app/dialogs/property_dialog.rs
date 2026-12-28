@@ -297,7 +297,7 @@ impl PropertyDialog<'_> {
                     if let Err(refusal) =
                         open_stimulus_link(self.stimulus_link, self.model, component_id, mode)
                     {
-                        self.workbench.prompt(refusal);
+                        self.workbench.prompt_warning(refusal);
                     }
                 }
             }

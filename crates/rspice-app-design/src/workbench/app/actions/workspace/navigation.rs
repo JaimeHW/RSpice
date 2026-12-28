@@ -53,7 +53,7 @@ pub struct NavigationParts<'a> {
 
 impl NavigationParts<'_> {
     /// Open `reference` in front. A view the library does not hold is
-    /// refused on the status bar: no document is made up for a view that is
+    /// refused in a notice: no document is made up for a view that is
     /// gone.
     pub fn open_workspace_view(&mut self, reference: CellViewRef) {
         if self.model.workspace.content.active_view != reference {
@@ -108,7 +108,7 @@ impl NavigationParts<'_> {
 
     /// Switch to the schematic `target` and arm `placement` there, as the
     /// shelf arms a part. Nothing is armed where the schematic cannot come
-    /// forward or takes no edits; the status bar says why.
+    /// forward or takes no edits; a notice says why.
     pub(crate) fn arm_part_in_schematic(&mut self, target: CellViewRef, placement: PartPlacement) {
         self.open_workspace_view(target.clone());
         if self.model.workspace.content.active_view != target {
@@ -116,7 +116,7 @@ impl NavigationParts<'_> {
         }
         self.wb.activate(Workspace::Design);
         if self.model.schematic_edit_read_only() {
-            self.wb.prompt(format!(
+            self.wb.prompt_warning(format!(
                 "{} is read-only, so nothing can be placed on it.",
                 target.display_path()
             ));
@@ -207,7 +207,7 @@ impl NavigationParts<'_> {
             .any(|open| open.reference == reference && !open.read_only_reference);
         self.descend_into_instance(Some(instance), reference.clone());
         if self.model.workspace.content.active_view != reference {
-            // Refused, and the refusal is on the status bar.
+            // Refused, and the refusal is in a notice.
             return;
         }
         let path = reference.display_path();
@@ -295,7 +295,7 @@ impl NavigationParts<'_> {
                 many.join(", ")
             ),
         };
-        self.wb.prompt(notice);
+        self.wb.prompt_warning(notice);
     }
 
     /// Open the exact Verilog-A source owned by a bound schematic instance.
@@ -330,7 +330,7 @@ impl NavigationParts<'_> {
         }
         let Some((instance_name, reference)) = selected_hierarchy_master(self.model) else {
             self.wb
-                .prompt("Select one instance with a resolved schematic master first.");
+                .prompt_warning("Select one instance with a resolved schematic master first.");
             return;
         };
         if hierarchical_edit_in_place_enabled(self.model) {
@@ -396,7 +396,7 @@ impl NavigationParts<'_> {
         if !active(self.model) {
             self.open_workspace_view(cell_view.clone());
             if !active(self.model) {
-                self.wb.prompt(format!(
+                self.wb.prompt_warning(format!(
                     "{} could not be opened, so it cannot be shown.",
                     cell_view.display_path()
                 ));
@@ -480,7 +480,7 @@ impl NavigationParts<'_> {
                     self.wb.activate(Workspace::Results);
                 } else {
                     self.wb
-                        .prompt(RetainedSimulationState::retired_run_message(run_sequence));
+                        .prompt_warning(RetainedSimulationState::retired_run_message(run_sequence));
                 }
             }
         }

@@ -46,7 +46,7 @@ pub(super) fn handle_armed_pick(
                 state.workbench.activate(back);
             }
         }
-        Err(reason) => state.prompt(reason),
+        Err(reason) => state.prompt_warning(reason),
     }
     true
 }

@@ -305,7 +305,7 @@ impl NavigationParts<'_> {
         match selected_symbol_in_place_target(self.model) {
             Ok((instance, symbol)) => self.edit_symbol_in_place(instance, symbol),
             Err(refusal) => {
-                self.wb.prompt(format!(
+                self.wb.prompt_warning(format!(
                     "Edit symbol in place is unavailable: {}.",
                     refusal.reason()
                 ));

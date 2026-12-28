@@ -57,7 +57,7 @@ pub fn open_rule_setup(
     platform: &PlatformState,
 ) {
     if !platform.project_lifecycle.is_open() {
-        workbench.prompt("Design rule setup requires an open project.");
+        workbench.prompt_warning("Design rule setup requires an open project.");
         return;
     }
     *dialog = RuleSetupDialogState {

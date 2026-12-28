@@ -123,7 +123,7 @@ pub(super) fn commit_armed_stretch_selection(
     {
         let draft = &mut state.design.stretch_selection;
         draft.canvas.gesture.reset_candidate();
-        state.prompt(format!("Stretch not committed: {message}"));
+        state.prompt_warning(format!("Stretch not committed: {message}"));
         return;
     }
     let delta = state.design.stretch_selection.canvas.gesture.preview_delta;
@@ -182,7 +182,7 @@ pub(super) fn commit_armed_stretch_selection(
             let draft = &mut state.design.stretch_selection;
             draft.canvas.gesture.preview_error = Some(reason.clone());
             draft.canvas.gesture.reset_candidate();
-            state.prompt(format!("Stretch not committed: {reason}"));
+            state.prompt_warning(format!("Stretch not committed: {reason}"));
         }
     }
 }

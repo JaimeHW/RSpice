@@ -1085,7 +1085,7 @@ pub fn occurrences_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
         locate_occurrence(cx, &path, &instance);
     }
     if let Some(reason) = refused {
-        cx.wb.prompt(reason);
+        cx.wb.prompt_warning(reason);
     }
     true
 }

@@ -62,7 +62,7 @@ pub fn apply_request(cx: &mut Cx<'_, DesignFeature>, mut request: SymbolInspecto
     }
     cx.state.symbol.editor.set_selection(request.selection);
     if let Some(refusal) = request.refusal.take() {
-        cx.wb.prompt(refusal);
+        cx.wb.prompt_warning(refusal);
     }
     if request.changed {
         match commit_active_symbol_edit(

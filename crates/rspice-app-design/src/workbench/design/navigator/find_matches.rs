@@ -78,10 +78,9 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
                 cx.model,
                 cx.wb,
             );
-            cx.wb.prompt(match outcome {
-                Ok((texts, documents)) => replaced_summary(texts, documents),
-                Err(reason) => reason,
-            });
+            let _ = cx
+                .wb
+                .report(outcome.map(|(texts, documents)| replaced_summary(texts, documents)));
             return false;
         }
     }

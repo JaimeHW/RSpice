@@ -2154,7 +2154,7 @@ pub fn execute_context_action(
                 Err(reason) => Some(reason),
             };
             if let Some(refusal) = refusal {
-                state.prompt(refusal);
+                state.prompt_warning(refusal);
             }
         }
         ContextAction::Duplicate => {
@@ -2358,7 +2358,7 @@ fn finish_route(state: &mut CanvasParts<'_>) {
     } else if state.model.schematic.session.editor.bus_drawing.active
         && let Err(error) = state.model.schematic.finish_bus()
     {
-        state.prompt(format!("Bus not committed: {error}"));
+        state.prompt_warning(format!("Bus not committed: {error}"));
     }
 }
 
@@ -2520,7 +2520,7 @@ fn every_level_changes_what_is_kept(state: &CanvasFacts<'_>) -> bool {
 fn set_block_rule(state: &mut CanvasParts<'_>, keep: SaveBlockKeep) {
     let facts = state.facts();
     let (Some(block), Some(held)) = (selected_block(&facts), block_rule(&facts)) else {
-        state.prompt("Open a test first.");
+        state.prompt_warning("Open a test first.");
         return;
     };
     let Ok(plan_id) = state
@@ -2549,7 +2549,7 @@ fn set_block_rule(state: &mut CanvasParts<'_>, keep: SaveBlockKeep) {
                 payload.save_blocks = with_rule(&payload.save_blocks, &target, keep);
                 Ok(())
             });
-    state.prompt(outcome.map_or_else(|refusal| refusal, |()| detail));
+    let _ = state.workbench.report(outcome.map(|()| detail));
 }
 
 /// The clicked instance's exact engine name, when exactly one is selected: the

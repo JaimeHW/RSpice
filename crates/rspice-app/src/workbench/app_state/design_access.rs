@@ -326,7 +326,7 @@ impl AppState {
                 MessageId::ProblemRouteNoDirectiveNote,
                 &[("view", &cell_view.display_path())],
             );
-            self.prompt(refusal);
+            self.prompt_warning(refusal);
             return false;
         };
         let mut selection = rspice_design::schematic::selection::Selection::default();

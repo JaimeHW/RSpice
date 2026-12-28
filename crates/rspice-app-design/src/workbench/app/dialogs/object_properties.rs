@@ -343,7 +343,7 @@ pub(in crate::workbench) fn render_object_properties_dialog(
     let Some(draft) = dialog.draft.as_ref() else {
         // Fail closed instead of retaining an invisible modal owner.
         dialog.close();
-        workbench.prompt("Object properties closed: the edit was no longer open.");
+        workbench.prompt_warning("Object properties closed: the edit was no longer open.");
         return;
     };
 
@@ -362,7 +362,7 @@ pub(in crate::workbench) fn render_object_properties_dialog(
     );
     // A refusal that names a field is stated under that field. One that
     // names none — a stale document, a rejected commit — belongs to the
-    // form, so it goes in the footer.
+    // form, so it goes under it.
     let refusal = dialog
         .validation_error
         .clone()

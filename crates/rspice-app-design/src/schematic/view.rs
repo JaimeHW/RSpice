@@ -535,10 +535,11 @@ pub fn render_schematic_view(
             // The canvas shows the part where it was dropped.
             ShelfDropOutcome::Placed => {}
             ShelfDropOutcome::ReadOnly => {
-                canvas.prompt("The active schematic is read-only; no component was placed.");
+                canvas
+                    .prompt_warning("The active schematic is read-only; no component was placed.");
             }
             ShelfDropOutcome::RequiresConfiguration => {
-                canvas.prompt("A pin needs a name. Use Create pins (Shift+P).");
+                canvas.prompt_warning("A pin needs a name. Use Create pins (Shift+P).");
             }
             // A refusal already said why.
             ShelfDropOutcome::Refused => {}

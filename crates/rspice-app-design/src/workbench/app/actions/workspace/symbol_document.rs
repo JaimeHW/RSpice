@@ -836,7 +836,7 @@ fn publish_active_symbol_edit(
 
     apply_symbol_parent_edit(symbol, model, document, &intent.renames);
     if let Some(left) = wire_ends_left_by_removed_pins(symbol, model, document, &intent.renames) {
-        wb.prompt(left);
+        wb.prompt_warning(left);
     }
     let renamed = apply_symbol_pin_renames(model, &reference, &intent.renames);
     if renamed > 0 {
@@ -1130,12 +1130,10 @@ pub fn update_active_symbol_pins_and_check(
     model: &mut Model,
     wb: &mut WorkbenchSession,
     facts: SlotFacts,
-) -> String {
-    let said = match update_active_symbol_pins_from_contract(symbol, model, wb) {
-        Ok(text) | Err(text) => text,
-    };
+) -> Result<String, String> {
+    let updated = update_active_symbol_pins_from_contract(symbol, model, wb);
     run_active_symbol_pin_checks(model, facts);
-    said
+    updated
 }
 
 /// Publish what the symbol pin checks found, as canonical records.

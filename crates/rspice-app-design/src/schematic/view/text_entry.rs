@@ -213,6 +213,6 @@ fn commit(state: &mut CanvasParts<'_>, entry: InstanceTextEntry) {
             state.prompt(what);
         }
         Ok(false) => {}
-        Err(error) => state.prompt(error),
+        Err(error) => state.prompt_warning(error),
     }
 }

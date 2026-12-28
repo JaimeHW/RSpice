@@ -223,7 +223,7 @@ pub fn duplicate_schematic_selection_at(
     let float = float_schematic_objects(&mut design, model, wb, &copy, anchor, origin, Vec::new());
     if let Err(reason) = float {
         model.schematic.session.editor.selection = previous_selection;
-        wb.prompt(reason);
+        wb.prompt_warning(reason);
         return false;
     }
     true
@@ -308,12 +308,11 @@ pub fn paste_schematic_clipboard(
     wb: &mut WorkbenchSession,
 ) {
     let anchor = design.paste_anchor(model);
-    let message = match paste_schematic_clipboard_at(design, model, wb, anchor) {
-        Ok(true) => return,
-        Ok(false) => "Nothing to paste.".to_owned(),
-        Err(reason) => reason,
-    };
-    wb.prompt(message);
+    match paste_schematic_clipboard_at(design, model, wb, anchor) {
+        Ok(true) => {}
+        Ok(false) => wb.prompt("Nothing to paste."),
+        Err(reason) => wb.prompt_warning(reason),
+    }
 }
 
 /// Select every object on the active sheet that `filter` admits. An empty
@@ -328,7 +327,7 @@ pub fn select_all_schematic_objects(
     let count = selection.count();
     if count == 0 {
         if let Some(refusal) = select_all_refusal(filter, model) {
-            wb.prompt(refusal);
+            wb.prompt_warning(refusal);
         }
         return false;
     }
@@ -443,7 +442,7 @@ fn refuse_read_only(model: &Model) -> bool {
 }
 
 fn refuse_empty(wb: &mut WorkbenchSession) {
-    wb.prompt("Select something first.");
+    wb.prompt_warning("Select something first.");
 }
 
 /// Delete the selection as one undo step. The step opens with every sheet

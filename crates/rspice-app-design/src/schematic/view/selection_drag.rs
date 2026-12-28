@@ -457,7 +457,7 @@ fn land_wire_segment(
         Err(error) => {
             state.model.schematic.cancel_operation();
             let reason = error.describe(state.model.schematic.document());
-            state.prompt(format!("Wire not moved: {reason}"));
+            state.prompt_warning(format!("Wire not moved: {reason}"));
         }
     }
 }

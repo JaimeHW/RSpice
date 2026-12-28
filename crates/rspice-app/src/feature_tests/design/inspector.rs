@@ -1080,20 +1080,11 @@ fn plot_v_is_greyed_with_why_on_a_cell_the_test_does_not_simulate() {
     let mut user = User::new(app);
     user.settle();
     user.click_role("Plot V(OUT)", egui::accesskit::Role::Button);
-    let said = user
-        .app
-        .state
-        .workbench
-        .prompt
-        .as_ref()
-        .map(|line| line.text.clone());
-    assert_eq!(
-        said,
-        Some(format!(
-            "V(OUT) not plotted: the test simulates {}, which does not use amp.",
-            root.cell
-        ))
+    let why = format!(
+        "V(OUT) not plotted: the test simulates {}, which does not use amp.",
+        root.cell
     );
+    assert_eq!(user.app.state.prompt_text(), Some(why.as_str()));
     assert!(
         user.app.state.model.schematic.document().probes.is_empty(),
         "nothing is probed"

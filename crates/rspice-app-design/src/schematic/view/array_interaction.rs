@@ -168,7 +168,6 @@ fn commit_armed_array_selection(
 /// A placement the drawing refused goes back to the form, filled in as it
 /// was and stating why, so the count or the pitch can change.
 fn refuse_array(state: &mut CanvasParts<'_>, message: String) {
-    state.prompt(message.clone());
     return_to_array_form(
         &mut state.design.array_selection,
         state.model,

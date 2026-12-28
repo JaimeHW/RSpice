@@ -500,7 +500,7 @@ fn replacement_table(
     picked
 }
 
-/// What the replacement costs, stated in the footer before Replace is
+/// What the replacement costs, stated over the footer before Replace is
 /// pressed: nothing, or the values it does not keep.
 fn lost_values_note(lost: usize) -> Option<String> {
     match lost {
@@ -561,10 +561,10 @@ pub fn open_replace_instance_dialog(
     let mut ranked = ranked_replacements(registry, catalog, model, &replacement_authority);
     let best = match best_replacement(model, &replacement_authority, &ranked) {
         Ok(best) => ranked.remove(best),
-        // The row is greyed with the kind of refusal; the status line gives
+        // The row is greyed with the kind of refusal; a notice gives
         // the first candidate's own words.
         Err(refusal) => {
-            workbench.prompt(refusal.map_or_else(
+            workbench.prompt_warning(refusal.map_or_else(
                 || format!("{}.", NoReplacement::LosesConnections.sentence()),
                 DownstreamRefusal::message,
             ));

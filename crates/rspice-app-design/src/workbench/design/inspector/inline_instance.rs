@@ -1402,7 +1402,7 @@ pub fn plot_event_net(cx: &mut Cx<'_, DesignFeature>, name: &str, quantity: char
         AnalysisPresentationKey, SourceWaveformPresentationKey,
     };
     if let Some(refusal) = event_net_refusal(cx.model, name, quantity) {
-        cx.wb.prompt(refusal);
+        cx.wb.prompt_warning(refusal);
         return;
     }
     let Some(engine) = net_engine_name(cx.model, name) else {

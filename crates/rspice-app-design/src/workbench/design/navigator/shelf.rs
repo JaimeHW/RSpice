@@ -1752,7 +1752,7 @@ fn stimulus_placement_refusal(name: &str, refusal: &str) -> String {
     format!("'{name}' cannot be placed: {refusal}.")
 }
 
-/// Arm one definition from the shelf; a refusal answers on the status bar.
+/// Arm one definition from the shelf; a refusal answers in a notice.
 fn arm_stimulus_definition(
     model: &mut Model,
     wb: &mut WorkbenchSession,
@@ -1761,7 +1761,7 @@ fn arm_stimulus_definition(
 ) {
     match crate::workbench::app::arm_placement_from_definition(model, wb, name) {
         Ok(()) => finish_shelf_placement(wb, ctx),
-        Err(refusal) => wb.prompt(refusal),
+        Err(refusal) => wb.prompt_warning(refusal),
     }
 }
 

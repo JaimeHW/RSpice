@@ -169,7 +169,7 @@ pub fn open_subcircuit_symbol_dialog(
         .map(|library| library.name.clone())
         .collect::<Vec<_>>();
     let Some(first) = libraries.first().cloned() else {
-        wb.prompt("Symbol for subcircuit needs a library it can write to.");
+        wb.prompt_warning("Symbol for subcircuit needs a library it can write to.");
         return;
     };
     let mut choices = subcircuit_choices(model);
@@ -181,7 +181,7 @@ pub fn open_subcircuit_symbol_dialog(
         choices.push(extra);
     }
     if choices.is_empty() {
-        wb.prompt("This project holds no subcircuit to make a symbol for.");
+        wb.prompt_warning("This project holds no subcircuit to make a symbol for.");
         return;
     }
     // The drawing's library, as Create hierarchy starts.

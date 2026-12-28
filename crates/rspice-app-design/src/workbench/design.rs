@@ -975,7 +975,7 @@ impl CommandSet for DesignCommand {
                     // Arming again as every tool arms lets go of a Move,
                     // Stretch or Array in progress and keeps the shape.
                     Ok(()) => arm_tool(cx, Tool::DocumentationShape),
-                    Err(refusal) => cx.wb.prompt(refusal),
+                    Err(refusal) => cx.wb.prompt_warning(refusal),
                 }
             }
             Self::PlacePin => {
@@ -1168,7 +1168,7 @@ impl CommandSet for DesignCommand {
                     cx.state.show_navigator();
                     cx.wb.outbox.push(FocusNavigatorSearch);
                 }
-                Err(reason) => cx.wb.prompt(format!("Nothing to find: {reason}.")),
+                Err(reason) => cx.wb.prompt_warning(format!("Nothing to find: {reason}.")),
             },
             // Several instances: the inspector edits what they share, with
             // its own editors and units, as KiCad's and Altium's Properties
@@ -1209,7 +1209,7 @@ impl CommandSet for DesignCommand {
                 if !arm_stretch(&mut cx.state.symbol.editor) {
                     let refusal = "Stretch takes hold of the handle under the pointer: point at a \
                                    handle of a selected shape first.";
-                    cx.wb.prompt(refusal);
+                    cx.wb.prompt_at_pointer(refusal);
                     cx.state.pointer_refusal = Some(refusal.to_owned());
                 }
             }
@@ -1262,22 +1262,19 @@ impl CommandSet for DesignCommand {
                     &cx.model.library_manager,
                     &cx.model.workspace.content.schematic_buffers,
                 );
-                cx.wb.prompt(match outcome {
-                    Ok(summary) => summary,
-                    Err(error) => error.to_string(),
-                });
+                let _ = cx.wb.report(outcome.map_err(|error| error.to_string()));
             }
             Self::UpdateAllInstanceInterfaces => {
                 let outcome = cx.model.schematic.update_all_instance_interfaces(
                     &cx.model.library_manager,
                     &cx.model.workspace.content.schematic_buffers,
                 );
-                cx.wb.prompt(outcome.unwrap_or_else(|refusal| refusal));
+                let _ = cx.wb.report(outcome);
             }
             Self::HighlightNet => {
                 let highlighting = cx.state.schematic_visibility.net_highlighting;
                 let outcome = highlight_selected_net(cx.model, highlighting);
-                cx.wb.prompt(outcome);
+                let _ = cx.wb.report(outcome);
             }
             Self::SymbolPinTool
             | Self::SymbolPolylineTool
@@ -1289,19 +1286,16 @@ impl CommandSet for DesignCommand {
                 activate_symbol_tool(&mut cx.state.symbol, cx.model, symbol_tool(self));
             }
             Self::SymbolUpdatePinsFromContract => {
-                match update_active_symbol_pins_from_contract(&mut cx.state.symbol, cx.model, cx.wb)
-                {
-                    Ok(text) | Err(text) => cx.wb.prompt(text),
-                }
+                let updated =
+                    update_active_symbol_pins_from_contract(&mut cx.state.symbol, cx.model, cx.wb);
+                let _ = cx.wb.report(updated);
             }
             Self::SymbolCreateSchematicPins => {
                 let (snap, routing) = (&cx.state.schematic_snap, cx.state.schematic_routing_mode);
                 let created = create_schematic_pins_from_active_symbol(cx.model, |model| {
                     new_schematic_document(model, snap, routing)
                 });
-                match created {
-                    Ok(text) | Err(text) => cx.wb.prompt(text),
-                }
+                let _ = cx.wb.report(created);
             }
             Self::SymbolSnapToGrid => {
                 let snap = &mut cx.state.symbol.editor.snap_to_grid;
@@ -1606,7 +1600,7 @@ fn lay_out_selection(cx: &mut Cx<'_, DesignFeature>, command: SelectionLayoutCom
             .prompt(format!("{} produced no geometry change.", command.label())),
         Err(error) => cx
             .wb
-            .prompt(format!("{} was not applied: {error}.", command.label())),
+            .prompt_warning(format!("{} was not applied: {error}.", command.label())),
     }
 }
 
@@ -1769,7 +1763,7 @@ impl DesignFeature {
     pub fn place_part(cx: &mut Cx<'_, Self>, placement: PartPlacement) {
         match schematic_to_place_on(cx.model) {
             Some(target) => navigation(cx).arm_part_in_schematic(target, placement),
-            None => cx.wb.prompt("Open a schematic to place this part."),
+            None => cx.wb.prompt_warning("Open a schematic to place this part."),
         }
     }
 

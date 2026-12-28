@@ -265,9 +265,10 @@ impl CanvasFrame<'_> {
             || asked_dialog_waits(self.workbench)
     }
 
-    /// A refusal or transient feedback on the status bar.
-    pub(crate) fn prompt(&mut self, text: impl Into<String>) {
-        self.workbench.prompt(text);
+    /// Say that what the gesture asked for was refused, and why: raised as
+    /// a warning notice, not put on the status bar.
+    pub(crate) fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.workbench.prompt_warning(text);
     }
 }
 
@@ -452,17 +453,23 @@ impl CanvasParts<'_> {
         self.dialog_modal
     }
 
-    /// A refusal or transient feedback on the status bar.
+    /// Transient feedback on the status bar.
     pub(crate) fn prompt(&mut self, text: impl Into<String>) {
         self.workbench.prompt(text);
     }
 
-    /// Why a click or a key at the pointer did nothing: said on the status
-    /// bar, and beside the pointer the next time the canvas draws, while the
-    /// pointer is still over it.
+    /// Say that what the gesture asked for was refused, and why: raised as
+    /// a warning notice, not put on the status bar.
+    pub(crate) fn prompt_warning(&mut self, text: impl Into<String>) {
+        self.workbench.prompt_warning(text);
+    }
+
+    /// Why a click or a key at the pointer did nothing: said beside the
+    /// pointer the next time the canvas draws, or in a notice when the
+    /// pointer is not over it.
     pub(crate) fn refuse_at_pointer(&mut self, reason: impl Into<String>) {
         let reason = reason.into();
-        self.workbench.prompt(reason.clone());
+        self.workbench.prompt_at_pointer(reason.clone());
         self.design.pointer_refusal = Some(reason);
     }
 

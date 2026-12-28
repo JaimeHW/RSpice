@@ -323,7 +323,7 @@ pub(crate) fn say_refusal(
     if verb == SourceVerb::MakeLocalCopy {
         model.report_failure(LOCAL_COPY_NOT_MADE, refusal);
     } else {
-        wb.prompt(refusal);
+        wb.prompt_warning(refusal);
     }
 }
 
@@ -337,6 +337,6 @@ pub fn place_selected_definition(
         return;
     };
     if let Err(refusal) = crate::workbench::app::arm_placement_from_definition(model, wb, &name) {
-        wb.prompt(refusal);
+        wb.prompt_warning(refusal);
     }
 }

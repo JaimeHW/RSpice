@@ -191,7 +191,7 @@ pub fn open_descend_hierarchy_dialog(
             dialog.open_symbol_only(instance_name, authority, parent_dirty);
             return true;
         }
-        workbench.prompt("Select one instance with a resolved schematic master first.");
+        workbench.prompt_warning("Select one instance with a resolved schematic master first.");
         return false;
     };
     let preferred_edit_mode = if hierarchical_edit_in_place_enabled(model) {

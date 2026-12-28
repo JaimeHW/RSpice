@@ -41,7 +41,7 @@ pub(in crate::workbench) fn answer_surface_request(
                 .project
                 .open_copy_cell_dialog(&state.model, &library, &cell)
             {
-                state.prompt(error);
+                state.prompt_warning(error);
             }
         }
     }
@@ -200,7 +200,7 @@ pub(in crate::workbench) fn show_signal_in_its_occurrence(
                     .map(|occurrence| occurrence.instance_path().clone())
             });
         let Some(drawn) = drawn else {
-            state.prompt(format!(
+            state.prompt_warning(format!(
                 "{from} is read inside {scope}, which this design does not draw."
             ));
             return;
@@ -231,7 +231,7 @@ pub(in crate::workbench) fn show_signal_in_its_occurrence(
     state.workbench.activate(Workspace::Design);
     match state.model.select_signal_on_drawing(&signal) {
         Ok(place) => state.prompt(place.message(&from)),
-        Err(error) => state.prompt(error.message(&from)),
+        Err(error) => state.prompt_warning(error.message(&from)),
     }
 }
 

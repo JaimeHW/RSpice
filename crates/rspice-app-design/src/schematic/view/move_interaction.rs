@@ -210,7 +210,7 @@ pub(super) fn commit_armed_move_selection(
             state.design.move_selection.canvas.preview_error = Some(error.to_string());
             state.design.move_selection.canvas.anchor = None;
             state.design.move_selection.canvas.preview_delta = Point::origin();
-            state.prompt(format!("Move not committed: {error}"));
+            state.prompt_warning(format!("Move not committed: {error}"));
         }
     }
 }

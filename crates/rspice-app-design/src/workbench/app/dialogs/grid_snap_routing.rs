@@ -125,7 +125,7 @@ pub fn open_grid_snap_routing_dialog(
         return false;
     }
     if model.schematic.canvas_settings_change_blocked() {
-        workbench.prompt(SETTINGS_BLOCKED);
+        workbench.prompt_warning(SETTINGS_BLOCKED);
         return false;
     }
 

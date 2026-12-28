@@ -58,7 +58,7 @@ pub(crate) fn reset_block_reason(model: &Model) -> Option<&'static str> {
 /// Reset label position as a command runs it, and say what it did.
 pub(crate) fn run_reset_label_position(model: &mut Model, wb: &mut WorkbenchSession) {
     if model.schematic_edit_read_only() {
-        wb.prompt("The active schematic is read-only.");
+        wb.prompt_warning("The active schematic is read-only.");
         return;
     }
     model.retain_selection_on_active_sheet();
@@ -80,6 +80,6 @@ pub(crate) fn run_reset_label_position(model: &mut Model, wb: &mut WorkbenchSess
                 None => format!("The names and values of {changed} parts are back in place."),
             });
         }
-        Err(error) => wb.prompt(error),
+        Err(error) => wb.prompt_warning(error),
     }
 }

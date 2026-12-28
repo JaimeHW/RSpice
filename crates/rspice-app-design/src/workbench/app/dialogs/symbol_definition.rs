@@ -21,7 +21,7 @@ pub fn open_symbol_import_dialog(
     platform: &PlatformState,
 ) {
     if !platform.project_lifecycle.is_open() || model.safe_mode.project_read_only() {
-        wb.prompt("Import LTspice symbol needs an open project.");
+        wb.prompt_warning("Import LTspice symbol needs an open project.");
         return;
     }
     let libraries = model
@@ -32,7 +32,7 @@ pub fn open_symbol_import_dialog(
         .map(|library| library.name.clone())
         .collect::<Vec<_>>();
     let Some(first) = libraries.first().cloned() else {
-        wb.prompt("Import LTspice symbol needs a library it can write to.");
+        wb.prompt_warning("Import LTspice symbol needs a library it can write to.");
         return;
     };
     let library = model

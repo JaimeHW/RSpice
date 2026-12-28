@@ -247,7 +247,7 @@ pub(crate) fn land_floating_paste(
     };
     if let Err(change) = floating_scope(model, &floating) {
         let notice = floating.origin.armed_tool().notice(change);
-        wb.prompt(format!("{} cancelled. {notice}", floating.origin.verb()));
+        wb.prompt_warning(format!("{} cancelled. {notice}", floating.origin.verb()));
         return false;
     }
     let pasted = super::paste_schematic_objects_at(
@@ -259,7 +259,7 @@ pub(crate) fn land_floating_paste(
         floating.origin.undo_step(),
     );
     let placed = matches!(pasted, Ok(true));
-    wb.prompt(match (pasted, floating.origin) {
+    let said = match (pasted, floating.origin) {
         (Ok(true), FloatingPasteOrigin::Paste) => {
             format!("Pasted {}.", object_count(floating.objects.count()))
         }
@@ -287,8 +287,12 @@ pub(crate) fn land_floating_paste(
             }
         }
         (Ok(false), origin) => format!("Nothing was {}.", origin.participle()),
-        (Err(reason), _) => reason,
-    });
+        (Err(reason), _) => {
+            wb.prompt_warning(reason);
+            return false;
+        }
+    };
+    wb.prompt(said);
     placed
 }
 

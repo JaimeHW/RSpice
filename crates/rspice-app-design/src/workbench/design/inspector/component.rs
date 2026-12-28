@@ -913,7 +913,7 @@ fn parameters_section_with(
                 &mut *cx.handles.run_controller,
             ),
             Ok(false) => {}
-            Err(error) => cx.wb.prompt(format!(
+            Err(error) => cx.wb.prompt_warning(format!(
                 "{key} was not removed from {}: {error}",
                 component.name
             )),
@@ -1205,7 +1205,7 @@ pub fn change_source_function(
                 ));
             }
         }
-        Err(error) => cx.wb.prompt(format!(
+        Err(error) => cx.wb.prompt_warning(format!(
             "The function of {} was not changed: {error}",
             component.name
         )),
@@ -1305,7 +1305,7 @@ fn model_binding(
             editable,
         ) && let Err(error) = apply_bound_model_choice(cx, component.id, &selected_model)
         {
-            cx.wb.prompt(error);
+            cx.wb.prompt_warning(error);
         }
     } else if let Some(row) = row {
         let field = row.field();
@@ -1506,7 +1506,7 @@ fn parameter_row(
                         &mut *cx.handles.run_controller,
                     ),
                     Ok(false) => {}
-                    Err(error) => cx.wb.prompt(format!(
+                    Err(error) => cx.wb.prompt_warning(format!(
                         "{} was not reset on {}: {error}",
                         row.label, component.name
                     )),

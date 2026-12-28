@@ -337,7 +337,7 @@ pub fn place_sequenced_net_label_in(
         })
     };
     if !placed {
-        wb.prompt(format!("{name} was not placed."));
+        wb.prompt_warning(format!("{name} was not placed."));
         return true;
     }
     model.schematic.session.editor.selection.clear();

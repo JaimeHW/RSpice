@@ -114,7 +114,7 @@ pub fn arm_stretch_selection_in(
         return;
     }
     if !model.schematic.session.editor.selection.probes.is_empty() {
-        wb.prompt("A probe marker cannot be stretched. Move it instead.");
+        wb.prompt_warning("A probe marker cannot be stretched. Move it instead.");
         return;
     }
     let Some(target) = model.schematic.default_stretch_target() else {

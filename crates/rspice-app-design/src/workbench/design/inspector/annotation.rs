@@ -94,7 +94,7 @@ pub(super) fn shape_style_rows(
     ) {
         Ok(true) => sync_active_schematic(cx.model, cx.wb),
         Ok(false) => {}
-        Err(error) => cx.wb.prompt(format!("Shape not changed: {error}")),
+        Err(error) => cx.wb.prompt_warning(format!("Shape not changed: {error}")),
     }
 }
 
@@ -144,7 +144,7 @@ pub(super) fn note_lettering_rows(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, n
     ) {
         Ok(true) => sync_active_schematic(cx.model, cx.wb),
         Ok(false) => {}
-        Err(error) => cx.wb.prompt(format!("Note not changed: {error}")),
+        Err(error) => cx.wb.prompt_warning(format!("Note not changed: {error}")),
     }
 }
 
@@ -320,7 +320,7 @@ fn change_label(
     match cx.model.schematic.change_net_label_kind(label, kind, side) {
         Ok(true) => sync_active_schematic(cx.model, cx.wb),
         Ok(false) => {}
-        Err(error) => cx.wb.prompt(format!("Label not changed: {error}")),
+        Err(error) => cx.wb.prompt_warning(format!("Label not changed: {error}")),
     }
 }
 

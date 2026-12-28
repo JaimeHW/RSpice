@@ -25,7 +25,7 @@ pub(super) fn apply_library_part_row(
                 wb.prompt(receipt);
                 arm_library_part(model, wb, placement, ctx);
             }
-            Err(refusal) => wb.prompt(refusal),
+            Err(refusal) => wb.prompt_warning(refusal),
         },
         // A refused row renders disabled, so its click never arrives.
         LibraryPartAction::Refused(_) => {}
