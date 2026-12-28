@@ -151,7 +151,7 @@ pub(super) fn resolved_symbol_stands_at(
         }
         pieces.push(piece);
     }
-    pieces.len() < 2 || pieces.iter().any(|piece| holds(piece))
+    pieces.len() < 2 || pieces.iter().any(holds)
 }
 
 /// The symbol's artwork: every shape shaded with a background first, so the
