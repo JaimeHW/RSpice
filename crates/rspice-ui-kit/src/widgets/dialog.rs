@@ -10,7 +10,8 @@
 //!   geometry, fill, corner radius, viewport gutter, and narrow behavior; no
 //!   retired generic small/medium/large shell remains.
 //! - **Header / footer** — the semibold title alone + close on top, as a
-//!   native dialog has it; the footer holds buttons and nothing else:
+//!   native dialog has it, with a dot after the title while the dialog holds
+//!   changes it has not applied; the footer holds buttons:
 //!   `[ghost] [secondary] [primary]`, or `[secondary] … [ghost] [primary]`
 //!   when the secondary is set apart, with the primary always rightmost,
 //!   always exactly one, accent-filled (or `err` when destructive). An
@@ -20,7 +21,9 @@
 //!   button; Esc and Enter close it all the same.
 //! - **Hint** — an optional sentence that ends the content, under the body
 //!   and over the footer: a count, what the primary will cost, or why it is
-//!   refused. It stays in view while the body scrolls.
+//!   refused. It stays in view while the body scrolls. A form whose fields
+//!   say what is wrong with them counts those fields in a few words at the
+//!   footer's leading edge instead.
 //! - **Body** — the scrolling middle region, laid out inside a stable
 //!   scrollbar gutter: the bar's track is withheld from the body whether or
 //!   not a bar is showing, so the body's width answers to the surface's width
@@ -407,11 +410,15 @@ const CLOSE: &str = "Close";
 /// The surface's own border, drawn inside the resolved surface rect. The
 /// header, body, and footer share the rect less this measure on every side.
 const SURFACE_BORDER_WIDTH: f32 = 1.0;
+/// The dot after the title of a dialog that holds changes, and what it says.
+const MODIFIED_DOT_RADIUS: f32 = 3.0;
+const MODIFIED_DOT_GAP: f32 = 8.0;
+const MODIFIED: &str = "Unapplied changes";
+/// The surface's corners, square where it fills a narrow window.
+const SURFACE_RADIUS: f32 = 4.0;
 
 /// Geometry resolved before the dialog is painted. Keeping this calculation
 /// independent of egui's layout pass makes every mockup breakpoint and gutter
-/// The surface's corners, square where it fills a narrow window.
-const SURFACE_RADIUS: f32 = 4.0;
 /// explicit and testable.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DialogLayout {
@@ -822,6 +829,8 @@ pub struct Dialog<'a> {
     leading: Option<(String, &'a mut bool)>,
     hint: Option<String>,
     hint_tone: DialogHintTone,
+    modified: bool,
+    footer_problem: Option<String>,
     transaction_state: Option<DialogTransactionState>,
     body_scroll_offset: Option<&'a mut f32>,
     flush_body: bool,
@@ -858,6 +867,8 @@ impl<'a> Dialog<'a> {
             leading: None,
             hint: None,
             hint_tone: DialogHintTone::Neutral,
+            modified: false,
+            footer_problem: None,
             transaction_state: None,
             body_scroll_offset: None,
             flush_body: false,
@@ -1025,6 +1036,21 @@ impl<'a> Dialog<'a> {
     /// coloured.
     pub fn hint_tone(mut self, tone: DialogHintTone) -> Self {
         self.hint_tone = tone;
+        self
+    }
+
+    /// Whether the dialog holds changes it has not applied, which a dot after
+    /// its title says.
+    pub fn modified(mut self, modified: bool) -> Self {
+        self.modified = modified;
+        self
+    }
+
+    /// Why the primary is off, in the few words that count the fields to
+    /// put right, at the footer's leading edge. What is wrong with a field is
+    /// said at the field.
+    pub fn footer_problem(mut self, words: impl Into<String>) -> Self {
+        self.footer_problem = Some(words.into());
         self
     }
 
@@ -1643,6 +1669,11 @@ impl<'a> Dialog<'a> {
                             vec2(DIALOG_CLOSE_TARGET_WIDTH, DIALOG_CLOSE_TARGET_HEIGHT)
                         };
                         let text_width = (ui.available_width() - close_size.x - 10.0).max(1.0);
+                        let dot = if self.modified {
+                            MODIFIED_DOT_GAP + 2.0 * MODIFIED_DOT_RADIUS
+                        } else {
+                            0.0
+                        };
                         let mut title_job = egui::text::LayoutJob::default();
                         title_job.append(
                             self.title.as_str(),
@@ -1656,7 +1687,7 @@ impl<'a> Dialog<'a> {
                         // The title is centred by its own laid-out height,
                         // wrapped or not.
                         let mut measured = title_job.clone();
-                        measured.wrap.max_width = text_width;
+                        measured.wrap.max_width = text_width - dot;
                         let title_height =
                             ui.fonts_mut(|fonts| fonts.layout_job(measured)).size().y;
                         ui.allocate_ui_with_layout(
@@ -1669,7 +1700,15 @@ impl<'a> Dialog<'a> {
                             egui::Layout::top_down(egui::Align::Min),
                             |ui| {
                                 ui.set_width(text_width);
-                                ui.add(egui::Label::new(title_job).wrap());
+                                let words = ui
+                                    .scope(|ui| {
+                                        ui.set_max_width(text_width - dot);
+                                        ui.add(egui::Label::new(title_job).wrap()).rect
+                                    })
+                                    .inner;
+                                if self.modified {
+                                    self.modified_dot(ui, t, words);
+                                }
                             },
                         );
                         let close_response =
@@ -1695,6 +1734,21 @@ impl<'a> Dialog<'a> {
             Stroke::new(HEADER_RULE, t.color.border),
         );
         DialogHeaderOutput { closed, close_id }
+    }
+
+    /// The dot after the title `words` that says there are changes to apply.
+    fn modified_dot(&self, ui: &mut Ui, t: &Tokens, words: Rect) {
+        let center = egui::pos2(
+            words.right() + MODIFIED_DOT_GAP + MODIFIED_DOT_RADIUS,
+            words.center().y,
+        );
+        ui.painter()
+            .circle_filled(center, MODIFIED_DOT_RADIUS, t.color.accent);
+        let target = Rect::from_center_size(center, egui::Vec2::splat(16.0));
+        let response = ui
+            .interact(target, ui.id().with("modified"), Sense::hover())
+            .on_hover_text(MODIFIED);
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, MODIFIED));
     }
 
     /// Footer strip with the canonical button order.
@@ -1724,7 +1778,17 @@ impl<'a> Dialog<'a> {
             + usize::from(self.leading.is_some())
             + usize::from(self.ghost.is_some());
         let action_height = large_targets.unwrap_or(29.0);
-        20.0 + actions as f32 * action_height + (actions - 1) as f32 * 6.0
+        let problem = self
+            .footer_problem
+            .as_ref()
+            .map_or(0.0, |_| HINT_LINE_H + 6.0);
+        20.0 + problem + actions as f32 * action_height + (actions - 1) as f32 * 6.0
+    }
+
+    fn footer_problem_text(words: &str, t: &Tokens) -> egui::RichText {
+        egui::RichText::new(words)
+            .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+            .color(t.color.err)
     }
 
     fn footer_stacks(&self, surface_width: f32) -> bool {
@@ -1747,9 +1811,14 @@ impl<'a> Dialog<'a> {
         let button_width = |label: &str| label.chars().count() as f32 * 6.4 + 20.0;
         let mut required = button_width(&self.primary);
         let leading = self.leading.as_ref().map(|(label, _)| label.as_str());
-        for label in [self.secondary.as_deref(), leading, self.ghost.as_deref()]
-            .into_iter()
-            .flatten()
+        for label in [
+            self.secondary.as_deref(),
+            leading,
+            self.ghost.as_deref(),
+            self.footer_problem.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
         {
             required += 6.0 + button_width(label);
         }
@@ -2083,6 +2152,12 @@ impl<'a> Dialog<'a> {
             .show(&mut footer_ui, |ui| {
                 if stack_footer {
                     ui.spacing_mut().item_spacing.y = 6.0;
+                    if let Some(words) = &self.footer_problem {
+                        ui.add_sized(
+                            vec2(ui.available_width(), HINT_LINE_H),
+                            egui::Label::new(Self::footer_problem_text(words, t)),
+                        );
+                    }
                     let action_width = ui.available_width();
                     let action_height = large_targets.unwrap_or(29.0);
                     let primary = self
@@ -2135,6 +2210,9 @@ impl<'a> Dialog<'a> {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if let Some((label, _)) = &self.leading {
                         leading_pressed = crate::widgets::Button::new(label).show(ui).clicked();
+                    }
+                    if let Some(words) = &self.footer_problem {
+                        ui.add(egui::Label::new(Self::footer_problem_text(words, t)));
                     }
                     if self.secondary_leading
                         && let Some(label) = self.secondary.as_deref()

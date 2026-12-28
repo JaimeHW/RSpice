@@ -105,13 +105,8 @@ pub fn render_component_property_dialog(
             DialogHintTone::Neutral,
         ),
         Some(error) => (Some(error), DialogHintTone::Error),
-        None => match notice {
-            Some(notice) => (Some(notice), DialogHintTone::Error),
-            None => (
-                dirty.then(|| "Unapplied changes".to_owned()),
-                DialogHintTone::Neutral,
-            ),
-        },
+        // What stopped the last OK or Apply comes before a notice.
+        None => (draft.commit_error.clone().or(notice), DialogHintTone::Error),
     };
 
     let described = accessible_description(
@@ -132,6 +127,7 @@ pub fn render_component_property_dialog(
             FORM_ALONE_SIZE
         })
         .flush_body()
+        .modified(dirty && !read_only)
         .interaction_enabled(!choose_model_open)
         // A read-only form has no field to type into; its one button takes
         // the keys.
@@ -151,6 +147,9 @@ pub fn render_component_property_dialog(
     };
     if let Some(hint) = footer_hint.as_deref() {
         dialog = dialog.hint(hint).hint_tone(footer_tone);
+    }
+    if let Some(problem) = draft.global_error.as_deref() {
+        dialog = dialog.footer_problem(problem);
     }
     // A form alone is as tall as its fields and scrolls with the dialog's
     // body; beside a source's waveform it holds one height, so the panes do
@@ -208,11 +207,6 @@ pub fn render_component_property_dialog(
                 &mut |request, draft| services.browse(request, draft),
             );
         }
-        ui.painter().rect_filled(
-            ui.available_rect_before_wrap(),
-            0.0,
-            Tokens::get(ui.ctx()).color.bg_panel,
-        );
         let wide = ctx.content_rect().width() > 760.0;
         let first_parameter;
         if wide {

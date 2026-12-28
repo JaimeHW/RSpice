@@ -154,12 +154,7 @@ impl PropertyDialog<'_> {
             };
             if let Err(error) = validate_component_identity(self.model, comp_id, &candidate) {
                 self.dialog.open = true;
-                self.dialog
-                    .draft
-                    .validation_errors
-                    .insert("name".to_owned(), error);
-                self.dialog.draft.commit_error =
-                    Some("Correct the instance reference before applying.".to_owned());
+                self.dialog.draft.refuse_name(error);
                 return ComponentPropertyDialogResult::None;
             }
             if candidate.kind == crate::state::ComponentType::Port

@@ -621,30 +621,8 @@ fn parameters_contents(
                 }
             }
 
-            // The whole-sheet failure, and only that. What the engine will do
-            // with one field is stated on that field, by `field_hint`, which
-            // reads the field each rule names; a count of those along the
-            // bottom was a second rendering of facts already on screen, and it
-            // named no field a reader could go and look at.
-            if let Some(message) = draft
-                .commit_error
-                .as_deref()
-                .or(draft.global_error.as_deref())
-            {
-                on_shut_band = false;
-                ui.add_space(ROW_GAP);
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(ui.available_width(), 16.0), Sense::hover());
-                ui.painter().text(
-                    pos2(rect.left(), rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    message,
-                    theme::sans(tokens::FS_0, FontWeight::Regular),
-                    Tokens::get(ui.ctx()).color.err,
-                );
-            }
             // A closed band meets the footer just as it meets another band.
-            // Fields, messages and the separate scrolling pane keep their inset.
+            // Fields and the separate scrolling pane keep their inset.
             if pane.beside_another || !on_shut_band {
                 ui.add_space(FORM_BOTTOM_AIR);
             }

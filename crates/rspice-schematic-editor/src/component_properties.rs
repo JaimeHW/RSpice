@@ -77,7 +77,7 @@ pub struct ComponentPropertyDraft {
     /// Whether to show advanced properties
     pub show_advanced: bool,
 
-    /// Global error message (e.g., "Cannot apply changes")
+    /// How many fields need fixing, in a few words.
     pub global_error: Option<String>,
 
     /// Host-level cross-field or topology validation failure from the most
@@ -372,6 +372,12 @@ impl ComponentPropertyDraft {
         // The field the footer counts is one the reader can see.
         self.show_advanced |= definition.display_mode == DisplayMode::Advanced;
         self.hold_conflict(definition.name.clone(), reason);
+        self.refresh_validation_summary();
+    }
+
+    /// Refuse the name the draft gives the instance, for `reason`.
+    pub fn refuse_name(&mut self, reason: String) {
+        self.validation_errors.insert("name".to_owned(), reason);
         self.refresh_validation_summary();
     }
 
