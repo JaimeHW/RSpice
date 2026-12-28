@@ -449,10 +449,48 @@ impl RealResolverRuntime {
         drivers: &[f64],
         scratch: &mut DigitalEvaluatorScratch,
     ) -> Result<f64, DigitalEvalError> {
-        let mut environment = ResolutionEnvironment {
-            drivers,
+        let environment = ResolutionEnvironment {
+            drivers: ResolverInputs::Real(drivers),
             wrote: false,
         };
+        match self.evaluate(environment, scratch)? {
+            DigitalScalar::Real(value) => Ok(value),
+            other => Err(self.wrong_type("real", other)),
+        }
+    }
+
+    /// Read integral contributions lazily from their contiguous span. No
+    /// temporary array or floating point conversion is needed per call.
+    #[cfg_attr(feature = "vm-census", track_caller)]
+    pub fn resolve_packed(
+        &self,
+        count: usize,
+        read: &dyn Fn(Option<usize>) -> FourStateValue,
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<FourStateValue, DigitalEvalError> {
+        let environment = ResolutionEnvironment {
+            drivers: ResolverInputs::Packed { count, read },
+            wrote: false,
+        };
+        match self.evaluate(environment, scratch)? {
+            DigitalScalar::FourState(value) => Ok(value),
+            other => Err(self.wrong_type("packed", other)),
+        }
+    }
+
+    fn wrong_type(&self, expected: &str, value: DigitalScalar) -> DigitalEvalError {
+        DigitalEvalError::InvalidEventExpression {
+            value: self.result[0],
+            detail: format!("expected a {expected} resolution result, got {value:?}"),
+        }
+    }
+
+    #[cfg_attr(feature = "vm-census", track_caller)]
+    fn evaluate(
+        &self,
+        mut environment: ResolutionEnvironment<'_>,
+        scratch: &mut DigitalEvaluatorScratch,
+    ) -> Result<DigitalScalar, DigitalEvalError> {
         let evaluation = DigitalEvaluation::of(
             DigitalSite::Process(0),
             &self.plan,
@@ -470,26 +508,37 @@ impl RealResolverRuntime {
         if environment.wrote {
             return Err(effects());
         }
-        match value {
-            DigitalScalar::Real(value) => Ok(value),
-            other => Err(refuse(format!(
-                "a resolution function returns a real, and this one answered {other:?}"
-            ))),
-        }
+        Ok(value)
     }
 }
 
-/// Nothing of the design: a resolution function's whole input is the driver
-/// array, and anything it writes makes the call an effect rather than a
-/// resolution.
+enum ResolverInputs<'d> {
+    Real(&'d [f64]),
+    Packed {
+        count: usize,
+        read: &'d dyn Fn(Option<usize>) -> FourStateValue,
+    },
+}
+
 struct ResolutionEnvironment<'d> {
-    drivers: &'d [f64],
+    drivers: ResolverInputs<'d>,
     wrote: bool,
 }
 
 impl DigitalEnvironment for ResolutionEnvironment<'_> {
-    fn resolution_drivers(&self) -> &[f64] {
-        self.drivers
+    fn resolution_driver_count(&self) -> usize {
+        match self.drivers {
+            ResolverInputs::Real(drivers) => drivers.len(),
+            ResolverInputs::Packed { count, .. } => count,
+        }
+    }
+    fn resolution_driver_value(&self, index: Option<usize>) -> DigitalScalar {
+        match self.drivers {
+            ResolverInputs::Real(drivers) => {
+                DigitalScalar::Real(index.and_then(|i| drivers.get(i)).copied().unwrap_or(0.0))
+            }
+            ResolverInputs::Packed { read, .. } => DigitalScalar::FourState(read(index)),
+        }
     }
     fn read_clock(&self) -> Option<DigitalClock> {
         None

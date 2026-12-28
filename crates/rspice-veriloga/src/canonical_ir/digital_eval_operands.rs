@@ -728,7 +728,7 @@ pub(crate) fn driver_query<O: DigitalOperands + ?Sized, E: DigitalEnvironment + 
 pub(crate) fn resolver_driver_count<E: DigitalEnvironment + ?Sized>(
     environment: &E,
 ) -> DigitalScalar {
-    let count = environment.resolution_drivers().len();
+    let count = environment.resolution_driver_count();
     DigitalScalar::FourState(FourStateValue::from_u64(
         32,
         u32::try_from(count).unwrap_or(i32::MAX as u32).into(),
@@ -744,14 +744,7 @@ pub(crate) fn resolver_driver<O: DigitalOperands + ?Sized, E: DigitalEnvironment
     let offset = ops
         .selection_index(index, signed)?
         .and_then(|i| usize::try_from(i).ok());
-    // Section 7.4.6: a read outside an unpacked array's bounds answers the
-    // element type's default, which for `real` is 0.0. A negative index, an
-    // `x` one and one past the last driver all read as out of bounds.
-    let value = offset
-        .and_then(|offset| environment.resolution_drivers().get(offset))
-        .copied()
-        .unwrap_or(0.0);
-    Ok(DigitalScalar::Real(value))
+    Ok(environment.resolution_driver_value(offset))
 }
 
 /// `$time`, `$stime` and `$realtime` use the active frame's unit. `$abstime` is in seconds.

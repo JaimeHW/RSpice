@@ -253,6 +253,21 @@ pub trait DigitalEnvironment {
         &[]
     }
 
+    /// Resolution functions may index the store directly. An invalid
+    /// index reads the driver's data type default (IEEE 1800-2017 7.4.6).
+    fn resolution_driver_count(&self) -> usize {
+        self.resolution_drivers().len()
+    }
+
+    fn resolution_driver_value(&self, index: Option<usize>) -> DigitalScalar {
+        DigitalScalar::Real(
+            index
+                .and_then(|i| self.resolution_drivers().get(i))
+                .copied()
+                .unwrap_or(0.0),
+        )
+    }
+
     /// Accept one driver's contribution to a real net.
     ///
     /// The real twin of [`drive_signal`](Self::drive_signal), and it carries no

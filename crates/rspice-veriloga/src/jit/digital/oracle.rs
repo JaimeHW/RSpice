@@ -76,6 +76,8 @@ enum Call {
     ReadAnalogFlow(DigitalAnalogProbeId, Option<f64>),
     ReadAnalogVariable(DigitalAnalogProbeId, Option<f64>),
     ResolutionDrivers(Vec<f64>),
+    ResolutionCount(usize),
+    ResolutionDriver(Option<usize>, DigitalScalar),
     DriveRealSignal(DigitalRealDrive),
     DriveSignal(DigitalDrive),
     SystemTask(
@@ -174,6 +176,16 @@ impl<E: DigitalEnvironment + ?Sized> DigitalEnvironment for Recording<'_, E> {
         let answer = self.inner.resolution_drivers();
         self.note(Call::ResolutionDrivers(answer.to_vec()));
         answer
+    }
+    fn resolution_driver_count(&self) -> usize {
+        let count = self.inner.resolution_driver_count();
+        self.note(Call::ResolutionCount(count));
+        count
+    }
+    fn resolution_driver_value(&self, index: Option<usize>) -> DigitalScalar {
+        let value = self.inner.resolution_driver_value(index);
+        self.note(Call::ResolutionDriver(index, value.clone()));
+        value
     }
     fn drive_real_signal(&mut self, drive: DigitalRealDrive) {
         self.note(Call::DriveRealSignal(drive.clone()));
@@ -326,6 +338,18 @@ impl DigitalEnvironment for Replay {
         match self.take("resolution_drivers") {
             Call::ResolutionDrivers(answer) => answer,
             _ => self.diverged("resolution_drivers"),
+        }
+    }
+    fn resolution_driver_count(&self) -> usize {
+        match self.take("resolution_driver_count") {
+            Call::ResolutionCount(count) => *count,
+            _ => self.diverged("resolution_driver_count"),
+        }
+    }
+    fn resolution_driver_value(&self, index: Option<usize>) -> DigitalScalar {
+        match self.take("resolution_driver_value") {
+            Call::ResolutionDriver(asked, value) if *asked == index => value.clone(),
+            _ => self.diverged(("resolution_driver_value", index)),
         }
     }
     fn drive_real_signal(&mut self, drive: DigitalRealDrive) {
