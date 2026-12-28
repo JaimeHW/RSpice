@@ -416,8 +416,6 @@ impl VerilogAImportFormState {
             files,
             folder,
             preprocessing: Default::default(),
-            settings_open: false,
-            dependencies_open: false,
             module_filter: String::new(),
             missing_folder: None,
             preview_preprocessing: None,
@@ -438,8 +436,6 @@ impl VerilogAImportFormState {
             copy: true,
         };
         form.resolve();
-        form.settings_open =
-            form.closure.modules.is_err() || form.closure.missing().next().is_some();
         form.chosen = form
             .closure
             .modules
@@ -475,7 +471,6 @@ impl VerilogAImportFormState {
         self.chosen.clear();
         self.module_filter.clear();
         self.error = None;
-        self.settings_open = true;
         self.survey_pending = true;
     }
 

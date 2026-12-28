@@ -379,12 +379,16 @@ fn folder_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
 
 /// Where the frame's accessibility tree places `name`.
 pub(super) fn named(output: &egui::FullOutput, name: &str) -> Option<egui::Rect> {
+    named_as(output, |label| label == name)
+}
+
+fn named_as(output: &egui::FullOutput, name: impl Fn(&str) -> bool) -> Option<egui::Rect> {
     output
         .platform_output
         .accesskit_update
         .iter()
         .flat_map(|update| update.nodes.iter())
-        .filter(|(_, node)| node.label() == Some(name) || node.value() == Some(name))
+        .filter(|(_, node)| node.label().is_some_and(&name) || node.value().is_some_and(&name))
         .min_by_key(|(_, node)| node.role() != egui::accesskit::Role::TextInput)
         .and_then(|(_, node)| node.bounds())
         .map(|bounds| {
@@ -417,8 +421,11 @@ pub(super) fn click(ctx: &egui::Context, app: &mut RSpiceApp, name: &str) {
     frame_with(ctx, app, DESKTOP, vec![button(false)]);
 }
 
+/// What the preprocessor reads the file with and the files its includes were
+/// found in are in view as the window opens, the files edge to edge under the
+/// form.
 #[test]
-fn import_section_headers_share_a_rule_and_take_clicks_to_the_window_edge() {
+fn the_import_shows_its_settings_and_its_included_files_without_a_press() {
     let mut app = open_project_app();
     let ctx = themed_context();
     let source = "`include \"disciplines.vams\"\nmodule gain; endmodule\n";
@@ -430,84 +437,16 @@ fn import_section_headers_share_a_rule_and_take_clicks_to_the_window_edge() {
     );
     frame(&ctx, &mut app, DESKTOP);
     let output = frame(&ctx, &mut app, DESKTOP);
-    let settings = named(&output, "Preprocessor settings").unwrap();
-    let files = named(&output, "Dependencies, 1 file").unwrap();
-    let right =
-        named(&output, "Create cells").unwrap().right() + rspice_ui_kit::widgets::DIALOG_BODY_INSET;
-    assert!(
-        (settings.right() - right).abs() <= 1.0,
-        "{settings:?}, edge {right}"
-    );
-    assert!((settings.center().x - DESKTOP.x * 0.5).abs() <= 1.0);
-    assert_eq!(settings.x_range(), files.x_range());
-    assert!((settings.bottom() - files.top()).abs() <= 1.0);
-    let edge = egui::pos2(files.left() + 2.0, files.center().y);
-    let button = |pressed| egui::Event::PointerButton {
-        pos: edge,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    frame_with(
-        &ctx,
-        &mut app,
-        DESKTOP,
-        vec![egui::Event::PointerMoved(edge), button(true)],
-    );
-    frame_with(&ctx, &mut app, DESKTOP, vec![button(false)]);
-    assert!(form(&app).dependencies_open);
-}
-
-#[test]
-fn import_tables_touch_and_the_source_folder_has_equal_padding() {
-    let mut app = open_project_app();
-    let ctx = themed_context();
-    let source = "`include \"disciplines.vams\"\nmodule gain; endmodule\n";
-    let folder = folder_with("layout", &[("gain.va", source)]);
-    app.execute_command_key(SourceCommand::ImportVerilogA.key());
-    source_editing::complete_veriloga_files_pick(
-        &mut app.source_editing_parts(),
-        &[("gain.va", source)],
-        Some(&folder),
-    );
-    click(&ctx, &mut app, "Preprocessor settings");
-    frame(&ctx, &mut app, DESKTOP);
-    let output = frame(&ctx, &mut app, DESKTOP);
-    std::fs::remove_file(folder.join("gain.va")).unwrap();
-    std::fs::remove_dir(folder).unwrap();
-
-    let heading = |name: &str| {
-        output
-            .platform_output
-            .accesskit_update
-            .as_ref()
-            .unwrap()
-            .nodes
-            .iter()
-            .map(|(_, node)| node)
-            .find(|node| {
-                node.role() == egui::accesskit::Role::Heading && node.label() == Some(name)
-            })
-            .and_then(|node| node.bounds())
-            .unwrap_or_else(|| panic!("no visible heading for {name}"))
-            .y0 as f32
-    };
     let bounds = |name: &str| named(&output, name).unwrap_or_else(|| panic!("missing {name}"));
-    let folder = bounds("Source folder");
-    let above = folder.top() - bounds("Preprocessor settings").bottom();
-    let below = heading("Include folders") - folder.bottom();
-    assert!(
-        above > 0.0 && (above - below).abs() < 1.0,
-        "above {above}, below {below}"
-    );
-    for (table, next) in [
-        ("Include folders", "Defines"),
-        ("Defines", "Undefines"),
-        ("Undefines", "Dependencies, 1 file"),
-    ] {
-        let gap = heading(next) - bounds(table).bottom();
-        assert!(gap.abs() < 1.0, "{gap} points between {table} and {next}");
-    }
+    let undefines = bounds("Undefines");
+    assert!(bounds("Include folders").bottom() <= bounds("Defines").top());
+    assert!(bounds("Defines").bottom() <= undefines.top());
+    let included = named_as(&output, |label| {
+        label.starts_with("Included file: disciplines.vams")
+    })
+    .expect("the included file is listed");
+    assert!(undefines.bottom() <= included.top());
+    assert!(included.bottom() <= bounds("Create cells").top());
 }
 
 #[test]
@@ -553,7 +492,6 @@ fn import_exposes_a_deselected_module_when_a_macro_hides_the_other_one() {
     );
     click(&ctx, &mut app, "amplifier");
     assert_eq!(form(&app).chosen, ["sensor"]);
-    click(&ctx, &mut app, "Preprocessor settings");
     click(&ctx, &mut app, "Defines");
     let idle = frame(&ctx, &mut app, DESKTOP);
     let editor = named(&idle, "Defines").unwrap();

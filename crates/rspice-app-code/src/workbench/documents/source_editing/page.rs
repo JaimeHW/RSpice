@@ -202,8 +202,6 @@ pub struct VerilogAImportFormState {
     /// A pause during typing must never take text out of an editor.
     pub preprocessing: PreprocessingDraft,
     pub preview_preprocessing: Option<PreprocessingDraft>,
-    pub settings_open: bool,
-    pub dependencies_open: bool,
     pub module_filter: String,
     pub missing_folder: Option<String>,
     pub survey_pending: bool,

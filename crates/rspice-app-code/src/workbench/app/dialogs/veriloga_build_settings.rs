@@ -652,10 +652,10 @@ impl FieldRefusals {
     }
 }
 
-/// Keep validation attached to the table, even in a stacked dialog.
+/// Why a list refused what was typed into it, on the line under it.
 fn refusal_line(rows: &mut FormRows<'_>, field: Id, refusal: Option<&String>) {
     if let Some(refusal) = refusal {
-        rows.table_line(Some(field), FieldLine::Error(refusal));
+        rows.field_line(Some(field), FieldLine::Error(refusal));
     }
 }
 
@@ -733,10 +733,12 @@ pub(in crate::workbench) fn render_veriloga_build_settings(
         .secondary_enabled(can_save)
         .fields_enabled(read_only.is_none())
         .status(match status.as_deref() {
+            // Why the whole form is grey is a fact about it, not an error.
+            Some(message) if read_only.is_some() => Ok(Some(message)),
             Some(message) => Err(message),
             None => Ok(None),
         })
-        .show_sections(ctx, |rows| {
+        .show(ctx, |rows| {
             edited = form_body(rows, &mut draft, &refusals, messages);
             None
         });
@@ -843,7 +845,7 @@ fn render_preprocessing_fields(
             MessageId::VerilogABuildSettingsFolderMissing,
             &[("path", path)],
         );
-        rows.table_line(Some(include_id()), FieldLine::Derived(&warning));
+        rows.field_line(Some(include_id()), FieldLine::Derived(&warning));
     }
 
     let define_hint = text(MessageId::VerilogABuildSettingsDefineHint);

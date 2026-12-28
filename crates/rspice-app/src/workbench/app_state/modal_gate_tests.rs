@@ -136,8 +136,6 @@ const OUTSIDE_THE_APPLICATION_GATE: &[GateRow] = &[
                 files: std::collections::BTreeMap::new(),
                 folder: None,
                 preprocessing: Default::default(),
-                settings_open: false,
-                dependencies_open: false,
                 module_filter: String::new(),
                 survey_due: None,
                 missing_folder: None,

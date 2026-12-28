@@ -10,7 +10,9 @@
 //! it is; nothing is ever written over. It asks which library and, when the
 //! file declares several, which top modules get a cell. Each include not
 //! yet found is a row with Locate… at its end, and nothing is created while
-//! one is missing or the source cannot be read.
+//! one is missing or the source cannot be read. What the preprocessor reads
+//! the file with, and the files its includes were found in, are always in
+//! view.
 //!
 //! Add model files brings a Verilog-A file in without this dialog: its sheet
 //! asks the same questions, and [`import_veriloga_file`] makes the cells.
@@ -27,7 +29,8 @@ use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
 };
-use crate::ui::widgets::{CommandForm, DialogChoice, FormRows, TableColumn};
+use crate::ui::widgets::table::{CELL_PAD, Cell, Column, DataTable, fitted_standard_width};
+use crate::ui::widgets::{CommandForm, DIALOG_BODY_INSET, DialogChoice, FormRows, TableColumn};
 use crate::workbench::app_state::Model;
 use crate::workbench::documents::source_editing::{
     PickedSource, VerilogAImportFormState, VerilogAWorkbenchState, close_veriloga_import_form,
@@ -526,38 +529,6 @@ impl ImportDestinations {
     }
 }
 
-fn settings_summary(form: &VerilogAImportFormState, messages: &MessageCatalog) -> String {
-    let profile = form
-        .preview_preprocessing
-        .as_ref()
-        .unwrap_or(&form.preprocessing);
-    [
-        (
-            MessageId::VerilogAImportOneFolder,
-            MessageId::VerilogAImportFoldersCount,
-            profile.include_paths.len(),
-        ),
-        (
-            MessageId::VerilogAImportOneDefine,
-            MessageId::VerilogAImportDefinesCount,
-            profile.defines.len(),
-        ),
-        (
-            MessageId::VerilogAImportOneUndefine,
-            MessageId::VerilogAImportUndefinesCount,
-            profile.undefines.len(),
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(one, many, count)| match count {
-        0 => None,
-        1 => Some(messages.text(one)),
-        _ => Some(messages.format(many, &[("count", &count.to_string())])),
-    })
-    .collect::<Vec<_>>()
-    .join(" · ")
-}
-
 /// Absolute search roots have a logical spelling in the bundle. Show the
 /// original drive and directory here so the user can find the file on disk.
 fn external_header(form: &VerilogAImportFormState, path: &str) -> String {
@@ -576,34 +547,14 @@ fn external_header(form: &VerilogAImportFormState, path: &str) -> String {
         .unwrap_or_else(|| path.to_owned())
 }
 
-/// Missing files already have a Locate row. The disclosure is only for
-/// files the preprocessor actually resolved with these settings.
-fn dependencies(
-    rows: &mut FormRows<'_>,
+/// The files the includes were found in and where each stands. A missing one
+/// already has its Locate row.
+fn included_files(
     form: &VerilogAImportFormState,
     linked: bool,
-    open: &mut bool,
     messages: &MessageCatalog,
-) {
-    let count = form.closure.files.len() - form.closure.missing().count();
-    if count == 0
-        || !rows.foldout(
-            &messages.text(MessageId::VerilogAImportDependencies),
-            &if count == 1 {
-                messages.text(MessageId::VerilogAImportOneDependency)
-            } else {
-                messages.format(
-                    MessageId::VerilogAImportDependencyCount,
-                    &[("count", &count.to_string())],
-                )
-            },
-            open,
-        )
-    {
-        return;
-    }
-    let files = form
-        .closure
+) -> Vec<(String, String)> {
+    form.closure
         .files
         .iter()
         .filter_map(|file| {
@@ -626,26 +577,42 @@ fn dependencies(
                 }
                 ImportedInclude::Found => (MessageId::VerilogAImportBundled, file.path.clone()),
             };
-            Some(vec![path, messages.text(status)])
+            Some((path, messages.text(status)))
         })
-        .collect::<Vec<_>>();
-    let file = messages.text(MessageId::VerilogAImportFile);
-    let to = messages.text(MessageId::VerilogAImportLocation);
-    rows.table(
-        &[
-            TableColumn {
-                header: &file,
-                mono: true,
-            },
-            TableColumn {
-                header: &to,
-                mono: false,
-            },
-        ],
-        &files,
-    );
+        .collect()
 }
 
+/// The included files under the form, edge to edge.
+fn included_table(ui: &mut egui::Ui, files: &[(String, String)], messages: &MessageCatalog) {
+    if files.is_empty() {
+        return;
+    }
+    let edge = DIALOG_BODY_INSET - CELL_PAD;
+    let location = messages.text(MessageId::VerilogAImportLocation);
+    let places: Vec<Cell> = files.iter().map(|(_, place)| Cell::text(place)).collect();
+    let columns = [
+        Column::reading(
+            messages.text(MessageId::VerilogAImportIncludedFile),
+            INCLUDED_FILE_MIN_W + edge,
+        ),
+        Column::words(
+            &location,
+            fitted_standard_width(ui, &location, places.iter()) + edge,
+        ),
+    ];
+    DataTable::new("veriloga-import-included", &columns, files.len())
+        .standard_rows()
+        .edge_inset(DIALOG_BODY_INSET)
+        .show(ui, |row| {
+            let Some((path, place)) = files.get(row) else {
+                return Vec::new();
+            };
+            vec![Cell::path(path), Cell::text(place).secondary()]
+        });
+}
+
+/// The least width of the included files' paths.
+const INCLUDED_FILE_MIN_W: f32 = 220.0;
 const FILTER_THRESHOLD: usize = 8;
 
 /// A lone module is normally chosen on arrival. A user may have explicitly
@@ -761,8 +728,9 @@ fn refresh_due(
 ///
 /// Its rows name the file and, for a file outside the project folder,
 /// whether it is copied in; the library its cells are made in; which
-/// modules become cells; and each include not yet found, with Locate… at
-/// its end.
+/// modules become cells; each include not yet found, with Locate… at its
+/// end; and what the preprocessor reads the file with. The files the
+/// includes were found in are a table under them.
 pub(in crate::workbench) fn render_veriloga_import_dialog(
     veriloga: &mut VerilogAWorkbenchState,
     model: &Model,
@@ -796,13 +764,11 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     let modules_label = messages.text(MessageId::VerilogAImportModules);
     let not_found_label = messages.text(MessageId::VerilogAImportNotFound);
     let locate = messages.text(MessageId::VerilogAImportLocate);
-    let settings = messages.text(MessageId::VerilogAImportSettings);
     let source_root = messages.text(MessageId::VerilogAImportSourceRoot);
     let survey = messages.text(MessageId::VerilogAImportSurvey);
     let includes = messages.text(MessageId::VerilogABuildSettingsIncludePaths);
+    let defines = messages.text(MessageId::VerilogABuildSettingsDefines);
     let undefines = messages.text(MessageId::VerilogABuildSettingsUndefines);
-    let mut settings_open = form.settings_open;
-    let mut dependencies_open = form.dependencies_open;
     let mut filter = form.module_filter.clone();
     let mut preprocessing = form.preprocessing.clone();
     let mut edited = false;
@@ -819,6 +785,7 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
         not_found_label.as_str(),
         source_root.as_str(),
         includes.as_str(),
+        defines.as_str(),
         undefines.as_str(),
     ];
     let pending = messages.text(if form.survey_due.is_some() {
@@ -828,31 +795,28 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
     });
     let invalid_field = form.survey_pending && preprocessing.has_invalid_entry(messages);
     let refreshing = form.survey_due.is_some() && !invalid_field;
-    let summary = if refreshing {
-        pending.clone()
-    } else {
-        settings_summary(form, messages)
-    };
     let dialog = CommandForm::new(&title, &primary)
         .describe(&description)
         .fit_labels(ctx, &labels)
         .primary_enabled(ready)
         .status(match refusal.as_deref() {
-            _ if invalid_field && settings_open => Ok(None),
+            _ if invalid_field => Ok(None),
             Some(reason) => Err(reason),
             None if form.survey_pending && !refreshing => Ok(Some(&pending)),
             None => Ok(None),
         });
-    let dialog = if settings_open
-        || form.survey_pending
-        || form.error.is_some()
-        || preview.clash.is_some()
-    {
+    // Reading again by hand is for what no pause in typing starts.
+    let stalled = form.survey_pending && form.survey_due.is_none();
+    let dialog = if stalled || form.error.is_some() || preview.clash.is_some() {
         dialog.secondary(&survey).secondary_enabled(!invalid_field)
     } else {
         dialog
     };
-    let choice = dialog.show_sections(ctx, |rows| {
+    let linked = form.folder.is_some()
+        && !model.library_manager.is_referenced(&form.library)
+        && (project_folder.is_none() || (preview.copy_hint.is_some() && !copy_on));
+    let included = included_files(form, linked, messages);
+    let rows = |rows: &mut FormRows<'_>| {
         if form.root_choices.len() > 1 {
             selected_root = rows.select(
                 &file_label,
@@ -886,35 +850,30 @@ pub(in crate::workbench) fn render_veriloga_import_dialog(
                 }
             }
         });
-        if rows.foldout(&settings, &summary, &mut settings_open) {
-            if let Some(base) = &form.folder {
-                let options = form
-                    .source_folders()
-                    .into_iter()
-                    .map(|path| path.display().to_string())
-                    .collect::<Vec<_>>();
-                if let Some(index) = rows.select(
-                    &source_root,
-                    "veriloga-import-source-folder",
-                    &base.display().to_string(),
-                    &options,
-                ) {
-                    folder = options.get(index).map(std::path::PathBuf::from);
-                    edited |= folder.as_ref() != Some(base);
-                }
+        if let Some(base) = &form.folder {
+            let options = form
+                .source_folders()
+                .into_iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>();
+            if let Some(index) = rows.select(
+                &source_root,
+                "veriloga-import-source-folder",
+                &base.display().to_string(),
+                &options,
+            ) {
+                folder = options.get(index).map(std::path::PathBuf::from);
+                edited |= folder.as_ref() != Some(base);
             }
-            edited |= preprocessing.render(rows, messages, form.missing_folder.as_deref());
         }
-        let linked = form.folder.is_some()
-            && !model.library_manager.is_referenced(&form.library)
-            && (project_folder.is_none() || (preview.copy_hint.is_some() && !copy_on));
-        rows.group_enabled(!form.survey_pending && !edited, |rows| {
-            dependencies(rows, form, linked, &mut dependencies_open, messages);
-        });
+        edited |= preprocessing.render(rows, messages, form.missing_folder.as_deref());
         None
+    };
+    let choice = dialog.show_over(ctx, rows, |ui| {
+        ui.add_enabled_ui(!form.survey_pending, |ui| {
+            included_table(ui, &included, messages);
+        });
     });
-    form.settings_open = settings_open;
-    form.dependencies_open = dependencies_open;
     form.module_filter = filter;
     if edited {
         form.preprocessing = preprocessing;
@@ -1331,7 +1290,6 @@ mod tests {
         )
         .unwrap();
         let form = editor.import_form.as_mut().unwrap();
-        assert!(form.settings_open);
         assert_eq!(form.root_choices, ["wrapper.sv", "device.sv"]);
         assert_eq!(form.file_name, "wrapper.sv");
         assert_eq!(
@@ -1557,7 +1515,6 @@ mod tests {
         )
         .unwrap();
         let form = editor.import_form.as_mut().unwrap();
-        assert!(form.settings_open);
         form.select_source_folder(tree);
         form.preprocessing.include_draft = "../common".to_owned();
         let messages = MessageCatalog::new(crate::workbench::UiTextLocale::EnglishUnitedStates);

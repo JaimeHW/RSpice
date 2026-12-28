@@ -24,7 +24,6 @@ pub use captioned::{
     property_row_noted, property_row_reading,
 };
 pub use fact_links::{FactLinks, LinkRun, LinksFact, fact_row_links_on};
-pub(crate) use form_rows::dialog_fold;
 pub use form_rows::{
     field_refusal, fold_band_fill, fold_is_open, fold_pressed, group_fold, group_fold_across,
     inspector_title, property_row_actions, property_row_switch, property_row_switch_labelled,
