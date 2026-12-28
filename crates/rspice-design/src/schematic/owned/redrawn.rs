@@ -31,6 +31,24 @@ pub struct SettledRedraw {
     pub gave_way: BTreeSet<u64>,
 }
 
+/// What is said of the `parts` an edit moved, by name, to keep their nets.
+pub fn moved_to_keep_nets(parts: &[String]) -> Option<String> {
+    Some(match parts {
+        [] => return None,
+        [one] => format!("{one} was moved to keep its nets as they were."),
+        [first, second] => {
+            format!("{first} and {second} were moved to keep their nets as they were.")
+        }
+        [first, second, third] => {
+            format!("{first}, {second} and {third} were moved to keep their nets as they were.")
+        }
+        many => format!(
+            "{} parts were moved to keep their nets as they were.",
+            many.len()
+        ),
+    })
+}
+
 /// How many of the nearest clear places are each tried in full. From then on
 /// a place is tried only when it is half as far again as the last one tried,
 /// so that a change no place takes is told within a few dozen tries.

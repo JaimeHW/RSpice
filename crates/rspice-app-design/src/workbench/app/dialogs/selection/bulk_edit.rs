@@ -509,14 +509,18 @@ fn commit_selection_bulk_edit(
         if changed == 1 { "" } else { "s" },
     );
     let analyses = model.sim_setup.enabled_analysis_instance_count();
-    workbench.prompt(if changes_the_circuit(dialog.property) && analyses > 0 {
+    let mut said = if changes_the_circuit(dialog.property) && analyses > 0 {
         format!(
             "{changed}; {analyses} enabled analys{} affected.",
             if analyses == 1 { "is" } else { "es" },
         )
     } else {
         format!("{changed}.")
-    });
+    };
+    if let Some(moved) = model.notices.take_remark() {
+        said.push_str(&format!(" {moved}"));
+    }
+    workbench.prompt(said);
     bulk_edit.close();
     Ok(())
 }

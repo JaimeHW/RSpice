@@ -81,16 +81,32 @@ impl Model {
         let key = document.key();
         let before = self.schematic.clone();
         let mut after_schematic = before.clone();
-        self.component_replacement(&key, before.document(), components)
+        let moved = self
+            .component_replacement(&key, before.document(), components)
             .apply(&mut after_schematic)
             .map_err(|change| self.redraw_refusal(change))?;
         after_schematic.session.is_dirty = true;
-        self.publish_component_renames(
+        let published = self.publish_component_renames(
             document,
             BTreeMap::from([(key.clone(), before)]),
             BTreeMap::from([(key, after_schematic)]),
             description,
-        )
+        )?;
+        self.remark_moved_parts(&moved);
+        Ok(published)
+    }
+
+    /// The names of `parts` of `drawing`, with their cell where that is not
+    /// the drawing in front.
+    fn named_from_the_front(&self, drawing: &CellViewRef, parts: Vec<String>) -> Vec<String> {
+        let front = self.workspace.content.active_schematic_reference();
+        if front.key().eq_ignore_ascii_case(&drawing.key()) {
+            return parts;
+        }
+        let parts = parts.into_iter();
+        parts
+            .map(|part| format!("{part} in {}", drawing.cell))
+            .collect()
     }
 
     /// Make prepared replacements in one or several cell views as one project
@@ -117,6 +133,7 @@ impl Model {
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
         let mut changed = 0;
+        let mut moved = Vec::new();
         for (reference, replacement) in edits {
             let (key, source) = sources
                 .iter()
@@ -126,9 +143,11 @@ impl Model {
             validate_reference_document(self, &key, source)?;
             let (components, values) = replacement.with_values(&source.document().components);
             let mut edited = source.clone_editor();
-            self.component_replacement(&key, source.document(), components)
+            let gave_way = self
+                .component_replacement(&key, source.document(), components)
                 .apply(&mut edited)
                 .map_err(|change| Self::redraw_refusal_in(&reference.display_path(), change))?;
+            moved.extend(self.named_from_the_front(reference, gave_way));
             changed += values + edited.replace_names(replacement)?;
             edited.session.is_dirty = true;
             before.insert(key.clone(), source.clone_editor());
@@ -141,6 +160,7 @@ impl Model {
             .find(|key| key.eq_ignore_ascii_case(&document.key()))
             .map_or_else(|| Ok(document.clone()), |key| reference_from_key(key))?;
         self.publish_component_renames(document, before, after, "replace")?;
+        self.remark_moved_parts(&moved);
         Ok(changed)
     }
 
@@ -193,6 +213,7 @@ impl Model {
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
         let mut changed = 0;
+        let mut moved = Vec::new();
         for (reference, pairs) in edits {
             let (key, source) = sources
                 .iter()
@@ -206,9 +227,11 @@ impl Model {
             }
             changed += count;
             let mut edited = source.clone_editor();
-            self.component_replacement(&key, source.document(), components)
+            let gave_way = self
+                .component_replacement(&key, source.document(), components)
                 .apply(&mut edited)
                 .map_err(|change| Self::redraw_refusal_in(&reference.display_path(), change))?;
+            moved.extend(self.named_from_the_front(reference, gave_way));
             edited.session.is_dirty = true;
             before.insert(key.clone(), source.clone_editor());
             after.insert(key, edited);
@@ -225,6 +248,7 @@ impl Model {
             .transpose()?
             .unwrap_or(active);
         self.publish_component_edits(document, before, after, description, origin)?;
+        self.remark_moved_parts(&moved);
         Ok(changed)
     }
 

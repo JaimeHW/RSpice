@@ -164,7 +164,10 @@ impl SchematicState {
                 };
                 schematic.tidy_moved_parts(&settled.moved, now, scope);
                 schematic.design.drop_connections_to_lost_pins(&rebound);
-                Ok(RepairedInterface::of(&rebound))
+                Ok(RepairedInterface::of(
+                    &rebound,
+                    !settled.gave_way.is_empty(),
+                ))
             },
         )
     }

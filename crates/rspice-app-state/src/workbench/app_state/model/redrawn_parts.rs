@@ -10,7 +10,7 @@ use rspice_design::schematic::find_replace::Replacement;
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
-use rspice_design::schematic::owned::SheetRoom;
+use rspice_design::schematic::owned::{SheetRoom, moved_to_keep_nets};
 use rspice_design::schematic::redrawn_pins::redrawn_parts;
 use rspice_design::symbol_resolver::SymbolResolver;
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
@@ -94,13 +94,24 @@ impl Model {
         let key = self.workspace.content.active_schematic_reference().key();
         let replacement = self.component_replacement(&key, self.schematic.document(), components);
         self.schematic.begin_operation(description);
-        if let Err(change) = replacement.apply(&mut self.schematic) {
-            self.schematic.cancel_operation();
-            return Err(self.redraw_refusal(change));
-        }
+        let moved = match replacement.apply(&mut self.schematic) {
+            Ok(moved) => moved,
+            Err(change) => {
+                self.schematic.cancel_operation();
+                return Err(self.redraw_refusal(change));
+            }
+        };
         self.schematic.end_operation();
         self.schematic.session.is_dirty = true;
+        self.remark_moved_parts(&moved);
         Ok(())
+    }
+
+    /// Say which `parts` an edit moved to keep their nets, if any.
+    pub(crate) fn remark_moved_parts(&mut self, parts: &[String]) {
+        if let Some(remark) = moved_to_keep_nets(parts) {
+            self.notices.remark(remark);
+        }
     }
 
     /// Replace each expected instance of the open drawing by its edited
@@ -148,11 +159,11 @@ impl Model {
             }
             drawing.begin_operation("replace");
             match replaced.apply(drawing) {
-                Ok(_) => {
+                Ok(moved) => {
                     let nets = drawing.replace_net_names(replacement);
                     drawing.end_operation();
                     drawing.session.is_dirty = true;
-                    Ok(values + nets)
+                    Ok((values + nets, moved))
                 }
                 Err(change) => {
                     drawing.cancel_operation();
@@ -160,13 +171,14 @@ impl Model {
                 }
             }
         };
-        applied.map_err(|change| {
-            if in_front {
-                self.redraw_refusal(change)
-            } else {
-                Self::redraw_refusal_in(key, change)
+        match applied {
+            Ok((changed, moved)) => {
+                self.remark_moved_parts(&moved);
+                Ok(changed)
             }
-        })
+            Err(change) if in_front => Err(self.redraw_refusal(change)),
+            Err(change) => Err(Self::redraw_refusal_in(key, change)),
+        }
     }
 
     /// The sheet each object of the drawing `key` names stands on.
@@ -435,10 +447,14 @@ mod tests {
 
         let changed = model.replace_components(vec![(stood.clone(), now.clone())], "edit");
         assert_eq!(changed, Ok(1), "{pin} would stand on CLOCK");
-        let after = model.schematic.document();
+        let after = &model.schematic.document().clone();
         let part = &after.components[0];
         assert_eq!(part.params, now.params);
         assert_ne!(part.pos, now.pos);
+        assert_eq!(
+            model.notices.take_remark().as_deref(),
+            Some("X1 was moved to keep its nets as they were.")
+        );
         let found = extract(after, |_| None, |_| None);
         for terminal in &found.terminals {
             let wired = before.iter().any(|(kept, _)| *kept == terminal.pin);

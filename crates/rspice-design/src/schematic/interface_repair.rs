@@ -12,6 +12,7 @@ use super::component::{Component, LibraryCellInstance};
 use super::component_type::ComponentType;
 use super::document::SchematicDocument;
 use super::moved_pins::MovedPins;
+use super::owned::moved_to_keep_nets;
 use super::redrawn_pins::pins_by_name;
 use super::replacement::SchematicReplacementError;
 use super::replacement_edit::{OtherPart, other_parts, validate_replacement_geometry};
@@ -109,10 +110,12 @@ pub struct RepairedInterface {
     master: String,
     interface: Vec<String>,
     disconnected: Vec<String>,
+    /// Whether it was set down elsewhere to keep its nets.
+    gave_way: bool,
 }
 
 impl RepairedInterface {
-    pub fn of(rebound: &ReboundInstance) -> Self {
+    pub fn of(rebound: &ReboundInstance, gave_way: bool) -> Self {
         let binding = rebound.instance.library_cell.as_ref();
         Self {
             instance: rebound.placed.name.clone(),
@@ -121,16 +124,18 @@ impl RepairedInterface {
             }),
             interface: binding.map_or_else(Vec::new, |binding| binding.terminal_order.clone()),
             disconnected: rebound.disconnected.clone(),
+            gave_way,
         }
     }
 
-    /// What the repair did, in one sentence.
+    /// What the repair did, in a sentence or two.
     pub fn summary(&self) -> String {
         let Self {
             instance,
             master,
             interface,
             disconnected,
+            gave_way,
         } = self;
         let mut summary = format!(
             "{instance} now presents the current {master} interface ({})",
@@ -141,6 +146,10 @@ impl RepairedInterface {
                 "; the master no longer names {}, so that wiring was left disconnected",
                 disconnected.join(", ")
             ));
+        }
+        if *gave_way {
+            summary.push_str(". ");
+            summary.extend(moved_to_keep_nets(std::slice::from_ref(instance)));
         }
         summary
     }
@@ -184,6 +193,11 @@ impl InterfaceRepairs {
             }
         }
         summary.push('.');
+        let moved = self.repaired.iter().filter(|repaired| repaired.gave_way);
+        let moved = moved.map(|repaired| repaired.instance.clone());
+        if let Some(moved) = moved_to_keep_nets(&moved.collect::<Vec<_>>()) {
+            summary.push_str(&format!(" {moved}"));
+        }
         for (name, error) in &self.refused {
             summary.push_str(&format!(" {name} was left as it was: {error}"));
         }

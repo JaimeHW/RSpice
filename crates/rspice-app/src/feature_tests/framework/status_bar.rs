@@ -939,3 +939,41 @@ fn the_dialect_cell_declares_the_dialect_picked() {
         .to_string();
     assert!(deck.contains("rspice_dialect=ltspice"), "{deck}");
 }
+
+/// A ninth bit puts D7 of a converter on the next wire, which is of another
+/// net. The converter steps aside, and the status bar says that it did.
+#[test]
+fn the_status_bar_says_that_a_part_was_moved_to_keep_its_nets() {
+    use rspice_app_state::state::{Component, ComponentType, NetLabel, Point, Wire};
+    use rspice_design::schematic::converter_catalog::{
+        conform_converter, converter_library_binding, converter_part,
+    };
+    let with_bits = |bits: u32| {
+        let descriptor = converter_part("rspice.converter.adc").expect("it ships");
+        let mut part = Component::new(1, ComponentType::CellInstance, Point::new(420, 320))
+            .with_library_cell(converter_library_binding(descriptor))
+            .with_name_value("A1", "adc");
+        part.params = format!("bits={bits}");
+        conform_converter(&mut part).expect("bits it takes");
+        part
+    };
+    let (stood, now) = (with_bits(8), with_bits(9));
+    let pins = stood.terminal_positions_resolved(None);
+    let (_, d7) = *pins.iter().find(|(name, _)| name == "D7").expect("the pin");
+    let mut app = RSpiceApp::test_instance();
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components = vec![stood.clone()];
+    for (id, name, down) in [(2, "B", 0), (4, "A", 10)] {
+        let from = Point::new(d7.x, d7.y + down);
+        let to = Point::new(from.x + 60, from.y);
+        document.wires.push(Wire::segment(id, from, to));
+        document.net_labels.push(NetLabel::new(id + 1, to, name));
+    }
+    let changed = (app.state.model).replace_components(vec![(stood, now)], "edit properties");
+    assert_eq!(changed, Ok(1));
+    app.state.drain_notices(&egui::Context::default());
+    assert_eq!(
+        crate::workbench::app_state::prompt_text(&app.state.workbench),
+        Some("A1 was moved to keep its nets as they were.")
+    );
+}

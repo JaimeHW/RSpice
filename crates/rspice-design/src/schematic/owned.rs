@@ -27,7 +27,7 @@ mod projection;
 pub use projection::{projected_point_sheet, projected_sheet_offset};
 pub mod properties;
 mod redrawn;
-pub use redrawn::{SettledRedraw, SheetRoom};
+pub use redrawn::{SettledRedraw, SheetRoom, moved_to_keep_nets};
 pub mod references;
 pub mod sheet_topology;
 mod stimuli;

@@ -89,9 +89,9 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
                 cx.wb,
                 &cx.state.property_registry,
             );
-            let _ = cx
-                .wb
-                .report(outcome.map(|(texts, documents)| replaced_summary(texts, documents)));
+            let said =
+                outcome.map(|(texts, documents)| replaced_summary(texts, documents, cx.model));
+            let _ = cx.wb.report(said);
             return false;
         }
     }

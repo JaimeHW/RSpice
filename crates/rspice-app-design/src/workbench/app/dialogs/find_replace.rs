@@ -650,12 +650,17 @@ pub fn replace_ticked(
     Ok((changed, edits.len()))
 }
 
-/// What Replace says once it has replaced.
-pub fn replaced_summary(texts: usize, documents: usize) -> String {
-    match documents {
+/// What Replace says once it has replaced, the parts it moved to keep their
+/// nets among it.
+pub fn replaced_summary(texts: usize, documents: usize, model: &mut Model) -> String {
+    let mut said = match documents {
         1 => format!("Replaced {texts} {}.", plural(texts, "hit", "hits")),
         _ => format!("Replaced {texts} hits in {documents} cell views."),
+    };
+    if let Some(moved) = model.notices.take_remark() {
+        said.push_str(&format!(" {moved}"));
     }
+    said
 }
 
 fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {

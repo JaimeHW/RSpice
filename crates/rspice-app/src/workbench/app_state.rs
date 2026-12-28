@@ -354,7 +354,8 @@ impl AppState {
     }
 
     /// Raise every reported notice as a toast, in the order reported, then
-    /// what the last gesture was refused for.
+    /// what the last gesture was refused for. What an edit did beside what it
+    /// was asked for goes on the status bar.
     ///
     /// The one way a notice reaches the toasts. The shell calls it at the start
     /// of the frame and before anything that shows the toasts or reads what
@@ -365,6 +366,10 @@ impl AppState {
         use rspice_app_state::state::notices::NoticeOffer;
         use rspice_app_workbench::ui::widgets::{NotificationAction, ToastKind};
 
+        if let Some(remark) = self.model.notices.take_remark() {
+            self.workbench.prompt(remark);
+            ctx.request_repaint();
+        }
         let notices = self.model.notices.take();
         if !notices.is_empty() {
             ctx.request_repaint();

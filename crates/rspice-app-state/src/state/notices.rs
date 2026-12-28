@@ -47,6 +47,8 @@ pub struct Notice {
 #[derive(Debug, Default)]
 pub struct NoticeQueue {
     pending: Vec<Notice>,
+    /// What an edit did beside what it was asked for, for the status bar.
+    remark: Option<String>,
 }
 
 /// A notice belongs to the state that raised it. A copy of that state, such
@@ -62,8 +64,19 @@ impl NoticeQueue {
         self.pending.push(notice);
     }
 
+    pub(crate) fn remark(&mut self, remark: String) {
+        self.remark = Some(remark);
+    }
+
+    /// What the last edit did beside what it was asked for. An edit that says
+    /// itself what it did takes this and says it too; what is left goes on
+    /// the status bar.
+    pub fn take_remark(&mut self) -> Option<String> {
+        self.remark.take()
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.pending.is_empty()
+        self.pending.is_empty() && self.remark.is_none()
     }
 
     /// Every pending notice, oldest first, leaving the queue empty.
@@ -75,6 +88,7 @@ impl NoticeQueue {
     pub fn prepend(&mut self, mut earlier: NoticeQueue) {
         earlier.pending.append(&mut self.pending);
         self.pending = earlier.pending;
+        self.remark = self.remark.take().or(earlier.remark);
     }
 }
 
