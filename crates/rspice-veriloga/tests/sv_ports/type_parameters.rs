@@ -111,6 +111,21 @@ fn package_and_local_types_keep_member_layouts_and_enum_identity() {
 }
 
 #[test]
+fn required_type_arguments_are_checked_only_on_active_instances() {
+    let src = "module leaf #(type T)(); T q; endmodule
+        module ctrl #(parameter int ENABLE=1)();
+            if (ENABLE) begin : use_it leaf u(); end
+        endmodule
+        module top;
+            ctrl #(.ENABLE(0)) dut();
+            if (0) begin : unused leaf skipped(); end
+        endmodule";
+    compile(src).unwrap();
+    let err = compile(&src.replace(".ENABLE(0)", ".ENABLE(1)")).unwrap_err();
+    assert!(err.to_string().contains("needs a type"), "{err}");
+}
+
+#[test]
 fn omitted_required_unknown_and_misplaced_type_arguments_are_rejected() {
     for (args, expected) in [
         ("", "needs a type"),

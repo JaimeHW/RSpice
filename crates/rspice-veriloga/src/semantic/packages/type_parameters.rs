@@ -33,7 +33,6 @@ impl Formals {
 
     fn bind(&self, instance: &mut ModuleInstance) -> Result<(), SemanticError> {
         let mut supplied = BTreeSet::new();
-        let mut present = BTreeSet::new();
         for (index, mut arg) in std::mem::take(&mut instance.parameters)
             .into_iter()
             .enumerate()
@@ -81,19 +80,7 @@ impl Formals {
                     ));
                 }
             };
-            present.insert(name.clone());
             instance.type_arguments.push((name, ty));
-        }
-        for formal in &self.types {
-            if formal.required && !present.contains(&formal.name) {
-                return Err(invalid(
-                    format!(
-                        "instance `{}` needs a type for parameter `{}`",
-                        instance.name, formal.name
-                    ),
-                    instance.span,
-                ));
-            }
         }
         // Named arguments in a different order select the same specialization.
         instance
@@ -342,6 +329,31 @@ impl Closing<'_> {
     }
 }
 
+/// A generate template can contain a use that never becomes an instance.
+/// Only a selected instance needs to supply every required type parameter.
+pub(crate) fn require_actuals(
+    instance: &ModuleInstance,
+    child: &Module,
+) -> Result<(), SemanticError> {
+    for formal in &child.type_parameters {
+        if formal.required
+            && instance
+                .type_arguments
+                .binary_search_by(|(name, _)| name.cmp(&formal.name))
+                .is_err()
+        {
+            return Err(invalid(
+                format!(
+                    "instance `{}` needs a type for parameter `{}`",
+                    instance.name, formal.name
+                ),
+                instance.span,
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn close(
     instance: &ModuleInstance,
     parent: Option<&Module>,
@@ -349,6 +361,7 @@ pub(crate) fn close(
     child: &Module,
     key: &mut Vec<(usize, String)>,
 ) -> Result<Option<Bindings>, SemanticError> {
+    require_actuals(instance, child)?;
     if instance.type_arguments.is_empty() {
         return Ok(None);
     }

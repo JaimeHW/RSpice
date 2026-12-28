@@ -133,6 +133,7 @@ impl HierarchyElaborator<'_> {
         if instance.type_arguments.is_empty()
             && (overrides.is_empty() || !self.specialization_modules.contains(&source.name))
         {
+            crate::semantic::packages::type_parameters::require_actuals(instance, source)?;
             return Ok(((source.name.clone(), Vec::new()), None));
         }
         let constants = crate::semantic::instance_parameters::constants(parent);

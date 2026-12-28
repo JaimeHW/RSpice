@@ -1393,6 +1393,7 @@ pub(super) fn specialize_module(
     let occurrence = super::source_references::context::occurrence(source, path);
     if instance.parameters.is_empty() && instance.type_arguments.is_empty() && occurrence.is_none()
     {
+        super::packages::type_parameters::require_actuals(instance, source)?;
         validate_parameter_ranges(source, path)?;
         return Ok((
             SpecializationKey {
