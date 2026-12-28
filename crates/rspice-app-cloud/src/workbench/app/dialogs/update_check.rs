@@ -3,7 +3,7 @@
 //!
 //! One card in four states: checking; up to date; a newer version, with
 //! Download and Release notes, which open the pages the release names; and
-//! failed, with why in the footer and Try again. The fetch runs on a thread
+//! failed, with why over the footer and Try again. The fetch runs on a thread
 //! of its own and the card reads its answer as it draws, so the frame never
 //! waits on the network.
 

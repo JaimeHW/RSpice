@@ -669,7 +669,7 @@ fn reading(component: &Component, property: SelectionBulkProperty, key: Option<&
     }
 }
 
-/// The line beside the buttons: what Apply would do, or what it waits on.
+/// The line under the content: what Apply would do, or what it waits on.
 fn plan_hint(
     dialog: &SelectionBulkEditDialogState,
     rows: &[SelectionBulkRow],

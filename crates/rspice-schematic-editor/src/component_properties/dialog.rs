@@ -22,7 +22,7 @@ pub struct ComponentPropertyDialogView<'a> {
     pub advisories: &'a [SourceContractFinding],
     pub session_error: Option<String>,
     /// A failure that leaves the draft publishable, such as a data file that
-    /// could not be attached: said in the footer, never disabling OK.
+    /// could not be attached: said over the footer, never disabling OK.
     pub notice: Option<String>,
     pub choose_model_open: bool,
     pub show_source_preview: bool,

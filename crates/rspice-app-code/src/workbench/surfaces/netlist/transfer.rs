@@ -41,8 +41,8 @@ pub fn export_generated_dialog_window(ctx: &egui::Context, cx: &mut Cx<'_, Sourc
     if requires_bundle {
         dialog.bundle_dependencies = true;
     }
-    // Each refusal is one line beside Cancel and Export… in the footer: the
-    // page's own state, in its words.
+    // Each refusal is one line over Cancel and Export…: the page's own
+    // state, in its words.
     let refusal = match &netlist.generation_refusal {
         Some(crate::state::GenerationRefusal::NothingToNetlist { cell }) => {
             Some(messages.format(MessageId::NetlistExportNothingToNetlist, &[("cell", cell)]))

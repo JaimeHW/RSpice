@@ -804,8 +804,8 @@ fn clash_columns(messages: MessageCatalog, ui: &egui::Ui, rows: &[ClashRow]) -> 
     )
 }
 
-/// The least width the clash dialog's header and footer hold `title` and
-/// `hint` beside their controls in.
+/// The least width the clash dialog holds `title` beside its close target,
+/// `hint` on one line and its buttons in.
 fn clash_frame_width(ui: &egui::Ui, title: &str, hint: &str, verbs: &[&str]) -> f32 {
     let width = |words: &str, font: egui::FontId| {
         ui.painter()
@@ -815,14 +815,13 @@ fn clash_frame_width(ui: &egui::Ui, title: &str, hint: &str, verbs: &[&str]) -> 
     };
     // The header's side insets, the close target and the gap before it.
     let header = width(title, theme::sans(tokens::FS_3, FontWeight::SemiBold)) + 2.0 * 12.0 + 38.0;
-    // The footer's side insets, the hint, and each button with its pads.
+    let hint = width(hint, theme::sans(tokens::FS_1, FontWeight::Regular)) + 2.0 * 12.0;
+    // The footer's side insets, and each button with its pads.
     let buttons: f32 = verbs
         .iter()
         .map(|verb| width(verb, theme::sans(tokens::FS_1, FontWeight::Medium)) + 2.0 * 12.0 + 8.0)
         .sum();
-    let footer =
-        2.0 * 12.0 + width(hint, theme::sans(tokens::FS_0, FontWeight::Regular)) + 16.0 + buttons;
-    header.max(footer)
+    header.max(hint).max(2.0 * 12.0 + buttons)
 }
 
 /// What happens to each stimulus that comes: a table of every one, its

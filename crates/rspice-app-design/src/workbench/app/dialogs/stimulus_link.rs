@@ -454,11 +454,8 @@ fn realized(component: &Component, definition: &StimulusDefinition) -> Option<Co
         .map(|prepared| prepared.into_component())
 }
 
-/// What confirming would do, in the one line a footer has for it.
-///
-/// A footer note sits beside two buttons: a sentence that has to elide to fit
-/// is a sentence a reader does not finish, so this one names the instance, the
-/// verb, and the way back.
+/// What confirming would do, over the buttons: the instance, the verb, and
+/// the way back, short enough to be read whole.
 fn consequence(
     session: &StimulusLinkDialogState,
     component: &Component,

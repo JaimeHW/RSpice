@@ -234,7 +234,7 @@ impl RenumberPlan {
         }
     }
 
-    /// The line beside the buttons: what Renumber would do, or why it
+    /// The line under the content: what Renumber would do, or why it
     /// would do nothing.
     pub fn hint(&self) -> (String, DialogHintTone) {
         match &self.outcome {

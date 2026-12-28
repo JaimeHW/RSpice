@@ -1764,7 +1764,7 @@ fn result_import_validate_page(
     let choose_log = result_import_block(ui, |ui| {
         result_import_facts(ui, &facts);
         let choose_log = result_import_notes(ui, draft);
-        // A refusal is the footer's, beside the Import it holds back. Being
+        // A refusal is stated over the Import it holds back. Being
         // ready is the absence of a problem, said in plain words.
         if !busy && parsed_result_from_draft(draft).is_ok() {
             let analyses = draft

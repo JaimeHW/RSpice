@@ -10,14 +10,17 @@
 //!   geometry, fill, corner radius, viewport gutter, and narrow behavior; no
 //!   retired generic small/medium/large shell remains.
 //! - **Header / footer** — the semibold title alone + close on top, as a
-//!   native dialog has it; footer is
+//!   native dialog has it; the footer holds buttons and nothing else:
 //!   `[ghost] [secondary] [primary]`, or `[secondary] … [ghost] [primary]`
 //!   when the secondary is set apart, with the primary always rightmost,
-//!   always exactly one, accent-filled (or `err` when destructive), plus an
-//!   optional hint on the left: a sentence of at most two lines, or one line
-//!   above the actions where they leave it too little room. A footer
+//!   always exactly one, accent-filled (or `err` when destructive). An
+//!   action on what the dialog shows, such as Compare, stands alone at the
+//!   footer's leading edge. A footer
 //!   whose one button is Close commits nothing, so that Close is the neutral
 //!   button; Esc and Enter close it all the same.
+//! - **Hint** — an optional sentence that ends the content, under the body
+//!   and over the footer: a count, what the primary will cost, or why it is
+//!   refused. It stays in view while the body scrolls.
 //! - **Body** — the scrolling middle region, laid out inside a stable
 //!   scrollbar gutter: the bar's track is withheld from the body whether or
 //!   not a bar is showing, so the body's width answers to the surface's width
@@ -741,9 +744,18 @@ struct DialogFooterOutput {
     primary_id: Option<Id>,
     secondary_id: Option<Id>,
     ghost_id: Option<Id>,
+    leading_pressed: bool,
 }
 
-/// What a footer hint is saying.
+/// The most height a dialog's hint has taken since the dialog opened, at one
+/// width of the surface.
+#[derive(Debug, Clone, Copy, Default)]
+struct HeldHintHeight {
+    surface_width: f32,
+    height: f32,
+}
+
+/// What a dialog's hint is saying.
 ///
 /// A hint the reader has to notice carries a [`Problem`] mark in front of
 /// neutral text, the grammar of a compiler's problem list: the mark holds the
@@ -770,93 +782,28 @@ impl DialogHintTone {
         }
     }
 
-    /// The sentence's ink: faint metadata, or dim beside a mark that carries
-    /// the severity.
+    /// The sentence's ink: dim for a plain fact, the body's own beside a mark.
     const fn text_color(self, c: &crate::palette::Palette) -> Color32 {
         match self {
-            Self::Neutral => c.text_faint,
-            Self::Warn | Self::Error => c.text_dim,
+            Self::Neutral => c.text_dim,
+            Self::Warn | Self::Error => c.text,
         }
     }
 
-    /// Paint the leading mark.
-    ///
-    /// A neutral hint has no mark, because there is nothing about it to
-    /// notice: the sentence is the whole of it.
-    fn mark(self, ui: &mut Ui) {
-        let Some(problem) = self.problem() else {
-            return;
-        };
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(PROBLEM_MARK_SIDE, PROBLEM_MARK_SIDE), Sense::hover());
-        paint_problem_mark(ui.painter(), rect, problem);
-        ui.ctx().accesskit_node_builder(response.id, |node| {
-            node.set_label(match self {
-                Self::Warn => "Consequence",
-                _ => "Refused",
-            });
-        });
-    }
-
-    /// The mark and its sentence, left to right in whatever track is left.
-    ///
-    /// The mark sits the problem line's advance from the sentence, inside this
-    /// track only: they are one statement, and the actions beside them keep
-    /// the footer's own rhythm.
-    fn hint(self, ui: &mut Ui, hint: &str, color: Color32) {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
-            self.mark(ui);
-            hint_sentence(ui, hint, color, HINT_MAX_ROWS);
-        });
+    /// What a screen reader hears before the sentence of a marked hint.
+    const fn mark_label(self) -> &'static str {
+        match self {
+            Self::Neutral => "",
+            Self::Warn => "Consequence",
+            Self::Error => "Refused",
+        }
     }
 }
 
-/// Air between a footer hint's mark and its sentence: the problem line's, so
-/// a marked hint and a marked row read as the same mark.
-const HINT_MARK_GAP: f32 = PROBLEM_MARK_ADVANCE - PROBLEM_MARK_SIDE;
-/// Lines a footer hint may take beside the actions. Two lines of
-/// [`HINT_LINE_H`] stand inside a 29-point action's height, so a refusal is
-/// stated whole without the footer growing as it appears.
-const HINT_MAX_ROWS: usize = 2;
-/// One line of a footer hint.
-const HINT_LINE_H: f32 = 14.0;
-/// The most a hint asks of the footer's width beside the actions before it
-/// stands above them.
-const HINT_TRACK_CAP: f32 = 200.0;
-/// Air between a hint standing above the actions and their row.
-const HINT_ABOVE_GAP: f32 = 6.0;
-/// The air between a leading action and the hint, past the gap of a row.
-const LEADING_HINT_GAP: f32 = 8.0;
-
-/// A footer hint's sentence: prose in the sans face, wrapped to `max_rows`
-/// lines in the track it is given, and elided past them with the whole
-/// sentence on hover.
-fn hint_sentence(ui: &mut Ui, hint: &str, color: Color32, max_rows: usize) {
-    let mut job = egui::text::LayoutJob::single_section(
-        hint.to_owned(),
-        egui::TextFormat {
-            font_id: theme::sans(tokens::FS_0, FontWeight::Regular),
-            color,
-            line_height: Some(HINT_LINE_H),
-            ..Default::default()
-        },
-    );
-    job.wrap = egui::text::TextWrapping {
-        max_width: ui.available_width().max(1.0),
-        max_rows,
-        overflow_character: Some('\u{2026}'),
-        ..Default::default()
-    };
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let elided = galley.elided;
-    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
-    ui.painter().galley(rect.min, galley, color);
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, hint));
-    if elided {
-        response.on_hover_text(hint);
-    }
-}
+/// One line of a hint: the body's own text line.
+const HINT_LINE_H: f32 = 16.0;
+/// Air between a hint and the rule over the buttons.
+const HINT_AIR_BELOW: f32 = 10.0;
 
 /// Mockup transaction strip rendered between a workflow body and its footer.
 ///
@@ -900,6 +847,7 @@ pub struct Dialog<'a> {
     secondary_leading: bool,
     ghost: Option<String>,
     ghost_enabled: bool,
+    leading: Option<(String, &'a mut bool)>,
     hint: Option<String>,
     hint_tone: DialogHintTone,
     transaction_state: Option<DialogTransactionState>,
@@ -935,6 +883,7 @@ impl<'a> Dialog<'a> {
             secondary_leading: false,
             ghost: None,
             ghost_enabled: true,
+            leading: None,
             hint: None,
             hint_tone: DialogHintTone::Neutral,
             transaction_state: None,
@@ -1079,20 +1028,29 @@ impl<'a> Dialog<'a> {
         self
     }
 
-    /// Footer hint (a count, a reminder, why the primary is refused), left
-    /// of the actions in at most two lines of prose.
+    /// An action on what the dialog shows rather than an answer to it, such
+    /// as Compare, alone at the footer's leading edge. `pressed` is set when
+    /// it is chosen; the dialog itself reports no choice.
+    pub fn leading(mut self, label: impl Into<String>, pressed: &'a mut bool) -> Self {
+        self.leading = Some((label.into(), pressed));
+        self
+    }
+
+    /// The sentence that ends the dialog's content (a count, a reminder, why
+    /// the primary is refused), whole, over the footer's rule. Buttons are
+    /// all the footer holds.
     pub fn hint(mut self, hint: impl Into<String>) -> Self {
         self.hint = Some(hint.into());
         self
     }
 
-    /// Mark the footer hint.
+    /// Mark the hint.
     ///
-    /// A hint is metadata by default — a count, a shortcut — and stays in the
-    /// faint register. A hint that states what the primary is about to *do*,
-    /// or why it refused, is not metadata: it is the last thing a reader sees
-    /// before committing, so it takes the warning or failure mark in front of
-    /// it and steps up to dim text. The mark alone is coloured.
+    /// A hint is a plain fact by default, in dim text. A hint that states
+    /// what the primary is about to *do*, or why it refused, is the last
+    /// thing a reader sees before committing, so it takes the warning or
+    /// failure mark in front of it and the body's own ink. The mark alone is
+    /// coloured.
     pub fn hint_tone(mut self, tone: DialogHintTone) -> Self {
         self.hint_tone = tone;
         self
@@ -1297,6 +1255,11 @@ impl<'a> Dialog<'a> {
             });
         }
 
+        let hint_height_id = id.with("hint-height");
+        if opened_this_pass {
+            ctx.data_mut(|data| data.remove_temp::<HeldHintHeight>(hint_height_id));
+        }
+
         let mut choice = DialogChoice::None;
         let mut rendered_focus = DialogRenderedFocus::default();
         let mut rendered_surface_height = None;
@@ -1387,20 +1350,17 @@ impl<'a> Dialog<'a> {
                 let footer_height =
                     self.footer_height(hide_close_only_footer, large_targets, content.x);
                 let transaction_height = self.transaction_strip_height(ui, content.x);
-                let body_max_height =
-                    (content.y - header_height - footer_height - transaction_height).max(1.0);
+                let hint_height = self.hint_height(ui, hint_height_id, content.x);
+                let below_body = hint_height + transaction_height + footer_height;
+                let body_max_height = (content.y - header_height - below_body).max(1.0);
                 // The body's height were the surface as tall as it may grow.
                 let tallest = if fill_surface_height {
                     max_height
                 } else {
                     DialogLayout::tallest(self.size, screen)
                 };
-                let body_ceiling_height = (tallest
-                    - surface_margin.y
-                    - header_height
-                    - footer_height
-                    - transaction_height)
-                    .max(1.0);
+                let body_ceiling_height =
+                    (tallest - surface_margin.y - header_height - below_body).max(1.0);
                 let requested_scroll_offset = self.body_scroll_offset.as_deref().copied();
                 let flush_body = self.flush_body;
                 // The body's own track. Its bar floats over the body and
@@ -1490,6 +1450,10 @@ impl<'a> Dialog<'a> {
                         *offset = body_output.state.offset.y;
                     }
                 }
+                // A body drawn to its own edges, or one that scrolls under
+                // the hint, is ruled off from it.
+                let ruled = self.flush_body || unshown_body_height > 0.0;
+                self.hint_strip(ui, &t, content.x, hint_height, ruled);
                 // The strip and the command row answer to ids of their own.
                 // Taken from the count of what was laid out first, the
                 // row's id would move every time a transaction state opened
@@ -1508,6 +1472,11 @@ impl<'a> Dialog<'a> {
                 rendered_focus.primary = footer.primary_id;
                 rendered_focus.secondary = footer.secondary_id;
                 rendered_focus.ghost = footer.ghost_id;
+                if footer.leading_pressed
+                    && let Some((_, pressed)) = &mut self.leading
+                {
+                    **pressed = true;
+                }
                 match footer.choice {
                     DialogChoice::None => {}
                     chosen => choice = chosen,
@@ -1781,43 +1750,17 @@ impl<'a> Dialog<'a> {
             return 48.0;
         }
         if !self.footer_stacks(surface_width) {
-            let row = large_targets.map_or(48.0, |side| {
+            return large_targets.map_or(48.0, |side| {
                 side + 2.0 * f32::from(TOUCH_FOOTER_VERTICAL_MARGIN)
             });
-            return if self.hint_above_actions(surface_width) {
-                row + HINT_LINE_H + HINT_ABOVE_GAP
-            } else {
-                row
-            };
         }
 
-        let action_count =
-            1 + usize::from(self.secondary.is_some()) + usize::from(self.ghost.is_some());
+        let actions = 1
+            + usize::from(self.secondary.is_some())
+            + usize::from(self.leading.is_some())
+            + usize::from(self.ghost.is_some());
         let action_height = large_targets.unwrap_or(29.0);
-        let hint_height = self.stacked_hint_rows(surface_width) as f32 * HINT_LINE_H;
-        let row_count = action_count + usize::from(self.hint.is_some());
-        20.0 + action_count as f32 * action_height
-            + hint_height
-            + row_count.saturating_sub(1) as f32 * 6.0
-    }
-
-    /// The lines a stacked footer gives its hint: as many as the sentence
-    /// takes across the footer at a generous estimate of its width, up to
-    /// [`HINT_MAX_ROWS`]. The footer is sized before anything is laid out, so
-    /// the hint is wrapped to exactly this many lines and never runs past it.
-    fn stacked_hint_rows(&self, surface_width: f32) -> usize {
-        let Some(hint) = self.hint.as_deref() else {
-            return 0;
-        };
-        let mark = if self.hint_tone.problem().is_some() {
-            PROBLEM_MARK_ADVANCE
-        } else {
-            0.0
-        };
-        let track =
-            (surface_width - 2.0 * f32::from(WORKFLOW_FOOTER_HORIZONTAL_MARGIN) - mark).max(1.0);
-        let lines = (hint.chars().count() as f32 * 6.4 / track).ceil() as usize;
-        lines.clamp(1, HINT_MAX_ROWS)
+        20.0 + actions as f32 * action_height + (actions - 1) as f32 * 6.0
     }
 
     fn footer_stacks(&self, surface_width: f32) -> bool {
@@ -1826,26 +1769,12 @@ impl<'a> Dialog<'a> {
         }
         // A split footer reads as two groups only with room between them; on
         // a phone-width surface it stacks instead, primary first.
-        if self.secondary_leading && surface_width < SPLIT_FOOTER_MIN_WIDTH {
+        if (self.secondary_leading || self.leading.is_some())
+            && surface_width < SPLIT_FOOTER_MIN_WIDTH
+        {
             return true;
         }
-        // Only the actions decide: a hint that appears never turns the row
-        // of actions into a stack, which would move them under the pointer.
         self.actions_width() > Self::footer_track(surface_width)
-    }
-
-    /// Whether the hint stands on a line of its own above the actions: when
-    /// the actions keep their row but leave the hint too little of it. A
-    /// hint wraps beside the actions, so it needs the track its longest line
-    /// takes, not its whole sentence's length, and never more than a fixed
-    /// track.
-    fn hint_above_actions(&self, surface_width: f32) -> bool {
-        let Some(hint) = self.hint.as_deref() else {
-            return false;
-        };
-        let track = (hint.chars().count() as f32 * 6.4 / HINT_MAX_ROWS as f32).min(HINT_TRACK_CAP);
-        self.size != DialogSize::ComponentEditor
-            && self.actions_width() + 6.0 + track > Self::footer_track(surface_width)
     }
 
     /// The width the footer's actions take in a row, at a generous estimate
@@ -1853,7 +1782,8 @@ impl<'a> Dialog<'a> {
     fn actions_width(&self) -> f32 {
         let button_width = |label: &str| label.chars().count() as f32 * 6.4 + 20.0;
         let mut required = button_width(&self.primary);
-        for label in [self.secondary.as_deref(), self.ghost.as_deref()]
+        let leading = self.leading.as_ref().map(|(label, _)| label.as_str());
+        for label in [self.secondary.as_deref(), leading, self.ghost.as_deref()]
             .into_iter()
             .flatten()
         {
@@ -1865,6 +1795,123 @@ impl<'a> Dialog<'a> {
     /// The footer's width inside its margins.
     fn footer_track(surface_width: f32) -> f32 {
         (surface_width - 2.0 * WORKFLOW_FOOTER_HORIZONTAL_MARGIN as f32).max(1.0)
+    }
+
+    /// The hint's words as they wrap across the surface, and the inset the
+    /// mark in front of them takes.
+    fn hint_galley(
+        &self,
+        ui: &Ui,
+        surface_width: f32,
+    ) -> Option<(std::sync::Arc<egui::Galley>, f32)> {
+        let hint = self.hint.as_deref().filter(|_| !self.note_only_footer)?;
+        let mark = self
+            .hint_tone
+            .problem()
+            .map_or(0.0, |_| PROBLEM_MARK_ADVANCE);
+        let mut job = egui::text::LayoutJob::single_section(
+            hint.to_owned(),
+            egui::TextFormat {
+                font_id: theme::sans(tokens::FS_1, FontWeight::Regular),
+                color: self.hint_tone.text_color(&Tokens::get(ui.ctx()).color),
+                line_height: Some(HINT_LINE_H),
+                ..Default::default()
+            },
+        );
+        job.wrap.max_width = (surface_width - 2.0 * self.side_inset() - mark).max(1.0);
+        Some((ui.fonts_mut(|fonts| fonts.layout_job(job)), mark))
+    }
+
+    /// The height kept for the hint. A dialog keeps the most a hint has
+    /// taken since it opened, so a refusal that comes and goes as a field is
+    /// typed into does not move the buttons under the pointer.
+    fn hint_height(&self, ui: &Ui, held_id: Id, surface_width: f32) -> f32 {
+        let stated = self
+            .hint_galley(ui, surface_width)
+            .map_or(0.0, |(galley, _)| {
+                self.hint_air_above() + galley.size().y + HINT_AIR_BELOW
+            });
+        let held = ui
+            .data(|data| data.get_temp::<HeldHintHeight>(held_id))
+            .filter(|held| held.surface_width == surface_width)
+            .map_or(0.0, |held| held.height);
+        let height = stated.max(held);
+        if height > held {
+            ui.data_mut(|data| {
+                data.insert_temp(
+                    held_id,
+                    HeldHintHeight {
+                        surface_width,
+                        height,
+                    },
+                );
+            });
+        }
+        height
+    }
+
+    /// An inset body ends in the air the hint needs over it. A body drawn to
+    /// its own edges leaves that to the hint.
+    fn hint_air_above(&self) -> f32 {
+        if self.flush_body { HINT_AIR_BELOW } else { 0.0 }
+    }
+
+    /// The side inset of what stands under the body.
+    fn side_inset(&self) -> f32 {
+        if self.size == DialogSize::ComponentEditor {
+            16.0
+        } else {
+            f32::from(WORKFLOW_FOOTER_HORIZONTAL_MARGIN)
+        }
+    }
+
+    /// The hint, on the surface the body is on, so it reads as the end of
+    /// what the dialog says.
+    fn hint_strip(&self, ui: &mut Ui, t: &Tokens, surface_width: f32, height: f32, ruled: bool) {
+        if height <= 0.0 {
+            return;
+        }
+        let strip = Rect::from_min_size(
+            egui::pos2(ui.max_rect().left(), ui.cursor().top()),
+            vec2(surface_width, height),
+        );
+        let response = ui.allocate_rect(strip, Sense::hover());
+        let Some((galley, mark)) = self.hint_galley(ui, surface_width) else {
+            return;
+        };
+        if ruled {
+            ui.painter().hline(
+                strip.x_range(),
+                strip.top() + 0.5,
+                Stroke::new(1.0, t.color.border),
+            );
+        }
+        let left = strip.left() + self.side_inset();
+        let words = Rect::from_min_size(
+            egui::pos2(left + mark, strip.top() + self.hint_air_above()),
+            galley.size(),
+        );
+        if let Some(problem) = self.hint_tone.problem() {
+            paint_problem_mark(
+                ui.painter(),
+                Rect::from_center_size(
+                    egui::pos2(
+                        left + PROBLEM_MARK_SIDE * 0.5,
+                        words.top() + HINT_LINE_H * 0.5,
+                    ),
+                    egui::Vec2::splat(PROBLEM_MARK_SIDE),
+                ),
+                problem,
+            );
+        }
+        ui.painter().galley(words.min, galley, t.color.text);
+        let hint = self.hint.as_deref().unwrap_or_default();
+        response.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, hint));
+        if self.hint_tone.problem().is_some() {
+            ui.ctx().accesskit_node_builder(response.id, |node| {
+                node.set_description(self.hint_tone.mark_label());
+            });
+        }
     }
 
     /// The transaction strip's height: its title and its detail as they wrap
@@ -2035,8 +2082,8 @@ impl<'a> Dialog<'a> {
         let mut secondary_id = None;
         let mut ghost_id = None;
         let component_editor = self.size == DialogSize::ComponentEditor;
+        let mut leading_pressed = false;
         let stack_footer = self.footer_stacks(surface_width);
-        let hint_above = !stack_footer && self.hint_above_actions(surface_width);
         let line_y = ui.cursor().top();
         let footer_rect = dialog_footer_rect(
             ui.max_rect().left(),
@@ -2076,16 +2123,6 @@ impl<'a> Dialog<'a> {
             .show(&mut footer_ui, |ui| {
                 if stack_footer {
                     ui.spacing_mut().item_spacing.y = 6.0;
-                    if let Some(hint) = self.hint.as_deref() {
-                        let tone = self.hint_tone;
-                        let color = tone.text_color(&c);
-                        let rows = self.stacked_hint_rows(surface_width);
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
-                            tone.mark(ui);
-                            hint_sentence(ui, hint, color, rows);
-                        });
-                    }
                     let action_width = ui.available_width();
                     let action_height = large_targets.unwrap_or(29.0);
                     let primary = self
@@ -2111,6 +2148,14 @@ impl<'a> Dialog<'a> {
                             choice = DialogChoice::Secondary;
                         }
                     }
+                    if let Some((label, _)) = &self.leading {
+                        leading_pressed = crate::widgets::Button::new(label)
+                            .min_width(action_width)
+                            .max_width(action_width)
+                            .min_height(action_height)
+                            .show(ui)
+                            .clicked();
+                    }
                     if let Some(label) = self.ghost.as_deref() {
                         let ghost = crate::widgets::Button::new(label)
                             .ghost()
@@ -2126,26 +2171,11 @@ impl<'a> Dialog<'a> {
                     }
                     return;
                 }
-                // A hint too long for the track beside the actions takes a
-                // line of its own above them, and the actions keep their row.
-                if hint_above && let Some(hint) = self.hint.as_deref() {
-                    let tone = self.hint_tone;
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    // One line tall, as the footer was sized: a horizontal
-                    // row would stand as tall as a control.
-                    ui.allocate_ui_with_layout(
-                        vec2(ui.available_width(), HINT_LINE_H),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
-                            tone.mark(ui);
-                            hint_sentence(ui, hint, tone.text_color(&c), 1);
-                        },
-                    );
-                    ui.add_space(HINT_ABOVE_GAP);
-                }
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some((label, _)) = &self.leading {
+                        leading_pressed = crate::widgets::Button::new(label).show(ui).clicked();
+                    }
                     if self.secondary_leading
                         && let Some(label) = self.secondary.as_deref()
                     {
@@ -2156,30 +2186,6 @@ impl<'a> Dialog<'a> {
                         if secondary.clicked() {
                             choice = DialogChoice::Secondary;
                         }
-                        // A refusal beside it is the footer's, not the button's.
-                        if self.hint.is_some() && !hint_above {
-                            ui.add_space(LEADING_HINT_GAP);
-                        }
-                    }
-                    // The component editor's hint keeps the track it has always
-                    // had, left of its three actions: the unapplied-changes
-                    // notice in dim text, or a session error behind the
-                    // failure mark. It starts at the footer's left edge, as
-                    // every other dialog's hint does.
-                    if component_editor && let Some(hint) = self.hint.as_deref() {
-                        let track = (ui.available_width() - 190.0).max(40.0);
-                        ui.allocate_ui_with_layout(
-                            vec2(track, 18.0),
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                // The child advances its parent by what it
-                                // holds, not by the track it was offered.
-                                ui.set_min_width(track);
-                                ui.spacing_mut().item_spacing.x = HINT_MARK_GAP;
-                                self.hint_tone.mark(ui);
-                                hint_sentence(ui, hint, c.text_dim, 1);
-                            },
-                        );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let held = self
@@ -2220,20 +2226,6 @@ impl<'a> Dialog<'a> {
                                 choice = DialogChoice::Ghost;
                             }
                         }
-                        // Every other dialog's hint takes the mark it declared
-                        // and the track the actions left, measured rather than
-                        // guessed: laid out after them, it is exactly as wide
-                        // as what remains, so a long consequence sentence
-                        // elides (and states itself whole on hover) instead of
-                        // pushing the primary off the footer, and a short one
-                        // starts at the footer's left edge behind its mark
-                        // instead of floating in the middle.
-                        if !component_editor
-                            && !hint_above
-                            && let Some(hint) = self.hint.as_deref()
-                        {
-                            self.hint_tone.hint(ui, hint, self.hint_tone.text_color(&c));
-                        }
                     });
                 });
             });
@@ -2248,17 +2240,21 @@ impl<'a> Dialog<'a> {
             primary_id,
             secondary_id,
             ghost_id,
+            leading_pressed,
         }
     }
 
     fn hides_close_only_footer(&self, hide_close_only_footer: bool) -> bool {
-        hide_close_only_footer && self.only_closes() && self.hint.is_none()
+        hide_close_only_footer && self.only_closes()
     }
 
     /// Whether the footer's one button is Close: a dialog that commits
     /// nothing, such as a report or a manager whose rows act at once.
     fn only_closes(&self) -> bool {
-        self.primary == CLOSE && self.secondary.is_none() && self.ghost.is_none()
+        self.primary == CLOSE
+            && self.secondary.is_none()
+            && self.ghost.is_none()
+            && self.leading.is_none()
     }
 
     /// The footer's primary: the accent button (or the `err` one when

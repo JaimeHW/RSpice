@@ -522,8 +522,7 @@ pub(crate) fn keep_data_file(
 }
 
 /// The browser reads no file a line names, so a source there reads a data
-/// file only through a stimulus that stores it. The sentence fits the
-/// footer's one line beside its actions at the smallest window.
+/// file only through a stimulus that stores it.
 #[cfg(target_arch = "wasm32")]
 fn attach_data_file(
     kind: AttachedFile,

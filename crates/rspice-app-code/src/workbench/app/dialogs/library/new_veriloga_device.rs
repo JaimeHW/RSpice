@@ -10,7 +10,7 @@
 //!
 //! A port name the module could not declare is refused on its own row, and
 //! Create is off while any row is. The cell name is refused as New cell
-//! refuses one: when Create is pressed, in the footer, with the field marked
+//! refuses one: when Create is pressed, over the footer, with the field marked
 //! invalid, until the name is edited. The footer says nothing else but a
 //! failure that belongs to no field: a library that cannot be written, or a
 //! create that the project refused.

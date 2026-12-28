@@ -2,7 +2,7 @@
 
 use rspice_app_code::workbench::surfaces::netlist::transfer::export_generated_dialog_window;
 
-/// A refusal is one line in the footer beside Cancel and Export…: the
+/// A refusal is one line over Cancel and Export…: the
 /// netlist that could not be generated used to say so in two.
 #[test]
 fn every_refusal_is_one_footer_line() {

@@ -81,7 +81,7 @@ fn root_source(app: &RSpiceApp, reference: &CellViewRef) -> String {
 }
 
 /// A cell name is refused as New cell refuses one: Create stays on for any
-/// name, and pressing it states the refusal in the footer, where it stays
+/// name, and pressing it states the refusal over the footer, where it stays
 /// until the name is edited. Nothing is created.
 #[test]
 fn a_cell_name_that_cannot_be_taken_is_refused_in_the_footer_when_create_is_pressed() {
@@ -122,7 +122,7 @@ fn a_cell_name_that_cannot_be_taken_is_refused_in_the_footer_when_create_is_pres
     assert_eq!(refusal(&app), None);
 }
 
-/// A refused port name keeps Create off and says nothing in the footer: its
+/// A refused port name keeps Create off and says nothing over the footer: its
 /// reason stands on its row. A bus is a name.
 #[test]
 fn a_refused_port_name_keeps_create_off() {
