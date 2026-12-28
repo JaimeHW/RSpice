@@ -5,15 +5,13 @@ use super::super::tolerance::{
 };
 use super::super::{
     component::{Component, ComponentDisplayMode},
-    replacement::{
-        format_replacement_parameters, parse_replacement_parameters_strict,
-        valid_replacement_parameter_name,
-    },
+    replacement::{parse_replacement_parameters_strict, valid_replacement_parameter_name},
 };
 use super::{DocumentEdit, Schematic};
 use crate::properties::PropertyCatalog;
+use crate::properties::component::{get_primary_property_name, parameter_field};
+use crate::properties::field_edit::{FieldEdit, PartEditor};
 use crate::schematic::component_type::ComponentType;
-use std::collections::{BTreeSet, HashSet};
 use std::sync::LazyLock;
 
 /// Replace each expected instance by its candidate, as one undo step, after
@@ -115,7 +113,6 @@ pub enum SelectionBulkProperty {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SelectionBulkUnsetBehavior {
     #[default]
-    LeaveUnchanged,
     SetExplicitValue,
     RestoreInheritedValue,
 }
@@ -135,69 +132,16 @@ pub fn takes_instance_temperature(kind: ComponentType) -> bool {
 /// Why clearing to the inherited default cannot apply to a part's value.
 const VALUE_HAS_NO_INHERITANCE: &str = "A part's value has nothing to inherit; type the new value.";
 
-pub fn apply_bulk_edit(
-    schematic: &mut Schematic,
-    target_ids: &BTreeSet<u64>,
-    property: SelectionBulkProperty,
-    value: &str,
-    unset: SelectionBulkUnsetBehavior,
-    current_property: Option<&str>,
-) -> Result<DocumentEdit<Vec<u64>>, String> {
-    let normalized = validate_bulk_value(property, value, unset, current_property)?;
-    let parameter_key = if property == SelectionBulkProperty::ParameterOverride {
-        parameter_key_from_filter(value, None).ok()
-    } else {
-        None
-    };
-    let mut replacements = Vec::new();
-    let mut found = HashSet::new();
-    for (index, component) in schematic.document.components.iter().enumerate() {
-        if !target_ids.contains(&component.id) {
-            continue;
-        }
-        found.insert(component.id);
-        let mut candidate = component.clone();
-        let changed = mutate_component(
-            &mut candidate,
-            property,
-            &normalized,
-            unset,
-            parameter_key.as_deref(),
-        )?;
-        if changed {
-            replacements.push((index, candidate));
-        }
-    }
-    if found.len() != target_ids.len() {
-        return Err("At least one selected component is no longer present.".to_owned());
-    }
-    if replacements.is_empty() {
-        return Ok(DocumentEdit {
-            value: Vec::new(),
-            committed: false,
-        });
-    }
-    schematic.begin_operation("Bulk edit schematic properties");
-    let changed_ids = replacements
-        .iter()
-        .map(|(_, component)| component.id)
-        .collect::<Vec<_>>();
-    for (index, component) in replacements {
-        schematic.document.components[index] = component;
-    }
-    let committed = schematic.end_operation();
-    Ok(DocumentEdit {
-        value: changed_ids,
-        committed,
-    })
-}
-
+/// Make a bulk edit's change to one part: `normalized` as
+/// [`validate_bulk_value`] returned it, typed into the part's field by `edit`.
+/// Returns whether the part changed.
 pub fn mutate_component(
     component: &mut Component,
     property: SelectionBulkProperty,
     normalized: &str,
     unset: SelectionBulkUnsetBehavior,
     parameter_key_override: Option<&str>,
+    edit: &PartEditor<'_>,
 ) -> Result<bool, String> {
     let restore = unset == SelectionBulkUnsetBehavior::RestoreInheritedValue
         || normalized.eq_ignore_ascii_case("inherit");
@@ -206,22 +150,14 @@ pub fn mutate_component(
             if restore {
                 return Err(VALUE_HAS_NO_INHERITANCE.to_owned());
             }
-            if unset == SelectionBulkUnsetBehavior::LeaveUnchanged
-                && component.value.trim().is_empty()
-            {
-                return Ok(false);
-            }
-            if component.value == normalized {
-                return Ok(false);
-            }
-            normalized.clone_into(&mut component.value);
-            Ok(true)
+            let field = get_primary_property_name(component.kind);
+            type_into(component, field, normalized, edit)
         }
         SelectionBulkProperty::Temperature => {
             if !takes_instance_temperature(component.kind) {
                 return Err(format!("{} takes no temperature.", component.name));
             }
-            mutate_parameter(component, "temp", normalized, unset, restore)
+            mutate_parameter(component, "temp", normalized, restore, edit)
         }
         SelectionBulkProperty::Tolerance | SelectionBulkProperty::ToleranceDistribution => {
             if !supports_tolerance(component.kind) {
@@ -235,14 +171,9 @@ pub fn mutate_component(
             } else {
                 DISTRIBUTION_KEY
             };
-            mutate_parameter(component, key, normalized, unset, restore)
+            mutate_parameter(component, key, normalized, restore, edit)
         }
         SelectionBulkProperty::Display => {
-            if unset == SelectionBulkUnsetBehavior::LeaveUnchanged
-                && component.display_mode == ComponentDisplayMode::Inherit
-            {
-                return Ok(false);
-            }
             let next = if restore {
                 ComponentDisplayMode::Inherit
             } else {
@@ -265,7 +196,7 @@ pub fn mutate_component(
                 .unwrap_or(key)
                 .trim()
                 .to_ascii_lowercase();
-            mutate_parameter(component, &key, explicit_value.trim(), unset, restore)
+            mutate_parameter(component, &key, explicit_value.trim(), restore, edit)
         }
     }
 }
@@ -274,26 +205,26 @@ fn mutate_parameter(
     component: &mut Component,
     key: &str,
     value: &str,
-    unset: SelectionBulkUnsetBehavior,
     restore: bool,
+    edit: &PartEditor<'_>,
 ) -> Result<bool, String> {
-    let mut parameters = parse_replacement_parameters_strict(&component.params)
+    parse_replacement_parameters_strict(&component.params)
         .map_err(|error| format!("{} has invalid parameters: {error}", component.name))?;
-    let key = key.to_ascii_lowercase();
-    if unset == SelectionBulkUnsetBehavior::LeaveUnchanged && !parameters.contains_key(&key) {
-        return Ok(false);
-    }
-    if restore {
-        if parameters.remove(&key).is_none() {
-            return Ok(false);
-        }
-    } else if parameters.get(&key).is_some_and(|current| current == value) {
-        return Ok(false);
-    } else {
-        parameters.insert(key, value.to_owned());
-    }
-    component.params = format_replacement_parameters(&parameters);
-    Ok(true)
+    let field = parameter_field(component.kind, key).to_owned();
+    type_into(component, &field, if restore { "" } else { value }, edit)
+}
+
+/// Type `text` into `field` of `component`. Returns whether that changed it.
+fn type_into(
+    component: &mut Component,
+    field: &str,
+    text: &str,
+    edit: &PartEditor<'_>,
+) -> Result<bool, String> {
+    let edited = edit(component, &[FieldEdit::new(field, text)])?;
+    let changed = edited != *component;
+    *component = edited;
+    Ok(changed)
 }
 
 pub fn validate_bulk_value(
@@ -319,8 +250,7 @@ pub fn validate_bulk_value(
         return Err("A new value is required.".to_owned());
     }
     match property {
-        // A value is kept as typed: a number with its suffix, a model name
-        // or an expression.
+        // What the value may be depends on the part it goes to.
         SelectionBulkProperty::Value => Ok(value.to_owned()),
         SelectionBulkProperty::Temperature => {
             let parsed = value

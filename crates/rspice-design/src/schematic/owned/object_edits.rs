@@ -6,7 +6,7 @@ use super::super::{
     clipboard_edit::{ClipboardPaste, PastedObjects},
     component::{Component, LibraryCellInstance},
     deletion::{DeletionSelection, ObjectDeletion},
-    find_replace::{self, FindField, FindMatch},
+    find_replace::Replacement,
     interface_repair::{InstanceInterfaceRepair, InterfaceRepairs, RepairedInterface},
     replacement::{
         SchematicReplacementAuthority, SchematicReplacementError, SchematicReplacementImpact,
@@ -62,26 +62,20 @@ impl Schematic {
         }))
     }
 
-    /// Make the text changes a find and replace listed, as one undo step,
-    /// after proving every new name legal and every instance name unique.
-    /// Returns how many texts changed.
-    pub fn replace_text(&mut self, matches: &[FindMatch]) -> Result<DocumentEdit<usize>, String> {
-        if let Some(refusal) = find_replace::refusal(&self.document, matches) {
-            return Err(refusal);
-        }
+    /// Make a prepared replacement of values and net names, as one undo step.
+    /// Returns how many texts changed. One that renames instances goes
+    /// through [`Self::replaced_text_reference_candidate`].
+    pub fn replace_text(&mut self, replacement: &Replacement) -> DocumentEdit<usize> {
         let state = self.name_current();
         self.history.begin(&self.document, Some(state), "replace");
-        let changed = find_replace::replace_in_document(&mut self.document, matches);
-        if matches
-            .iter()
-            .any(|found| found.field == FindField::NetLabel)
-        {
+        let changed = replacement.apply_values_and_nets(&mut self.document);
+        if replacement.renames_nets() {
             self.invalidate_topology();
         }
-        Ok(DocumentEdit {
+        DocumentEdit {
             value: changed,
             committed: self.end_operation(),
-        })
+        }
     }
 
     pub fn delete_objects(

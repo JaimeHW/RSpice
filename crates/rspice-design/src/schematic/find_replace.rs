@@ -11,16 +11,20 @@
 //! same's "Find same in design" writes such a find.
 //!
 //! The query is compiled once; [`find_in_document`] lists what it would change
-//! and [`replace_in_document`] makes exactly those changes, after
-//! [`refusal`] has proved every new name legal and every instance name still
-//! unique. The caller owns the scope (which objects, which documents) and
+//! and a [`Replacement`] of them is exactly those changes, once every new
+//! name is proved legal, every instance name still unique and every new value
+//! one its field takes. The caller owns the scope (which objects, which documents) and
 //! the undo step.
 
 use super::component::{Component, instance_model_name};
 use super::document::SchematicDocument;
 use super::net_label::NetLabel;
 use super::select_same::PartCell;
+use crate::parameters::decode_parameter_value;
+use crate::properties::component::{get_primary_property_name, parameter_field};
+use crate::properties::field_edit::{FieldEdit, PartEditor, field_text};
 use regex::{NoExpand, Regex};
+use std::collections::HashMap;
 
 /// How the find text is read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -300,7 +304,7 @@ pub fn find_in_document(
         if targets.values {
             push(FindField::Value, &component.value);
             for (name, value) in parameters(&component.params) {
-                push(FindField::Parameter(name.to_owned()), value);
+                push(FindField::Parameter(name.to_owned()), &value);
             }
             // One hit for the instance however many of its master's names
             // match, so stepping through the hits shows it once.
@@ -451,135 +455,142 @@ fn masters(component: &Component) -> Vec<String> {
     names
 }
 
-/// Why `matches` cannot be applied to `document`, if they cannot: a new
-/// name that is not a legal designator or net name, or two instances that
-/// would share a name.
-pub fn refusal(document: &SchematicDocument, matches: &[FindMatch]) -> Option<String> {
-    let policy = document.document_policy.net_naming;
-    for found in matches {
-        match &found.field {
-            FindField::InstanceName => {
-                let component = document
-                    .components
-                    .iter()
-                    .find(|component| component.id == found.object_id)?;
-                if let Err(error) = component.validate_reference_designator(&found.after) {
-                    return Some(format!(
-                        "{} cannot be renamed {}: {error}",
-                        found.before, found.after
-                    ));
+/// The changes a replacement makes to one drawing, every one proved legal.
+#[derive(Debug, Clone, Default)]
+pub struct Replacement {
+    /// The nets and the parts that take a new name.
+    nets: Vec<FindMatch>,
+    instances: Vec<FindMatch>,
+    /// Each part whose values change, as it stands and with them changed.
+    parts: Vec<(Component, Component)>,
+    /// How many values change.
+    values: usize,
+}
+
+impl Replacement {
+    /// What `matches` makes of `document`, each new value typed into its
+    /// part's field by `edit`; or why it cannot: a new name that is not a
+    /// legal designator or net name, two instances that would share a name,
+    /// or a value its field refuses. A match whose text has changed since it
+    /// was found is left alone.
+    pub fn prepare(
+        document: &SchematicDocument,
+        matches: &[FindMatch],
+        edit: &PartEditor<'_>,
+    ) -> Result<Self, String> {
+        let mut prepared = Self::default();
+        let mut hits: HashMap<u64, Vec<&FindMatch>> = HashMap::new();
+        for found in matches {
+            match &found.field {
+                FindField::NetLabel => {
+                    NetLabel::validate_name(&found.after, document.document_policy.net_naming)
+                        .map_err(|reason| format!("Net label {}: {reason}.", found.after))?;
+                    prepared.nets.push(found.clone());
                 }
-            }
-            FindField::NetLabel => {
-                if let Err(reason) = NetLabel::validate_name(&found.after, policy) {
-                    return Some(format!("Net label {}: {reason}.", found.after));
-                }
-            }
-            FindField::Master | FindField::Bus | FindField::Note => {
-                return Some(format!(
-                    "{} {} is found, not replaced.",
-                    found.owner,
-                    found.field.label()
-                ));
-            }
-            FindField::Value | FindField::Parameter(_) => {
-                if found.after.chars().any(char::is_whitespace) && found.field != FindField::Value {
-                    return Some(format!(
-                        "{} {}: a parameter value cannot contain a space.",
+                FindField::Master | FindField::Bus | FindField::Note => {
+                    return Err(format!(
+                        "{} {} is found, not replaced.",
                         found.owner,
                         found.field.label()
                     ));
                 }
+                FindField::Value if found.after.trim().is_empty() => {
+                    return Err(format!("{} would be left without a value.", found.owner));
+                }
+                FindField::InstanceName | FindField::Value | FindField::Parameter(_) => {
+                    hits.entry(found.object_id).or_default().push(found);
+                }
             }
         }
-    }
-    let mut names: Vec<String> = document
-        .components
-        .iter()
-        .map(|component| {
-            matches
-                .iter()
-                .find(|found| {
-                    found.object_id == component.id && found.field == FindField::InstanceName
-                })
-                .map_or_else(|| component.name.clone(), |found| found.after.clone())
-                .to_ascii_lowercase()
-        })
-        .collect();
-    names.sort_unstable();
-    names
-        .windows(2)
-        .find(|pair| pair[0] == pair[1] && !pair[0].is_empty())
-        .map(|pair| {
-            format!(
+        let mut names: Vec<String> = Vec::with_capacity(document.components.len());
+        for component in &document.components {
+            let mut name = &component.name;
+            let mut edits = Vec::new();
+            for &found in hits.get(&component.id).into_iter().flatten() {
+                let field = match &found.field {
+                    FindField::InstanceName => {
+                        component
+                            .validate_reference_designator(&found.after)
+                            .map_err(|error| {
+                                format!(
+                                    "{} cannot be renamed {}: {error}",
+                                    found.before, found.after
+                                )
+                            })?;
+                        name = &found.after;
+                        prepared.instances.push(found.clone());
+                        continue;
+                    }
+                    FindField::Parameter(name) => parameter_field(component.kind, name),
+                    _ => get_primary_property_name(component.kind),
+                };
+                if field_text(component, field) == found.before {
+                    edits.push(FieldEdit::new(field, &found.after));
+                }
+            }
+            names.push(name.to_ascii_lowercase());
+            if !edits.is_empty() {
+                let edited = edit(component, &edits)
+                    .map_err(|reason| format!("{}: {reason}", component.name))?;
+                prepared.values += edits.len();
+                prepared.parts.push((component.clone(), edited));
+            }
+        }
+        names.sort_unstable();
+        match names
+            .windows(2)
+            .find(|pair| pair[0] == pair[1] && !pair[0].is_empty())
+        {
+            Some(pair) => Err(format!(
                 "Two instances would both be named {}.",
                 pair[0].to_ascii_uppercase()
-            )
-        })
-}
-
-/// Make the changes `matches` lists. Returns how many texts changed. A
-/// match whose text has changed since it was found is left alone.
-pub fn replace_in_document(document: &mut SchematicDocument, matches: &[FindMatch]) -> usize {
-    let mut changed = 0;
-    for found in matches {
-        let applied = match &found.field {
-            FindField::NetLabel => document
-                .net_labels
-                .iter_mut()
-                .find(|label| label.id == found.object_id && label.name == found.before)
-                .map(|label| label.name.clone_from(&found.after))
-                .is_some(),
-            FindField::Master | FindField::Bus | FindField::Note => false,
-            field => document
-                .components
-                .iter_mut()
-                .find(|component| component.id == found.object_id)
-                .is_some_and(|component| replace_component_text(component, field, found)),
-        };
-        changed += usize::from(applied);
+            )),
+            None => Ok(prepared),
+        }
     }
-    changed
-}
 
-fn replace_component_text(component: &mut Component, field: &FindField, found: &FindMatch) -> bool {
-    match field {
-        FindField::InstanceName if component.name == found.before => {
-            component.name.clone_from(&found.after);
-            true
-        }
-        FindField::Value if component.value == found.before => {
-            component.value.clone_from(&found.after);
-            true
-        }
-        FindField::Parameter(name) => {
-            let mut applied = false;
-            let rewritten: Vec<String> = component
-                .params
-                .split_whitespace()
-                .map(|token| match token.split_once('=') {
-                    Some((key, value)) if key == name && value == found.before && !applied => {
-                        applied = true;
-                        format!("{key}={}", found.after)
-                    }
-                    _ => token.to_owned(),
-                })
-                .collect();
-            if applied {
-                component.params = rewritten.join(" ");
+    /// The instances that take a new name.
+    pub fn renames(&self) -> &[FindMatch] {
+        &self.instances
+    }
+
+    pub fn renames_nets(&self) -> bool {
+        !self.nets.is_empty()
+    }
+
+    /// Change the values and the net names in `document`, and leave the
+    /// instances' names, which other parts may refer to. Returns how many
+    /// texts changed.
+    pub fn apply_values_and_nets(&self, document: &mut SchematicDocument) -> usize {
+        let mut changed = 0;
+        let parts: HashMap<u64, _> = (self.parts.iter())
+            .map(|(expected, edited)| (expected.id, (expected, edited)))
+            .collect();
+        for component in &mut document.components {
+            if let Some((expected, edited)) = parts.get(&component.id)
+                && component == *expected
+            {
+                (*edited).clone_into(component);
+                changed = self.values;
             }
-            applied
         }
-        _ => false,
+        for found in &self.nets {
+            if let Some(label) = (document.net_labels.iter_mut())
+                .find(|label| label.id == found.object_id && label.name == found.before)
+            {
+                label.name.clone_from(&found.after);
+                changed += 1;
+            }
+        }
+        changed
     }
 }
 
-/// The `name=value` pairs of an instance's parameter text.
-fn parameters(params: &str) -> impl Iterator<Item = (&str, &str)> {
-    params
-        .split_whitespace()
-        .filter_map(|token| token.split_once('='))
-        .filter(|(name, _)| !name.is_empty())
+/// Each parameter an instance sets, by name, and its value without quotes.
+fn parameters(params: &str) -> impl Iterator<Item = (&str, String)> {
+    crate::parameters::parameter_entries(params)
+        .map_while(Result::ok)
+        .filter_map(|entry| Some((entry.key, decode_parameter_value(entry.value?))))
 }
 
 #[cfg(test)]
@@ -605,6 +616,21 @@ mod tests {
             net_labels: vec![NetLabel::new(3, Point::origin(), "vout_r1")],
             ..SchematicDocument::default()
         }
+    }
+
+    fn typed(part: &Component, edits: &[FieldEdit]) -> Result<Component, String> {
+        let sheet = crate::properties::PropertyCatalog::shared().get(part.kind);
+        crate::properties::field_edit::edited_part(part, sheet, edits, Default::default())
+    }
+
+    /// Why `matches` cannot be replaced, if they cannot.
+    fn refusal(document: &SchematicDocument, matches: &[FindMatch]) -> Option<String> {
+        Replacement::prepare(document, matches, &typed).err()
+    }
+
+    fn replace(document: &mut SchematicDocument, matches: &[FindMatch]) -> Result<usize, String> {
+        Replacement::prepare(document, matches, &typed)
+            .map(|prepared| prepared.apply_values_and_nets(document))
     }
 
     fn query(find: &str, replace: &str, options: FindOptions) -> FindQuery {
@@ -762,8 +788,37 @@ mod tests {
         );
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].field, FindField::Parameter("tc1".to_owned()));
-        assert_eq!(replace_in_document(&mut document, &found), 1);
+        assert_eq!(replace(&mut document, &found), Ok(1));
         assert_eq!(document.components[0].params, "tc1=2m");
+    }
+
+    /// A new value is held to the field it goes in, on every part it reaches.
+    #[test]
+    fn a_new_value_is_read_as_the_field_reads_it() {
+        let mut document = document();
+        let mut inverter = resistor(3, "U1", "10k", "output=\"Open drain\"");
+        inverter.kind = ComponentType::CellInstance;
+        document.components.push(inverter);
+        let found = |document: &SchematicDocument, find: &str, new: &str| {
+            find_in_document(document, &query(find, new, FindOptions::default()), |id| {
+                id != 3 || find == "drain"
+            })
+        };
+        let code = found(&document, "10k", "4k7");
+        assert_eq!(refusal(&document, &code), None);
+        assert_eq!(replace(&mut document, &code), Ok(1));
+        assert_eq!(document.components[0].value, "4.7k");
+
+        for refused in ["1M", "10kk", ""] {
+            let found = found(&document, "4.7k", refused);
+            let reason = refusal(&document, &found).expect("it is refused");
+            assert!(reason.starts_with("R1"), "{reason}");
+        }
+
+        let setting = found(&document, "drain", "source");
+        assert_eq!(setting[0].before, "Open drain");
+        assert_eq!(replace(&mut document, &setting), Ok(1));
+        assert_eq!(document.components[2].params, "output=\"Open source\"");
     }
 
     #[test]
@@ -852,7 +907,6 @@ mod tests {
             |_| true,
         );
         assert!(refusal(&document, &notes).is_some());
-        assert_eq!(replace_in_document(&mut document.clone(), &notes), 0);
     }
 
     #[test]

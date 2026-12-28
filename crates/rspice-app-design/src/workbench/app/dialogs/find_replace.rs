@@ -16,13 +16,16 @@ use std::sync::Arc;
 
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::find_replace::{
-    FindField, FindMatch, FindOptions, FindQuery, FindTargets, find_in_document, refusal,
+    FindField, FindMatch, FindOptions, FindQuery, FindTargets, Replacement, find_in_document,
 };
 use rspice_design::schematic::selection::Selection;
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 
+use crate::properties::PropertyEditorSchema;
 use crate::schematic::view::sheet_visibility::object_is_on_active_sheet;
 use crate::state::workspace::DocumentOccurrence;
 use crate::state::{CellViewRef, InstancePath, Point};
+use crate::workbench::app::actions::property_edit::FieldReader;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
 use crate::workbench::app_state::Model;
 use crate::workbench::design::navigator::hierarchy_tree::open_occurrence;
@@ -46,6 +49,8 @@ pub struct FindState {
     searched: Option<(String, FindOptions)>,
     /// The hits the Navigator shows, with what they were read from.
     shown: Option<(HitsRead, ShownHits)>,
+    /// What stands against replacing them, with what it was read from.
+    refused: Option<(RefusalRead, Option<String>)>,
 }
 
 /// Every hit of a search, or why the text cannot be searched for, shared by
@@ -68,28 +73,53 @@ struct HitsRead {
 
 impl HitsRead {
     fn of(find: &str, form: &FindState, model: &Model) -> Self {
-        use std::hash::{BuildHasher, BuildHasherDefault};
         let content = &model.workspace.content;
-        // Every buffer folds in alike, so the map's order does not matter;
-        // a stamp names one content for the life of the process.
-        let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
-        let drawings = content.schematic_buffers.iter().fold(
-            model.schematic.editor_ref().design.content_stamp(),
-            |fold, (key, buffer)| fold ^ hasher.hash_one((key, buffer.content_stamp())),
-        );
         Self {
             find: find.to_owned(),
             replace: form.replace.clone(),
             options: form.options,
             active: content.active_schematic_reference(),
             occurrence: content.active_occurrence_or_root(),
-            drawings,
+            drawings: drawings_stamp(model),
             read_only: (
                 model.safe_mode.project_read_only(),
                 model.schematic_edit_read_only(),
                 model.library_manager.catalog().stamp(),
             ),
         }
+    }
+}
+
+/// A stamp of every drawing the project holds, which any edit of one changes.
+pub(crate) fn drawings_stamp(model: &Model) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault};
+    // Every buffer folds in alike, so the map's order does not matter;
+    // a stamp names one content for the life of the process.
+    let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+    model.workspace.content.schematic_buffers.iter().fold(
+        model.schematic.editor_ref().design.content_stamp(),
+        |fold, (key, buffer)| fold ^ hasher.hash_one((key, buffer.content_stamp())),
+    )
+}
+
+/// Everything the refusal of a replacement is read from. The hits hold what
+/// is searched for, what replaces it and the drawings.
+#[derive(Debug, Clone)]
+struct RefusalRead {
+    found: ShownHits,
+    unticked: BTreeSet<HitKey>,
+    edit_in_progress: bool,
+    locale: UiNumberLocale,
+    policy: QuantityPresentationPolicy,
+}
+
+impl RefusalRead {
+    fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.found, &other.found)
+            && self.unticked == other.unticked
+            && self.edit_in_progress == other.edit_in_progress
+            && self.locale == other.locale
+            && self.policy == other.policy
     }
 }
 
@@ -511,20 +541,57 @@ pub fn replace_refusal(
     found: &Result<Vec<DocumentMatches>, String>,
     edit_in_progress: bool,
     model: &Model,
+    reader: FieldReader<'_>,
 ) -> Option<String> {
-    let found = match found {
-        Ok(found) => found,
-        Err(reason) => return Some(reason.clone()),
+    prepare_replacements(form, found, edit_in_progress, model, reader).err()
+}
+
+/// [`replace_refusal`], for the Navigator, which asks every frame while the
+/// Replace row is unfolded: every ticked value is typed into its part again
+/// only once something that decides it changes.
+pub fn shown_replace_refusal(
+    form: &mut FindState,
+    found: &ShownHits,
+    edit_in_progress: bool,
+    model: &Model,
+    reader: FieldReader<'_>,
+) -> Option<String> {
+    let read = RefusalRead {
+        found: Arc::clone(found),
+        unticked: form.unticked.clone(),
+        edit_in_progress,
+        locale: reader.locale,
+        policy: model.preferences.quantity_presentation_policy(),
     };
+    if let Some((refused, reason)) = &form.refused
+        && refused.same(&read)
+    {
+        return reason.clone();
+    }
+    let reason = replace_refusal(form, found, edit_in_progress, model, reader);
+    form.refused = Some((read, reason.clone()));
+    reason
+}
+
+/// What replacing the ticked hits makes of each cell view, or why it is
+/// refused.
+fn prepare_replacements(
+    form: &FindState,
+    found: &Result<Vec<DocumentMatches>, String>,
+    edit_in_progress: bool,
+    model: &Model,
+    reader: FieldReader<'_>,
+) -> Result<Vec<(CellViewRef, Replacement)>, String> {
+    let found = found.as_ref().map_err(Clone::clone)?;
     if found.is_empty() {
-        return Some("Nothing matches.".to_owned());
+        return Err("Nothing matches.".to_owned());
     }
     if edit_in_progress {
-        return Some("Finish or cancel the edit in progress first.".to_owned());
+        return Err("Finish or cancel the edit in progress first.".to_owned());
     }
     let edits = ticked(form, found);
     if edits.is_empty() {
-        return Some(if found.iter().all(|document| document.read_only) {
+        return Err(if found.iter().all(|document| document.read_only) {
             "Every hit is in a read-only cell view.".to_owned()
         } else if !hits(found).any(|(document, found)| replaceable(document, found)) {
             "No hit is a name, value or label Replace can change.".to_owned()
@@ -532,15 +599,21 @@ pub fn replace_refusal(
             "Tick the hits to replace.".to_owned()
         });
     }
-    edits.iter().find_map(|(reference, matches)| {
-        let source = document_for(model, reference)?;
-        let refused = refusal(source, matches)?;
-        Some(if edits.len() > 1 {
-            format!("{}: {refused}", reference.display_path())
-        } else {
-            refused
+    let several = edits.len() > 1;
+    edits
+        .into_iter()
+        .filter_map(|(reference, matches)| {
+            let source = document_for(model, &reference)?;
+            let prepared = Replacement::prepare(source, &matches, &|part, edits| {
+                reader.edited(model, part, edits)
+            });
+            Some(match prepared {
+                Ok(replacement) => Ok((reference, replacement)),
+                Err(refused) if several => Err(format!("{}: {refused}", reference.display_path())),
+                Err(refused) => Err(refused),
+            })
         })
-    })
+        .collect()
 }
 
 /// Replace the ticked hits of `find`: one undo step, wherever they are.
@@ -552,26 +625,24 @@ pub fn replace_ticked(
     edit_in_progress: bool,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
+    registry: &PropertyEditorSchema,
 ) -> Result<(usize, usize), String> {
     form.follow(find);
     let found = find_hits(find, form, model);
-    if let Some(reason) = replace_refusal(form, &found, edit_in_progress, model) {
-        return Err(reason);
-    }
-    let edits = ticked(form, &found?);
+    let reader = FieldReader {
+        registry,
+        locale: workbench.number_locale,
+    };
+    let edits = prepare_replacements(form, &found, edit_in_progress, model, reader)?;
     let active = model.workspace.content.active_schematic_reference().key();
     let changed = match edits.as_slice() {
         // Text alone in one cell view is that cell view's own step.
-        [(reference, matches)]
-            if !matches
-                .iter()
-                .any(|found| found.field == FindField::InstanceName) =>
-        {
+        [(reference, replacement)] if replacement.renames().is_empty() => {
             if reference.key() == active {
-                model.schematic.replace_text(matches)?
+                model.schematic.replace_text(replacement)?
             } else if let Some(mut buffer) = model.workspace.schematic_editor_mut(&reference.key())
             {
-                buffer.editor.replace_text(matches)?
+                buffer.editor.replace_text(replacement)?
             } else {
                 0
             }

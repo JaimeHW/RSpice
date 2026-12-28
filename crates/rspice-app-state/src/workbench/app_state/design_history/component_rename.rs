@@ -7,6 +7,7 @@ use super::setup_rename::{RenamedSetup, SetupRename};
 use super::*;
 use crate::state::Component;
 use crate::state::workspace::PreparedReferences;
+use rspice_design::schematic::find_replace::Replacement;
 
 /// Only the Monte Carlo table's drawing edits join setup history in Simulate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,28 +91,15 @@ impl Model {
         )
     }
 
-    /// Make the text changes a find and replace listed in `document` as one
-    /// step. Instance renames among them go through the rename a manual
+    /// Make prepared replacements in one or several cell views as one project
+    /// step: one Undo takes back a replacement that reached every cell view
+    /// below the design, as it does one that stayed in the cell view in
+    /// front. Instance renames among them go through the rename a manual
     /// Rename makes: the other instances, probes, saved outputs and
     /// configurations that name the instance follow it, in the same step.
-    pub fn replace_text_carrying_references(
-        &mut self,
-        document: &CellViewRef,
-        matches: &[rspice_design::schematic::find_replace::FindMatch],
-    ) -> Result<usize, String> {
-        self.replace_text_across_cell_views(&[(document.clone(), matches.to_vec())])
-    }
-
-    /// [`Self::replace_text_carrying_references`] over several cell views
-    /// at once, as one project step: one Undo takes back a replacement that
-    /// reached every cell view below the design, as it does one that stayed
-    /// in the cell view in front.
     pub fn replace_text_across_cell_views(
         &mut self,
-        edits: &[(
-            CellViewRef,
-            Vec<rspice_design::schematic::find_replace::FindMatch>,
-        )],
+        edits: &[(CellViewRef, Replacement)],
     ) -> Result<usize, String> {
         let Some((first, _)) = edits.first() else {
             return Ok(0);
@@ -127,14 +115,16 @@ impl Model {
         let mut before = BTreeMap::new();
         let mut after = BTreeMap::new();
         let mut changed = 0;
-        for (reference, matches) in edits {
+        for (reference, replacement) in edits {
             let (key, source) = sources
                 .iter()
                 .find(|(candidate, _)| candidate.eq_ignore_ascii_case(&reference.key()))
                 .map(|(key, source)| (key.clone(), *source))
                 .ok_or_else(|| format!("{} is no longer open.", reference.display_path()))?;
             validate_reference_document(self, &key, source)?;
-            let (design, count) = source.design.replaced_text_reference_candidate(matches)?;
+            let (design, count) = source
+                .design
+                .replaced_text_reference_candidate(replacement)?;
             changed += count;
             let mut edited = source.with_design(design);
             edited.session.is_dirty = true;

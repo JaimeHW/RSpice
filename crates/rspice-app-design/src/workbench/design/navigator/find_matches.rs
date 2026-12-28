@@ -11,9 +11,11 @@ use rspice_design::schematic::find_replace::{FindField, FindMatch};
 use super::{DesignNavigatorSection, nav_row_indented_mono_response, navigator_section_header};
 use crate::ui::tokens::Tokens;
 use crate::ui::widgets::Button;
+use crate::workbench::app::actions::property_edit::FieldReader;
 use crate::workbench::app::dialogs::find_replace::{
-    DocumentMatches, FindState, NO_HIT_ON_THIS_SHEET, hits, hits_on_this_sheet, replace_refusal,
+    DocumentMatches, FindState, NO_HIT_ON_THIS_SHEET, ShownHits, hits, hits_on_this_sheet,
     replace_ticked, replaceable, replaced_summary, select_all_hits, show_hit, shown_hits,
+    shown_replace_refusal,
 };
 use crate::workbench::design::DesignFeature;
 use crate::workbench::design_system::{WorkbenchIcon, icon_button};
@@ -37,14 +39,12 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
         return false;
     }
     cx.state.find_replace.follow(&find);
-    let shown;
-    let empty = Err("Type the text to find in the search box.".to_owned());
-    let found = if find.is_empty() {
-        &empty
+    let shown = if find.is_empty() {
+        ShownHits::new(Err("Type the text to find in the search box.".to_owned()))
     } else {
-        shown = shown_hits(&find, &mut cx.state.find_replace, cx.model);
-        &*shown
+        shown_hits(&find, &mut cx.state.find_replace, cx.model)
     };
+    let found = &*shown;
     let total = found.as_ref().map_or(0, |found| hits(found).count());
     let position = found
         .as_ref()
@@ -61,7 +61,17 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
     options_row(ui, &mut cx.state.find_replace);
     if cx.state.find_replace.replacing {
         let edit_in_progress = cx.state.schematic_edit_in_progress(cx.model);
-        let refusal = replace_refusal(&cx.state.find_replace, found, edit_in_progress, cx.model);
+        let reader = FieldReader {
+            registry: &cx.state.property_registry,
+            locale: cx.wb.number_locale,
+        };
+        let refusal = shown_replace_refusal(
+            &mut cx.state.find_replace,
+            &shown,
+            edit_in_progress,
+            cx.model,
+            reader,
+        );
         // Why the text cannot be searched for is said once, as the hint
         // under the band; the Replace row only greys its button for it.
         let said = refusal.as_deref().filter(|_| found.is_ok());
@@ -77,6 +87,7 @@ pub(super) fn find_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) -> bool 
                 edit_in_progress,
                 cx.model,
                 cx.wb,
+                &cx.state.property_registry,
             );
             let _ = cx
                 .wb

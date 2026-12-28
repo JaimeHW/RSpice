@@ -2016,6 +2016,7 @@ impl DesignFeature {
             &mut cx.state.schematic_bulk_edit_filters,
             cx.model,
             cx.wb,
+            &cx.state.property_registry,
             ctx,
         );
     }

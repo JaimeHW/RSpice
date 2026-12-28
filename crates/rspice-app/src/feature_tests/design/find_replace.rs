@@ -2,6 +2,7 @@
 
 use crate::workbench::app::RSpiceApp;
 use crate::workbench::app_state::AppState;
+use rspice_app_design::workbench::app::actions::property_edit::FieldReader;
 use rspice_app_design::workbench::app::dialogs::find_replace::tests::part;
 use rspice_app_design::workbench::app::dialogs::find_replace::*;
 use rspice_app_state::state::CellViewRef;
@@ -134,6 +135,26 @@ pub(crate) fn replace_all(state: &mut AppState) -> Result<(usize, usize), String
         edit_in_progress,
         &mut state.model,
         &mut state.workbench,
+        &state.design.property_registry,
+    )
+}
+
+/// What stands against replacing `found`, over the parts it reads.
+fn refusal_of(
+    state: &AppState,
+    found: &Result<Vec<DocumentMatches>, String>,
+    edit_in_progress: bool,
+) -> Option<String> {
+    let reader = FieldReader {
+        registry: &state.design.property_registry,
+        locale: state.workbench.number_locale,
+    };
+    replace_refusal(
+        &state.design.find_replace,
+        found,
+        edit_in_progress,
+        &state.model,
+        reader,
     )
 }
 
@@ -157,14 +178,8 @@ fn replace_is_refused_beside_its_button_before_it_is_pressed() {
     document.components = vec![part(1, "R1", "1k"), part(2, "R2", "1k")];
     state.model.schematic.init_undo_history();
     state.design.find_replace.options.regex = true;
-    let refusal = |state: &AppState, edit_in_progress| {
-        replace_refusal(
-            &state.design.find_replace,
-            &hits_of(state),
-            edit_in_progress,
-            &state.model,
-        )
-    };
+    let refusal =
+        |state: &AppState, edit_in_progress| refusal_of(state, &hits_of(state), edit_in_progress);
 
     ask(&mut state, "R(", "");
     assert!(
@@ -181,6 +196,12 @@ fn replace_is_refused_beside_its_button_before_it_is_pressed() {
     assert_eq!(
         refusal(&state, true).as_deref(),
         Some("Finish or cancel the edit in progress first.")
+    );
+    ask(&mut state, "1k", "1M");
+    let ambiguous = refusal(&state, false).expect("mega or milli");
+    assert!(
+        ambiguous.starts_with("R1: ") && ambiguous.contains("1Meg"),
+        "{ambiguous}"
     );
 }
 
@@ -416,7 +437,7 @@ fn find_lists_hits_in_a_read_only_view_and_replace_says_why_not() {
     assert_eq!(found.len(), 1);
     assert!(found[0].read_only);
     assert_eq!(
-        replace_refusal(&state.design.find_replace, &Ok(found), false, &state.model).as_deref(),
+        refusal_of(&state, &Ok(found), false).as_deref(),
         Some("Every hit is in a read-only cell view.")
     );
 }
@@ -576,13 +597,7 @@ fn find_shows_a_part_by_its_model_a_bus_by_its_name_and_a_note_by_its_words() {
 
     ask(&mut app.state, "bias", "gain");
     assert_eq!(
-        replace_refusal(
-            &app.state.design.find_replace,
-            &hits_of(&app.state),
-            false,
-            &app.state.model
-        )
-        .as_deref(),
+        refusal_of(&app.state, &hits_of(&app.state), false).as_deref(),
         Some("No hit is a name, value or label Replace can change.")
     );
 }

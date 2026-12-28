@@ -1,10 +1,7 @@
 //! Prepared structural-reference changes retain their live source borrow.
 use super::super::{
-    component::Component,
-    component_references as reference_edit,
-    find_replace::{self, FindField, FindMatch},
-    history::SchematicSnapshot,
-    probe::SchematicProbe,
+    component::Component, component_references as reference_edit, find_replace::Replacement,
+    history::SchematicSnapshot, probe::SchematicProbe,
 };
 use super::Schematic;
 use std::collections::BTreeMap;
@@ -89,31 +86,23 @@ impl Schematic {
         candidate.invalidate_topology();
         Ok(candidate)
     }
-    /// The document a find and replace leaves, as a reference candidate:
+    /// The document a prepared replacement leaves, as a reference candidate:
     /// every listed text changed, and each instance rename carried into the
     /// other instances that name it, as a manual rename carries it. Returns
     /// the candidate and how many texts changed.
     pub fn replaced_text_reference_candidate(
         &self,
-        matches: &[FindMatch],
+        replacement: &Replacement,
     ) -> Result<(Self, usize), String> {
-        if let Some(refusal) = find_replace::refusal(&self.document, matches) {
-            return Err(refusal);
-        }
-        let (renames, texts): (Vec<FindMatch>, Vec<FindMatch>) = matches
-            .iter()
-            .cloned()
-            .partition(|found| found.field == FindField::InstanceName);
         let mut candidate = self.clone();
-        let mut changed = find_replace::replace_in_document(&mut candidate.document, &texts);
-        let names: BTreeMap<u64, String> = renames
-            .into_iter()
+        let mut changed = replacement.apply_values_and_nets(&mut candidate.document);
+        let names: BTreeMap<u64, String> = (replacement.renames().iter())
             .filter(|found| {
                 candidate.document.components.iter().any(|component| {
                     component.id == found.object_id && component.name == found.before
                 })
             })
-            .map(|found| (found.object_id, found.after))
+            .map(|found| (found.object_id, found.after.clone()))
             .collect();
         changed += names.len();
         candidate.document.components =

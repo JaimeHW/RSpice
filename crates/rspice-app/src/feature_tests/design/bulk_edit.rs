@@ -14,6 +14,7 @@ fn render(app: &mut RSpiceApp, ctx: &Context) {
         &mut state.design.schematic_bulk_edit_filters,
         &mut state.model,
         &mut state.workbench,
+        &state.design.property_registry,
         ctx,
     );
 }

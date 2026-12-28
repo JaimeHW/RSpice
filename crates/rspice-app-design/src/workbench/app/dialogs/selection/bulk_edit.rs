@@ -8,19 +8,25 @@
 //! project step when it reaches other cell views.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::sync::Arc;
 
 use egui::{Align, Context, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use rspice_design::properties::component::parameter_field;
+use rspice_design::properties::field_edit::field_text;
 use rspice_design::schematic::tolerance::{DISTRIBUTION_KEY, TOLERANCE_KEY};
 use rspice_design::schematic::tolerance::{ToleranceDistribution, supports_tolerance};
 use rspice_ui_kit::icons::Icon;
-use rspice_ui_kit::widgets::table::{self, Cell, Column, DataTable, Group, RowKey, TableState};
+use rspice_ui_kit::widgets::table::{
+    self, Cell, Column, DataTable, Group, RowKey, TableState, Tone,
+};
+use rspice_vocabulary::quantity::{QuantityPresentationPolicy, UiNumberLocale};
 
 use super::bulk_filter::{
     SelectionBulkFilter, SelectionBulkFilterSession, SelectionBulkHierarchyScope,
 };
 use crate::state::bulk_edit::{SelectionBulkProperty, SelectionBulkUnsetBehavior};
 use crate::state::bulk_edit::{
-    apply_bulk_edit, mutate_component, parameter_key_from_filter, validate_bulk_value,
+    mutate_component, parameter_key_from_filter, replace_components, validate_bulk_value,
 };
 use crate::state::{
     Component, ComponentDisplayMode, ComponentType, SchematicSnapshot,
@@ -33,13 +39,17 @@ use crate::ui::widgets::{
 };
 pub(crate) use rspice_design::schematic::owned::bulk_edit::takes_instance_temperature;
 
+use crate::properties::PropertyEditorSchema;
 use crate::workbench::app::SchematicEditAuthority;
+use crate::workbench::app::actions::property_edit::FieldReader;
 use crate::workbench::app::actions::workspace::sync_active_schematic;
+use crate::workbench::app::dialogs::find_replace::drawings_stamp;
 use crate::workbench::app_state::Model;
 use crate::workbench::state::WorkbenchSession;
 
 pub const TITLE: &str = "Bulk edit";
 pub const PRIMARY: &str = "Apply";
+const UNDO_STEP: &str = "Bulk edit schematic properties";
 
 const BULK_PROPERTIES: [SelectionBulkProperty; 6] = [
     SelectionBulkProperty::Value,
@@ -198,6 +208,22 @@ pub struct SelectionBulkEditDialogState {
     authority: Option<SelectionBulkEditAuthority>,
     pub(crate) error: Option<String>,
     table: TableState,
+    /// What Apply would do, with what it was worked out from.
+    planned: Option<(PlanRead, Arc<BulkPlan>)>,
+}
+
+/// Everything a plan is worked out from, but for the rows the filter finds
+/// in the same drawings.
+#[derive(Debug, Clone, PartialEq)]
+struct PlanRead {
+    drawings: u64,
+    catalog: u64,
+    filter: SelectionBulkFilter,
+    selected: BTreeSet<SelectionBulkRowKey>,
+    property: SelectionBulkProperty,
+    new_value: String,
+    locale: UiNumberLocale,
+    policy: QuantityPresentationPolicy,
 }
 
 impl SelectionBulkEditDialogState {
@@ -255,7 +281,44 @@ pub fn open_selection_bulk_edit_dialog(
         authority: Some(authority),
         error: None,
         table: TableState::default(),
+        planned: None,
     };
+}
+
+/// [`plan_rows`] for the open form, which asks every frame: each ticked part
+/// is edited again only once something that decides the plan changes.
+fn shown_plan(
+    dialog: &mut SelectionBulkEditDialogState,
+    model: &Model,
+    reader: FieldReader<'_>,
+    rows: &[SelectionBulkRow],
+) -> Arc<BulkPlan> {
+    let read = PlanRead {
+        drawings: drawings_stamp(model),
+        catalog: model.library_manager.catalog().stamp(),
+        filter: dialog.filter.clone(),
+        selected: dialog.selected.clone(),
+        property: dialog.property,
+        new_value: dialog.new_value.clone(),
+        locale: reader.locale,
+        policy: model.preferences.quantity_presentation_policy(),
+    };
+    match &dialog.planned {
+        Some((planned, plan)) if *planned == read => Arc::clone(plan),
+        _ => {
+            let plan = Arc::new(plan_rows(
+                model,
+                reader,
+                rows,
+                &dialog.selected,
+                dialog.property,
+                &dialog.new_value,
+                &dialog.filter.current_property,
+            ));
+            dialog.planned = Some((read, Arc::clone(&plan)));
+            plan
+        }
+    }
 }
 
 pub fn render_selection_bulk_edit_dialog(
@@ -263,20 +326,18 @@ pub fn render_selection_bulk_edit_dialog(
     filters: &mut SelectionBulkFilterSession,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
+    registry: &PropertyEditorSchema,
     ctx: &Context,
 ) {
     if !bulk_edit.open {
         return;
     }
+    let reader = FieldReader {
+        registry,
+        locale: workbench.number_locale,
+    };
     let (rows, kinds) = build_rows_and_kinds(model, &bulk_edit.filter);
-    let plan = plan_rows(
-        model,
-        &rows,
-        &bulk_edit.selected,
-        bulk_edit.property,
-        &bulk_edit.new_value,
-        &bulk_edit.filter.current_property,
-    );
+    let plan = shown_plan(bulk_edit, model, reader, &rows);
     let stale = bulk_edit
         .authority
         .as_ref()
@@ -321,7 +382,7 @@ pub fn render_selection_bulk_edit_dialog(
 
     match choice {
         DialogChoice::Primary => {
-            if let Err(error) = commit_selection_bulk_edit(bulk_edit, model, workbench) {
+            if let Err(error) = commit_selection_bulk_edit(bulk_edit, model, workbench, registry) {
                 bulk_edit.error = Some(error);
             }
         }
@@ -389,6 +450,7 @@ fn commit_selection_bulk_edit(
     bulk_edit: &mut SelectionBulkEditDialogState,
     model: &mut Model,
     workbench: &mut WorkbenchSession,
+    registry: &PropertyEditorSchema,
 ) -> Result<(), String> {
     let dialog = &*bulk_edit;
     let authority = dialog
@@ -397,8 +459,13 @@ fn commit_selection_bulk_edit(
         .ok_or_else(|| "Bulk-edit document authority is missing.".to_owned())?;
     authority.validate_commit(model)?;
     let rows = build_rows(model, &dialog.filter);
+    let reader = FieldReader {
+        registry,
+        locale: workbench.number_locale,
+    };
     let plan = plan_rows(
         model,
+        reader,
         &rows,
         &dialog.selected,
         dialog.property,
@@ -414,21 +481,15 @@ fn commit_selection_bulk_edit(
         .all(|(key, _)| key.eq_ignore_ascii_case(&authority.active_key));
     let changed = if in_front_alone {
         // The cell view's own step, with what changed left selected.
-        let changing_ids = edits
-            .values()
-            .flatten()
-            .map(|(expected, _)| expected.id)
-            .collect::<BTreeSet<_>>();
-        let (value, unset) = effective_change(dialog.property, &dialog.new_value);
-        apply_bulk_edit(
-            &mut model.schematic,
-            &changing_ids,
-            dialog.property,
-            &value,
-            unset,
-            Some(&dialog.filter.current_property),
-        )?
-        .changed
+        let pairs = edits.into_values().flatten().collect::<Vec<_>>();
+        let ids = pairs.iter().map(|(part, _)| part.id).collect::<Vec<_>>();
+        let changed = replace_components(&mut model.schematic, pairs, UNDO_STEP)?;
+        let selection = &mut model.schematic.session.editor.selection;
+        selection.clear();
+        for id in ids {
+            selection.select_component(id);
+        }
+        changed
     } else {
         let edits = edits
             .into_iter()
@@ -438,7 +499,7 @@ fn commit_selection_bulk_edit(
                     .ok_or_else(|| format!("{key} is not a cell view."))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        model.replace_components_across_cell_views(&edits, "Bulk edit schematic properties")?
+        model.replace_components_across_cell_views(&edits, UNDO_STEP)?
     };
     if changed == 0 {
         return Err("The selected objects already satisfy the requested value.".to_owned());
@@ -476,6 +537,9 @@ enum Reading {
 enum RowChange {
     /// The property does not reach the part: why, in a few words.
     Skipped(String),
+    /// The ticked part keeps what it reads, for the reason its field refuses
+    /// the new value.
+    Refused(Reading, String),
     /// The part is not ticked, or Apply has no value yet: it keeps what it
     /// reads.
     Stays(Reading),
@@ -489,7 +553,10 @@ impl RowChange {
     fn from(&self) -> &Reading {
         match self {
             Self::Skipped(_) => &Reading::Empty,
-            Self::Stays(from) | Self::Unchanged(from) | Self::Changes(from, _) => from,
+            Self::Refused(from, _)
+            | Self::Stays(from)
+            | Self::Unchanged(from)
+            | Self::Changes(from, _) => from,
         }
     }
 }
@@ -509,19 +576,28 @@ impl BulkPlan {
         self.edits.values().map(Vec::len).sum()
     }
 
+    fn refused(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|row| matches!(row, RowChange::Refused(..)))
+            .count()
+    }
+
     fn skipped(&self) -> usize {
         self.rows
             .iter()
             .filter(|row| matches!(row, RowChange::Skipped(_)))
             .count()
+            + self.refused()
     }
 }
 
 /// Each row's change and the edits Apply writes. A part the property does
 /// not reach is skipped with the reason; a ticked part whose edit is refused
-/// is skipped with the refusal, and the others still change.
+/// keeps what it has, and the others still change.
 fn plan_rows(
     model: &Model,
+    reader: FieldReader<'_>,
     rows: &[SelectionBulkRow],
     selected: &BTreeSet<SelectionBulkRowKey>,
     property: SelectionBulkProperty,
@@ -597,6 +673,7 @@ fn plan_rows(
             normalized,
             unset,
             parameter_key.as_deref(),
+            &|part, edits| reader.edited(model, part, edits),
         ) {
             Ok(true) => {
                 let to = reading(&candidate, property, reading_key.as_deref());
@@ -607,7 +684,7 @@ fn plan_rows(
                     .push(((*component).clone(), candidate));
             }
             Ok(false) => plan.rows.push(RowChange::Unchanged(from)),
-            Err(error) => plan.rows.push(RowChange::Skipped(error)),
+            Err(error) => plan.rows.push(RowChange::Refused(from, error)),
         }
     }
     plan
@@ -651,10 +728,12 @@ fn reading(component: &Component, property: SelectionBulkProperty, key: Option<&
         }
     };
     let parameter = |key: &str| {
-        parse_replacement_parameters_strict(&component.params)
-            .ok()
-            .and_then(|parameters| parameters.get(&key.to_ascii_lowercase()).cloned())
-            .map_or(Reading::Inherited, Reading::Held)
+        let text = field_text(component, parameter_field(component.kind, key));
+        if text.is_empty() {
+            Reading::Inherited
+        } else {
+            Reading::Held(text)
+        }
     };
     match property {
         SelectionBulkProperty::Value => held(&component.value),
@@ -691,6 +770,8 @@ fn plan_hint(
     let changed = plan.changed();
     let line = if ticked == 0 && changed == 0 {
         "Tick the parts to change.".to_owned()
+    } else if changed == 0 && plan.refused() > 0 {
+        "No ticked part changes.".to_owned()
     } else if changed == 0 {
         "The ticked parts already read this.".to_owned()
     } else {
@@ -987,6 +1068,9 @@ fn parts_table(
                     let (from, to) = match change {
                         RowChange::Changes(from, to) => (from, reading_cell(to)),
                         RowChange::Unchanged(from) => (from, Cell::faint("No change")),
+                        RowChange::Refused(from, reason) => {
+                            (from, Cell::text(reason).toned(Tone::Error))
+                        }
                         _ => (change.from(), Cell::empty()),
                     };
                     vec![

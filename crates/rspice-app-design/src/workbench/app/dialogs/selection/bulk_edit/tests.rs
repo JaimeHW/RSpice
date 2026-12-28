@@ -183,12 +183,7 @@ fn bulk_edit_sets_the_value_of_the_ticked_parts() {
     );
     state.design.selection_bulk_edit.new_value = "12k".to_owned();
 
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("the value applies");
+    commit(&mut state).expect("the value applies");
 
     let values: Vec<(&str, &str)> = state
         .model
@@ -250,134 +245,16 @@ fn temperature_reaches_only_parts_that_take_one() {
     );
 }
 
-/// A tolerance reaches the resistor and not the cell: the whole apply is
-/// refused, and the resistor keeps what it held.
-#[test]
-fn invalid_target_preflight_never_partially_mutates() {
-    let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components =
-        vec![resistor(1, "R1", "1k"), component(2, "X2")];
-    let before = schematic.document().components.clone();
-    let ids = BTreeSet::from([1, 2]);
-
-    assert!(
-        apply_bulk_edit(
-            &mut schematic,
-            &ids,
-            SelectionBulkProperty::Tolerance,
-            "5%",
-            SelectionBulkUnsetBehavior::SetExplicitValue,
-            None,
-        )
-        .is_err()
-    );
-    assert_eq!(schematic.document().components, before);
-    assert!(!schematic.can_undo());
-}
-
-#[test]
-fn a_bulk_edit_is_one_undo_boundary() {
-    let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1"), component(2, "X2")];
-    let ids = BTreeSet::from([1, 2]);
-    let receipt = apply_bulk_edit(
-        &mut schematic,
-        &ids,
-        SelectionBulkProperty::Value,
-        "OPA190",
-        SelectionBulkUnsetBehavior::SetExplicitValue,
-        None,
-    )
-    .expect("valid bulk edit");
-    assert_eq!(receipt.changed, 2);
-    assert!(schematic.can_undo());
-    assert_eq!(schematic.document().components[0].value, "OPA190");
-    assert!(schematic.undo());
-    assert_eq!(schematic.document().components[0].value, "OPA189");
-    assert!(!schematic.can_undo());
-}
-
-#[test]
-fn restore_and_leave_unchanged_have_distinct_semantics() {
-    let mut schematic = SchematicState::default();
-    let mut first = component(1, "X1");
-    first.params = "temp=27".to_owned();
-    let second = component(2, "X2");
-    schematic.document_mut_for_test().components = vec![first, second];
-    let ids = BTreeSet::from([1, 2]);
-
-    let receipt = apply_bulk_edit(
-        &mut schematic,
-        &ids,
-        SelectionBulkProperty::Temperature,
-        "85",
-        SelectionBulkUnsetBehavior::LeaveUnchanged,
-        None,
-    )
-    .expect("leave unchanged");
-    assert_eq!(receipt.changed, 1);
-    assert_eq!(schematic.document().components[0].params, "temp=85");
-    assert!(schematic.document().components[1].params.is_empty());
-
-    let receipt = apply_bulk_edit(
-        &mut schematic,
-        &ids,
-        SelectionBulkProperty::Temperature,
-        "",
-        SelectionBulkUnsetBehavior::RestoreInheritedValue,
-        None,
-    )
-    .expect("restore");
-    assert_eq!(receipt.changed, 1);
-    assert!(schematic.document().components[0].params.is_empty());
-}
-
-#[test]
-fn display_override_changes_durable_component_state() {
-    let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1")];
-    let ids = BTreeSet::from([1]);
-    apply_bulk_edit(
-        &mut schematic,
-        &ids,
-        SelectionBulkProperty::Display,
-        "hidden",
-        SelectionBulkUnsetBehavior::SetExplicitValue,
-        None,
-    )
-    .expect("display edit");
-    assert_eq!(
-        schematic.document().components[0].display_mode,
-        ComponentDisplayMode::Hidden
-    );
-}
-
 /// A distribution is stored as its keyword, and only on parts a tolerance
 /// applies to.
 #[test]
 fn a_distribution_bulk_edit_reaches_the_parts_it_applies_to() {
-    let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![
-        Component::new(1, ComponentType::Resistor, Point::new(0, 0)).with_name_value("R1", "1k"),
-        Component::new(2, ComponentType::Resistor, Point::new(1, 0)).with_name_value("R2", "1k"),
-    ];
-    let ids = BTreeSet::from([1, 2]);
-    let edit = |schematic: &mut SchematicState, property, value: &str, unset| {
-        apply_bulk_edit(schematic, &ids, property, value, unset, None).expect("bulk edit")
-    };
-    edit(
-        &mut schematic,
-        SelectionBulkProperty::ToleranceDistribution,
-        "Uniform",
-        SelectionBulkUnsetBehavior::SetExplicitValue,
-    );
-    assert!(
-        schematic
-            .document()
-            .components
-            .iter()
-            .all(|part| part.params == "tol_dist=uniform")
-    );
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components =
+        vec![resistor(1, "R1", "1k"), resistor(2, "R2", "1k")];
+    let distribution = SelectionBulkProperty::ToleranceDistribution;
+    apply_to_all(&mut state, distribution, "Uniform").expect("a distribution");
+    assert_eq!(params(&state), ["tol_dist=uniform"; 2]);
 
     let mut state = DesignTestHost::default();
     state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
@@ -390,53 +267,103 @@ fn a_distribution_bulk_edit_reaches_the_parts_it_applies_to() {
     );
 }
 
+/// A cell's `m` is how many copies it stands for, which has a field of its
+/// own: an override goes there, and `default` takes it away.
 #[test]
-fn parameter_override_uses_current_property_key_and_restores_inheritance() {
-    let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1")];
-    let ids = BTreeSet::from([1]);
-    apply_bulk_edit(
-        &mut schematic,
-        &ids,
-        SelectionBulkProperty::ParameterOverride,
-        "4",
-        SelectionBulkUnsetBehavior::SetExplicitValue,
-        Some("m=1"),
-    )
-    .expect("set parameter override");
-    assert_eq!(schematic.document().components[0].params, "m=4");
-
-    apply_bulk_edit(
-        &mut schematic,
-        &ids,
-        SelectionBulkProperty::ParameterOverride,
-        "",
-        SelectionBulkUnsetBehavior::RestoreInheritedValue,
-        Some("m=4"),
-    )
-    .expect("restore parameter inheritance");
-    assert!(schematic.document().components[0].params.is_empty());
+fn a_parameter_override_goes_where_the_part_keeps_it_and_default_clears_it() {
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
+    let copies = |state: &DesignTestHost| {
+        let part = &state.model.schematic.document().components[0];
+        assert!(part.params.is_empty(), "{}", part.params);
+        part.multiplicity.map(|copies| copies.value())
+    };
+    let parameter = SelectionBulkProperty::ParameterOverride;
+    apply_to_all(&mut state, parameter, "m=4").expect("four copies");
+    assert_eq!(copies(&state), Some(4.0));
+    apply_to_all(&mut state, parameter, "m=default").expect("one copy");
+    assert_eq!(copies(&state), None);
 }
 
 #[test]
 fn invalid_numeric_value_leaves_document_and_undo_history_unchanged() {
-    let mut schematic = SchematicState::default();
-    schematic.document_mut_for_test().components = vec![component(1, "X1")];
-    let before = schematic.document().components.clone();
-    let ids = BTreeSet::from([1]);
-    assert!(
-        apply_bulk_edit(
-            &mut schematic,
-            &ids,
-            SelectionBulkProperty::Temperature,
-            "-300",
-            SelectionBulkUnsetBehavior::SetExplicitValue,
-            None,
+    let mut state = DesignTestHost::default();
+    state.model.schematic.document_mut_for_test().components = vec![component(1, "X1")];
+    state.model.schematic.init_undo_history();
+    let temperature = SelectionBulkProperty::Temperature;
+    assert!(apply_to_all(&mut state, temperature, "-300").is_err());
+    assert_eq!(params(&state), [""]);
+    assert!(!state.model.schematic.can_undo());
+}
+
+/// Each ticked part takes the new value as its own field reads it, and a part
+/// whose field refuses it says why on its row and keeps what it has.
+#[test]
+fn each_part_reads_the_new_value_as_its_own_field_does() {
+    let mut state = DesignTestHost::default();
+    let parts = vec![
+        resistor(1, "R1", "10k"),
+        Component::new(2, ComponentType::VoltageSource, Point::new(200, 0))
+            .with_name_value("V1", "5"),
+    ];
+    state.model.schematic.document_mut_for_test().components = parts;
+    let values = |state: &DesignTestHost| {
+        let components = &state.model.schematic.document().components;
+        [components[0].value.clone(), components[1].value.clone()]
+    };
+    let value = SelectionBulkProperty::Value;
+    apply_to_all(&mut state, value, "4k7").expect("resistor code");
+    assert_eq!(values(&state), ["4.7k", "4.7k"]);
+
+    open_ticking_all(&mut state);
+    state.design.selection_bulk_edit.new_value = "1M".to_owned();
+    for row in plan_of(&state).1.rows {
+        assert!(
+            matches!(
+                &row,
+                RowChange::Refused(Reading::Held(value), why)
+                    if value == "4.7k" && why.contains("1Meg")
+            ),
+            "{row:?}"
+        );
+    }
+    assert!(commit(&mut state).is_err());
+    assert_eq!(values(&state), ["4.7k", "4.7k"]);
+}
+
+/// A parameter with a space in it is stored so that the part's parameters
+/// still read, and one that decides what a part draws redraws it.
+#[test]
+fn a_setting_is_stored_whole_and_redraws_its_parts() {
+    use rspice_design::schematic::functional_catalog::{
+        functional_library_binding, functional_part,
+    };
+    let placed = |id: u64, name: &str, part: &str| {
+        Component::new(
+            id,
+            ComponentType::CellInstance,
+            Point::new(id as i32 * 300, 0),
         )
-        .is_err()
-    );
-    assert_eq!(schematic.document().components, before);
-    assert!(!schematic.can_undo());
+        .with_name_value(name, "")
+        .with_library_cell(functional_library_binding(functional_part(part).unwrap()))
+    };
+    let mut state = DesignTestHost::default();
+    let regulator = "rspice.functional.linear_regulator";
+    state.model.schematic.document_mut_for_test().components =
+        vec![placed(1, "U1", regulator), placed(2, "U2", regulator)];
+    let parameter = SelectionBulkProperty::ParameterOverride;
+    apply_to_all(&mut state, parameter, "TYPE=Adjustable").expect("a setting");
+    for part in &state.model.schematic.document().components {
+        let pins = &part.library_cell.as_ref().expect("bound").terminal_order;
+        assert!(pins.iter().any(|pin| pin == "ADJ"), "{pins:?}");
+    }
+
+    state.model.schematic.document_mut_for_test().components =
+        vec![placed(3, "U3", "rspice.functional.inverter")];
+    apply_to_all(&mut state, parameter, "OUTPUT=Open drain").expect("a setting");
+    let stored = crate::state::parse_params_string(&params(&state)[0]);
+    assert_eq!(stored["output"], "Open drain");
+    assert_eq!(stored.len(), 1, "{stored:?}");
 }
 
 /// Working out what Apply would do writes nothing and opens no undo step.
@@ -450,6 +377,7 @@ fn the_plan_is_exact_without_touching_the_document() {
 
     let plan = plan_rows(
         &state.model,
+        reader(&state),
         &rows,
         &selected,
         SelectionBulkProperty::Value,
@@ -611,12 +539,7 @@ fn the_default_scope_edits_the_blocks_below_as_one_undo_step() {
     );
 
     state.design.selection_bulk_edit.new_value = "2k".to_owned();
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("the edit reaches every ticked part");
+    commit(&mut state).expect("the edit reaches every ticked part");
     let value_in = |state: &DesignTestHost, cell: &str| {
         state.model.workspace.content.schematic_buffers
             [&crate::state::CellViewRef::new(&top.library, cell, "schematic").key()]
@@ -695,12 +618,7 @@ fn a_display_edit_reports_no_analyses_affected() {
         state.design.selection_bulk_edit.property
     ));
 
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("the display mode applies");
+    commit(&mut state).expect("the display mode applies");
     assert_eq!(
         state
             .workbench
@@ -781,6 +699,46 @@ fn open_ticking_all(state: &mut DesignTestHost) {
     state.design.selection_bulk_edit.selected = rows.into_iter().map(|row| row.key).collect();
 }
 
+/// Apply what the dialog holds.
+#[cfg(test)]
+fn commit(state: &mut DesignTestHost) -> Result<(), String> {
+    commit_selection_bulk_edit(
+        &mut state.design.selection_bulk_edit,
+        &mut state.model,
+        &mut state.workbench,
+        &state.design.property_registry,
+    )
+}
+
+/// Open the dialog with every listed part ticked, set `property` to `value`
+/// and apply it.
+#[cfg(test)]
+fn apply_to_all(
+    state: &mut DesignTestHost,
+    property: SelectionBulkProperty,
+    value: &str,
+) -> Result<(), String> {
+    open_ticking_all(state);
+    state.design.selection_bulk_edit.property = property;
+    state.design.selection_bulk_edit.new_value = value.to_owned();
+    commit(state)
+}
+
+#[cfg(test)]
+fn reader(state: &DesignTestHost) -> FieldReader<'_> {
+    FieldReader {
+        registry: &state.design.property_registry,
+        locale: state.workbench.number_locale,
+    }
+}
+
+/// Each part's parameter text.
+#[cfg(test)]
+fn params(state: &DesignTestHost) -> Vec<String> {
+    let components = &state.model.schematic.document().components;
+    components.iter().map(|part| part.params.clone()).collect()
+}
+
 /// The listed parts and what Apply would do to each, as the dialog draws
 /// them.
 #[cfg(test)]
@@ -789,6 +747,7 @@ fn plan_of(state: &DesignTestHost) -> (Vec<SelectionBulkRow>, BulkPlan) {
     let rows = build_rows(&state.model, &dialog.filter);
     let plan = plan_rows(
         &state.model,
+        reader(state),
         &rows,
         &dialog.selected,
         dialog.property,
@@ -847,12 +806,7 @@ fn each_part_reads_from_and_to_and_apply_writes_only_what_changes() {
         "1 part changes."
     );
 
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("R1 changes");
+    commit(&mut state).expect("R1 changes");
     let values = |state: &DesignTestHost| {
         state
             .model
@@ -903,12 +857,7 @@ fn default_clears_a_property_to_what_the_part_inherits() {
             RowChange::Unchanged(Reading::Inherited),
         ]
     );
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("the temperature clears");
+    commit(&mut state).expect("the temperature clears");
     assert!(
         state.model.schematic.document().components[0]
             .params
@@ -924,12 +873,7 @@ fn default_clears_a_property_to_what_the_part_inherits() {
         plan.rows[1],
         RowChange::Changes(Reading::Held("uniform".to_owned()), Reading::Inherited)
     );
-    commit_selection_bulk_edit(
-        &mut state.design.selection_bulk_edit,
-        &mut state.model,
-        &mut state.workbench,
-    )
-    .expect("the distribution clears");
+    commit(&mut state).expect("the distribution clears");
     assert!(
         state.model.schematic.document().components[1]
             .params
