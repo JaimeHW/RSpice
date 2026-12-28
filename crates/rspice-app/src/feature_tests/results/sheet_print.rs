@@ -121,6 +121,7 @@ fn every_sheet_with_a_table_prints_the_table_it_shows() {
         ResultViewer::BoxViolin,
         ResultViewer::Sweep,
         ResultViewer::NoiseContrib,
+        ResultViewer::Events,
     ] {
         let mut app = app_showing(viewer);
         app.state.results.results.session.viewer = viewer;
@@ -136,6 +137,26 @@ fn every_sheet_with_a_table_prints_the_table_it_shows() {
             "{viewer:?}: {tables:?}"
         );
     }
+}
+
+/// An Events page lists the events the sheet's search keeps.
+#[test]
+fn a_printed_events_page_lists_what_the_search_keeps() {
+    let mut app = app_showing(ResultViewer::Events);
+    app.state.results.results.session.viewer = ResultViewer::Events;
+    app.state.results.results.session.event_filter.search = "clk".to_owned();
+    draw_sheet_and_tessellate(&mut app, ResultViewer::Events);
+    let resolved = printed(&app.state);
+    let [events] = &printed_tables(resolved.semantic_document())[..] else {
+        panic!("the events print as one table")
+    };
+    let signal = events.columns.iter().position(|head| head == "Signal");
+    let signal = signal.expect("a column of signals");
+    assert!(events.rows.len() > 1, "{events:?}");
+    assert!(
+        events.rows.iter().all(|row| row[signal] == "clk"),
+        "{events:?}"
+    );
 }
 
 /// The Table sheet prints the samples it shows, every one of them in its

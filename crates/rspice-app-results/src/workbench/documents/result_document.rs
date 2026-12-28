@@ -923,6 +923,7 @@ impl ResultsReads<'_> {
             ResultViewer::NoiseContrib => return noise_contrib::printed(self),
             ResultViewer::Sweep => return sweep::printed(self),
             ResultViewer::Op => op_inspector::printed(self),
+            ResultViewer::Events => events::printed(self),
             ResultViewer::Contribution => sensitivity::printed(self),
             ResultViewer::TransferFunction => transfer_function::printed(self),
             ResultViewer::PoleZero => pz::printed(self),

@@ -493,6 +493,84 @@ const EVENT_HEADS: [(&str, Align, bool); 6] = [
     ("Kind", Align::Left, false),
 ];
 
+/// The sheet's tables in its words, for a printed page: the current impulses,
+/// then the events the search and the window keep, in time order. `messages`
+/// print in their place while the sheet shows its Messages list, which is all
+/// it shows of a run without `order`.
+pub fn printed<W: AsRef<RetainedWaveform>>(
+    analysis: &AnalysisResult<W>,
+    order: Option<&EventOrder>,
+    messages: &[EventMessage],
+    radix: BusRadix,
+    numbers: EventNumbers,
+    filter: &EventFilter,
+) -> Vec<(String, crate::printed::PrintedTable)> {
+    let words = |heads: &[&str]| heads.iter().map(|head| (*head).to_owned()).collect();
+    let mut tables = Vec::new();
+    let listed = filter.page == EventPage::Messages && !messages.is_empty();
+    let Some(order) = order.filter(|_| !listed) else {
+        let kept = messages.iter().filter(|message| {
+            filter.keeps_time(message.time)
+                && filter.keeps_words([
+                    message.severity,
+                    message.text.as_str(),
+                    message.scope.as_str(),
+                    message.source.as_str(),
+                ])
+        });
+        let rows: Vec<Vec<String>> = kept
+            .map(|message| {
+                vec![
+                    numbers.shown(message.time, "s"),
+                    message.severity.to_owned(),
+                    message.text.clone(),
+                    message.scope.clone(),
+                    message.source.clone(),
+                ]
+            })
+            .collect();
+        if !rows.is_empty() {
+            let heads = words(&["Time", "Severity", "Message", "Instance", "Source"]);
+            tables.push(("Messages".to_owned(), (heads, rows)));
+        }
+        return tables;
+    };
+    if let Some(AnalysisResultPayload::TransientEvents {
+        current_impulses: Some(history),
+        ..
+    }) = analysis.result_payload.as_ref()
+        && !order.current_rows().is_empty()
+    {
+        let rows = order.current_rows().iter().map(|&(trace, point)| {
+            let point = &history.traces[trace].points[point];
+            vec![
+                numbers.shown(point.time, "s"),
+                order.current_names()[trace].clone(),
+                numbers.shown(point.charge_coulombs, "C"),
+            ]
+        });
+        let heads = words(&["Time", "Current", "Signed charge"]);
+        tables.push(("Current impulses".to_owned(), (heads, rows.collect())));
+    }
+    let expanded = BTreeSet::new();
+    let kept = kept_events(analysis, order, radix, numbers, filter);
+    let rows = kept.rows.iter().filter_map(|&index| {
+        let entry = order.rows().get(index).copied()?;
+        let row = event_row_from_entry(analysis, order.buses(), radix, entry, index + 1)?;
+        Some(event_cells(&row, numbers, &expanded))
+    });
+    let table = crate::printed::printed_table(EVENT_HEADS.map(|(head, ..)| head), rows);
+    if !table.1.is_empty() {
+        let title = if order.exact() {
+            "Events"
+        } else {
+            "Projected changes"
+        };
+        tables.push((title.to_owned(), table));
+    }
+    tables
+}
+
 /// The rows of `order` that `filter` keeps, searching each row's words as
 /// the table states them.
 pub fn kept_events<W: AsRef<RetainedWaveform>>(

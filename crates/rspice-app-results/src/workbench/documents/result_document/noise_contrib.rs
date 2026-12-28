@@ -56,16 +56,31 @@ fn keep_pinned(state: &mut ResultsParts<'_>, pinned: Vec<PinnedContributor>) {
     );
 }
 
-/// What the sheet states beside its spectrum in its words, for a printed
-/// page: the noise over the band and the totals.
+/// What the sheet shows beside its spectrum in its words, for a printed
+/// page: the noise over the band and the totals, then every source the run
+/// ranked, the reader's pins first.
 pub(super) fn printed(state: ResultsReads<'_>) -> SheetPrint {
+    use super::view_context::resolve_displayed_result_view;
+    if let Ok(view) = resolve_displayed_result_view(state)
+        && let Some(analysis) = view.primary_analysis(state)
+        && let Some(crate::state::AnalysisResultPayload::Qpnoise { response }) =
+            &analysis.result_payload
+    {
+        let tables = rspice_results_ui::qpnoise::printed(response, state.shown_digits());
+        return SheetPrint::tables(Some(analysis.id), tables);
+    }
     let index = bode::selected_noise_analysis_index(state);
     let run = state.model.simulation.active_run();
     let analysis = index.and_then(|index| run?.analyses.get(index));
     let digits = state.shown_digits();
     let spectrum = bode::build_noise_model(state)
         .map(|model| rspice_results_ui::bode::inspector::printed_noise_spectrum(&model, digits));
-    SheetPrint::tables(analysis.map(|analysis| analysis.id), spectrum)
+    let summary = analysis.and_then(|analysis| analysis.noise_summary.as_ref());
+    let ranked = summary.and_then(|summary| view::printed(summary, digits, &pinned(state)));
+    SheetPrint::tables(
+        analysis.map(|analysis| analysis.id),
+        spectrum.into_iter().chain(ranked),
+    )
 }
 
 /// Bind the contributor inspector to the same qualified analysis as the

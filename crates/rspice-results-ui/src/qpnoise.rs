@@ -187,6 +187,61 @@ pub fn summary(
     shown
 }
 
+/// Each output's noise in the sheet's words, for a printed page: its totals
+/// over the band, then the sources the run ranked for it.
+pub fn printed(
+    response: &QpnoiseAnalysisResult,
+    digits: usize,
+) -> Vec<(String, crate::printed::PrintedTable)> {
+    let contributors = response.contributors();
+    let names: Vec<_> = contributors
+        .iter()
+        .map(|contributor| contributor.name.as_str().into())
+        .collect();
+    let metadata = &response.metadata;
+    let mut tables = Vec::new();
+    for (index, spectrum) in response.outputs.iter().enumerate() {
+        let (name, unit) = match &metadata.request.outputs[index].observation {
+            QpnoiseObservation::Voltage { positive, negative } => {
+                (format!("V({positive},{negative})"), "V")
+            }
+            QpnoiseObservation::BranchCurrent { branch } => (format!("I({branch})"), "A"),
+        };
+        let title = format!("Output {}: {name}", index + 1);
+        if let Some(integral) = &spectrum.integrated {
+            let mut rows = vec![("Output RMS", value(integral.output_rms, unit, digits))];
+            if let Some(input) = integral.input_rms {
+                let current = metadata
+                    .input_source
+                    .as_ref()
+                    .is_some_and(|input| input.quantity == QpxfQuantity::Current);
+                rows.push((
+                    "Input RMS",
+                    value(input, if current { "A" } else { "V" }, digits),
+                ));
+            }
+            tables.push((title.clone(), crate::printed::printed_card(rows)));
+        }
+        if let Some(ranking) = &spectrum.ranking {
+            let lines = ranked_lines(
+                &names,
+                ranking
+                    .iter()
+                    .map(|rank| (rank.contributor_index, rank.percentage)),
+                spectrum
+                    .integrated
+                    .as_ref()
+                    .map(|integral| integral.contributor_rms.as_slice()),
+            );
+            tables.push((
+                format!("{title} \u{b7} contributors"),
+                crate::noise_contrib::printed_contributors(&lines, ("RMS", unit), digits, &[]),
+            ));
+        }
+    }
+    tables
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

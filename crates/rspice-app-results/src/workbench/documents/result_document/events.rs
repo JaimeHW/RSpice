@@ -252,6 +252,45 @@ pub fn show(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         state.results.session.expanded_event_buses.insert(bus);
     }
 }
+
+/// The events the sheet lists, or the messages while it lists those, in its
+/// words, for a printed page: what the search and the window keep.
+pub(super) fn printed(
+    state: ResultsReads<'_>,
+) -> Vec<(String, rspice_results_ui::printed::PrintedTable)> {
+    let simulation = &state.model.simulation;
+    let Some((run, analysis)) = simulation.active_run().zip(simulation.active_analysis()) else {
+        return Vec::new();
+    };
+    let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    let session = &state.results.session;
+    let expanded = &session.expanded_event_buses;
+    let order = active_analysis_kept_events(state).then(|| {
+        let cache = state.results.event_order_cache.as_ref();
+        cache
+            .filter(|cache| cache.analysis == key && &cache.expanded == expanded)
+            .map_or_else(
+                || Arc::new(build_event_order(analysis, expanded)),
+                |cache| Arc::clone(&cache.order),
+            )
+    });
+    let axis = match &order {
+        Some(order) => viewer::event_axis(&analysis.data, order),
+        None => viewer::waveform_axis(&analysis.data).unwrap_or_default(),
+    };
+    viewer::printed(
+        &analysis.data,
+        order.as_deref(),
+        &viewer::event_messages(&analysis.data.checks, axis),
+        session.event_bus_radix,
+        viewer::EventNumbers {
+            significant_digits: state.shown_digits(),
+            quantity_policy: state.model.preferences.quantity_presentation_policy(),
+        },
+        &session.event_filter,
+    )
+}
+
 /// Put the stepping cursor on `time` on the active analysis' waveform
 /// strip, scrolled into view, and turn to the Waves sheet when `show_waves`
 /// asks and Waves plots the analysis. One it does not plot keeps the cursor

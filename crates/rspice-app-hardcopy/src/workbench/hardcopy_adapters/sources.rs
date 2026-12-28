@@ -944,14 +944,18 @@ pub fn quick_result_availability(
             Some(AnalysisResultPayload::PssFloquet { .. })
         ),
         ResultViewer::Table => results.sheet_table_is_printable(model),
-        ResultViewer::Events => matches!(
-            analysis.result_payload.as_ref(),
-            Some(AnalysisResultPayload::TransientEvents {
-                digital_traces,
-                real_traces,
-                ..
-            }) if !digital_traces.is_empty() || !real_traces.is_empty()
-        ),
+        // The sheet lists the events the run kept, or what its checks said.
+        ResultViewer::Events => {
+            analysis.data.checks.has_messages()
+                || matches!(
+                    analysis.result_payload.as_ref(),
+                    Some(AnalysisResultPayload::TransientEvents {
+                        digital_traces,
+                        real_traces,
+                        ..
+                    }) if !digital_traces.is_empty() || !real_traces.is_empty()
+                )
+        }
         ResultViewer::Optimization => matches!(
             analysis.family_metadata.as_ref(),
             Some(AnalysisResultFamilyMetadata::Optimization { iterations, .. })

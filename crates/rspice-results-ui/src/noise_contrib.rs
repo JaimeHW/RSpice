@@ -181,3 +181,60 @@ pub fn right_panel(
         locate,
     )
 }
+
+/// The contributor table in its words, for a printed page: every source the
+/// run ranked, the `pinned` ones first. `None` where it ranked none.
+pub fn printed(
+    summary: &NoiseSummary,
+    digits: usize,
+    pinned: &[PinnedContributor],
+) -> Option<(String, crate::printed::PrintedTable)> {
+    let lines: Vec<_> = summary
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| ContributorLine {
+            rank: index + 1,
+            device: row.device.as_str().into(),
+            mechanism: row.mechanism.as_str().into(),
+            figure: Some(row.power),
+            figure_absent: None,
+            share_pct: Some(row.share_pct),
+        })
+        .collect();
+    let figure = ("Power", summary.power_unit());
+    (!lines.is_empty()).then(|| {
+        let title = "Contributors \u{b7} band-integrated".to_owned();
+        (title, printed_contributors(&lines, figure, digits, pinned))
+    })
+}
+
+/// `lines` as the contributor table lists them, in its words: the pinned ones
+/// first, each figure in the unit the column's head names.
+pub(crate) fn printed_contributors(
+    lines: &[ContributorLine],
+    (head, unit): (&str, &str),
+    digits: usize,
+    pinned: &[PinnedContributor],
+) -> crate::printed::PrintedTable {
+    let (order, _) = table::listed_order(lines, pinned);
+    let absent = || "\u{2014}".to_owned();
+    let rows = order.iter().map(|&index| {
+        let line = &lines[index];
+        vec![
+            line.rank.to_string(),
+            line.device.to_owned(),
+            line.mechanism.to_owned(),
+            line.figure.map_or_else(absent, |value| {
+                crate::phase_noise::plain(value, unit, digits)
+            }),
+            line.share_pct.map_or_else(absent, |share| {
+                crate::presentation::fixed_places(share, crate::presentation::SHARE_PLACES)
+            }),
+        ]
+    });
+    let figure = format!("{head} ({unit})");
+    let heads = ["#", "Device", "Noise", &figure, "Share (%)"];
+    let heads = heads.iter().map(|head| (*head).to_owned()).collect();
+    (heads, rows.collect())
+}

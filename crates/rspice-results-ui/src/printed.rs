@@ -43,3 +43,39 @@ pub(crate) fn printed_card<Name: Into<String>>(
             .collect(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use rspice_results::noise::{NoiseContributorRow, NoiseSummary};
+    use rspice_results::visualization_document::PinnedContributor;
+
+    /// A page lists every source the run ranked, each at its own rank, with
+    /// the one the reader pinned first, as the sheet lists them.
+    #[test]
+    fn a_printed_noise_page_lists_the_pinned_source_first() {
+        let row = |device: &str, power, share_pct| NoiseContributorRow {
+            device: device.to_owned(),
+            mechanism: "thermal".to_owned(),
+            power,
+            share_pct,
+        };
+        let summary = NoiseSummary {
+            input_quantity: None,
+            conversion: None,
+            noise_figure: None,
+            rows: vec![row("R1", 3.0e-12, 75.0), row("R2", 1.0e-12, 25.0)],
+            total_rms: Some(2.0e-6),
+            input_rms: None,
+            band: (1.0, 1.0e6),
+        };
+        let pinned = [PinnedContributor {
+            device: "R2".to_owned(),
+            mechanism: "thermal".to_owned(),
+        }];
+        let (_, (heads, rows)) =
+            crate::noise_contrib::printed(&summary, 4, &pinned).expect("sources are ranked");
+        assert_eq!(heads[1], "Device");
+        let named = rows.iter().map(|row| (row[0].as_str(), row[1].as_str()));
+        assert_eq!(named.collect::<Vec<_>>(), [("2", "R2"), ("1", "R1")]);
+    }
+}
