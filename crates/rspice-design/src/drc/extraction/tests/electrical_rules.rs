@@ -17,7 +17,7 @@ fn checked(top: &SchematicDocument, views: &HashMap<String, SchematicDocument>) 
 
 /// One conductor per bit of the bus, even for a reversed or renamed port.
 /// Leave off the second module to exercise a genuinely floating bus.
-fn rx_bus(second: Option<PortDirection>) -> SchematicDocument {
+fn rx_bus(second: Option<(&str, PortDirection)>) -> SchematicDocument {
     use crate::schematic::bus::{Bus, BusDeclaration};
 
     let cell = |id, name: &str, pin: &str, direction| {
@@ -29,7 +29,8 @@ fn rx_bus(second: Option<PortDirection>) -> SchematicDocument {
         part(id, ComponentType::CellInstance, name).with_library_cell(binding)
     };
     let driver = cell(1, "X1", "rx[7:0]", PortDirection::Out);
-    let load = cell(2, "X2", "data[0:7]", second.unwrap_or(PortDirection::In));
+    let (pin, direction) = second.unwrap_or(("data[0:7]", PortDirection::In));
+    let load = cell(2, "X2", pin, direction);
     let bus = Bus::segment(
         500,
         driver.terminal_positions()[0].1,
@@ -56,13 +57,24 @@ fn vector_pins_are_checked_on_the_bus_bits_instead_of_phantom_scalar_nodes() {
     let check = |sheet: SchematicDocument| {
         run_check_with_hierarchy(&sheet, &hierarchy, DrcConfig::default())
     };
-    let pair = check(rx_bus(Some(PortDirection::In)));
+    let pair = check(rx_bus(Some(("data[0:7]", PortDirection::In))));
     assert!(
         of_type(&pair, DrcViolationType::FloatingNode).is_empty(),
         "{:?}",
         pair.violations()
     );
-    let drivers = check(rx_bus(Some(PortDirection::Out)));
+    let narrow = check(rx_bus(Some(("data[3:0]", PortDirection::In))));
+    assert_eq!(
+        of_type(&narrow, DrcViolationType::VectorWidthMismatch).len(),
+        1,
+        "{:?}",
+        narrow.violations()
+    );
+    // A rejected join must not count as a load, even for the four bits
+    // whose indices happen to match.
+    assert_eq!(of_type(&narrow, DrcViolationType::FloatingNode).len(), 8);
+
+    let drivers = check(rx_bus(Some(("data[0:7]", PortDirection::Out))));
     assert_eq!(
         of_type(&drivers, DrcViolationType::DuplicateBusMemberDriver).len(),
         8,
