@@ -1016,23 +1016,40 @@ impl<A> SimulationRun<A> {
         next_id
     }
 
-    /// Find the result produced by one exact prepared analysis instance.
-    /// Searching by source remains unambiguous when a run has
-    /// multiple analyses of the same kind.
-    pub fn find_analysis_by_source_instance<W: AsRef<RetainedWaveform>>(
+    /// The result of one task of this run, by the identity the task ran
+    /// under: one point of an analysis that solved several.
+    pub fn find_analysis_by_execution<W>(
         &self,
         source_instance_id: AnalysisInstanceId,
     ) -> Option<&A>
     where
         A: AsRef<AnalysisResult<W>>,
     {
-        self.analyses.iter().rev().find(|analysis| {
+        self.analyses.iter().find(|analysis| {
+            analysis
+                .as_ref()
+                .provenance
+                .as_ref()
+                .is_some_and(|provenance| provenance.source_instance_id() == source_instance_id)
+        })
+    }
+
+    /// Every result of the analysis its test holds under this identity, one
+    /// per point it solved, in the order they ran.
+    pub fn analyses_by_authored_instance<W>(
+        &self,
+        authored_instance_id: AnalysisInstanceId,
+    ) -> impl DoubleEndedIterator<Item = &A>
+    where
+        A: AsRef<AnalysisResult<W>>,
+    {
+        self.analyses.iter().filter(move |analysis| {
             analysis
                 .as_ref()
                 .provenance
                 .as_ref()
                 .is_some_and(|provenance| {
-                    provenance.authored_source_instance_id() == source_instance_id
+                    provenance.authored_source_instance_id() == authored_instance_id
                 })
         })
     }

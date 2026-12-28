@@ -124,8 +124,8 @@ where
         // smuggled out of the PSS task: harmonics are indexed by frequency
         // and the periodic waveform by time, so one analysis cannot carry
         // both, and aliasing the PSS task's authored identity would make
-        // `find_analysis_by_source_instance` resolve the spectrum in its
-        // place for every dependent analysis and retained pane binding.
+        // `find_analysis_by_execution` resolve the spectrum in its place for
+        // every dependent analysis and retained pane binding.
         let spectrum_seed = match &spec {
             AnalysisSpec::Pss { num_harmonics, .. } if *num_harmonics > 0 => Some((
                 *num_harmonics,

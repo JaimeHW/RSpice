@@ -390,7 +390,7 @@ fn retained_runs_for_analysis(model: &Model, id: AnalysisInstanceId) -> usize {
         .retained
         .runs
         .iter()
-        .filter(|run| run.find_analysis_by_source_instance(id).is_some())
+        .filter(|run| run.analyses_by_authored_instance(id).next().is_some())
         .count()
 }
 
@@ -578,7 +578,7 @@ fn commit_analysis_removal(cx: &mut Cx<'_, SimulateFeature>, id: AnalysisInstanc
         .retained
         .runs
         .iter()
-        .filter(|run| run.find_analysis_by_source_instance(id).is_some())
+        .filter(|run| run.analyses_by_authored_instance(id).next().is_some())
         .map(|run| run.run_id)
         .collect();
     let position = cx

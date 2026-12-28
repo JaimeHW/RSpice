@@ -236,7 +236,7 @@ fn only(
             .retained
             .runs
             .iter()
-            .filter(|run| run.find_analysis_by_source_instance(id).is_some())
+            .filter(|run| run.analyses_by_authored_instance(id).next().is_some())
             .map(|run| run.run_id)
             .collect();
         plan.remove(id, ran).ok()?;

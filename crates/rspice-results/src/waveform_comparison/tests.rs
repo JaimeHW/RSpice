@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::*;
-use crate::run::ExecutionTarget;
+use crate::run::{ExecutionTarget, SimulationRun};
 use crate::waveform::{ColumnSource, StoredWindow, WindowLead};
 use rspice_vocabulary::product::{ContentDigest, DatasetId};
 

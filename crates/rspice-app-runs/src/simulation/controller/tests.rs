@@ -1022,8 +1022,12 @@ fn failed_prerequisite_skips_dependent_prepared_task_with_exact_provenance() {
     run.restore_provenance(SimulationRunProvenance::Prepared(Box::new(receipt)))
         .unwrap();
     let run_sequence = run.id;
-    let failed_provenance = AnalysisResultProvenance::new(
+    // One point of an analysis that ran at several: the test knows the
+    // analysis by another identity than the task it ran as.
+    let failed_provenance = AnalysisResultProvenance::new_with_authored_source_domain(
+        AnalysisResultSourceDomain::SimulationPlan,
         failed_task.instance_id(),
+        crate::product::AnalysisInstanceId::new(),
         failed_task.source_revision(),
         failed_task.snapshot_digest(),
         failed_task.dependencies().to_vec(),
@@ -1058,14 +1062,15 @@ fn failed_prerequisite_skips_dependent_prepared_task_with_exact_provenance() {
         .expect("completed run remains");
     assert_eq!(run.analyses.len(), 2);
     let skipped = run
-        .find_analysis_by_source_instance(dependent_id)
+        .find_analysis_by_execution(dependent_id)
         .expect("dependent receives a retained skipped result");
     assert!(!skipped.success);
     assert!(
-        skipped
-            .error_message
-            .as_deref()
-            .is_some_and(|message| message.contains("which did not complete"))
+        skipped.error_message.as_deref().is_some_and(|message| {
+            message.ends_with(": it depends on Prerequisite, which did not complete")
+        }),
+        "{:?}",
+        skipped.error_message
     );
     assert_eq!(
         skipped

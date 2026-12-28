@@ -14,6 +14,7 @@ use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use crate::workbench::documents::result_document::{ResultsParts, ResultsReads};
 use crate::workbench::framework::requests::ShowSchematicAnnotations;
 use egui::Ui;
+use rspice_results::counterpart::counterpart;
 use rspice_results::operating_point::report::{
     OperatingPointReportFacts, RetainedDeviceDetail as RetainedDetail, retained_detail_allows,
     signal_leaf,
@@ -292,7 +293,10 @@ fn op_plan(state: &mut ResultsParts<'_>, analysis: AnalysisPresentationKey) -> O
             .runs
             .iter()
             .find(|run| run.dataset_id == compare.baseline)
-            .and_then(|run| baseline_analysis(run, analysis_result.analysis_type))
+            .and_then(|run| {
+                let active = state.model.simulation.active_run()?;
+                baseline_analysis(active, analysis_result, run)
+            })
     {
         display = display.with_baseline(
             viewer::OpBaseline::new(baseline.dc_op.as_ref(), baseline.device_op.as_ref()),
@@ -305,16 +309,15 @@ fn op_plan(state: &mut ResultsParts<'_>, analysis: AnalysisPresentationKey) -> O
     state.results.plans.op = Some(Arc::clone(&built));
     Some(built)
 }
-/// The analysis of `run` whose operating point another of `kind` compares
-/// against: a solved one that retained values.
-fn baseline_analysis(
+/// The operating point of `other` that `analysis` of `run` compares against:
+/// the same analysis solved at the same point, where it retained values.
+fn baseline_analysis<'a>(
     run: &crate::state::SimulationRun,
-    kind: AnalysisType,
-) -> Option<&crate::state::AnalysisResult> {
-    run.analyses.iter().find(|analysis| {
-        analysis.success
-            && analysis.analysis_type == kind
-            && (analysis.dc_op.is_some() || analysis.device_op.is_some())
+    analysis: &crate::state::AnalysisResult,
+    other: &'a crate::state::SimulationRun,
+) -> Option<&'a crate::state::AnalysisResult> {
+    counterpart(run, analysis, other).ok().filter(|baseline| {
+        baseline.success && (baseline.dc_op.is_some() || baseline.device_op.is_some())
     })
 }
 
@@ -338,12 +341,8 @@ fn run_label(run: &crate::state::SimulationRun) -> String {
 /// The other runs whose operating point the shown one can be compared with.
 fn baseline_candidates(state: ResultsReads<'_>) -> Vec<(crate::product::DatasetId, String)> {
     let simulation = &state.model.simulation;
-    let (Some(active), Some(kind)) = (
-        simulation.active_run(),
-        simulation
-            .active_analysis()
-            .map(|analysis| analysis.analysis_type),
-    ) else {
+    let (Some(active), Some(analysis)) = (simulation.active_run(), simulation.active_analysis())
+    else {
         return Vec::new();
     };
     simulation
@@ -351,7 +350,7 @@ fn baseline_candidates(state: ResultsReads<'_>) -> Vec<(crate::product::DatasetI
         .runs
         .iter()
         .filter(|run| run.dataset_id != active.dataset_id)
-        .filter(|run| baseline_analysis(run, kind).is_some())
+        .filter(|run| baseline_analysis(active, analysis, run).is_some())
         .map(|run| (run.dataset_id, run_label(run)))
         .collect()
 }

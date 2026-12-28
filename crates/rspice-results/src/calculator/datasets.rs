@@ -13,6 +13,8 @@ use super::retained::{DatasetSource, find_waveform};
 use crate::number_format::fmt_si_significant;
 use crate::waveform::RetainedWaveform;
 use crate::waveform_comparison::{AxisWarp, check_resampling_axis, resample_onto};
+#[cfg(feature = "engine-evidence")]
+use crate::{analysis_result::AnalysisResult, counterpart::counterpart, run::SimulationRun};
 
 /// The name `@` reads the pinned baseline by.
 pub const BASELINE: &str = "baseline";
@@ -27,12 +29,72 @@ pub struct NamedRun<'a, W> {
     pub coordinate_unit: Option<&'a str>,
 }
 
+/// A retained run an expression can name but read nothing of, by the names
+/// `@` knows it by: it holds no counterpart of the result evaluated.
+#[derive(Debug, Clone)]
+pub struct AbsentRun {
+    pub names: Vec<String>,
+    /// What it is missing, in a sentence.
+    pub why: String,
+}
+
 /// The runs an expression evaluated over one result can name.
 pub struct RunDatasets<'a, W> {
     /// The result evaluated: its signals and the unit of its X axis.
     pub own: &'a [W],
     pub coordinate_unit: Option<&'a str>,
     pub runs: Vec<NamedRun<'a, W>>,
+    pub absent: Vec<AbsentRun>,
+}
+
+fn is_named(names: &[String], dataset: &str) -> bool {
+    names.iter().any(|name| name.eq_ignore_ascii_case(dataset))
+}
+
+#[cfg(feature = "engine-evidence")]
+impl<'a, W> RunDatasets<'a, W> {
+    /// What an expression over `analysis` of `run` can read of `retained`,
+    /// the runs kept with it: of each but `run` itself the counterpart of
+    /// `analysis`, by the run's name, `Run 3`, and for `baseline`, the pinned
+    /// one, also by [`BASELINE`].
+    pub fn of<A, R>(
+        run: &SimulationRun<A>,
+        analysis: &'a AnalysisResult<W>,
+        retained: impl IntoIterator<Item = &'a R>,
+        baseline: Option<rspice_vocabulary::product::DatasetId>,
+    ) -> Self
+    where
+        A: AsRef<AnalysisResult<W>> + 'a,
+        R: AsRef<SimulationRun<A>> + 'a,
+    {
+        let mut datasets = Self {
+            own: &analysis.waveforms,
+            coordinate_unit: analysis.waveform_coordinate_unit(),
+            runs: Vec::new(),
+            absent: Vec::new(),
+        };
+        for other in retained.into_iter().map(AsRef::as_ref) {
+            if other.dataset_id == run.dataset_id {
+                continue;
+            }
+            let name = format!("Run {}", other.id);
+            let found = counterpart(run, analysis, other)
+                .map_err(|absent| absent.sentence(analysis, &name));
+            let mut names = vec![name];
+            if baseline == Some(other.dataset_id) {
+                names.push(BASELINE.to_owned());
+            }
+            match found.map(AsRef::as_ref) {
+                Ok(found) => datasets.runs.push(NamedRun {
+                    names,
+                    waveforms: &found.waveforms,
+                    coordinate_unit: found.waveform_coordinate_unit(),
+                }),
+                Err(why) => datasets.absent.push(AbsentRun { names, why }),
+            }
+        }
+        datasets
+    }
 }
 
 fn quantity(unit: Option<&str>) -> String {
@@ -98,11 +160,7 @@ pub fn is_run_difference(expr: &CalculatorExpr) -> bool {
 
 impl<W: AsRef<RetainedWaveform>> RunDatasets<'_, W> {
     fn run(&self, dataset: &str) -> Option<&NamedRun<'_, W>> {
-        self.runs.iter().find(|run| {
-            run.names
-                .iter()
-                .any(|name| name.eq_ignore_ascii_case(dataset))
-        })
+        self.runs.iter().find(|run| is_named(&run.names, dataset))
     }
 
     /// How `signal@dataset` is read onto this result's axis, as a trace
@@ -128,17 +186,23 @@ impl<W: AsRef<RetainedWaveform>> DatasetSource for RunDatasets<'_, W> {
         dataset: &str,
         axis: &[f64],
     ) -> Result<RetainedWaveform, EvaluationError> {
-        let named = format!("{signal}@{dataset}");
         let run = self.run(dataset).ok_or_else(|| {
-            EvaluationError::IdentifierNotFound(if dataset.eq_ignore_ascii_case(BASELINE) {
+            let absent = self
+                .absent
+                .iter()
+                .find(|absent| is_named(&absent.names, dataset));
+            EvaluationError::IdentifierNotFound(if let Some(absent) = absent {
+                format!("{signal}@{dataset}: {}", absent.why)
+            } else if dataset.eq_ignore_ascii_case(BASELINE) {
                 format!(
-                    "{named}: no baseline is pinned here; compare this result with another \
-                         run first, or name a run, as in {signal}@\"Run 2\""
+                    "{signal}@{dataset}: no baseline is pinned here; compare this result with \
+                         another run first, or name a run, as in {signal}@\"Run 2\""
                 )
             } else {
-                format!("{named}: no run named {dataset} has this analysis")
+                format!("{signal}@{dataset}: no run is named {dataset}")
             })
         })?;
+        let named = format!("{signal}@{dataset}");
         if run.coordinate_unit != self.coordinate_unit {
             return Err(EvaluationError::WaveformMismatch(format!(
                 "{named} sweeps X in {} and this result sweeps it in {}, so the two cannot be \

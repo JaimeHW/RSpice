@@ -471,17 +471,14 @@ fn active_counterpart(
     let simulation = &state.model.simulation;
     let (run_index, analysis_index, _, waveform) = key.resolve(&simulation.retained.runs)?;
     let run = &simulation.retained.runs[run_index];
-    let analysis: &rspice_results::analysis_result::AnalysisResult<
-        rspice_results::waveform::RetainedTrace,
-    > = run.analyses[analysis_index].as_ref();
+    let analysis = &run.analyses[analysis_index];
     let active = simulation.active_run()?;
     active
         .analyses
         .iter()
         .enumerate()
         .find_map(|(index, candidate)| {
-            let matched =
-                rspice_results_ui::waves::matching_overlay_analysis(candidate.as_ref(), run)?;
+            let matched = rspice_results::counterpart::counterpart(active, candidate, run).ok()?;
             if !std::ptr::eq(matched, analysis) {
                 return None;
             }

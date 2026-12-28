@@ -384,13 +384,13 @@ fn prepared_result_provenance_round_trips_two_same_kind_analyses_exactly() {
     assert_eq!(restored_run.analyses.len(), 2);
     assert_eq!(
         restored_run
-            .find_analysis_by_source_instance(first_id)
+            .find_analysis_by_execution(first_id)
             .expect("first exact source")
             .label,
         "AC low band"
     );
     let second = restored_run
-        .find_analysis_by_source_instance(second_id)
+        .find_analysis_by_execution(second_id)
         .expect("second exact source");
     let second_provenance = second.provenance.as_ref().expect("current provenance");
     assert_eq!(second.label, "AC high band");

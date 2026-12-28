@@ -1334,7 +1334,7 @@ impl SimulationController {
             let unavailable = unavailable_dependencies
                 .iter()
                 .map(|dependency| {
-                    run.and_then(|run| run.find_analysis_by_source_instance(*dependency))
+                    run.and_then(|run| run.find_analysis_by_execution(*dependency))
                         .map_or_else(
                             || "an earlier analysis".to_owned(),
                             |analysis| analysis.label.clone(),

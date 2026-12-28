@@ -14,7 +14,6 @@ use crate::analysis_result::AnalysisResult;
 #[cfg(test)]
 use crate::analysis_type::AnalysisType;
 use crate::interpolation::linear_between;
-use crate::run::SimulationRun;
 use crate::visualization_document::{
     ComparisonAlignmentMethod, ComparisonDisposition, ComparisonExecutionContract,
     ComparisonExtrapolationPolicy, ComparisonInterpolationPolicy, ComparisonPolicy,
@@ -48,33 +47,6 @@ impl ComparisonAlignmentDraft {
             Self::CrossCorrelation => "Cross-correlation alignment",
         }
     }
-}
-
-pub fn matching_comparison_analysis<'a, A, W>(
-    active: &AnalysisResult<W>,
-    run: &'a SimulationRun<A>,
-) -> Option<&'a A>
-where
-    A: AsRef<AnalysisResult<W>>,
-    W: AsRef<RetainedWaveform>,
-{
-    if let Some(source_id) = active
-        .provenance
-        .as_ref()
-        .map(|provenance| provenance.authored_source_instance_id())
-    {
-        return run
-            .find_analysis_by_source_instance(source_id)
-            .filter(|analysis| analysis.as_ref().analysis_type == active.analysis_type);
-    }
-    let mut exact = run.analyses.iter().filter(|analysis| {
-        let analysis: &AnalysisResult<W> = analysis.as_ref();
-        analysis.provenance.is_none()
-            && analysis.analysis_type == active.analysis_type
-            && analysis.label == active.label
-    });
-    let candidate = exact.next()?;
-    exact.next().is_none().then_some(candidate)
 }
 
 /// One run of a comparison: the dataset it is, and its analysis being

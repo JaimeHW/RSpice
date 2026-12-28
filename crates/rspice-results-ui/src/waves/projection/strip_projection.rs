@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 use egui::Ui;
 use rspice_results::analysis_result::AnalysisResult;
+use rspice_results::counterpart::counterpart;
 use rspice_results::family_projection::SourceSampleSelection;
 use rspice_results::run::SimulationRun;
 use rspice_results::visualization_document::{
@@ -587,7 +588,9 @@ impl<A: AsRef<AnalysisResult<RetainedTrace>>> Readings<'_, A> {
             .overlay_runs
             .iter()
             .find(|run| run.id == curve.run_id)?;
-        super::matching_overlay_analysis(own, overlay_run)
+        counterpart(self.run, own, overlay_run)
+            .ok()
+            .map(AsRef::as_ref)
     }
 
     /// The rows of `analysis` `curve` draws, as the strip's projection

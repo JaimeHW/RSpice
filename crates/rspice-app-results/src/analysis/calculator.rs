@@ -103,9 +103,8 @@ impl<'a> SimulationContext<'a> {
     /// onto the active analysis' own X axis. Nothing pins a baseline here, so
     /// `@baseline` is refused with how to name a run instead.
     fn waveform_of_run(&self, signal: &str, dataset: &str) -> Result<CalcValue, EvaluationError> {
-        use rspice_results::calculator::datasets::{NamedRun, RunDatasets};
+        use rspice_results::calculator::datasets::RunDatasets;
         use rspice_results::calculator::retained::DatasetSource;
-        use rspice_results::waveform_comparison::matching_comparison_analysis;
 
         let simulation = self.simulation;
         let (Some(run), Some(analysis)) = (simulation.active_run(), simulation.active_analysis())
@@ -114,24 +113,9 @@ impl<'a> SimulationContext<'a> {
                 "{signal}@{dataset}: no result is shown to read it onto"
             )));
         };
-        let runs = simulation
-            .retained
-            .runs
-            .iter()
-            .filter(|other| other.dataset_id != run.dataset_id)
-            .filter_map(|other| {
-                let matching = matching_comparison_analysis(analysis, other)?;
-                Some(NamedRun {
-                    names: vec![format!("Run {}", other.id)],
-                    waveforms: matching.waveforms.as_slice(),
-                    coordinate_unit: matching.waveform_coordinate_unit(),
-                })
-            })
-            .collect();
         let datasets = RunDatasets {
             own: simulation.view.waveforms.as_slice(),
-            coordinate_unit: analysis.waveform_coordinate_unit(),
-            runs,
+            ..RunDatasets::of(run, analysis, &simulation.retained.runs, None)
         };
         let axis = simulation
             .view

@@ -13,6 +13,7 @@ mod strip_projection;
 use rspice_results::analysis_payload::AnalysisResultPayload;
 use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
+use rspice_results::counterpart::counterpart;
 use rspice_results::display_preferences::ComplexNumberDisplay;
 use rspice_results::executed_deck::ExecutedDeckArchive;
 use rspice_results::family_projection::{
@@ -38,44 +39,6 @@ pub use retick::{Retick, retick};
 mod retick_tests;
 #[cfg(test)]
 mod ticked_tests;
-
-fn unique_analysis<'a>(
-    mut candidates: impl Iterator<Item = &'a AnalysisResult<RetainedTrace>>,
-) -> Option<&'a AnalysisResult<RetainedTrace>> {
-    let candidate = candidates.next()?;
-    candidates.next().is_none().then_some(candidate)
-}
-
-/// Resolve the result in an overlay run that was produced by the same
-/// prepared analysis instance. Kind/label inference is permitted only for
-/// unambiguous legacy history, where neither side has prepared provenance.
-pub fn matching_overlay_analysis<'a, A: AsRef<AnalysisResult<RetainedTrace>>>(
-    analysis: &AnalysisResult<RetainedTrace>,
-    overlay_run: &'a SimulationRun<A>,
-) -> Option<&'a AnalysisResult<RetainedTrace>> {
-    if let Some(source_instance_id) = analysis
-        .provenance
-        .as_ref()
-        .map(|provenance| provenance.source_instance_id())
-    {
-        return overlay_run
-            .find_analysis_by_source_instance(source_instance_id)
-            .map(AsRef::as_ref)
-            .filter(|candidate| candidate.analysis_type == analysis.analysis_type);
-    }
-
-    let legacy_candidates = || {
-        overlay_run
-            .analyses
-            .iter()
-            .map(AsRef::as_ref)
-            .filter(|candidate| {
-                candidate.provenance.is_none() && candidate.analysis_type == analysis.analysis_type
-            })
-    };
-    unique_analysis(legacy_candidates().filter(|candidate| candidate.label == analysis.label))
-        .or_else(|| unique_analysis(legacy_candidates()))
-}
 
 fn selected_series_pair(
     x: &SharedWaveformValues,
@@ -966,7 +929,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
             })
             .collect::<Vec<_>>();
 
-        // Overlay runs: match the exact prepared analysis instance and merge
+        // Overlay runs: read each analysis's counterpart and merge
         // traces by signal name. Signal owns hue —
         // overlay traces reuse the active trace's color and visibility —
         // run owns weight (applied at draw time).
@@ -987,7 +950,8 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                     let found = run
                         .analyses
                         .get(source)
-                        .and_then(|own| matching_overlay_analysis(own.as_ref(), overlay_run));
+                        .and_then(|own| counterpart(run, own.as_ref(), overlay_run).ok())
+                        .map(AsRef::as_ref);
                     counterparts.push((source, found));
                     found
                 }

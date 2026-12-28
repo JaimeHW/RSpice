@@ -31,6 +31,7 @@ fn evaluate_over(
             waveforms: baseline,
             coordinate_unit: baseline_unit,
         }],
+        absent: Vec::new(),
     };
     evaluate(
         &parse(text),
@@ -200,6 +201,7 @@ fn an_unpinned_baseline_says_how_to_pin_one() {
         own: &own,
         coordinate_unit: Some("s"),
         runs: Vec::new(),
+        absent: Vec::new(),
     };
     let error = evaluate(
         &parse("V(out)@baseline"),

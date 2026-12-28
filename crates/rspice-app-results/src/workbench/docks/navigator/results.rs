@@ -929,10 +929,8 @@ pub(super) fn follow_ticks(
                 let overlays = overlaid
                     .iter()
                     .filter_map(|run| {
-                        let other = rspice_results_ui::waves::matching_overlay_analysis(
-                            analysis.as_ref(),
-                            run,
-                        )?;
+                        let other =
+                            rspice_results::counterpart::counterpart(active, analysis, run).ok()?;
                         let other_key = AnalysisPresentationKey::new(run.dataset_id, other);
                         Some((other_key, other, indices.index(&revision, other_key, other)))
                     })

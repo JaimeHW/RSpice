@@ -11,10 +11,10 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
+use rspice_results::counterpart::counterpart;
 use rspice_results::number_format::fmt_si_significant;
 use rspice_results::waveform_comparison::{
     ComparisonAlignmentDraft, ComparisonOutcome, comparison_signal_names,
-    matching_comparison_analysis,
 };
 use rspice_results_ui::document_dialogs::compare::{
     CompareChoices, CompareDraft, CompareOutcome, SignalOutcome, Verdict,
@@ -63,7 +63,7 @@ fn baselines(
                 .iter()
                 .filter(|other| other.dataset_id != run.dataset_id)
                 .filter_map(|other| {
-                    let baseline = matching_comparison_analysis(analysis, other)?;
+                    let baseline = counterpart(run, analysis, other).ok()?;
                     let signals = comparison_signal_names(analysis, baseline).ok()?;
                     Some(Baseline {
                         dataset_id: other.dataset_id,
@@ -119,7 +119,7 @@ pub fn compare_available(state: ResultsReads<'_>) -> bool {
                 .runs
                 .iter()
                 .filter(|other| other.dataset_id != run.dataset_id)
-                .filter_map(|other| matching_comparison_analysis(analysis, other))
+                .filter_map(|other| counterpart(run, analysis, other).ok())
                 .any(|baseline| comparable(analysis, baseline))
         })
 }
@@ -418,8 +418,8 @@ pub(super) fn commit(
             .baseline
             .and_then(|id| retained_run(reads, id))
             .ok_or_else(|| "The baseline run is no longer available.".to_owned())?;
-        let baseline_analysis = matching_comparison_analysis(analysis, baseline)
-            .ok_or_else(|| "The baseline holds no matching analysis.".to_owned())?;
+        let baseline_analysis = counterpart(run, analysis, baseline)
+            .map_err(|absent| absent.sentence(analysis, &format!("Run {}", baseline.id)))?;
         let shared = baselines(reads, run, analysis)
             .iter()
             .find(|candidate| candidate.dataset_id == baseline.dataset_id)

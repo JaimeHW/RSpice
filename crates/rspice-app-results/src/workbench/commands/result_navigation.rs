@@ -14,9 +14,9 @@ use crate::workbench::framework::feature::Execute;
 use crate::workbench::state::ConsoleChannel;
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::state::plan_provenance::{self, ProducingPlanHop};
+use rspice_results::counterpart::counterpart;
 use rspice_results::result_presentation::{AnalysisPresentationKey, SourceWaveformPresentationKey};
 use rspice_results_ui::selection::ResultBrowserSelectionKey;
-use rspice_results_ui::waves::matching_overlay_analysis;
 use std::collections::HashSet;
 
 /// What the browser's ticks say: every curve the strips draw, the active
@@ -44,7 +44,7 @@ pub(crate) fn ticked_result_quantities(
         let matches = overlaid
             .iter()
             .filter_map(|run| {
-                let other = matching_overlay_analysis(analysis.as_ref(), run)?;
+                let other = counterpart(active, analysis, run).ok()?;
                 let other_key = AnalysisPresentationKey::new(run.dataset_id, other);
                 Some((other_key, other, indices.index(&revision, other_key, other)))
             })

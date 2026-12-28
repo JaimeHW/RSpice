@@ -3,7 +3,7 @@
 use super::*;
 use crate::product::DatasetId;
 use crate::state::{ComplexExpressionPolicy, SimulationRun};
-use rspice_results::calculator::datasets::{BASELINE, NamedRun, RunDatasets, named_runs};
+use rspice_results::calculator::datasets::{AbsentRun, NamedRun, RunDatasets, named_runs};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -133,36 +133,6 @@ impl Places {
     }
 }
 
-/// The retained runs an expression over `analysis` of `run` can read with
-/// `@`, each by its name, `Run 3`, and the pinned baseline also as
-/// `baseline`: the analysis of each that matches the one evaluated.
-fn other_runs<'a>(
-    simulation: &'a SimulationState,
-    run: &SimulationRun,
-    analysis: &AnalysisResult,
-    baseline: Option<DatasetId>,
-) -> Vec<NamedRun<'a, crate::state::RetainedTrace>> {
-    simulation
-        .retained
-        .runs
-        .iter()
-        .filter(|other| other.dataset_id != run.dataset_id)
-        .filter_map(|other| {
-            let matching =
-                rspice_results::waveform_comparison::matching_comparison_analysis(analysis, other)?;
-            let mut names = vec![format!("Run {}", other.id)];
-            if baseline == Some(other.dataset_id) {
-                names.push(BASELINE.to_owned());
-            }
-            Some(NamedRun {
-                names,
-                waveforms: matching.waveforms.as_slice(),
-                coordinate_unit: matching.waveform_coordinate_unit(),
-            })
-        })
-        .collect()
-}
-
 /// Evaluate `text` with the strip's buses readable by `analog()`, each in
 /// the signedness of the radix `lanes` reads it in, the reader's own buses
 /// among them, and the other retained runs readable with `@`, `baseline`
@@ -181,11 +151,7 @@ pub(super) fn evaluate_expression_reading(
         .analyses
         .get(analysis_index)
         .ok_or("analysis no longer exists")?;
-    let datasets = RunDatasets {
-        own: analysis.waveforms.as_slice(),
-        coordinate_unit: analysis.waveform_coordinate_unit(),
-        runs: other_runs(simulation, run, analysis, baseline),
-    };
+    let datasets = RunDatasets::of(run, analysis, &simulation.retained.runs, baseline);
     let reading = Reading {
         analysis,
         datasets: &datasets,
@@ -274,6 +240,7 @@ fn evaluate_reading(
 pub(super) struct ExpressionWork {
     analysis: AnalysisResult,
     runs: Vec<OwnedRun>,
+    absent: Vec<AbsentRun>,
     text: String,
     selection: Option<SourceSampleSelection>,
     policy: ComplexExpressionPolicy,
@@ -305,7 +272,9 @@ impl ExpressionWork {
             .analyses
             .get(analysis_index)
             .ok_or("analysis no longer exists")?;
-        let runs = other_runs(simulation, run, analysis, baseline)
+        let RunDatasets { runs, absent, .. } =
+            RunDatasets::of(run, analysis, &simulation.retained.runs, baseline);
+        let runs = runs
             .into_iter()
             .map(|named| OwnedRun {
                 names: named.names,
@@ -316,6 +285,7 @@ impl ExpressionWork {
         Ok(Self {
             analysis: analysis.clone(),
             runs,
+            absent,
             text: text.to_owned(),
             selection: own_selection(selection, run, analysis).cloned(),
             policy: complex_policy,
@@ -339,6 +309,7 @@ impl ExpressionWork {
                     coordinate_unit: run.coordinate_unit.as_deref(),
                 })
                 .collect(),
+            absent: self.absent.clone(),
         };
         let reading = Reading {
             analysis: &self.analysis,

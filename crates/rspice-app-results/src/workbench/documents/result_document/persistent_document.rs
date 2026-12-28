@@ -406,7 +406,8 @@ fn latest_successful_authored_analysis(
     run: &SimulationRun,
     authored_analysis_id: AnalysisInstanceId,
 ) -> Option<&AnalysisResult> {
-    run.find_analysis_by_source_instance(authored_analysis_id)
+    run.analyses_by_authored_instance(authored_analysis_id)
+        .next_back()
         .filter(|analysis| analysis.success)
 }
 
