@@ -13,8 +13,9 @@ use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use rspice_results::bode::retained::{self, AcBodeSummary, bode_responses, response_signal};
 use rspice_results::nyquist::{LOOP_GAIN_DECIBELS_TRACE, LOOP_PHASE_TRACE};
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
+use rspice_results::waveform::Fetched;
 use rspice_results_ui::bode::inspector::{
-    self, BodeInspector, BodeResponse, Conversion, NoiseSpectrumModel, ResponseKind,
+    self, BodeInspector, BodeResponse, Conversion, Family, NoiseSpectrumModel, ResponseKind,
 };
 use rspice_results_ui::bode::margins::{self, MarginMarks};
 
@@ -116,6 +117,10 @@ enum NoMargins {
     /// read off them are not measurements. The engine's own reason travels
     /// with the refusal when it gave one.
     AnalysisFailed(Option<String>),
+    /// The samples of the response are still being read.
+    Reading,
+    /// They could not be read, and why.
+    Unread(String),
 }
 
 fn build_model(state: &mut ResultsParts<'_>) -> Result<BodeModel, NoMargins> {
@@ -348,13 +353,18 @@ fn resolve_model(
         }
         _ => {
             super::frame_work::note(super::frame_work::DatasetWalk::BodeMargins);
-            let summary = retained::ac_bode_summary_for_analysis(
+            let summary = match retained::fetch_ac_bode_summary(
                 analysis_type,
                 &analysis.waveforms,
                 shape.analysis_index,
                 prefer,
             )
-            .ok_or(NoMargins::NoResponse)?;
+            .ok_or(NoMargins::NoResponse)?
+            {
+                Fetched::Ready(summary) => summary,
+                Fetched::Pending => return Err(NoMargins::Reading),
+                Fetched::Refused(reason) => return Err(NoMargins::Unread(reason)),
+            };
             BodeDerived {
                 version,
                 analysis_index: shape.analysis_index,
@@ -590,6 +600,16 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
         .ok()
         .filter(|model| model.kind != ResponseKind::LoopGain)
         .and_then(|model| family_responses(ui, state.results_reads(), model));
+    let family = match &family {
+        None => Family::None,
+        Some(None) => Family::Reading,
+        Some(Some(family)) => Family::Read(inspector::MemberFamily {
+            quantities: family.quantities.as_deref(),
+            noun: family.noun,
+            members: &family.members,
+            unread: family.unread.as_deref(),
+        }),
+    };
     let inspector = match &model {
         Ok(model) => BodeInspector::Response(Box::new(BodeResponse {
             metrics: model.margins.metrics,
@@ -597,16 +617,12 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
             signal: &model.signal,
             kind: model.kind,
             candidates: &model.candidates,
-            family: family
-                .as_deref()
-                .map(|(quantities, noun, members)| inspector::MemberFamily {
-                    quantities: quantities.as_deref(),
-                    noun,
-                    members: members.as_slice(),
-                }),
+            family,
         })),
         Err(NoMargins::NoResponse) => BodeInspector::NoResponse,
         Err(NoMargins::AnalysisFailed(reason)) => BodeInspector::AnalysisFailed(reason.as_deref()),
+        Err(NoMargins::Reading) => BodeInspector::Reading,
+        Err(NoMargins::Unread(reason)) => BodeInspector::Unread(reason),
     };
     let picked = inspector::right_panel(ui, inspector, &quantity_policy, digits);
     if let (Some(index), Ok(model)) = (picked, &model)
@@ -616,19 +632,36 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     }
 }
 
-/// A family as the card's table reads it: the quantities its members
-/// step, what one member is called, and each member's figures.
-type FamilyResponses = (Option<String>, &'static str, Vec<inspector::MemberResponse>);
+/// A family as the card's table reads it.
+struct FamilyResponses {
+    /// The quantities its members step.
+    quantities: Option<String>,
+    /// What one member is called.
+    noun: &'static str,
+    /// The figures of every member that has the response.
+    members: Vec<inspector::MemberResponse>,
+    /// Why the samples of one could not be read.
+    unread: Option<String>,
+}
+
+/// The members of a family read so far, by their place in it: a member's
+/// figures, none where it has no such response, or why it could not be read.
+type MembersRead = std::collections::HashMap<usize, Result<Option<BodeFigures>, String>>;
+
+/// One member's figures, and its peak gain for a conversion.
+type BodeFigures = (rspice_results::bode::AcBodeMetrics, Option<f64>);
 
 /// The measured response of every member of the family the card's
 /// analysis is one of, each read off its own sweep, kept with the window
 /// until the run history's samples or the measured response change. None
-/// for an analysis drawn on its own.
+/// for an analysis drawn on its own, and none within it while the samples
+/// of a member are still being read: each is measured as they arrive and
+/// needs them no more, however few the reader holds at once.
 fn family_responses(
     ui: &Ui,
     state: ResultsReads<'_>,
     model: &BodeModel,
-) -> Option<std::sync::Arc<FamilyResponses>> {
+) -> Option<Option<std::sync::Arc<FamilyResponses>>> {
     let run = state.model.simulation.active_run()?;
     let family = rspice_results_ui::waves::family_of(&run.analyses, model.margins.analysis_index)?;
     let key = egui::Id::new((
@@ -643,40 +676,77 @@ fn family_responses(
             .collect::<Vec<_>>(),
     ));
     if let Some(held) = ui.data(|data| data.get_temp(key)) {
-        return Some(held);
+        return Some(Some(held));
+    }
+    let under_way = key.with("read so far");
+    let mut read = ui
+        .data(|data| data.get_temp::<std::sync::Arc<MembersRead>>(under_way))
+        .unwrap_or_default();
+    let mut pending = false;
+    for (place, &(index, _)) in family.members.iter().enumerate() {
+        if read.contains_key(&place) {
+            continue;
+        }
+        let measured = run
+            .analyses
+            .get(index)
+            .filter(|analysis| analysis.success)
+            .and_then(|analysis| {
+                let kind = analysis.analysis_type;
+                retained::fetch_ac_bode_summary(
+                    kind,
+                    &analysis.waveforms,
+                    index,
+                    |waveform: &RetainedTrace| {
+                        response_signal(kind, &waveform.name).as_deref()
+                            == Some(model.signal.as_str())
+                    },
+                )
+            });
+        let figures = match measured {
+            None => Ok(None),
+            Some(Fetched::Ready(summary)) => {
+                let peak_db = matches!(model.kind, ResponseKind::Conversion(_))
+                    .then(|| conversion_of(&summary).peak.map(|(decibels, _)| decibels))
+                    .flatten();
+                Ok(Some((summary.metrics, peak_db)))
+            }
+            Some(Fetched::Refused(reason)) => Err(reason),
+            Some(Fetched::Pending) => {
+                pending = true;
+                continue;
+            }
+        };
+        std::sync::Arc::make_mut(&mut read).insert(place, figures);
+    }
+    if pending {
+        ui.data_mut(|data| data.insert_temp(under_way, read));
+        return Some(None);
     }
     let (quantities, names) = family.by_value();
-    let members = family
-        .members
-        .iter()
-        .zip(names)
-        .filter_map(|(&(index, _), name)| {
-            let analysis = run.analyses.get(index)?;
-            if !analysis.success {
-                return None;
-            }
-            let kind = analysis.analysis_type;
-            let summary = retained::ac_bode_summary_for_analysis(
-                kind,
-                &analysis.waveforms,
-                index,
-                |waveform: &RetainedTrace| {
-                    response_signal(kind, &waveform.name).as_deref() == Some(model.signal.as_str())
-                },
-            )?;
-            let peak_db = matches!(model.kind, ResponseKind::Conversion(_))
-                .then(|| conversion_of(&summary).peak.map(|(decibels, _)| decibels))
-                .flatten();
+    let members = names
+        .into_iter()
+        .enumerate()
+        .filter_map(|(place, name)| {
+            let (metrics, peak_db) = (*read.get(&place)?.as_ref().ok()?)?;
             Some(inspector::MemberResponse {
                 name,
-                metrics: summary.metrics,
+                metrics,
                 peak_db,
             })
         })
         .collect();
-    let held = std::sync::Arc::new((quantities, family.noun(), members));
-    ui.data_mut(|data| data.insert_temp(key, std::sync::Arc::clone(&held)));
-    Some(held)
+    let held = std::sync::Arc::new(FamilyResponses {
+        quantities,
+        noun: family.noun(),
+        members,
+        unread: read.values().find_map(|read| read.as_ref().err().cloned()),
+    });
+    ui.data_mut(|data| {
+        data.remove::<std::sync::Arc<MembersRead>>(under_way);
+        data.insert_temp(key, std::sync::Arc::clone(&held));
+    });
+    Some(Some(held))
 }
 
 pub(super) fn noise_spectrum_right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
@@ -755,6 +825,7 @@ mod tests {
     use crate::state::{
         AnalysisResult, AnalysisResultProvenance, AnalysisType, RetainedTrace, SimulationRun,
     };
+    use crate::workbench::documents::result_document::test_fixtures::stored_transient;
     use rspice_ui_kit::raster::HeadlessContext as _;
 
     /// How many traces the selected ordinary-noise spectrum draws. The card
@@ -994,6 +1065,13 @@ mod tests {
 
     /// Every text the shown run's Bode card paints.
     fn painted_card(state: &mut ResultsTestHost) -> Vec<String> {
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        painted_card_in(&ctx, state)
+    }
+
+    /// [`painted_card`], a further frame of the window `ctx`.
+    fn painted_card_in(ctx: &egui::Context, state: &mut ResultsTestHost) -> Vec<String> {
         fn collect(shape: &egui::Shape, text: &mut Vec<String>) {
             match shape {
                 egui::Shape::Text(value) => text.push(value.galley.text().to_owned()),
@@ -1001,8 +1079,6 @@ mod tests {
                 _ => {}
             }
         }
-        let ctx = egui::Context::default();
-        crate::ui::Theme::default().apply(&ctx);
         let output = ctx.run_headless(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -1021,6 +1097,89 @@ mod tests {
             collect(&shape.shape, &mut text);
         }
         text
+    }
+
+    /// Reads only the columns of up to so many rows, the rest still on
+    /// their way.
+    struct UpTo(std::sync::atomic::AtomicUsize);
+
+    impl rspice_results::waveform::ReadService for UpTo {
+        fn request(
+            &self,
+            _run: u64,
+            values: &rspice_results::waveform::WaveformValues,
+            x: &rspice_results::waveform::WaveformValues,
+            read: rspice_results::waveform::Read,
+        ) -> Option<rspice_results::waveform::ReadValue> {
+            (values.len() <= self.0.load(std::sync::atomic::Ordering::SeqCst))
+                .then(|| rspice_results::waveform::perform(values, x, read))
+        }
+    }
+
+    /// The card says its samples are being read until they are, and lists a
+    /// row for every member of a family once the last has arrived, with
+    /// nothing else changed; until then it states no member's figures as the
+    /// family's.
+    #[test]
+    fn a_familys_table_waits_for_every_member_to_be_read() {
+        use rspice_results::provenance::{
+            AnalysisResultFamilyMember, AnalysisResultStepCoordinate,
+        };
+        static READER: UpTo = UpTo(std::sync::atomic::AtomicUsize::new(0));
+        rspice_results::waveform::never_wait_for_reads_here();
+        let authored = AnalysisInstanceId::new();
+        let mut run = SimulationRun::new(1);
+        // Three members of 11, 12 and 13 points, of 20, 26 and 29.5 dB.
+        for index in 0..3 {
+            let axis: Vec<f64> = (0..11 + index).map(|i| 10f64.powi(i as i32)).collect();
+            let gain = 10.0 * (index as f64 + 1.0);
+            let magnitude = axis.iter().map(|f| gain / (1.0 + f / 1.0e6)).collect();
+            let (mut stored, _) =
+                stored_transient(axis, vec![("|V(out)|".to_owned(), magnitude)], None);
+            stored.id = index as u64 + 1;
+            stored.analysis_type = AnalysisType::Ac;
+            let point = AnalysisResultFamilyMember::StepPoint {
+                index,
+                coordinate: vec![AnalysisResultStepCoordinate {
+                    name: "rload".to_owned(),
+                    value: (index + 1) as f64,
+                    unit: String::new(),
+                }],
+            };
+            let provenance = AnalysisResultProvenance::new(
+                authored,
+                ObjectRevision::INITIAL,
+                ContentDigest::from_bytes([7; 32]),
+                Vec::new(),
+            )
+            .and_then(|provenance| provenance.with_family_member(Some(point)))
+            .expect("a step's provenance");
+            run.add_analysis(stored.with_provenance(provenance));
+        }
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![run].into();
+        assert!(state.model.simulation.select_run(0));
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        let mut card = |rows: usize| {
+            READER.0.store(rows, std::sync::atomic::Ordering::SeqCst);
+            rspice_results::waveform::read_through(&READER, || painted_card_in(&ctx, &mut state))
+        };
+        let says = |text: &[String], words: &str| text.iter().any(|label| label.contains(words));
+
+        let text = card(0);
+        assert!(
+            says(&text, "samples of this response are still"),
+            "{text:?}"
+        );
+        let text = card(12);
+        assert!(says(&text, "samples of the family are still"), "{text:?}");
+        assert!(!says(&text, "20.00") && !says(&text, "26.02"), "{text:?}");
+        let text = card(13);
+        for gain in ["20.00", "26.02", "29.54"] {
+            assert!(says(&text, gain), "{gain}: {text:?}");
+        }
+        assert!(!says(&text, "still being read"), "{text:?}");
     }
 
     /// The shown run holding `kind`'s response `|V(out)|`, swept over
@@ -1252,7 +1411,7 @@ mod tests {
             Err(NoMargins::AnalysisFailed(reason)) => {
                 assert_eq!(reason.as_deref(), Some("AC analysis did not converge"));
             }
-            Err(NoMargins::NoResponse) => panic!("the response exists; only its solve failed"),
+            Err(other) => panic!("the response exists; only its solve failed: {other:?}"),
             Ok(_) => panic!("a diverged AC run must not produce margins"),
         }
     }

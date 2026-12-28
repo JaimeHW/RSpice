@@ -19,6 +19,11 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 pub enum BodeInspector<'a> {
     Response(Box<BodeResponse<'a>>),
     NoResponse,
+    /// The samples of the response measured are on their way from the
+    /// results store.
+    Reading,
+    /// They could not be read, and why.
+    Unread(&'a str),
     AnalysisFailed(Option<&'a str>),
     Qpac(Option<&'a QpacAnalysisResult>),
     Qpxf(Option<&'a QpxfAnalysisResult>),
@@ -50,7 +55,17 @@ pub struct BodeResponse<'a> {
     pub candidates: &'a [String],
     /// Every member's response, when the analysis is one of a family, a
     /// row each.
-    pub family: Option<MemberFamily<'a>>,
+    pub family: Family<'a>,
+}
+
+/// The family a measured response is one of.
+#[derive(Debug, Clone, Copy)]
+pub enum Family<'a> {
+    /// The analysis stands on its own.
+    None,
+    /// The samples of some of its members are still being read.
+    Reading,
+    Read(MemberFamily<'a>),
 }
 
 /// What a measured response is, which decides what its card reads.
@@ -114,6 +129,8 @@ pub struct MemberFamily<'a> {
     pub noun: &'a str,
     /// Each member's figures, in family order.
     pub members: &'a [MemberResponse],
+    /// Why a member's samples could not be read, when it has no row for it.
+    pub unread: Option<&'a str>,
 }
 
 /// One member of a family's responses, as the card's table reads it.
@@ -260,6 +277,22 @@ pub fn right_panel(
             crate::presentation::panel_note(ui, "No AC response in this run.");
             None
         }
+        BodeInspector::Reading => {
+            section_header(ui, "Response", None);
+            crate::presentation::panel_note(
+                ui,
+                "The samples of this response are still being read.",
+            );
+            None
+        }
+        BodeInspector::Unread(reason) => {
+            section_header(ui, "Response", None);
+            crate::presentation::panel_note(
+                ui,
+                &format!("This response could not be read: {reason}."),
+            );
+            None
+        }
         // A bandwidth and a margin are read across frequency, which this
         // sweep holds still.
         BodeInspector::SweptVariable {
@@ -327,8 +360,11 @@ fn response_card(
     }
     // A family's figures are a row per member under the response they
     // measure, not the first member's alone.
-    let family = family.filter(|family| !loop_gain && family.members.len() > 1);
-    if family.is_some() {
+    let family = match family {
+        Family::Read(family) if loop_gain || family.members.len() < 2 => Family::None,
+        family => family,
+    };
+    if !matches!(family, Family::None) {
         rows.truncate(usize::from(candidates.len() <= 1));
     }
     let shown: Vec<(&str, String, bool)> = rows
@@ -336,8 +372,22 @@ fn response_card(
         .map(|(label, value, strong)| (label.as_ref(), value.clone(), *strong))
         .collect();
     crate::presentation::stat_table(ui, &shown);
-    if let Some(family) = family {
-        member_table(ui, family, kind, quantity_policy, significant_digits);
+    match family {
+        Family::None => {}
+        Family::Reading => {
+            crate::presentation::panel_note(ui, "The samples of the family are still being read.")
+        }
+        Family::Read(family) => {
+            member_table(ui, family, kind, quantity_policy, significant_digits);
+            if let Some(reason) = family.unread {
+                crate::presentation::panel_note(
+                    ui,
+                    &format!(
+                        "Members are missing, because their samples could not be read: {reason}."
+                    ),
+                );
+            }
+        }
     }
 
     match kind {
@@ -414,6 +464,7 @@ fn member_table(
         quantities,
         noun,
         members,
+        ..
     } = family;
     // `4.121 kHz`: the figure in primary text, its unit muted.
     let reading = |words: String, sort: f64| {
@@ -1015,7 +1066,7 @@ mod tests {
                         signal: "V(out)",
                         kind,
                         candidates: &[],
-                        family: None,
+                        family: Family::None,
                     })),
                     &policy,
                     4,
@@ -1346,6 +1397,7 @@ mod tests {
             })
             .collect();
         let trials = MemberFamily {
+            unread: None,
             quantities: None,
             noun: "Trial",
             members: &trials,
@@ -1379,6 +1431,7 @@ mod tests {
             })
             .collect();
         let amplifier = MemberFamily {
+            unread: None,
             quantities: None,
             noun: "Trial",
             members: &amplifier,
@@ -1418,6 +1471,7 @@ mod tests {
         })
         .collect();
         let loads = MemberFamily {
+            unread: None,
             quantities: Some("rl"),
             noun: "Point",
             members: &loads,
@@ -1476,6 +1530,7 @@ mod tests {
             })
             .collect();
         let sweep = MemberFamily {
+            unread: None,
             quantities: Some("temp, rload"),
             noun: "Point",
             members: &points,

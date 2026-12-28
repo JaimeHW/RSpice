@@ -3,7 +3,7 @@
 use super::{AcBodeMetrics, metrics_from_curves};
 use crate::analysis_type::AnalysisType;
 use crate::nyquist::{LOOP_GAIN_DECIBELS_TRACE, LOOP_PHASE_TRACE};
-use crate::waveform::{RetainedWaveform, SharedWaveformValues};
+use crate::waveform::{Fetched, RetainedWaveform, SharedWaveformValues};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcBodeSummary {
@@ -134,18 +134,31 @@ pub fn ac_bode_shape_for_analysis<W: AsRef<RetainedWaveform>>(
     })
 }
 
-/// Project the retained response and derive its exact frequency-domain metrics.
-///
-/// Margins and bandwidth are searched over the whole sweep at once, so a stored sweep is asked
-/// of the reader service whole ([`crate::waveform::WaveformValues::fetch_whole_or_wait`]): on
-/// the thread that draws the window `None` while it is being read, as a later frame has it; and
-/// `None` for a sweep larger than the loaded-results budget.
+/// [`fetch_ac_bode_summary`], for one with every sample at hand: `None` too while they are being
+/// read, and when they cannot be.
 pub fn ac_bode_summary_for_analysis<W: AsRef<RetainedWaveform>>(
     analysis_type: AnalysisType,
     waveforms: &[W],
     analysis_index: usize,
     prefer_magnitude: impl Fn(&W) -> bool,
 ) -> Option<AcBodeSummary> {
+    fetch_ac_bode_summary(analysis_type, waveforms, analysis_index, prefer_magnitude)?.ready()
+}
+
+/// Project the retained response and derive its exact frequency-domain metrics.
+///
+/// `None` for an analysis that holds no such response.
+///
+/// Margins and bandwidth are searched over the whole sweep at once, so a stored sweep is asked
+/// of the reader service whole ([`crate::waveform::WaveformValues::fetch_whole_or_wait`]): on
+/// the thread that draws the window it is pending while it is being read, as a later frame has
+/// it; and it is refused when its samples cannot be read.
+pub fn fetch_ac_bode_summary<W: AsRef<RetainedWaveform>>(
+    analysis_type: AnalysisType,
+    waveforms: &[W],
+    analysis_index: usize,
+    prefer_magnitude: impl Fn(&W) -> bool,
+) -> Option<Fetched<AcBodeSummary>> {
     // A translated multi-tone transfer is not a scalar feedback loop.
     // Its signed offset axis does not support ordinary AC bandwidth/margin claims.
     if matches!(analysis_type, AnalysisType::Qpac | AnalysisType::Qpxf) {
@@ -163,11 +176,19 @@ pub fn ac_bode_summary_for_analysis<W: AsRef<RetainedWaveform>>(
     let phase_deg = phase_index
         .and_then(|index| waveforms.get(index))
         .map(|waveform| waveform.as_ref().y.clone());
-    let frequency_samples = frequency.fetch_whole_or_wait().ready()?;
-    let magnitude = mag.y.fetch_whole_or_wait().ready()?;
-    let phase_samples = match &phase_deg {
-        Some(phase) => Some(phase.fetch_whole_or_wait().ready()?),
-        None => None,
+    let whole = SharedWaveformValues::fetch_whole_or_wait;
+    let samples = (
+        whole(&frequency),
+        whole(&mag.y),
+        phase_deg.as_ref().map(whole),
+    );
+    let (frequency_samples, magnitude, phase_samples) = match samples {
+        (Fetched::Ready(x), Fetched::Ready(y), None) => (x, y, None),
+        (Fetched::Ready(x), Fetched::Ready(y), Some(Fetched::Ready(phase))) => (x, y, Some(phase)),
+        (Fetched::Refused(reason), _, _)
+        | (_, Fetched::Refused(reason), _)
+        | (_, _, Some(Fetched::Refused(reason))) => return Some(Fetched::Refused(reason)),
+        _ => return Some(Fetched::Pending),
     };
     // STB retains decibels; every other response retains linear magnitude, converted from the
     // samples the reader holds.
@@ -181,7 +202,7 @@ pub fn ac_bode_summary_for_analysis<W: AsRef<RetainedWaveform>>(
     };
     let metrics = metrics_from_curves(&frequency_samples, &gain_samples, phase_samples.as_deref());
 
-    Some(AcBodeSummary {
+    Some(Fetched::Ready(AcBodeSummary {
         signal,
         frequency,
         gain_db,
@@ -190,7 +211,7 @@ pub fn ac_bode_summary_for_analysis<W: AsRef<RetainedWaveform>>(
         analysis_index,
         mag_index,
         phase_index,
-    })
+    }))
 }
 
 fn select_magnitude_trace<W: AsRef<RetainedWaveform>>(
