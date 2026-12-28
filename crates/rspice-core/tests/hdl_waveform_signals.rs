@@ -465,6 +465,74 @@ fn sorted(names: impl IntoIterator<Item = String>) -> Vec<String> {
 }
 
 #[test]
+fn esave_projects_atomic_record_fields_and_preserves_source_and_bus_bounds() {
+    let design = r#"`timescale 1ns/1ps
+`begin_keywords "1800-2017"
+module bench;
+  typedef struct {real voltage, resistance; logic signed [1:3] tag; bit active;} source_t;
+  nettype source_t link_t;
+  source_t driver;
+  link_t node;
+  assign node=driver;
+  initial begin
+    driver='{1.2,100.0,3'b1xz,1'b1};
+    #5 driver='{1.4,200.0,3'b010,1'b0};
+  end
+endmodule
+`end_keywords
+"#;
+    let run = |save: &str| {
+        run_design(
+            "record_fields",
+            design,
+            "bench",
+            "X1 bench\nV1 p 0 1\nR1 p 0 1k",
+            save,
+        )
+    };
+    let all = run(".esave x1.node").unwrap();
+    let v = real(&all, "x1.node.voltage");
+    assert_eq!(v, [(0.0, 1.2), (5e-9, 1.4)]);
+    assert_eq!(
+        real(&all, "x1.node.resistance"),
+        [(0.0, 100.0), (5e-9, 200.0)]
+    );
+    assert_eq!(
+        logic(&all, "x1.node.active"),
+        [(0.0, DigitalState::One), (5e-9, DigitalState::Zero)]
+    );
+    assert_eq!(
+        traced(&all),
+        [
+            "x1.node.active",
+            "x1.node.tag[1]",
+            "x1.node.tag[2]",
+            "x1.node.tag[3]"
+        ]
+    );
+    assert_eq!(logic(&all, "x1.node.tag[2]")[0].1, DigitalState::Unknown);
+    assert_eq!(logic(&all, "x1.node.tag[3]")[0].1, DigitalState::HighZ);
+    let bus = &all.digital_buses[0];
+    assert_eq!((bus.msb, bus.lsb), (1, 3));
+    assert_eq!(bus.coding, rspice_core::xspice::WordCoding::TwosComplement);
+    for name in [
+        "x1.node.voltage",
+        "x1.node.resistance",
+        "x1.node.active",
+        "x1.node.tag",
+    ] {
+        let origin = source(&all, name);
+        assert_eq!(origin.identifier, "node");
+        assert_eq!(drivers(origin), ["Assign design.v:8"]);
+    }
+    let one = run(".esave x1.node.voltage").unwrap();
+    assert_eq!(real(&one, "x1.node.voltage"), v);
+    assert_eq!(one.real_traces.len(), 1);
+    assert!(one.digital_traces.is_empty());
+    assert!(run(".esave x1.node[0]").is_err());
+}
+
+#[test]
 fn esave_all_keeps_authored_unusual_names_and_hides_generated_storage() {
     let result = run_design(
         "authored_signals",

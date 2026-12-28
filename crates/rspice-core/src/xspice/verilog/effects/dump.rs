@@ -698,6 +698,8 @@ pub(crate) struct TracedVariable {
     pub signal: DigitalSignalId,
     pub real: bool,
     pub slot: usize,
+    /// Field offset and width within a record. All fields read the same snapshot.
+    pub member: Option<(u32, u32)>,
 }
 
 /// The HDL variables a run publishes as traces, observed as the dump
@@ -717,6 +719,8 @@ pub(crate) struct TracedVariables {
     vars: Arc<[TracedVariable]>,
     /// Signal to the variable publishing it, for the change hook.
     by_signal: Arc<BTreeMap<u32, usize>>,
+    /// Multiple projections or aliases of one signal share the dirty notification.
+    previous: Option<Arc<[Option<usize>]>>,
     /// Variables changed in this step.
     dirty: BTreeSet<usize>,
     journal: Vec<EventTracePoint>,
@@ -741,13 +745,16 @@ impl TracedVariables {
     }
 
     pub(crate) fn new(vars: Vec<TracedVariable>) -> Self {
+        let mut by_signal = BTreeMap::new();
+        let mut previous = None;
+        for (index, var) in vars.iter().enumerate() {
+            if let Some(other) = by_signal.insert(var.signal.index(), index) {
+                previous.get_or_insert_with(|| vec![None; vars.len()])[index] = Some(other);
+            }
+        }
         Self {
-            by_signal: Arc::new(
-                vars.iter()
-                    .enumerate()
-                    .map(|(index, var)| (var.signal.index(), index))
-                    .collect(),
-            ),
+            by_signal: Arc::new(by_signal),
+            previous: previous.map(Into::into),
             vars: vars.into(),
             dirty: BTreeSet::new(),
             journal: Vec::new(),
@@ -760,6 +767,7 @@ impl TracedVariables {
         Self {
             vars: Arc::clone(&self.vars),
             by_signal: Arc::clone(&self.by_signal),
+            previous: self.previous.clone(),
             dirty: BTreeSet::new(),
             journal: Vec::new(),
         }
@@ -782,8 +790,10 @@ impl TracedVariables {
 
     /// A signal changed value.
     pub(crate) fn note_change(&mut self, signal: DigitalSignalId) {
-        if let Some(index) = self.by_signal.get(&signal.index()) {
-            self.dirty.insert(*index);
+        let mut next = self.by_signal.get(&signal.index()).copied();
+        while let Some(index) = next {
+            self.dirty.insert(index);
+            next = self.previous.as_ref().and_then(|links| links[index]);
         }
     }
 
@@ -834,7 +844,7 @@ fn publish(
     time: f64,
     points: &mut Vec<EventTracePoint>,
 ) {
-    if var.real {
+    if var.real && var.member.is_none() {
         if let Some(value) = store.read_real_signal(var.signal) {
             points.push(EventTracePoint {
                 time,
@@ -844,10 +854,25 @@ fn publish(
         }
         return;
     }
-    let Some(value) = store.read_signal(var.signal) else {
+    let Some(value) = store.value(var.signal) else {
         return;
     };
-    for (offset, bit) in value.bits_msb_first().iter().enumerate() {
+    let (start, width) = var.member.unwrap_or((0, value.width()));
+    if var.real {
+        use rspice_veriloga::canonical_ir::digital_value::part_select;
+        let low = i64::from(start);
+        let Some(bits) = part_select(value, low + 63, low).to_u64() else {
+            return;
+        };
+        points.push(EventTracePoint {
+            time,
+            node: var.slot,
+            value: EventValue::Real(f64::from_bits(bits)),
+        });
+        return;
+    }
+    for (offset, index) in (start..start + width).rev().enumerate() {
+        let bit = value.bit(index);
         let value = match bit {
             FourStateBit::Zero => DigitalValue::zero(),
             FourStateBit::One => DigitalValue::one(),

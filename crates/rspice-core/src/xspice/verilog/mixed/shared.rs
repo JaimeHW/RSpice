@@ -1092,6 +1092,24 @@ impl MixedDigitalCoordinator {
     /// Publish HDL variables as traces: each one an instance's own signal,
     /// named by the instance's place among the enrolled hosts, with whether
     /// it is a real and the slot its first value goes to.
+    pub(crate) fn trace_hdl_variables(&mut self, vars: &[(usize, &super::HdlVariable, usize)]) {
+        let vars = vars
+            .iter()
+            .map(
+                |&(host, var, slot)| super::super::effects::dump::TracedVariable {
+                    signal: self.maps[host].signals[usize::from(var.signal)],
+                    real: var.real,
+                    slot,
+                    member: var
+                        .member_offset
+                        .map(|offset| (offset, if var.real { 64 } else { var.slots() as u32 })),
+                },
+            )
+            .collect();
+        self.lookahead.forget();
+        self.digital.make_mut().trace_variables(vars);
+    }
+
     #[doc(hidden)]
     pub fn trace_variables(&mut self, vars: &[(usize, DigitalSignalId, bool, usize)]) {
         let vars = vars
@@ -1101,6 +1119,7 @@ impl MixedDigitalCoordinator {
                     signal: self.maps[host].signals[usize::from(signal)],
                     real,
                     slot,
+                    member: None,
                 },
             )
             .collect();

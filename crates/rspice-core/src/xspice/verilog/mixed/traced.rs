@@ -20,6 +20,7 @@ use rspice_veriloga::canonical_ir::digital::{
 use rspice_veriloga::canonical_ir::ids::DigitalSignalId;
 
 use super::MixedSignalHost;
+use rspice_veriloga_runtime::packed_word::{PackedField, PackedKind, PackedWordLayout};
 
 /// One HDL net or variable, as its instance declared it.
 #[derive(Debug, Clone, PartialEq)]
@@ -140,10 +141,43 @@ pub struct HdlVariable {
     pub range: Option<(i64, i64)>,
     pub coding: crate::xspice::WordCoding,
     /// Declared packed fields and enum encodings over the original member bits.
-    pub layout: Option<std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>>,
+    pub layout: Option<std::sync::Arc<PackedWordLayout>>,
+    /// LSB of a projected member in the single atomic record value.
+    pub(crate) member_offset: Option<u32>,
 }
 
 impl HdlVariable {
+    fn record(&self) -> Option<&PackedWordLayout> {
+        self.layout
+            .as_deref()
+            .filter(|l| matches!(l.kind, PackedKind::Record(_)))
+    }
+
+    fn member(&self, field: &PackedField) -> Self {
+        use crate::xspice::WordCoding;
+        Self {
+            signal: self.signal,
+            identifier: format!("{}.{}", self.identifier, field.name),
+            real: field.kind == PackedKind::Real,
+            range: field.range,
+            coding: if field.signed {
+                WordCoding::TwosComplement
+            } else {
+                WordCoding::Unsigned
+            },
+            layout: None,
+            member_offset: Some(field.offset),
+        }
+    }
+
+    pub(crate) fn append_to(self, variables: &mut Vec<Self>) {
+        if let Some(layout) = self.record() {
+            variables.extend(layout.fields.iter().map(|field| self.member(field)));
+        } else {
+            variables.push(self);
+        }
+    }
+
     /// How many trace slots it publishes: one per bit, or one real.
     #[doc(hidden)]
     pub fn slots(&self) -> usize {
@@ -188,7 +222,7 @@ impl MixedSignalHost {
         self.try_hdl_variable(identifier).ok().flatten()
     }
 
-    pub(crate) fn try_hdl_variable(&self, identifier: &str) -> Result<Option<HdlVariable>, String> {
+    fn named_hdl_variable(&self, identifier: &str) -> Result<Option<HdlVariable>, String> {
         let plan = self.digital_plan();
         let signals = plan
             .signals
@@ -207,11 +241,32 @@ impl MixedSignalHost {
         {
             return Ok(Some(Self::traced_variable(signal, name.to_owned())));
         }
+        Ok(None)
+    }
+
+    pub(crate) fn try_hdl_variable(&self, identifier: &str) -> Result<Option<HdlVariable>, String> {
+        if let Some(variable) = self.named_hdl_variable(identifier)? {
+            return Ok(Some(variable));
+        }
+        if let Some((parent, member)) = identifier.rsplit_once('.')
+            && let Some(variable) = self.named_hdl_variable(parent)?
+            && let Some(layout) = variable.record()
+            && let Some(field) = crate::xspice::event_trace::event_named(
+                member,
+                layout
+                    .fields
+                    .iter()
+                    .map(|field| (field.name.as_str(), field)),
+            )?
+        {
+            return Ok(Some(variable.member(field)));
+        }
         if let Some((vector, bit)) = identifier
             .strip_suffix(']')
             .and_then(|s| s.rsplit_once('['))
             && let Ok(bit) = bit.trim().parse::<i64>()
             && let Some(variable) = self.try_hdl_variable(vector)?
+            && variable.record().is_none()
             && let Some((msb, lsb)) = variable.range
             && (msb.min(lsb)..=msb.max(lsb)).contains(&bit)
         {
@@ -262,7 +317,11 @@ impl MixedSignalHost {
                 let signal = plan.signals.get(usize::from(alias.signal))?;
                 valued(signal).then(|| Self::traced_variable(signal, alias.name.to_string()))
             });
-        declared.chain(child_ports).collect()
+        let mut variables = Vec::new();
+        for variable in declared.chain(child_ports) {
+            variable.append_to(&mut variables);
+        }
+        variables
     }
 
     /// Whether `scope` names a child instance or block of this instance's
@@ -308,6 +367,7 @@ impl MixedSignalHost {
             range,
             coding: super::BoundaryBus::coding_for(signal),
             layout: signal.sv_layout.clone(),
+            member_offset: None,
         }
     }
 

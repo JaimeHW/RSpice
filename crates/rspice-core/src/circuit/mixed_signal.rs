@@ -1877,7 +1877,9 @@ impl CircuitData {
         let signals = if identifier.is_empty() {
             host.hdl_signals("", depth)
         } else if let Some(variable) = host.try_hdl_variable(identifier)? {
-            vec![variable]
+            let mut variables = Vec::new();
+            variable.append_to(&mut variables);
+            variables
         } else if let Some(scope) = host.try_hdl_scope(identifier)? {
             host.hdl_signals(scope, depth)
         } else {
@@ -2008,11 +2010,7 @@ impl CircuitData {
         variables: &[(usize, &crate::xspice::verilog::HdlVariable, usize)],
     ) {
         if let Some(coordinator) = &mut self.scheduler.mixed_digital_coordinator {
-            let variables: Vec<_> = variables
-                .iter()
-                .map(|(host, variable, slot)| (*host, variable.signal, variable.real, *slot))
-                .collect();
-            coordinator.trace_variables(&variables);
+            coordinator.trace_hdl_variables(variables);
         }
     }
 
