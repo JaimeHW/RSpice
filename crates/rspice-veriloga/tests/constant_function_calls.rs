@@ -25,6 +25,27 @@ fn a_parameter_value_calls_an_analog_function() {
     );
 }
 
+/// A function that branches or loops, and an argument that reads an array
+/// element, give a localparam the value they give a parameter.
+#[test]
+fn a_localparam_calls_a_function_that_branches_and_reads_an_element() {
+    let source = "`include \"disciplines.vams\"\n\
+         module m(a, b); inout a, b; electrical a, b;\n\
+         analog function real pick;\n  input x; real x; integer i;\n  \
+         begin if (x > 2) pick = 7; else for (i = 0; i < 3; i = i + 1) pick = pick + 3; end\n\
+         endfunction\n\
+         parameter real g = 3;\nlocalparam real t[0:1] = '{1, g};\n\
+         localparam real j = pick(t[1]), k = pick(t[0]) + 2 * g;\n\
+         analog begin I(a) <+ j; I(b) <+ k; end\nendmodule\n";
+    let mut device = DeviceFixture::compile(source).device("X", &[1, 2]);
+    device.update_voltages(&[0.0, 0.0]);
+    assert_eq!(device.try_evaluate().unwrap(), [7.0, 15.0]);
+    device.try_set_parameter("g", 1.0).unwrap();
+    device.try_resolve_parameter_defaults().unwrap();
+    device.update_voltages(&[0.0, 0.0]);
+    assert_eq!(device.try_evaluate().unwrap(), [9.0, 11.0]);
+}
+
 #[test]
 fn a_parameter_value_cannot_call_a_function_that_sets_an_output() {
     let error = rspice_veriloga::VerilogACompiler::default()

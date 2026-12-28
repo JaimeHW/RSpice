@@ -42,6 +42,13 @@ pub(super) fn default_array_reads(module: &Module) -> HashSet<SmolStr> {
             Expression::Digital(DigitalExpr::ArraySelect(read)) => {
                 names.insert(read.name.clone());
             }
+            // An array passed whole to a function.
+            Expression::Call(call) => {
+                names.extend(call.args.iter().filter_map(|argument| match argument {
+                    Expression::Identifier(argument) => Some(argument.name.clone()),
+                    _ => None,
+                }));
+            }
             _ => {}
         });
     }
@@ -129,12 +136,42 @@ impl parameter_defaults::LocalDefaults {
                     (&read.name, indices, array)
                 }
                 _ => {
+                    self.expand_call_arrays(value, &mut budget)?;
                     flow_probes::for_child_mut(value, &mut |child| pending.push(child));
                     continue;
                 }
             };
             *value = array.read(name, &indices, span, &mut budget)?;
             pending.push(value);
+        }
+        Ok(())
+    }
+
+    /// List the elements of every parameter array `expression` passes whole
+    /// to a function.
+    pub(super) fn expand_array_arguments(&self, expression: &mut Expression) -> CompileResult<()> {
+        if self.arrays.is_empty() {
+            return Ok(());
+        }
+        let mut budget = parameter_defaults::MAX_EXPANDED_DEFAULT_NODES;
+        let mut pending = vec![expression];
+        while let Some(value) = pending.pop() {
+            self.expand_call_arrays(value, &mut budget)?;
+            flow_probes::for_child_mut(value, &mut |child| pending.push(child));
+        }
+        Ok(())
+    }
+
+    fn expand_call_arrays(&self, value: &mut Expression, budget: &mut usize) -> CompileResult<()> {
+        let Expression::Call(call) = value else {
+            return Ok(());
+        };
+        for argument in &mut call.args {
+            if let Expression::Identifier(identifier) = argument
+                && let Some(array) = self.arrays.get(&identifier.name)
+            {
+                *argument = array.list(&identifier.name, identifier.span, budget)?;
+            }
         }
         Ok(())
     }
@@ -149,6 +186,42 @@ fn array_error(name: &str, detail: &str, span: Span) -> CompileError {
 }
 
 impl ArrayDefault {
+    /// The whole array as an assignment pattern, one level per dimension.
+    fn list(&self, name: &str, span: Span, budget: &mut usize) -> CompileResult<Expression> {
+        let mut nodes = 0usize;
+        let mut level: Vec<_> = (0..self.shape.len())
+            .map(|ordinal| {
+                let slot = self
+                    .shape
+                    .declaration_slot(ordinal)
+                    .expect("checked array ordinal");
+                flow_probes::visit_expression(&self.elements[slot], &mut |_| nodes += 1);
+                self.elements[slot].clone()
+            })
+            .collect();
+        *budget = budget
+            .checked_sub(nodes)
+            .ok_or_else(|| array_error(name, "exceeds the parameter expansion limit", span))?;
+        for axis in self.shape.axes().iter().rev() {
+            level = level
+                .chunks(axis.len())
+                .map(|elements| {
+                    Expression::ArrayLiteral(ArrayLiteralExpr {
+                        elements: elements
+                            .iter()
+                            .cloned()
+                            .map(ArrayLiteralElement::Value)
+                            .collect(),
+                        keys: None,
+                        assignment_pattern: true,
+                        span,
+                    })
+                })
+                .collect();
+        }
+        Ok(level.pop().expect("an array has an element"))
+    }
+
     fn read(
         &self,
         name: &str,

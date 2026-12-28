@@ -289,6 +289,52 @@ fn a_parameter_array_and_parameter_bounds_reach_the_function() {
     );
 }
 
+/// A parameter's value passes a parameter array whole, and an instance's
+/// override of what the array is made of reaches the result.
+#[test]
+fn a_parameter_value_passes_a_parameter_array() {
+    let source = module(
+        &format!(
+            "parameter real g = 3; parameter real c[2:0] = '{{1, 2, g}};\n{POLY}\
+             analog function real corner; input m; real m[0:1][1:2];\n\
+             corner = m[0][2] + 10 * m[1][1]; endfunction\n\
+             localparam real t[0:1][0:1] = '{{'{{1, g}}, '{{4, 5}}}};\n\
+             parameter real k = poly(c, 2); localparam real j = corner(t);"
+        ),
+        "I(p) <+ k; I(q) <+ j;",
+    );
+    let mut device = DeviceFixture::compile(&source).device("X", &[1, 2]);
+    assert_eq!(evaluate(&mut device, [0.0, 0.0]).0, [17.0, 43.0]);
+    device.try_set_parameter("g", 5.0).unwrap();
+    device.try_resolve_parameter_defaults().unwrap();
+    assert_eq!(evaluate(&mut device, [0.0, 0.0]).0, [25.0, 45.0]);
+}
+
+/// An array used as one value inside a function is named as the function
+/// names it.
+#[test]
+fn an_array_used_as_a_single_value_in_a_function_is_named() {
+    for call in ["f(V(p), c)", "$limit(V(p), f, c)"] {
+        for body in ["f = x + c;", "f = x + own;"] {
+            let source = module(
+                &format!(
+                    "real c[0:1]; analog function real f; input x, {}; real x, c[0:1], own[0:1];\n\
+                     {} {body} endfunction",
+                    if call.starts_with('$') { "y, c" } else { "c" },
+                    if call.starts_with('$') { "real y;" } else { "" },
+                ),
+                &format!("c[0] = 1; I(p) <+ {call};"),
+            );
+            let name = if body.contains("own") { "own" } else { "c" };
+            let error = compile_error(&source);
+            assert!(
+                error.contains(&format!("Array '{name}' cannot be used as a single value")),
+                "{call} {body}: {error}"
+            );
+        }
+    }
+}
+
 /// A parameter's value and a `$limit` function stay expressions: the array
 /// is held element by element, also when it is written or read at an index
 /// known only during the run.

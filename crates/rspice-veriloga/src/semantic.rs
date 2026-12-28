@@ -2361,6 +2361,9 @@ impl SemanticAnalyzer {
                 if let Some(default) = packed {
                     localparam.default = Some(default);
                 }
+                if let Some(default) = &mut localparam.default {
+                    local_defaults.expand_array_arguments(default)?;
+                }
                 let localparam = &localparam;
                 if !localparam.dimensions.is_empty() {
                     let local = self.prepare_localparam_array(
@@ -3075,13 +3078,24 @@ impl SemanticAnalyzer {
             // A localparam is a constant expression wherever it is declared,
             // where the constant system functions are legal (IEEE 1364-2005
             // section 17.11); the digital elaboration folds it, and the
-            // prologue computes it for analog code.
-            self.lowering_declaration_constant = true;
-            let expression =
-                self.lower_typed_expression(default, value_type, &mut analyzed, &mut statements);
-            self.lowering_declaration_constant = false;
-            let (expression, expr_type) =
-                self.coerce_storage_assignment(expression?, value_type)?;
+            // prologue computes it for analog code. A function it calls is
+            // inlined, as in a parameter's value: the prologue is one
+            // assignment and runs none of a call's own statements.
+            let expression = match self.default_with_function_calls(default)? {
+                Some(inlined) => self.normalize_integer_expression_in(&inlined, true)?,
+                None => {
+                    self.lowering_declaration_constant = true;
+                    let expression = self.lower_typed_expression(
+                        default,
+                        value_type,
+                        &mut analyzed,
+                        &mut statements,
+                    );
+                    self.lowering_declaration_constant = false;
+                    expression?
+                }
+            };
+            let (expression, expr_type) = self.coerce_storage_assignment(expression, value_type)?;
             // Prologue statements run before the analog block and have no
             // structured counterpart at all: the body starts at the `analog`
             // keyword. They are still stamped, because a site names an
@@ -10028,7 +10042,7 @@ impl SemanticAnalyzer {
                         id.span,
                     )));
                 }
-                if self.is_symbolic_array(&id.name) {
+                if self.is_function_array(&id.name) {
                     return Err(CompileError::Semantic(SemanticError::new(
                         SemanticErrorKind::UnsupportedFeature(format!(
                             "Array '{}' cannot be used as a single value; index one element.",

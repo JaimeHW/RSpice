@@ -254,6 +254,16 @@ impl SemanticAnalyzer {
         self.symbolic_array(name).is_some()
     }
 
+    /// Whether `name`, in the function being inlined, is an array, wherever
+    /// its elements are held.
+    pub(super) fn is_function_array(&self, name: &SmolStr) -> bool {
+        match self.substitution(name) {
+            Some(Expression::Identifier(held)) => self.arrays.contains_key(&held.name),
+            Some(Expression::ArrayLiteral(_)) => self.is_symbolic_array(name),
+            _ => false,
+        }
+    }
+
     /// The type of the array `name` refers to here, in an expression.
     fn array_type_in_expression(&self, name: &str) -> Option<ArrayType> {
         let name = SmolStr::from(name);
