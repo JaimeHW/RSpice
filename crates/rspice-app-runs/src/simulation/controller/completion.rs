@@ -3,6 +3,7 @@
 use super::*;
 use rspice_results::result_presentation::AnalysisPresentationKey;
 use rspice_results_ui::signal_index::SignalIndex;
+use rspice_simulation::runner::PartialRows;
 use std::sync::Arc;
 
 impl SimulationController {
@@ -137,13 +138,13 @@ impl SimulationController {
         state: &impl RunHost,
         error: &SimulationError,
     ) -> Option<Conversion> {
-        let partial = self.runner.take_partial_transient()?;
+        let PartialRows { result, .. } = self.runner.take_partial_transient()?;
         if !self.current_save_policy.retain_failure_diagnostics() {
             return None;
         }
         let stopped = matches!(error, SimulationError::Aborted);
         let message = if stopped {
-            ABORTED_BY_USER.to_owned()
+            STOPPED_BY_USER_MESSAGE.to_owned()
         } else {
             Self::limit_refusal(state, error).unwrap_or_else(|| error.sentence())
         };
@@ -151,8 +152,8 @@ impl SimulationController {
         self.forget_released_segments(state);
         // The run did not reach its stop time for want of storage: it says
         // what ended it.
-        let _ = self.note_results_store(&partial, &label, self.target_run_id());
-        let mut conversion = self.conversion(partial, analysis_type, &label, Some(message));
+        let _ = self.note_results_store(&result, &label, self.target_run_id());
+        let mut conversion = self.conversion(result, analysis_type, &label, Some(message));
         conversion.label = label;
         conversion.stopped = stopped;
         Some(conversion)
@@ -408,7 +409,7 @@ impl SimulationController {
                         let mut analysis = self.partial_failure_analysis(
                             analysis_type,
                             &label,
-                            ABORTED_BY_USER,
+                            STOPPED_BY_USER_MESSAGE,
                             provenance,
                         );
                         forget_figures(&mut analysis);

@@ -44,6 +44,7 @@ use crate::state::{
 use rspice_app_services::workbench::platform::spawn_or_inline;
 use rspice_app_services::workbench::workflows::export_workflow::ExportWorkflowIo;
 use rspice_app_state::workbench::app_state::model::Model;
+use rspice_results::analysis_result::STOPPED_BY_USER_MESSAGE;
 use rspice_simulation::error::SimulationError;
 use rspice_simulation::execution_artifact::ExecutionArtifactEnvelope;
 use rspice_simulation::execution_identity::canonical_analysis_kind;
@@ -411,9 +412,6 @@ fn task_result<'a>(
             .is_some_and(|held| held.source_instance_id() == provenance.source_instance_id())
     })
 }
-
-/// What a partial result says of a task the reader stopped.
-const ABORTED_BY_USER: &str = "Simulation aborted by user";
 
 /// Take the outputs that are one number, and those that could not be had,
 /// from the partial result of a stopped task. A maximum or a delay of the
@@ -1852,7 +1850,7 @@ impl SimulationController {
             if analysis.is_live_partial() {
                 analysis.error_message = Some(
                     if self.stopped_short || terminal == Some(SimulationRunLifecycle::Aborted) {
-                        ABORTED_BY_USER
+                        STOPPED_BY_USER_MESSAGE
                     } else {
                         "Transient ended before its result could be retained"
                     }
@@ -2351,7 +2349,12 @@ impl SimulationController {
         if let Some(converted) = self.partial.take() {
             let (mut analysis, view) = converted.into_kept(provenance.source_instance_id());
             analysis.success = false;
-            analysis.error_message = Some(error.into());
+            // It says already how it ended, and what of it was left out.
+            analysis.error_message.get_or_insert_with(|| error.into());
+            // A browser sends its event traces for the live plot alone.
+            if analysis.result_payload.is_none() {
+                analysis.result_payload = self.live_transient.event_payload(analysis_type);
+            }
             analysis.provenance = Some(provenance);
             self.partial_view = Some(view);
             return analysis;

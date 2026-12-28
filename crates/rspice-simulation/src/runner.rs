@@ -72,6 +72,27 @@ pub(crate) mod study;
 // Simulation Runner
 //=============================================================================
 
+/// What a transient had solved when it was stopped or failed.
+#[derive(Debug, Clone)]
+pub struct PartialRows {
+    /// The rows, from the first its result shows, as the result of a transient that came no
+    /// further.
+    pub result: SimulationResult,
+    /// What it solved past them that its host had no room for.
+    pub left_out: Option<RowsLeftOut>,
+}
+
+/// The rows a transient solved that its host had no room to keep.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowsLeftOut {
+    /// The time of the last row kept, in seconds.
+    pub kept_to_s: f64,
+    /// How many rows came after it.
+    pub rows: u64,
+    /// The time of the last of those, in seconds.
+    pub solved_to_s: f64,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum SimulationRequest {
     Config(Box<AnalysisConfig>),
@@ -156,6 +177,11 @@ pub struct SimulationRunner {
     #[cfg(not(target_arch = "wasm32"))]
     partial_transient: Option<crate::partial_transient::PartialTransientSlot>,
 
+    /// The rows the running transient has sent from its worker, for when it is stopped or fails;
+    /// none for a run that keeps no such rows.
+    #[cfg(target_arch = "wasm32")]
+    streamed_rows: Option<crate::streamed_rows::StreamedRowsSlot>,
+
     /// The files the run's analyses opened for writing, which every engine
     /// its tasks build shares, so a later analysis appends where an earlier
     /// one wrote (LRM 2.4 section 9.5.1.1). A browser task runs on a copy in
@@ -215,6 +241,8 @@ impl SimulationRunner {
             live_segment: Arc::default(),
             #[cfg(not(target_arch = "wasm32"))]
             partial_transient: None,
+            #[cfg(target_arch = "wasm32")]
+            streamed_rows: None,
             hdl_run_files: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             shared_pool: false,
@@ -307,20 +335,22 @@ impl SimulationRunner {
 
     /// Whether a transient started from here on that is stopped or fails leaves the rows it had
     /// for [`Self::take_partial_transient`]. Turned off, one still solving leaves none either. A
-    /// browser run keeps its rows in its worker, and leaves none.
+    /// browser run leaves those its worker sent for the live plot, and none where it sends none.
     pub fn keep_partial_transients(&mut self, keep: bool) {
         #[cfg(not(target_arch = "wasm32"))]
         if keep != self.partial_transient.is_some() {
             self.partial_transient = keep.then(Arc::default);
         }
         #[cfg(target_arch = "wasm32")]
-        let _ = keep;
+        if keep != self.streamed_rows.is_some() {
+            self.streamed_rows = keep.then(|| crate::streamed_rows::slot(0.0));
+        }
     }
 
     /// What the last transient had solved when it was stopped or failed, once: every row it
     /// accepted, with nothing measured over them. `None` for a task that came to its result, one
     /// that is no transient, and one that ended before its first row.
-    pub fn take_partial_transient(&self) -> Option<SimulationResult> {
+    pub fn take_partial_transient(&self) -> Option<PartialRows> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.partial_transient
@@ -328,9 +358,17 @@ impl SimulationRunner {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
                 .take()
+                .map(|result| PartialRows {
+                    result,
+                    left_out: None,
+                })
         }
         #[cfg(target_arch = "wasm32")]
-        None
+        self.streamed_rows
+            .as_ref()?
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
     }
 
     /// Pause the tasks started from here on, a run's, at `guard`'s reserve on the drive their
@@ -365,6 +403,8 @@ impl SimulationRunner {
             self.disk_guard.clone_from(&run.disk_guard);
             self.keep_partial_transients(run.partial_transient.is_some());
         }
+        #[cfg(target_arch = "wasm32")]
+        self.keep_partial_transients(run.streamed_rows.is_some());
         #[cfg(all(not(target_arch = "wasm32"), any(test, feature = "test-support")))]
         self.test_pool.clone_from(&run.test_pool);
         self.hdl_run_files = run.hdl_run_files.clone();
@@ -526,6 +566,7 @@ impl SimulationRunner {
 
         #[cfg(target_arch = "wasm32")]
         {
+            self.streamed_rows = None;
             let _ = self.worker_handle.poll_result();
         }
     }
@@ -708,6 +749,16 @@ impl SimulationRunner {
         if let Some(partial) = &mut self.partial_transient {
             *partial = Arc::default();
         }
+        #[cfg(target_arch = "wasm32")]
+        let streamed_rows = {
+            let start = transient_start(&request);
+            if let Some(rows) = &mut self.streamed_rows {
+                *rows = crate::streamed_rows::slot(start.unwrap_or(0.0));
+            }
+            self.streamed_rows
+                .clone()
+                .filter(|_| start.is_some() && input.stream_transient_samples)
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let live_segment = {
             *self.live_segment.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -741,7 +792,7 @@ impl SimulationRunner {
                 partial_transient: self
                     .partial_transient
                     .as_ref()
-                    .filter(|_| request_is_transient(&request))
+                    .filter(|_| transient_start(&request).is_some())
                     .map(crate::partial_transient::PartialTransient::of),
                 hdl_run_files: Some(self.hdl_run_files.clone()),
                 ..RunStreams::default()
@@ -772,6 +823,7 @@ impl SimulationRunner {
                     progress,
                     abort_flag,
                     transient_samples,
+                    streamed_rows,
                     engine_log: Arc::clone(&self.engine_log),
                     transient_checkpoint: Arc::clone(&self.transient_checkpoint),
                     transient_checkpoint_log: Arc::clone(&self.transient_checkpoint_log),
@@ -988,16 +1040,18 @@ pub(in crate::runner) fn request_asked_for_verbose(request: &SimulationRequest) 
     }
 }
 
-/// Whether `request` is one transient, whose rows are the whole of its result.
-#[cfg(not(target_arch = "wasm32"))]
-fn request_is_transient(request: &SimulationRequest) -> bool {
+/// Where the result of `request` starts, when it is one transient, whose rows are the whole of
+/// its result.
+fn transient_start(request: &SimulationRequest) -> Option<f64> {
     match request {
-        SimulationRequest::Config(config) => {
-            matches!(config.as_ref(), AnalysisConfig::Transient(_))
-        }
-        SimulationRequest::Spec { spec, .. } => {
-            matches!(spec.as_ref(), AnalysisSpec::Transient { .. })
-        }
+        SimulationRequest::Config(config) => match config.as_ref() {
+            AnalysisConfig::Transient(config) => Some(config.start_time),
+            _ => None,
+        },
+        SimulationRequest::Spec { spec, .. } => match spec.as_ref() {
+            AnalysisSpec::Transient { start_time, .. } => Some(*start_time),
+            _ => None,
+        },
     }
 }
 

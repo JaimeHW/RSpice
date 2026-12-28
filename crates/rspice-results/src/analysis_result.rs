@@ -26,6 +26,10 @@ mod validation;
 pub const LIVE_TRANSIENT_PARTIAL_MESSAGE: &str =
     "Transient analysis is running; displayed samples are provisional";
 
+/// What a partial result says of a task the reader stopped. What its
+/// waveforms leave out, if anything, follows as sentences of its own.
+pub const STOPPED_BY_USER_MESSAGE: &str = "Simulation aborted by user";
+
 /// What a run's checks reported beside its results. Like measurements, they
 /// are observations of the run, kept and saved with the analysis they were
 /// reported after.

@@ -130,7 +130,7 @@ const RUN_BYTES_PER_DATA_VALUE: u64 = 24;
 const SHARED_CACHE_SHARE: u64 = 16;
 
 /// The memory a browser tab's run can address: wasm32's 4 GB.
-const BROWSER_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub(crate) const BROWSER_MEMORY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 /// How the reader's own deck is bounded in one field of [`ResourceLimits`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

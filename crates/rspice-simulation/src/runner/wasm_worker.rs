@@ -65,6 +65,7 @@ mod browser {
     use crate::status::{
         EngineAvailability, EngineJitObservation, SimulationProgress, SimulationStatus,
     };
+    use crate::streamed_rows::StreamedRowsSlot;
 
     use crate::transient_checkpoint::{
         CheckpointQueue, validate_worker_request_checkpoint_lengths,
@@ -81,6 +82,9 @@ mod browser {
         active_request_id: Option<u64>,
         active_progress: Option<Arc<Mutex<SimulationProgress>>>,
         active_transient_samples: Option<Arc<Mutex<LiveTransientQueue>>>,
+        /// Where every row the running transient sends is kept, in case it is
+        /// stopped or fails.
+        active_streamed_rows: Option<StreamedRowsSlot>,
         /// The Console log of the run this worker is executing.
         ///
         /// Held here rather than sent to the worker: the queue lives in this
@@ -185,6 +189,7 @@ mod browser {
                 state.active_request_id = None;
                 state.active_progress = None;
                 state.active_transient_samples = None;
+                state.active_streamed_rows = None;
                 state.active_engine_log = None;
                 state.active_transient_checkpoint = None;
             }
@@ -203,6 +208,7 @@ mod browser {
             state.active_request_id = None;
             state.active_progress = None;
             state.active_transient_samples = None;
+            state.active_streamed_rows = None;
             state.active_engine_log = None;
             state.active_transient_checkpoint = None;
             state.pending_result = Some(Err(SimulationError::Aborted));
@@ -334,6 +340,7 @@ mod browser {
         pub(crate) progress: Arc<Mutex<SimulationProgress>>,
         pub(crate) abort_flag: Arc<AtomicBool>,
         pub(crate) transient_samples: Option<Arc<Mutex<LiveTransientQueue>>>,
+        pub(crate) streamed_rows: Option<StreamedRowsSlot>,
         pub(crate) engine_log: Arc<Mutex<EngineLogQueue>>,
         pub(crate) transient_checkpoint: CheckpointQueue,
         pub(crate) transient_checkpoint_log: crate::transient_checkpoint::CheckpointLog,
@@ -352,6 +359,7 @@ mod browser {
             progress,
             abort_flag,
             transient_samples,
+            streamed_rows,
             engine_log,
             transient_checkpoint,
             transient_checkpoint_log,
@@ -375,6 +383,7 @@ mod browser {
             state.active_request_id = Some(id);
             state.active_progress = Some(Arc::clone(&progress));
             state.active_transient_samples = transient_samples;
+            state.active_streamed_rows = streamed_rows;
             state.active_engine_log = Some(engine_log);
             state.active_transient_checkpoint = Some((
                 transient_checkpoint,
@@ -393,6 +402,7 @@ mod browser {
                 state.active_request_id = None;
                 state.active_progress = None;
                 state.active_transient_samples = None;
+                state.active_streamed_rows = None;
                 state.active_engine_log = None;
                 state.active_transient_checkpoint = None;
                 return Err(error);
@@ -404,6 +414,7 @@ mod browser {
             state.active_request_id = None;
             state.active_progress = None;
             state.active_transient_samples = None;
+            state.active_streamed_rows = None;
             state.active_engine_log = None;
             state.active_transient_checkpoint = None;
             drop(state);
@@ -562,9 +573,16 @@ mod browser {
         };
 
         let mut state = state.borrow_mut();
+        // A run that came to its result has its rows there.
+        if result.is_ok()
+            && let Some(rows) = &state.active_streamed_rows
+        {
+            rows.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        }
         state.active_request_id = None;
         state.active_progress = None;
         state.active_transient_samples = None;
+        state.active_streamed_rows = None;
         state.active_engine_log = None;
         state.active_transient_checkpoint = None;
         state.pending_result = Some(result);
@@ -617,9 +635,12 @@ mod browser {
                 )));
                 return;
             }
-            state.active_transient_samples.as_ref().cloned()
+            (
+                state.active_transient_samples.clone(),
+                state.active_streamed_rows.clone(),
+            )
         };
-        let Some(samples) = samples else {
+        let (Some(samples), rows) = samples else {
             return;
         };
         let sample = Reflect::get(data, &JsValue::from_str("sample"))
@@ -638,6 +659,9 @@ mod browser {
             ));
             return;
         };
+        if let Some(rows) = rows {
+            rows.lock().unwrap_or_else(|p| p.into_inner()).push(&sample);
+        }
         push_live_transient_sample(&samples, sample);
     }
 
@@ -739,6 +763,7 @@ mod browser {
         state.active_request_id = None;
         state.active_progress = None;
         state.active_transient_samples = None;
+        state.active_streamed_rows = None;
         state.active_engine_log = None;
         state.active_transient_checkpoint = None;
         // The worker's shell answers with an error only when the request
@@ -766,6 +791,7 @@ mod browser {
         }
         state.active_progress = None;
         state.active_transient_samples = None;
+        state.active_streamed_rows = None;
         state.active_engine_log = None;
         state.active_transient_checkpoint = None;
         drop(state);
