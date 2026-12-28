@@ -550,6 +550,14 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
         }
     }
 
+    // Electrical nets list each bit separately. The component has one
+    // terminal for the entire matched bus, even across sheet translations.
+    if let Some(pins) = &bus_pins {
+        for pin in pins.iter() {
+            bound.insert((pin.component_id, pin.pin.as_str()), pin.bus.as_str());
+        }
+    }
+
     let terminals = model
         .schematic
         .document()
@@ -563,15 +571,7 @@ pub fn sheet_connectivity(model: &Model) -> SheetConnectivity {
             let mut pins: Vec<(String, Option<String>)> = component
                 .terminal_positions_resolved(resolved.as_ref())
                 .into_iter()
-                .map(|(pin, position)| {
-                    // The net list spells a vector pin as separate bits. The
-                    // component has one terminal for the entire matched bus.
-                    if let Some((port, bus)) = bus_pins
-                        .as_ref()
-                        .and_then(|pins| pins.at(component.id, position))
-                    {
-                        return (port.clone(), Some(bus.clone()));
-                    }
+                .map(|(pin, _position)| {
                     let net = bound
                         .get(&(component.id, pin.as_str()))
                         .map(|name| (*name).to_owned());

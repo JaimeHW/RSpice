@@ -165,18 +165,10 @@ pub fn projection_nets(
 
 /// Physical vector pins on the sheet, before expanding them into the
 /// separate conductors reported in the net list. Only matched joins appear.
-#[derive(Default)]
-pub struct BusPins(HashMap<(u64, rspice_design_model::Point), (String, String)>);
-
-impl BusPins {
-    /// The pin and bus declarations in their own names and bit orders.
-    pub fn at(
-        &self,
-        component: u64,
-        point: rspice_design_model::Point,
-    ) -> Option<&(String, String)> {
-        self.0.get(&(component, point))
-    }
+pub struct BusPin {
+    pub component_id: u64,
+    pub pin: String,
+    pub bus: String,
 }
 
 /// Read the same extraction used by [`projection_nets`], without tracing
@@ -185,7 +177,7 @@ pub fn projection_bus_pins(
     catalog: &crate::library::LibraryCatalog,
     projection: &crate::projection::DesignProjection,
     cell_view_key: &str,
-) -> Arc<BusPins> {
+) -> Arc<[BusPin]> {
     cell_view_nets(catalog, projection, cell_view_key)
         .bus_pins
         .clone()
@@ -206,7 +198,7 @@ pub fn projection_net_numbers(
 #[derive(Default)]
 struct CellViewNets {
     nets: Arc<Vec<DesignNet>>,
-    bus_pins: Arc<BusPins>,
+    bus_pins: Arc<[BusPin]>,
     automatic_nets: AutomaticNets,
 }
 
@@ -225,19 +217,29 @@ fn cell_view_nets(
         let hierarchy = HierarchySource::from_design_projection(catalog, projection);
         let extracted = extract_with_hierarchy(schematic, Some(&hierarchy));
         let nets = summarize(schematic, &extracted, Some(&hierarchy), &mut Vec::new());
+        let automatic_nets = extracted.automatic_nets(schematic);
         let vectors = &extracted.vector_nets;
-        let bus_pins = vectors
-            .terminal_net
-            .iter()
-            .map(|(&key, pin)| {
-                let bus = &vectors.nets[pin.net_index].declaration;
-                (key, (pin.declaration.to_string(), bus.to_string()))
-            })
-            .collect();
+        // A governed sheet may be translated in the projection. Resolve by
+        // position here and expose the same instance/pin keys as scalar nets.
+        let mut bus_pins = Vec::with_capacity(vectors.terminal_net.len());
+        if !vectors.terminal_net.is_empty() {
+            for terminal in extracted.terminals {
+                if let Some(pin) = vectors
+                    .terminal_net
+                    .get(&(terminal.component_id, terminal.point))
+                {
+                    bus_pins.push(BusPin {
+                        component_id: terminal.component_id,
+                        pin: terminal.pin,
+                        bus: vectors.nets[pin.net_index].declaration.to_string(),
+                    });
+                }
+            }
+        }
         Arc::new(CellViewNets {
             nets: Arc::new(nets.into_iter().map(|(net, _)| net).collect()),
-            bus_pins: Arc::new(BusPins(bus_pins)),
-            automatic_nets: extracted.automatic_nets(schematic),
+            bus_pins: bus_pins.into(),
+            automatic_nets,
         })
     };
     projection

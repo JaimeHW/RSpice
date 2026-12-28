@@ -444,9 +444,11 @@ fn a_vector_terminal_shows_its_bus_once_and_a_rejected_join_stays_open() {
             direction,
         }];
         let mut binding = LibraryCellInstance::new("work", "logic", "verilog");
+        binding.netlist_template = Some("X{name} {nodes} logic".to_owned());
         binding.bind_interface(&ports);
         let mut part = Component::new(id, ComponentType::CellInstance, Point::new(x, 0))
-            .with_library_cell(binding);
+            .with_library_cell(binding)
+            .with_name_value(format!("X{id}"), "logic");
         part.set_source_symbol(SymbolDocument::from_generated(generate_symbol_with_roles(
             &ports,
             &[],
@@ -468,6 +470,7 @@ fn a_vector_terminal_shows_its_bus_once_and_a_rejected_join_stays_open() {
     let document = state.model.schematic.document_mut_for_test();
     document.components.extend([tx, narrow, rx]);
     document.buses.push(bus);
+    state.sync_active_schematic_to_workspace();
     let sheet = sheet_connectivity(&state.model);
     assert!(sheet.unresolved.is_none(), "{:?}", sheet.unresolved);
     assert_eq!(
