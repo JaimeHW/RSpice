@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import struct
 import subprocess
 import tarfile
 import zipfile
@@ -20,6 +21,8 @@ from verify_native import verify_identity
 
 
 PRODUCTS = {"rspice-cli": "cli", "rspice-app": "ui"}
+# A fresh Windows has none of the libraries that Visual C++ redistributes.
+VISUAL_CPP = ("vcruntime", "msvcp", "msvcr", "concrt", "vcomp")
 
 
 def catalog() -> set[str]:
@@ -120,6 +123,46 @@ def extract(directory: Path, destination: Path, target: str, commit: str) -> Pat
     return root
 
 
+def windows_libraries(data: bytes) -> set[str]:
+    """The libraries a 64-bit Windows program loads, at its start or later."""
+    (header,) = struct.unpack_from("<I", data, 0x3C)
+    optional = header + 24
+    if data[header:header + 4] != b"PE\0\0" or data[optional:optional + 2] != b"\x0b\x02":
+        raise PackageError("not a 64-bit Windows program")
+    count, optional_size = struct.unpack_from("<H12xH", data, header + 6)
+    sections = [struct.unpack_from("<8x4I", data, optional + optional_size + 40 * index)
+                for index in range(count)]
+
+    def offset(address: int) -> int:
+        for _, start, size, position in sections:
+            if start <= address < start + size:
+                return position + address - start
+        raise PackageError(f"address {address:#x} is outside the program's sections")
+
+    libraries = set()
+    # The import table, then the table of libraries loaded at their first call.
+    for directory, stride, field in ((1, 20, 12), (13, 32, 4)):
+        (table,) = struct.unpack_from("<I", data, optional + 112 + 8 * directory)
+        entry = offset(table) if table else None
+        while entry and (address := struct.unpack_from("<I", data, entry + field)[0]):
+            name = offset(address)
+            libraries.add(data[name:data.index(b"\0", name)].decode("ascii").lower())
+            entry += stride
+    return libraries
+
+
+def check_programs(root: Path) -> None:
+    """Refuse a program that a computer it is offered for could not start."""
+    for path in sorted(path for path in root.rglob("*") if path.is_file()):
+        data = path.read_bytes()
+        if data.startswith(b"MZ"):
+            libraries = windows_libraries(data)
+            missing = sorted(name for name in libraries if name.startswith(VISUAL_CPP))
+            if missing:
+                raise PackageError(f"{path.name} needs the Visual C++ runtime: {', '.join(missing)}")
+            print(f"{path.name} loads {', '.join(sorted(libraries))}")
+
+
 def smoke(root: Path, target: str, commit: str) -> dict:
     cli = root / ("rspice.exe" if "windows" in target else "rspice")
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
@@ -194,6 +237,7 @@ def main() -> None:
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     if args.operation == "smoke":
         root = extract(args.dist, Path(os.environ["RUNNER_TEMP"]) / "installed RSpice", args.target, commit)
+        check_programs(root)
         qualify_archive(root, args.target, commit, args.dist,
                         args.evidence or Path(os.environ["RUNNER_TEMP"]) / "cli-evidence")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 import plistlib
+import struct
 import subprocess
 import sys
 import tarfile
@@ -193,6 +194,47 @@ class NativeReleasePackageTests(unittest.TestCase):
                     source_date_epoch=EPOCH,
                     output_directory=root / "dist",
                 )
+
+
+class ProgramRequirementTests(unittest.TestCase):
+    """What the packaged programs ask of the computer they are started on."""
+
+    @staticmethod
+    def windows(started: list[str], delayed: list[str]) -> bytes:
+        """The headers and the one section of a program that loads these libraries."""
+        base, position = 0x1000, 0x200
+        names = b"".join(name.encode() + b"\0" for name in started + delayed)
+        tables, at = [], base + 20 * (len(started) + 1) + 32 * (len(delayed) + 1)
+        for libraries, size, field in ((started, 20, 12), (delayed, 32, 4)):
+            table = b""
+            for name in libraries:
+                table += struct.pack("<I", at).rjust(field + 4, b"\0").ljust(size, b"\0")
+                at += len(name) + 1
+            tables.append(table + bytes(size))
+        section = b"".join(tables) + names
+        optional = bytearray(b"\x0b\x02".ljust(240, b"\0"))
+        struct.pack_into("<I", optional, 112 + 8, base)
+        struct.pack_into("<I", optional, 112 + 8 * 13, base + len(tables[0]))
+        header = b"MZ".ljust(0x3C, b"\0") + struct.pack("<I", 0x40) + b"PE\0\0"
+        header += struct.pack("<HH12xHH", 0x8664, 1, len(optional), 0) + optional
+        header += struct.pack("<8s4I16x", b".rdata", len(section), base, len(section), position)
+        return header.ljust(position, b"\0") + section
+
+    def check(self, name: str, program: bytes) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / name).write_bytes(program)
+            (Path(directory) / "README.md").write_text("no program", encoding="ascii")
+            check_native.check_programs(Path(directory))
+
+    def test_a_windows_program_that_needs_the_visual_cpp_runtime_is_refused(self) -> None:
+        self.check("rspice.exe", self.windows(["KERNEL32.dll", "ntdll.dll"], ["SHELL32.dll"]))
+        for started, delayed, missing in (
+            (["KERNEL32.dll", "VCRUNTIME140.dll"], [], "vcruntime140.dll"),
+            (["MSVCP140.dll"], ["SHELL32.dll"], "msvcp140.dll"),
+            (["KERNEL32.dll"], ["SHELL32.dll", "VCRUNTIME140_1.dll"], "vcruntime140_1.dll"),
+        ):
+            with self.subTest(missing=missing), self.assertRaisesRegex(PackageError, missing):
+                self.check("rspice.exe", self.windows(started, delayed))
 
 
 class NativePublisherTests(unittest.TestCase):
