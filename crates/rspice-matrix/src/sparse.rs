@@ -3060,6 +3060,48 @@ impl StaticMatrix {
             .map(|((row, column), &value)| (row, column, value))
     }
 
+    /// Iterate a column's original coefficients in row order, including
+    /// structural zeros. This borrows only the column's own CSC entries.
+    pub fn column_entries(
+        &self,
+        column: usize,
+    ) -> Result<impl ExactSizeIterator<Item = (usize, Value)> + Clone + '_, SolverError> {
+        self.check_stamping_error()?;
+        if column >= self.ncols {
+            return Err(SolverError::InvalidCircuit(
+                "Real column index is out of bounds".into(),
+            ));
+        }
+        let span = self.csc.col_ptr()[column]..self.csc.col_ptr()[column + 1];
+        Ok(self.csc.row_idx()[span.clone()]
+            .iter()
+            .copied()
+            .zip(self.values[span].iter().copied()))
+    }
+
+    /// Iterate a row's original coefficients in column order, including
+    /// structural zeros. Factorization does not replace these coefficients.
+    pub fn row_entries(
+        &self,
+        row: usize,
+    ) -> Result<impl ExactSizeIterator<Item = (usize, Value)> + Clone + '_, SolverError> {
+        self.check_stamping_error()?;
+        if row >= self.nrows {
+            return Err(SolverError::InvalidCircuit(
+                "Real row index is out of bounds".into(),
+            ));
+        }
+        let layout = &self.residual_layout;
+        Ok(
+            (layout.row_ptr[row]..layout.row_ptr[row + 1]).map(|position| {
+                (
+                    layout.col_idx[position],
+                    self.values[layout.csc_idx[position]],
+                )
+            }),
+        )
+    }
+
     /// Share large refactorizations of this matrix with `team`. Solutions do
     /// not depend on it.
     pub fn set_team(&mut self, team: crate::SharedTeam) {
@@ -15381,6 +15423,30 @@ mod tests {
             Err(SolverError::Overflow)
         ));
         assert_relative_solution(&checked.solve(&[4.0]).unwrap(), &[2.0]);
+    }
+
+    #[test]
+    fn real_row_and_column_entries_keep_orientation_and_structural_zeros() {
+        let mut matrix =
+            StaticMatrix::from_triplets(3, 3, &[(2, 0, 0.), (0, 0, 0.), (1, 1, 0.), (0, 2, 0.)])
+                .unwrap();
+        matrix.add(2, 0, 2.);
+        matrix.add(0, 2, -3.);
+        matrix.add(1, 1, 1.);
+        matrix.solve(&[3., 1., 2.]).unwrap();
+        assert_eq!(
+            matrix.column_entries(0).unwrap().collect::<Vec<_>>(),
+            [(0, 0.), (2, 2.)]
+        );
+        assert_eq!(
+            matrix.row_entries(0).unwrap().collect::<Vec<_>>(),
+            [(0, 0.), (2, -3.)]
+        );
+        assert!(matrix.row_entries(3).is_err());
+        assert!(matrix.column_entries(3).is_err());
+        matrix.add(1, 0, 2.);
+        assert!(matrix.row_entries(0).is_err());
+        assert!(matrix.column_entries(0).is_err());
     }
 
     #[test]
