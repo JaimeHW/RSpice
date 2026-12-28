@@ -12,7 +12,6 @@ use std::sync::Arc;
 use super::{elide_text, field_slot, row_label, row_slot};
 use crate::theme::{self, FontWeight};
 use crate::tokens::{self, Tokens};
-use crate::widgets::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
 
 /// What a property row says about its value beyond the value.
 #[derive(Debug, Clone, Copy, Default)]
@@ -238,122 +237,6 @@ fn captioned_row(
             .accesskit_node_builder(response.id, |node| node.set_description(description));
     }
     response
-}
-
-/// A property row for a value the reader is told to deal with: the value with
-/// `note` after it, and one text action at the trailing edge. Returns whether
-/// the action was pressed.
-///
-/// The value and the note are neutral; a `problem` paints its mark in front of
-/// the value and is the only colour on the row.
-pub fn property_row_flagged(
-    ui: &mut Ui,
-    label: &str,
-    value: &str,
-    note: &str,
-    problem: Option<Problem>,
-    action: &str,
-) -> bool {
-    let t = Tokens::get(ui.ctx());
-    let (slot, _) = field_slot(ui, None, Sense::hover());
-    caption_label(ui, slot.label, label, None);
-    let value_column = slot.value.width();
-
-    let action_font = theme::sans(tokens::FS_0, FontWeight::Medium);
-    let action_galley = ui
-        .painter()
-        .layout_no_wrap(action.to_owned(), action_font, t.color.text);
-    // The action is framed like the row's field would be: the field's height,
-    // ending on the inset.
-    let field = slot.field();
-    let action_rect = Rect::from_min_max(
-        Pos2::new(
-            field.right() - action_galley.size().x - 2.0 * FIELD_INSET,
-            field.top(),
-        ),
-        field.max,
-    );
-    let value_rect = Rect::from_min_max(
-        Pos2::new(slot.value.left(), slot.rect.top()),
-        Pos2::new(action_rect.left() - UNIT_GAP, slot.rect.bottom()),
-    );
-    let value_font = theme::mono(tokens::FS_1, FontWeight::Regular);
-    let note_font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let note_galley = ui
-        .painter()
-        .layout_no_wrap(note.to_owned(), note_font, t.color.text_dim);
-    let note_room = note_galley.size().x + UNIT_GAP;
-    let mark_room = if problem.is_some() {
-        PROBLEM_MARK_ADVANCE
-    } else {
-        0.0
-    };
-    let shown = elide_text(
-        ui,
-        value,
-        &value_font,
-        (value_column.min(value_rect.width()) - note_room - mark_room).max(1.0),
-    );
-    let value_galley = ui.painter().layout_no_wrap(shown, value_font, t.color.text);
-    let value_width = value_galley.size().x;
-    let value_top = value_rect.center().y - value_galley.size().y * 0.5;
-    let baseline = value_top + first_baseline(&value_galley);
-    let painter = ui.painter().with_clip_rect(value_rect);
-    if let Some(problem) = problem {
-        paint_problem_mark(
-            &painter,
-            Rect::from_center_size(
-                Pos2::new(
-                    value_rect.left() + PROBLEM_MARK_SIDE * 0.5,
-                    value_rect.center().y,
-                ),
-                Vec2::splat(PROBLEM_MARK_SIDE),
-            ),
-            problem,
-        );
-    }
-    let value_left = value_rect.left() + mark_room;
-    painter.galley(Pos2::new(value_left, value_top), value_galley, t.color.text);
-    painter.galley(
-        Pos2::new(
-            value_left + value_width + UNIT_GAP,
-            baseline - first_baseline(&note_galley),
-        ),
-        note_galley,
-        t.color.text_dim,
-    );
-
-    let response = ui.interact(
-        action_rect,
-        ui.id().with(("property-row-flagged", label)),
-        Sense::click(),
-    );
-    let action_name = format!("{action} {label}");
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, action_name.clone())
-    });
-    ui.painter().rect(
-        action_rect,
-        t.radius,
-        if response.hovered() {
-            t.color.bg_hover
-        } else {
-            t.color.bg_elevated
-        },
-        Stroke::new(1.0, t.color.border),
-        egui::StrokeKind::Inside,
-    );
-    let size = action_galley.size();
-    ui.painter().galley(
-        Pos2::new(
-            action_rect.center().x - size.x * 0.5,
-            action_rect.center().y - size.y * 0.5,
-        ),
-        action_galley,
-        t.color.text,
-    );
-    theme::paint_focus_ring(ui, &response, action_rect);
-    response.on_hover_text(action_name).clicked()
 }
 
 /// What a module parameter's row says after its field.

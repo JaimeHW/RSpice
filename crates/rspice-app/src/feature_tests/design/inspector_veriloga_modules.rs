@@ -5,9 +5,8 @@ use crate::feature_tests::design::inspector_veriloga_modules_drawn::{
 };
 use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::design::inspector::component::{
-    MODEL_CARD_PARAMETER_NOTE, REMOVE_UNDECLARED_PARAMETER, UNDECLARED_PARAMETER_NOTE,
-    component_route_labels, identity_section, inline_parameter_contract, model_cards_of_module,
-    parameters_section,
+    MODEL_CARD_PARAMETER_NOTE, REMOVE_LEFTOVER, UNDECLARED_PARAMETER_NOTE, component_route_labels,
+    identity_section, inline_parameter_contract, model_cards_of_module, parameters_section,
 };
 use rspice_app_design::workbench::design::inspector::inline_instance::{
     begin_edit, field_value, update_edit,
@@ -371,8 +370,7 @@ fn an_undeclared_parameter_value_is_flagged_and_removable() {
     let painted =
         painted_panel(|ui| parameters_section(ui, &mut app.design_cx(), &component, &evidence));
     assert!(
-        painted.contains(UNDECLARED_PARAMETER_NOTE)
-            && painted.contains(REMOVE_UNDECLARED_PARAMETER),
+        painted.contains(UNDECLARED_PARAMETER_NOTE) && painted.contains(REMOVE_LEFTOVER),
         "{painted}"
     );
 

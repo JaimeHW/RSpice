@@ -20,14 +20,15 @@ pub use body::{
 pub use captioned::{
     ParameterCard, ParameterNote, ParameterRow, ParameterRowResponse, PropertyRowCaption,
     parameter_name_width, property_row_captioned, property_row_captioned_default,
-    property_row_flagged, property_row_input_captioned, property_row_input_parameter,
-    property_row_noted, property_row_reading,
+    property_row_input_captioned, property_row_input_parameter, property_row_noted,
+    property_row_reading,
 };
 pub use fact_links::{FactLinks, LinkRun, LinksFact, fact_row_links_on};
 pub use form_rows::{
-    field_refusal, fold_band_fill, fold_is_open, fold_pressed, group_fold, group_fold_across,
-    inspector_title, property_row_actions, property_row_switch, property_row_switch_labelled,
-    property_row_switch_noted, remember_fold, title_menu, title_menu_button,
+    field_refusal, field_warning, fold_band_fill, fold_is_open, fold_pressed, group_fold,
+    group_fold_across, inspector_title, property_row_actions, property_row_switch,
+    property_row_switch_labelled, property_row_switch_noted, remember_fold, title_menu,
+    title_menu_button,
 };
 pub use row_grid::{grid_row, row_grid};
 pub use section::{

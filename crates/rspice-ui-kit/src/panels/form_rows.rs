@@ -535,19 +535,41 @@ pub fn field_refusal(ui: &mut Ui, reason: Option<&str>) {
     let Some(reason) = reason else {
         return;
     };
-    let t = Tokens::get(ui.ctx());
+    let ink = Tokens::get(ui.ctx()).color.err;
+    let response = line_under_field(ui, Problem::Failure, reason, ink);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Status);
+        node.set_label(reason);
+        node.set_live(egui::accesskit::Live::Polite);
+    });
+    let _ = response.on_hover_text(reason);
+}
+
+/// The line under a row whose value stands but asks for attention: a warning
+/// mark, then `note` in the neutral ink, laid out as [`field_refusal`] is.
+pub fn field_warning(ui: &mut Ui, note: &str) {
+    let ink = Tokens::get(ui.ctx()).color.text;
+    let response = line_under_field(ui, Problem::Warning, note, ink);
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_label(Problem::Warning.announce(note));
+    });
+}
+
+/// `words` in `ink` behind the mark of `problem`, across the whole row and
+/// wrapped under themselves.
+fn line_under_field(ui: &mut Ui, problem: Problem, words: &str, ink: egui::Color32) -> Response {
     let columns = super::RowColumns::of(ui, None);
     let font = theme::sans(tokens::FS_0, FontWeight::Regular);
     let galley = ui.painter().layout(
-        reason.to_owned(),
+        words.to_owned(),
         font.clone(),
-        t.color.err,
+        ink,
         (columns.width - 2.0 * columns.pad - PROBLEM_MARK_ADVANCE).max(1.0),
     );
     let line = property_row_height(ui);
     let one_line = ui
         .painter()
-        .layout_no_wrap("Ag".to_owned(), font, t.color.err)
+        .layout_no_wrap("Ag".to_owned(), font, ink)
         .size()
         .y;
     let lead = ((line - one_line) * 0.5).max(0.0);
@@ -560,17 +582,9 @@ pub fn field_refusal(ui: &mut Ui, reason: Option<&str>) {
         Pos2::new(left + PROBLEM_MARK_SIDE * 0.5, top + one_line * 0.5),
         Vec2::splat(PROBLEM_MARK_SIDE),
     );
-    paint_problem_mark(ui.painter(), mark, Problem::Failure);
-    ui.painter().galley(
-        Pos2::new(left + PROBLEM_MARK_ADVANCE, top),
-        galley,
-        t.color.err,
-    );
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, reason));
-    ui.ctx().accesskit_node_builder(response.id, |node| {
-        node.set_role(egui::accesskit::Role::Status);
-        node.set_label(reason);
-        node.set_live(egui::accesskit::Live::Polite);
-    });
-    let _ = response.on_hover_text(reason);
+    paint_problem_mark(ui.painter(), mark, problem);
+    ui.painter()
+        .galley(Pos2::new(left + PROBLEM_MARK_ADVANCE, top), galley, ink);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, words));
+    response
 }

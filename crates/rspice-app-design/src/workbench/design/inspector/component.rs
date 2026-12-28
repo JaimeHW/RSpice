@@ -266,15 +266,13 @@ fn stray_value_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Comp
         return;
     }
     let (label, note) = if component.kind == ComponentType::RfPort && !states("dc") {
-        ("DC voltage", "from an older drawing")
+        let note = "From an older drawing. The port still runs with it.";
+        ("DC voltage", note)
     } else {
-        ("Unused value", "not in the netlist")
+        ("Unused value", "The netlist does not use it.")
     };
-    if cx.model.schematic_edit_read_only() {
-        property_row(ui, label, &format!("{value} {note}"));
-        return;
-    }
-    if property_row_flagged(ui, label, value, note, Some(Problem::Warning), REMOVE_VALUE)
+    let editable = !cx.model.schematic_edit_read_only();
+    if leftover_row(ui, label, value, note, editable)
         && commit_pending_inspector_edit(cx.model, cx.wb)
     {
         let mut without = component.clone();
@@ -1505,24 +1503,7 @@ fn parameter_row(
         } else {
             UNDECLARED_PARAMETER_NOTE
         };
-        if editable {
-            return property_row_flagged(
-                ui,
-                &row.label,
-                &value,
-                note,
-                Some(Problem::Warning),
-                REMOVE_UNDECLARED_PARAMETER,
-            )
-            .then(|| row.key.clone());
-        }
-        crate::workbench::design_system::property_row_problem(
-            ui,
-            &row.label,
-            &format!("{value} {note}"),
-            Some(Problem::Warning),
-        );
-        return None;
+        return leftover_row(ui, &row.label, &value, note, editable).then(|| row.key.clone());
     }
     // Where the drawing cannot be chosen, the row still names it, never
     // its key.
@@ -1975,14 +1956,24 @@ fn field_rejection_slot(
     crate::workbench::design_system::field_refusal(ui, live.or(rejection));
 }
 
-/// What an undeclared parameter's row says after its value.
-pub const UNDECLARED_PARAMETER_NOTE: &str = "not in module";
-/// What the row of a value says when the instance's model card owns it.
-pub const MODEL_CARD_PARAMETER_NOTE: &str = "model only";
-/// The action that takes an undeclared parameter's value off the instance.
-pub const REMOVE_UNDECLARED_PARAMETER: &str = "Remove";
-/// The action that takes a value its sheet has no field for off a part.
-pub const REMOVE_VALUE: &str = "Remove";
+/// What stands under the row of a parameter the module does not declare.
+pub const UNDECLARED_PARAMETER_NOTE: &str = "The module has no such parameter.";
+/// What stands under the row of a value the instance's model card owns.
+pub const MODEL_CARD_PARAMETER_NOTE: &str = "Only the model card can set it.";
+/// The action that takes a value the part has no field for off it.
+pub const REMOVE_LEFTOVER: &str = "Remove";
+
+/// The row of a value the part holds and has no field for: the value, the
+/// button that takes it off where the drawing can be edited, and under them
+/// why it is out of place. Returns whether the button was pressed.
+fn leftover_row(ui: &mut Ui, label: &str, value: &str, note: &str, editable: bool) -> bool {
+    let named = format!("{REMOVE_LEFTOVER} {label}");
+    let button = || Button::new(REMOVE_LEFTOVER).accessible_label(&named);
+    let buttons = editable.then(button).into_iter().collect();
+    let pressed = rspice_ui_kit::panels::property_row_actions(ui, label, value, buttons);
+    rspice_ui_kit::panels::field_warning(ui, note);
+    pressed.first().is_some_and(egui::Response::clicked)
+}
 
 /// Whether `component` takes the SPICE instance temperature `temp`.
 ///
