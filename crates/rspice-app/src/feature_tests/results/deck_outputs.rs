@@ -751,7 +751,7 @@ fn a_printed_sheet_holds_its_other_run_its_calculated_curve_and_its_note() {
     let notes: Vec<_> = plot
         .annotations
         .iter()
-        .map(|note| note.text.as_str())
+        .map(|note| note.lines.join(" "))
         .collect();
     assert_eq!(notes, ["three quarters"]);
 }

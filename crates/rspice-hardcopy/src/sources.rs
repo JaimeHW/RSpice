@@ -65,7 +65,9 @@ use rspice_hardcopy_contract::{
     PrintRedundancy,
 };
 use rspice_results::result_presentation::ResultViewer;
-use rspice_results::visualization_document::AxisScale;
+use rspice_results::visualization_document::{
+    AxisScale, MAX_ANNOTATION_TEXT_BYTES, MAX_VISUALIZATION_LABEL_BYTES,
+};
 use rspice_vocabulary::product::ContentDigest;
 pub use schematic::{
     SchematicHardcopySelection, SchematicHardcopySource, SchematicSheetSetHardcopySource,
@@ -109,6 +111,27 @@ pub const PLOT_INSET_UM: i64 = 12_700;
 pub(crate) fn set_width(role: rspice_fonts::Role, text: &str, size_um: u64) -> u64 {
     (rspice_fonts::print::width_em(role, text) * size_um as f64).ceil() as u64
 }
+
+/// A name off a result, held to what the result's own document allows one, so
+/// whatever a document keeps prints.
+fn validate_name(field: &'static str, name: &str) -> Result<(), HardcopySourceError> {
+    validate_written(field, name, MAX_VISUALIZATION_LABEL_BYTES)
+}
+
+/// Words the reader wrote on a result, of at most `maximum_bytes`.
+fn validate_written(
+    field: &'static str,
+    text: &str,
+    maximum_bytes: usize,
+) -> Result<(), HardcopySourceError> {
+    if text.trim().is_empty() || text.len() > maximum_bytes || text.chars().any(char::is_control) {
+        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(format!(
+            "{field} is blank, holds a control character or is longer than {maximum_bytes} bytes"
+        )));
+    }
+    Ok(())
+}
+
 /// The screen's axis grammar in page measure: the screen letters a plot's
 /// values 11 px high and the page letters them 2.3 mm, so a pixel of the
 /// screen's axis row is this much of the page.

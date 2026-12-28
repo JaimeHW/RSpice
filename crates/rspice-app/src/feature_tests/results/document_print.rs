@@ -22,8 +22,8 @@ use rspice_app_state::state::{
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_hardcopy::render::{
-    HardcopyRenderer, HardcopyScene, HardcopySceneMetadata, JobLimits, SceneFont, ScenePrimitive,
-    scene_from_resolved,
+    HardcopyRenderer, HardcopyScene, HardcopySceneMetadata, JobLimits, SceneFont, ScenePoint,
+    ScenePrimitive, scene_from_resolved,
 };
 use rspice_hardcopy::sources::{
     HardcopySemanticDocument, ResolvedHardcopyDocument, SemanticAxisKind, SemanticCaptionAnchor,
@@ -557,13 +557,16 @@ fn notes_pinned_to_a_place_or_a_point_print_where_the_screen_stands_them() {
     let note = |text: &str| {
         plot.annotations
             .iter()
-            .find(|annotation| annotation.text == text)
+            .find(|annotation| annotation.lines == [text])
             .unwrap_or_else(|| panic!("{text} prints: {:?}", plot.annotations))
     };
 
     let settled = note("Settled");
-    assert!(settled.placed, "a place note is lettered where it stands");
-    let at = settled.position.expect("it has a place");
+    assert!(
+        settled.led_from.is_none(),
+        "a place note is lettered where it stands"
+    );
+    let at = settled.words;
     let current = &plot.frames[1];
     let quarter = current.minimum.y_um + (current.maximum.y_um - current.minimum.y_um) / 4;
     let middle = (current.minimum.x_um + current.maximum.x_um) / 2;
@@ -577,10 +580,12 @@ fn notes_pinned_to_a_place_or_a_point_print_where_the_screen_stands_them() {
     );
 
     let mid_rail = note("Mid-rail");
-    assert!(!mid_rail.placed, "a point note is led off its point");
-    assert_eq!(mid_rail.source_x_bits, Some(50.0e-9_f64.to_bits()));
-    assert_eq!(mid_rail.source_y_bits, Some(1.0_f64.to_bits()));
-    let at = mid_rail.position.expect("its point is in the window");
+    let leader = mid_rail
+        .led_from
+        .expect("a point note is led off its point");
+    assert_eq!(leader.source_x_bits, 50.0e-9_f64.to_bits());
+    assert_eq!(leader.source_y_bits, 1.0_f64.to_bits());
+    let at = leader.point;
     let volts = &plot.frames[0];
     assert!((volts.minimum.y_um..=volts.maximum.y_um).contains(&at.y_um));
     let across =
@@ -606,19 +611,26 @@ fn notes_pinned_to_a_place_or_a_point_print_where_the_screen_stands_them() {
             _ => None,
         })
         .expect("the point's note is lettered");
-    let point = primitives
+    let marked = |point: &ScenePoint| {
+        primitives.iter().any(|primitive| {
+            matches!(
+                primitive,
+                ScenePrimitive::Circle { center, fill: Some(_), .. } if center == point
+            )
+        })
+    };
+    let end = primitives
         .iter()
         .find_map(|primitive| match primitive {
-            ScenePrimitive::Line { from, to, .. } if *to == words => Some(*from),
+            ScenePrimitive::Line { from, to, .. } if marked(from) => Some(*to),
             _ => None,
         })
-        .expect("a leader runs to its words");
+        .expect("a leader runs from the dot on its point");
+    let aside = words.x.micrometres().abs_diff(end.x.micrometres());
+    let off_line = words.y.micrometres().abs_diff(end.y.micrometres());
     assert!(
-        primitives.iter().any(|primitive| matches!(
-            primitive,
-            ScenePrimitive::Circle { center, fill: Some(_), .. } if *center == point
-        )),
-        "a dot marks the point"
+        aside <= 1_000 && off_line <= 4_000,
+        "the leader ends at its words: {end:?}, {words:?}"
     );
 }
 

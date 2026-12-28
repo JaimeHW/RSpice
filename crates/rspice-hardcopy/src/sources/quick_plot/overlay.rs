@@ -1,6 +1,8 @@
 //! Validated captured reading controls and their physical plot geometry.
 
 use super::*;
+use crate::sources::set_width;
+use rspice_design_model::design_management::wrapped_lines;
 use rspice_results::display_preferences::CursorInterpolation;
 use rspice_results::drawn_strip::{DrawnNoteAnchor, DrawnStrip};
 use rspice_results::result_presentation::MarkerKind;
@@ -301,11 +303,6 @@ impl RetainedQuickViewOverlay {
     pub fn validate(&self) -> Result<(), HardcopySourceError> {
         let invalid =
             |detail: String| Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(detail));
-        let optional_label = |field, value: Option<&str>| {
-            value.map_or(Ok(()), |value| {
-                validate_label(field, value, DISPLAY_NAME_LIMIT)
-            })
-        };
         if self.markers.len() > MAX_RETAINED_OVERLAY_MARKERS {
             return invalid(format!(
                 "prepared overlay carries {} markers, above the governed limit",
@@ -321,11 +318,10 @@ impl RetainedQuickViewOverlay {
             viewport.validate()?;
         }
         for marker in &self.markers {
-            validate_label("prepared overlay marker", &marker.label, DISPLAY_NAME_LIMIT)?;
-            optional_label(
-                "prepared overlay marker trace",
-                marker.trace_name.as_deref(),
-            )?;
+            validate_name("prepared overlay marker", &marker.label)?;
+            if let Some(name) = &marker.trace_name {
+                validate_name("prepared overlay marker trace", name)?;
+            }
             if !marker.x.is_finite() {
                 return invalid(format!(
                     "prepared overlay marker {} has a non-finite position",
@@ -335,7 +331,7 @@ impl RetainedQuickViewOverlay {
         }
         if let Some(names) = &self.visible_traces {
             for name in names {
-                validate_label("prepared overlay trace", name, DISPLAY_NAME_LIMIT)?;
+                validate_name("prepared overlay trace", name)?;
             }
         }
         if self.notes.len() > MAX_RETAINED_OVERLAY_MARKERS {
@@ -345,7 +341,11 @@ impl RetainedQuickViewOverlay {
             ));
         }
         for note in &self.notes {
-            validate_label("prepared overlay note", &note.text, DISPLAY_NAME_LIMIT)?;
+            validate_written(
+                "prepared overlay note",
+                &note.text,
+                MAX_ANNOTATION_TEXT_BYTES,
+            )?;
             let (unit, finite) = match &note.anchor {
                 RetainedQuickNoteAnchor::Place {
                     unit,
@@ -359,10 +359,9 @@ impl RetainedQuickViewOverlay {
                     (Some(unit.as_str()), x.is_finite() && y.is_finite())
                 }
             };
-            optional_label(
-                "prepared overlay note unit",
-                unit.filter(|unit| !unit.is_empty()),
-            )?;
+            if let Some(unit) = unit.filter(|unit| !unit.is_empty()) {
+                validate_name("prepared overlay note unit", unit)?;
+            }
             if !finite {
                 return invalid(format!(
                     "prepared overlay note {} has a non-finite position",
@@ -583,21 +582,114 @@ pub(super) fn resolved_overlay_geometry(
 
 /// The height of a note's lettering, as the page compiler sets it.
 const NOTE_TEXT_UM: u64 = 2_400;
-/// Where a note pinned to a place starts its words, from that place: the
-/// pad the sheet boxes them in, and the lettering's ascent under it.
-const NOTE_INSET_UM: (i64, i64) = (1_250, 2_400);
+/// A note's words keep this far inside the plot, and start this far from the
+/// place they are pinned to: the pad the sheet boxes them in.
+const NOTE_PAD_UM: i64 = 1_250;
 /// The room a note's words keep under their baseline, inside the plot.
 const NOTE_DESCENT_UM: i64 = 1_200;
+/// How far off its point a note is led, across and up.
+const NOTE_LEAD_UM: i64 = 4_000;
+
+/// A note's words as a plot has room for them.
+struct NoteBlock {
+    lines: Vec<String>,
+    /// The size they set at, which is also how far they rise.
+    size: u64,
+    leading: u64,
+    width: i64,
+    /// From the first line's baseline to the last's.
+    below: i64,
+}
+
+impl NoteBlock {
+    /// `text` in a plot of `width` by `height`: on one line while that takes
+    /// no more than half the width, else broken over half of it, then over
+    /// all of it, and set smaller only where that is still too tall. Nothing
+    /// of a note is cut.
+    fn laid_out(text: &str, width: i64, height: i64) -> Self {
+        let mut across = width / 2;
+        let mut size = NOTE_TEXT_UM;
+        loop {
+            let room = (across - 2 * NOTE_PAD_UM).max(1).unsigned_abs();
+            let measured = |line: &str| set_width(rspice_fonts::Role::Sans, line, size);
+            let lines = wrapped_lines(text, |line| measured(line) <= room);
+            let leading = size * 4 / 3;
+            let below = (leading * (lines.len() as u64).saturating_sub(1)) as i64;
+            let tall = size as i64 + below + NOTE_DESCENT_UM;
+            // A size no one could read is past the longest note a plot
+            // carries, and ends the search.
+            if tall <= height || size < 300 {
+                let widest = lines.iter().map(|line| measured(line)).max();
+                return Self {
+                    width: widest.unwrap_or(0) as i64,
+                    lines: lines.into_iter().map(str::to_owned).collect(),
+                    size,
+                    leading,
+                    below,
+                };
+            }
+            if across < width {
+                across = width;
+            } else {
+                size = size * 4 / 5;
+            }
+        }
+    }
+
+    /// Where the first line starts for a note standing at `at`: above and
+    /// right of a point, turned to whichever side keeps it inside the plot;
+    /// with its corner on a place in the plot.
+    fn stand(
+        &self,
+        at: SemanticPoint,
+        (top_left, bottom_right): (SemanticPoint, SemanticPoint),
+        on_point: bool,
+    ) -> SemanticPoint {
+        let rise = self.size as i64;
+        let (left, right) = (
+            top_left.x_um + NOTE_PAD_UM,
+            bottom_right.x_um - NOTE_PAD_UM - self.width,
+        );
+        let (top, bottom) = (
+            top_left.y_um + rise,
+            bottom_right.y_um - NOTE_DESCENT_UM - self.below,
+        );
+        let (mut x, mut y) = (at.x_um + NOTE_PAD_UM, at.y_um + rise);
+        if on_point {
+            x = at.x_um + NOTE_LEAD_UM;
+            if x > right {
+                x = at.x_um - NOTE_LEAD_UM - self.width;
+            }
+            y = at.y_um - NOTE_LEAD_UM - self.below;
+            if y < top {
+                y = at.y_um + NOTE_LEAD_UM + rise;
+            }
+        }
+        SemanticPoint::new(x.min(right).max(left), y.min(bottom).max(top))
+    }
+
+    /// Where a leader from `point` meets words that start at `words`: the
+    /// nearest place on their box.
+    fn led_to(&self, words: SemanticPoint, point: SemanticPoint) -> SemanticPoint {
+        SemanticPoint::new(
+            point.x_um.clamp(words.x_um, words.x_um + self.width),
+            point
+                .y_um
+                .clamp(words.y_um - self.size as i64, words.y_um + self.below),
+        )
+    }
+}
 
 /// Place the notes the reader pinned to the plot, as the sheet places them.
 ///
 /// A note pinned to a place stands there in the plot of its strip, its
-/// words starting from that corner as the sheet boxes them and held inside
-/// the plot. A note pinned to a point of the data stands on that point
-/// while the window shows it, its words led off it, as the sheet leads
-/// them; a point outside the window, or on a strip the page does not draw,
-/// has nowhere to stand. `units` are the strips' units, top to bottom, and
-/// `place` moves a point mapped into the whole plot area into a strip.
+/// words starting from that corner as the sheet boxes them. A note pinned
+/// to a point of the data stands on that point while the window shows it,
+/// its words led off it, as the sheet leads them. Both are held inside the
+/// plot, a long one on as many lines as it takes; a point outside the window,
+/// or on a strip the page does not draw, has nowhere to stand. `units` are
+/// the strips' units, top to bottom, and `place` moves a point mapped into
+/// the whole plot area into a strip.
 pub(super) fn placed_notes(
     overlay: &RetainedQuickViewOverlay,
     units: &[&str],
@@ -608,66 +700,37 @@ pub(super) fn placed_notes(
     let strip_of = |unit: &str| units.iter().position(|strip| *strip == unit);
     let mut annotations = Vec::new();
     for note in &overlay.notes {
-        match &note.anchor {
+        let strip = match &note.anchor {
+            RetainedQuickNoteAnchor::Place { unit, .. } => {
+                unit.as_deref().map_or(Some(0), strip_of)
+            }
+            RetainedQuickNoteAnchor::Point { unit, .. } => strip_of(unit),
+        };
+        let Some((strip, frame)) = strip.and_then(|strip| Some((strip, frames.get(strip)?))) else {
+            continue;
+        };
+        let corner = |x: i64, y: i64| {
+            place(
+                strip,
+                SemanticPoint::new(PLOT_INSET_UM + x, PLOT_INSET_UM + y),
+            )
+        };
+        let (at, point) = match &note.anchor {
             RetainedQuickNoteAnchor::Place {
-                unit,
                 x_fraction,
                 y_fraction,
+                ..
             } => {
-                let Some((strip, frame)) = unit
-                    .as_deref()
-                    .map_or(Some(0), strip_of)
-                    .and_then(|strip| Some((strip, frames.get(strip)?)))
-                else {
-                    continue;
-                };
                 let share = |fraction: f64, span: i64| {
                     (fraction.clamp(0.0, 1.0) * span as f64).round() as i64
                 };
-                let corner = |x: i64, y: i64| place(strip, SemanticPoint::new(x, y));
-                let (top_left, bottom_right) = (
-                    corner(PLOT_INSET_UM, PLOT_INSET_UM),
-                    corner(
-                        PLOT_INSET_UM + frame.plot_width,
-                        PLOT_INSET_UM + frame.plot_height,
-                    ),
-                );
                 let at = corner(
-                    PLOT_INSET_UM + share(*x_fraction, frame.plot_width),
-                    PLOT_INSET_UM + share(*y_fraction, frame.plot_height),
+                    share(*x_fraction, frame.plot_width),
+                    share(*y_fraction, frame.plot_height),
                 );
-                let width = i64::try_from(crate::sources::set_width(
-                    rspice_fonts::Role::Sans,
-                    &note.text,
-                    NOTE_TEXT_UM,
-                ))
-                .unwrap_or(i64::MAX);
-                let (left, top) = (
-                    top_left.x_um + NOTE_INSET_UM.0,
-                    top_left.y_um + NOTE_INSET_UM.1,
-                );
-                let x = (at.x_um + NOTE_INSET_UM.0)
-                    .min(bottom_right.x_um - NOTE_INSET_UM.0 - width)
-                    .max(left);
-                let y = (at.y_um + NOTE_INSET_UM.1)
-                    .min(bottom_right.y_um - NOTE_DESCENT_UM)
-                    .max(top);
-                annotations.push(SemanticPlotAnnotation {
-                    annotation_id: note.id,
-                    text: note.text.clone(),
-                    trace_id: None,
-                    source_x_bits: None,
-                    source_y_bits: None,
-                    position: Some(SemanticPoint::new(x, y)),
-                    placed: true,
-                });
+                (at, None)
             }
-            RetainedQuickNoteAnchor::Point { unit, x, y } => {
-                let Some((strip, frame)) =
-                    strip_of(unit).and_then(|strip| Some((strip, frames.get(strip)?)))
-                else {
-                    continue;
-                };
+            RetainedQuickNoteAnchor::Point { x, y, .. } => {
                 let (Some(page_x), Some(page_y)) =
                     (project(x_scale, *x), project(y_scales[strip], *y))
                 else {
@@ -680,28 +743,41 @@ pub(super) fn placed_notes(
                 {
                     continue;
                 }
-                annotations.push(SemanticPlotAnnotation {
-                    annotation_id: note.id,
-                    text: note.text.clone(),
-                    trace_id: None,
-                    source_x_bits: Some(x.to_bits()),
-                    source_y_bits: Some(y.to_bits()),
-                    position: Some(place(
-                        strip,
-                        map_plot_point(
-                            (page_x, page_y),
-                            frame.x_minimum,
-                            frame.y_minimum,
-                            frame.x_span,
-                            frame.y_span,
-                            frame.plot_width,
-                            frame.plot_height,
-                        )?,
-                    )),
-                    placed: false,
-                });
+                let at = place(
+                    strip,
+                    map_plot_point(
+                        (page_x, page_y),
+                        frame.x_minimum,
+                        frame.y_minimum,
+                        frame.x_span,
+                        frame.y_span,
+                        frame.plot_width,
+                        frame.plot_height,
+                    )?,
+                );
+                (at, Some((x.to_bits(), y.to_bits())))
             }
-        }
+        };
+        let plot = (corner(0, 0), corner(frame.plot_width, frame.plot_height));
+        let block = NoteBlock::laid_out(
+            note.text.trim(),
+            plot.1.x_um - plot.0.x_um,
+            plot.1.y_um - plot.0.y_um,
+        );
+        let words = block.stand(at, plot, point.is_some());
+        annotations.push(SemanticPlotAnnotation {
+            annotation_id: note.id,
+            words,
+            size_um: block.size,
+            leading_um: block.leading,
+            led_from: point.map(|(source_x_bits, source_y_bits)| SemanticPlotLeader {
+                source_x_bits,
+                source_y_bits,
+                point: at,
+                end: block.led_to(words, at),
+            }),
+            lines: block.lines,
+        });
     }
     Ok(annotations)
 }

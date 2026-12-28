@@ -1514,13 +1514,6 @@ impl<'a> SemanticSceneCompiler<'a> {
         }
         let annotations: &[_] = if self.notes { &plot.annotations } else { &[] };
         for annotation in annotations {
-            let position = annotation.position.ok_or_else(|| {
-                conversion_error(format!(
-                    "plot annotation {} has no authenticated physical position",
-                    annotation.annotation_id
-                ))
-            })?;
-            let origin = self.semantic_point(position)?;
             let stable_id = format!("annotation:{}", annotation.annotation_id);
             let stroke = self.mapped_stroke(
                 PrintObjectKind::ReviewAnnotation,
@@ -1532,43 +1525,41 @@ impl<'a> SemanticSceneCompiler<'a> {
                     None,
                 )?,
             );
-            if annotation.placed {
+            if let Some(leader) = &annotation.led_from {
+                let point = self.semantic_point(leader.point)?;
+                let end = self.semantic_point(leader.end)?;
+                self.primitives.push(ScenePrimitive::Line {
+                    from: point,
+                    to: end,
+                    stroke,
+                });
+                // The point itself, marked as the screen marks it: a dot of
+                // the screen's 2.5 px radius, where the leader starts.
+                self.primitives.push(ScenePrimitive::Circle {
+                    center: point,
+                    radius: Length::from_micrometres(
+                        5 * crate::sources::AXIS_PIXEL_UM.unsigned_abs() / 2,
+                    ),
+                    stroke: None,
+                    fill: self.mapped_fill(
+                        PrintObjectKind::ReviewAnnotation,
+                        &stable_id,
+                        Some(SceneFill::solid(stroke.color)),
+                    ),
+                });
+            }
+            let words = self.semantic_point(annotation.words)?;
+            for (line, text) in annotation.lines.iter().enumerate() {
+                let down = i64::try_from(annotation.leading_um * line as u64)
+                    .map_err(|_| conversion_error("a note's lines exceed signed geometry"))?;
                 self.add_text(
-                    origin,
-                    &annotation.text,
+                    self.offset_scene_point(words, 0, down)?,
+                    text,
                     SceneFont::Sans,
-                    2_400,
+                    annotation.size_um,
                     stroke.color,
                 )?;
-                continue;
             }
-            let label = self.offset_scene_point(origin, 4_000, -4_000)?;
-            self.primitives.push(ScenePrimitive::Line {
-                from: origin,
-                to: label,
-                stroke,
-            });
-            // The point itself, marked as the screen marks it: a dot of the
-            // screen's 2.5 px radius, where the leader starts.
-            self.primitives.push(ScenePrimitive::Circle {
-                center: origin,
-                radius: Length::from_micrometres(
-                    5 * crate::sources::AXIS_PIXEL_UM.unsigned_abs() / 2,
-                ),
-                stroke: None,
-                fill: self.mapped_fill(
-                    PrintObjectKind::ReviewAnnotation,
-                    &stable_id,
-                    Some(SceneFill::solid(stroke.color)),
-                ),
-            });
-            self.add_text(
-                label,
-                &annotation.text,
-                SceneFont::Sans,
-                2_400,
-                stroke.color,
-            )?;
         }
         Ok(())
     }

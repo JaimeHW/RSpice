@@ -905,7 +905,7 @@ fn validate_drawn_strip(strip: &DrawnStrip) -> Result<(), HardcopySourceError> {
     if !(low.is_finite() && high.is_finite() && low < high) {
         return Err(HardcopySourceError::InvalidResultRange);
     }
-    validate_label("strip title", &strip.title, DISPLAY_NAME_LIMIT)?;
+    validate_name("strip title", &strip.title)?;
     match strip.curves().find(|curve| curve.x.len() != curve.y.len()) {
         Some(curve) => Err(HardcopySourceError::InvalidRetainedWaveform(
             curve.label.clone(),

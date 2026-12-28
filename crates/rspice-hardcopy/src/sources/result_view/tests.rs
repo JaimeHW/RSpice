@@ -1030,9 +1030,67 @@ fn a_strip_prints_each_pane_with_its_curves_in_their_inks_and_its_note() {
     let [note] = plot.annotations.as_slice() else {
         panic!("one note: {:?}", plot.annotations)
     };
-    assert_eq!(note.text, "ripple");
-    let at = note.position.unwrap().y_um;
+    assert_eq!(note.lines, ["ripple"]);
+    let at = note.words.y_um;
     assert!((plot.frames[1].minimum.y_um..plot.frames[1].maximum.y_um).contains(&at));
+}
+
+/// Any note and any name a saved document keeps prints: a note as long as
+/// one may be stands whole inside its plot on as many lines as it takes,
+/// whether it is pinned to a place at the edge or led off a point there.
+#[test]
+fn a_note_as_long_as_a_document_keeps_prints_whole_inside_its_plot() {
+    use rspice_results::visualization_document::{
+        MAX_ANNOTATION_TEXT_BYTES, MAX_VISUALIZATION_LABEL_BYTES,
+    };
+    let name = "n".repeat(MAX_VISUALIZATION_LABEL_BYTES);
+    let mut strip = strip_of(vec![axis(
+        "V",
+        vec![curve(&name, BLUE, &MS, &[0.0, 1.0, 2.0])],
+    )]);
+    let sentence = "The output settles late because of the load. ";
+    let anchors = [
+        DrawnNoteAnchor::Place {
+            axis: "V".to_owned(),
+            x_fraction: 0.98,
+            y_fraction: 0.98,
+        },
+        DrawnNoteAnchor::Point {
+            axis: "V".to_owned(),
+            x: MS[2],
+            y: 2.0,
+        },
+    ];
+    for repeats in [1, 5, MAX_ANNOTATION_TEXT_BYTES / sentence.len()] {
+        let text = sentence.repeat(repeats);
+        strip.notes = anchors
+            .iter()
+            .enumerate()
+            .map(|(id, anchor)| DrawnNote {
+                id: id as u64,
+                text: text.clone(),
+                anchor: anchor.clone(),
+            })
+            .collect();
+        let plot = on_paper(&strip);
+        let frame = plot.frames[0];
+        assert_eq!(plot.annotations.len(), 2);
+        for note in &plot.annotations {
+            assert_eq!(note.lines.join(" "), text.trim());
+            let below = note.leading_um * (note.lines.len() as u64 - 1);
+            let last = note.words.y_um + below as i64;
+            assert!(note.words.y_um - note.size_um as i64 >= frame.minimum.y_um);
+            assert!(last < frame.maximum.y_um, "{repeats}: {last}");
+            assert!(note.words.x_um > frame.minimum.x_um);
+            for line in &note.lines {
+                let width = set_width(rspice_fonts::Role::Sans, line, note.size_um);
+                assert!(note.words.x_um + (width as i64) < frame.maximum.x_um);
+            }
+        }
+        assert!(plot.annotations[0].led_from.is_none());
+        let leader = plot.annotations[1].led_from.expect("a point's note is led");
+        assert!(leader.point.x_um > plot.annotations[1].words.x_um);
+    }
 }
 
 /// A pane the reader set to decades from 1 mV to 1 kV keeps them: 1 V, three decades up of six,

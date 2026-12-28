@@ -19,11 +19,7 @@ pub struct QuickSpectrum {
 
 impl QuickSpectrum {
     fn validate(&self) -> Result<(), HardcopySourceError> {
-        validate_optional_label(
-            "spectrum source",
-            self.settings.source.as_deref(),
-            DISPLAY_NAME_LIMIT,
-        )?;
+        validate_optional_name("spectrum source", self.settings.source.as_deref())?;
         self.window.validate()?;
         self.settings
             .validate()
@@ -64,7 +60,7 @@ impl QuickSmithSettings {
             ));
         }
         for text in self.responses.iter().chain(&self.toggled) {
-            validate_optional_label("Smith trace", Some(text), DISPLAY_NAME_LIMIT)?;
+            validate_optional_name("Smith trace", Some(text))?;
         }
         Ok(())
     }
@@ -87,7 +83,7 @@ pub struct QuickSheetReading {
 impl QuickSheetReading {
     fn validate(&self) -> Result<(), HardcopySourceError> {
         for table in &self.tables {
-            validate_label("printed table title", &table.title, DISPLAY_NAME_LIMIT)?;
+            validate_name("printed table title", &table.title)?;
             if table.columns.is_empty()
                 || table
                     .rows
@@ -101,8 +97,8 @@ impl QuickSheetReading {
             }
         }
         for (name, reading) in &self.figures {
-            validate_label("printed figure name", name, DISPLAY_NAME_LIMIT)?;
-            validate_label("printed figure", reading, DISPLAY_NAME_LIMIT)?;
+            validate_name("printed figure name", name)?;
+            validate_name("printed figure", reading)?;
         }
         Ok(())
     }
@@ -218,10 +214,9 @@ impl ResultsQuickViewPresentation {
 
     pub fn validate(&self) -> Result<(), HardcopySourceError> {
         self.overlay.validate()?;
-        validate_optional_label(
+        validate_optional_name(
             "prepared histogram measurement",
             self.histogram_measurement.as_deref(),
-            DISPLAY_NAME_LIMIT,
         )?;
         for (low, high) in [self.histogram_x, self.histogram_y].into_iter().flatten() {
             if !low.is_finite() || !high.is_finite() || low >= high || !(high - low).is_finite() {
@@ -312,12 +307,8 @@ impl ResultsQuickViewPresentation {
 
 fn validate_eye(fold: &EyeFold) -> Result<(), HardcopySourceError> {
     let clock = fold.clock.as_ref();
-    validate_optional_label("eye signal", fold.source.as_deref(), DISPLAY_NAME_LIMIT)?;
-    validate_optional_label(
-        "eye clock",
-        clock.map(|clock| clock.signal.as_str()),
-        DISPLAY_NAME_LIMIT,
-    )?;
+    validate_optional_name("eye signal", fold.source.as_deref())?;
+    validate_optional_name("eye clock", clock.map(|clock| clock.signal.as_str()))?;
     let period = match fold.timebase {
         EyeTimebase::Auto => None,
         EyeTimebase::Explicit { unit_interval } => Some(unit_interval),
@@ -335,15 +326,11 @@ fn validate_eye(fold: &EyeFold) -> Result<(), HardcopySourceError> {
     Ok(())
 }
 
-fn validate_optional_label(
+fn validate_optional_name(
     field: &'static str,
     value: Option<&str>,
-    maximum_bytes: usize,
 ) -> Result<(), HardcopySourceError> {
-    if let Some(value) = value {
-        validate_label(field, value, maximum_bytes)?;
-    }
-    Ok(())
+    value.map_or(Ok(()), |value| validate_name(field, value))
 }
 
 #[cfg(test)]

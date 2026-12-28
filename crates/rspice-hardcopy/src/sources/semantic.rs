@@ -301,16 +301,27 @@ pub struct SemanticPlotMarker {
 #[serde(deny_unknown_fields)]
 pub struct SemanticPlotAnnotation {
     pub annotation_id: u64,
-    pub text: String,
-    pub trace_id: Option<u64>,
-    pub source_x_bits: Option<u64>,
-    pub source_y_bits: Option<u64>,
-    pub position: Option<SemanticPoint>,
-    /// A note pinned to a place of the plot rather than a point of its
-    /// data: `position` is where its words start, and no leader runs to
-    /// them, as the sheet letters it where it was put.
-    #[serde(default)]
-    pub placed: bool,
+    /// Its words, on as many lines as its plot gives them.
+    pub lines: Vec<String>,
+    /// Where the first line starts, on its baseline.
+    pub words: SemanticPoint,
+    pub size_um: u64,
+    /// From one line to the next.
+    pub leading_um: u64,
+    /// The point of the data the note is pinned to; none for one pinned to a
+    /// place of the plot, which stands there with no leader.
+    pub led_from: Option<SemanticPlotLeader>,
+}
+
+/// The leader of a note from the point of the data it is pinned to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SemanticPlotLeader {
+    pub source_x_bits: u64,
+    pub source_y_bits: u64,
+    pub point: SemanticPoint,
+    /// Where it meets the note's words.
+    pub end: SemanticPoint,
 }
 
 /// Plot metadata or axis context placed by the source's page layout.

@@ -273,7 +273,7 @@ pub(super) fn default_print_mapping(
                 entries.push(mapping_entry(
                     PrintObjectKind::ReviewAnnotation,
                     format!("annotation:{}", annotation.annotation_id),
-                    compact_display(&annotation.text, "Plot annotation"),
+                    compact_display(&annotation.lines.join(" "), "Plot annotation"),
                     "viewer annotation color · leader",
                     PrintColor::Black,
                     PrintRedundancy::DottedLeader {

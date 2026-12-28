@@ -56,10 +56,26 @@ pub(super) fn mapping_entry(
     redundancy: PrintRedundancy,
     include_in_legend: bool,
 ) -> Result<PrintMappingEntry, HardcopySourceError> {
+    let display_name = held_name(display_name.into());
     let identity = PrintObjectIdentity::try_new(kind, stable_id, display_name, screen_style)
         .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))?;
     PrintMappingEntry::try_new(identity, color, redundancy, include_in_legend)
         .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))
+}
+
+/// `name` as a printed object holds it, in at most 256 bytes: whole, or its
+/// start and its end with an ellipsis between, as the key shortens a name,
+/// since two long expressions may differ at either.
+fn held_name(name: String) -> String {
+    const END: usize = 120;
+    if name.len() <= 2 * END {
+        return name;
+    }
+    let starts = || name.char_indices().map(|(at, _)| at);
+    let head = starts().take_while(|&at| at <= END).last().unwrap_or(0);
+    let tail = starts().find(|&at| name.len() - at <= END);
+    let (head, tail) = (&name[..head], &name[tail.unwrap_or(name.len())..]);
+    format!("{}\u{2026}{}", head.trim_end(), tail.trim_start())
 }
 
 pub fn compact_display(text: &str, fallback: &str) -> String {
