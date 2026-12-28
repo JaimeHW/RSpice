@@ -296,6 +296,12 @@ impl SimulationError {
                 message,
                 ..
             } => refusal_in_sentences(capability, message).unwrap_or(message),
+            Self::BehavioralReference {
+                owner_name,
+                dependency_name,
+                reason,
+                ..
+            } => return unbound_reference(owner_name, dependency_name, reason),
             other => return as_sentence(&other.to_string()),
         };
         as_sentence(words)
@@ -329,6 +335,22 @@ fn as_sentence(words: &str) -> String {
         sentence.push('.');
     }
     sentence
+}
+
+/// What a person reads when the formula of `owner` reads `named`, which the
+/// circuit does not have or cannot give it.
+fn unbound_reference(owner: &str, named: &str, reason: &str) -> String {
+    use rspice_core::device::BehavioralReferenceReason as Reason;
+    if reason == Reason::UnknownNode.as_str() {
+        format!("{owner} reads the voltage of {named}, but there is no net {named}.")
+    } else if reason == Reason::UnknownDevice.as_str() {
+        format!("{owner} reads the current of {named}, but there is no {named}.")
+    } else {
+        format!(
+            "{owner} reads the current of {named}, which a formula cannot read. Put a voltage \
+             source of 0 V in series with {named} and read the current of that source."
+        )
+    }
 }
 
 /// A refusal's reason, when the engine wrote it as whole sentences: the
@@ -1222,6 +1244,31 @@ mod tests {
             "Device instance B2: Problem with value for B1 in B2 \
              (lead_current_not_solution_variable)"
         );
+    }
+
+    /// A formula that reads something the circuit does not have is said in
+    /// the reader's words, with the names as they are written.
+    #[test]
+    fn a_formula_that_reads_what_is_not_there_names_it() {
+        for (reason, sentence) in [
+            (
+                "unknown_device",
+                "B1 reads the current of V1, but there is no V1.",
+            ),
+            (
+                "unknown_node",
+                "B1 reads the voltage of V1, but there is no net V1.",
+            ),
+        ] {
+            let error = SimulationError::BehavioralReference {
+                owner_name: "B1".to_owned(),
+                canonical_owner_name: "B1".to_owned(),
+                dependency_name: "V1".to_owned(),
+                canonical_dependency_name: "V1".to_owned(),
+                reason: reason.to_owned(),
+            };
+            assert_eq!(error.sentence(), sentence);
+        }
     }
 
     #[test]

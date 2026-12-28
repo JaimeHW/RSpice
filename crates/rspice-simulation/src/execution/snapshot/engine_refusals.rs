@@ -450,6 +450,12 @@ impl PreparedRunSnapshot {
                         {
                             EngineRefusalKind::ConnectRules { message, instance }
                         }
+                        rspice_core::SimulationError::BehavioralReference(_) => {
+                            EngineRefusalKind::Build {
+                                message: crate::error::SimulationError::from(error).sentence(),
+                                instance,
+                            }
+                        }
                         _ => EngineRefusalKind::Build { message, instance },
                     });
                 }
