@@ -154,12 +154,17 @@ fn no_start(run: Option<&SimulationRun>, reason: &str) -> String {
 /// notice that says why.
 const STOPPED: &str = "Optimization stopped";
 
+/// The same for a search whose last step was taken before it settled.
+const OUT_OF_STEPS: &str = "Optimization used every step";
+
 /// How a search ended.
 enum Ending {
     /// Every goal was met.
     Met,
-    /// The search settled, or took every step.
+    /// The search settled.
     Settled,
+    /// Every step was taken before the search settled.
+    OutOfSteps,
     /// Stop was pressed.
     Stopped,
     /// It could not go on, for the reason this sentence gives.
@@ -712,6 +717,9 @@ impl SimulationController {
                 self.prepare_candidate(state, next);
             }
             NextCandidate::Settled => self.finish_optimization(state, active, Ending::Settled),
+            NextCandidate::OutOfSteps => {
+                self.finish_optimization(state, active, Ending::OutOfSteps);
+            }
             NextCandidate::Refused(reason) => {
                 let reason = format!("The search cannot go on: {reason}");
                 self.finish_optimization(state, active, Ending::Refused(reason));
@@ -773,6 +781,18 @@ impl SimulationController {
                 format!("Optimization settled after {candidates}{kept}."),
                 "Optimization complete",
             ),
+            Ending::OutOfSteps => {
+                let steps = match count {
+                    1 => "1 step".to_owned(),
+                    count => format!("{count} steps"),
+                };
+                model.report_warning(
+                    OUT_OF_STEPS,
+                    format!("It had not settled after {steps}{kept}. Raise Steps to go on."),
+                );
+                model.simulation.execution.status = OUT_OF_STEPS.to_owned();
+                return;
+            }
             Ending::Stopped => (
                 format!("Optimization stopped after {candidates}{kept}."),
                 STOPPED,

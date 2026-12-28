@@ -60,6 +60,8 @@ pub enum NextCandidate {
     Simulate(Vec<Value>),
     /// The search has settled.
     Settled,
+    /// Every step was taken, and the search would have gone on.
+    OutOfSteps,
     /// The search cannot go on, in words that say why.
     Refused(String),
 }
@@ -119,11 +121,19 @@ impl CandidateSearch {
         if scored.is_empty() {
             return NextCandidate::Simulate(self.start());
         }
-        if scored.len() >= self.steps {
-            return NextCandidate::Settled;
+        match self.ask(scored) {
+            NextCandidate::Simulate(_) if scored.len() >= self.steps => NextCandidate::OutOfSteps,
+            next => next,
         }
+    }
+
+    /// What the search would do next if it had a step left.
+    fn ask(&self, scored: &[ScoredCandidate]) -> NextCandidate {
         let (algorithm, iterations) = match self.method {
-            CandidateMethod::Local => (OptimizationAlgorithmMode::PatternSearch, self.steps),
+            CandidateMethod::Local => (
+                OptimizationAlgorithmMode::PatternSearch,
+                self.rounds_to_settle(),
+            ),
             CandidateMethod::Global => (OptimizationAlgorithmMode::SimulatedAnnealing, {
                 (self.steps / 2).max(1)
             }),
@@ -139,13 +149,22 @@ impl CandidateSearch {
         match self.replay(
             OptimizationAlgorithmMode::PatternSearch,
             Some(first),
-            self.steps,
+            self.rounds_to_settle(),
             scored,
         ) {
             Replay::Ask(values) => NextCandidate::Simulate(values),
             Replay::Settled(_) => NextCandidate::Settled,
             Replay::Refused(reason) => NextCandidate::Refused(reason),
         }
+    }
+
+    /// More rounds than a pattern search can take over the scores of a run:
+    /// each round moves to a better point it has scored, or halves the step
+    /// on its way to the least one. It ends by settling, never by its rounds.
+    fn rounds_to_settle(&self) -> usize {
+        let steps = OptimizationRunConfig::default();
+        let halvings = (steps.initial_step / steps.min_step).log2().ceil() as usize + 1;
+        self.steps.saturating_add(halvings)
     }
 
     /// Run the search by `algorithm` from `from` (the start where `None`),
@@ -314,7 +333,7 @@ mod tests {
                         cost: Ok(value),
                     });
                 }
-                NextCandidate::Settled => return scored,
+                NextCandidate::Settled | NextCandidate::OutOfSteps => return scored,
                 NextCandidate::Refused(reason) => panic!("refused: {reason}"),
             }
         }
@@ -367,6 +386,36 @@ mod tests {
             assert!((r1 - 7.5e3).abs() / 7.5e3 < 0.01, "{method:?}: R1 = {r1}");
             assert!((r2 - 2.5e3).abs() / 2.5e3 < 0.01, "{method:?}: R2 = {r2}");
         }
+    }
+
+    /// A search cut off by its steps says so, and one that has enough of them
+    /// says that it settled, at the last step too.
+    #[test]
+    fn a_search_that_runs_out_of_steps_has_not_settled() {
+        let cost = |values: &[f64]| (values[0] - 5e3).abs() + values[1];
+        for method in [CandidateMethod::Local, CandidateMethod::Global] {
+            let search = |steps| CandidateSearch::new(divider(), method, steps).unwrap();
+            let short = search(5);
+            let scored = drive(&short, cost);
+            assert_eq!(scored.len(), 5, "{method:?}");
+            assert_eq!(short.next(&scored), NextCandidate::OutOfSteps, "{method:?}");
+
+            let long = search(2_000);
+            let scored = drive(&long, cost);
+            assert!(scored.len() < 2_000, "{method:?}: {}", scored.len());
+            assert_eq!(long.next(&scored), NextCandidate::Settled, "{method:?}");
+        }
+        // Exactly the steps a local search needs are enough for it.
+        let whole = CandidateSearch::new(divider(), CandidateMethod::Local, 2_000).unwrap();
+        let taken = drive(&whole, cost);
+        let exact = CandidateSearch::new(divider(), CandidateMethod::Local, taken.len()).unwrap();
+        assert_eq!(exact.next(&taken), NextCandidate::Settled);
+        let one_short =
+            CandidateSearch::new(divider(), CandidateMethod::Local, taken.len() - 1).unwrap();
+        assert_eq!(
+            one_short.next(&taken[..taken.len() - 1]),
+            NextCandidate::OutOfSteps
+        );
     }
 
     /// Every candidate the search asks for is a point it has not been given

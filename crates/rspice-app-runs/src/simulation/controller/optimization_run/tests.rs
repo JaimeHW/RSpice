@@ -441,3 +441,23 @@ fn a_goal_to_minimize_keeps_the_search_going() {
         "Optimization met every goal after 1 candidate."
     );
 }
+
+/// A search that is still improving when its last step is taken says in a
+/// notice that the steps ran out, and its history does not claim that it converged.
+#[test]
+fn a_search_that_runs_out_of_steps_says_so() {
+    let (mut state, vout, isupply) = divider_to_size();
+    let setup = &mut state.model.sim_setup.run_set.optimization;
+    setup.steps = 4;
+    setup.goals = divider_goals(vout, isupply);
+    optimize(&mut state, |_, _| {});
+    assert_eq!(ended(kept(&state).1), (false, 4));
+    let said = format!("{:?}", state.model.notices);
+    assert!(
+        said.contains("Optimization used every step")
+            && said.contains(
+                "It had not settled after 4 steps; the best is kept. Raise Steps to go on."
+            ),
+        "{said}"
+    );
+}
