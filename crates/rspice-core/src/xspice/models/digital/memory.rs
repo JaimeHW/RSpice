@@ -1004,12 +1004,12 @@ impl CodeModel for DigitalRam {
         d_ram_integer_param(ctx, "ic", 2.0, D_RAM_IC_MIN, D_RAM_IC_MAX)?;
         let shape = d_ram_cached_shape(ctx)?;
         let program = d_ram_program(ctx, shape)?;
+        ctx.try_allocate_int_states(d_ram_state_len(shape))?;
         if program.is_empty() {
             ctx.remove_resource(D_RAM_PROGRAM_RESOURCE);
         } else {
             ctx.set_resource(D_RAM_PROGRAM_RESOURCE, Arc::new(program));
         }
-        ctx.allocate_int_states(d_ram_state_len(shape));
         ctx.set_int_state(D_RAM_INITIALIZED, 0);
         ctx.set_resource(D_RAM_SCRATCH_STATE_RESOURCE, Arc::new(Vec::<i64>::new()));
         ctx.set_resource(
@@ -1557,6 +1557,29 @@ mod tests {
             assert_eq!(take_data_out(&mut cleared).0, DigitalValue::one());
             assert_eq!(take_data_out(&mut original).0, DigitalValue::zero());
         }
+    }
+
+    #[test]
+    fn d_ram_rejects_unaddressable_state_before_replacing_the_program() {
+        let mut ctx = ram_context();
+        ctx.set_string_param("init_data", "0");
+        DigitalRam.init(&mut ctx).unwrap();
+        let program = ctx
+            .resource::<DRamProgramResource>(D_RAM_PROGRAM_RESOURCE)
+            .unwrap();
+        // Two words fit in usize bits, but even one unpacked word of i64
+        // input history cannot be addressed as a Rust allocation.
+        ctx.set_port_width("data_in", usize::MAX / 3);
+        ctx.set_port_width("data_out", usize::MAX / 3);
+        ctx.set_string_param("init_data", "");
+        assert!(matches!(
+            DigitalRam.init(&mut ctx),
+            Err(CmError::EvaluationError(message)) if message.contains("integer state")
+        ));
+        let retained = ctx
+            .resource::<DRamProgramResource>(D_RAM_PROGRAM_RESOURCE)
+            .unwrap();
+        assert!(Arc::ptr_eq(&program, &retained));
     }
 
     #[test]

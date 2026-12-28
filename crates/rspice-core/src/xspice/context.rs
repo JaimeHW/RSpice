@@ -3261,6 +3261,13 @@ impl CmContext {
         self.int_state.resize(count, 0);
     }
 
+    pub(super) fn try_allocate_int_states(&mut self, count: usize) -> CmResult<()> {
+        try_reserve_to_len(&mut self.int_state, count)
+            .map_err(|err| context_allocation_error("integer state", count, err))?;
+        self.allocate_int_states(count);
+        Ok(())
+    }
+
     /// Get state variable
     pub fn state(&self, index: usize) -> Value {
         self.state.get(index).copied().unwrap_or(0.0)
