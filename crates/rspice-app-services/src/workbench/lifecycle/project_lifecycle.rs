@@ -1535,7 +1535,7 @@ pub fn save_project_copy_native(
             file_segments(&copy.file),
             path,
             results_not_kept,
-            || Ok(destination.publish(&persistence::NativeStorage, copy.file)?),
+            || destination.publish(&persistence::NativeStorage, copy.file),
         )
     })();
     state
