@@ -294,6 +294,90 @@ pub(super) fn contains_point_key(state: &RunSetState, key: &str) -> bool {
     holds(&axes, &ids, state.composition.mode)
 }
 
+/// The point `key` names, with the corner that makes it and a value for each
+/// axis its key holds one of, in declaration order; `None` where the declared
+/// space has no such point.
+#[must_use]
+pub fn point_of_key<'a>(state: &'a RunSetState, key: &str) -> Option<RunSetPoint<'a>> {
+    if !contains_point_key(state, key) {
+        return None;
+    }
+    let ids: Vec<&str> = key.split(POINT_KEY_SEPARATOR).collect();
+    let coordinates = expandable_dimensions(state)
+        .into_iter()
+        .filter_map(|dimension| {
+            let value = dimension
+                .values
+                .iter()
+                .find(|value| ids.contains(&value.id.as_str()))?;
+            Some((dimension, value))
+        })
+        .collect();
+    Some(RunSetPoint {
+        coordinates,
+        corner: state
+            .enabled_corners()
+            .find(|corner| ids.contains(&corner.id.as_str())),
+        trial: None,
+    })
+}
+
+/// The point the corner named `corner` makes, or a swept point where that is
+/// `None`, at `values`: one for each axis that is switched on and that the
+/// corner leaves to the sweep, in declaration order, each written any way the
+/// axis reads. Refused where the declared space has no such point.
+pub fn point_at<'a>(
+    state: &'a RunSetState,
+    corner: Option<&str>,
+    values: &[&str],
+) -> Result<RunSetPoint<'a>, String> {
+    let corner = corner
+        .map(|name| {
+            state
+                .enabled_corners()
+                .find(|corner| corner.name.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("no corner {name} is switched on."))
+        })
+        .transpose()?;
+    let mut axes = expandable_dimensions(state);
+    if let Some(corner) = corner {
+        axes = left_blank(corner, &axes);
+    }
+    if values.len() != axes.len() {
+        return Err(format!(
+            "it gives {} values where the rows that are swept take {}.",
+            values.len(),
+            axes.len()
+        ));
+    }
+    let coordinates = axes
+        .into_iter()
+        .zip(values)
+        .map(|(dimension, text)| {
+            let kind = dimension.kind();
+            let id = super::value_id(
+                &dimension.id,
+                super::read_value(text, kind).ok(),
+                &super::read_sections(text, kind),
+            );
+            let value = dimension.values.iter().find(|value| value.id == id);
+            value
+                .map(|value| (dimension, value))
+                .ok_or_else(|| format!("the row {} does not list {text}.", dimension.name))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let point = RunSetPoint {
+        coordinates,
+        corner,
+        trial: None,
+    };
+    if contains_point_key(state, &point.space_key()) {
+        Ok(point)
+    } else {
+        Err("the paired rows do not make this point.".to_owned())
+    }
+}
+
 /// Whether `ids` is one value of every axis of `axes`, combined as `mode`
 /// combines them.
 fn holds(axes: &[&RunSetDimension], ids: &[&str], mode: RunSetCompositionMode) -> bool {

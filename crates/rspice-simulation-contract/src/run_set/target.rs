@@ -89,16 +89,24 @@ impl AxisTarget {
         )
     }
 
-    /// The names the reference holds, in the form its field shows them.
+    /// The names the reference holds, in the form its field shows and reads
+    /// them: a part by its path, followed by the parameter where that is not
+    /// the part's value (`/M1:w`).
     #[must_use]
     pub fn names_text(&self) -> String {
         match self {
             Self::Variable { name } | Self::Source { name } | Self::ModelFile { file: name } => {
                 name.clone().unwrap_or_default()
             }
-            Self::InstanceParameter { part, .. } => {
-                part.as_ref().map(ToString::to_string).unwrap_or_default()
-            }
+            Self::InstanceParameter { part: None, .. } => String::new(),
+            Self::InstanceParameter {
+                part: Some(part),
+                parameter,
+            } if parameter == PRINCIPAL_VALUE => part.to_string(),
+            Self::InstanceParameter {
+                part: Some(part),
+                parameter,
+            } => format!("{part}:{parameter}"),
             Self::Supply { sources } => sources.join(", "),
             Self::Temperature => String::new(),
         }

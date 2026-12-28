@@ -92,7 +92,7 @@ const SWEEP_ACTIONS: [SweepAction; 8] = [
 ];
 
 /// How the bar's combination menu names each way the axes combine.
-const COMBINATIONS: [(&str, RunSetCompositionMode); 2] = [
+pub(super) const COMBINATIONS: [(&str, RunSetCompositionMode); 2] = [
     ("Every combination", RunSetCompositionMode::Cartesian),
     ("Paired", RunSetCompositionMode::Zipped),
 ];

@@ -10,7 +10,7 @@ use super::axes::{
     open_cell, switch_axes,
 };
 use super::bar::{AddRow, add_row};
-use super::exchange::{import_sheet, sheet_text};
+use super::exchange::{import_sheet, left_out, sheet_text};
 use super::points::switch_points;
 use super::*;
 use crate::product::DesignVariableId;
@@ -701,9 +701,30 @@ fn the_sheet_reads_back_to_the_same_table() {
                 (corner.name.clone(), corner.enabled, values)
             })
             .collect::<Vec<_>>();
-        (rows, corners)
+        // Each point the run leaves out, by its name.
+        let off = run_set::compose(state)
+            .expect("the run set expands")
+            .iter()
+            .filter(|point| {
+                state
+                    .composition
+                    .excluded_points
+                    .contains(&point.space_key())
+            })
+            .map(RunSetPoint::label)
+            .collect::<Vec<_>>();
+        (rows, corners, state.composition.mode, off)
     };
+    // One swept point and one of the corner that is on are cleared.
+    let clear = run_set::compose(state(&harness)).expect("the run set expands");
+    let clear: Vec<String> = [clear.first(), clear.last()]
+        .into_iter()
+        .flatten()
+        .map(RunSetPoint::space_key)
+        .collect();
+    switch_points(&mut harness.cx(), &clear, false);
     let before = table(state(&harness));
+    assert_eq!(before.3.len(), 2);
     let sheet = sheet_text(state(&harness));
     import_sheet(&mut harness.cx(), "corners.csv", &sheet).expect("the sheet reads");
     assert_eq!(table(state(&harness)), before, "the same table");
@@ -712,6 +733,73 @@ fn the_sheet_reads_back_to_the_same_table() {
     // One step of Undo takes the import back.
     undo(&mut harness);
     assert_eq!(table(state(&harness)), before);
+
+    // A sheet written before it said how the rows combine or which points
+    // are cleared still reads.
+    let earlier: String = sheet
+        .lines()
+        .filter(|line| !line.starts_with("Combination") && !line.starts_with("Point off"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    import_sheet(&mut harness.cx(), "corners.csv", &earlier).expect("the sheet reads");
+    let after = table(state(&harness));
+    assert_eq!((&after.0, &after.1), (&before.0, &before.1));
+    assert!(after.3.is_empty(), "every point runs");
+}
+
+/// Paired rows, a row that sweeps a parameter other than its part's value and
+/// the copy of that row come back as they were; a corner that holds a trial is
+/// left out of the sheet and named.
+#[test]
+fn the_sheet_and_a_copy_keep_the_parameter_a_row_sweeps() {
+    use rspice_simulation_contract::run_set::{RunSetComposition, RunSetCompositionMode};
+    use rspice_vocabulary::hierarchy_path::InstancePath;
+
+    let mut harness = seeded(&[]);
+    for component in &mut harness.model.schematic.document_mut_for_test().components {
+        if component.name == "R1" {
+            "tc1=1m".clone_into(&mut component.params);
+        }
+    }
+    let part = InstancePath::parse("/R1").expect("a path");
+    sweep_part(&mut harness.cx(), &part, "tc1", "R1 tc1", Some("0, 1m")).expect("it is swept");
+    let row = axis_named(&harness, "R1 tc1");
+    duplicate_axis(&mut harness.cx(), &row);
+    let targets = |harness: &FeatureHarness<SimulateFeature>| {
+        state(harness)
+            .dimensions
+            .iter()
+            .map(|dimension| dimension.target.names_text())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(targets(&harness), ["/R1:tc1", "/R1:tc1"]);
+    commit(
+        &mut harness.cx(),
+        RunSetAction::SetComposition(RunSetComposition {
+            mode: RunSetCompositionMode::Zipped,
+            ..RunSetComposition::default()
+        }),
+    );
+    assert_eq!(left_out(state(&harness)), None);
+    add_trial_corner(&mut harness.cx(), trial_eight()).expect("the corner is added");
+
+    let sheet = sheet_text(state(&harness));
+    let said = left_out(state(&harness)).expect("the sheet cannot carry it");
+    assert!(
+        said.contains("Trial 8 of Run 3") && !sheet.contains("Trial 8"),
+        "{said}"
+    );
+    commit(
+        &mut harness.cx(),
+        RunSetAction::SetComposition(RunSetComposition::default()),
+    );
+    import_sheet(&mut harness.cx(), "corners.csv", &sheet).expect("the sheet reads");
+    assert_eq!(targets(&harness), ["/R1:tc1", "/R1:tc1"]);
+    assert_eq!(
+        state(&harness).composition.mode,
+        RunSetCompositionMode::Zipped
+    );
+    assert_eq!(sheet_text(state(&harness)), sheet);
 }
 
 #[test]
@@ -726,7 +814,19 @@ fn a_sheet_line_that_does_not_read_is_named_and_nothing_lands() {
         reason.contains("Line 3") && reason.contains("VDD"),
         "{reason}"
     );
-    assert!(reason.contains("write Temperature, Supply"), "{reason}");
+    let offered = reason
+        .split_once("; write ")
+        .and_then(|(_, kinds)| kinds.strip_suffix('.'))
+        .unwrap_or_else(|| panic!("the kinds are offered: {reason}"));
+    let offered: Vec<&str> = offered
+        .split(", ")
+        .flat_map(|kinds| kinds.split(" or "))
+        .collect();
+    assert_eq!(offered.len(), RunSetDimensionKind::ALL.len(), "{reason}");
+    assert!(
+        offered.contains(&"Part") && offered.contains(&"Model sections"),
+        "{reason}"
+    );
     assert_eq!(state(&harness).dimensions, before, "nothing lands");
 
     let sheet = "Row,Kind,Sets,Values,On\nX,Variable,NOPE,1,yes\n";

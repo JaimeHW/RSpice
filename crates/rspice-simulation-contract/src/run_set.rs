@@ -34,7 +34,8 @@ pub use optimization::{
 };
 pub use participation::{nominal_point_key, participating_point_keys};
 pub use points::{
-    RunSetPoint, compose, point_key_label, resolve, resolve_space, retained, trial_label,
+    RunSetPoint, compose, point_at, point_key_label, point_of_key, resolve, resolve_space,
+    retained, trial_label,
 };
 pub use target::{
     AxisTarget, ModelFileTarget, PRINCIPAL_VALUE, PartSweep, PartTarget, RunSetTargets,
