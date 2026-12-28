@@ -21,19 +21,17 @@ use crate::state::{
 use crate::workbench::state::{ReferenceToleranceDraft, RegressionComparisonReceipt};
 
 use super::checks::row_menu;
+use super::reference_plot::{self, ReferencePlot, Shown};
 use super::toolbar::{PageToolbar, RunChoice, RunRole, Summary, ToolbarAction, empty_line};
 use super::verdict::{Verdict, VerdictCell};
 use super::*;
 use crate::ui::widgets::table::{
     Cell, CellEditor, Column, DataTable, EditOutcome, LineHeights, RowKey, SortKey,
-    TABLE_EDGE_INSET,
 };
 
 /// Least and greatest height of the overlay under the table.
 const DETAIL_MIN_H: f32 = 220.0;
 const DETAIL_MAX_H: f32 = 320.0;
-/// Height of the overlay's header row.
-const OVERLAY_HEADER_H: f32 = 24.0;
 /// The column a reader edits.
 const TOLERANCE: usize = 5;
 /// The toolbar's one action.
@@ -445,10 +443,10 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
 
     let session = &mut cx.state.verification;
     let comparison = &session.reference;
-    if comparison.compared.is_none() {
+    let Some(compared) = &comparison.compared else {
         let _ = empty_line(ui, empty_text(cx.model, comparison), None);
         return;
-    }
+    };
     let rows = &comparison.rows;
     if rows.is_empty() {
         let _ = empty_line(
@@ -561,7 +559,14 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .as_ref()
             .and_then(|target| waveform_pair(cx.model, comparison, target))
     {
-        waveform_detail(ui, &pair, row.rule.as_ref());
+        let shown = Shown {
+            pair: &pair,
+            reference: compared.receipt.baseline_dataset,
+            current: compared.receipt.candidate_dataset,
+            unit: &row.unit,
+            rule: row.rule.as_ref(),
+        };
+        waveform_detail(ui, &mut session.reference_plot, &shown);
     }
     session.reference_edit = draft;
 
@@ -924,24 +929,20 @@ fn waveform_pair<'m>(
             .iter()
             .filter(|waveform| waveform.name.eq_ignore_ascii_case(&target.name))
             .nth(usize::try_from(target.occurrence).ok()?)?;
-        Some((trace, analysis.analysis_type))
+        Some((trace, analysis.waveform_coordinate_unit()))
     };
-    let (baseline, analysis_type) = locate(reference)?;
-    let (current, _) = locate(current)?;
+    let (baseline, _) = locate(reference)?;
+    let (current, coordinate_unit) = locate(current)?;
     Some(RegressionWaveformPair {
         target: target.clone(),
         baseline,
         current,
-        analysis_type,
+        coordinate_unit,
     })
 }
 
 /// The selected waveform's overlay, in a pane directly under the table.
-fn waveform_detail(
-    ui: &mut Ui,
-    pair: &RegressionWaveformPair<'_>,
-    rule: Option<&RegressionToleranceRule>,
-) {
+fn waveform_detail(ui: &mut Ui, plot: &mut ReferencePlot, shown: &Shown<'_>) {
     let t = Tokens::get(ui.ctx());
     let top = ui.cursor().top();
     let left = ui.max_rect().left();
@@ -964,141 +965,7 @@ fn waveform_detail(
             .layout(egui::Layout::top_down(egui::Align::Min)),
     );
     plot_ui.set_clip_rect(pane.intersect(ui.clip_rect()));
-    waveform_overlay(&mut plot_ui, pair, rule);
-}
-
-/// The reference, the current waveform and the tolerance envelope around the
-/// reference.
-fn waveform_overlay(
-    ui: &mut Ui,
-    pair: &RegressionWaveformPair<'_>,
-    rule: Option<&RegressionToleranceRule>,
-) {
-    let t = Tokens::get(ui.ctx());
-    let width = ui.available_width().max(1.0);
-    let height = ui.available_height().max(1.0);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let reference = pair.baseline;
-    let current = pair.current;
-    let sweep_unit = axes::sweep_unit(pair.analysis_type);
-    let current_color = t.color.traces[0];
-    let header = egui::Rect::from_min_size(rect.min, egui::vec2(width, OVERLAY_HEADER_H));
-    ui.painter().text(
-        egui::pos2(header.left() + TABLE_EDGE_INSET, header.center().y),
-        egui::Align2::LEFT_CENTER,
-        &current.name,
-        theme::sans(tokens::FS_0, FontWeight::SemiBold),
-        t.color.text,
-    );
-    let mut legend = vec![
-        (
-            "tolerance",
-            egui::Stroke::new(1.0, t.color.text_faint),
-            true,
-        ),
-        ("current", egui::Stroke::new(1.5, current_color), false),
-        ("reference", egui::Stroke::new(1.5, t.color.text_dim), false),
-    ];
-    if rule.is_none() {
-        legend.remove(0);
-    }
-    axes::legend(
-        ui,
-        header.shrink2(egui::vec2(TABLE_EDGE_INSET, 0.0)),
-        &legend,
-    );
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::WidgetType::Other,
-            ui.is_enabled(),
-            format!(
-                "Waveform {}: reference {} samples, current {} samples",
-                current.name,
-                reference.y.len(),
-                current.y.len()
-            ),
-        )
-    });
-
-    // The overlay strokes both waveforms whole: stored ones are read off the frame, and drawn
-    // once they have arrived.
-    let (Some(reference_x), Some(reference_y), Some(current_x), Some(current_y)) = (
-        reference.x.fetch_whole().ready(),
-        reference.y.fetch_whole().ready(),
-        current.x.fetch_whole().ready(),
-        current.y.fetch_whole().ready(),
-    ) else {
-        return;
-    };
-    let mut finite_values = reference_y
-        .iter()
-        .chain(current_y.iter())
-        .copied()
-        .filter(|value| value.is_finite())
-        .collect::<Vec<_>>();
-    if let Some(rule) = rule {
-        finite_values.extend(
-            reference_y
-                .iter()
-                .copied()
-                .filter(|value| value.is_finite())
-                .flat_map(|value| {
-                    let allowed = permitted_delta(value, rule);
-                    [value - allowed, value + allowed]
-                }),
-        );
-    }
-    let finite_x = reference_x
-        .iter()
-        .chain(current_x.iter())
-        .copied()
-        .filter(|value| value.is_finite())
-        .collect::<Vec<_>>();
-    let (Some(y_min), Some(y_max), Some(x_min), Some(x_max)) = (
-        finite_values.iter().copied().min_by(f64::total_cmp),
-        finite_values.iter().copied().max_by(f64::total_cmp),
-        finite_x.iter().copied().min_by(f64::total_cmp),
-        finite_x.iter().copied().max_by(f64::total_cmp),
-    ) else {
-        return;
-    };
-    let area = egui::Rect::from_min_max(
-        header.left_bottom() + egui::vec2(TABLE_EDGE_INSET, 2.0),
-        rect.right_bottom() - egui::vec2(TABLE_EDGE_INSET, 4.0),
-    );
-    if area.width() <= 4.0 || area.height() <= 4.0 {
-        return;
-    }
-    let axes = axes::Axes {
-        x: (x_min, x_max),
-        y: (y_min, y_max),
-        x_unit: sweep_unit,
-        y_unit: current.unit.as_deref().unwrap_or(""),
-    };
-    let plot = axes::paint(ui, area, &axes);
-    let points = |x_values: &[f64], y_values: &[f64]| axes::points(plot, &axes, x_values, y_values);
-    ui.painter().add(egui::Shape::line(
-        points(&reference_x, &reference_y),
-        egui::Stroke::new(1.5, t.color.text_dim),
-    ));
-    if let Some(rule) = rule {
-        for side in [-1.0, 1.0] {
-            let envelope = reference_y
-                .iter()
-                .map(|value| *value + side * permitted_delta(*value, rule))
-                .collect::<Vec<_>>();
-            ui.painter().extend(egui::Shape::dashed_line(
-                &points(&reference_x, &envelope),
-                egui::Stroke::new(1.0, t.color.text_faint),
-                4.0,
-                3.0,
-            ));
-        }
-    }
-    ui.painter().add(egui::Shape::line(
-        points(&current_x, &current_y),
-        egui::Stroke::new(1.5, current_color),
-    ));
+    reference_plot::show(&mut plot_ui, plot, shown);
 }
 
 #[cfg(test)]

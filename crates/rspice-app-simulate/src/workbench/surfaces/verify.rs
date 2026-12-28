@@ -6,12 +6,12 @@
 //! when that row is selected, and — when the run holds nothing for the page —
 //! one line saying what produces data, with the action that produces it.
 
-mod axes;
 pub(crate) mod checks;
 mod corners;
 mod histogram;
 mod monte_carlo;
 pub(crate) mod reference;
+pub(crate) mod reference_plot;
 mod regression_contract;
 pub(crate) mod specification_edit;
 pub(crate) mod specifications;

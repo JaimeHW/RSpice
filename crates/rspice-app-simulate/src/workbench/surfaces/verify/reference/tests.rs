@@ -504,3 +504,40 @@ fn a_unitless_change_is_spelled_as_its_values_are() {
         .collect::<Vec<_>>();
     assert_eq!(texts, ["overshoot", "12.6", "12.1", "\u{2212}0.5"]);
 }
+
+/// A waveform that never changes, a supply rail in both runs with no
+/// tolerance, is drawn like any other: its row selected, the page's frames
+/// end and the plot has its picture.
+#[test]
+fn a_waveform_that_never_changes_is_drawn() {
+    let mut harness = compared();
+    for level in [1.8, 0.0] {
+        for run in harness.model.simulation.retained.runs.iter_mut() {
+            for waveform in &mut run.analyses[0].waveforms {
+                let points = waveform.x.len();
+                waveform.y = vec![level; points].into();
+            }
+        }
+        harness.state.verification.reference = ReferenceComparison::default();
+        harness.state.verification.reference_plot = ReferencePlot::default();
+        refresh(&mut harness.cx());
+        let index = comparison(&harness)
+            .rows
+            .iter()
+            .position(|row| row.name == "V(out)")
+            .expect("the waveform");
+        let key = comparison(&harness).keys[index].clone();
+        harness
+            .state
+            .verification
+            .reference_table
+            .select(index, Some(key));
+        draw(&mut harness);
+        harness.state.verification.reference_plot.settle();
+        draw(&mut harness);
+        assert!(
+            harness.state.verification.reference_plot.is_drawn(),
+            "a level of {level} V is drawn"
+        );
+    }
+}

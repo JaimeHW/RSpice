@@ -61,10 +61,11 @@ pub(super) fn orphaned_regression_targets(
 
 /// A waveform's columns as the reader service holds them: its axis and values, and its complex
 /// parts when it has them.
+#[derive(Debug)]
 pub(super) struct HeldWaveform {
     pub(super) x: HeldColumn,
     pub(super) y: HeldColumn,
-    complex: Option<(HeldColumn, HeldColumn)>,
+    pub(super) complex: Option<(HeldColumn, HeldColumn)>,
 }
 
 /// Every column of `waveform`, asked of the reader service whole: a stored waveform is read off
@@ -115,7 +116,7 @@ pub(super) fn validate_regression_waveform_data(
 }
 
 /// The sample checks of [`validate_regression_waveform_data`], over the columns as held.
-fn validate_held_waveform(waveform: &HeldWaveform) -> Result<(), String> {
+pub(super) fn validate_held_waveform(waveform: &HeldWaveform) -> Result<(), String> {
     if !strictly_increasing_finite_values(&waveform.x) {
         return Err("waveform axis is not finite and strictly increasing".to_owned());
     }
@@ -1165,9 +1166,9 @@ pub(super) struct RegressionWaveformPair<'a> {
     pub(super) target: crate::state::RegressionTargetSelector,
     pub(super) baseline: &'a crate::state::RetainedTrace,
     pub(super) current: &'a crate::state::RetainedTrace,
-    /// The analysis both waveforms came out of, which is what names the
-    /// quantity their shared sweep axis is in.
-    pub(super) analysis_type: crate::state::AnalysisType,
+    /// The unit of the axis the current run was swept over, where it states
+    /// one.
+    pub(super) coordinate_unit: Option<&'a str>,
 }
 
 pub(super) fn regression_waveform_pairs<'a>(
@@ -1222,7 +1223,7 @@ pub(super) fn regression_waveform_pairs<'a>(
                     },
                     baseline: baseline_waveform,
                     current: current_waveform,
-                    analysis_type: baseline_analysis.analysis_type,
+                    coordinate_unit: current_analysis.waveform_coordinate_unit(),
                 });
             }
         }

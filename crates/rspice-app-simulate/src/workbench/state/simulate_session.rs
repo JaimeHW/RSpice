@@ -358,6 +358,10 @@ pub struct VerificationSessionState {
     /// its reference or the plan's tolerances change.
     #[serde(skip)]
     pub(crate) reference: crate::workbench::surfaces::verify::reference::ReferenceComparison,
+    /// The selected waveform over its reference: the reader's zoom and
+    /// cursors, and the curves as they were last worked out.
+    #[serde(skip)]
+    pub(crate) reference_plot: crate::workbench::surfaces::verify::reference_plot::ReferencePlot,
 }
 
 /// The plan's SOA limits as the Checks view holds them before they commit.
