@@ -85,9 +85,28 @@ impl DSourceCacheKey {
     }
 }
 
+/// Limits enforced by the digital file loaders, including on cache hits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct DigitalFileLimits {
+    bytes: usize,
+    values: usize,
+    cache_bytes: usize,
+}
+
+impl From<crate::resource::ResourceLimits> for DigitalFileLimits {
+    fn from(limits: crate::resource::ResourceLimits) -> Self {
+        Self {
+            bytes: limits.max_external_data_bytes,
+            values: limits.max_external_data_values,
+            cache_bytes: limits.max_shared_cache_bytes,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct DSourceRowsResource {
-    input_file: String,
+    revision: Option<u64>,
+    limits: DigitalFileLimits,
     width: usize,
     virtual_stamp: Option<data_file::DataFileStamp>,
     rows: Option<Arc<DSourceRows>>,
@@ -588,30 +607,39 @@ fn load_d_source_rows_limited(
 
 fn load_d_source_rows_for_context(
     ctx: &mut CmContext,
-    input_file: &str,
-    width: usize,
-) -> CmResult<Option<Arc<DSourceRows>>> {
-    if let Some(resource) = ctx.resource::<DSourceRowsResource>(D_SOURCE_ROWS_RESOURCE)
-        && resource.input_file == input_file
-        && resource.width == width
-        && resource.virtual_stamp == data_file::virtual_data_file_stamp(input_file)
+) -> CmResult<Option<(Arc<DSourceRows>, bool)>> {
+    let input_file = d_source_input_file(ctx);
+    let revision = ctx.string_param_revision("input_file");
+    let width = ctx.port_width("out");
+    let policy = ctx.resource_limits();
+    let limits = DigitalFileLimits::from(policy);
+    let cached = ctx.resource::<DSourceRowsResource>(D_SOURCE_ROWS_RESOURCE);
+    let matches = |old: &DSourceRowsResource, stamp| {
+        old.revision == revision && old.width == width && old.virtual_stamp == stamp
+    };
+    if let Some(resource) = &cached
+        && resource.limits == limits
+        && matches(resource, data_file::virtual_data_file_stamp(input_file))
     {
-        return Ok(resource.rows.clone());
+        return Ok(resource.rows.clone().map(|rows| (rows, false)));
     }
 
-    let (virtual_stamp, load_result) =
-        load_d_source_rows_limited(input_file, width, ctx.resource_limits());
+    let (virtual_stamp, load_result) = load_d_source_rows_limited(input_file, width, policy);
     let rows = load_result?;
-    ctx.set_resource(
-        D_SOURCE_ROWS_RESOURCE,
-        Arc::new(DSourceRowsResource {
-            input_file: input_file.to_string(),
-            width,
-            virtual_stamp,
-            rows: rows.clone(),
-        }),
-    );
-    Ok(rows)
+    let replaced = cached.is_some_and(|old| !matches(&old, virtual_stamp));
+    if !replaced || ctx.evaluation_phase() != EvaluationPhase::RollbackableProbe {
+        ctx.set_resource(
+            D_SOURCE_ROWS_RESOURCE,
+            Arc::new(DSourceRowsResource {
+                revision,
+                limits,
+                width,
+                virtual_stamp,
+                rows: rows.clone(),
+            }),
+        );
+    }
+    Ok(rows.map(|rows| (rows, replaced)))
 }
 
 /// Where the row search starts: past the row last emitted, if the clock has
@@ -828,20 +856,18 @@ impl CodeModel for DigitalSource {
         Ok(())
     }
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let input_file = d_source_input_file(ctx).to_string();
-        let width = ctx.port_width("out");
-        let Some(rows) = load_d_source_rows_for_context(ctx, &input_file, width)? else {
+        let Some((rows, replaced)) = load_d_source_rows_for_context(ctx)? else {
             return Ok(());
         };
         if rows.first().is_some_and(|row| row.time < 0.0) {
-            if ctx.int_state(D_SOURCE_EMITTED_ROW) != D_SOURCE_BEFORE_FIRST_ROW {
-                d_source_set_unknown_output(ctx, width)?;
+            if replaced || ctx.int_state(D_SOURCE_EMITTED_ROW) != D_SOURCE_BEFORE_FIRST_ROW {
+                d_source_set_unknown_output(ctx, rows.width)?;
                 d_source_set_row_state(ctx, D_SOURCE_EMITTED_ROW, D_SOURCE_BEFORE_FIRST_ROW);
             }
             d_source_set_row_state(ctx, D_SOURCE_SCHEDULED_ROW, D_SOURCE_NO_ROW);
             return Ok(());
         }
-        d_source_play_rows(ctx, &rows, false)?;
+        d_source_play_rows(ctx, &rows, replaced)?;
         Ok(())
     }
 
@@ -2279,19 +2305,90 @@ mod tests {
             .expect("register first virtual d_source data");
 
         let mut ctx = CmContext::new();
-        let first = load_d_source_rows_for_context(&mut ctx, input_file, 1)
+        ctx.set_string_param("input_file", input_file);
+        let (first, replaced) = load_d_source_rows_for_context(&mut ctx)
             .expect("load first d_source rows")
             .expect("first d_source data parses");
+        assert!(!replaced);
         assert_eq!(first.row_values(1), &[DigitalValue::one()][..]);
 
         data_file::register_data_file(input_file, "0 0s\n1n 0s\n")
             .expect("replace virtual d_source data");
-        let second = load_d_source_rows_for_context(&mut ctx, input_file, 1)
+        let (second, replaced) = load_d_source_rows_for_context(&mut ctx)
             .expect("reload replaced d_source rows")
             .expect("replaced d_source data parses");
+        assert!(replaced);
         assert_eq!(second.row_values(1), &[DigitalValue::zero()][..]);
 
         unregister_test_data_file(input_file);
+    }
+
+    #[test]
+    fn d_source_replacement_redrives_current_and_future_rows_only_once() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://d_source/replace-active";
+        let other = "virtual://d_source/explicit-path";
+        let mut ctx = CmContext::new();
+        ctx.set_string_param("input_file", file);
+        data_file::register_data_file(file, "0 0s\n2 1s\n").unwrap();
+        DigitalSource.init(&mut ctx).unwrap();
+        DigitalSource.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.take_pending_events().len(), 2);
+
+        ctx.time = 1.0;
+        data_file::register_data_file(file, "0 1s\n3 0s\n").unwrap();
+        for phase in [
+            EvaluationPhase::RollbackableProbe,
+            EvaluationPhase::AcceptedStep,
+        ] {
+            ctx.set_evaluation_phase(phase);
+            DigitalSource.evaluate(&mut ctx).unwrap();
+            let events = ctx.take_pending_events();
+            assert_eq!(events.len(), 2);
+            assert_eq!(events[0].delay, 0.0);
+            assert_eq!(events[0].values, [DigitalValue::one()]);
+            assert_eq!(events[1].delay, 2.0);
+            assert_eq!(events[1].values, [DigitalValue::zero()]);
+        }
+        DigitalSource.evaluate(&mut ctx).unwrap();
+        assert!(ctx.take_pending_events().is_empty());
+        data_file::register_data_file(other, "0 0s\n").unwrap();
+        ctx.set_string_param("input_file", other);
+        DigitalSource.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.take_pending_events()[0].values, [DigitalValue::zero()]);
+        assert_eq!(ctx.int_state(D_SOURCE_SCHEDULED_ROW), D_SOURCE_NO_ROW);
+        unregister_test_data_file(file);
+        unregister_test_data_file(other);
+    }
+
+    #[test]
+    fn d_source_rechecks_cached_rows_when_limits_change() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://d_source/lower-limits";
+        let contents = "0 0s\n1n 1s\n";
+        data_file::register_data_file(file, contents).unwrap();
+        let mut ctx = CmContext::new();
+        ctx.set_string_param("input_file", file);
+        DigitalSource.init(&mut ctx).unwrap();
+        DigitalSource.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.take_pending_events().len(), 2);
+        for (values, bytes, expected) in [
+            (3, contents.len(), "external_data_values"),
+            (4, contents.len() - 1, "external_data_bytes"),
+        ] {
+            let mut limits = ctx.resource_limits();
+            limits.max_external_data_bytes = bytes;
+            limits.max_external_data_values = values;
+            ctx.set_resource_limits(limits);
+            let error = DigitalSource.evaluate(&mut ctx).unwrap_err().to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+        let mut limits = ctx.resource_limits();
+        limits.max_external_data_bytes = contents.len();
+        ctx.set_resource_limits(limits);
+        DigitalSource.evaluate(&mut ctx).unwrap();
+        assert!(ctx.take_pending_events().is_empty());
+        unregister_test_data_file(file);
     }
 
     #[test]
@@ -2307,7 +2404,8 @@ mod tests {
             .with(|limits| limits.max_external_data_values = 3);
         ctx.set_resource_limits(limits);
 
-        let error = load_d_source_rows_for_context(&mut ctx, input_file, 1)
+        ctx.set_string_param("input_file", input_file);
+        let error = load_d_source_rows_for_context(&mut ctx)
             .expect_err("resource exhaustion must fail instead of disabling the instance");
         assert!(
             error
