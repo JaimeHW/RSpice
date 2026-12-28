@@ -211,8 +211,8 @@ pub struct OptimizationSetup {
     pub method: OptimizationMethod,
     /// The most search steps the run takes.
     pub steps: u32,
-    /// End the run at the first point that meets every goal stated against
-    /// a number.
+    /// End the run at the first point that meets every goal; a run with a
+    /// goal that [no value meets](Self::endless_goal) never ends so.
     pub stop_when_met: bool,
     pub goals: Vec<OptimizationGoal>,
 }
@@ -248,11 +248,26 @@ impl OptimizationSetup {
     /// thousandth of the number.
     pub const TARGET_TOLERANCE: f64 = 1e-3;
 
-    /// Whether every goal stated against a number is met by `values`, one per
-    /// goal in order; `false` where a goal has no value or none states a
-    /// number.
+    /// The first goal that no value meets, a Minimize or a Maximize: a lower
+    /// or a higher value is always better.
+    #[must_use]
+    pub fn endless_goal(&self) -> Option<&OptimizationGoal> {
+        self.goals.iter().find(|goal| !goal.kind.takes_target())
+    }
+
+    /// Whether `values`, one per goal in order, meet every goal there is;
+    /// `false` where a goal has no value, where one is
+    /// [endless](Self::endless_goal), and where there is none.
     #[must_use]
     pub fn every_goal_met(&self, values: &[Option<f64>]) -> bool {
+        self.endless_goal().is_none() && self.every_limit_met(values)
+    }
+
+    /// Whether `values`, one per goal in order, meet every goal that states a
+    /// number; `false` where one of them has no value and where none states
+    /// a number.
+    #[must_use]
+    pub fn every_limit_met(&self, values: &[Option<f64>]) -> bool {
         let mut stated = false;
         for (goal, value) in self.goals.iter().zip(values) {
             if !goal.kind.takes_target() {
@@ -546,12 +561,21 @@ mod tests {
         assert_eq!(minimize.scale(-2e-4), 2e-4);
         assert!((minimize.cost(1e-4, 2e-4) - 0.5).abs() < 1e-12);
 
-        let setup = OptimizationSetup {
+        let mut setup = OptimizationSetup {
             goals: vec![at_least.clone(), minimize],
             ..OptimizationSetup::default()
         };
-        assert!(setup.every_goal_met(&[Some(51e6), None]));
-        assert!(!setup.every_goal_met(&[Some(49e6), Some(1.0)]));
-        assert!(!setup.every_goal_met(&[None, Some(1.0)]));
+        assert!(setup.every_limit_met(&[Some(51e6), None]));
+        assert!(!setup.every_limit_met(&[Some(49e6), Some(1.0)]));
+        assert!(!setup.every_limit_met(&[None, Some(1.0)]));
+
+        // A value can always be lower still, so nothing meets every goal
+        // while one of them is to minimize.
+        assert_eq!(setup.endless_goal(), Some(&setup.goals[1]));
+        assert!(!setup.every_goal_met(&[Some(51e6), Some(0.0)]));
+        setup.goals.pop();
+        assert_eq!(setup.endless_goal(), None);
+        assert!(setup.every_goal_met(&[Some(51e6)]));
+        assert!(!setup.every_goal_met(&[Some(49e6)]));
     }
 }

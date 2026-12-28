@@ -156,7 +156,7 @@ const STOPPED: &str = "Optimization stopped";
 
 /// How a search ended.
 enum Ending {
-    /// Every goal stated against a number was met.
+    /// Every goal was met.
     Met,
     /// The search settled, or took every step.
     Settled,
@@ -729,9 +729,9 @@ impl SimulationController {
         ending: Ending,
     ) {
         let count = active.scored.len();
-        let met = active
-            .best
-            .is_some_and(|(index, _)| active.setup.every_goal_met(&active.readings[index]));
+        let best_readings = active.best.map(|(index, _)| &active.readings[index]);
+        let met = best_readings.is_some_and(|read| active.setup.every_goal_met(read));
+        let limits_met = best_readings.is_some_and(|read| active.setup.every_limit_met(read));
         let converged = matches!(ending, Ending::Met | Ending::Settled);
         let history = active.history(converged);
         let model = state.model_mut();
@@ -756,6 +756,8 @@ impl SimulationController {
         let kept = if active.best.is_some() {
             if met {
                 "; the best meets every goal"
+            } else if limits_met {
+                "; the best meets every goal that states a number"
             } else {
                 "; the best is kept"
             }

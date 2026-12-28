@@ -372,3 +372,72 @@ fn a_goal_that_cannot_be_measured_is_refused_saying_why() {
         "{said}"
     );
 }
+
+/// Whether the history the best run keeps says the search converged, and how
+/// many candidates it holds.
+fn ended(history: &AnalysisResult) -> (bool, usize) {
+    match history.family_metadata.as_ref() {
+        Some(AnalysisResultFamilyMetadata::Optimization {
+            converged,
+            iterations,
+            ..
+        }) => (*converged, iterations.len()),
+        other => panic!("no optimization history: {other:?}"),
+    }
+}
+
+/// The last line the Console took.
+fn last_line(state: &RunTestHost) -> String {
+    state
+        .model
+        .log_buffer
+        .entries()
+        .last()
+        .expect("the ending is logged")
+        .message
+        .clone()
+}
+
+/// The start meets the one goal that states a number, and the other is to
+/// minimize the current drawn: the search goes on and lowers it, though it
+/// is set to stop once every goal is met. With the first goal alone it stops
+/// at the start.
+#[test]
+fn a_goal_to_minimize_keeps_the_search_going() {
+    let (mut state, vout, isupply) = divider_to_size();
+    let setup = &mut state.model.sim_setup.run_set.optimization;
+    setup.steps = 40;
+    assert!(setup.stop_when_met, "a new run set stops once it is met");
+    setup.goals = divider_goals(vout, isupply);
+    setup.goals[0].kind = GoalKind::AtLeast;
+    // The current reads negative: the larger it is, the less is drawn.
+    setup.goals[1].kind = GoalKind::Maximize;
+    setup.goals[1].target = None;
+    let alone = vec![setup.goals[0].clone()];
+    optimize(&mut state, |_, _| {});
+    let (run, history) = kept(&state);
+    let (_, candidates) = ended(history);
+    assert!(candidates > 1, "{candidates} candidates");
+    let drawn = -reading(run, isupply, "isupply").expect("isupply reads");
+    assert!(
+        drawn < 0.9 * 0.5e-3,
+        "the start draws 500 uA, the best {drawn}"
+    );
+    let line = last_line(&state);
+    assert!(
+        line.contains("the best meets every goal that states a number"),
+        "{line}"
+    );
+
+    let (mut state, vout, _) = divider_to_size();
+    let setup = &mut state.model.sim_setup.run_set.optimization;
+    setup.steps = 40;
+    setup.goals = alone;
+    setup.goals[0].output = vout;
+    optimize(&mut state, |_, _| {});
+    assert_eq!(ended(kept(&state).1), (true, 1));
+    assert_eq!(
+        last_line(&state),
+        "Optimization met every goal after 1 candidate."
+    );
+}
