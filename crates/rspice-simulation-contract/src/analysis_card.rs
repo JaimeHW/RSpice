@@ -9,7 +9,8 @@ use crate::analysis_draft::AnalysisDraft;
 use crate::analysis_kind::AnalysisKind;
 use crate::config::NoiseSweepType;
 use crate::options::format_si_value;
-use crate::spice_value::parse_spice_value_checked;
+use crate::spice_value::{SpiceValueError, parse_frequency_checked, parse_spice_value_checked};
+use rspice_vocabulary::quantity::StatedUnit;
 
 /// The draft for one analysis card, and the card's words the draft has no
 /// field for.
@@ -31,6 +32,19 @@ pub fn analysis_card_draft(card: &str) -> Result<(AnalysisDraft, Vec<String>), S
 
 fn number(word: &str) -> Result<f64, String> {
     parse_spice_value_checked(word).map_err(|_| format!("`{word}` is not a number"))
+}
+
+/// The frequency `word` of a card as a test holds it. `1m` on a card is a
+/// millihertz in every SPICE. A test refuses a bare `m`, which someone typing
+/// may mean as mega, and so it holds the same frequency written out: `0.001`.
+fn frequency(word: &str) -> String {
+    match (
+        parse_frequency_checked(word),
+        parse_spice_value_checked(word),
+    ) {
+        (Err(SpiceValueError::AmbiguousScale(_)), Ok(hertz)) => StatedUnit::of("Hz").stored(hertz),
+        _ => word.to_owned(),
+    }
 }
 
 /// `.tran tstep tstop [tstart [tmax]] [uic]`, or `.tran tstop` alone.
@@ -79,8 +93,8 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
             if let AnalysisDraft::Ac(ac) = &mut draft {
                 ac.sweep = sweep_index(mode)?;
                 ac.points = points.clone();
-                ac.fstart = start.clone();
-                ac.fstop = stop.clone();
+                ac.fstart = frequency(start);
+                ac.fstop = frequency(stop);
             }
             draft
         }
@@ -132,8 +146,8 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
                     _ => NoiseSweepType::Linear,
                 };
                 noise.points = points.clone();
-                noise.fstart = start.clone();
-                noise.fstop = stop.clone();
+                noise.fstart = frequency(start);
+                noise.fstop = frequency(stop);
             }
             draft
         }
@@ -152,8 +166,8 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
                     xf.swept = true;
                     xf.band.sweep = sweep_index(mode)?;
                     xf.band.points = points.clone();
-                    xf.band.fstart = start.clone();
-                    xf.band.fstop = stop.clone();
+                    xf.band.fstart = frequency(start);
+                    xf.band.fstop = frequency(stop);
                 }
                 _ => {
                     return Err(

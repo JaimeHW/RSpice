@@ -391,6 +391,42 @@ fn a_parameter_written_twice_is_one_variable_and_two_values_stay_in_order() {
     );
 }
 
+/// A drawing's `1m` is a millihertz, and its sweep starts there with nothing
+/// to put right. A test refuses a bare `1m` that someone typed.
+#[test]
+fn a_sweep_that_starts_below_a_hertz_is_imported_at_that_frequency() {
+    use rspice_simulation_contract::spice_value::parse_frequency_checked;
+    let plan = plan_cards(vec![
+        card(ForeignCardRole::Analysis, ".ac dec 10 1m 100"),
+        card(
+            ForeignCardRole::Analysis,
+            ".noise V(out) V1 dec 10 2.5m 500M",
+        ),
+        card(ForeignCardRole::Analysis, ".tf V(out) dec 10 10m 1k"),
+    ]);
+    let test = RSpiceApp::test_instance().state.model.sim_setup;
+    let mut sweeps = Vec::new();
+    for (card, draft) in &plan.analyses {
+        let refused = test.analysis_draft_refusals(draft);
+        assert!(refused.is_empty(), "{}: {refused:?}", card.text);
+        let (start, stop) = match draft {
+            AnalysisDraft::Ac(ac) => (&ac.fstart, &ac.fstop),
+            AnalysisDraft::Noise(noise) => (&noise.fstart, &noise.fstop),
+            AnalysisDraft::TransferFunction(xf) => (&xf.band.fstart, &xf.band.fstop),
+            other => panic!("{}: {other:?}", card.text),
+        };
+        sweeps.push([start, stop].map(|text| parse_frequency_checked(text)));
+    }
+    assert_eq!(
+        sweeps,
+        [
+            [Ok(1e-3), Ok(100.0)],
+            [Ok(2.5e-3), Ok(0.5)],
+            [Ok(1e-2), Ok(1e3)]
+        ]
+    );
+}
+
 /// A step that only cycles Monte Carlo runs keeps its whole sweep in the
 /// plan: the first value states the variable once, and every value is an
 /// axis point.

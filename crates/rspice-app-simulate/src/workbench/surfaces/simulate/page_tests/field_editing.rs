@@ -40,12 +40,15 @@ fn a_number_the_deck_cannot_read_is_written_without_rounding() {
         ("1575.42 MHz", hertz, "1.57542G"),
         ("2.45678 GHz", hertz, "2.45678G"),
         ("13.56789 MHz", hertz, "13.56789Meg"),
+        ("0.5 Hz", hertz, "0.5"),
+        ("0.000001 kHz", hertz, "0.001"),
         ("300 K", celsius, "26.85"),
         ("77 \u{b0}F", celsius, "25"),
         ("27 \u{b0}C", StatedUnit::of("K"), "300.15"),
         ("9 \u{b0}F", StatedUnit::difference_in("\u{b0}C"), "5"),
     ] {
         assert_eq!(read(text, unit), Ok(Some(written.to_owned())), "{text}");
+        assert_eq!(read(written, unit), Ok(None), "{written} reads back");
     }
     let comma = read_typed_quantity(
         "2,45678G",

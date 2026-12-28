@@ -704,7 +704,7 @@ pub(in crate::workbench::surfaces::simulate) fn read_typed_quantity(
     let value = unit
         .read(typed, policy, locale)
         .map_err(|error| error.to_string())?;
-    Ok((!schema_reads(text, value)).then(|| exact_engineering_value(value)))
+    Ok((!schema_reads(text, value)).then(|| unit.stored(value)))
 }
 
 /// Whether a draft reader would get `schema_value` back out of `text`.

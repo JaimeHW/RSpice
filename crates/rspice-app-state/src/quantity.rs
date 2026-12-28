@@ -14,8 +14,8 @@ pub use rspice_vocabulary::quantity::AngleDisplay;
 pub use rspice_vocabulary::quantity::engineering;
 pub use rspice_vocabulary::quantity::{
     EngineeringPrecision, QuantityInputKind, QuantityPresentationPolicy, StatedUnit,
-    UiNumberLocale, UnitsPreferences, exact_engineering_value, format_elapsed,
-    format_engineering_value, parse_engineering_value, parse_ui_quantity,
+    UiNumberLocale, UnitsPreferences, format_elapsed, format_engineering_value,
+    parse_engineering_value, parse_ui_quantity,
 };
 
 /// A temperature stated in degrees Celsius, as a number in the unit

@@ -7,7 +7,7 @@
 use super::parse::{spice_suffix_scale, suffix_of};
 use super::{
     QuantityInputError, QuantityInputKind, QuantityPresentationPolicy, UiNumberLocale,
-    parse_ui_quantity,
+    exact_engineering_value, parse_ui_quantity,
 };
 
 /// The unit a field states, and whether its number is a value or the
@@ -108,6 +108,18 @@ impl<'a> StatedUnit<'a> {
                 })
             }
             _ => self.read(text, policy, locale),
+        }
+    }
+
+    /// The text a field in this unit stores `value` as, which the simulator
+    /// and [`Self::read`] both take for that value. A part of a hertz is
+    /// written out, `0.5`: a frequency field does not take a bare `500m`.
+    #[must_use]
+    pub fn stored(self, value: f64) -> String {
+        if self.kind() == QuantityInputKind::Frequency && (1e-3..1.0).contains(&value.abs()) {
+            value.to_string()
+        } else {
+            exact_engineering_value(value)
         }
     }
 

@@ -69,9 +69,7 @@ use egui::{Align, Layout, Rect, Response, Ui, UiBuilder, vec2};
 
 use super::page_kit;
 
-use crate::quantity::{
-    QuantityPresentationPolicy, StatedUnit, UiNumberLocale, exact_engineering_value,
-};
+use crate::quantity::{QuantityPresentationPolicy, StatedUnit, UiNumberLocale};
 use crate::simulation::plan::{AnalysisDraft, FrequencySweepDraft};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
