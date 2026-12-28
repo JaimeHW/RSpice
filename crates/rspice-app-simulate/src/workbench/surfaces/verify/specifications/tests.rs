@@ -765,21 +765,64 @@ fn take_from_menu(ctx: &egui::Context, harness: &mut Harness, item: &str) {
 
 /// The analysis behind the gain row's worst value, and the place of the row
 /// and of the point it fell at.
-fn gains_worst(harness: &Harness) -> (super::super::corners::Evidence, usize, usize) {
+fn gains_worst(harness: &Harness) -> (Evidence, usize, usize) {
     let sheet = sheet(harness);
     let row = sheet
         .rows
         .iter()
         .position(|row| row.measurement == "gain")
         .expect("a gain row");
-    let point = sheet.rows[row]
-        .worst
-        .as_ref()
-        .and_then(|worst| worst.point)
-        .expect("a point holds gain's worst");
-    let run = harness.model.simulation.active_run().expect("a run");
-    let evidence = evidence_at(run, sheet, row, point).expect("an analysis gave it");
-    (evidence, row, point)
+    let worst = sheet.rows[row].worst.as_ref().expect("gain has a worst");
+    (
+        worst.evidence.expect("an analysis gave it"),
+        row,
+        worst.point.expect("a point holds gain's worst"),
+    )
+}
+
+/// The worst of forty trials solved at one point opens on that trial's own
+/// analysis, not on the first the point has, and Corners names the trial.
+#[test]
+fn the_worst_value_opens_the_trial_that_gave_it() {
+    let mut harness = SimulateTestHost::harness();
+    super::super::raster::seed_monte_carlo(&mut harness.model);
+    open_worst_point(&mut harness.cx(), "gain");
+    let opened = harness
+        .model
+        .simulation
+        .active_analysis()
+        .and_then(|analysis| analysis.trial())
+        .map(|trial| trial.number);
+    assert_eq!(opened, Some(32), "trial 32 gave 38.9 dB, the lowest");
+    assert_eq!(harness.wb.workspace, Workspace::Results);
+
+    // At three corners each trial is solved three times: a corner's cell is
+    // of the one trial whose value stands there.
+    let mut harness = SimulateTestHost::harness();
+    super::super::raster::seed_monte_carlo_at_three_corners(&mut harness.model);
+    let (evidence, row, point) = gains_worst(&harness);
+    let trial = harness
+        .model
+        .simulation
+        .active_run()
+        .and_then(|run| run.analyses[evidence.analysis].trial())
+        .expect("the worst value is a trial's");
+    harness.state.verification.corners_table.selection = super::super::corners::turned_selection(
+        sheet(&harness),
+        SelectedPoint {
+            point,
+            row: Some(row),
+        },
+        !harness.state.verification.corners_by_point,
+    );
+    let facts = super::super::corners::point_facts(&harness.model, &harness.state.verification);
+    assert!(
+        facts
+            .iter()
+            .flat_map(|section| &section.rows)
+            .any(|(label, value)| label == "Trial" && *value == trial.number.to_string()),
+        "{facts:?}"
+    );
 }
 
 /// A row's menu offers the four things a specification's row does: Show in

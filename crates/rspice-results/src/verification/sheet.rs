@@ -1,5 +1,8 @@
 //! One row per specification, one cell per point, judged by the sealed judge.
 
+use std::cell::OnceCell;
+use std::collections::HashMap;
+
 use rspice_vocabulary::product::{AnalysisInstanceId, SimulationPlanId, SpecificationId};
 
 use super::points::{Point, PointAxis, RunPoints};
@@ -12,8 +15,8 @@ use crate::specification::{
     SpecificationRole, SpecificationWaiver,
 };
 use crate::specification_verdict::{
-    Candidate, SpecificationVerdict, SpecificationVerdictStatus, blocks_acceptance, candidates_for,
-    status_of, verdict_over, worst_read,
+    Candidate, Evidence, SpecificationVerdict, SpecificationVerdictStatus, blocks_acceptance,
+    candidates_for, status_of, verdict_over, worst_read,
 };
 use crate::waveform::RetainedWaveform;
 
@@ -54,6 +57,9 @@ pub struct Cell {
     /// Why the worst of them holds no value, when it holds none and its
     /// producer said: `phaseMargin finds no frequency … crosses 0 dB`.
     pub failure: Option<String>,
+    /// Where in the run that value is; where the point gave none, the
+    /// analysis solved there that was to give it. `None` where none was.
+    pub evidence: Option<Evidence>,
 }
 
 /// What a specification's row says of the run.
@@ -84,6 +90,8 @@ pub struct Worst {
     /// The family member that gave it, when one did: a corner, a sweep point
     /// or a Monte Carlo trial.
     pub member: Option<FamilyMemberId>,
+    /// Where in the run it is.
+    pub evidence: Option<Evidence>,
 }
 
 /// One specification across every point of the run.
@@ -366,6 +374,27 @@ impl Sheet {
     }
 }
 
+/// The place in its analysis's family of the member solved at each point, by
+/// the analysis and the point.
+fn samples_at<W>(
+    analyses: &[&AnalysisResult<W>],
+    points: &RunPoints,
+) -> HashMap<(usize, usize), usize> {
+    let mut samples = HashMap::new();
+    for (position, analysis) in analyses.iter().enumerate() {
+        let members = analysis
+            .family_metadata
+            .iter()
+            .flat_map(|family| family.member_measurements());
+        for (sample, member) in members.enumerate() {
+            if let Some(point) = points.of_member(position, &member.member) {
+                samples.entry((position, point)).or_insert(sample);
+            }
+        }
+    }
+    samples
+}
+
 fn row<W: AsRef<RetainedWaveform>>(
     specification: &PreparedSpecification,
     analyses: &[&AnalysisResult<W>],
@@ -384,6 +413,26 @@ fn row<W: AsRef<RetainedWaveform>>(
             at_point[point].push(candidate);
         }
     }
+    let producer = definition.and_then(|definition| definition.producing_analysis);
+    let samples = OnceCell::new();
+    let without_value = |point: usize| {
+        let solved = points.analyses_at(point);
+        let produces = |position: &&usize| {
+            producer.is_some()
+                && analyses[**position]
+                    .provenance()
+                    .map(|provenance| provenance.authored_source_instance_id())
+                    == producer
+        };
+        let analysis = *solved.iter().find(produces).or(solved.first())?;
+        Some(Evidence {
+            analysis,
+            sample: samples
+                .get_or_init(|| samples_at(analyses, points))
+                .get(&(analysis, point))
+                .copied(),
+        })
+    };
     let cells = at_point
         .into_iter()
         .enumerate()
@@ -409,6 +458,7 @@ fn row<W: AsRef<RetainedWaveform>>(
                     signed_margin: None,
                     evidence_count: 0,
                     failure: None,
+                    evidence: without_value(point),
                 };
             }
             let status = status_of(&mut evidence);
@@ -426,6 +476,9 @@ fn row<W: AsRef<RetainedWaveform>>(
                 signed_margin: worst.and_then(|worst| worst.signed_margin),
                 evidence_count: ran,
                 failure: worst.and_then(|worst| worst.failure.clone()),
+                evidence: worst
+                    .and_then(|worst| worst.evidence())
+                    .or_else(|| without_value(point)),
             }
         })
         .collect::<Vec<_>>();
@@ -439,6 +492,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         signed_margin: worst.signed_margin,
         point: points.of_candidate(worst),
         member: worst.member.clone(),
+        evidence: worst.evidence(),
     });
     let ran = candidates.iter().filter(|solve| solve.ran()).count();
     let status = judged.then(|| {
@@ -496,7 +550,7 @@ fn row<W: AsRef<RetainedWaveform>>(
         scope: entry.scope.clone(),
         waiver: definition.and_then(|definition| definition.waiver.clone()),
         guard_band: specification.guard_band(),
-        producing_analysis: definition.and_then(|definition| definition.producing_analysis),
+        producing_analysis: producer,
         nominal_value: points
             .points
             .iter()

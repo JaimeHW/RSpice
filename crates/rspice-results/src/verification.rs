@@ -17,6 +17,7 @@ mod sheet;
 mod spelling;
 mod statistics;
 
+pub use crate::specification_verdict::Evidence;
 pub use checks::{
     AssertionCheck, AssertionOutcome, Check, CheckCounts, CheckRow, CheckStatus, Checks, SoaCheck,
 };

@@ -184,6 +184,12 @@ impl RunPoints {
         self.own.get(analysis).copied().flatten()
     }
 
+    /// The point one member of an analysis's family is, when it is one.
+    pub(crate) fn of_member(&self, analysis: usize, member: &FamilyMemberId) -> Option<usize> {
+        let key = MemberKey::of(member)?;
+        self.members.get(&(analysis, key)).copied()
+    }
+
     /// The solves the run never made at one point, by their place in the
     /// list the points were collected from.
     pub(crate) fn unrun_at(&self, point: usize) -> impl Iterator<Item = usize> {
@@ -205,8 +211,7 @@ impl RunPoints {
         candidate
             .member
             .as_ref()
-            .and_then(MemberKey::of)
-            .and_then(|key| self.members.get(&(analysis, key)).copied())
+            .and_then(|member| self.of_member(analysis, member))
             .or_else(|| self.of_analysis(analysis))
     }
 

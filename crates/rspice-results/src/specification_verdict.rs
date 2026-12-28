@@ -192,6 +192,16 @@ pub(crate) enum Reading {
     NotRun,
 }
 
+/// Where in a run a value is: the analysis that gave it, and the member of its
+/// family that did when the analysis solved one in itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Evidence {
+    /// The analysis, by its place in the run.
+    pub analysis: usize,
+    /// The member, by its place in the analysis's family.
+    pub sample: Option<usize>,
+}
+
 /// Where a candidate comes from: the evidence set the judge was handed, by
 /// position, or its list of solves that never ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,10 +223,23 @@ pub(crate) struct Candidate {
     /// Which family member produced this candidate, for evidence that came
     /// from one. Analysis-level measurements carry `None`.
     pub(crate) member: Option<FamilyMemberId>,
+    /// That member's place in its analysis's family.
+    sample: Option<usize>,
     pub(crate) source: CandidateSource,
 }
 
 impl Candidate {
+    /// Where in the run its value is; `None` for a solve that never ran.
+    pub(crate) fn evidence(&self) -> Option<Evidence> {
+        match self.source {
+            CandidateSource::Analysis(analysis) => Some(Evidence {
+                analysis,
+                sample: self.sample,
+            }),
+            CandidateSource::Unrun(_) => None,
+        }
+    }
+
     /// Whether the solve was made, whatever it gave.
     pub(crate) fn ran(&self) -> bool {
         self.reading != Reading::NotRun
@@ -495,6 +518,7 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                 is_monte_carlo: analysis.analysis_type == AnalysisType::MonteCarlo
                     || trial.is_some(),
                 member: trial,
+                sample: None,
                 source: CandidateSource::Analysis(*position),
             });
         }
@@ -514,6 +538,7 @@ pub(crate) fn candidates_for<'a, W: AsRef<RetainedWaveform> + 'a>(
                     is_monte_carlo: solve.analysis_type == AnalysisType::MonteCarlo
                         || trial.is_some(),
                     member: trial,
+                    sample: None,
                     source: CandidateSource::Unrun(position),
                 }
             }),
@@ -571,6 +596,7 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
             source_instance_id,
             is_monte_carlo,
             member,
+            sample: None,
             source: CandidateSource::Analysis(position),
         }
     };
@@ -602,15 +628,19 @@ fn evidence_of<W: AsRef<RetainedWaveform>>(
         .family_metadata
         .iter()
         .flat_map(|metadata| metadata.member_measurements())
-        .filter_map(|member| {
+        .enumerate()
+        .filter_map(|(sample, member)| {
             let evidence = member.evidence_for(&spec.measurement)?;
-            Some(make(
-                evidence.value,
-                evidence.unit.as_ref(),
-                evidence.passed,
-                None,
-                Some(member.member.clone()),
-            ))
+            Some(Candidate {
+                sample: Some(sample),
+                ..make(
+                    evidence.value,
+                    evidence.unit.as_ref(),
+                    evidence.passed,
+                    None,
+                    Some(member.member.clone()),
+                )
+            })
         });
 
     analysis_level.chain(member_level).collect()

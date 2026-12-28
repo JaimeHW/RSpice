@@ -25,7 +25,7 @@ use egui::{Key, Modifiers, Ui};
 use rspice_results::family_measurements::FamilyMemberId;
 use rspice_results::specification::SpecificationComparison;
 use rspice_results::verification::{
-    Cell as SheetCell, CellStatus, LimitsSinceRun, PointSource, Row, RowStatus, Sheet,
+    Cell as SheetCell, CellStatus, Evidence, LimitsSinceRun, Row, RowStatus, Sheet,
 };
 
 use crate::io::file_exchange::{self, FileKind};
@@ -36,7 +36,6 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Outcome, Problem};
 use crate::workbench::app_state::Model;
 use crate::workbench::design_system::elide_text;
-use crate::workbench::framework::command_registry::ids;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::state::{
@@ -44,8 +43,8 @@ use crate::workbench::state::{
 };
 
 use super::corners::{
-    MARK_COLUMN_W, SelectedPoint, TRACKED_HINT, evidence_at, failure_wash, limit_runs, reading,
-    reading_cell, shown_points, shown_specifications, turned_selection, with_guard_band,
+    MARK_COLUMN_W, SelectedPoint, TRACKED_HINT, failure_wash, limit_runs, reading, reading_cell,
+    shown_points, shown_specifications, turned_selection, with_guard_band,
 };
 use super::specification_edit::{
     definition_index, edit_specifications, limit_spelling, limit_text, parse_limit, set_limit,
@@ -132,13 +131,6 @@ impl Col {
             _ => column,
         }
     }
-}
-
-/// Which value of a row the reader asked to see in Results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Target {
-    Nominal,
-    Worst,
 }
 
 /// One row as the table shows it.
@@ -394,8 +386,10 @@ fn table(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, view: &SheetView, menu_o
         let measurement = view.rows[cell.row].measurement.clone();
         match cell.column.and_then(|column| view.columns.get(column)) {
             Some(Col::Nominal) => {
-                let opened = open_in_results(cx, &measurement, Target::Nominal);
-                record_action(&mut cx.state.verification, opened);
+                open_value(cx, &measurement, |sheet, row| {
+                    let nominal = sheet.points.iter().position(|point| point.nominal)?;
+                    row.cells.get(nominal)?.evidence
+                });
             }
             Some(Col::Worst | Col::At | Col::Margin | Col::Yield) => {
                 open_worst_point(cx, &measurement);
@@ -586,25 +580,45 @@ fn duplicate_specification(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) 
     );
 }
 
-/// Open the analysis behind `measurement`'s worst value in Results, at the
-/// point it fell at, as Corners' Open in Results does; a worst value no
-/// point holds opens where the run's evidence for it is.
+/// Open the analysis that gave `measurement`'s worst value in Results, on the
+/// trial, corner or sweep point it is of.
 fn open_worst_point(cx: &mut Cx<'_, SimulateFeature>, measurement: &str) {
-    let evidence = cx.model.simulation.active_run().and_then(|run| {
-        let sheet = cx.model.simulation.verification_sheet()?;
+    open_value(cx, measurement, |sheet, row| {
+        let worst = row.worst.as_ref();
+        // A run that holds no value opens on the analysis that was to give one.
+        worst.and_then(|worst| worst.evidence).or_else(|| {
+            let point = worst
+                .and_then(|worst| worst.point)
+                .or_else(|| sheet.points.iter().position(|point| point.nominal))?;
+            row.cells.get(point)?.evidence
+        })
+    });
+}
+
+/// Open the analysis that gave one of `measurement`'s values in Results:
+/// the one `evidence` picks from its row.
+fn open_value(
+    cx: &mut Cx<'_, SimulateFeature>,
+    measurement: &str,
+    evidence: impl FnOnce(&Sheet, &Row) -> Option<Evidence>,
+) {
+    let found = (|| {
+        let sheet = cx
+            .model
+            .simulation
+            .verification_sheet()
+            .ok_or_else(|| "Nothing has been judged yet.".to_owned())?;
         let row = sheet
             .rows
             .iter()
-            .position(|row| row.measurement.eq_ignore_ascii_case(measurement))?;
-        let point = sheet.rows[row].worst.as_ref()?.point?;
-        evidence_at(run, sheet, row, point)
-    });
-    match evidence {
-        Some(evidence) => super::corners::open_in_results(cx, evidence),
-        None => {
-            let opened = open_in_results(cx, measurement, Target::Worst);
-            record_action(&mut cx.state.verification, opened);
-        }
+            .find(|row| row.measurement.eq_ignore_ascii_case(measurement))
+            .ok_or_else(|| format!("{measurement} is no longer in the test."))?;
+        evidence(sheet, row)
+            .ok_or_else(|| format!("This run holds no result of {} to open.", row.name))
+    })();
+    match found {
+        Ok(evidence) => super::corners::open_in_results(cx, evidence),
+        Err(problem) => record_action(&mut cx.state.verification, Err(problem)),
     }
 }
 
@@ -1099,132 +1113,6 @@ fn poll_export(ctx: &egui::Context, cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// Open the result behind one of `measurement`'s values in Results: the
-/// analysis that produced it, narrowed to the family member it came from when
-/// it came from one.
-fn open_in_results(
-    cx: &mut Cx<'_, SimulateFeature>,
-    measurement: &str,
-    target: Target,
-) -> Result<(), String> {
-    let (analysis, query) = {
-        let sheet = cx
-            .model
-            .simulation
-            .verification_sheet()
-            .ok_or_else(|| "nothing has been judged yet".to_owned())?;
-        let row = sheet
-            .rows
-            .iter()
-            .find(|row| row.measurement.eq_ignore_ascii_case(measurement))
-            .ok_or_else(|| format!("{measurement} is no longer in the test"))?;
-        let run = cx
-            .model
-            .simulation
-            .active_run()
-            .ok_or_else(|| "no run is selected".to_owned())?;
-        let (point, member) = match target {
-            Target::Nominal => (sheet.points.iter().position(|point| point.nominal), None),
-            Target::Worst => row
-                .worst
-                .as_ref()
-                .map_or((None, None), |worst| (worst.point, worst.member.clone())),
-        };
-        let point = point.and_then(|point| sheet.points.get(point));
-        let member = member.or_else(|| match point.map(|point| &point.source) {
-            Some(PointSource::Member(member)) => Some(member.clone()),
-            _ => None,
-        });
-        result_location(run, row, point.map(|point| &point.source), member.as_ref())
-            .ok_or_else(|| format!("this run holds no result of {} to open", row.name))?
-    };
-    if !cx.model.simulation.select_analysis(analysis) {
-        return Err("the analysis that holds it could not be selected".to_owned());
-    }
-    match query {
-        Some(query) => {
-            cx.wb.activate(crate::workbench::state::Workspace::Results);
-            cx.wb
-                .outbox
-                .push(crate::workbench::framework::requests::SetFamilyFilter(
-                    query,
-                ));
-            cx.execute(ids::FAMILY_SLICING);
-        }
-        None => cx.execute(ids::RESULTS_WORKSPACE),
-    }
-    Ok(())
-}
-
-/// The analysis of `run` that produced `row`'s value at `point` — the member
-/// `member` of a family when the value came from one, with the family filter
-/// that narrows Results to it.
-fn result_location(
-    run: &crate::state::SimulationRun,
-    row: &Row,
-    point: Option<&PointSource>,
-    member: Option<&FamilyMemberId>,
-) -> Option<(usize, Option<String>)> {
-    let produced = |analysis: &crate::state::AnalysisResult| {
-        analysis.success
-            && analysis.provenance.as_ref().is_some_and(|provenance| {
-                row.producing_analysis
-                    .is_none_or(|id| provenance.authored_source_instance_id() == id)
-            })
-    };
-    if let Some(member) = member {
-        for (index, analysis) in run.analyses.iter().enumerate() {
-            if !produced(analysis) {
-                continue;
-            }
-            let Some(family) = &analysis.family_metadata else {
-                continue;
-            };
-            let Some(position) = family.member_measurements().iter().position(|evidence| {
-                &evidence.member == member
-                    && evidence
-                        .measurements
-                        .iter()
-                        .any(|measured| measured.name.eq_ignore_ascii_case(&row.measurement))
-            }) else {
-                continue;
-            };
-            let query = format!("sample = {}", position + 1);
-            let filters = rspice_results::family_projection::FamilyManifest::from_metadata(
-                analysis.analysis_type,
-                Some(family),
-            )
-            .ok()
-            .flatten()
-            .is_some_and(|manifest| {
-                manifest
-                    .matching_source_indices(&query)
-                    .is_ok_and(|indices| !indices.is_empty())
-            });
-            return Some((index, filters.then_some(query)));
-        }
-    }
-    let attributed = match point {
-        Some(PointSource::Attributed(record)) => Some(record),
-        _ => None,
-    };
-    run.analyses
-        .iter()
-        .position(|analysis| {
-            produced(analysis)
-                && analysis
-                    .scalar_evidence_names()
-                    .iter()
-                    .any(|name| name.eq_ignore_ascii_case(&row.measurement))
-                && analysis
-                    .provenance
-                    .as_ref()
-                    .and_then(|provenance| provenance.pvt_point())
-                    == attributed
-        })
-        .map(|index| (index, None))
-}
-
 /// The sheet's roll-up in words: how many specifications, and how many of
 /// them fail, err or went unmeasured. The navigator, the toolbar and the table
 /// all count from the same sheet, so they cannot disagree.
@@ -1536,6 +1424,7 @@ fn worst_reading(row: &Row) -> Option<SheetCell> {
         signed_margin: worst.signed_margin,
         evidence_count: at.map_or(1, |cell| cell.evidence_count),
         failure: row.failure.clone(),
+        evidence: worst.evidence,
     })
 }
 

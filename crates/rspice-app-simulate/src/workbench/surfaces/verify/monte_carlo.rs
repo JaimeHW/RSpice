@@ -25,13 +25,15 @@
 //! frame it changes, with no run.
 
 use rspice_results::specification::{MonteCarloSpecificationGate, SpecificationComparison};
-use rspice_results::verification::{JointYield, Row, Sheet, Statistics, Trial, YieldCount};
+use rspice_results::verification::{
+    Evidence, JointYield, Row, Sheet, Statistics, Trial, YieldCount,
+};
 use rspice_results::yield_analysis::{DistributionStats, monte_carlo_provenance};
 
 use super::super::super::state::{
     MonteCarloChoice, MonteCarloPick, MonteCarloView, YieldLimitDraft,
 };
-use super::corners::{Evidence, FactSection, export_csv, limit_text, open_in_results, point_name};
+use super::corners::{FactSection, export_csv, limit_text, open_in_results, point_name};
 use super::toolbar::{
     PageToolbar, RunChoice, RunRole, Summary, SummaryInk, ToolbarAction, ToolbarViews, empty_line,
 };

@@ -17,8 +17,9 @@
 //! A run-set sweep, a corner family and a sweep family are all points to the
 //! sheet, so all of them fill this view.
 
+use rspice_results::family_projection::FamilyManifest;
 use rspice_results::verification::{
-    Cell as SheetCell, CellStatus, Point, PointAxis, PointSource, Row, RowStatus, Sheet,
+    Cell as SheetCell, CellStatus, Evidence, Point, PointAxis, Row, RowStatus, Sheet,
 };
 
 use super::toolbar::{PageToolbar, RunChoice, Summary, ToolbarAction, empty_line};
@@ -682,94 +683,9 @@ pub(super) fn open_by_point(cx: &mut Cx<'_, SimulateFeature>) {
     }
 }
 
-/// Where in the run one cell's value came from: the analysis, and the member
-/// of its family when the point is one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Evidence {
-    pub(super) analysis: usize,
-    pub(super) sample: Option<usize>,
-}
-
-/// The analysis behind one cell: of those solved at the point, the one that
-/// produces the specification, else one that measured it, else the first.
-pub(super) fn evidence_at(
-    run: &crate::state::SimulationRun,
-    sheet: &Sheet,
-    row: usize,
-    point: usize,
-) -> Option<Evidence> {
-    let row = sheet.rows.get(row)?;
-    let point = sheet.points.get(point)?;
-    let at = run
-        .analyses
-        .iter()
-        .enumerate()
-        .filter_map(|(index, analysis)| {
-            let provenance = analysis.provenance()?;
-            let sample = match &point.source {
-                PointSource::Member(member) => Some(
-                    analysis
-                        .family_metadata
-                        .as_ref()?
-                        .member_measurements()
-                        .iter()
-                        .position(|measured| same_member(&measured.member, member))?,
-                ),
-                PointSource::Attributed(record) => {
-                    (provenance.pvt_point() == Some(record)).then_some(None)?
-                }
-                PointSource::Deck => provenance.pvt_point().is_none().then_some(None)?,
-            };
-            Some((
-                Evidence {
-                    analysis: index,
-                    sample,
-                },
-                analysis,
-            ))
-        })
-        .collect::<Vec<_>>();
-    let produces = |analysis: &crate::state::AnalysisResult| {
-        row.producing_analysis.is_some()
-            && analysis
-                .provenance()
-                .map(|provenance| provenance.authored_source_instance_id())
-                == row.producing_analysis
-    };
-    let measured =
-        |(evidence, analysis): &(Evidence, &crate::state::AnalysisResult)| match evidence.sample {
-            Some(sample) => analysis.family_metadata.as_ref().is_some_and(|family| {
-                family
-                    .member_measurements()
-                    .get(sample)
-                    .is_some_and(|member| member.evidence_for(&row.measurement).is_some())
-            }),
-            None => analysis
-                .measurements
-                .iter()
-                .any(|measurement| measurement.name.eq_ignore_ascii_case(&row.measurement)),
-        };
-    at.iter()
-        .find(|(_, analysis)| produces(analysis))
-        .or_else(|| at.iter().find(|entry| measured(entry)))
-        .or(at.first())
-        .map(|(evidence, _)| *evidence)
-}
-
-/// Whether two family members are the same point: a corner by its label,
-/// whichever place it had in its family, anything else by its identity.
-fn same_member(left: &FamilyMemberId, right: &FamilyMemberId) -> bool {
-    match (left, right) {
-        (
-            FamilyMemberId::Corner { label: left, .. },
-            FamilyMemberId::Corner { label: right, .. },
-        ) => left == right,
-        _ => left == right,
-    }
-}
-
-/// Open one analysis of the run Verify reads in Results, narrowed to one
-/// member of its family when `sample` names one.
+/// Open the analysis of the run Verify reads that `evidence` names in
+/// Results, narrowed to the member of its family it names where the family
+/// view can be.
 pub(super) fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, evidence: Evidence) {
     if !cx.model.simulation.select_analysis(evidence.analysis) {
         record_action(
@@ -779,13 +695,31 @@ pub(super) fn open_in_results(cx: &mut Cx<'_, SimulateFeature>, evidence: Eviden
         return;
     }
     record_action(&mut cx.state.verification, Ok(()));
+    let filter = evidence
+        .sample
+        .map(|sample| format!("sample = {}", sample + 1))
+        .filter(|filter| {
+            cx.model
+                .simulation
+                .active_analysis()
+                .and_then(|analysis| {
+                    FamilyManifest::from_metadata(
+                        analysis.analysis_type,
+                        analysis.family_metadata.as_ref(),
+                    )
+                    .ok()?
+                })
+                .is_some_and(|family| {
+                    family
+                        .matching_source_indices(filter)
+                        .is_ok_and(|members| !members.is_empty())
+                })
+        });
     cx.wb.activate(crate::workbench::state::Workspace::Results);
-    if let Some(sample) = evidence.sample {
+    if let Some(filter) = filter {
         // The family form seeds its filter when its command opens it, so the
         // member is narrowed to once that command has run.
-        cx.wb
-            .outbox
-            .push(SetFamilyFilter(format!("sample = {}", sample + 1)));
+        cx.wb.outbox.push(SetFamilyFilter(filter));
         cx.execute(ids::FAMILY_SLICING);
     }
 }
@@ -929,11 +863,25 @@ pub(crate) fn point_facts(model: &Model, session: &VerificationSessionState) -> 
         if let Some(status) = judged_status(row, cell) {
             rows.push(("Status".to_owned(), status_word(status).to_owned()));
         }
-        if let Some(analysis) = model.simulation.active_run().and_then(|run| {
-            let evidence = evidence_at(run, sheet, row_index, selected.point)?;
-            run.analyses.get(evidence.analysis)
+        if let Some((analysis, evidence)) = cell.evidence.and_then(|evidence| {
+            let run = model.simulation.active_run()?;
+            Some((run.analyses.get(evidence.analysis)?, evidence))
         }) {
             rows.push(("Analysis".to_owned(), analysis.label.clone()));
+            // Of many trials at the point, the one whose value stands there.
+            let trial = analysis.trial().map(|trial| trial.member()).or_else(|| {
+                let family = analysis.family_metadata.as_ref()?;
+                let member = &family.member_measurements().get(evidence.sample?)?.member;
+                matches!(
+                    member,
+                    FamilyMemberId::MonteCarloTrial { .. }
+                        | FamilyMemberId::MonteCarloSequenceTrial { .. }
+                )
+                .then(|| member.clone())
+            });
+            if let Some(trial) = trial {
+                rows.push(("Trial".to_owned(), (trial.index() + 1).to_string()));
+            }
         }
         sections.push(FactSection {
             title: row.name.clone(),
@@ -1140,17 +1088,16 @@ fn cell_menu(
 ) -> Option<(CellAction, usize, usize)> {
     let items = |row: usize| {
         let cell = cell_at(row);
-        let plots = cell.zip(run).is_some_and(|((spec, point), run)| {
-            evidence_at(run, sheet, spec, point).is_some_and(|evidence| {
-                sheet
-                    .rows
-                    .get(spec)
-                    .and_then(|row| sweep_output(run, row, evidence))
-                    .is_some()
-            })
-        });
+        let row = cell.and_then(|(spec, _)| sheet.rows.get(spec));
+        let evidence = cell
+            .zip(row)
+            .and_then(|((_, point), row)| row.cells.get(point)?.evidence);
+        let plots = run
+            .zip(row)
+            .zip(evidence)
+            .is_some_and(|((run, row), evidence)| sweep_output(run, row, evidence).is_some());
         let mut items = Vec::new();
-        if cell.is_some() {
+        if evidence.is_some() {
             items.push(("Open in Results", CellAction::Open));
         }
         if plots {
@@ -1270,9 +1217,10 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let asked = asked.act.and_then(|(action, row, point)| {
         let run = cx.model.simulation.active_run()?;
         let sheet = cx.model.simulation.verification_sheet()?;
-        let evidence = evidence_at(run, sheet, row, point)?;
+        let row = sheet.rows.get(row)?;
+        let evidence = row.cells.get(point)?.evidence?;
         let output = (action == CellAction::Plot)
-            .then(|| sweep_output(run, sheet.rows.get(row)?, evidence))
+            .then(|| sweep_output(run, row, evidence))
             .flatten();
         Some((action, evidence, output))
     });

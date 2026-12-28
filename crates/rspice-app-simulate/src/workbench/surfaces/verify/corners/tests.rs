@@ -573,13 +573,9 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
     let mut harness = run_set_app(&["TT", "SS"], &[1.8], &[27.0, 125.0]);
     let sheet_now = sheet(&harness);
     let point = 2;
-    let evidence = evidence_at(
-        harness.model.simulation.active_run().expect("run"),
-        sheet_now,
-        0,
-        point,
-    )
-    .expect("an analysis gave the value");
+    let evidence = sheet_now.rows[0].cells[point]
+        .evidence
+        .expect("an analysis gave the value");
     assert_eq!(evidence.sample, None);
     let analysis = &harness.model.simulation.active_run().expect("run").analyses[evidence.analysis];
     assert_eq!(
@@ -608,13 +604,9 @@ fn a_cell_opens_its_analysis_and_point_in_results() {
     );
 
     let mut harness = corner_app();
-    let evidence = evidence_at(
-        harness.model.simulation.active_run().expect("run"),
-        sheet(&harness),
-        0,
-        3,
-    )
-    .expect("the family gave the value");
+    let evidence = sheet(&harness).rows[0].cells[3]
+        .evidence
+        .expect("the family gave the value");
     assert_eq!(evidence.sample, Some(3));
     open_in_results(&mut harness.cx(), evidence);
     assert_eq!(
@@ -1129,13 +1121,9 @@ fn take_from_menu(
 fn a_points_menu_opens_plots_and_copies_it() {
     let app = || run_set_app(&["TT", "SS"], &[1.62, 1.8], &[27.0, 125.0]);
     let evidence_for = |harness: &FeatureHarness<SimulateFeature>, spec: usize, point: usize| {
-        evidence_at(
-            harness.model.simulation.active_run().expect("run"),
-            sheet(harness),
-            spec,
-            point,
-        )
-        .expect("an analysis gave the value")
+        sheet(harness).rows[spec].cells[point]
+            .evidence
+            .expect("an analysis gave the value")
     };
     let ctx = context();
 
