@@ -390,8 +390,10 @@ impl RSpiceApp {
             }
         }
         self.carry_out(spec, owner);
-        // A save under way says it once it is done.
-        if takes && !self.state.save_is_running() {
+        // A save under way says it once it is done, and so does a question
+        // the command asks first.
+        let asks = self.state.workbench.confirmation_dialog.visible;
+        if takes && !asks && !self.state.save_is_running() {
             self.state.say_left_out();
         }
     }
@@ -405,8 +407,9 @@ impl RSpiceApp {
 
     /// Commit what the inspector and the pages of Simulate and Verify hold
     /// typed. Returns the sentence that names a field whose text does not
-    /// read, which the status line now shows: one that was open, or, with
-    /// `every`, one that was refused earlier too.
+    /// read: one that was open, or, with `every`, one that was refused earlier
+    /// too. With `every` what goes on without the text says so with what else
+    /// it says, so no notice of its own is raised.
     fn commit_fields(&mut self, every: bool) -> Option<String> {
         let cx = &mut features::cx(self);
         let forms = if every {
@@ -418,8 +421,12 @@ impl RSpiceApp {
         if forms && inspector {
             return None;
         }
-        let said = self.state.workbench.prompt.as_ref()?;
-        Some(said.text.trim_end_matches('\u{a0}').to_owned())
+        let said = if every {
+            self.state.workbench.prompt.take()?
+        } else {
+            self.state.workbench.prompt.clone()?
+        };
+        Some(said.text)
     }
 
     /// Carry out the command `spec` declares, which every guard has let

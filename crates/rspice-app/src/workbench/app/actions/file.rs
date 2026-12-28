@@ -144,15 +144,19 @@ impl RSpiceApp {
         event: rspice_project::lifecycle::SaveContinuationEvent,
     ) {
         let saved = event.authorizes_destructive_action() || event.needs_another_save();
-        if saved {
-            self.state.say_left_out();
-        }
-        let Some(pending) = self
+        let pending = self
             .state
             .workbench
             .confirmation_dialog
-            .take_canonical_save(event.transaction())
-        else {
+            .take_canonical_save(event.transaction());
+        // A question that comes back with the field says it itself.
+        let asks_again = pending
+            .as_ref()
+            .is_some_and(|pending| self.left_out_of_leaving(pending.action).is_some());
+        if saved && !asks_again {
+            self.state.say_left_out();
+        }
+        let Some(pending) = pending else {
             return;
         };
         if saved && let Some(left_out) = self.left_out_of_leaving(pending.action) {
