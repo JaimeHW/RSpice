@@ -80,7 +80,12 @@ fn ac_source_fields_keep_their_direction_beside_a_dominant_drive() {
 fn ac_differential_nominal_keeps_source_drive_and_branch_drop() {
     let body = "Bridge\n.param amp=2\nI1 a b 0 AC {amp}\nR1 a b 1\nR2 a out 1e18\nR3 b ref 1e18\n\
                 VB out mid 0 AC 3e-19\nR4 mid ref 1\nR5 a 0 1e18\nR6 out 0 1e18\n";
-    for field in ["I1_AC_MAG", "PARAM:AMP"] {
+    for (field, vector, expected) in [
+        ("I1_AC_MAG", "I1_AC_MAG", -6e-19),
+        ("PARAM:AMP", "PARAM:AMP", -6e-19),
+        ("I1:DC", "I1", 0.),
+        ("VB:DC", "VB", 0.),
+    ] {
         let mut config = SimulationConfig::default();
         // Nominal sweep and a single adjoint on the measured branch.
         config.resource_limits.max_batch_runs = 2;
@@ -91,7 +96,7 @@ fn ac_differential_nominal_keeps_source_drive_and_branch_drop() {
         };
         // The one-ohm output arm carries −6e−19 A per ampere.
         close(ac.output_values[0], (-9e-19).into());
-        close(ac.get(field).unwrap().absolute[0], (-6e-19).into());
+        close(ac.get(vector).unwrap().absolute[0], expected.into());
     }
 }
 

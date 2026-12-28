@@ -875,6 +875,12 @@ impl Engine {
         let directions = targets
             .filter_map(|(row, target)| {
                 let drive = match target.location {
+                    // In a linear AC deck a bias-only edit changes neither
+                    // the matrix nor the independent phasor. Keep the same
+                    // differential readout as the nominal response.
+                    AcSensitivityLocation::SourceDc { element_index } => {
+                        Some((element_index, 0., 0.))
+                    }
                     AcSensitivityLocation::SourceAcMagnitude { element_index } => {
                         Some((element_index, 1., 0.))
                     }
