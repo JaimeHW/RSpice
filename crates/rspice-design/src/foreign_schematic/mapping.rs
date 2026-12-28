@@ -5,6 +5,8 @@
 //! symbol keeps its own drawing and pins and becomes a cell instance whose
 //! card is written with the symbol's own device letter.
 
+use rspice_core_base::spice_number::scale_in_place_of_point;
+
 use crate::schematic::component_type::ComponentType;
 
 use super::{ForeignPin, ForeignPoint, ForeignSymbolDefinition, ForeignTool};
@@ -348,6 +350,116 @@ pub(super) fn native_mapping(
 /// is `u`.
 pub(super) fn spice_text(text: &str) -> String {
     text.trim().replace(['\u{B5}', '\u{3BC}'], "u")
+}
+
+/// The numbers of `text` that RSpice reads otherwise than the program they
+/// were typed for, written as every program reads them.
+///
+/// LTspice, QSPICE and ngspice ignore the letters after a scale letter and
+/// read `M` as milli in either case, so `10MHz` is 10 milli and is written
+/// `10M`; `x` is no scale there, so `10x` is written `10`. LTspice and QSPICE
+/// also read a scale letter in the place of the point, `letter_is_point`:
+/// `4k7` is written `4.7k`. A name that looks like such a number is left
+/// alone where one can stand: in quotes, in a `V()` or `I()`, and before a
+/// parenthesis (`2N2222(VAF)`).
+pub(super) fn plain_numbers(text: &str, letter_is_point: bool) -> String {
+    let in_name = |c: char| c.is_alphanumeric() || matches!(c, '_' | '.' | '$' | '\\' | ':' | '#');
+    let mut plain = String::with_capacity(text.len() + 1);
+    let mut rest = text;
+    let mut previous = ' ';
+    let mut quoted = false;
+    while let Some(character) = rest.chars().next() {
+        let mut taken = character.len_utf8();
+        if character == '"' {
+            quoted = !quoted;
+        } else if !quoted && in_name(character) && !in_name(previous) {
+            let (number, tail) = rest.split_at(number_length(rest));
+            let tail = &tail[..tail.find(|c| !in_name(c)).unwrap_or(tail.len())];
+            taken = number.len() + tail.len();
+            if rest[taken..].starts_with('(') {
+                if matches!(
+                    rest[..taken].to_ascii_lowercase().as_str(),
+                    "v" | "i" | "ib" | "ic" | "ie" | "id" | "ig" | "is" | "ix"
+                ) {
+                    taken = rest.find(')').unwrap_or(rest.len());
+                }
+            } else if let Some(written) = plain_number(number, tail, letter_is_point) {
+                plain.push_str(&written);
+                previous = '0';
+                rest = &rest[taken..];
+                continue;
+            }
+        }
+        plain.push_str(&rest[..taken]);
+        previous = rest[..taken].chars().next_back().unwrap_or(character);
+        rest = &rest[taken..];
+    }
+    plain
+}
+
+/// How many bytes of `text` are the digits of a number, with its point and
+/// its exponent, before any letter of a scale or a unit.
+pub(super) fn number_length(text: &str) -> usize {
+    let digits = |from: usize| text[from..].bytes().take_while(u8::is_ascii_digit).count();
+    let whole = digits(0);
+    let mut end = whole;
+    if text[end..].starts_with('.') {
+        let decimals = digits(end + 1);
+        if whole + decimals == 0 {
+            return 0;
+        }
+        end += 1 + decimals;
+    }
+    if end > 0 && text[end..].starts_with(['e', 'E']) {
+        let sign = usize::from(text[end + 1..].starts_with(['+', '-']));
+        let exponent = digits(end + 1 + sign);
+        if exponent > 0 {
+            end += 1 + sign + exponent;
+        }
+    }
+    end
+}
+
+/// The number whose digits are `number` and whose letters are `tail`, written
+/// as every program reads it; `None` when it already is, or is no number.
+fn plain_number(number: &str, tail: &str, letter_is_point: bool) -> Option<String> {
+    let all_letters = |text: &str| text.chars().all(|c| c.is_ascii_alphabetic());
+    if letter_is_point
+        && let Some((letter, decimals)) = scale_in_place_of_point(number, tail)
+        && all_letters(&tail[letter.len() + decimals.len()..])
+    {
+        let scale = if letter.eq_ignore_ascii_case("r") {
+            ""
+        } else {
+            letter
+        };
+        return Some(format!("{number}.{decimals}{scale}"));
+    }
+    if number.is_empty() || !all_letters(tail) {
+        return None;
+    }
+    if tail.eq_ignore_ascii_case("x") {
+        return Some(number.to_owned());
+    }
+    tail.get(..3)
+        .is_some_and(|word| word.eq_ignore_ascii_case("mhz"))
+        .then(|| format!("{number}{}", &tail[..1]))
+}
+
+/// How much of a `.meas` line says which measurement it is: the card's word,
+/// the analysis it measures, when it says one, and the measurement's name.
+pub(super) fn measurement_name_end(line: &str) -> usize {
+    let word_end = |from: usize| {
+        let space = |c: char| c.is_whitespace();
+        let start = from + line[from..].find(|c| !space(c)).unwrap_or(0);
+        start + line[start..].find(space).unwrap_or(line.len() - start)
+    };
+    let card = word_end(0);
+    let second = word_end(card);
+    match line[card..second].trim().to_ascii_lowercase().as_str() {
+        "ac" | "dc" | "op" | "tran" | "tf" | "noise" | "sp" => word_end(second),
+        _ => second,
+    }
 }
 
 /// How an independent source's value text reads.

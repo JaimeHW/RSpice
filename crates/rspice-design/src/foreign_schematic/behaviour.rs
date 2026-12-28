@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 
-use super::mapping::{spice_text, spice_tokens};
+use super::mapping::{plain_numbers, spice_text, spice_tokens};
 
 /// A device's subcircuit and what the notice says of it.
 pub(super) struct Behaviour {
@@ -50,7 +50,8 @@ pub(super) fn qspice_behaviour(
 ) -> Option<Behaviour> {
     // QSPICE's drawings may letter settings in angle brackets
     // (`Gm=<10m>`, `Gm=<1 Ref=.5>`); the settings are what they hold.
-    let tokens = spice_tokens(&spice_text(value).replace(['<', '>'], ""));
+    let settings = spice_text(value).replace(['<', '>'], "");
+    let tokens = spice_tokens(&plain_numbers(&settings, true));
     let kind = tokens
         .iter()
         .find(|word| !word.contains('='))?

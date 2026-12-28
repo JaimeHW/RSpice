@@ -23,7 +23,8 @@ use super::functional::{Functional, FunctionalPlan, SourceNets, ltspice_gate, lt
 use super::kicad::drawing::{SHEET_FILE_FIELD, SHEET_PATH_FIELD, SIM_ENABLE_FIELD};
 use super::mapping::{
     LTSPICE_AWAITING_NATIVE_PARTS, NativeKind, NativeMapping, ltspice_builtin_definition,
-    native_mapping, qspice_refusal, source_value, spice_text, spice_tokens,
+    measurement_name_end, native_mapping, plain_numbers, qspice_refusal, source_value, spice_text,
+    spice_tokens,
 };
 use super::qspice::DEVICE_TYPE;
 use super::{
@@ -1069,6 +1070,29 @@ impl Builder<'_> {
         }
     }
 
+    /// The words of a card, each setting's numbers written plainly.
+    fn words(&self, text: &str) -> Vec<String> {
+        let mut words = spice_tokens(&spice_text(text));
+        for word in &mut words {
+            if let Some(equals) = word.find('=') {
+                let value = self.numbers(&word[equals + 1..]);
+                word.replace_range(equals + 1.., &value);
+            }
+        }
+        words
+    }
+
+    /// `text`, a value the source program reads numbers in, with those
+    /// numbers written as every program reads them.
+    fn numbers(&self, text: &str) -> String {
+        match self.drawing.tool {
+            ForeignTool::Ltspice | ForeignTool::Qspice => plain_numbers(text, true),
+            // ngspice, which KiCad runs, ignores the digits of `4k7` after
+            // the letter, and so does a run by its rules.
+            ForeignTool::Kicad => plain_numbers(text, false),
+        }
+    }
+
     /// A distinct instance name: the drawing's, or the prefix and the next
     /// free number.
     fn instance_name(&mut self, wanted: Option<&str>, prefix: &str) -> String {
@@ -1107,7 +1131,7 @@ impl Builder<'_> {
                 )
             )
         {
-            let tokens = spice_tokens(&spice_text(&value));
+            let tokens = self.words(&value);
             if let Some((first, rest)) = tokens.split_first() {
                 value.clone_from(first);
                 words.extend(rest.iter().cloned());
@@ -1115,7 +1139,7 @@ impl Builder<'_> {
         }
         for key in ["Value2", "SpiceLine", "SpiceLine2"] {
             if let Some(text) = attribute(attributes, key).filter(|text| !text.trim().is_empty()) {
-                words.extend(spice_tokens(&spice_text(text)));
+                words.extend(self.words(text));
             }
         }
         let (kind, value, params, extra) = match mapping.kind {
@@ -1139,7 +1163,11 @@ impl Builder<'_> {
                         _ => extra.push(word),
                     }
                 }
-                let value = spice_text(&value);
+                let value = if device_reads_a_model(kind.spice_prefix()) {
+                    spice_text(&value)
+                } else {
+                    self.numbers(&spice_text(&value))
+                };
                 // QSPICE reads a passive's value as an expression, braces or
                 // not (`2.21/3`, `Rload`); RSpice reads one in braces.
                 let value = if self.drawing.tool == ForeignTool::Qspice
@@ -1166,7 +1194,7 @@ impl Builder<'_> {
                     text.push(' ');
                     text.push_str(&word);
                 }
-                let source = source_value(voltage, &text);
+                let source = source_value(voltage, &self.numbers(&text));
                 (source.kind, source.value, source.params, source.extra)
             }
         };
@@ -1278,7 +1306,7 @@ impl Builder<'_> {
             .trim();
         let model = match attribute(attributes, "Value").filter(|value| !value.trim().is_empty()) {
             Some(value) => {
-                let (model, rest) = split_model(&spice_text(value), fallback);
+                let (model, rest) = split_model(self.words(value), fallback);
                 words.extend(rest);
                 model
             }
@@ -1286,7 +1314,7 @@ impl Builder<'_> {
         };
         for key in ["Value2", "SpiceLine", "SpiceLine2"] {
             if let Some(text) = attribute(attributes, key).filter(|text| !text.trim().is_empty()) {
-                words.extend(spice_tokens(&spice_text(text)));
+                words.extend(self.words(text));
             }
         }
         let nets = &self.source_nets;
@@ -1441,7 +1469,7 @@ impl Builder<'_> {
         let mut words = Vec::new();
         for key in ["SpiceLine", "SpiceLine2"] {
             if let Some(text) = attribute(attributes, key).filter(|text| !text.trim().is_empty()) {
-                words.extend(spice_tokens(&spice_text(text)));
+                words.extend(self.words(text));
             }
         }
         if !subcircuit
@@ -1450,11 +1478,11 @@ impl Builder<'_> {
                 !value2.trim().is_empty() && attribute(attributes, "Value").is_some()
             })
         {
-            words.extend(spice_tokens(&spice_text(value2)));
+            words.extend(self.words(value2));
         }
         let (model, model_words) = written
             .as_deref()
-            .map(|text| split_model(text, fallback))
+            .map(|text| split_model(self.words(text), fallback))
             .unwrap_or_default();
         words.splice(0..0, model_words);
         // One cell per model: a cell's `spice` view runs one model.
@@ -2715,6 +2743,47 @@ impl Builder<'_> {
         true
     }
 
+    /// Directive text as its netlist reads it: micro signs written `u`, and
+    /// the numbers of a card that is kept as it was typed written plainly.
+    /// An analysis card's numbers are read where its analysis is made.
+    fn directive_lines(&self, text: &str) -> String {
+        let mut numbers = false;
+        text.lines()
+            .map(|line| {
+                let line = line.trim_end().replace(['\u{B5}', '\u{3BC}'], "u");
+                let word = line.split_whitespace().next().unwrap_or_default();
+                let mut named = 0;
+                if !word.starts_with('+') {
+                    let word = word.to_ascii_lowercase();
+                    let measures = matches!(word.as_str(), ".meas" | ".measure");
+                    numbers = measures
+                        || matches!(
+                            word.as_str(),
+                            ".param"
+                                | ".params"
+                                | ".step"
+                                | ".func"
+                                | ".option"
+                                | ".options"
+                                | ".opt"
+                                | ".temp"
+                                | ".four"
+                        );
+                    if measures {
+                        named = measurement_name_end(&line);
+                    }
+                }
+                if numbers {
+                    let (name, read) = line.split_at(named);
+                    format!("{name}{}", self.numbers(read))
+                } else {
+                    line
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn place_texts(&mut self) {
         for text in &self.drawing.texts {
             let position = self.scale(text.position);
@@ -2725,7 +2794,7 @@ impl Builder<'_> {
                     // A coupling letters its own line of the block, so the
                     // block keeps that line empty.
                     let (mut drawn, mut read) = (Vec::new(), Vec::new());
-                    let lines = spice_text_lines(&text.text);
+                    let lines = self.directive_lines(&text.text);
                     // What is drawn keeps the source's micro sign; what is
                     // read is the netlist's `u`.
                     for (index, (line, written)) in lines.lines().zip(text.text.lines()).enumerate()
@@ -3164,8 +3233,7 @@ fn attribute<'a>(attributes: &'a [ForeignAttribute], name: &str) -> Option<&'a s
 /// the name and those words.
 /// The model a value names and the words after it; a value that opens
 /// with a setting names none, and `fallback` is the model.
-fn split_model(text: &str, fallback: &str) -> (String, Vec<String>) {
-    let tokens = spice_tokens(text);
+fn split_model(tokens: Vec<String>, fallback: &str) -> (String, Vec<String>) {
     match tokens.split_first() {
         Some((name, rest)) if !name.contains('=') => (name.clone(), rest.to_vec()),
         _ => (fallback.to_owned(), tokens),
@@ -3582,14 +3650,6 @@ fn qspice_kind(symbol: &ForeignSymbol) -> String {
             })
         })
         .unwrap_or_default()
-}
-
-/// Directive text with the source's micro signs written as `u`.
-fn spice_text_lines(text: &str) -> String {
-    text.lines()
-        .map(|line| line.trim_end().replace(['\u{B5}', '\u{3BC}'], "u"))
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 pub(super) fn strictly_inside(a: Point, b: Point, point: Point) -> bool {

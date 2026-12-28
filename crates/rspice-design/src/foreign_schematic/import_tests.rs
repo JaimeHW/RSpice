@@ -471,6 +471,57 @@ SYMATTR InstName D1
 SYMATTR Value 1N4148
 ";
 
+/// `4k7` is 4.7k to LTspice and 4k to a run under other rules, `10MHz` is 10
+/// milli to it and `10x` is ten, so the drawing's numbers are written plainly
+/// wherever it reads a number, and a name that looks like one stays that
+/// name.
+#[test]
+fn a_drawings_numbers_are_written_as_every_program_reads_them() {
+    let drawing = parse_asc(
+        "Version 4\nSHEET 1 880 680\n\
+         SYMBOL res 0 0 R0\nSYMATTR InstName R1\nSYMATTR Value 4K7\nSYMATTR Value2 tc=0m5\n\
+         SYMBOL res 160 0 R0\nSYMATTR InstName R2\nSYMATTR Value {2*rload+3R3+1e-3MHz*10xfoo}\n\
+         SYMBOL res 240 0 R0\nSYMATTR InstName R3\nSYMATTR Value 10x\n\
+         SYMBOL cap 320 0 R0\nSYMATTR InstName C1\nSYMATTR Value 4n7\nSYMATTR SpiceLine Rser=2M2Hz Lser=1mHz\n\
+         SYMBOL npn 480 0 R0\nSYMATTR InstName Q1\nSYMATTR Value 2N2222\n\
+         SYMBOL voltage 0 320 R0\nSYMATTR InstName V1\nSYMATTR Value PULSE(0 3R3 0 1n 1n 4u7 10u)\n\
+         SYMBOL bv 160 320 R0\nSYMATTR InstName B1\nSYMATTR Value V=V(2n2)*4k7*.5MHz\n\
+         TEXT 0 560 Left 2 !.param rload=4k7\\n+ two={2*6K34}\\n.step NPN 2N2222(VAF) 50 100 25\\n.step param x list 4k7 10k 1MHz 10X 2Meg 5mil 10kHz\n\
+         TEXT 0 720 Left 2 !.meas AC 10MHz FIND V(10x) AT=10MHz\\n.meas 1x PARAM two*10x\\n.options gmin=1mHz method=gear\\n.temp 27 10x\n",
+    )
+    .unwrap();
+    let imported = import_foreign_schematic(&drawing, "work", &Library::default());
+    let written = |name: &str| {
+        let part = imported
+            .document
+            .components
+            .iter()
+            .find(|component| component.name == name)
+            .unwrap_or_else(|| panic!("{name} was not placed"));
+        format!("{} {}", part.value, part.params)
+    };
+    assert_eq!(written("R1"), "4.7K tc=0.5m");
+    assert_eq!(written("R2"), "{2*rload+3.3+1e-3M*10xfoo} ");
+    assert_eq!(written("R3"), "10 ");
+    assert_eq!(written("C1"), "4.7n Rser=2.2M Lser=1m");
+    assert_eq!(written("Q1"), "2N2222 ");
+    assert_eq!(written("V1"), "0 v2=3.3 td=0 tr=1n tf=1n pw=4.7u per=10u");
+    assert_eq!(written("B1"), "V=V(2n2)*4.7k*.5M ");
+    let read = imported
+        .directives
+        .iter()
+        .map(|directive| directive.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        read,
+        ".param rload=4.7k\n+ two={2*6.34K}\n.step NPN 2N2222(VAF) 50 100 25\n\
+         .step param x list 4.7k 10k 1M 10 2Meg 5mil 10kHz\n\
+         .meas AC 10MHz FIND V(10x) AT=10M\n.meas 1x PARAM two*10\n\
+         .options gmin=1m method=gear\n.temp 27 10"
+    );
+}
+
 #[test]
 fn a_mixed_drawing_imports_with_its_connectivity_and_parameters() {
     let drawing = parse_asc(MIXED).unwrap();

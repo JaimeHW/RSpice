@@ -123,6 +123,22 @@ pub(super) fn terminals(imported: &ForeignImport) -> BTreeMap<(String, String), 
         .collect()
 }
 
+/// A SPICE text goes to ngspice as it is typed, which reads `10MHz` as 10
+/// milli and `10x` as ten, and ignores the 7 of `4k7`.
+#[test]
+fn a_spice_text_s_numbers_are_written_as_ngspice_reads_them() {
+    let imported = import(&schematic(&[
+        r#"(text ".param f=10MHz n=10x r=4k7\n.temp 10x" (at 20.32 20.32 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#
+            .to_owned(),
+    ]));
+    let directives = imported
+        .directives
+        .iter()
+        .map(|directive| directive.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(directives, [".param f=10M n=10 r=4k7\n.temp 10"]);
+}
+
 /// A divider: VCC, R1, a labelled middle, R2, ground.
 fn divider() -> String {
     schematic(&[
