@@ -80,8 +80,13 @@ impl VoltageSources {
         period: Value,
         maximum_offset: Value,
     ) -> Value {
-        let earliest = -maximum_offset;
-        if period.is_finite() && period > 0.0 && delay < earliest {
+        if !period.is_finite() || period <= 0.0 {
+            return delay;
+        }
+        // A short period resets the waveform before later offsets can
+        // occur. Such offsets cannot bring an earlier cycle into view.
+        let earliest = -maximum_offset.min(period);
+        if delay < earliest {
             earliest + (delay - earliest).rem_euclid(period)
         } else {
             delay

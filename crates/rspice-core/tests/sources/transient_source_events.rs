@@ -53,6 +53,34 @@ fn repeating_pwl_events_preserve_distinct_authored_times_at_small_scales() {
 }
 
 #[test]
+fn a_fractional_pulse_train_stops_inside_its_last_plateau() {
+    // Convolving the truncated linear ramps with exp(-t/10ns)/10ns
+    // gives these final voltages. With NP=1.25 both LTspice 26.1.1 and
+    // QSPICE cut off at 12.5 ns. QSPICE also cuts NP=0.5 at 5 ns.
+    for (count, stop, expected) in [
+        (0.5, 12e-9, 0.179816585932635),
+        (1.25, 20e-9, 0.259899725047998),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "bounded pulse\nV1 v 0 PULSE(0 1 0 1n 1n 7n 10n {count})\n\
+             R1 v out 1\nC1 out 0 10n\n.tran 0 {stop}\n.end"
+        ))
+        .unwrap();
+        let engine = Engine::default();
+        let events = engine
+            .transient_source_event_times_with_abort(&netlist, stop, 4e-9, &[], &NoAbort)
+            .unwrap();
+        let cutoff = count * 1e-8;
+        assert_eq!(events.last(), Some(&cutoff), "{events:?}");
+        let result = engine.run_tran(&netlist, stop, 4e-9).unwrap();
+        assert!(result.time.contains(&cutoff));
+        let v = result.try_voltage_waveform_named("out").unwrap();
+        let actual = v.last().unwrap();
+        assert!((actual - expected).abs() < 0.002, "NP={count}: {actual}");
+    }
+}
+
+#[test]
 fn repeated_file_events_skip_inactive_cycles_before_zero() {
     use rspice_core::device::pwl_file::{register_table, unregister_table};
     use rspice_core::engine::TransientStartupMode;

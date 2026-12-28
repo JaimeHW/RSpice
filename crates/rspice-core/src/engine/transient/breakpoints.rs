@@ -663,9 +663,6 @@ impl Engine {
                 } else {
                     Value::INFINITY
                 };
-                if exact {
-                    Self::add_source_clock_if_in_range(breakpoints, train_end, tstop);
-                }
                 let last_relevant_start = (tstop - minimum_offset).min(train_end);
                 let mut previous_cycle_start = None;
                 if per_valid && last_relevant_start.is_finite() {
@@ -706,9 +703,7 @@ impl Engine {
                     }
                     previous_cycle_start = Some(cycle_start);
                     for offset in edge_offsets {
-                        if exact
-                            && ((per_valid && offset > per) || cycle_start + offset > train_end)
-                        {
+                        if (per_valid && offset > per) || cycle_start + offset > train_end {
                             continue;
                         }
                         Self::add_source_clock_if_in_range(
@@ -721,6 +716,9 @@ impl Engine {
                         break;
                     }
                 }
+                // A fractional NP can stop midway through a ramp or
+                // plateau. Every schedule must land on that cutoff.
+                Self::add_source_clock_if_in_range(breakpoints, train_end, tstop);
             }
             SourceSpec::Sin {
                 delay,
@@ -2568,10 +2566,21 @@ mod tests {
         assert_delays_close(
             &times,
             &[
-                0.0, 1.0e-5, 5.1e-4, 5.2e-4, 1.0e-3, 1.01e-3, 1.51e-3, 1.52e-3, 2.0e-3, 2.01e-3,
-                2.51e-3, 2.52e-3,
+                0.0, 1.0e-5, 5.1e-4, 5.2e-4, 1.0e-3, 1.01e-3, 1.51e-3, 1.52e-3, 2.0e-3,
             ],
         );
+    }
+
+    #[test]
+    fn advanced_pulse_discards_edges_beyond_the_period_reset() {
+        let times = source_breakpoints(
+            1.0e-15,
+            &pulse([0., 1., -1024., 0.125, 0.125, 1024., 1., 0.]),
+            2.5,
+            0.1,
+            crate::engine::SpiceDialect::BestAvailable,
+        );
+        assert_delays_close(&times, &[0., 0.125, 1., 1.125, 2., 2.125]);
     }
 
     #[test]
