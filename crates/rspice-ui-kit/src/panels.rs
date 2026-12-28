@@ -3725,7 +3725,8 @@ pub fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     const BODY_MARGIN: i8 = 11;
     let t = Tokens::get(ui.ctx());
     let width = ui.available_width().max(1.0);
-    let (head_rect, _) = ui.allocate_exact_size(Vec2::new(width, 37.0), Sense::hover());
+    let (head_rect, head) = ui.allocate_exact_size(Vec2::new(width, 37.0), Sense::hover());
+    head.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, ui.is_enabled(), title));
     ui.painter().hline(
         head_rect.x_range(),
         head_rect.top(),
