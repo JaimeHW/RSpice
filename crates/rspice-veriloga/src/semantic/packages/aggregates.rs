@@ -159,6 +159,29 @@ struct Shapes {
     time: crate::time_scale::ModuleTimeScale,
     remaining: usize,
 }
+
+fn parameter_shape(parameter: &mut ParameterDecl, ty: &SvPackedType) {
+    parameter.packed_range = Some(
+        ty.range
+            .clone()
+            .unwrap_or_else(|| vector(1, parameter.span)),
+    );
+    parameter.sv_integral = Some(ty.integral);
+    parameter.signedness = Some(ty.signedness);
+}
+
+/// Generate conditions see the converted parameter. Keep the authored name on
+/// the template so another instance can still choose a different type.
+pub(in crate::semantic) fn constant_shape(module: &Module, parameter: &mut ParameterDecl) {
+    if let Some(target) = &parameter.sv_type
+        && parameter.packed_range.is_none()
+        && let Some(types) = &module.sv_types
+        && let Some(ty) = types.aliases.get(target.written().as_str())
+        && ty.aggregate.is_none()
+    {
+        parameter_shape(parameter, ty);
+    }
+}
 impl Shapes {
     fn integer(&self, expr: &Expression) -> Result<i64, SemanticError> {
         match crate::canonical_ir::digital_lower::elaboration_constant(
@@ -356,27 +379,15 @@ pub(crate) fn specialize(module: &mut Module) -> Result<(), SemanticError> {
                 })?;
             parameter.packed_range = Some(vector(size, parameter.span));
             rows.insert(parameter.name.clone(), (bounds, columns));
-        } else {
-            parameter.packed_range = Some(
-                ty.range
-                    .clone()
-                    .unwrap_or_else(|| vector(1, parameter.span)),
-            );
-        }
-        parameter.sv_integral = Some(if extra.is_some() {
-            if ty.integral.is_two_state() {
+            parameter.sv_integral = Some(if ty.integral.is_two_state() {
                 SvIntegralType::Bit
             } else {
                 SvIntegralType::Logic
-            }
+            });
+            parameter.signedness = Some(Signedness::Unsigned);
         } else {
-            ty.integral
-        });
-        parameter.signedness = Some(if extra.is_some() {
-            Signedness::Unsigned
-        } else {
-            ty.signedness
-        });
+            parameter_shape(parameter, ty);
+        }
         types.objects.insert(parameter.name.clone(), key.clone());
         if let Some(layout) = layouts.get(&key)
             && let Some(expr) = &mut parameter.default

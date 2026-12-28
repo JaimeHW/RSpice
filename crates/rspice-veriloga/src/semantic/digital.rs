@@ -269,6 +269,10 @@ impl DigitalConstants {
                 .iter()
                 .chain(&module.localparams)
                 .cloned()
+                .map(|mut parameter| {
+                    super::packages::aggregates::constant_shape(module, &mut parameter);
+                    parameter
+                })
                 .collect(),
             given: super::parameter_given::GivenParameters::new(module),
             functions: Self::functions_of(module),

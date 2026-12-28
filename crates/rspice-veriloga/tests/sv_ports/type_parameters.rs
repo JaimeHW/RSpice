@@ -55,6 +55,29 @@ fn a_typed_value_parameter_converts_after_both_overrides_are_bound() {
 }
 
 #[test]
+fn generated_conditions_compare_the_converted_value_after_type_substitution() {
+    let plan = compile(
+        "module leaf #(type T=logic[7:0], parameter T P=256)();
+            if (P>0) begin : yes T q='1; end
+            else begin : no T q='0; end
+        endmodule
+        module top;
+            leaf a();
+            leaf #(.T(logic[8:0]), .P(512)) b();
+            leaf #(.T(logic[8:0]), .P(513)) c();
+            leaf #(.T(logic signed[8:0]), .P(256)) d();
+            leaf #(.T(logic[8:0])) e();
+        endmodule",
+    )
+    .unwrap();
+    assert_eq!(initial(&plan, "a.no.q"), "00000000");
+    assert_eq!(initial(&plan, "b.no.q"), "000000000");
+    assert_eq!(initial(&plan, "c.yes.q"), "111111111");
+    assert_eq!(initial(&plan, "d.no.q"), "000000000");
+    assert_eq!(initial(&plan, "e.yes.q"), "111111111");
+}
+
+#[test]
 fn forwarded_types_and_genvar_ranges_choose_their_own_generate_branch() {
     let plan = compile(
         "module leaf #(parameter type T=logic[4:0])();
