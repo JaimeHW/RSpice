@@ -109,32 +109,76 @@ impl ProcessLowerer<'_> {
     }
 
     pub(super) fn capture_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
+        Self::visit_selectors(target, &mut |index| self.capture_coordinate(block, index));
+    }
+
+    /// For an inout, retain live index terms even when flattening has
+    /// merged them with an update, as in a[i][j++]. Keep conditional and
+    /// short-circuit operands together so unchosen calls remain unexecuted.
+    pub(super) fn capture_inout_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
+        Self::visit_selectors(target, &mut |index| {
+            let mut pending = vec![index];
+            while let Some(expr) = pending.pop() {
+                let split = match &*expr {
+                    Expression::Binary(b) => !matches!(b.op, BinaryOp::And | BinaryOp::Or),
+                    Expression::SystemFunction(f) => matches!(
+                        f.name.as_str(),
+                        crate::ast::PACKED_AXIS_INDEX | crate::ast::PACKED_ROW_INDEX
+                    ),
+                    Expression::Unary(_) | Expression::Digital(DigitalExpr::IntegralCast(_)) => {
+                        true
+                    }
+                    _ => false,
+                };
+                if !split {
+                    if selector_may_have_effects(expr) {
+                        self.capture_coordinate(block, expr);
+                    }
+                    continue;
+                }
+                match expr {
+                    Expression::Binary(b) => {
+                        pending.push(&mut b.right);
+                        pending.push(&mut b.left);
+                    }
+                    Expression::SystemFunction(f) => pending.extend(f.args.first_mut()),
+                    Expression::Unary(u) => pending.push(&mut u.operand),
+                    Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
+                        pending.push(&mut cast.operand)
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        });
+    }
+
+    fn visit_selectors(target: &mut DigitalLValue, visit: &mut impl FnMut(&mut Expression)) {
         match target {
             DigitalLValue::Identifier { .. } | DigitalLValue::PartSelect { .. } => {}
-            DigitalLValue::BitSelect { index, .. } => self.capture_coordinate(block, index),
+            DigitalLValue::BitSelect { index, .. } => visit(index),
             DigitalLValue::ArraySelect(access) => {
-                self.capture_coordinate(block, &mut access.index);
+                visit(&mut access.index);
                 for index in &mut access.additional_indices {
-                    self.capture_coordinate(block, index);
+                    visit(index);
                 }
                 if let PackedSelect::Bit(index) = &mut access.select {
-                    self.capture_coordinate(block, index);
+                    visit(index);
                 }
             }
             DigitalLValue::IndexedPartSelect(select) => {
                 for index in &mut select.indices {
-                    self.capture_coordinate(block, index);
+                    visit(index);
                 }
                 if let Some(member) = select.member.as_deref_mut()
                     && let crate::ast::IndexedPartOrigin::Dynamic(origin) = &mut member.offset
                 {
-                    self.capture_coordinate(block, origin);
+                    visit(origin);
                 }
-                self.capture_coordinate(block, &mut select.base);
+                visit(&mut select.base);
             }
             DigitalLValue::Concat { elements, .. } => {
                 for element in elements {
-                    self.capture_selectors(block, element);
+                    Self::visit_selectors(element, visit);
                 }
             }
         }
@@ -172,6 +216,17 @@ impl ProcessLowerer<'_> {
         }
         *index = Expression::Identifier(Identifier { name, span });
     }
+}
+
+pub(super) fn selector_may_have_effects(argument: &Expression) -> bool {
+    let mut effects = false;
+    crate::ast::visit_expression(argument, &mut |expr| match expr {
+        Expression::Call(_) => effects = true,
+        // Prefix and postfix updates are impure system-function nodes.
+        Expression::SystemFunction(call) if call.digital_pure_arity().is_none() => effects = true,
+        _ => {}
+    });
+    effects
 }
 
 fn uncast(expr: &mut Expression) -> &mut Expression {

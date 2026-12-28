@@ -1041,6 +1041,33 @@ impl ProcessLowerer<'_> {
         }
     }
 
+    /// Ordinary selectors are resolved again on copy-out. A call or
+    /// update in an index must run only once, even if a task suspends.
+    fn inout_argument(
+        &mut self,
+        block: BlockId,
+        shape: RoutineShape,
+        argument: &Expression,
+        target: &mut DigitalLValue,
+    ) -> ValueId {
+        if !indexed_updates::selector_may_have_effects(argument) {
+            return self.routine_argument(block, shape, argument);
+        }
+        self.capture_inout_selectors(block, target);
+        // Retain two-state element conversion before formal conversion.
+        let mut read = target.read_expression();
+        if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = argument
+            && matches!(cast.target, IntegralCastTarget::TwoStateElement)
+        {
+            read = Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
+                target: IntegralCastTarget::TwoStateElement,
+                operand: Box::new(read),
+                ..*cast
+            }));
+        }
+        self.routine_argument(block, shape, &read)
+    }
+
     /// A user function call (section 10.4.3), typed by the function's result.
     pub(super) fn function_call_value(
         &mut self,
@@ -1064,9 +1091,7 @@ impl ProcessLowerer<'_> {
             return self.unknown(result.width().max(1));
         }
         // IEEE 1800-2017 section 13.4 permits copy-out on a procedural
-        // function call. Capture the coordinates of each target at entry.
-        // An inout reads and writes the very same selected storage, even
-        // if the callee or a different output changes its index.
+        // function call. Keep any captured indices alive until copy-back.
         let mut args = Vec::with_capacity(call.args.len());
         let mut outputs = Vec::new();
         for ((direction, shape), argument) in signature.params.iter().zip(&call.args) {
@@ -1093,21 +1118,10 @@ impl ProcessLowerer<'_> {
             if outputs.is_empty() {
                 self.scopes.push(Vec::new());
             }
-            self.capture_selectors(block, &mut target);
             if *direction == PortDirection::Inout {
-                // Read through the captured coordinates, retaining the
-                // two-state element conversion before formal conversion.
-                let mut read = target.read_expression();
-                if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = argument
-                    && matches!(cast.target, IntegralCastTarget::TwoStateElement)
-                {
-                    read = Expression::Digital(DigitalExpr::IntegralCast(IntegralCastExpr {
-                        target: IntegralCastTarget::TwoStateElement,
-                        operand: Box::new(read),
-                        ..*cast
-                    }));
-                }
-                args.push(self.routine_argument(block, *shape, &read));
+                args.push(self.inout_argument(block, *shape, argument, &mut target));
+            } else {
+                self.capture_selectors(block, &mut target);
             }
             outputs.push((*shape, target));
         }
@@ -1157,21 +1171,30 @@ impl ProcessLowerer<'_> {
         let mut args = Vec::new();
         let mut outputs = Vec::new();
         for ((direction, shape), argument) in signature.params.iter().zip(&enable.args) {
-            if matches!(direction, PortDirection::Input | PortDirection::Inout) {
+            if *direction == PortDirection::Input {
                 args.push(self.routine_argument(block, *shape, argument));
+                continue;
             }
-            if matches!(direction, PortDirection::Output | PortDirection::Inout) {
-                let Some(target) =
-                    crate::semantic::digital_routines::expression_as_lvalue(argument)
-                else {
-                    self.error(
-                        "an output or inout argument must be a variable or a select of one",
-                        argument.span(),
-                    );
-                    return block;
-                };
-                outputs.push((*shape, target));
+            let Some(mut target) =
+                crate::semantic::digital_routines::expression_as_lvalue(argument)
+            else {
+                self.error(
+                    "an output or inout argument must be a variable or a select of one",
+                    argument.span(),
+                );
+                if !outputs.is_empty() {
+                    self.scopes.pop();
+                }
+                return block;
+            };
+            // suspend carries in-scope locals into the resume block.
+            if outputs.is_empty() {
+                self.scopes.push(Vec::new());
             }
+            if *direction == PortDirection::Inout {
+                args.push(self.inout_argument(block, *shape, argument, &mut target));
+            }
+            outputs.push((*shape, target));
         }
         let ret = self.suspend(
             block,
@@ -1205,6 +1228,7 @@ impl ProcessLowerer<'_> {
         );
         self.builder.seal_block(copy);
         self.copy_back(copy, &outputs);
+        self.scopes.pop();
         self.builder.set_terminator(
             copy,
             CfgTerminator::Jump {

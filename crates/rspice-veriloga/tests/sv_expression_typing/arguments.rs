@@ -174,7 +174,6 @@ fn specialization_rebinds_generated_calls_and_their_defaults() {
 
 #[test]
 fn delayed_package_task_resumes_with_the_original_default_and_output_target() {
-    use rspice_veriloga::canonical_ir::digital_eval::resume;
     let src = r#"package delay_api;
         task automatic delayed(input int x=7,output logic [7:0] q);
             #2 q=x;
@@ -187,6 +186,31 @@ fn delayed_package_task_resumes_with_the_original_default_and_output_target() {
             delay_api::delayed(.q(q));
         end
     endmodule"#;
+    check_task_resume(src, "00000000", "00000111");
+}
+
+#[test]
+fn nested_task_preserves_a_postincremented_inout_index_across_resume() {
+    let src = r#"module m;
+        bit [1:0][3:0] q;
+        int i;
+        task automatic delayed(inout logic [3:0] x);
+            #2 x=x+1;
+        endtask
+        task automatic wrapper(inout logic [3:0] x);
+            delayed(x);
+        endtask
+        initial begin
+            i=0; q=8'h12;
+            wrapper(q[i++]);
+            if (i!=1) q=8'hff;
+        end
+    endmodule"#;
+    check_task_resume(src, "00010010", "00010011");
+}
+
+fn check_task_resume(src: &str, before: &str, after: &str) {
+    use rspice_veriloga::canonical_ir::digital_eval::resume;
     let plan = VerilogACompiler::default()
         .prepare_testbench_roots(&[("m.sv".into(), src.into())], SystemVerilog, None)
         .unwrap()
@@ -200,14 +224,14 @@ fn delayed_package_task_resumes_with_the_original_default_and_output_target() {
     else {
         panic!("task did not wait");
     };
-    assert_eq!(signals.0[q].as_ref().unwrap().spelling(), "00000000");
+    assert_eq!(signals.0[q].as_ref().unwrap().spelling(), before);
     for _ in 0..2 {
         let mut restored = Signals(signals.0.clone());
         assert_eq!(
             resume(&plan, process, pause.resume_state(), &mut restored).unwrap(),
             DigitalProcessOutcome::Finished
         );
-        assert_eq!(restored.0[q].as_ref().unwrap().spelling(), "00000111");
+        assert_eq!(restored.0[q].as_ref().unwrap().spelling(), after);
     }
 }
 
@@ -297,6 +321,46 @@ fn package_function_returns_and_copies_out_in_formal_order() {
     assert_eq!(
         execute(src, ["data", "previous", "total", "overlap", "second"]),
         ["00000111", "00000011", "00001110", "00001001", "00010010"]
+    );
+}
+
+#[test]
+fn inout_runs_an_index_call_once_but_plain_indices_read_again_on_return() {
+    let src = r#"module m;
+        int i, j, probes;
+        bit [1:0][3:0] called, plain, mixed, func;
+        logic [3:0] count, old;
+        function automatic int pick();
+            probes=probes+1;
+            return i;
+        endfunction
+        task automatic change(inout logic [3:0] x);
+            i=1; x=x+1;
+        endtask
+        task automatic flip(inout logic x);
+            i=1; x=~x;
+        endtask
+        function automatic logic [3:0] bump(inout logic [3:0] x);
+            bump=x; i=1; x=x+1;
+        endfunction
+        initial begin
+            i=0; probes=0; called=8'h12;
+            change(called[pick()+0]);
+            count=probes;
+            i=0; plain=8'h12;
+            change(plain[i+0]);
+            i=0; j=0; mixed=0;
+            flip(mixed[i][j++]);
+            if (j!=1) mixed=8'hff;
+            i=0; func=8'h12;
+            old=bump(func[i]);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(src, ["called", "plain", "count", "mixed", "func", "old"]),
+        [
+            "00010011", "00110010", "0001", "00010000", "00110010", "0010"
+        ]
     );
 }
 
