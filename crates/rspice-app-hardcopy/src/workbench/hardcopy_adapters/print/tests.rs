@@ -24,7 +24,7 @@ fn digest(value: u8) -> ContentDigest {
     ContentDigest::from_bytes([value; 32])
 }
 
-fn capability_descriptor() -> PrinterCapabilityDescriptor {
+pub(super) fn capability_descriptor() -> PrinterCapabilityDescriptor {
     PrinterCapabilityDescriptor {
         device_id: "engineering-printer-04".to_owned(),
         display_name: "Engineering Printer 04".to_owned(),

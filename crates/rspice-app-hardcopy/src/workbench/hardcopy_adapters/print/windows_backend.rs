@@ -221,7 +221,7 @@ pub(super) fn spool_native_hardcopy(
     }
     apply_job_to_devmode(&mut printer.devmode, &job).map_err(no_progress)?;
     validate_driver_devmode(&mut printer).map_err(no_progress)?;
-    validate_devmode_matches_job(&printer.devmode, &job).map_err(no_progress)?;
+    validate_devmode_matches_job(&printer.devmode, &job, capabilities).map_err(no_progress)?;
     let title = wide(&format!("RSpice — {}", plan.source().display_name())).map_err(no_progress)?;
     let mut backend = WindowsGdiSpoolBackend::open(&printer, &job, title).map_err(no_progress)?;
     spool_transaction(&mut backend, pages, printer_id, cancellation)
@@ -788,9 +788,14 @@ fn validate_driver_devmode(printer: &mut ResolvedWindowsPrinter) -> Result<(), H
     }
 }
 
+/// Whether the driver kept the job's settings as it was handed them. A driver
+/// clears the field of a feature its printer does not have, and leaves what
+/// stands in it undefined, so there only the plain value is accepted: one
+/// side, one copy, not collated.
 fn validate_devmode_matches_job(
     devmode: &DevModeBuffer,
     job: &ResolvedNativePrinterJob,
+    capabilities: &PrinterCapabilitySnapshot,
 ) -> Result<(), HardcopyPrintError> {
     validate_devmode_mode(
         devmode,
@@ -812,15 +817,28 @@ fn validate_devmode_matches_job(
     } else {
         DMCOLLATE_FALSE
     };
-    let source_matches = job.source_platform_id.is_none_or(|expected| {
-        mode.dmFields & DM_DEFAULTSOURCE != 0 && common.dmDefaultSource == expected
-    });
-    if mode.dmFields & (DM_DUPLEX | DM_COPIES | DM_COLLATE) != (DM_DUPLEX | DM_COPIES | DM_COLLATE)
-        || mode.dmDuplex != expected_duplex
-        || common.dmCopies != job.copies as i16
-        || mode.dmCollate != expected_collate
-        || !source_matches
-    {
+    let keeps = |field: u32| mode.dmFields & field != 0;
+    let duplex_matches = if keeps(DM_DUPLEX) && capabilities.duplex_modes().len() > 1 {
+        mode.dmDuplex == expected_duplex
+    } else {
+        job.duplex == DuplexMode::Off
+    };
+    let copies_match = if keeps(DM_COPIES) && capabilities.maximum_copies() > 1 {
+        common.dmCopies == job.copies as i16
+    } else {
+        job.copies == 1
+    };
+    // One copy is the same collated or not.
+    let collate_matches = job.copies == 1
+        || if keeps(DM_COLLATE) && capabilities.supports_collation() {
+            mode.dmCollate == expected_collate
+        } else {
+            !job.collate
+        };
+    let source_matches = job
+        .source_platform_id
+        .is_none_or(|expected| keeps(DM_DEFAULTSOURCE) && common.dmDefaultSource == expected);
+    if !duplex_matches || !copies_match || !collate_matches || !source_matches {
         return Err(HardcopyPrintError::DriverRejected {
             operation: "the requested print settings (driver substituted a value)",
         });
@@ -1240,6 +1258,73 @@ mod windows_tests {
             0
         );
         assert!(std::mem::size_of_val(buffer.storage.as_slice()) >= bytes);
+    }
+
+    /// A driver clears the fields of the features its printer lacks, as
+    /// Microsoft Print to PDF and OneNote do. A plain job prints there; a job
+    /// that asks for the missing feature, or whose setting a driver that has
+    /// the feature changed, is refused.
+    #[test]
+    fn a_plain_job_prints_on_a_printer_without_two_sided_or_collate_settings() {
+        let plain = ResolvedNativePrinterJob {
+            paper_platform_id: 1,
+            source_platform_id: None,
+            resolution_dpi: 600,
+            raster_geometry: PrinterRasterGeometry::try_new(5_100, 6_600, 0, 0, 5_100, 6_600)
+                .unwrap(),
+            orientation: ResolvedOrientation::Portrait,
+            duplex: DuplexMode::Off,
+            copies: 1,
+            collate: false,
+        };
+        let full = PrinterCapabilitySnapshot::try_from_descriptor(
+            super::super::tests::capability_descriptor(),
+        )
+        .unwrap();
+        let mut descriptor = super::super::tests::capability_descriptor();
+        descriptor.duplex_modes = vec![DuplexMode::Off];
+        descriptor.supports_collation = false;
+        let simple = PrinterCapabilitySnapshot::try_from_descriptor(descriptor).unwrap();
+
+        let accepted = |job: &ResolvedNativePrinterJob,
+                        capabilities: &PrinterCapabilitySnapshot,
+                        change: &dyn Fn(&mut DEVMODEW)| {
+            let mut devmode = DevModeBuffer::new(size_of::<DEVMODEW>()).unwrap();
+            apply_job_to_devmode(&mut devmode, job).unwrap();
+            // SAFETY: the buffer holds one aligned DEVMODEW, borrowed here alone.
+            change(unsafe { &mut *devmode.as_mut_ptr() });
+            validate_devmode_matches_job(&devmode, job, capabilities).is_ok()
+        };
+        let clears = |mode: &mut DEVMODEW| {
+            mode.dmFields &= !(DM_DUPLEX | DM_COLLATE);
+            mode.dmDuplex = 0;
+            mode.dmCollate = DMCOLLATE_TRUE;
+        };
+        assert!(accepted(&plain, &simple, &clears));
+        assert!(accepted(&plain, &full, &|_| {}));
+
+        let two_sided = ResolvedNativePrinterJob {
+            duplex: DuplexMode::LongEdge,
+            ..plain.clone()
+        };
+        assert!(accepted(&two_sided, &full, &|_| {}));
+        assert!(!accepted(&two_sided, &full, &clears));
+        assert!(!accepted(&two_sided, &full, &|mode| {
+            mode.dmDuplex = DMDUP_SIMPLEX;
+        }));
+        assert!(!accepted(&plain, &full, &|mode| {
+            mode.dmDuplex = DMDUP_VERTICAL;
+        }));
+        let three = ResolvedNativePrinterJob {
+            copies: 3,
+            collate: true,
+            ..plain
+        };
+        assert!(accepted(&three, &full, &|_| {}));
+        assert!(!accepted(&three, &full, &clears));
+        assert!(!accepted(&three, &full, &|mode| {
+            mode.dmFields &= !DM_COPIES;
+        }));
     }
 
     #[test]
