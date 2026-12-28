@@ -234,7 +234,9 @@ impl Engineer {
     }
 
     /// The command `label` from the palette: its key, the search cleared
-    /// and given `label`, and the row of that name pressed.
+    /// and given `label`, the row of that name pressed, and the frames until
+    /// the command has run: one takes the press, and in the next a field
+    /// being typed in lets go before the command.
     pub(super) fn command(&mut self, label: &str) {
         self.key(Key::K, PRIMARY);
         self.press("Command search", Role::ComboBox);
@@ -246,6 +248,8 @@ impl Engineer {
             row.description
         );
         self.press(label, Role::ListBoxOption);
+        self.step(Vec::new());
+        self.step(Vec::new());
     }
 
     /// The cell `cell` with its module `source` as its `view_type` view:
@@ -469,7 +473,12 @@ impl Engineer {
         // The label takes its name on the frame after the typing.
         self.type_text(net);
         self.key(Key::Enter, Modifiers::NONE);
-        self.escape();
+        // The field in use has the first Escape, the tool the next.
+        for _ in 0..2 {
+            self.escape();
+            self.step(Vec::new());
+            self.step(Vec::new());
+        }
         let labels = &self.replay.app.state.model.schematic.document().net_labels;
         assert!(
             labels
