@@ -465,7 +465,7 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
     });
     let parameters = match &part.text {
         Some(text) => card::parameter_rows(
-            &card::read_card(text, part.form == PartForm::Subcircuit),
+            &card::written_definition(text, part.form == PartForm::Subcircuit),
             part.form == PartForm::Subcircuit,
         ),
         None => Vec::new(),

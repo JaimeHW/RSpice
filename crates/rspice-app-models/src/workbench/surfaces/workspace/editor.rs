@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Rect, Ui, UiBuilder, pos2, vec2};
+use rspice_core::library::WrittenDefinition;
 use rspice_model_library::DatasheetCurve;
 use rspice_vocabulary::property::{deck_number_spelling, shown_number_spelling};
 
@@ -544,7 +545,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
     };
     edit.follow(catalog);
     let text = edit.text.to_string();
-    let read = card::read_card(&text, edit.subcircuit);
+    let read = card::written_definition(&text, edit.subcircuit);
     let rows = card::parameter_rows(&read, edit.subcircuit);
     let kind_line = card_kind_line(edit, &read);
     let (said, problem) = report(edit, &read);
@@ -899,7 +900,7 @@ fn file_bar(ui: &mut Ui, file: &str) {
 fn text_page(
     ui: &mut Ui,
     edit: &mut ModelEdit,
-    read: &card::ReadCard,
+    read: &WrittenDefinition,
     messages: rspice_app_workbench::workbench::localization::MessageCatalog,
 ) {
     let t = Tokens::get(ui.ctx());
@@ -1096,7 +1097,7 @@ fn crumb(ui: &mut Ui, name: &str, kind: &str) {
 }
 
 /// What the model is, after its name on the bar.
-fn card_kind_line(edit: &ModelEdit, read: &card::ReadCard) -> String {
+fn card_kind_line(edit: &ModelEdit, read: &WrittenDefinition) -> String {
     if edit.subcircuit {
         return "Subcircuit".to_owned();
     }
@@ -1115,7 +1116,7 @@ fn card_kind_line(edit: &ModelEdit, read: &card::ReadCard) -> String {
 
 /// What the bar reports at its right end: a problem first, then whether
 /// the text is saved.
-fn report(edit: &ModelEdit, read: &card::ReadCard) -> (String, Option<Problem>) {
+fn report(edit: &ModelEdit, read: &WrittenDefinition) -> (String, Option<Problem>) {
     if let Some(problem) = read.problems.first() {
         let more = match read.problems.len() {
             1 => String::new(),
@@ -1123,7 +1124,7 @@ fn report(edit: &ModelEdit, read: &card::ReadCard) -> (String, Option<Problem>) 
             count => format!(" The text has {} more problems.", count - 1),
         };
         return (
-            format!("Line {}: {}{more}", problem.line + 1, problem.message),
+            format!("Line {}: {}.{more}", problem.line + 1, problem.message),
             Some(Problem::Failure),
         );
     }
@@ -1143,25 +1144,19 @@ fn report(edit: &ModelEdit, read: &card::ReadCard) -> (String, Option<Problem>) 
 /// `text` with `parameter` set to `value`: where the card writes it, in
 /// place; where it does not, added to the card's last line.
 pub(super) fn set_parameter(text: &str, parameter: &ParameterRow, value: &str) -> String {
-    let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
     if let Some(written) = &parameter.written {
-        if let Some(line) = lines.get_mut(written.line) {
-            let start = written.columns.start.min(line.len());
-            let end = written.columns.end.min(line.len());
-            let name = line[start..end]
-                .split('=')
-                .next()
-                .unwrap_or(&parameter.name)
-                .trim_end()
-                .to_owned();
-            if value.is_empty() {
-                line.replace_range(start..end, "");
-            } else {
-                line.replace_range(start..end, &format!("{name}={value}"));
-            }
-        }
-        return lines.join("\n");
+        let (Some(before), Some(after)) =
+            (text.get(..written.span.start), text.get(written.span.end..))
+        else {
+            return text.to_owned();
+        };
+        return if value.is_empty() {
+            format!("{before}{after}")
+        } else {
+            format!("{before}{}={value}{after}", written.name)
+        };
     }
+    let mut lines = text.lines().map(str::to_owned).collect::<Vec<_>>();
     if value.is_empty() {
         return text.to_owned();
     }

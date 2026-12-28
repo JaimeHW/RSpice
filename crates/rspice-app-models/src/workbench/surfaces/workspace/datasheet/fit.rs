@@ -850,7 +850,7 @@ fn marked(text: &str, ticked: &[(&ParameterRow, f64)]) -> (String, Vec<FitParame
                 .0
                 .written
                 .as_ref()
-                .map(|written| (written.line, written.columns.start)),
+                .map(|written| written.span.start),
         )
     });
     let mut marked = text.to_owned();
@@ -953,7 +953,7 @@ fn written_text(
     answer: &FitAnswer,
     changed: &[usize],
 ) -> String {
-    let card = super::super::card::read_card(text, subcircuit);
+    let card = super::super::card::written_definition(text, subcircuit);
     let rows = super::super::card::parameter_rows(&card, subcircuit);
     let ticked = changed
         .iter()
@@ -970,7 +970,7 @@ fn written_text(
                 .0
                 .written
                 .as_ref()
-                .map(|written| (written.line, written.columns.start)),
+                .map(|written| written.span.start),
         )
     });
     let mut text = text.to_owned();

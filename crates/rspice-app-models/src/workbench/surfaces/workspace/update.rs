@@ -6,6 +6,7 @@
 //! and closes.
 
 use egui::{Context, Margin, RichText, Ui};
+use rspice_core::library::{WrittenParameter, card_value, written_definition};
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -14,7 +15,6 @@ use crate::ui::widgets::{DIALOG_BODY_INSET, Dialog, DialogChoice, DialogSize, ba
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::models::ModelsFeature;
 
-use super::card;
 use super::catalog::{Catalog, PartRow};
 
 /// One parameter the library's text writes differently from the text the
@@ -30,9 +30,9 @@ struct Changed {
 /// the library writes them, then those only the kept text writes. Both are a
 /// `subcircuit`'s text, or a device's.
 fn changed_parameters(kept: &str, library: &str, subcircuit: bool) -> Vec<Changed> {
-    let kept = card::read_card(kept, subcircuit).written;
-    let library = card::read_card(library, subcircuit).written;
-    let find = |written: &[card::Written], name: &str| {
+    let kept = written_definition(kept, subcircuit).parameters;
+    let library = written_definition(library, subcircuit).parameters;
+    let find = |written: &[WrittenParameter], name: &str| {
         written
             .iter()
             .find(|value| value.name.eq_ignore_ascii_case(name))
@@ -67,23 +67,20 @@ fn changed_parameters(kept: &str, library: &str, subcircuit: bool) -> Vec<Change
 /// Whether two written values are the same: as numbers when both are one,
 /// else as text, whatever their case.
 fn same_value(left: &str, right: &str) -> bool {
-    match (card::read_number(left), card::read_number(right)) {
+    match (card_value(left), card_value(right)) {
         (Some(left), Some(right)) => left == right,
         _ => left.eq_ignore_ascii_case(right),
     }
 }
 
-/// Whether the circuit inside the part differs: the lines after its first
-/// line and the `+` lines that continue it, comments and blank lines aside.
+/// Whether the circuit inside the part differs: the lines its header does
+/// not take, comments and blank lines aside.
 fn circuit_changed(kept: &str, library: &str) -> bool {
     fn circuit(text: &str) -> Vec<String> {
-        let mut header = true;
+        let header = written_definition(text, true).lines;
         text.lines()
             .enumerate()
-            .filter(|(line, source)| {
-                header &= *line == 0 || source.trim_start().starts_with('+');
-                !header
-            })
+            .filter(|(line, _)| !header.contains(line))
             .map(|(_, source)| source.trim())
             .filter(|source| !source.is_empty() && !source.starts_with('*'))
             .map(|source| source.split_whitespace().collect::<Vec<_>>().join(" "))
@@ -426,6 +423,15 @@ mod tests {
         let rewired = KEPT.replace("E1 OUT 0 IN 0", "E1 OUT 0 0 IN");
         assert!(circuit_changed(KEPT, &rewired));
         assert!(changed_parameters(KEPT, &rewired, true).is_empty());
+        // A comment above the header or in it is no part of the circuit, and
+        // hides none of the parameters.
+        let noted = KEPT.replacen(
+            ".subckt AMP IN OUT\n",
+            "* An amplifier.\n.subckt AMP IN OUT\n* Gain.\n",
+            1,
+        );
+        assert!(!circuit_changed(KEPT, &noted));
+        assert!(changed_parameters(KEPT, &noted, true).is_empty());
     }
 
     #[test]
