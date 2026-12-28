@@ -4,8 +4,9 @@
 //! module whose ports differ from it is a finding of that compile, and
 //! `veriloga.ports` is left as it was. Otherwise the module's last clean
 //! compile defines them: its formal ports become `veriloga.ports`, and the
-//! generated `symbol` view follows. A recompile keeps that symbol's body and
-//! the place of every pin the module still declares, gives a new port a pin
+//! generated `symbol` view follows. An unplaced symbol is fitted to the full
+//! interface, even when it started as an empty block. Once placed, a
+//! recompile keeps the body and surviving pins in place, gives a new port a pin
 //! in the next free place on its side, and takes away a pin the module no
 //! longer declares. Not when a wire holds that pin on a placed instance:
 //! then neither the ports nor the symbol change, the compile says why, and
@@ -47,8 +48,8 @@ use rspice_design::schematic::owned::Schematic;
 use rspice_design::symbol::SymbolDocument;
 use rspice_design::symbol::edit::resolve_symbol_instance_wiring;
 use rspice_design::symbol::generated::{
-    GENERATED_PORTS_KEY, GENERATED_SYMBOL_VIEW, encode_ports, is_generated_symbol,
-    store_generated_interface_symbol,
+    GENERATED_PORTS_KEY, GENERATED_SYMBOL_VIEW, encode_ports, generated_interface_document,
+    is_generated_symbol, store_generated_interface_symbol,
 };
 use rspice_design::symbol_generation::InterfacePin;
 use rspice_design_model::bus::{BusDeclaration, BusNotation};
@@ -144,6 +145,9 @@ pub type WiredPins = BTreeMap<String, BTreeSet<(String, u64)>>;
 /// What a compile may do to the placed instances of its cell.
 #[derive(Clone, Copy)]
 pub struct InstanceRule<'a> {
+    /// A placement fixes the terminal geometry even when its only connection
+    /// is a label, bus or another pin with no wire segment between them.
+    pub placed: bool,
     /// The pins a wire holds on placed instances, drawn as the symbol given.
     pub wired: &'a dyn Fn(&SymbolDocument) -> WiredPins,
     /// Take a wired pin off the symbol and the instances anyway: Update
@@ -155,6 +159,7 @@ pub struct InstanceRule<'a> {
 impl InstanceRule<'_> {
     /// A cell nothing places yet.
     pub const UNPLACED: InstanceRule<'static> = InstanceRule {
+        placed: false,
         wired: &|_| WiredPins::new(),
         release_wired: false,
     };
@@ -538,8 +543,7 @@ pub fn compiled_interface_metadata(
 
 /// What a recompile leaves of a generated symbol.
 enum Kept {
-    /// The symbol to write: the one before, its unchanged pins where they
-    /// were.
+    /// The fitted symbol, retaining the terminal locations of any placements.
     Symbol(View),
     /// Pins `removed` are wired on `instances` placed instances, so nothing
     /// is written.
@@ -549,10 +553,8 @@ enum Kept {
     },
 }
 
-/// The generated symbol `existing` brought to the module's `ports`, keeping
-/// its body and every pin the module still declares where it stands: a new
-/// port's pin goes in the next free place on the side its role gives it, and
-/// a pin the module no longer declares goes, unless `instances` holds it.
+/// Fit the whole compiled interface until a placement anchors the symbol.
+/// After that, only add or remove ports, retaining each surviving terminal.
 fn kept_generated_symbol(
     existing: &View,
     ports: &[SourceViewPort],
@@ -569,7 +571,7 @@ fn kept_generated_symbol(
         .filter(|pin| !declared(&pin.name))
         .map(|pin| pin.name.clone())
         .collect::<Vec<_>>();
-    if !removed.is_empty() && !instances.release_wired {
+    if instances.placed && !removed.is_empty() && !instances.release_wired {
         let wired = (instances.wired)(&drawn);
         let held = (removed.iter())
             .filter(|name| wired.contains_key(&name.to_ascii_lowercase()))
@@ -586,9 +588,20 @@ fn kept_generated_symbol(
             });
         }
     }
-    let mut document = drawn;
-    document.pins.retain(|pin| declared(&pin.name));
-    document.reconcile_typed_ports(module, port_electrical_type(ports));
+    let document = if instances.placed {
+        let mut document = drawn;
+        document.pins.retain(|pin| declared(&pin.name));
+        document.reconcile_typed_ports(module, port_electrical_type(ports));
+        document
+    } else {
+        let mut document = generated_interface_document(
+            module,
+            &interface_pins(ports),
+            port_electrical_type(ports),
+        );
+        document.keep_instance_lettering(&drawn);
+        document
+    };
     let mut symbol = existing.clone();
     document.store_in_view(&mut symbol)?;
     symbol
@@ -611,6 +624,7 @@ impl Model {
         release_wired: bool,
     ) -> VerilogAInterfaceOutcome {
         let symbol = CellViewRef::new(&reference.library, &reference.cell, GENERATED_SYMBOL_VIEW);
+        let placements = self.cell_instance_count(&reference.library, &reference.cell);
         let mut candidate = self.library_manager.clone();
         let AppliedInterface {
             mut outcome,
@@ -624,6 +638,7 @@ impl Model {
                 reference,
                 report,
                 InstanceRule {
+                    placed: placements != 0,
                     wired: &wired,
                     release_wired,
                 },
@@ -650,10 +665,11 @@ impl Model {
                 ReadOnlyCause::ReadOnlyLibrary => return outcome,
             });
         }
-        let placed = !self
-            .cell_instances(&reference.library, &reference.cell, None)
-            .is_empty();
-        if redraws && placed && self.project_open.is_open() && !self.safe_mode.project_read_only() {
+        if redraws
+            && placements != 0
+            && self.project_open.is_open()
+            && !self.safe_mode.project_read_only()
+        {
             // The project's step for the cell and each sheet's for its
             // instances draw one place in the undo order. A compile that
             // redraws nothing placed is not an edit to take back.
@@ -683,9 +699,7 @@ impl Model {
             );
         }
         if let VerilogAInterfaceOutcome::Defined(change) = &mut outcome {
-            change.instances = self
-                .cell_instances(&reference.library, &reference.cell, None)
-                .len();
+            change.instances = placements;
         }
         outcome
     }

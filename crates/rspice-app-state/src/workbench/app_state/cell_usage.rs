@@ -190,6 +190,11 @@ impl Model {
         self.cell_uses(library, cell, view).instances.clone()
     }
 
+    /// Count placements without cloning the per-instance paths and names.
+    pub(super) fn cell_instance_count(&self, library: &str, cell: &str) -> usize {
+        self.cell_uses(library, cell, None).instances.len()
+    }
+
     /// Every instance that shows `view`: those bound to it and, where it is
     /// the symbol its cell's instances draw, every instance of the cell.
     pub fn view_placements(&self, view: &CellViewRef) -> Vec<CellInstanceUse> {
