@@ -14,7 +14,6 @@
 use super::ac::{AcExcitation, PreparedAc};
 use super::{Engine, SimulationError};
 use crate::abort_signal::AbortSignal;
-use crate::analysis::ac::AcResult;
 use crate::analysis::{
     SourceTransfer, SweptTransferResult, TransferFunctionResult, TransferSourceQuantity,
 };
@@ -84,15 +83,17 @@ impl Engine {
             .current_sources
             .names
             .iter()
-            .position(|name| name.eq_ignore_ascii_case(input_source));
+            .position(|name| name.eq_ignore_ascii_case(input_source))
+            .map(|index| {
+                [
+                    circuit.current_sources.node_neg[index],
+                    circuit.current_sources.node_pos[index],
+                ]
+            });
         let excitation = if voltage_input.is_some() {
             AcExcitation::for_port(&circuit, input_source)?
-        } else if let Some(index) = current_input {
-            AcExcitation::current_probe(
-                &circuit,
-                circuit.current_sources.node_neg[index],
-                circuit.current_sources.node_pos[index],
-            )?
+        } else if let Some([p, n]) = current_input {
+            AcExcitation::current_probe(&circuit, p, n)?
         } else {
             return Err(SimulationError::Netlist(format!(
                 ".TF input `{input_source}` is not an independent V/I source in the elaborated circuit"
@@ -104,17 +105,17 @@ impl Engine {
                 SimulationError::Netlist(format!(".TF references unknown node `{name}`"))
             })
         };
-        let (output_probe, direct) = if output_is_current {
-            AcExcitation::dc_terminal_probe(&circuit, output_node)?
+        let output_nodes = if output_is_current {
+            None
         } else {
-            (
-                AcExcitation::current_probe(
-                    &circuit,
-                    node_id(output_node)?,
-                    node_id(reference_node.unwrap_or("0"))?,
-                )?,
-                0.,
-            )
+            Some([
+                node_id(output_node)?,
+                node_id(reference_node.unwrap_or("0"))?,
+            ])
+        };
+        let (output_probe, direct) = match output_nodes {
+            Some([p, n]) => (AcExcitation::current_probe(&circuit, p, n)?, 0.),
+            None => AcExcitation::dc_terminal_probe(&circuit, output_node)?,
         };
         // One elaboration and bias state, with independent right-hand sides.
         // Authored excitations at every hierarchy level are excluded, and no
@@ -142,16 +143,35 @@ impl Engine {
             } else {
                 linearization.solve(&mut workspace, &excitation, abort)?
             };
-            let drive = ac_result(circuit, solution);
+            // Keep the solved branch equations until the voltage probes
+            // have been read. Only public currents need lead projection.
+            let (names, drive) = if output_is_current || voltage_input.is_some() {
+                (
+                    circuit.ac_branch_names(),
+                    circuit.ac_branch_currents(&solution, 0.),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let branch_current = |currents: &[Complex64], element: &str| {
+                names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(element))
+                    .and_then(|idx| currents.get(idx))
+                    .map(|value| value.re)
+            };
+            let mut projection = OutputProjection::default();
             abort.observe_progress(0.5);
-            let gain = if output_is_current {
+            let gain = if let Some(nodes) = output_nodes {
+                projection
+                    .read(&workspace, circuit, nodes, &solution, excitation.rhs())
+                    .re
+            } else {
                 branch_current(&drive, output_node).ok_or_else(|| {
                     SimulationError::Netlist(format!(
                         ".TF output `{output_node}` has no branch current"
                     ))
                 })?
-            } else {
-                voltage_difference(&drive, output_node, reference_node)?
             };
             let input_impedance = if voltage_input.is_some() {
                 let current = branch_current(&drive, input_source).ok_or_else(|| {
@@ -165,16 +185,10 @@ impl Engine {
                     -1.0 / current
                 }
             } else {
-                let index = current_input.expect("validated independent current source");
-                let value = |node: usize| {
-                    if node == 0 {
-                        0.0
-                    } else {
-                        drive.voltages[node - 1].re
-                    }
-                };
-                value(circuit.current_sources.node_neg[index])
-                    - value(circuit.current_sources.node_pos[index])
+                let nodes = current_input.expect("validated independent current source");
+                OutputProjection::default()
+                    .read(&workspace, circuit, nodes, &solution, excitation.rhs())
+                    .re
             };
             let output_impedance =
                 if output_is_current && output_node.eq_ignore_ascii_case(input_source) {
@@ -187,16 +201,18 @@ impl Engine {
                     } else {
                         linearization.solve(&mut workspace, &output_probe, abort)?
                     };
-                    let output = ac_result(circuit, solution);
-                    if output_is_current {
+                    if let Some(nodes) = output_nodes {
+                        projection
+                            .read(&workspace, circuit, nodes, &solution, output_probe.rhs())
+                            .re
+                    } else {
+                        let output = circuit.ac_branch_currents(&solution, 0.);
                         let current = branch_current(&output, output_node).ok_or_else(|| {
                             SimulationError::Netlist(format!(
                                 ".TF output `{output_node}` has no branch current"
                             ))
                         })?;
                         1.0 / (current + direct).max(1.0 / NGSPICE_INFINITE_IMPEDANCE)
-                    } else {
-                        voltage_difference(&output, output_node, reference_node)?
                     }
                 };
             Ok((gain, input_impedance, output_impedance))
@@ -707,56 +723,4 @@ impl Engine {
                 .collect(),
         })
     }
-}
-
-fn ac_result(circuit: &CircuitData, solution: Vec<Complex64>) -> AcResult {
-    let num_nodes = circuit.num_nodes();
-    let currents = circuit.ac_branch_currents(&solution, 0.0);
-    AcResult {
-        unlisted_labels: Default::default(),
-        frequency: 0.0,
-        node_names: circuit.node_names_sorted().into(),
-        branch_names: circuit.ac_branch_names().into(),
-        voltages: solution[..num_nodes].to_vec(),
-        currents,
-    }
-}
-
-fn is_ground(node: &str) -> bool {
-    node == "0"
-}
-
-fn node_voltage(solution: &AcResult, node: &str) -> Result<Value, SimulationError> {
-    if is_ground(node) {
-        return Ok(0.0);
-    }
-    solution
-        .node_names
-        .iter()
-        .position(|candidate| candidate.eq_ignore_ascii_case(node))
-        .and_then(|idx| solution.voltages.get(idx))
-        .map(|value| value.re)
-        .ok_or_else(|| SimulationError::Netlist(format!(".TF references unknown node `{node}`")))
-}
-
-fn voltage_difference(
-    solution: &AcResult,
-    positive: &str,
-    reference: Option<&str>,
-) -> Result<Value, SimulationError> {
-    let pos = node_voltage(solution, positive)?;
-    let neg = match reference {
-        Some(node) => node_voltage(solution, node)?,
-        None => 0.0,
-    };
-    Ok(pos - neg)
-}
-
-fn branch_current(solution: &AcResult, element: &str) -> Option<Value> {
-    solution
-        .branch_names
-        .iter()
-        .position(|candidate| candidate.eq_ignore_ascii_case(element))
-        .and_then(|idx| solution.currents.get(idx))
-        .map(|value| value.re)
 }

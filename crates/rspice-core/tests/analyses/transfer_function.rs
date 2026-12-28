@@ -50,6 +50,29 @@ fn a_small_transconductance_survives_cancelling_parallel_sources_in_ac_and_tf() 
 }
 
 #[test]
+fn tf_keeps_differential_gain_and_port_impedances_under_common_mode() {
+    // H1 raises both nodes to about 1e18 V. A one-volt drop is below
+    // one ULP there but remains explicit in the R1 or V1 branch row.
+    for (source, input, control, output_z) in [
+        ("I1", "I1 b a 0", "R1 1e18", 1.),
+        ("V1", "V1 a b 0", "V1 -1e18", 0.),
+    ] {
+        let netlist = Netlist::parse(&format!(
+            "Port probes\n{input}\nR1 a b 1\nH1 b 0 {control}\n.end\n"
+        ))
+        .unwrap();
+        for (p, n, gain) in [("a", "b", 1.), ("b", "a", -1.)] {
+            let tf = Engine::default()
+                .run_transfer_function_with_abort(&netlist, p, Some(n), false, source, &NoAbort)
+                .unwrap();
+            assert!((tf.gain - gain).abs() < TOL);
+            assert!((tf.input_impedance - 1.).abs() < TOL);
+            assert!((tf.output_impedance - output_z).abs() < TOL);
+        }
+    }
+}
+
+#[test]
 fn tf_suppresses_hierarchical_ac_drives() {
     let netlist = Netlist::parse(
         "hierarchical TF\n\
