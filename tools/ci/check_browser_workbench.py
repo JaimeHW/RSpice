@@ -168,7 +168,7 @@ def run_saved_project(browser):
     browser.capture("saved-project-run-completed")
     # The document tab that states whether the project is saved shows on the schematic.
     browser.click("Schematic", "button")
-    choose_command(browser, "Save all")
+    choose_command(browser, "Save", group="File")
     wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with its run", 60)
     files = canonical_projects(browser)
     if len(files) != 1:
@@ -227,8 +227,8 @@ def choose_command(browser, label, *, input_burst=False, keyboard=(), group=None
         if (control["label"] == label and control["role"] == "listBoxOption" and
                 control["description"].startswith("Unavailable:")):
             raise AssertionError(f"{label}: {control['description']}")
-    if label == "Save all":
-        browser.capture("save-all-command")
+    if label == "Save":
+        browser.capture("save-command")
     if group is not None:
         # A command and a page can share a name (File > Save, Simulate > Setup > Save):
         # the palette tells them apart by the group it lists under each option.
@@ -688,7 +688,7 @@ def quota_stop_cuts_a_page_run(browser):
     if reports(controls(stopped), ", corrupted") or reports(controls(stopped), "Damaged result"):
         raise AssertionError("The run cut to the rows the full store kept fails its check")
     browser.click("Schematic", "button")
-    choose_command(browser, "Save all")
+    choose_command(browser, "Save", group="File")
     wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with the cut run", 60)
     return {"quota_bytes": quota, "finding": line, "points_kept": int(kept.group(1))}
 
@@ -734,7 +734,7 @@ def quota_refusal_keeps_nothing(browser):
     if reports(controls(refused), ", corrupted") or reports(controls(refused), "Damaged result"):
         raise AssertionError("The run not kept fails its check")
     browser.click("Schematic", "button")
-    choose_command(browser, "Save all")
+    choose_command(browser, "Save", group="File")
     wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with the run not kept", 60)
     browser.call("POST", "/refresh", {})
     wait_until_ready(browser)
@@ -890,7 +890,7 @@ def rawfile_import_streams(browser):
     if running:
         raise AssertionError(f"The import worker outlived its import: {running}")
     browser.click("Schematic", "button")
-    choose_command(browser, "Save all")
+    choose_command(browser, "Save", group="File")
     try:
         wait_for(lambda: not unsaved(browser.snapshot()), "the project saved with the imported run",
                  60)

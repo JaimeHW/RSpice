@@ -195,7 +195,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             [1, {"role": "window", "properties": {"children": [2]}}],
             [2, {"role": "button", "properties": {
                 "bounds": {"x0": 0, "y0": 0, "x1": 10, "y1": 20},
-                "label": "Save all", "description": "Writes every open document."}}],
+                "label": "Save", "description": "File"}}],
         ]}}
         with self.assertRaisesRegex(AssertionError, "whether the project is saved"):
             unsaved(snapshot)
@@ -236,7 +236,7 @@ class BrowserWorkbenchTests(unittest.TestCase):
             # Run no longer moves the reader, so the outcome is read on the
             # Simulation workspace; the run is then read from the saved project.
             self.assertEqual([call.args[1] for call in choose.call_args_list],
-                             ["Open Simulate workspace", "Save all"])
+                             ["Open Simulate workspace", "Save"])
             read.assert_called_once_with(browser)
             self.assertEqual(result, {"worker_run": "passed", "waveforms": {"V(out)": 2}})
             self.assertEqual((Path(directory) / "saved-project-results.rspiceproj").read_text("utf-8"), raw)
