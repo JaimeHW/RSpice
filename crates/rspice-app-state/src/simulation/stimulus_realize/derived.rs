@@ -1526,7 +1526,7 @@ fn pulse_timing(spec: &SourceSpec, timing: PreviewTiming) -> Option<(f64, f64, f
 fn exp_timing(spec: &SourceSpec, timing: PreviewTiming) -> (f64, f64, f64, f64) {
     VoltageSources::resolve_source_exp_timing_with_defaults(
         spec,
-        timing.tstep,
+        timing.step_for(spec),
         timing.tstop,
         timing.tmax,
         timing.rules,
@@ -1850,6 +1850,24 @@ mod tests {
             [1.0, 1.002]
         );
         assert!((evaluate_at(&spec, 1.002, timing) + (-1.0_f64).exp_m1()).abs() < 1e-12);
+        // The setup uses a positive fallback for both automatic TSTEP and
+        // unresolved expressions. Only a written zero selects TMAX / 1000.
+        let automatic = PreviewTiming {
+            automatic_step: true,
+            unread_step: true,
+            tstep: PreviewTiming::default().tstep,
+            ..timing
+        };
+        assert_eq!(exp_timing(&spec, automatic), exp_timing(&spec, timing));
+        assert_eq!(
+            evaluate_at(&spec, 1.002, automatic),
+            evaluate_at(&spec, 1.002, timing)
+        );
+        let unresolved = PreviewTiming {
+            automatic_step: false,
+            ..automatic
+        };
+        assert_eq!(exp_timing(&spec, unresolved).1, unresolved.tstep);
     }
 
     #[test]

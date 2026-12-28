@@ -629,6 +629,11 @@ impl crate::circuit::CircuitData {
         &self,
         rules: impl Into<crate::netlist::SourceRules>,
     ) -> bool {
+        // Adding an automatic LTspice fall delay to a large TD1 can round
+        // away at both probe steps. Missing checkpoint data is still unsafe.
+        if self.needs_ltspice_exp_step() {
+            return true;
+        }
         let rules = rules.into();
         self.voltage_sources
             .source_specs

@@ -61,15 +61,18 @@ impl Model {
         let seconds = |text: &str| {
             crate::quantity::parse_engineering_value(text)
                 .ok()
-                .filter(|time| time.is_finite() && *time > 0.0)
+                .filter(|time| time.is_finite())
         };
-        let (step, stop) = (seconds(&setup.step), seconds(&setup.stop));
+        let written_step = seconds(&setup.step);
+        let step = written_step.filter(|time| *time > 0.0);
+        let stop = seconds(&setup.stop).filter(|time| *time > 0.0);
         let default = PreviewTiming::default();
         let options = &self.sim_setup.options;
         PreviewTiming {
             tstep: step.unwrap_or(default.tstep),
             tstop: stop.unwrap_or(default.tstop),
-            tmax: seconds(&setup.max_step),
+            tmax: seconds(&setup.max_step).filter(|time| *time > 0.0),
+            automatic_step: written_step == Some(0.0),
             from_analysis,
             unread_stop: from_analysis && stop.is_none(),
             unread_step: from_analysis && step.is_none(),

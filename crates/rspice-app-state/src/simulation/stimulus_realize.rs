@@ -363,6 +363,9 @@ pub struct PreviewTiming {
     pub tstop: f64,
     /// Explicit TMAX in seconds. An automatic ceiling is left to the source.
     pub tmax: Option<f64>,
+    /// The card explicitly selected automatic TSTEP with a zero. Most previews
+    /// still use the positive fallback in `tstep`, but LTspice EXP uses zero.
+    pub automatic_step: bool,
     /// Whether these came from a transient analysis the plan actually holds.
     pub from_analysis: bool,
     /// Whether that transient's stop was not a number the preview could read
@@ -392,6 +395,7 @@ impl Default for PreviewTiming {
             tstep: 1e-8,
             tstop: 1e-3,
             tmax: None,
+            automatic_step: false,
             from_analysis: false,
             unread_stop: false,
             unread_step: false,
@@ -497,11 +501,29 @@ fn evaluate_at(spec: &SourceSpec, time: f64, timing: PreviewTiming) -> f64 {
 fn prepared(spec: &SourceSpec, timing: PreviewTiming) -> PreparedSourceSpec<'_> {
     VoltageSources::prepare_source_spec_with_max_step(
         spec,
-        timing.tstep,
+        timing.step_for(spec),
         timing.tstop,
         timing.tmax,
         timing.rules,
     )
+}
+
+impl PreviewTiming {
+    fn step_for(self, spec: &SourceSpec) -> f64 {
+        if self.automatic_step
+            && matches!(
+                transient_part(spec),
+                SourceSpec::Exp {
+                    timing_rule: rspice_core::netlist::ExpTimingRule::Ltspice,
+                    ..
+                }
+            )
+        {
+            0.0
+        } else {
+            self.tstep
+        }
+    }
 }
 
 /// The numbers the preview card reads off its own curve.

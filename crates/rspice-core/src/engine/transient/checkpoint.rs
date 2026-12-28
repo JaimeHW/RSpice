@@ -10166,6 +10166,20 @@ mod tests {
         let circuit = Engine::default().build_circuit(&netlist).unwrap();
         let dialect = crate::config::SpiceDialect::BestAvailable;
         assert!(
+            unknown
+                .source_time_basis_for_resume(&circuit, fallback, dialect)
+                .is_err()
+        );
+        // At this delay the automatic gap rounds to zero for both default
+        // timing probes, even though a larger original gap could be visible.
+        let late = Netlist::parse("LT gap\n.options rspice_dialect=ltspice\nI1 out 0 DC 0 EXP(0 1 1e15 1 0 1)\nR1 out 0 1k\n.end\n").unwrap();
+        let late = Engine::default().build_circuit(&late).unwrap();
+        assert!(
+            unknown
+                .source_time_basis_for_resume(&late, fallback, dialect)
+                .is_err()
+        );
+        assert!(
             restored
                 .source_time_basis_for_resume(&circuit, fallback, dialect)
                 .is_err()
