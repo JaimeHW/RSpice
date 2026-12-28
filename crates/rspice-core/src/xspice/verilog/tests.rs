@@ -1718,6 +1718,15 @@ fn both_orders(source: &str) -> String {
     source_order
 }
 
+fn diagnostics(
+    report: &HdlTestbenchReport,
+) -> impl Iterator<Item = &crate::config::HdlOutputRecord> {
+    report
+        .records
+        .iter()
+        .filter(|r| matches!(r.stream, HdlStream::Diagnostic { .. }))
+}
+
 fn stdout(report: &HdlTestbenchReport) -> String {
     report
         .records

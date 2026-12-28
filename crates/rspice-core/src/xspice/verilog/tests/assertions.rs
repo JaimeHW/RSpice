@@ -1,4 +1,4 @@
-//! IEEE 1800-2017 section 16.3, simple immediate assertions.
+//! IEEE 1800-2017 sections 16.3 and 16.4, simple and deferred immediate assertions.
 use super::*;
 
 fn run(source: &str) -> HdlTestbenchReport {
@@ -196,9 +196,7 @@ endmodule"#;
             },
         );
         assert_eq!(r.errors, 4, "{r:?}");
-        let actions: Vec<_> = r
-            .records
-            .iter()
+        let actions: Vec<_> = diagnostics(&r)
             .map(|f| (f.tick, f.origin.line, f.text.trim_end()))
             .collect();
         assert_eq!(
@@ -248,9 +246,7 @@ module top;
     end
 endmodule"#);
     assert_eq!((r.errors, r.warnings), (1, 1), "{r:?}");
-    let actions: Vec<_> = r
-        .records
-        .iter()
+    let actions: Vec<_> = diagnostics(&r)
         .map(|f| (f.tick, f.origin.line, f.text.as_str()))
         .collect();
     assert_eq!(

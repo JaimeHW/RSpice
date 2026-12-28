@@ -34,9 +34,7 @@ fn preponed_operands_and_live_disable_see_opposite_sides_of_the_nba() {
 endmodule"#,
         |r| {
             assert_eq!(r.errors, 3, "{r:?}");
-            let failures: Vec<_> = r
-                .records
-                .iter()
+            let failures: Vec<_> = diagnostics(r)
                 .map(|f| {
                     assert_eq!(f.origin.scope, "top");
                     assert!(f.origin.file.ends_with("prop.sv"));
@@ -86,9 +84,7 @@ fn a_grant_can_discharge_two_attempts_and_a_reset_between_edges_cancels_one() {
 endmodule"#,
         |r| {
             assert_eq!(r.errors, 3, "{r:?}");
-            let events: Vec<_> = r
-                .records
-                .iter()
+            let events: Vec<_> = diagnostics(r)
                 .map(|f| {
                     let HdlStream::Diagnostic { severity } = f.stream else {
                         panic!("{f:?}")
@@ -109,8 +105,18 @@ endmodule"#,
                     (15, 5, Info, 14)
                 ]
             );
-            assert!(r.records[2].text.contains("sampled result x"));
-            assert!(r.records[3..].iter().all(|f| f.text.contains("incomplete")));
+            assert!(
+                diagnostics(r)
+                    .nth(2)
+                    .unwrap()
+                    .text
+                    .contains("sampled result x")
+            );
+            assert!(
+                diagnostics(r)
+                    .skip(3)
+                    .all(|f| f.text.contains("incomplete"))
+            );
         },
     );
 }
@@ -242,9 +248,7 @@ module top;
 endmodule"#,
         |r| {
             assert_eq!(r.errors, 2, "{r:?}");
-            let hits: Vec<_> = r
-                .records
-                .iter()
+            let hits: Vec<_> = diagnostics(r)
                 .map(|f| (f.tick, f.origin.scope.as_str(), f.origin.line))
                 .collect();
             assert_eq!(hits, [(1, "top.left", 3), (3, "top.right", 3)]);
