@@ -980,19 +980,7 @@ impl Unroller<'_> {
                 self.substitute(&mut range.msb);
                 self.substitute(&mut range.lsb);
             }
-            for item in &mut copy.items {
-                self.rename(&mut item.name);
-                for dimension in &mut item.dimensions {
-                    self.substitute(&mut dimension.start);
-                    self.substitute(&mut dimension.end);
-                }
-                if let Some(value) = &mut item.init {
-                    if let Some(records) = self.records {
-                        records.initializer(&item.name, value);
-                    }
-                    self.substitute(value);
-                }
-            }
+            self.substitute_digital_items(&mut copy.items, true);
             out.digital_nets.push(copy);
         }
         for net_delay in &items.net_delays {

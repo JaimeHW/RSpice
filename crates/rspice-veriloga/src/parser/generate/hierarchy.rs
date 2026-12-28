@@ -82,8 +82,16 @@ impl Bindings {
             data_arrays: module
                 .digital_nets
                 .iter()
-                .filter(|d| d.nettype.is_some())
-                .flat_map(|d| &d.items)
+                .flat_map(|d| {
+                    d.items.iter().filter(move |item| {
+                        d.nettype.is_some()
+                            || (!item.dimensions.is_empty()
+                                && module
+                                    .sv_types
+                                    .as_ref()
+                                    .is_some_and(|types| types.objects.contains_key(&item.name)))
+                    })
+                })
                 .chain(module.sv_types.iter().flat_map(|types| {
                     module
                         .digital_variables

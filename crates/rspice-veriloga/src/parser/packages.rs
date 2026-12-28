@@ -313,9 +313,9 @@ impl Parser<'_> {
         })
     }
 
-    /// A port's nettype in a SystemVerilog module (section 23.2.2): the
-    /// type name, when one stands between the direction and the port name.
-    pub(super) fn parse_port_nettype(&mut self) -> Result<Option<TypeRef>, ParseError> {
+    /// A named type preceding the declared net or port. Binding later
+    /// distinguishes an alias from a user-defined nettype.
+    pub(super) fn parse_named_net_or_port_type(&mut self) -> Result<Option<TypeRef>, ParseError> {
         if self.language == SourceLanguage::SystemVerilog && self.named_port_type_follows() {
             self.parse_type_ref().map(Some)
         } else {

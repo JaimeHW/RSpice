@@ -322,3 +322,55 @@ fn imported_fields_cannot_drop_inner_packed_dimensions() {
     let flat = compile(&src.replace("[1:0][3:0]", "[7:0]")).unwrap();
     assert_eq!(signal(&flat, "q").width, 9);
 }
+
+#[test]
+fn a_named_data_type_does_not_override_an_explicit_net_kind() {
+    let plan = compile(
+        "module leaf #(type T=logic)(input wire T a, output wire T b);
+        assign b=a;
+    endmodule
+    module top;
+        typedef logic signed [7:0] data_t;
+        tri1 data_t a;
+        wire data_t b;
+        leaf #(.T(data_t)) u(a,b);
+    endmodule",
+    )
+    .unwrap();
+    for name in ["a", "b"] {
+        let s = signal(&plan, name);
+        assert!(
+            s.signed && !s.procedurally_assignable && s.width == 8,
+            "{name}"
+        );
+    }
+    for decl in [
+        "typedef bit [7:0] t; wire t w;",
+        "nettype logic [7:0] t; wire t w;",
+        "typedef logic [7:0] t; wire t w; initial w=0;",
+    ] {
+        assert!(
+            compile(&format!("module top; {decl} endmodule")).is_err(),
+            "{decl}"
+        );
+    }
+    assert!(
+        compile("typedef logic [3:0] t; module top(output wire t w); initial w=0; endmodule")
+            .is_err()
+    );
+}
+
+#[test]
+fn record_inputs_keep_their_implicit_storage_but_cannot_use_an_explicit_wire() {
+    let source = "typedef struct {real v; logic valid;} sample_t;
+        module leaf(input sample_t data, output logic ok);
+            assign ok=data.valid;
+        endmodule
+        module top;
+            sample_t x;
+            wire ok;
+            leaf u(x,ok);
+        endmodule";
+    compile(source).unwrap();
+    assert!(compile(&source.replace("input sample_t", "input wire sample_t")).is_err());
+}

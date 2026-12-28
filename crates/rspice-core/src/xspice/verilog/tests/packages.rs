@@ -1265,3 +1265,41 @@ module top;
         assert!(detail.contains(expected), "{body}\n{detail}");
     }
 }
+
+#[test]
+fn packed_typedef_keeps_unwritten_variable_bits_x_and_undriven_net_bits_z() {
+    let src = r#"package p;
+        typedef struct packed { logic [3:0] hi; logic [3:0] lo; } word_t;
+    endpackage
+    module swap(input wire p::word_t a, output wire p::word_t b);
+        assign b.hi = a.lo;
+        assign b.lo = a.hi;
+    endmodule
+    module top;
+        p::word_t v;
+        wire p::word_t w;
+        wire p::word_t a = '{lo: 9, hi: 3}, b;
+        wire p::word_t mem[2];
+        int i;
+        swap u(a,b);
+        assign mem[0] = b;
+        assign mem[1] = a;
+        assign v.hi[2:1] = 2'b11;
+        assign w.hi[2:1] = 2'b11;
+        initial begin
+            #1 $display("%b %b %h %h %h", v,w,a,b,mem[0].hi);
+            i=1;
+            #1 $display("%h %h", mem[i].hi,mem[i].lo);
+        end
+    endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let report = testbench(
+            &[("wire.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(stdout(&report), "x11xxxxx z11zzzzz 39 93 9\n3 9\n");
+    }
+}

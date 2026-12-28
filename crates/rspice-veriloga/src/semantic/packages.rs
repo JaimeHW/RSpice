@@ -579,6 +579,12 @@ impl Unit {
             if types_in_scope.is_some_and(|types| types.aliases.contains_key(&written)) {
                 continue;
             }
+            if net.kind != DigitalNetKind::UNBOUND_NETTYPE {
+                return Err(error(
+                    format!("a built-in net requires a data type, found `{written}`"),
+                    target.span,
+                ));
+            }
             context.check_order(target)?;
             if let std::collections::btree_map::Entry::Vacant(entry) =
                 net_resolutions.entry(written)

@@ -2273,11 +2273,17 @@ impl<'a> Parser<'a> {
             });
         }
 
-        let nettype = self.parse_port_nettype()?;
+        let explicit_net =
+            if self.language == SourceLanguage::SystemVerilog && self.check(TokenKind::Wire) {
+                self.parse_port_storage_type()
+            } else {
+                None
+            };
+        let nettype = self.parse_named_net_or_port_type()?;
         let (net_type, discipline) = if nettype.is_some() {
-            (Some(PortNetType::Nettype), None)
+            (Some(explicit_net.unwrap_or(PortNetType::Nettype)), None)
         } else {
-            self.parse_port_type_and_discipline(direction)?
+            self.parse_port_type_and_discipline(direction, explicit_net)?
         };
         let (signedness, range) = self.parse_port_shape(net_type, span)?;
         let inner = self.port_packed_dimensions(module, discipline.is_some(), net_type)?;
@@ -2297,15 +2303,16 @@ impl<'a> Parser<'a> {
     fn parse_port_type_and_discipline(
         &mut self,
         direction: PortDirection,
+        explicit_net: Option<PortNetType>,
     ) -> Result<(Option<PortNetType>, Option<SmolStr>), ParseError> {
         if self.sv_var() {
-            if direction == PortDirection::Inout {
+            if explicit_net.is_some() || direction == PortDirection::Inout {
                 return Err(self.error(ParseErrorKind::InvalidPort));
             }
             let ty = self.take_sv_variable_type().unwrap();
             return Ok((Some(PortNetType::Variable(ty)), None));
         }
-        let mut net_type = self.parse_port_storage_type();
+        let mut net_type = explicit_net.or_else(|| self.parse_port_storage_type());
         if let Some(ty) = self.sv_integral().filter(|ty| ty.is_two_state()) {
             // Ordinary resolved nets need a four-state data type. As in
             // slang, accept a typed two-state input as a variable when
@@ -2612,7 +2619,7 @@ impl<'a> Parser<'a> {
             .collect();
         match net_type {
             PortNetType::Wire(kind) => module.digital_nets.push(DigitalNetDecl {
-                nettype: None,
+                nettype: declaration.nettype.clone(),
                 kind,
                 signedness: declaration.signedness,
                 range: declaration.range.clone(),

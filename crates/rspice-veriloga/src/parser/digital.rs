@@ -546,7 +546,14 @@ impl Parser<'_> {
                 span: start.extend(self.previous_span()),
             });
         }
-        let discipline = self.parse_discrete_discipline(true)?;
+        // An explicit built-in net kind and a named data type are independent.
+        // Preserve both until imports, typedefs and type parameters are bound.
+        let nettype = self.parse_named_net_or_port_type()?;
+        let discipline = if nettype.is_some() {
+            None
+        } else {
+            self.parse_discrete_discipline(true)?
+        };
         // IEEE 1364-2005 section 4.3.2: `vectored` and `scalared` say whether
         // a tool may expand a vector net into bits. Neither changes what the
         // net holds or how it resolves, so the keyword is read past.
@@ -639,7 +646,7 @@ impl Parser<'_> {
             }
         }
         Ok(DigitalNetDecl {
-            nettype: None,
+            nettype,
             kind,
             signedness,
             range,
