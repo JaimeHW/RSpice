@@ -540,6 +540,16 @@ the active display server. For X11 sessions, including Xvfb, install
 `libxkbcommon-x11-0` on Debian and Ubuntu, or `libxkbcommon-x11` on RHEL,
 Rocky and Alma.
 
+The macOS downloads carry no paid Apple signature, so macOS refuses RSpice
+until you allow it. Open RSpice.app once and close the message. Then open
+System Settings, choose Privacy & Security and click Open Anyway. To allow
+RSpice.app and the `rspice` command together, run this in Terminal beside the
+unpacked folder instead:
+
+```bash
+xattr -dr com.apple.quarantine rspice-*-apple-darwin
+```
+
 ## License
 
 RSpice is source-available under the [RSpice License](LICENSE). The standard

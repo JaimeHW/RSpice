@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import plistlib
 import re
 import struct
 import subprocess
@@ -17,7 +18,9 @@ from pathlib import Path
 from check_cli import qualify
 from cli_release import ARCHIVE_IDS
 from cli_release.runner import archive_environment, digest
-from package_native import ROOT, TARGETS, PackageError, archive_name, workspace_version
+from package_native import (
+    APPLE_BUNDLE, APPLE_ENTITLEMENTS, ROOT, TARGETS, PackageError, archive_name, workspace_version,
+)
 from verify_native import verify_identity
 
 
@@ -208,6 +211,19 @@ def check_programs(root: Path) -> None:
             check_glibc(path.name, glibc_versions(data))
 
 
+def check_apple_bundle(bundle: Path) -> None:
+    """Refuse an application macOS would call damaged, or one that could not run compiled Verilog-A."""
+    if subprocess.run(["codesign", "--verify", "--strict", "--deep", "--verbose=2", bundle]).returncode:
+        raise PackageError(f"the signature of {bundle.name} does not match its content")
+    shown = subprocess.run(["codesign", "--display", "--verbose=2", "--entitlements", ":-", bundle],
+                           check=True, capture_output=True)
+    print(shown.stderr.decode())
+    if b"(adhoc,runtime)" not in shown.stderr:
+        raise PackageError(f"{bundle.name} is not signed for the hardened runtime")
+    if plistlib.loads(shown.stdout) != plistlib.loads(APPLE_ENTITLEMENTS.read_bytes()):
+        raise PackageError(f"{bundle.name} does not carry its entitlements")
+
+
 def smoke(root: Path, target: str, commit: str) -> dict:
     cli = root / ("rspice.exe" if "windows" in target else "rspice")
     host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
@@ -283,6 +299,8 @@ def main() -> None:
     if args.operation == "smoke":
         root = extract(args.dist, Path(os.environ["RUNNER_TEMP"]) / "installed RSpice", args.target, commit)
         check_programs(root)
+        if "apple" in args.target:
+            check_apple_bundle(root / APPLE_BUNDLE)
         qualify_archive(root, args.target, commit, args.dist,
                         args.evidence or Path(os.environ["RUNNER_TEMP"]) / "cli-evidence")
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

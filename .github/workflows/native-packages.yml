@@ -172,6 +172,14 @@ jobs:
           APP_DIR: ${{ steps.smoke.outputs.root }}
         run: |
           set -euo pipefail
+          # Mark the folder as a browser marks a download. macOS then refuses the application until
+          # the reader allows it, but must not find fault with its signature, which it calls damaged.
+          xattr -r -w com.apple.quarantine "0083;$(printf '%x' "$(date +%s)");Safari;" "$APP_DIR"
+          verdict=$(spctl --assess --type execute --verbose=2 "$APP_DIR/RSpice.app" 2>&1 || true)
+          echo "$verdict" | tee gui-evidence/gatekeeper.log
+          [[ $verdict == *": rejected"* || $verdict == *": accepted"* ]]
+          # The command the README gives for allowing it.
+          xattr -dr com.apple.quarantine "$APP_DIR"
           open -n "$APP_DIR/RSpice.app"
           swift - <<'SWIFT' | tee gui-evidence/window.log
           import AppKit

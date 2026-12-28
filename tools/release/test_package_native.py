@@ -15,7 +15,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from package_native import (  # noqa: E402
+    APPLE_BUNDLE,
     PackageError,
+    Payload,
     TARGETS,
     package_release,
     workspace_version,
@@ -29,6 +31,11 @@ COMMIT = "0123456789abcdef" * 2 + "01234567"
 EPOCH = 1_700_000_000
 
 
+def sign_without_a_mac(payloads: list[Payload]) -> list[Payload]:
+    seal = Payload(f"{APPLE_BUNDLE}/Contents/_CodeSignature/CodeResources", b"seal", 0o644)
+    return [*payloads, seal]
+
+
 class NativeReleasePackageTests(unittest.TestCase):
     def fixtures(self, root: Path, target: str) -> tuple[Path, Path]:
         suffix = ".exe" if "windows" in target else ""
@@ -40,15 +47,16 @@ class NativeReleasePackageTests(unittest.TestCase):
 
     def package(self, root: Path, target: str) -> tuple[Path, Path]:
         binary, ui_binary = self.fixtures(root, target)
-        return package_release(
-            binary=binary,
-            ui_binary=ui_binary,
-            target=target,
-            version=workspace_version(),
-            commit=COMMIT,
-            source_date_epoch=EPOCH,
-            output_directory=root / "dist",
-        )
+        with mock.patch("package_native.sign_apple_bundle", side_effect=sign_without_a_mac):
+            return package_release(
+                binary=binary,
+                ui_binary=ui_binary,
+                target=target,
+                version=workspace_version(),
+                commit=COMMIT,
+                source_date_epoch=EPOCH,
+                output_directory=root / "dist",
+            )
 
     def assert_checksum(self, archive: Path, checksum: Path) -> None:
         expected, name = checksum.read_text(encoding="ascii").strip().split("  ")
@@ -133,6 +141,7 @@ class NativeReleasePackageTests(unittest.TestCase):
                 "RSpice.app/Contents/Info.plist",
                 "RSpice.app/Contents/MacOS/rspice-app",
                 "RSpice.app/Contents/Resources/RSpice.icns",
+                "RSpice.app/Contents/_CodeSignature/CodeResources",
                 "rspice-app",
             ]:
                 self.assertIn(required, payload_paths)
@@ -150,6 +159,24 @@ class NativeReleasePackageTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertEqual(opened.stdout, "a|b c|")
+
+    def test_macos_package_without_a_signature_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, mock.patch(
+            "package_native.subprocess.run", side_effect=FileNotFoundError("codesign")
+        ):
+            root = Path(directory)
+            binary, ui_binary = self.fixtures(root, "aarch64-apple-darwin")
+            with self.assertRaisesRegex(PackageError, "could not sign RSpice.app"):
+                package_release(
+                    binary=binary,
+                    ui_binary=ui_binary,
+                    target="aarch64-apple-darwin",
+                    version=workspace_version(),
+                    commit=COMMIT,
+                    source_date_epoch=EPOCH,
+                    output_directory=root / "dist",
+                )
+            self.assertFalse((root / "dist").exists())
 
     def test_windows_zip_contains_canonical_executable_and_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

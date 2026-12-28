@@ -13,6 +13,7 @@ import plistlib
 import re
 import stat
 import struct
+import subprocess
 import tarfile
 import tempfile
 import tomllib
@@ -39,6 +40,8 @@ ZIP_EPOCH_FLOOR = 315_532_800  # 1980-01-01, the earliest ZIP timestamp.
 APPLE_BUNDLE = "RSpice.app"
 APPLE_BUNDLE_IDENTIFIER = "app.rspice.RSpice"
 APPLE_ICON = "RSpice.icns"
+# What the hardened runtime must allow for compiled Verilog-A to run.
+APPLE_ENTITLEMENTS = ROOT / "crates" / "rspice-app" / "macos" / "RSpice.entitlements"
 BRAND_ICON = Path("assets") / "brand" / "rspice.ico"
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 # The icns slots that take a PNG of each edge length the brand icon carries:
@@ -192,12 +195,42 @@ def apple_bundle_payloads(ui_binary: Path, version: str) -> list[Payload]:
         f'exec "$(dirname "$0")/{contents}/MacOS/rspice-app" "$@"\n'
     )
     icon = file_payload(f"{contents}/Resources/{APPLE_ICON}", ROOT / BRAND_ICON, 0o644)
-    return [
+    bundle = [
         file_payload(f"{contents}/MacOS/rspice-app", ui_binary, 0o755),
         Payload(f"{contents}/Info.plist", apple_info_plist(version), 0o644),
         Payload(icon.path, apple_icon(icon.content), icon.mode),
+    ]
+    return [
+        *sign_apple_bundle(bundle),
         Payload("rspice-app", launcher.encode("ascii"), 0o755),
     ]
+
+
+def sign_apple_bundle(payloads: list[Payload]) -> list[Payload]:
+    """The files of RSpice.app under a free signature that covers the whole bundle.
+
+    The linker signs the program alone. Inside a bundle that signature does not
+    match what surrounds it, and macOS calls the application damaged.
+    """
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for payload in payloads:
+            path = root / payload.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(payload.content)
+            path.chmod(payload.mode)
+        try:
+            subprocess.run(
+                ["codesign", "--force", "--sign", "-", "--options", "runtime",
+                 "--entitlements", APPLE_ENTITLEMENTS, root / APPLE_BUNDLE],
+                check=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise PackageError(f"could not sign {APPLE_BUNDLE}: {error}") from error
+        modes = {payload.path: payload.mode for payload in payloads}
+        files = (path for path in (root / APPLE_BUNDLE).rglob("*") if path.is_file())
+        names = {path.relative_to(root).as_posix(): path for path in files}
+        return [file_payload(name, path, modes.get(name, 0o644)) for name, path in names.items()]
 
 
 def release_payloads(
