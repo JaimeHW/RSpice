@@ -1,5 +1,5 @@
-//! The publish dialog's output contract, in the case that exports the pane
-//! the Results workspace has selected.
+//! The publish dialog's output contract: the source it opens on, and what a
+//! publication in flight survives.
 
 use crate::feature_tests::hardcopy::{hardcopy_parts, resolve_retained_hardcopy_source};
 use crate::workbench::app::RSpiceApp;
@@ -18,75 +18,6 @@ use rspice_hardcopy_contract::PrinterJobSettings;
 use rspice_hardcopy_contract::PrinterMediaSource;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_ui_kit::raster::HeadlessContext as _;
-
-#[test]
-fn results_export_selects_the_active_project_document_pane_authority() {
-    use rspice_app_state::product::{AnalysisInstanceId, ContentDigest, DatasetBinding, DatasetId};
-    use rspice_app_state::results::visualization_document::{
-        ColumnRole, DocumentEdit, PaneDataBinding, SourceColumn, SourceDataset, SourceRow,
-        TypedValue, ValueType, VisualizationDocument,
-    };
-    use rspice_app_state::workbench::workspace::Workspace;
-    use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
-
-    let binding = DatasetBinding::new(DatasetId::new(), ContentDigest::from_bytes([0x6e; 32]));
-    let source = SourceDataset::new(
-        binding,
-        vec![
-            SourceColumn::new("x", "X", ValueType::Real, ColumnRole::Coordinate, None).unwrap(),
-            SourceColumn::new("y", "Y", ValueType::Real, ColumnRole::Signal, None).unwrap(),
-        ],
-        vec![SourceRow::new(vec![
-            TypedValue::Real(0.0),
-            TypedValue::Real(1.0),
-        ])],
-    )
-    .unwrap();
-    let mut document = VisualizationDocument::new("Results export", vec![source]).unwrap();
-    let pane_id = document.panes()[0].id;
-    document
-        .transact(
-            document.revision(),
-            vec![DocumentEdit::SetPaneSource {
-                pane_id,
-                viewer_id: "viewer-waveform".to_owned(),
-                binding: Some(PaneDataBinding {
-                    analysis_id: AnalysisInstanceId::new(),
-                    dataset: binding,
-                }),
-            }],
-        )
-        .unwrap();
-    let document_id = document.id();
-    let mut app = RSpiceApp::test_instance();
-    app.state
-        .model
-        .workspace
-        .content
-        .visualization_documents
-        .push(document);
-    app.state.workbench.activate(Workspace::Results);
-    app.state
-        .workbench
-        .documents
-        .activate(WorkspaceDocumentId::VisualizationDocument(document_id));
-    app.state
-        .results
-        .results
-        .session
-        .select_persistent_document_pane(document_id, pane_id);
-
-    let (source_key, scope) = active_retained_source_selection(&hardcopy_parts(&mut app)).unwrap();
-
-    assert!(source_key.contains(&format!(
-        ":result-document:{document_id}:pane:{}",
-        pane_id.get()
-    )));
-    assert_eq!(
-        scope,
-        rspice_hardcopy_contract::HardcopyScope::ActivePlotDocument
-    );
-}
 
 /// The active document as File > Print opens it: the dialog's own source
 /// selection, resolved through the retained path its worker runs.

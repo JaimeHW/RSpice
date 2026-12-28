@@ -228,6 +228,45 @@ pub struct MeasurementReadout {
     pub family: Option<FamilyMeasurementSummary>,
 }
 
+impl MeasurementReadout {
+    /// Its name, and what it read or why it read nothing.
+    fn text(&self, significant_digits: usize) -> String {
+        let statistic = self.family.as_ref().map(|family| family.statistic);
+        let name = statistic.map_or_else(
+            || self.name.clone(),
+            |statistic| format!("{} {}", self.name, statistic.label()),
+        );
+        let reading = match &self.reading {
+            Ok((value, unit)) => Ok((*value, unit.as_str(), statistic)),
+            Err(why) => Err(why.as_str()),
+        };
+        measurement_text(&name, reading, significant_digits)
+    }
+}
+
+/// A plotted signal the pane's run does not have.
+fn missing_text(name: &str) -> String {
+    format!("{name} not in this run")
+}
+
+/// What [`evidence_bar`] states of a pane beside its notes, a line each, for
+/// a printed page: the notes print where they stand on the plot.
+pub fn printed_statements(
+    missing_signals: &[&str],
+    measurements: &[MeasurementReadout],
+    significant_digits: usize,
+) -> Vec<String> {
+    let missing = missing_signals.iter().map(|name| missing_text(name));
+    let measured = measurements.iter().map(|measurement| {
+        let text = measurement.text(significant_digits);
+        match &measurement.family {
+            Some(family) => format!("{text}  {}", family_text(family, significant_digits)),
+            None => text,
+        }
+    });
+    missing.chain(measured).collect()
+}
+
 /// The pane's kept measurements, as read on its run, and its notes, in one
 /// line above its viewer, after the plotted signals the run it reads does
 /// not have. Values carry the document's significant digits.
@@ -253,33 +292,19 @@ pub fn evidence_bar(
                     ui.horizontal(|ui| {
                         for name in missing_signals {
                             ui.label(
-                                RichText::new(format!("{name} not in this run"))
+                                RichText::new(missing_text(name))
                                     .font(theme::sans(tokens::FS_0, FontWeight::Regular))
                                     .color(t.color.warn),
                             );
                         }
                         for measurement in measurements {
-                            let statistic = measurement.family.as_ref().map(|f| f.statistic);
-                            let name = statistic.map_or_else(
-                                || measurement.name.clone(),
-                                |statistic| format!("{} {}", measurement.name, statistic.label()),
-                            );
-                            let (text, color) = match &measurement.reading {
-                                Ok((value, unit)) => (
-                                    measurement_text(
-                                        &name,
-                                        Ok((*value, unit, statistic)),
-                                        significant_digits,
-                                    ),
-                                    t.color.text,
-                                ),
-                                Err(why) => (
-                                    measurement_text(&name, Err(why), significant_digits),
-                                    t.color.text_dim,
-                                ),
+                            let color = if measurement.reading.is_ok() {
+                                t.color.text
+                            } else {
+                                t.color.text_dim
                             };
                             ui.label(
-                                RichText::new(text)
+                                RichText::new(measurement.text(significant_digits))
                                     .font(theme::mono(tokens::FS_0, FontWeight::Regular))
                                     .color(color),
                             );

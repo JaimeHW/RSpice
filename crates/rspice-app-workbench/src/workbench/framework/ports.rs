@@ -46,6 +46,24 @@ pub struct DisplayedDatasetView {
 /// other to the page — which is why the pair is not one `Option`.
 pub type CapturedViewport = (Option<(f64, f64)>, Option<(f64, f64)>);
 
+/// The panes of a result document shown one after another on a copy of the
+/// results workspace, for a page of each as the sheet that draws it has it.
+pub trait PaneSheets {
+    /// Show `pane` as its document draws it, or say why it draws nothing.
+    fn show(
+        &mut self,
+        document: ResultDocumentId,
+        pane: PaneId,
+    ) -> Result<DisplayedDatasetView, String>;
+    /// The model the pane shown is read from.
+    fn model(&self) -> &Model;
+    fn workbench(&self) -> &WorkbenchSession;
+    fn results(&self) -> &dyn ResultsPort;
+    /// What the bar above the pane shown states: the plotted signals its run
+    /// does not have, and what its measurements read.
+    fn statements(&self) -> Vec<String>;
+}
+
 /// The results workspace as another feature's context lends it: what it
 /// shows, and where the run tier's reports reach it.
 pub trait ResultsPeer: ResultsPort + RunEventPort {}
@@ -211,6 +229,16 @@ pub trait ResultsPort {
     /// for a feature that writes them out. It owns what it reads, so they can
     /// be opened off the UI thread. `None` where the host keeps no sheets.
     fn open_sheets(&self, _model: Model) -> Option<rspice_results_ui::sheet_view::OpenSheets> {
+        None
+    }
+
+    /// A copy of the workspace over `model` that shows the panes of a result
+    /// document one after another. `None` where the host shows none.
+    fn pane_sheets(
+        &self,
+        _model: &Model,
+        _workbench: &WorkbenchSession,
+    ) -> Option<Box<dyn PaneSheets>> {
         None
     }
 

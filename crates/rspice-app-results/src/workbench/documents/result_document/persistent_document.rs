@@ -23,7 +23,7 @@ use crate::state::{AnalysisResult, AnalysisType, SimulationRun};
 
 pub use latest::{LatestBinding, refresh_latest_binding};
 
-use super::{ResultViewer, ResultsParts, ResultsReads};
+use super::{ResultViewer, ResultsParts, ResultsReads, SourceSampleSelection};
 
 #[derive(Debug, Clone)]
 pub struct DocumentProjection {
@@ -600,12 +600,7 @@ fn render_pane(
             .map(VisualizationDocument::presentation)
             .unwrap_or_default()
             .significant_digits;
-        let missing_signals = pane
-            .traces
-            .iter()
-            .filter(|trace| trace.missing)
-            .map(|trace| trace.label.as_str())
-            .collect::<Vec<_>>();
+        let missing_signals = missing_signals(pane);
         let readouts = measurement_readouts(ui, state.results_reads(), pane);
         persistent::evidence_bar(
             ui,
@@ -624,6 +619,12 @@ fn render_pane(
         pane_menu(ui, state, pane, rect);
         activated_pane_id
     })
+}
+
+/// The plotted signals the pane's run does not have.
+fn missing_signals(pane: &PaneProjection) -> Vec<&str> {
+    let missing = pane.traces.iter().filter(|trace| trace.missing);
+    missing.map(|trace| trace.label.as_str()).collect()
 }
 
 /// What the pane's kept measurements read on the run it shows, read again
@@ -657,13 +658,30 @@ fn measurement_readouts(
     {
         return readouts;
     }
+    let readouts = read_measurements(state, pane);
+    ui.data_mut(|data| data.insert_temp(id, (version, readouts.clone())));
+    readouts
+}
+
+/// What each of the pane's kept measurements reads on the run it shows.
+fn read_measurements(
+    state: ResultsReads<'_>,
+    pane: &PaneProjection,
+) -> Vec<persistent::MeasurementReadout> {
+    let document = state
+        .model
+        .workspace
+        .content
+        .visualization_document(pane.document_id);
+    let Some(document) = document.filter(|_| !pane.measurements.is_empty()) else {
+        return Vec::new();
+    };
     let run = pane
         .binding
         .ok_or_else(|| "The pane shows no dataset.".to_owned())
         .and_then(|binding| resolve_binding(state, binding))
         .map(|(run, _)| &state.model.simulation.retained.runs[run]);
-    let readouts: Vec<_> = pane
-        .measurements
+    pane.measurements
         .iter()
         .map(|measurement| {
             let read = run.clone().and_then(|run| {
@@ -680,9 +698,7 @@ fn measurement_readouts(
                 reading: read.map(|read| (read.value, read.unit)),
             }
         })
-        .collect();
-    ui.data_mut(|data| data.insert_temp(id, (version, readouts.clone())));
-    readouts
+        .collect()
 }
 
 fn pane_viewer(
@@ -731,57 +747,45 @@ fn render_pane_viewer(
     pane: &PaneProjection,
     viewer: Option<ResultViewer>,
 ) {
-    if let Err(reason) = select_pane_binding(state, pane) {
-        unavailable_surface(ui, &pane.title, &reason);
-        return;
+    match place_pane(state, pane, viewer) {
+        Ok((viewer, family)) => {
+            super::show_persistent_pane_viewer(ui, state, run_controller, viewer, family);
+            capture_pane_presentation(state, pane, viewer);
+        }
+        Err(reason) => unavailable_surface(ui, &pane.title, &reason),
     }
-    let Some(viewer) = viewer else {
-        unavailable_surface(
-            ui,
-            &pane.title,
-            &format!(
-                "The pane uses an unknown viewer '{}'. The run's results are unchanged.",
-                pane.viewer_id
-            ),
-        );
-        return;
-    };
-    let Some(definition) = viewer_document(&pane.viewer_id) else {
-        unavailable_surface(
-            ui,
-            &pane.title,
-            "The pane's viewer is not one of the Results viewers.",
-        );
-        return;
-    };
+}
+
+/// Read what the pane is bound to and put its presentation in place, for the
+/// sheet that draws it and the family slice it shows; or why it draws nothing.
+fn place_pane(
+    state: &mut ResultsParts<'_>,
+    pane: &PaneProjection,
+    viewer: Option<ResultViewer>,
+) -> Result<(ResultViewer, Option<SourceSampleSelection>), String> {
+    select_pane_binding(state, pane)?;
+    let viewer = viewer.ok_or_else(|| {
+        format!(
+            "The pane uses an unknown viewer '{}'. The run's results are unchanged.",
+            pane.viewer_id
+        )
+    })?;
+    let definition = viewer_document(&pane.viewer_id)
+        .ok_or_else(|| "The pane's viewer is not one of the Results viewers.".to_owned())?;
     if definition.release != ViewerReleaseClass::ReleaseTarget {
-        unavailable_surface(ui, &pane.title, &definition.unavailable_reason());
-        return;
+        return Err(definition.unavailable_reason().into_owned());
     }
     let viewer = bound_viewer_projection(state.results_reads(), viewer);
     if !super::viewer_is_available(state.results_reads(), viewer) {
-        unavailable_surface(
-            ui,
-            &pane.title,
+        return Err(
             super::viewer_unavailability_reason(state.results_reads(), viewer)
-                .unwrap_or("This sheet cannot show the selected analysis."),
+                .unwrap_or("This sheet cannot show the selected analysis.")
+                .to_owned(),
         );
-        return;
     }
-    let family =
-        match super::document_edit::family::pane_selection(state.results_reads(), pane, viewer) {
-            Ok(family) => family,
-            Err(reason) => {
-                unavailable_surface(ui, &pane.title, &reason);
-                return;
-            }
-        };
-    if let Err(reason) = project_pane_presentation(state, pane, viewer) {
-        unavailable_surface(ui, &pane.title, &reason);
-        return;
-    }
-    super::show_persistent_pane_viewer(ui, state, run_controller, viewer, family);
-    capture_pane_presentation(state, pane, viewer);
+    let family = super::document_edit::family::pane_selection(state.results_reads(), pane, viewer)?;
+    project_pane_presentation(state, pane, viewer)?;
+    Ok((viewer, family))
 }
 
 pub fn project_pane_presentation(
@@ -1692,6 +1696,7 @@ pub(super) fn renderer_supports_analysis(id: &str, analysis: &AnalysisResult) ->
 
 pub(super) mod lanes;
 pub(super) mod latest;
+pub(crate) mod pane_copy;
 pub(crate) mod sources;
 
 #[cfg(test)]

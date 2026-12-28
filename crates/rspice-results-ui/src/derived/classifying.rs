@@ -40,6 +40,11 @@ impl Classification {
     pub fn arrived(&self) -> bool {
         self.0.get().is_some()
     }
+
+    /// Wait for the axis's shape, where no later frame draws what lacks it.
+    pub fn wait(&self) {
+        self.0.wait();
+    }
 }
 
 /// The in-memory axes handed away from the frame, each with the axis, held so that its key names

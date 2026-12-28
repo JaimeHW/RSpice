@@ -31,6 +31,7 @@ use crate::state::{
 
 use crate::workbench::SurfaceId;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
+use rspice_results::drawn_strip::DrawnStrip;
 use rspice_results::fft::settings::SpectrumSettings;
 use rspice_results::fft::source::named_signal;
 use rspice_results::renderability::{
@@ -43,7 +44,7 @@ use rspice_results::renderability::{
 use crate::state::result_presentation::{
     AnalysisPresentationKey, ResultViewer, viewer_uses_wave_stack,
 };
-use crate::workbench::framework::ports::ResultsPort;
+use crate::workbench::framework::ports::{DisplayedDatasetView, ResultsPort};
 use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
 use rspice_app_state::workbench::app_state::model::Model;
 #[cfg(test)]
@@ -199,33 +200,6 @@ fn captured_sheet_reading(reads: SourceReads<'_>) -> QuickSheetReading {
     }
 }
 
-/// The figures the card beside `pane` shows, where the card reads the run
-/// and analysis the pane draws. The card reads the run selected, so a pane
-/// bound to another has no reading beside it, and prints none.
-fn pane_card_figures(reads: SourceReads<'_>, pane: &Pane) -> Vec<(String, String)> {
-    let Some(binding) = pane.binding else {
-        return Vec::new();
-    };
-    let sheet = reads.results.sheet_print(reads.model, reads.workbench);
-    let reads_the_pane = reads.model.simulation.active_run().is_some_and(|run| {
-        run.dataset_id == binding.dataset.dataset_id
-            && run.analyses.iter().any(|analysis| {
-                Some(analysis.id) == sheet.analysis
-                    && rspice_results::result_presentation::AnalysisPresentationKey::new(
-                        run.dataset_id,
-                        analysis,
-                    )
-                    .retained_instance_id()
-                        == binding.analysis_id
-            })
-    });
-    if reads_the_pane {
-        sheet.figures
-    } else {
-        Vec::new()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RetainedHardcopySourceAvailability {
     Available,
@@ -369,7 +343,7 @@ pub fn enumerate_retained_hardcopy_sources(
                 HardcopyScope::ActiveDocument,
                 HardcopyScope::AllSheetsOrPanes,
             ],
-            availability: visualization_document_pane_availability(document, pane),
+            availability: visualization_document_pane_availability(reads.model, document, pane),
         });
     }
 
@@ -608,22 +582,7 @@ pub fn prepare_retained_hardcopy_resolution(
             active_visualization_document_pane(reads.model, reads.results, *document_id)
         && source_key == visualization_document_pane_source_key(project_id, document.id(), pane.id)
     {
-        let all_panes = matches!(scope, HardcopyScope::AllSheetsOrPanes);
-        return PreparedRetainedHardcopyResolution::try_capture(
-            RetainedHardcopySourceInput::VisualizationDocument {
-                source_key: source_key.to_owned(),
-                project_id,
-                document: visualization_figure_copy(
-                    &reads.model.simulation.retained.runs,
-                    document,
-                )?,
-                page_id: page.id,
-                pane_id: pane.id,
-                all_panes,
-                scope,
-                figures: pane_card_figures(reads, pane),
-            },
-        );
+        return prepare_pane_resolution(reads, source_key, document, page, pane, scope);
     }
 
     if let Some(displayed) = reads
@@ -643,54 +602,14 @@ pub fn prepare_retained_hardcopy_resolution(
         );
         if source_key == result_key {
             require_active_result_document(reads, run.dataset_id)?;
-            let viewer = displayed.viewer;
-            let curves = viewer_uses_wave_stack(viewer);
-            let strips = if curves || viewer == ResultViewer::Sweep {
-                // The strips are of the run shown, which has to be the open document's.
-                let shown = reads.model.simulation.active_run();
-                if shown.is_none_or(|shown| shown.dataset_id != run.dataset_id) {
-                    return Err(HardcopySourceError::StaleActiveDocumentAuthority(format!(
-                        "Results shows a different run than dataset {}",
-                        run.dataset_id
-                    )));
-                }
-                let strips = reads
-                    .results
-                    .drawn_strips(reads.model, reads.workbench)
-                    .map_err(HardcopySourceError::InvalidVisualizationSource)?;
-                if curves && strips.is_empty() {
-                    return Err(HardcopySourceError::InvalidVisualizationSource(
-                        "no signal is plotted".to_owned(),
-                    ));
-                }
-                strips
-            } else {
-                Vec::new()
-            };
-            let mut prepared_run = run.clone();
-            prepared_run.analyses = if strips.is_empty() {
-                let analysis_index = displayed.primary_analysis_index.ok_or_else(|| {
-                    HardcopySourceError::UnretainedResult(format!(
-                        "no saved analysis has results for {}",
-                        viewer.label()
-                    ))
-                })?;
-                let analysis = run.analyses.get(analysis_index).ok_or_else(|| {
-                    HardcopySourceError::UnretainedResult(format!(
-                        "active analysis index {analysis_index} is not retained"
-                    ))
-                })?;
-                vec![analysis.clone()]
-            } else {
-                Vec::new()
-            };
+            let sheet = capture_sheet(reads, run, &displayed)?;
             return PreparedRetainedHardcopyResolution::try_capture(
                 RetainedHardcopySourceInput::Results {
                     source_key: source_key.to_owned(),
                     project_id,
-                    run: capture_hardcopy_run(reads.results, prepared_run),
-                    presentation: capture_results_quick_view_presentation(reads)?,
-                    strips,
+                    run: sheet.run,
+                    presentation: sheet.presentation,
+                    strips: sheet.strips,
                     scope,
                 },
             );
@@ -701,6 +620,159 @@ pub fn prepare_retained_hardcopy_resolution(
         source_key.to_owned(),
     ))
 }
+
+/// What a results sheet prints from.
+struct CapturedSheet {
+    run: HardcopyRun,
+    presentation: ResultsQuickViewPresentation,
+    strips: Vec<DrawnStrip>,
+}
+
+/// The sheet `reads` shows of `run`: the strips a sheet of curves draws, or
+/// the one analysis another reads.
+fn capture_sheet(
+    reads: SourceReads<'_>,
+    run: &SimulationRun,
+    displayed: &DisplayedDatasetView,
+) -> Result<CapturedSheet, HardcopySourceError> {
+    let viewer = displayed.viewer;
+    let curves = viewer_uses_wave_stack(viewer);
+    let strips = if curves || viewer == ResultViewer::Sweep {
+        // The strips are of the run shown, which has to be the open document's.
+        let shown = reads.model.simulation.active_run();
+        if shown.is_none_or(|shown| shown.dataset_id != run.dataset_id) {
+            return Err(HardcopySourceError::StaleActiveDocumentAuthority(format!(
+                "Results shows a different run than dataset {}",
+                run.dataset_id
+            )));
+        }
+        let strips = reads
+            .results
+            .drawn_strips(reads.model, reads.workbench)
+            .map_err(HardcopySourceError::InvalidVisualizationSource)?;
+        if curves && strips.is_empty() {
+            return Err(HardcopySourceError::InvalidVisualizationSource(
+                "no signal is plotted".to_owned(),
+            ));
+        }
+        strips
+    } else {
+        Vec::new()
+    };
+    let mut prepared_run = run.clone();
+    prepared_run.analyses = if strips.is_empty() {
+        let analysis_index = displayed.primary_analysis_index.ok_or_else(|| {
+            HardcopySourceError::UnretainedResult(format!(
+                "no saved analysis has results for {}",
+                viewer.label()
+            ))
+        })?;
+        let analysis = run.analyses.get(analysis_index).ok_or_else(|| {
+            HardcopySourceError::UnretainedResult(format!(
+                "active analysis index {analysis_index} is not retained"
+            ))
+        })?;
+        vec![analysis.clone()]
+    } else {
+        Vec::new()
+    };
+    Ok(CapturedSheet {
+        run: capture_hardcopy_run(reads.results, prepared_run),
+        presentation: capture_results_quick_view_presentation(reads)?,
+        strips,
+    })
+}
+
+/// `pane`, or with the scope of all panes every pane of `document` in page
+/// order, each captured as the sheet of its run is.
+fn prepare_pane_resolution(
+    reads: SourceReads<'_>,
+    source_key: &str,
+    document: &VisualizationDocument,
+    page: &Page,
+    pane: &Pane,
+    scope: HardcopyScope,
+) -> Result<PreparedRetainedHardcopyResolution, HardcopySourceError> {
+    let project_id = reads.model.workspace.content.project.id();
+    let refused = |pane: &Pane, reason: String| HardcopySourceError::PaneNotPrintable {
+        pane: pane.title.clone(),
+        reason: reason.trim_end_matches('.').to_owned(),
+    };
+    let all = matches!(scope, HardcopyScope::AllSheetsOrPanes);
+    let chosen: Vec<(&Page, &Pane)> = if all {
+        document
+            .pages()
+            .iter()
+            .flat_map(|page| {
+                let mut panes: Vec<_> = document
+                    .panes()
+                    .iter()
+                    .filter(|pane| pane.page_id == page.id)
+                    .collect();
+                panes.sort_by_key(|pane| (pane.order, pane.id.get()));
+                panes.into_iter().map(move |pane| (page, pane))
+            })
+            .collect()
+    } else {
+        vec![(page, pane)]
+    };
+    let mut sheets = reads
+        .results
+        .pane_sheets(reads.model, reads.workbench)
+        .ok_or_else(|| HardcopySourceError::SourceNotRetained(source_key.to_owned()))?;
+    let mut panes = Vec::with_capacity(chosen.len());
+    for (page, pane) in chosen {
+        let displayed = sheets
+            .show(document.id(), pane.id)
+            .map_err(|reason| refused(pane, reason))?;
+        let shown = SourceReads {
+            model: sheets.model(),
+            workbench: sheets.workbench(),
+            results: sheets.results(),
+            parameter_labels: reads.parameter_labels,
+        };
+        let run = shown
+            .model
+            .simulation
+            .retained
+            .runs
+            .get(displayed.run_index)
+            .ok_or_else(|| refused(pane, RUN_GONE.to_owned()))?;
+        if let RetainedHardcopySourceAvailability::Unavailable { reason } =
+            quick_result_availability(shown.model, shown.results, run)
+        {
+            return Err(refused(pane, reason));
+        }
+        let sheet = capture_sheet(shown, run, &displayed)?;
+        panes.push(HardcopyPane {
+            source_key: visualization_document_pane_source_key(project_id, document.id(), pane.id),
+            title: visualization_pane_title(document, page, pane),
+            run: sheet.run,
+            presentation: sheet.presentation,
+            strips: sheet.strips,
+            statements: sheets.statements(),
+        });
+    }
+    let title = match panes.first() {
+        Some(pane) if !all => pane.title.clone(),
+        _ => compact_display(document.title(), "Result document"),
+    };
+    let identity = HardcopySourceIdentity::try_new(
+        source_key,
+        HardcopyDocumentId::try_from_uuid(document.id().as_uuid())
+            .map_err(|error| HardcopySourceError::HardcopyContract(error.to_string()))?,
+        document.revision(),
+        title,
+    )?;
+    PreparedRetainedHardcopyResolution::try_capture(RetainedHardcopySourceInput::ResultPanes {
+        project_id,
+        identity,
+        panes,
+        scope,
+    })
+}
+
+const RUN_GONE: &str = "its run is no longer in the run history";
 
 fn prepare_schematic_resolution(
     reads: SourceReads<'_>,
@@ -800,7 +872,8 @@ pub fn active_app_hardcopy_source_available(
             Some(WorkspaceDocumentId::VisualizationDocument(document_id)) => {
                 active_visualization_document_pane(model, results, *document_id).is_some_and(
                     |(document, _, pane)| {
-                        visualization_document_pane_availability(document, pane).is_available()
+                        visualization_document_pane_availability(model, document, pane)
+                            .is_available()
                     },
                 )
             }
@@ -1077,26 +1150,6 @@ fn quick_result_analysis_index(
     }
 }
 
-/// A copy of a saved result document that carries the samples its figures
-/// draw, read from the retained runs it references, so a printed figure
-/// needs no run store. The copy keeps the document's identity,
-/// revision and content digest.
-pub(crate) fn visualization_figure_copy(
-    runs: &[SimulationRun],
-    document: &VisualizationDocument,
-) -> Result<VisualizationDocument, HardcopySourceError> {
-    use crate::results::visualization_document::RetainedRunSamples;
-    use crate::state::RetainedTrace;
-
-    document
-        .with_figure_samples(&RetainedRunSamples::<
-            SimulationRun,
-            AnalysisResult,
-            RetainedTrace,
-        >::new(runs))
-        .map_err(|error| HardcopySourceError::UnretainedResult(error.to_string()))
-}
-
 pub fn active_visualization_document_pane<'m>(
     model: &'m Model,
     results: &dyn ResultsPort,
@@ -1129,39 +1182,38 @@ pub fn active_visualization_document_pane<'m>(
     Some((document, page, pane))
 }
 
+/// Whether the pane has a result to print. What its sheet makes of the result
+/// is read when the page is taken.
 fn visualization_document_pane_availability(
+    model: &Model,
     document: &VisualizationDocument,
     pane: &Pane,
 ) -> RetainedHardcopySourceAvailability {
     let unavailable = |reason: &str| RetainedHardcopySourceAvailability::Unavailable {
         reason: reason.to_owned(),
     };
-    if pane.binding.is_none() {
-        return unavailable("the selected result pane is not bound to a run");
+    let Some(binding) = pane.binding else {
+        return unavailable("the pane shows no result yet");
+    };
+    let retained = &model.simulation.retained;
+    let Some(run) = retained.run_by_dataset_id(binding.dataset.dataset_id) else {
+        return unavailable(RUN_GONE);
+    };
+    let bound = run.analyses.iter().find(|analysis| {
+        AnalysisPresentationKey::new(run.dataset_id, analysis).retained_instance_id()
+            == binding.analysis_id
+    });
+    if bound.is_none_or(|analysis| !analysis.success) {
+        return unavailable("its run kept no result of the analysis it shows");
     }
-    if pane.kind != crate::results::visualization_document::PaneKind::Cartesian
-        || !rspice_results::pane_figure::LINE_VIEWERS.contains(&pane.viewer_id.as_str())
-    {
-        return unavailable("the selected result pane has no semantic figure writer");
-    }
-    if pane.family_policy.is_some() {
-        return unavailable("the selected result pane has an unresolved family presentation");
-    }
-    if document
-        .measurements()
-        .iter()
-        .any(|measurement| measurement.pane_id == pane.id)
-    {
-        return unavailable(
-            "the selected result pane contains a measurement overlay not supported by the semantic figure writer",
-        );
-    }
-    if !document
-        .traces()
-        .iter()
-        .any(|trace| trace.pane_id == pane.id && trace.visible)
-    {
-        return unavailable("the selected result pane has no visible retained trace");
+    let Some(viewer) = ResultViewer::from_viewer_document_id(&pane.viewer_id) else {
+        return unavailable("the pane needs a sheet this version of RSpice does not have");
+    };
+    // The sheets that draw the signals a pane lists, and no other.
+    let draws_its_list = viewer_uses_wave_stack(viewer) || viewer == ResultViewer::SParameters;
+    let mut traces = document.traces().iter();
+    if draws_its_list && !traces.any(|trace| trace.pane_id == pane.id && trace.visible) {
+        return unavailable("no signal is plotted");
     }
     RetainedHardcopySourceAvailability::Available
 }

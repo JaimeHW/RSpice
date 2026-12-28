@@ -546,6 +546,8 @@ pub enum HardcopySourceError {
         "The sheet lists nothing to print. Clear its search, or show an analysis it has rows for."
     )]
     EmptySheet,
+    #[error("The pane \u{201c}{pane}\u{201d} cannot be printed: {reason}.")]
+    PaneNotPrintable { pane: String, reason: String },
     #[error("active visualization pane cannot be published: {0}")]
     InvalidVisualizationSource(String),
     #[error("result pane has an invalid or degenerate numeric axis range")]

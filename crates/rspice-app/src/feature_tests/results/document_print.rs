@@ -2,13 +2,16 @@
 //! document from a run, its pane prints the strips, values, captions and
 //! key the same run's sheet prints, and Export takes the same page.
 
-use super::availability::app_showing;
+use super::availability::{app_showing, draw_sheet_and_tessellate};
 use crate::feature_tests::hardcopy::{hardcopy_parts, resolve_retained_hardcopy_source};
 use crate::workbench::RSpiceApp;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::active_retained_source_selection;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::{HardcopySection, HardcopyWorkflow};
-use rspice_app_results::workbench::documents::result_document::ResultViewer;
+use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::active_app_hardcopy_source_available;
 use rspice_app_results::workbench::documents::result_document::create_document::commit;
+use rspice_app_results::workbench::documents::result_document::{
+    AnalysisPresentationKey, ResultViewer, WavePanePresentationKey,
+};
 use rspice_app_state::product::{ContentDigest, ResultDocumentId};
 use rspice_app_state::results::visualization_document::{
     AnnotationAnchor, AxisOrientation, AxisScale, DocumentEdit, EntityRef, NewAxis, NewTrace,
@@ -225,7 +228,7 @@ fn strip_units(plot: &SemanticPlot) -> Vec<String> {
 fn a_saved_transient_document_prints_the_strips_its_run_sheet_prints() {
     let mut app = app_holding(mixed_units_run(), ResultViewer::Waves);
     let sheet = run_sheet_printed(&mut app);
-    new_document(
+    let document = new_document(
         &mut app,
         "Mixed units",
         "viewer-waveform",
@@ -234,6 +237,8 @@ fn a_saved_transient_document_prints_the_strips_its_run_sheet_prints() {
     let page = printed(&mut app);
     let plot = plot_of(&page);
 
+    let pane = format!(":result-document:{document}:pane:");
+    assert!(page.source_key().contains(&pane), "{}", page.source_key());
     assert_eq!(
         page.authority().display_name(),
         "Mixed units \u{b7} Waveform"
@@ -363,6 +368,140 @@ fn a_saved_ac_document_prints_its_frequency_on_decades() {
             .all(|point| (gain.minimum.y_um..=gain.maximum.y_um).contains(&point.y_um)),
         "the 0 dB line runs across the gain strip"
     );
+}
+
+/// The pages of a printed document, in order.
+fn pages(document: &HardcopySemanticDocument) -> Vec<&HardcopySemanticDocument> {
+    match document {
+        HardcopySemanticDocument::Aggregate(joined) => joined
+            .children
+            .iter()
+            .flat_map(|child| pages(&child.document))
+            .collect(),
+        page => vec![page],
+    }
+}
+
+/// A saved pane of every kind prints the pages the run's own sheet prints,
+/// without having been drawn first.
+#[test]
+fn a_saved_pane_of_every_kind_prints_as_its_run_sheet_does() {
+    for (viewer, signals) in [
+        (ResultViewer::Eye, &["V(out)"][..]),
+        (ResultViewer::Fft, &["V(out)"]),
+        (ResultViewer::SParameters, &["|S11|"]),
+        (ResultViewer::Smith, &["|S11|"]),
+        (ResultViewer::Polar, &["|S11|"]),
+        (ResultViewer::NetworkMatrix, &[]),
+        (ResultViewer::Hist, &[]),
+        (ResultViewer::Scatter, &[]),
+        (ResultViewer::BoxViolin, &[]),
+        (ResultViewer::PoleZero, &[]),
+        (ResultViewer::Floquet, &[]),
+        (ResultViewer::Contribution, &[]),
+        (ResultViewer::TransferFunction, &[]),
+        (ResultViewer::Events, &[]),
+        (ResultViewer::Optimization, &[]),
+        (ResultViewer::PhaseNoise, &[]),
+        (ResultViewer::Sweep, &[]),
+    ] {
+        let mut app = app_showing(viewer);
+        app.state.results.results.session.viewer = viewer;
+        draw_sheet_and_tessellate(&mut app, viewer);
+        let sheet = run_sheet_printed(&mut app);
+        new_document(&mut app, "Saved", viewer.viewer_document_id(), signals);
+        let page = printed(&mut app);
+        assert_eq!(
+            pages(page.semantic_document()),
+            pages(sheet.semantic_document()),
+            "{viewer:?}"
+        );
+    }
+}
+
+/// A pane no frame has drawn prints however long its record is: the shape of a long time axis,
+/// which the sheet waits a frame for, is waited for here.
+#[test]
+fn a_long_record_prints_before_its_pane_was_drawn() {
+    let samples = rspice_results_ui::derived::FRAME_AXIS_SAMPLES + 1;
+    let time: Vec<f64> = (0..samples).map(|index| index as f64 * 1.0e-9).collect();
+    let ramp: Vec<f64> = time.iter().map(|t| t * 1.0e3).collect();
+    let mut run = SimulationRun::new(1);
+    run.add_analysis(
+        AnalysisResult::new(1, AnalysisType::Transient, "TRAN").with_waveforms(vec![
+            RetainedTrace::new("V(out)", time, ramp, "#00aaff").with_unit("V"),
+        ]),
+    );
+    run.lifecycle = SimulationRunLifecycle::Completed;
+    let mut app = app_holding(run, ResultViewer::Waves);
+    new_document(&mut app, "Long", "viewer-waveform", &["V(out)"]);
+    let page = printed(&mut app);
+    assert_eq!(plot_of(&page).traces.len(), 1);
+}
+
+/// What a pane's measurements read stands under its plot, a line each.
+#[test]
+fn a_saved_panes_measurements_print_under_its_plot() {
+    let mut app = app_holding(mixed_units_run(), ResultViewer::Waves);
+    let document_id = new_document(&mut app, "Peak", "viewer-waveform", &["V(out)", "I(R1)"]);
+    let bare = printed(&mut app);
+    let measure = |app: &mut RSpiceApp, expressions: &[&str]| {
+        let documents = &mut app.state.model.workspace.content.visualization_documents;
+        let document = documents
+            .iter_mut()
+            .find(|document| document.id() == document_id)
+            .expect("the project owns it");
+        let pane_id = document.panes()[0].id;
+        let edits = expressions
+            .iter()
+            .map(|expression| DocumentEdit::AddScalarMeasurement {
+                pane_id,
+                expression: (*expression).to_owned(),
+                window: Default::default(),
+            })
+            .collect();
+        document
+            .transact(document.revision(), edits)
+            .expect("the measurements are kept");
+    };
+    measure(&mut app, &["max(V(out))"]);
+    let page = printed(&mut app);
+    assert!(page_text(&page).iter().any(|text| text.contains("2.85")));
+    let (bare, plot) = (plot_of(&bare), plot_of(&page));
+    let [line] = &plot.captions[bare.captions.len()..] else {
+        panic!("one line is added: {:?}", plot.captions)
+    };
+    assert!(line.text.contains("max(V(out))"), "{}", line.text);
+    assert!(line.text.contains("2.85"), "{}", line.text);
+    let foot = plot.frames.iter().map(|frame| frame.maximum.y_um).max();
+    assert!(Some(line.position.y_um) > foot);
+    assert_eq!(plot.traces.len(), bare.traces.len());
+
+    // Eight lines still stand under the plot; a ninth sends them to a page
+    // of their own after it.
+    measure(&mut app, &["min(V(out))"; 7]);
+    let page = printed(&mut app);
+    assert_eq!(plot_of(&page).captions.len(), bare.captions.len() + 8);
+    assert!(page_text(&page).contains(&line.text));
+    measure(&mut app, &["min(V(out))"]);
+    let HardcopySemanticDocument::Aggregate(sheets) = printed(&mut app).semantic_document().clone()
+    else {
+        panic!("the measurements take a page of their own")
+    };
+    assert_eq!(sheets.children.len(), 2);
+}
+
+/// A pane whose run is gone says so where Print would be, and is not taken.
+#[test]
+fn a_pane_whose_run_is_gone_says_so_before_it_prints() {
+    let mut app = app_holding(mixed_units_run(), ResultViewer::Waves);
+    new_document(&mut app, "Gone", "viewer-waveform", &["V(out)"]);
+    app.state.model.simulation.retained.runs = Vec::new().into();
+    assert!(!active_app_hardcopy_source_available(
+        &app.state.model,
+        &app.state.workbench,
+        &*app.state.results,
+    ));
 }
 
 /// Pin a note to a place a quarter down the current's strip, halfway
@@ -510,12 +649,6 @@ fn a_pane_with_a_second_vertical_axis_prints() {
         .find(|trace| trace.label == "I(R1)")
         .cloned()
         .expect("the current is plotted");
-    let volts = document
-        .traces()
-        .iter()
-        .find(|trace| trace.label == "V(out)")
-        .map(|trace| trace.y_axis_id)
-        .expect("the voltage is plotted");
     let created = document
         .transact(
             document.revision(),
@@ -547,13 +680,18 @@ fn a_pane_with_a_second_vertical_axis_prints() {
                     y_axis_id: right,
                     label: current.label.clone(),
                 }),
-                DocumentEdit::SetAxisScale {
-                    axis_id: volts,
-                    scale: AxisScale::Logarithmic,
-                },
             ],
         )
         .unwrap();
+    // The voltages' own pane is put on decades, as its Y menu puts it.
+    let simulation = &app.state.model.simulation;
+    let (run, analysis) = (&simulation.retained.runs[0], simulation.active_analysis());
+    let analysis = AnalysisPresentationKey::new(run.dataset_id, analysis.expect("the transient"));
+    let session = &mut app.state.results.results.session;
+    session.log_y_panes.insert(WavePanePresentationKey {
+        analysis,
+        unit: "V".to_owned(),
+    });
 
     let page = printed(&mut app);
     let plot = plot_of(&page);

@@ -1,6 +1,7 @@
 //! The strips a sheet of curves draws, handed to a page that shows the same.
 
 use rspice_results::drawn_strip::DrawnStrip;
+use rspice_results_ui::derived::Classification;
 use rspice_results_ui::waves::drawn::{
     DrawnWith, drawn_against_a_signal, drawn_strip, sheet_strips,
 };
@@ -39,7 +40,15 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
     let mut results = state.results.clone();
     results.models.invalidate();
     let complex_display = policy.complex_number_display();
-    let models = cached_models(simulation, &mut results, complex_display, &paper);
+    let mut models = cached_models(simulation, &mut results, complex_display, &paper);
+    // The shape of a long axis arrives a frame later on the sheet. A page is
+    // taken once, and may be of a pane no frame has drawn.
+    let classifying = results.session.derived.classifications_under_way();
+    if !classifying.is_empty() {
+        classifying.iter().for_each(Classification::wait);
+        results.models.invalidate();
+        models = cached_models(simulation, &mut results, complex_display, &paper);
+    }
     let notations = bus_notations(&state.model.workspace, &state.model.schematic);
     let run_name = |id: u64| {
         let named = simulation.retained.runs.iter().find(|run| run.id == id);

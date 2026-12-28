@@ -2507,6 +2507,17 @@ pub fn show_persistent_pane_viewer(
     viewer: ResultViewer,
     family: Option<SourceSampleSelection>,
 ) {
+    put_on_sheet(state, viewer, family);
+    show_viewer_well(ui, state, run_controller);
+}
+
+/// Turn to `viewer` over the pane whose presentation is in place, showing
+/// `family` of its members.
+pub(crate) fn put_on_sheet(
+    state: &mut ResultsParts<'_>,
+    viewer: ResultViewer,
+    family: Option<SourceSampleSelection>,
+) {
     let session = &state.results.session;
     let cursors = (
         session.cursors,
@@ -2524,7 +2535,6 @@ pub fn show_persistent_pane_viewer(
     results.session.hidden_family_traces = hidden;
     prepare_viewer_state(state);
     show_document_viewer(state, viewer);
-    show_viewer_well(ui, state, run_controller);
 }
 
 /// The run and analysis on screen, by identity, and the kind of analysis.

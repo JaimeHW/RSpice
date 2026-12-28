@@ -4,10 +4,10 @@ mod aggregation;
 mod design;
 mod geometry;
 mod mapping;
-mod plots;
 mod prepared;
 mod quick_plot;
 mod result_documents;
+mod result_panes;
 mod result_summary;
 mod result_view;
 mod retained_results;
@@ -30,7 +30,6 @@ pub use geometry::{
 use geometry::{form_layer_mapping, layer_mapping, mapping_entry, symbol_bounds};
 use mapping::default_print_mapping;
 pub(crate) use mapping::{SYMBOL_PRINT_INK, TRACE_PRINT_INKS, WIRE_PRINT_INK};
-pub use plots::resolve_visualization_pane_source;
 pub use prepared::{PreparedRetainedHardcopyResolution, RetainedHardcopySourceInput};
 pub(crate) use quick_plot::PlotArea;
 pub(crate) use quick_plot::print_read;
@@ -41,7 +40,10 @@ pub use quick_plot::{
     nondegenerate_range, plot_axes, print_columns, quick_plot_from_scaled_series,
     quick_plot_from_series, stable_page_id, stable_quick_trace_id,
 };
-pub use result_documents::{resolve_results_strips, results_strips_identity};
+pub use result_documents::{
+    resolve_results_sheet, resolve_results_strips, results_strips_identity,
+};
+pub use result_panes::{HardcopyPane, resolve_result_panes};
 pub use result_summary::{LaidCell, LaidSummary};
 pub(crate) use result_summary::{SUMMARY_MARGIN_UM, SUMMARY_TITLE_UM, TABLE_TITLE_UM};
 pub use result_view::{
@@ -63,7 +65,7 @@ use rspice_hardcopy_contract::{
     PrintRedundancy,
 };
 use rspice_results::result_presentation::ResultViewer;
-use rspice_results::visualization_document::{AxisScale, PageId, PaneId, VisualizationDocument};
+use rspice_results::visualization_document::AxisScale;
 use rspice_vocabulary::product::ContentDigest;
 pub use schematic::{
     SchematicHardcopySelection, SchematicHardcopySource, SchematicSheetSetHardcopySource,
@@ -71,10 +73,7 @@ pub use schematic::{
 };
 pub use semantic::*;
 use sha2::{Digest as _, Sha256};
-pub use visualization::{
-    resolve_visualization_document_source, visualization_document_pane_source_key,
-    visualization_pane_title,
-};
+pub use visualization::{visualization_document_pane_source_key, visualization_pane_title};
 
 /// Natural physical scale for schematic coordinates.
 ///
@@ -126,20 +125,6 @@ pub const X_CAPTION_GAP_UM: i64 = 8 * AXIS_PIXEL_UM;
 /// A value at either end of the abscissa stands this far inside the frame,
 /// as the screen holds it 2 px in, clear of the caption.
 pub const X_EDGE_VALUE_INSET_UM: i64 = 2 * AXIS_PIXEL_UM;
-
-/// Active result-document pane together with its document's content digest.
-pub struct VisualizationPaneHardcopySource<'a> {
-    pub source_key: String,
-    pub display_name: String,
-    pub document: &'a VisualizationDocument,
-    pub content_digest: ContentDigest,
-    pub page_id: PageId,
-    pub pane_id: PaneId,
-    pub scope: HardcopyScope,
-    /// The figures the card beside the pane reads off its analysis, each
-    /// name with its reading, printed under it as the sheet prints them.
-    pub figures: &'a [(String, String)],
-}
 
 /// Validate captured source semantics and bind their exact publication identity.
 pub fn resolve_semantic_source(

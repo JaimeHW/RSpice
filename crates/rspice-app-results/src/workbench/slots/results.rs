@@ -423,6 +423,15 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
         }))
     }
 
+    fn pane_sheets(
+        &self,
+        model: &crate::workbench::app_state::Model,
+        workbench: &crate::workbench::state::WorkbenchSession,
+    ) -> Option<Box<dyn crate::workbench::framework::ports::PaneSheets>> {
+        use crate::workbench::documents::result_document::persistent_document::pane_copy::PaneCopy;
+        Some(Box::new(PaneCopy::new(self, model, workbench)))
+    }
+
     fn frozen(&self) -> Box<dyn crate::workbench::framework::ports::ResultsPeer> {
         Box::new(self.clone())
     }

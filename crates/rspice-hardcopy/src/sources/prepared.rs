@@ -30,7 +30,7 @@ use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use uuid::Uuid;
 
-const PREPARED_WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 10;
+const PREPARED_WORKER_SNAPSHOT_SCHEMA_VERSION: u32 = 11;
 
 #[cfg(test)]
 mod tests;
@@ -80,17 +80,12 @@ pub enum RetainedHardcopySourceInput {
         strips: Vec<DrawnStrip>,
         scope: HardcopyScope,
     },
-    VisualizationDocument {
-        source_key: String,
+    /// Panes of a result document, each as the sheet that draws it has it.
+    ResultPanes {
         project_id: ProjectId,
-        document: VisualizationDocument,
-        page_id: PageId,
-        pane_id: PaneId,
-        all_panes: bool,
+        identity: HardcopySourceIdentity,
+        panes: Vec<HardcopyPane>,
         scope: HardcopyScope,
-        /// The figures the card beside the pane reads off its analysis,
-        /// each name with its reading; none where the card reads another.
-        figures: Vec<(String, String)>,
     },
     SourceSet {
         source_set: HardcopySourceSet,
@@ -237,6 +232,64 @@ impl PreparedSchematicInterfaceOwner {
     }
 }
 
+/// A pane of a result document as it crosses to the worker.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreparedPaneOwner {
+    source_key: String,
+    title: String,
+    simulation_results: CanonicalHardcopyOwner,
+    presentation: ResultsQuickViewPresentation,
+    strips: Vec<DrawnStrip>,
+    statements: Vec<String>,
+}
+
+impl PreparedPaneOwner {
+    fn capture(pane: HardcopyPane) -> Result<Self, HardcopySourceError> {
+        Ok(Self {
+            source_key: pane.source_key,
+            title: pane.title,
+            simulation_results: capture_run(pane.run)?,
+            presentation: pane.presentation,
+            strips: pane.strips,
+            statements: pane.statements,
+        })
+    }
+
+    fn restore(self) -> Result<HardcopyPane, HardcopySourceError> {
+        Ok(HardcopyPane {
+            source_key: self.source_key,
+            title: self.title,
+            run: restore_run(self.simulation_results)?,
+            presentation: self.presentation,
+            strips: self.strips,
+            statements: self.statements,
+        })
+    }
+}
+
+/// The run a page reads, as it crosses to the worker.
+fn capture_run(run: HardcopyRun) -> Result<CanonicalHardcopyOwner, HardcopySourceError> {
+    // A stored run is captured as references to its segments, not its samples. That
+    // is safe only in-process: the native resolver reads the segment the retained run
+    // keeps open, and a browser build, whose worker gets these bytes, stores no run.
+    let history = capture_prepared_result_history(&[run], true);
+    CanonicalHardcopyOwner::capture("prepared result history", &history)
+}
+
+fn restore_run(history: CanonicalHardcopyOwner) -> Result<HardcopyRun, HardcopySourceError> {
+    let history = history.restore::<ProjectSimulationResults>("prepared result history")?;
+    let runs = restore_hardcopy_runs(history)
+        .map_err(HardcopySourceError::InvalidPreparedWorkerSnapshot)?;
+    let [run] = <[HardcopyRun; 1]>::try_from(runs).map_err(|runs| {
+        HardcopySourceError::InvalidPreparedWorkerSnapshot(format!(
+            "prepared result history holds {} runs instead of one",
+            runs.len()
+        ))
+    })?;
+    Ok(run)
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "source-family", rename_all = "kebab-case", deny_unknown_fields)]
 enum PreparedRetainedHardcopyWorkerPayload {
@@ -271,15 +324,11 @@ enum PreparedRetainedHardcopyWorkerPayload {
         strips: Vec<DrawnStrip>,
         scope: HardcopyScope,
     },
-    VisualizationDocument {
-        source_key: String,
+    ResultPanes {
         project_id: ProjectId,
-        document: CanonicalHardcopyOwner,
-        page_id: PageId,
-        pane_id: PaneId,
-        all_panes: bool,
+        identity: HardcopySourceIdentity,
+        panes: Vec<PreparedPaneOwner>,
         scope: HardcopyScope,
-        figures: Vec<(String, String)>,
     },
     SourceSet {
         source_set: HardcopySourceSet,
@@ -387,40 +436,34 @@ macro_rules! validate_prepared_shape {
                 }
                 require_project_source_prefix(*project_id, source_key, "result-dataset")?;
             }
-            Self::VisualizationDocument {
-                source_key,
+            Self::ResultPanes {
                 project_id,
-                pane_id,
-                all_panes,
+                identity,
+                panes,
                 scope,
-                figures,
-                ..
             } => {
-                validate_label(
-                    "prepared visualization-document source key",
-                    source_key,
-                    SOURCE_KEY_LIMIT,
-                )?;
-                for (name, reading) in figures {
-                    validate_label("printed figure name", name, DISPLAY_NAME_LIMIT)?;
-                    validate_label("printed figure", reading, DISPLAY_NAME_LIMIT)?;
+                validate_project_source_identity(*project_id, identity, "result-document")?;
+                for pane in panes {
+                    validate_label("prepared pane key", &pane.source_key, SOURCE_KEY_LIMIT)?;
+                    validate_label("prepared pane title", &pane.title, DISPLAY_NAME_LIMIT)?;
+                    require_project_source_prefix(
+                        *project_id,
+                        &pane.source_key,
+                        "result-document",
+                    )?;
+                    pane.presentation.validate()?;
                 }
-                require_project_source_prefix(*project_id, source_key, "result-document")?;
-                let pane_suffix = format!(":pane:{}", pane_id.get());
-                if !source_key.ends_with(&pane_suffix) {
+                let consistent = match scope {
+                    HardcopyScope::ActivePlotDocument | HardcopyScope::ActiveDocument => {
+                        panes.len() == 1
+                    }
+                    HardcopyScope::AllSheetsOrPanes => source_set_size_is_printable(panes.len()),
+                    _ => false,
+                };
+                if !consistent {
                     return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                        "result-document pane identity does not match its source key".to_owned(),
-                    ));
-                }
-                if (*all_panes && !matches!(scope, HardcopyScope::AllSheetsOrPanes))
-                    || (!*all_panes
-                        && !matches!(
-                            scope,
-                            HardcopyScope::ActivePlotDocument | HardcopyScope::ActiveDocument
-                        ))
-                {
-                    return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                        "result-document aggregate flag and scope are inconsistent".to_owned(),
+                        "the panes of a result document and their scope are inconsistent"
+                            .to_owned(),
                     ));
                 }
             }
@@ -482,27 +525,12 @@ impl RetainedHardcopySourceInput {
                 presentation,
                 strips,
                 ..
-            } => validate_prepared_result_history(
-                source_key,
-                *project_id,
-                std::slice::from_ref(run),
-                presentation,
-                strips,
-            ),
-            Self::VisualizationDocument {
-                source_key,
-                project_id,
-                document,
-                page_id,
-                pane_id,
-                ..
-            } => validate_prepared_visualization_identity(
-                source_key,
-                *project_id,
-                document,
-                *page_id,
-                *pane_id,
-            ),
+            } => {
+                validate_prepared_result_history(source_key, *project_id, run, presentation, strips)
+            }
+            Self::ResultPanes { panes, .. } => panes.iter().try_for_each(|pane| {
+                validate_prepared_sheet(&pane.run, &pane.presentation, &pane.strips)
+            }),
             // Exact source-set identities include sample digests. The existing
             // resolver checks them after each member resolves, off the UI thread.
             Self::SourceSet { .. } => Ok(()),
@@ -647,44 +675,27 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 presentation,
                 strips,
                 scope,
-            } => {
-                let simulation_results = capture_prepared_result_history(&[run], true);
-                // A stored run is captured as references to its segments, not its samples. That
-                // is safe only in-process: the native resolver reads the segment the retained run
-                // keeps open, and a browser build, whose worker gets these bytes, stores no run.
-                Self::Results {
-                    source_key,
-                    project_id,
-                    simulation_results: CanonicalHardcopyOwner::capture(
-                        "prepared result history",
-                        &simulation_results,
-                    )?,
-                    presentation,
-                    strips,
-                    scope,
-                }
-            }
-            RetainedHardcopySourceInput::VisualizationDocument {
+            } => Self::Results {
                 source_key,
                 project_id,
-                document,
-                page_id,
-                pane_id,
-                all_panes,
+                simulation_results: capture_run(run)?,
+                presentation,
+                strips,
                 scope,
-                figures,
-            } => Self::VisualizationDocument {
-                source_key,
+            },
+            RetainedHardcopySourceInput::ResultPanes {
                 project_id,
-                document: CanonicalHardcopyOwner::capture(
-                    "prepared visualization document",
-                    &document,
-                )?,
-                page_id,
-                pane_id,
-                all_panes,
+                identity,
+                panes,
                 scope,
-                figures,
+            } => Self::ResultPanes {
+                project_id,
+                identity,
+                panes: panes
+                    .into_iter()
+                    .map(PreparedPaneOwner::capture)
+                    .collect::<Result<_, _>>()?,
+                scope,
             },
             RetainedHardcopySourceInput::SourceSet {
                 source_set,
@@ -785,22 +796,14 @@ impl PreparedRetainedHardcopyWorkerPayload {
                 strips,
                 scope,
             } => {
-                let simulation_results = simulation_results
-                    .restore::<ProjectSimulationResults>("prepared result history")?;
-                let runs = restore_hardcopy_runs(simulation_results)
-                    .map_err(HardcopySourceError::InvalidPreparedWorkerSnapshot)?;
+                let run = restore_run(simulation_results)?;
                 validate_prepared_result_history(
                     &source_key,
                     project_id,
-                    &runs,
+                    &run,
                     &presentation,
                     &strips,
                 )?;
-                let run = runs.into_iter().next().ok_or_else(|| {
-                    HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                        "prepared result history lost its run".to_owned(),
-                    )
-                })?;
                 RetainedHardcopySourceInput::Results {
                     source_key,
                     project_id,
@@ -810,35 +813,24 @@ impl PreparedRetainedHardcopyWorkerPayload {
                     scope,
                 }
             }
-            Self::VisualizationDocument {
-                source_key,
+            Self::ResultPanes {
                 project_id,
-                document,
-                page_id,
-                pane_id,
-                all_panes,
+                identity,
+                panes,
                 scope,
-                figures,
             } => {
-                let document =
-                    document.restore::<VisualizationDocument>("prepared visualization document")?;
-                validate_prepared_visualization_identity(
-                    &source_key,
+                let panes = panes
+                    .into_iter()
+                    .map(PreparedPaneOwner::restore)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let restored = RetainedHardcopySourceInput::ResultPanes {
                     project_id,
-                    &document,
-                    page_id,
-                    pane_id,
-                )?;
-                RetainedHardcopySourceInput::VisualizationDocument {
-                    source_key,
-                    project_id,
-                    document,
-                    page_id,
-                    pane_id,
-                    all_panes,
+                    identity,
+                    panes,
                     scope,
-                    figures,
-                }
+                };
+                restored.validate_owner_bindings()?;
+                restored
             }
             Self::SourceSet {
                 source_set,
@@ -866,31 +858,11 @@ impl PreparedRetainedHardcopyWorkerPayload {
 fn validate_prepared_result_history(
     source_key: &str,
     project_id: ProjectId,
-    runs: &[HardcopyRun],
+    run: &HardcopyRun,
     presentation: &ResultsQuickViewPresentation,
     strips: &[DrawnStrip],
 ) -> Result<(), HardcopySourceError> {
-    presentation.validate()?;
-    for strip in strips {
-        validate_drawn_strip(strip)?;
-    }
-    let analysis_count = runs.first().map_or(0, |run| run.analyses.len());
-    // A sheet of curves is what its strips draw; one that hands over none is of one analysis.
-    let curves = rspice_results::result_presentation::viewer_uses_wave_stack(presentation.viewer());
-    let has_exact_shape = runs.len() == 1
-        && analysis_count == usize::from(strips.is_empty())
-        && !(curves && strips.is_empty());
-    if !has_exact_shape {
-        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-            "prepared result history has an analysis count incompatible with its Results viewer"
-                .to_owned(),
-        ));
-    }
-    let run = runs.first().ok_or_else(|| {
-        HardcopySourceError::InvalidPreparedWorkerSnapshot(
-            "prepared result history lost its run".to_owned(),
-        )
-    })?;
+    validate_prepared_sheet(run, presentation, strips)?;
     let expected_key = format!(
         "project:{}:result-dataset:{}",
         project_id.as_uuid(),
@@ -899,6 +871,29 @@ fn validate_prepared_result_history(
     if source_key != expected_key {
         return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
             "result dataset identity does not match its source key".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// A results sheet as captured: what its strips draw, or the one analysis it reads.
+fn validate_prepared_sheet(
+    run: &HardcopyRun,
+    presentation: &ResultsQuickViewPresentation,
+    strips: &[DrawnStrip],
+) -> Result<(), HardcopySourceError> {
+    presentation.validate()?;
+    for strip in strips {
+        validate_drawn_strip(strip)?;
+    }
+    // A sheet of curves is what its strips draw; one that hands over none is of one analysis.
+    let curves = rspice_results::result_presentation::viewer_uses_wave_stack(presentation.viewer());
+    let has_exact_shape =
+        run.analyses.len() == usize::from(strips.is_empty()) && !(curves && strips.is_empty());
+    if !has_exact_shape {
+        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
+            "prepared result history has an analysis count incompatible with its Results viewer"
+                .to_owned(),
         ));
     }
     Ok(())
@@ -917,28 +912,6 @@ fn validate_drawn_strip(strip: &DrawnStrip) -> Result<(), HardcopySourceError> {
         )),
         None => Ok(()),
     }
-}
-
-fn validate_prepared_visualization_identity(
-    source_key: &str,
-    project_id: ProjectId,
-    document: &VisualizationDocument,
-    page_id: PageId,
-    pane_id: PaneId,
-) -> Result<(), HardcopySourceError> {
-    let expected_key = visualization_document_pane_source_key(project_id, document.id(), pane_id);
-    if source_key != expected_key
-        || !document.pages().iter().any(|page| page.id == page_id)
-        || !document
-            .panes()
-            .iter()
-            .any(|pane| pane.id == pane_id && pane.page_id == page_id)
-    {
-        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-            "result-document source identity is not retained by its exact document".to_owned(),
-        ));
-    }
-    Ok(())
 }
 
 fn capture_prepared_result_history(
@@ -1107,6 +1080,9 @@ fn prepared_payload_identity(
         }
         | RetainedHardcopySourceInput::Symbol {
             identity, scope, ..
+        }
+        | RetainedHardcopySourceInput::ResultPanes {
+            identity, scope, ..
         } => Ok((identity.clone(), scope.clone())),
         RetainedHardcopySourceInput::Results {
             source_key,
@@ -1139,22 +1115,6 @@ fn prepared_payload_identity(
                 scope.clone(),
             ))
         }
-        RetainedHardcopySourceInput::VisualizationDocument {
-            source_key,
-            document,
-            scope,
-            ..
-        } => Ok((
-            HardcopySourceIdentity::try_new(
-                source_key,
-                HardcopyDocumentId::try_from_uuid(document.id().as_uuid()).map_err(|error| {
-                    HardcopySourceError::InvalidPreparedWorkerSnapshot(error.to_string())
-                })?,
-                document.revision(),
-                document.title(),
-            )?,
-            scope.clone(),
-        )),
         RetainedHardcopySourceInput::SourceSet { .. } => {
             Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
                 "prepared source sets cannot nest".to_owned(),
@@ -1345,51 +1305,13 @@ impl PreparedRetainedHardcopyResolution {
                 presentation,
                 strips,
                 scope,
-            } => {
-                if !strips.is_empty() {
-                    return resolve_results_strips(
-                        source_key,
-                        project_id,
-                        scope,
-                        run.as_ref(),
-                        &presentation,
-                        &strips,
-                    );
-                }
-                let analysis = run.analyses.first().ok_or_else(|| {
-                    HardcopySourceError::UnretainedResult(
-                        "prepared result lost its exact analysis".to_owned(),
-                    )
-                })?;
-                if !run.lifecycle.is_terminal() || !analysis.success {
-                    return Err(HardcopySourceError::UnretainedResult(
-                        "prepared result is not terminal and successful".to_owned(),
-                    ));
-                }
-                resolve_results_quick_view_parts(
-                    source_key,
-                    project_id,
-                    scope,
-                    &RetainedQuickViewSource::try_new(
-                        run.as_ref(),
-                        analysis.id,
-                        |waveform: &HardcopyWaveform| waveform.visible,
-                    )?,
-                    &presentation,
-                )
-            }
-            RetainedHardcopySourceInput::VisualizationDocument {
-                source_key,
+            } => resolve_results_sheet(source_key, project_id, scope, &run, &presentation, &strips),
+            RetainedHardcopySourceInput::ResultPanes {
                 project_id,
-                document,
-                page_id,
-                pane_id,
-                all_panes,
+                identity,
+                panes,
                 scope,
-                figures,
-            } => resolve_visualization_document_source(
-                source_key, project_id, &document, page_id, pane_id, all_panes, scope, &figures,
-            ),
+            } => resolve_result_panes(identity, project_id, panes, scope),
             RetainedHardcopySourceInput::SourceSet {
                 source_set,
                 members,

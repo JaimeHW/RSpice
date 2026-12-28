@@ -63,6 +63,22 @@ fn record_spans(text: &str) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// Read the samples the table lists, which it takes from the plot's models,
+/// for a page of a table no frame has drawn.
+pub(super) fn prepare_print(state: &mut super::ResultsParts<'_>) {
+    let complex_display = state
+        .results_reads()
+        .presentation_policy()
+        .complex_number_display();
+    let paper = super::waves::paper();
+    super::waves::cached_models(
+        &state.model.simulation,
+        state.results,
+        complex_display,
+        &paper,
+    );
+}
+
 /// The table the sheet shows, in its words, for a printed page: the
 /// evidence the reader selected, the points of the sweep, the operating
 /// point, or the samples the controls select, chosen among as [`show`]

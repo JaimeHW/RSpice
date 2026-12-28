@@ -31,7 +31,9 @@ use rspice_design_model::Point;
 use rspice_design_model::design_management::{
     DrawingSheetOwnerLogo, DrawingSheetTitleFieldId, SchematicSheetFormat, SheetTextVariables,
 };
-use rspice_hardcopy_contract::sources::{DISPLAY_NAME_LIMIT, SOURCE_KEY_LIMIT, validate_label};
+use rspice_hardcopy_contract::sources::{
+    DISPLAY_NAME_LIMIT, HardcopySourceIdentity, SOURCE_KEY_LIMIT, validate_label,
+};
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, ContentExtent, HardcopyContentSection,
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope, Length, PrintMappingTable,
@@ -582,6 +584,68 @@ impl ResolvedHardcopyDocument {
             publication_page_label,
             document: Box::new(self.semantic_document),
         }
+    }
+
+    /// The documents a joined one was made of, each whole again under
+    /// `scope`; one that was never joined, alone.
+    pub(super) fn into_pages(
+        self,
+        scope: &HardcopyScope,
+    ) -> Result<Vec<Self>, HardcopySourceError> {
+        let kind = self.authority.document_kind();
+        let pages = match self.semantic_document {
+            HardcopySemanticDocument::Aggregate(pages) => pages.children,
+            _ => return Ok(vec![self]),
+        };
+        let pages = pages.into_iter().map(|page| {
+            super::resolve_semantic_source(
+                HardcopySourceIdentity::try_new(
+                    page.source_key,
+                    page.document_id,
+                    page.revision,
+                    page.display_name,
+                )?,
+                page.content_digest,
+                kind,
+                scope.clone(),
+                *page.document,
+                page.local_bounds,
+            )
+        });
+        pages.collect()
+    }
+
+    /// The same content as another document of `identity`.
+    pub(super) fn identified(
+        self,
+        identity: HardcopySourceIdentity,
+        scope: HardcopyScope,
+    ) -> Result<Self, HardcopySourceError> {
+        super::resolve_semantic_source(
+            identity,
+            self.authority.content_digest(),
+            self.authority.document_kind(),
+            scope,
+            self.semantic_document,
+            self.bounds,
+        )
+    }
+
+    /// Its own identity under another name.
+    pub(super) fn identity_called(
+        &self,
+        name: String,
+    ) -> Result<HardcopySourceIdentity, HardcopySourceError> {
+        HardcopySourceIdentity::try_new(
+            self.source_key.clone(),
+            self.authority.document_id(),
+            self.authority.revision(),
+            name,
+        )
+    }
+
+    pub(super) const fn is_a_plot(&self) -> bool {
+        matches!(self.semantic_document, HardcopySemanticDocument::Plot(_))
     }
 
     #[must_use]

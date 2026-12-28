@@ -279,7 +279,7 @@ fn resolve_table_pages<W: AsRef<RetainedWaveform>>(
         .collect::<Result<Vec<_>, _>>()?;
     join_pages(
         identity,
-        (active.dataset_id, active.run_id, viewer),
+        &(active.dataset_id, active.run_id, viewer),
         scope,
         pages,
     )
@@ -305,6 +305,8 @@ pub(super) fn page_bounds(
 /// How far under a plot's lowest frame the line of its card's figures
 /// stands: clear of the abscissa's values, above the key.
 const FACT_ROW_DROP_UM: i64 = 7_000;
+/// From a line under a plot to the next.
+pub(super) const LINE_DROP_UM: i64 = 3_600;
 
 /// The plot with the figures its sheet's card shows set on one line under
 /// it, in the card's words. A plot whose card shows none is unchanged.
@@ -312,18 +314,24 @@ pub(super) fn with_fact_row(mut plot: SemanticPlot, figures: &[(String, String)]
     let Some(text) = fact_row(figures) else {
         return plot;
     };
-    // A plane has no frames; its square fills the plot area.
-    let foot = plot
-        .frames
-        .iter()
-        .map(|frame| frame.maximum.y_um)
-        .max()
-        .unwrap_or(PLOT_HEIGHT_UM - PLOT_INSET_UM);
-    plot.captions.push(SemanticPlotCaption::new(
-        text,
-        SemanticPoint::new(PLOT_INSET_UM, foot + FACT_ROW_DROP_UM),
-    ));
+    let at = SemanticPoint::new(PLOT_INSET_UM, frames_foot(&plot) + FACT_ROW_DROP_UM);
+    plot.captions.push(SemanticPlotCaption::new(text, at));
     plot
+}
+
+/// How far down a plot's lowest frame reaches.
+fn frames_foot(plot: &SemanticPlot) -> i64 {
+    let frames = plot.frames.iter().map(|frame| frame.maximum.y_um);
+    // A plane has no frames; its square fills the plot area.
+    frames.max().unwrap_or(PLOT_HEIGHT_UM - PLOT_INSET_UM)
+}
+
+/// How far down a plot and every word under it reach.
+pub(super) fn foot_of(plot: &SemanticPlot) -> i64 {
+    let words = plot.captions.iter().map(|caption| caption.position.y_um);
+    // Clear of the abscissa's values, whether or not words stand below them.
+    let values = frames_foot(plot) + FACT_ROW_DROP_UM - LINE_DROP_UM;
+    words.chain([values]).max().unwrap_or(values)
 }
 
 /// The figures as one line: each name with its reading, and a name the card
@@ -370,11 +378,10 @@ pub(super) fn drawn_bounds(plot: &SemanticPlot) -> Result<SemanticBounds, Hardco
         .max(0);
     let bottom = frames
         .clone()
-        .map(|frame| frame.maximum.y_um + 4_500)
+        .map(|frame| (frame.maximum.y_um + 4_500).min(PLOT_HEIGHT_UM))
         .chain(captions.map(|y| y + 1_500))
         .max()
-        .unwrap_or(PLOT_HEIGHT_UM)
-        .min(PLOT_HEIGHT_UM);
+        .unwrap_or(PLOT_HEIGHT_UM);
     // A further ordinate's values stand past the frame.
     let beyond = plot
         .axis_ticks
@@ -527,17 +534,6 @@ fn quick_network_plot<W: AsRef<RetainedWaveform>>(
         &abscissa,
         AxisScale::Linear,
     )
-}
-
-/// Name each trace in the key as the sheet's legend names it, the unit
-/// left to the axis: `keys` pairs a trace's label with its key.
-pub(super) fn keyed_as_the_sheet(plot: &mut SemanticPlot, keys: &[(String, String)]) {
-    for trace in &mut plot.traces {
-        trace.key = keys
-            .iter()
-            .find(|(label, _)| *label == trace.label)
-            .map(|(_, key)| key.clone());
-    }
 }
 
 fn quick_harmonic_balance_plot<W: AsRef<RetainedWaveform>>(

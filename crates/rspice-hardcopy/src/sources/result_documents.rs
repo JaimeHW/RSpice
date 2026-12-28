@@ -3,7 +3,7 @@
 use super::result_view::{page_bounds, strip_plots, table_pages, with_fact_row};
 use super::*;
 use rspice_results::{drawn_strip::DrawnStrip, run::SimulationRun};
-use rspice_vocabulary::product::{DatasetId, ObjectRevision, ProjectId, RunId};
+use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use uuid::Uuid;
 
 fn require_terminal_run<A>(run: &SimulationRun<A>) -> Result<(), HardcopySourceError> {
@@ -21,6 +21,37 @@ struct StripPage<'a> {
     strip: &'a DrawnStrip,
     page: HardcopySemanticDocument,
     place: Option<(usize, usize)>,
+}
+
+/// Resolve a results sheet: the strips it draws, or the one analysis it reads.
+pub fn resolve_results_sheet(
+    source_key: String,
+    project_id: ProjectId,
+    scope: HardcopyScope,
+    run: &HardcopyRun,
+    presentation: &ResultsQuickViewPresentation,
+    strips: &[DrawnStrip],
+) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
+    if !strips.is_empty() {
+        let run = run.as_ref();
+        return resolve_results_strips(source_key, project_id, scope, run, presentation, strips);
+    }
+    let analysis = run.analyses.first().ok_or_else(|| {
+        HardcopySourceError::UnretainedResult("prepared result lost its exact analysis".to_owned())
+    })?;
+    if !run.lifecycle.is_terminal() || !analysis.success {
+        return Err(HardcopySourceError::UnretainedResult(
+            "prepared result is not terminal and successful".to_owned(),
+        ));
+    }
+    let visible = |waveform: &HardcopyWaveform| waveform.visible;
+    resolve_results_quick_view_parts(
+        source_key,
+        project_id,
+        scope,
+        &RetainedQuickViewSource::try_new(run.as_ref(), analysis.id, visible)?,
+        presentation,
+    )
 }
 
 /// Resolve the strips a sheet of curves draws, each on a page of its own as the sheet draws it: a
@@ -69,20 +100,26 @@ pub fn resolve_results_strips<A>(
         .collect::<Result<Vec<_>, _>>()?;
     join_pages(
         results_strips_identity(&source_key, project_id, run, viewer, strips)?,
-        (run.dataset_id, run.run_id, viewer),
+        &(run.dataset_id, run.run_id, viewer),
         scope,
         pages,
     )
 }
 
-/// The `pages` of one sheet as one document, each printing on a sheet of its own.
+/// The `pages` as one document, each printing on a sheet of its own. `of`
+/// names what they are the pages of.
 pub(super) fn join_pages(
     identity: HardcopySourceIdentity,
-    (dataset, run, viewer): (DatasetId, RunId, ResultViewer),
+    of: &impl serde::Serialize,
     scope: HardcopyScope,
     pages: Vec<ResolvedHardcopyDocument>,
 ) -> Result<ResolvedHardcopyDocument, HardcopySourceError> {
     let count = pages.len();
+    let kind = pages
+        .first()
+        .map_or(HardcopyDocumentKind::PlotOrWorksheet, |page| {
+            page.authority().document_kind()
+        });
     let mut children = Vec::with_capacity(count);
     let mut next_y_um = 0_i64;
     let mut maximum_width_um = 0_i64;
@@ -109,10 +146,9 @@ pub(super) fn join_pages(
             .ok_or(HardcopySourceError::CoordinateOverflow)?;
     }
     let source_set_digest = canonical_digest(
-        b"rspice-hardcopy-results-strip-set-v1",
+        b"rspice-hardcopy-joined-page-set-v1",
         &(
-            dataset,
-            viewer,
+            of,
             children
                 .iter()
                 .map(|child| child.content_digest)
@@ -124,13 +160,13 @@ pub(super) fn join_pages(
         children,
     });
     let content_digest = canonical_digest(
-        b"rspice-hardcopy-results-strips-v1",
-        &(dataset, run, &semantic_document),
+        b"rspice-hardcopy-joined-pages-v1",
+        &(of, &semantic_document),
     )?;
     resolve_semantic_source(
         identity,
         content_digest,
-        HardcopyDocumentKind::PlotOrWorksheet,
+        kind,
         scope,
         semantic_document,
         SemanticBounds::try_new(
