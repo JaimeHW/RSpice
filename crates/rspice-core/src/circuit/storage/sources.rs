@@ -306,8 +306,21 @@ struct VoltageConstraintProjectionNode {
     /// worker owns a circuit clone, so interior mutation avoids hot-path
     /// allocation without introducing shared state.
     relative: Cell<Value>,
-    signed_target: Cell<Value>,
+    remainder: Cell<Value>,
     projected: Cell<Value>,
+}
+
+impl VoltageConstraintProjectionNode {
+    /// Carry the low part down the whole path. A small series voltage
+    /// hidden under a rail can reappear when a later source cancels it.
+    fn extend(&self, parent: &Self, target: Value) -> Value {
+        let mut high = parent.relative.get();
+        let mut low = parent.remainder.get();
+        crate::numerics::compensated_add(&mut high, &mut low, target);
+        self.relative.set(high);
+        self.remainder.set(low);
+        high + low
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1154,7 +1167,7 @@ impl VoltageSources {
                 node: root_node,
                 parent: None,
                 relative: Cell::new(0.0),
-                signed_target: Cell::new(0.0),
+                remainder: Cell::new(0.0),
                 projected: Cell::new(0.0),
             }];
             component_index[root_node] = 0;
@@ -1175,7 +1188,7 @@ impl VoltageSources {
                             target_sign,
                         }),
                         relative: Cell::new(0.0),
-                        signed_target: Cell::new(0.0),
+                        remainder: Cell::new(0.0),
                         projected: Cell::new(0.0),
                     });
                     queue.push_back(neighbor);
@@ -1203,6 +1216,46 @@ impl VoltageSources {
         })
     }
 
+    /// Grounded stack voltages and their constraint rows, only if a
+    /// cancellation amplifies rounding along a path. Ordinary sources
+    /// need no shift and allocate nothing.
+    pub(crate) fn cancelling_stack(
+        &self,
+        num_nodes: usize,
+        rhs: &[Value],
+    ) -> Option<Vec<(usize, usize, Value)>> {
+        let VoltageConstraintProjectionState::Ready(tree) = &self.constraint_projection else {
+            return None;
+        };
+        let component = tree.components.first()?;
+        if tree.held_nodes.is_some() || !component.grounded || component.nodes.len() < 4 {
+            return None;
+        }
+        let row = |parent: VoltageConstraintProjectionParent| {
+            num_nodes + self.branch_indices[parent.source_index] - 1
+        };
+        let mut cancellation = false;
+        for entry in &component.nodes[1..] {
+            let parent = entry.parent?;
+            let target = parent.target_sign * rhs[row(parent)];
+            let total = entry.extend(&component.nodes[parent.node_index], target);
+            cancellation |= entry.remainder.get().abs() > 8.0 * Value::EPSILON * total.abs();
+        }
+        cancellation.then(|| {
+            component.nodes[1..]
+                .iter()
+                .map(|entry| {
+                    let parent = entry.parent.expect("grounded stack edge");
+                    (
+                        entry.node - 1,
+                        row(parent),
+                        entry.relative.get() + entry.remainder.get(),
+                    )
+                })
+                .collect()
+        })
+    }
+
     fn floating_constraint_common_mode(
         solution: &[Value],
         component: &VoltageConstraintProjectionComponent,
@@ -1210,7 +1263,7 @@ impl VoltageSources {
         let mut scale: Value = 0.0;
         for entry in &component.nodes {
             let raw = solution[entry.node - 1];
-            let sample = raw - entry.relative.get();
+            let sample = (raw - entry.relative.get()) - entry.remainder.get();
             if !sample.is_finite() {
                 return Err(CircuitError::InvalidComponent(
                     "independent voltage-source projection overflowed while preserving a floating component common mode"
@@ -1226,7 +1279,8 @@ impl VoltageSources {
         let mut sum = 0.0;
         let mut compensation = 0.0;
         for entry in &component.nodes {
-            let normalized = (solution[entry.node - 1] - entry.relative.get()) / scale;
+            let normalized =
+                ((solution[entry.node - 1] - entry.relative.get()) - entry.remainder.get()) / scale;
             let adjusted = normalized - compensation;
             let next = sum + adjusted;
             compensation = (next - sum) - adjusted;
@@ -1289,7 +1343,7 @@ impl VoltageSources {
         for component in &projection.components {
             let root = &component.nodes[0];
             root.relative.set(0.0);
-            root.signed_target.set(0.0);
+            root.remainder.set(0.0);
             if root.node > 0 {
                 let Some(&raw) = solution.get(root.node - 1) else {
                     return Err(CircuitError::InvalidComponent(format!(
@@ -1326,7 +1380,7 @@ impl VoltageSources {
                     )));
                 }
                 let signed_target = parent.target_sign * target;
-                let relative = component.nodes[parent.node_index].relative.get() + signed_target;
+                let relative = entry.extend(&component.nodes[parent.node_index], signed_target);
                 if !signed_target.is_finite() || !relative.is_finite() {
                     return Err(CircuitError::InvalidComponent(format!(
                         "independent voltage source '{}' overflowed its component projection",
@@ -1345,8 +1399,6 @@ impl VoltageSources {
                         entry.node
                     )));
                 }
-                entry.signed_target.set(signed_target);
-                entry.relative.set(relative);
             }
 
             let root_voltage = if component.grounded {
@@ -1357,9 +1409,7 @@ impl VoltageSources {
             root.projected.set(root_voltage);
             for node_index in 1..component.nodes.len() {
                 let entry = &component.nodes[node_index];
-                let parent = entry.parent.expect("validated projection parent");
-                let projected =
-                    component.nodes[parent.node_index].projected.get() + entry.signed_target.get();
+                let projected = (root_voltage + entry.relative.get()) + entry.remainder.get();
                 if !projected.is_finite() {
                     return Err(CircuitError::InvalidComponent(format!(
                         "independent voltage-source projection overflowed at node {}",

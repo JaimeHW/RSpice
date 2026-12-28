@@ -300,3 +300,36 @@ fn current_source_scaling_must_leave_finite_excitations() {
         engine.build_circuit(&source(terms)).unwrap();
     }
 }
+
+#[test]
+fn opposing_voltage_stack_preserves_the_series_trim_and_load() {
+    let engine = Engine::default();
+    for trim in ["1", "1m"] {
+        let deck = Netlist::parse(&format!(
+            "series trim\nV1 a 0 1e16 AC 1e16 90\nV2 b a {trim} AC {trim} 90\n\
+             V3 b y 1e16 AC 1e16 90\nR1 y load 1k\nR2 load 0 1k\n.end"
+        ))
+        .unwrap();
+        let op = engine.run_dc_op(&deck).unwrap();
+        let tran = engine.run_tran(&deck, 1e-6, 1e-7).unwrap();
+        let ac = engine.run_ac(&deck, &[1e3]).unwrap();
+        let target = if trim == "1" { 1.0 } else { 1e-3 };
+        for (name, expected) in [("y", target), ("load", target * 0.5)] {
+            let dc = op.try_voltage_named(name).unwrap();
+            assert!((dc - expected).abs() < 1e-10 * expected, "{name}: {dc}");
+            for &v in tran.try_voltage_waveform_named(name).unwrap() {
+                assert!((v - expected).abs() < 1e-10 * expected, "{name}: {v}");
+            }
+            let i = ac[0]
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case(name))
+                .unwrap();
+            let v = ac[0].voltages[i];
+            assert!(
+                v.re.abs() + (v.im - expected).abs() < 1e-10 * expected,
+                "{name}: {v}"
+            );
+        }
+    }
+}

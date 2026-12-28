@@ -390,13 +390,23 @@ impl AcLinearization {
         let product = ac_matrix
             .multiply_vector(solution)
             .map_err(SimulationError::Solver)?;
-        let residual = rhs
+        let mut residual = rhs
             .iter()
             .zip(&product)
             .map(|(&rhs, &product)| rhs - product)
             .collect::<Vec<_>>();
         let correction = match self.denominator_floor.as_deref() {
-            Some(floor) => ac_matrix.solve_with_row_denominator_floors(&residual, floor),
+            Some(floor) => {
+                // Independent voltage rows were satisfied by projection.
+                // Rounded node differences can still lose a small source
+                // in a stack and must not inject it a second time.
+                for (value, &limit) in residual.iter_mut().zip(floor) {
+                    if limit != 0.0 {
+                        *value = Complex64::default();
+                    }
+                }
+                ac_matrix.solve_with_row_denominator_floors(&residual, floor)
+            }
             None => ac_matrix.solve(&residual),
         }
         .map_err(SimulationError::Solver)?;

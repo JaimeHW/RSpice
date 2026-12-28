@@ -471,6 +471,42 @@ impl Engine {
         SimulationError::Circuit(message)
     }
 
+    /// Where opposing sources expose a small series voltage, solve
+    /// relative to the known rail potentials. Merely projecting them
+    /// afterwards would leave load voltages and branch currents stale.
+    fn solve_linear_bias(
+        circuit: &CircuitData,
+        matrix: &mut StaticMatrix,
+        rhs: &[Value],
+    ) -> Result<Vec<Value>, SolverError> {
+        let Some(stack) = circuit
+            .voltage_sources
+            .cancelling_stack(circuit.num_nodes(), rhs)
+        else {
+            return matrix.solve(rhs);
+        };
+        let mut offset = vec![0.0; rhs.len()];
+        for &(node, _, voltage) in &stack {
+            offset[node] = voltage;
+        }
+        let mut shifted = matrix.correction_rhs(rhs, &offset)?;
+        // The stack satisfies its constraints by construction. Subtracting
+        // adjacent rounded potentials could lose their small difference.
+        for &(_, row, _) in &stack {
+            shifted[row] = 0.0;
+        }
+        let mut solution = matrix.solve(&shifted)?;
+        for (node, _, voltage) in stack {
+            solution[node] = voltage;
+        }
+        let rows = (0..rhs.len()).collect::<Vec<_>>();
+        let ratio = matrix.componentwise_backward_error_by_rows(&solution, rhs, &rows)?;
+        if ratio > 1.0 {
+            return Err(SolverError::InaccurateSolution(ratio));
+        }
+        Ok(solution)
+    }
+
     /// Solve a linear circuit (no nonlinear devices)
     pub(crate) fn solve_linear_with_abort(
         &self,
@@ -515,7 +551,7 @@ impl Engine {
                 let assembled = assemble(circuit, matrix, &mut rhs, 0.0);
                 circuit.zero_dc_nodal_floor = false;
                 assembled?;
-                let direct_result = matrix.solve(&rhs);
+                let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs);
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -532,7 +568,7 @@ impl Engine {
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
         assemble(circuit, matrix, &mut rhs, gmin_floor)?;
 
-        let direct_result = matrix.solve(&rhs);
+        let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs);
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -3500,7 +3536,12 @@ impl Engine {
         // mode and rank are determined in the same sparse solve. Only a
         // Newton correction depends on a reference solution.
         Self::apply_node_voltage_constraints(circuit, matrix, &mut rhs, constraints)?;
-        let mut values = matrix.solve(&rhs).map_err(SimulationError::Solver)?;
+        let mut values = if constraints.is_empty() {
+            Self::solve_linear_bias(circuit, matrix, &rhs)
+        } else {
+            matrix.solve(&rhs)
+        }
+        .map_err(SimulationError::Solver)?;
         if !values.iter().all(|value| value.is_finite()) {
             return Err(SimulationError::Solver(
                 crate::solver::SolverError::SingularMatrix,

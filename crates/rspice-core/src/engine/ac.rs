@@ -317,30 +317,31 @@ impl AcVoltageConstraintProjection {
 
         let mut components = Vec::new();
         let mut visited = vec![false; num_nodes + 1];
-        let mut relative = vec![Complex64::new(0.0, 0.0); num_nodes + 1];
         for root_node in 0..=num_nodes {
             if visited[root_node] || adjacency[root_node].is_empty() {
                 continue;
             }
             let grounded = root_node == 0;
             visited[root_node] = true;
-            relative[root_node] = Complex64::new(0.0, 0.0);
-            let mut queue = VecDeque::from([root_node]);
+            let zero = Complex64::default();
+            let mut queue = VecDeque::from([(root_node, zero, zero)]);
             let mut nodes = Vec::new();
 
-            while let Some(node) = queue.pop_front() {
-                nodes.push((node, relative[node]));
+            while let Some((node, high, low)) = queue.pop_front() {
+                nodes.push((node, high + low));
                 for &(neighbor, delta) in &adjacency[node] {
                     if visited[neighbor] {
                         continue;
                     }
-                    let neighbor_relative = relative[node] + delta;
-                    if !complex_is_finite(neighbor_relative) {
+                    // Keep a smaller series drive across large opposing rails.
+                    let (mut sum, mut tail) = (high, low);
+                    crate::numerics::compensated_add(&mut sum.re, &mut tail.re, delta.re);
+                    crate::numerics::compensated_add(&mut sum.im, &mut tail.im, delta.im);
+                    if !complex_is_finite(sum + tail) {
                         return Err(SolverError::Overflow.into());
                     }
                     visited[neighbor] = true;
-                    relative[neighbor] = neighbor_relative;
-                    queue.push_back(neighbor);
+                    queue.push_back((neighbor, sum, tail));
                 }
             }
             components.push(AcVoltageConstraintComponent { grounded, nodes });
