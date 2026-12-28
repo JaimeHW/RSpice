@@ -221,9 +221,10 @@ impl DrcViolationType {
             Self::DanglingBusTap => &DrcRule {
                 code: "DRC-DANGLING-BUS-TAP",
                 title: "Dangling bus tap",
-                explanation: "A bus tap does not end on the kind of target it requires — a \
-                    scalar wire or a typed bus. The netlister refuses the tap, so the deck is not \
-                    built. Connect the tap to its target.",
+                explanation: "Nothing meets the open end of a bus tap: a tap of one bit needs a \
+                    wire there, and a tap of several bits a bus of the same range. The netlister \
+                    refuses the tap, so the deck is not built. Draw the wire or bus from the \
+                    end of the tap.",
                 default_severity: DrcSeverity::Error,
                 floor: ENGINE_REFUSES,
                 max_severity: DrcSeverity::Critical,

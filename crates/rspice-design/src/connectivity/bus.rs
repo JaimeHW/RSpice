@@ -6,8 +6,8 @@
 //! declares exactly that slice, so the vector projection names both ends'
 //! conductors with the same [`deck_bit_name`] and the two are already one set
 //! of nodes. What this pass owes a multi-bit tap is therefore the judgement —
-//! `MixedTap` when it terminates on scalar geometry, `DanglingTap` when it
-//! terminates on nothing, `RangeConflict` when the destination declares
+//! `MixedTap` when it ends on scalar geometry, `DanglingTap` when it
+//! ends on nothing, `RangeConflict` when the destination declares
 //! something else — and never a second naming of bits the projection has
 //! already named.
 //!
@@ -182,7 +182,7 @@ pub fn analyze_bus_connectivity(schematic: &SchematicDocument) -> BusConnectivit
                     analysis.diagnostics.push(BusDiagnostic {
                         kind: BusDiagnosticKind::MixedTap,
                         message: format!(
-                            "Scalar bus tap {} terminates on bus geometry; connect it to one ordinary wire.",
+                            "Bus tap {} ends on a bus; a tap of one bit connects to a wire.",
                             tap.slice
                         ),
                         point: tap.connection_point,
@@ -194,7 +194,7 @@ pub fn analyze_bus_connectivity(schematic: &SchematicDocument) -> BusConnectivit
                     analysis.diagnostics.push(BusDiagnostic {
                         kind: BusDiagnosticKind::DanglingTap,
                         message: format!(
-                            "Scalar bus tap {} does not terminate on an ordinary wire.",
+                            "Bus tap {} is not connected; no wire meets its open end.",
                             tap.slice
                         ),
                         point: tap.connection_point,
@@ -216,7 +216,7 @@ pub fn analyze_bus_connectivity(schematic: &SchematicDocument) -> BusConnectivit
                     analysis.diagnostics.push(BusDiagnostic {
                         kind: BusDiagnosticKind::MixedTap,
                         message: format!(
-                            "Multi-bit bus tap {} terminates on scalar wire geometry.",
+                            "Bus tap {} ends on a wire; a tap of several bits connects to a bus.",
                             tap.slice
                         ),
                         point: tap.connection_point,
@@ -230,7 +230,7 @@ pub fn analyze_bus_connectivity(schematic: &SchematicDocument) -> BusConnectivit
                     analysis.diagnostics.push(BusDiagnostic {
                         kind: BusDiagnosticKind::DanglingTap,
                         message: format!(
-                            "Multi-bit bus tap {} does not terminate on another bus.",
+                            "Bus tap {} is not connected; no other bus meets its open end.",
                             tap.slice
                         ),
                         point: tap.connection_point,

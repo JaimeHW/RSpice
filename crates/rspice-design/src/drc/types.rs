@@ -382,7 +382,7 @@ impl DrcViolationType {
             Self::MalformedBus => "Bus geometry or declaration is malformed",
             Self::UnnamedBus => "Bus has no typed declaration",
             Self::BusRangeConflict => "Connected bus ranges or selectors are incompatible",
-            Self::DanglingBusTap => "Bus tap does not terminate on the required target",
+            Self::DanglingBusTap => "Bus tap is not connected",
             Self::MixedBusTap => "Bus tap mixes scalar and vector connectivity",
             Self::DuplicateBusMemberDriver => "Typed bus member has multiple output drivers",
             Self::VectorWidthMismatch => "Vector connection widths disagree",
@@ -434,7 +434,9 @@ impl DrcViolationType {
             Self::MalformedBus => "Repair or redraw the invalid bus geometry and declaration",
             Self::UnnamedBus => "Assign a valid bus name and range",
             Self::BusRangeConflict => "Make connected bus declarations and tap ranges identical",
-            Self::DanglingBusTap => "Connect the tap to the required scalar wire or typed bus",
+            Self::DanglingBusTap => {
+                "Draw a wire from the open end of the tap, or a bus if it taps several bits"
+            }
             Self::MixedBusTap => "Separate scalar wires from vector bus connectivity",
             Self::DuplicateBusMemberDriver => "Leave only one output driver on this bus member",
             Self::VectorWidthMismatch => {
