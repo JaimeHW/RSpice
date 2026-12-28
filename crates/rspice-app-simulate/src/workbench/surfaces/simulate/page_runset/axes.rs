@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use egui::Ui;
 use rspice_simulation_contract::run_set::{
-    MonteCarloSample, RangeSpacing, RunSetAction, RunSetCorner, RunSetDimension,
+    AxisTarget, MonteCarloSample, RangeSpacing, RunSetAction, RunSetCorner, RunSetDimension,
     RunSetDimensionKind, RunSetError, RunSetState, RunSetTargets, RunSetValidation, WrittenValues,
 };
 
@@ -29,6 +29,7 @@ use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::SimulateFeature;
 use crate::workbench::surfaces::axis_values::{self, ValuesDraft};
 
+use super::super::page_kit::{Tone, note_line};
 use super::super::workflows::unique_copy_name;
 use super::{
     RunSetEdit, commit_edit, commit_one, leaves_an_analysis_nowhere,
@@ -1583,6 +1584,23 @@ pub(crate) fn add_trial_corner(
         cx.wb.prompt(format!("Added the corner {name}."));
     }
     Ok(())
+}
+
+/// Under the table, what a supply row that names several sources sets each
+/// of them to. One source alone takes the listed voltage itself.
+pub(super) fn supply_facts(ui: &mut Ui, state: &RunSetState) {
+    for axis in state.dimensions.iter().filter(|axis| axis.enabled) {
+        if let AxisTarget::Supply { sources } = &axis.target
+            && sources.len() > 1
+        {
+            let sentence = format!(
+                "{}: the source with the largest voltage takes each listed voltage, and the \
+                 others keep their ratio to it.",
+                axis.name
+            );
+            let _ = note_line(ui, &sentence, Tone::Dim);
+        }
+    }
 }
 
 /// The facts of the selected corner where it holds a trial: its run, the

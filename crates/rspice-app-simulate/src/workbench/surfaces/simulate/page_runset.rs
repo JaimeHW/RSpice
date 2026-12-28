@@ -96,6 +96,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         let frame = RunSetFrame::resolve_with(cx.model, &mut cx.state.run_set.memo);
         let design = trial_design_of(cx.model);
         axes::show(ui, cx, &frame.validation, design);
+        axes::supply_facts(ui, &cx.model.sim_setup.run_set);
         axes::trial_facts(ui, cx, design);
         points::show(ui, cx, &frame);
     });
