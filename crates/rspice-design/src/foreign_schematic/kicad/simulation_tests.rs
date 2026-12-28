@@ -145,6 +145,56 @@ fn sim_fields_and_references_choose_the_device_kicad_simulates() {
     );
 }
 
+/// KiCad's fields write `M` for mega and may put a multiplier in the place of
+/// the point; each number is written so that every SPICE reads that one. A
+/// part with the `Spice_` fields of a KiCad before version 7 states the text
+/// of its card, where `M` is milli.
+#[test]
+fn a_number_is_read_in_the_notation_of_the_field_that_holds_it() {
+    let passive = |reference: &str, value: &str, x: &str| placed("Device:R", reference, value, x);
+    let older = |reference: &str, value: &str, model: &str, x: &str| {
+        let fields = [("Spice_Primitive", &reference[..1]), ("Spice_Model", model)];
+        placed_with("Device:R", reference, value, x, &fields)
+    };
+    let imported = import(&schematic_with(&[
+        passive("R1", "1M", "50.8 50.8 0"),
+        passive("R2", "4M7", "63.5 50.8 0"),
+        passive("R3", "4R7", "76.2 50.8 0"),
+        passive("R4", "{2*rload}", "88.9 50.8 0"),
+        placed_with(
+            "Device:R",
+            "V1",
+            "VSIN",
+            "101.6 50.8 0",
+            &[
+                ("Sim.Device", "V"),
+                ("Sim.Type", "SIN"),
+                ("Sim.Params", "dc=0 ampl=4k7 f=1MHz td=10us"),
+            ],
+        ),
+        older("R5", "1M", "", "114.3 50.8 0"),
+        older("V2", "supply", "dc 5", "127 50.8 0"),
+    ]));
+    let part = |name: &str| {
+        let parts = &imported.document.components;
+        let part = parts.iter().find(|component| component.name == name);
+        part.unwrap_or_else(|| panic!("no part {name}: {parts:?}"))
+    };
+    for (name, value) in [
+        ("R1", "1Meg"),
+        ("R2", "4.7Meg"),
+        ("R3", "4.7"),
+        ("R4", "{2*rload}"),
+        ("R5", "1M"),
+        ("V2", "5"),
+    ] {
+        assert_eq!(part(name).value, value, "{name}");
+    }
+    for field in ["va=4.7k", "freq=1Meg", "td=10u"] {
+        assert!(part("V1").params.contains(field), "{}", part("V1").params);
+    }
+}
+
 /// An older KiCad schematic states a source's waveform in its Value field
 /// alone. KiCad's netlist writes it after `DC` (`DC SINE(0 1.5 1k 0 0 0 0)`),
 /// where ngspice reads a sine: the import is that sine, not an expression.

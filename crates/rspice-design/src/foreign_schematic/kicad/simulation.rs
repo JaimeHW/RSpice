@@ -9,6 +9,7 @@
 //! device letter, the part's value as a SPICE card writes it, and its pins
 //! in the device's terminal order.
 
+use crate::foreign_schematic::mapping::number_length;
 use crate::foreign_schematic::{ForeignAttribute, ForeignPin, ForeignSymbol};
 
 /// What the importer needs beyond the part itself.
@@ -44,13 +45,25 @@ pub(super) fn simulate(symbol: &mut ForeignSymbol) -> Simulated {
             .unwrap_or_default()
     };
     let reference = field("InstName");
-    let value = field("Value");
     let device = field("Sim.Device").to_ascii_uppercase();
     let kind = field("Sim.Type").to_ascii_uppercase();
     let params = parameters(&field("Sim.Params"));
     let library = Some(field("Sim.Library")).filter(|file| !file.is_empty());
     let model = Some(field("Sim.Name")).filter(|name| !name.is_empty());
     let pin_map = field("Sim.Pins");
+    // A part drawn before KiCad 7 states its model in `Spice_` fields, which
+    // hold the text of its card. With no `Spice_Model` that text is the
+    // Value.
+    let card_text = field("Spice_Model");
+    let states_a_card = device.is_empty()
+        && library.is_none()
+        && model.is_none()
+        && !(card_text.is_empty() && field("Spice_Primitive").is_empty());
+    let value = if states_a_card && !card_text.is_empty() {
+        card_text
+    } else {
+        field("Value")
+    };
     let Some(definition) = symbol.embedded.as_mut() else {
         return Simulated::default();
     };
@@ -103,6 +116,9 @@ pub(super) fn simulate(symbol: &mut ForeignSymbol) -> Simulated {
     };
     let (letter, terminals, card_value, card): (&str, Terminals, String, Option<String>) =
         match device.as_str() {
+            "R" | "C" | "L" | "V" | "I" if states_a_card => {
+                (device_letter(&device), TWO, value.clone(), None)
+            }
             "R" | "C" | "L" if kind.is_empty() => {
                 let key = device.to_ascii_lowercase();
                 let written = param(&key).unwrap_or_else(|| inferred_value(&value));
@@ -301,77 +317,72 @@ pub(super) fn parameters(text: &str) -> Vec<(String, String)> {
     pairs
 }
 
-/// A number as KiCad's fields write it (SI: `M` is mega, `µ` micro) as
-/// SPICE writes it (`Meg`, `u`); anything else stays as written.
+/// A number of a model parameter, which KiCad writes in the SI notation, as
+/// every SPICE reads it; anything else stays as written.
 pub(super) fn spice_number(text: &str) -> String {
     let text = text.trim().replace(['\u{B5}', '\u{3BC}'], "u");
-    let digits = text
-        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '+' | '-' | 'e' | 'E')))
-        .unwrap_or(text.len());
-    let (number, suffix) = text.split_at(digits);
-    if !number.is_empty() && number.chars().any(|c| c.is_ascii_digit()) && suffix == "M" {
-        format!("{number}Meg")
-    } else {
-        text
-    }
+    si_number(&text, "fpnumkKGT").unwrap_or(text)
 }
 
 /// A passive's value inferred from its Value field as KiCad infers it: a
-/// number with an optional SI multiplier and unit (`1UF`, `4k7`, `2.2 kΩ`),
-/// written as SPICE writes it; anything else is an expression.
+/// number (`1UF`, `4k7`, `2.2 kΩ`), written as every SPICE reads it; anything
+/// else is an expression.
 pub(super) fn inferred_value(value: &str) -> String {
     let text = value
         .trim()
         .replace(' ', "")
         .replace(['\u{B5}', '\u{3BC}'], "u");
-    let mantissa_end = text
-        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == ','))
-        .unwrap_or(text.len());
-    let (mantissa, rest) = text.split_at(mantissa_end);
-    if mantissa.is_empty() || !mantissa.chars().any(|c| c.is_ascii_digit()) {
-        return braced(value);
-    }
-    let mantissa = if mantissa.contains('.') {
-        mantissa.replace(',', "")
+    let text = if text.contains('.') {
+        text.replace(',', "")
     } else {
-        mantissa.replace(',', ".")
+        text.replace(',', ".")
     };
-    let (multiplier, rest) = if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("meg") {
+    si_number(&text, "fFpPnNuUmkKgGtT").unwrap_or_else(|| braced(value))
+}
+
+/// A number in KiCad's notation: a multiplier, one of `multipliers` or `M`,
+/// which is mega, and a unit after it. Digits after the multiplier, or after
+/// an `R` where one would stand, are the decimals (`4k7`, `4R7`). Written
+/// with no unit, and with `Meg` for `M`, so that every SPICE reads one number
+/// from it.
+fn si_number(text: &str, multipliers: &str) -> Option<String> {
+    let sign = usize::from(text.starts_with(['+', '-']));
+    let digits = number_length(&text[sign..]);
+    if digits == 0 {
+        return None;
+    }
+    let (number, rest) = text.split_at(sign + digits);
+    let decimals_follow = |rest: &str| rest[1..].starts_with(|c: char| c.is_ascii_digit());
+    let (multiplier, rest) = if rest
+        .get(..3)
+        .is_some_and(|word| word.eq_ignore_ascii_case("meg"))
+    {
         ("Meg", &rest[3..])
     } else {
         match rest.chars().next() {
             Some('M') => ("Meg", &rest[1..]),
-            Some(c) if "fFpPnNuUmkKgGtT".contains(c) => (&rest[..1], &rest[1..]),
+            Some('K') => ("k", &rest[1..]),
+            Some(letter) if multipliers.contains(letter) => rest.split_at(1),
+            Some('R' | 'r') if decimals_follow(rest) => ("", &rest[1..]),
             _ => ("", rest),
         }
     };
-    let is_unit = |text: &str| {
-        text.is_empty()
-            || text.eq_ignore_ascii_case("ohm")
-            || matches!(
-                text,
-                "F" | "f" | "H" | "h" | "R" | "r" | "V" | "v" | "A" | "a"
-            )
-            || text == "\u{3A9}"
-            || text == "\u{2126}"
-    };
-    // `4k7`: digits after the multiplier are the fraction.
-    let fraction_end = rest
+    let decimals_end = rest
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(rest.len());
-    let (fraction, unit) = rest.split_at(fraction_end);
-    if !is_unit(unit) {
-        return braced(value);
-    }
-    let multiplier = match multiplier {
-        "K" => "k",
-        other => other,
-    };
-    if fraction.is_empty() || mantissa.contains('.') {
-        format!("{mantissa}{multiplier}")
-    } else {
-        format!("{mantissa}.{fraction}{multiplier}")
-    }
+    let (decimals, unit) = rest.split_at(decimals_end);
+    let is_unit = unit.is_empty()
+        || ["ohm", "hz", "f", "h", "r", "v", "a", "s", "m"]
+            .iter()
+            .any(|known| unit.eq_ignore_ascii_case(known))
+        || matches!(unit, "\u{3A9}" | "\u{2126}");
+    is_unit.then(|| {
+        if decimals.is_empty() || number.contains(['.', 'e', 'E']) {
+            format!("{number}{multiplier}")
+        } else {
+            format!("{number}.{decimals}{multiplier}")
+        }
+    })
 }
 
 /// Whether a source's Value field starts with a SPICE waveform, as an older
