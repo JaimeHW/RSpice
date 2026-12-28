@@ -4,8 +4,8 @@
 use crate::workbench::{RSpiceApp, features};
 use egui::os::OperatingSystem;
 use rspice_app_code::workbench::code::SourceFeature;
-use rspice_app_code::workbench::documents::netlist_document::open_run_deck_snapshot_in;
-use rspice_app_code::workbench::surfaces::netlist::fixtures::seal_manual_run;
+use rspice_app_code::workbench::documents::netlist_document::show_manual_run_input_in;
+use rspice_app_code::workbench::surfaces::netlist::fixtures::{keep_deck_run, seal_manual_run};
 use rspice_app_code::workbench::surfaces::netlist::source_menu::SourceMenuLookup;
 use rspice_app_code::workbench::surfaces::netlist::{prepare_workspace, show_prepared};
 use rspice_app_state::state::command_catalog::CommandPlatform;
@@ -63,13 +63,13 @@ fn deck_page(page: DeckPage, project_open: bool) -> RSpiceApp {
         app.state.seed_test_deck(DECK.to_owned());
     }
     if matches!(page, DeckPage::RunSnapshot) {
-        app.state.runs.manual_run.last_run_buffer = Some(DECK.into());
-        app.state.runs.manual_run.last_run_id = Some(7);
+        keep_deck_run(&app.state.code.netlist, &mut app.state.runs, 7, DECK);
         seal_manual_run(&mut app.state.model, 7, 0xAB, 4);
-        assert!(open_run_deck_snapshot_in(
+        assert!(show_manual_run_input_in(
             &mut app.state.model,
             &mut app.state.code.netlist,
             &app.state.runs,
+            7
         ));
     }
     app

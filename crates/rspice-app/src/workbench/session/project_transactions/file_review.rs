@@ -412,6 +412,7 @@ impl AppState {
                     &mut self.model,
                     &mut code.netlist,
                     &mut code.netlist_open_documents,
+                    &mut self.runs,
                     *id,
                     messages,
                 );

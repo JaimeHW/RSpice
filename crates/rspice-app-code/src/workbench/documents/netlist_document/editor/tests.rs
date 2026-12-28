@@ -1263,13 +1263,19 @@ fn editor_commit_rejects_generated_artifact_mutation() {
         "generated\n.op\n.end\n"
     );
     assert_eq!(harness.state.netlist.revision, 4);
-    assert!(harness.runs.manual_run.edited_lines.is_empty());
+    assert!(harness.runs.manual_run.newest().is_none());
 }
 
 #[test]
 fn editor_commit_edits_the_open_deck_and_keeps_its_file() {
     let mut harness = harness();
     open_deck(&mut harness, "C:/p/amp.cir", "deck\n.op\n.end\n");
+    crate::workbench::surfaces::netlist::fixtures::keep_deck_run(
+        &harness.state.netlist,
+        &mut harness.runs,
+        3,
+        "deck\n.op\n.end\n",
+    );
     harness.state.netlist.revision = 9;
 
     harness
@@ -1303,7 +1309,8 @@ fn editor_commit_edits_the_open_deck_and_keeps_its_file() {
     );
     assert_eq!(harness.state.netlist.revision, 10);
     assert_eq!(harness.state.netlist.last_edit_time, 7.25);
-    assert!(harness.runs.manual_run.edited_lines.contains(&1));
+    let last = harness.runs.manual_run.of_run(3).expect("the run is kept");
+    assert!(last.edited_lines.contains(&1));
 }
 
 /// An edit made over one document is not the next one's: when the deck's
@@ -1339,7 +1346,7 @@ fn editor_commit_over_a_document_no_longer_in_front_is_dropped() {
     assert_eq!(deck.root.text, "deck\n.op\n.end\n");
     assert!(!deck.root.dirty);
     assert_eq!(harness.state.netlist.revision, 9);
-    assert!(harness.runs.manual_run.edited_lines.is_empty());
+    assert!(harness.runs.manual_run.newest().is_none());
 }
 
 /// A deck is drawn at the size the source editors are set to.

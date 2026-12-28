@@ -45,24 +45,26 @@ fn frozen_from(app: &mut RSpiceApp) -> FrozenRun {
 fn a_campaigns_frozen_host_leaves_the_live_results_and_runs_untouched() {
     let mut app = RSpiceApp::test_instance();
     let live_source = app.state.results.analysis.fft_state.selected_source.clone();
-    let live_marks = app.state.runs.manual_run.edited_lines.clone();
     let mut frozen = frozen_from(&mut app);
 
     frozen.apply_run_event(RunEvent::FftSourceChosen {
         source: "V(out)".to_owned(),
     });
-    frozen.runs_mut().manual_run.edited_lines.insert(usize::MAX);
+    frozen.runs_mut().manual_run.keep(
+        rspice_app_state::state::DeckId::new(),
+        rspice_app_runs::simulation::manual_run::DeckRun::new(9, "deck\n.end\n"),
+    );
 
     assert_eq!(
         frozen.viewer_reading().fft_source.as_deref(),
         Some("V(out)")
     );
-    assert!(frozen.runs().manual_run.edited_lines.contains(&usize::MAX));
+    assert!(frozen.runs().manual_run.of_run(9).is_some());
     assert_eq!(
         app.state.results.analysis.fft_state.selected_source,
         live_source
     );
-    assert_eq!(app.state.runs.manual_run.edited_lines, live_marks);
+    assert!(app.state.runs.manual_run.newest().is_none());
 }
 
 /// What code shows reaches the run tier's host when the host is built, and

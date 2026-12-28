@@ -169,6 +169,7 @@ impl SourceState {
 pub fn manual_deck_in(netlist: &NetlistDocumentState) -> Option<ManualDeck<'_>> {
     let deck = netlist.run_deck()?;
     Some(ManualDeck {
+        id: deck.id,
         name: deck
             .root
             .path

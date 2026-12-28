@@ -6,6 +6,7 @@ use crate::workbench::RSpiceApp;
 use crate::workbench::app::veriloga_design_tests::{DESKTOP, themed_context};
 use crate::workbench::examples::hierarchy_reference;
 use rspice_app_code::workbench::documents::netlist_document::{self, CompareSide, NetlistTab};
+use rspice_app_code::workbench::surfaces::netlist::fixtures::keep_deck_run;
 use rspice_app_state::state::SimulationRunIntent;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::chrome::document_bar::{
@@ -443,8 +444,12 @@ fn closing_a_comparison_opened_over_an_include_returns_to_the_include() {
         state.workbench.messages(),
     )
     .expect("the deck's include opens");
-    state.runs.manual_run.last_run_buffer = Some("ran\nR1 1 0 1k\n.op\n.end\n".into());
-    state.runs.manual_run.last_run_id = Some(3);
+    keep_deck_run(
+        &state.code.netlist,
+        &mut state.runs,
+        3,
+        "ran\nR1 1 0 1k\n.op\n.end\n",
+    );
     application_frame(&mut app);
     assert_eq!(app.state.code.netlist.front.include(), Some(DECK_INCLUDE));
 
@@ -472,10 +477,11 @@ fn closing_a_comparison_opened_over_an_include_returns_to_the_include() {
     );
 
     let state = &mut app.state;
-    assert!(netlist_document::open_run_deck_snapshot_in(
+    assert!(netlist_document::show_manual_run_input_in(
         &mut state.model,
         &mut state.code.netlist,
-        &state.runs
+        &state.runs,
+        3
     ));
     application_frame(&mut app);
     let documents = netlist_documents(&app);
@@ -503,18 +509,17 @@ fn a_manual_run_input_keeps_its_runs_text_after_a_later_run() {
     const FIRST: &str = "first run\nV1 1 0 1\nR1 1 0 1k\n.op\n.end\n";
     const SECOND: &str = "second run\nV1 1 0 1\nR1 1 0 2k\n.op\n.end\n";
     let mut app = plan_and_deck_session();
-    app.state.runs.manual_run.last_run_buffer = Some(FIRST.into());
-    app.state.runs.manual_run.last_run_id = Some(1);
+    keep_deck_run(&app.state.code.netlist, &mut app.state.runs, 1, FIRST);
     let state = &mut app.state;
-    assert!(netlist_document::open_run_deck_snapshot_in(
+    assert!(netlist_document::show_manual_run_input_in(
         &mut state.model,
         &mut state.code.netlist,
-        &state.runs
+        &state.runs,
+        1
     ));
     application_frame(&mut app);
 
-    app.state.runs.manual_run.last_run_buffer = Some(SECOND.into());
-    app.state.runs.manual_run.last_run_id = Some(2);
+    keep_deck_run(&app.state.code.netlist, &mut app.state.runs, 2, SECOND);
     application_frame(&mut app);
     assert_eq!(app.state.model.simulation.source.netlist_content, FIRST);
 

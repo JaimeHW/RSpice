@@ -8,7 +8,7 @@
 
 // Through the parent rather than `crate::workbench`: the module's edge onto
 // `app_state` is being retired, and a submodule of it does not need its own.
-use super::{CompareSide, Model, NetlistDocumentState, NetlistTab};
+use super::{CompareSide, Model, NetlistDocumentState, NetlistTab, RunInFront};
 use crate::workbench::state::WorkbenchSession;
 use crate::workbench::{MessageCatalog, MessageId};
 use rspice_app_runs::workbench::slots::runs::RunsState;
@@ -263,7 +263,7 @@ fn disk_text(
     ))
 }
 
-/// The input run `run` read: the deck the last manual run read, or the one
+/// The input run `run` read: the text a deck's last run read, or the one
 /// point a run of one point read.
 fn run_input_text(
     model: &Model,
@@ -271,10 +271,8 @@ fn run_input_text(
     run: u64,
     messages: MessageCatalog,
 ) -> Result<String, String> {
-    if runs.manual_run.last_run_id == Some(run)
-        && let Some(buffer) = runs.manual_run.last_run_buffer.as_ref()
-    {
-        return Ok(buffer.as_str().to_owned());
+    if let Some(last) = runs.manual_run.of_run(run) {
+        return Ok(last.text.as_str().to_owned());
     }
     let deck = model
         .simulation
@@ -354,68 +352,40 @@ fn put_comparison_in_front(
     netlist.set_front(NetlistTab::Compare { left, right });
 }
 
-/// The run a reopenable deck snapshot belongs to.
-///
-/// Both halves are required: a run binding without its sealed text is a
-/// snapshot that cannot show a deck, and text without a run is a deck that
-/// cannot name what executed it. It reads the runs.
-pub fn run_deck_snapshot_run_id_in(runs: &RunsState) -> Option<u64> {
-    let run_id = runs.manual_run.last_run_id?;
-    runs.manual_run
-        .last_run_buffer
-        .as_ref()
-        .is_some_and(|buffer| !buffer.is_empty())
-        .then_some(run_id)
-}
-
-/// The synthetic filename the run snapshot is filed under. It is an
-/// identifier, not translated copy, and it names the run so two snapshots from
+/// The synthetic filename the run input in front is filed under. It is an
+/// identifier, not translated copy, and it names the run so two inputs of
 /// different runs can never be mistaken for one document.
-pub fn run_deck_snapshot_artifact_name_in(runs: &RunsState) -> String {
-    format!("run-{}.sp", runs.manual_run.last_run_id.unwrap_or_default())
+#[must_use]
+pub fn run_input_artifact_name(netlist: &NetlistDocumentState) -> String {
+    let run = netlist.open_run_input.map_or(0, |(run, _)| run);
+    format!("run-{run}.sp")
 }
 
-/// Open the deck a completed manual run consumed, pinned to that run.
-///
-/// The text is the sealed source the dispatch captured, not a re-derivation
-/// from the live editor, so what this shows is what the engine read. It
-/// writes the model and the netlist editor's state, and reads the runs that
-/// sealed the deck.
-pub fn open_run_deck_snapshot_in(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    runs: &RunsState,
-) -> bool {
-    if run_deck_snapshot_run_id_in(runs).is_none() {
-        return false;
-    }
-    netlist.manual_run_input = None;
-    netlist.executed_deck_view = None;
-    project_run_snapshot_in(model, netlist, runs);
-    true
-}
-
-/// Bring the input tab of manual run `run` back to the front, with the text
-/// that run read though later runs have run since; the newest run's input
-/// opens when the tab holds none. It writes the model and the netlist
-/// editor's state, and reads the runs.
+/// Bring the input of manual run `run` to the front on its tab: the text the
+/// tab holds, which that run read though later runs have run since, else the
+/// text its deck's last run read. Whether either is held. The text is the
+/// sealed source the dispatch captured, not a re-derivation from the live
+/// editor, so what this shows is what the engine read. It writes the model
+/// and the netlist editor's state, and reads the runs.
 pub fn show_manual_run_input_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     runs: &RunsState,
     run: u64,
 ) -> bool {
-    if netlist
+    if !netlist
         .manual_run_input
         .as_ref()
         .is_some_and(|(held, _)| *held == run)
     {
-        netlist.executed_deck_view = None;
-        project_run_snapshot_in(model, netlist, runs);
-        return true;
+        let Some(last) = runs.manual_run.of_run(run) else {
+            return false;
+        };
+        netlist.manual_run_input = Some((run, last.text.clone()));
     }
-    run_deck_snapshot_run_id_in(runs) == Some(run)
-        && open_run_deck_snapshot_in(model, netlist, runs)
+    netlist.executed_deck_view = None;
+    project_run_snapshot_in(model, netlist);
+    true
 }
 
 /// Open the source one point of a completed run was actually handed.
@@ -432,11 +402,10 @@ pub fn show_manual_run_input_in(
 /// The deck is checked against its run's receipt here, once, and the verdict
 /// travels with the selection. Opening is the only moment the answer can
 /// change, because both of its inputs are sealed. It writes the model and the
-/// netlist editor's state, and reads the runs that sealed the deck.
+/// netlist editor's state.
 pub fn open_executed_deck_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
-    runs: &RunsState,
     run_id: u64,
     point: usize,
 ) -> bool {
@@ -458,7 +427,7 @@ pub fn open_executed_deck_in(
             verification,
         },
     );
-    project_run_snapshot_in(model, netlist, runs);
+    project_run_snapshot_in(model, netlist);
     true
 }
 
@@ -491,12 +460,11 @@ pub fn open_executed_deck_in(
 pub fn reveal_executed_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
-    runs: &RunsState,
     workbench: &mut WorkbenchSession,
     run_id: u64,
     point: usize,
 ) -> bool {
-    if !open_executed_deck_in(model, netlist, runs, run_id, point) {
+    if !open_executed_deck_in(model, netlist, run_id, point) {
         return false;
     }
     workbench.activate(crate::workbench::state::Workspace::Netlist);
@@ -504,20 +472,10 @@ pub fn reveal_executed_deck(
 }
 
 /// Projects whatever the run-snapshot document is currently bound to, over
-/// the model, the netlist editor's state and the runs that sealed the deck.
-fn project_run_snapshot_in(
-    model: &mut Model,
-    netlist: &mut NetlistDocumentState,
-    runs: &RunsState,
-) {
+/// the model and the netlist editor's state.
+fn project_run_snapshot_in(model: &mut Model, netlist: &mut NetlistDocumentState) {
     if !netlist.front.is_run_input() {
         netlist.run_input_return = netlist.front.clone();
-    }
-    // A manual run's input tab takes the newest manual run's text when it
-    // holds none, and keeps it while it stays open.
-    if netlist.executed_deck_view.is_none() && netlist.manual_run_input.is_none() {
-        netlist.manual_run_input =
-            run_deck_snapshot_run_id_in(runs).zip(runs.manual_run.last_run_buffer.clone());
     }
     let source = super::run_snapshot_source_in(model, netlist);
     let (run, point) = match netlist.executed_deck_view {
@@ -552,9 +510,9 @@ pub fn close_run_deck_snapshot(model: &mut Model, netlist: &mut NetlistDocumentS
     true
 }
 
-/// Compare the last manual run's input with the deck or generated netlist
-/// the input was opened over, else with the one in front. It writes the
-/// model and the netlist editor's state, and reads the runs.
+/// Compare the input of the run the tab in front belongs to with the deck or
+/// generated netlist the input was opened over, else with the deck in front.
+/// It writes the model and the netlist editor's state, and reads the runs.
 pub fn compare_run_deck_snapshot_in(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
@@ -568,11 +526,12 @@ pub fn compare_run_deck_snapshot_in(
         // would report every one of those as an edit.
         return Err(messages.text(MessageId::NetlistPointInputNotCompared));
     }
-    // The run whose input is in front, else the newest manual run.
-    let run_id = match &netlist.manual_run_input {
-        Some((run, _)) if netlist.front.is_run_input() => *run,
-        _ => run_deck_snapshot_run_id_in(runs)
-            .ok_or_else(|| messages.text(MessageId::NetlistNoRunToCompare))?,
+    let run_id = match super::run_in_front(netlist, runs) {
+        Some(RunInFront::Input(run)) => run,
+        Some(RunInFront::Deck(last)) => last.run,
+        Some(RunInFront::Running(_)) | None => {
+            return Err(messages.text(MessageId::NetlistNoRunToCompare));
+        }
     };
     // The deck or generated netlist the run input was opened over, else the
     // one in front.

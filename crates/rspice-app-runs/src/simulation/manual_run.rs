@@ -1,31 +1,102 @@
-//! The handoff between a manual-deck run and the deck it ran.
+//! The handoff between the runs of decks and the decks they ran.
 //!
-//! The run controller captures the editor buffer when a manual-deck run
-//! starts, and promotes it to the baseline when that run completes. The
-//! netlist editor reads the baseline to mark the lines edited since, and the
-//! run-snapshot document shows it.
+//! The run controller captures a deck's text when its run starts, and keeps
+//! it as the last run of that deck when the run completes. The netlist
+//! editor reads it to mark the deck's lines edited since, and the run-input
+//! document shows it. Each deck has its own: what one deck ran says nothing
+//! of another.
 //!
 //! Runtime state only: none of it is persisted. A project change resets it
 //! together with the editor.
 
 use std::collections::{HashMap, HashSet};
 
-/// The deck a manual-deck run was started from, and the baseline the last
-/// completed one left.
+use crate::state::{DeckId, RevisedText};
+
+/// The deck run under way, and the last completed run of each deck.
 #[derive(Debug, Clone, Default)]
 pub struct ManualRunHandoff {
-    /// Zero-based lines edited since the last completed manual-deck run.
+    /// The run of a deck that has started and not ended.
+    pub pending: Option<PendingDeckRun>,
+    last: HashMap<DeckId, DeckRun>,
+}
+
+/// A deck's run under way.
+#[derive(Debug, Clone)]
+pub struct PendingDeckRun {
+    pub deck: DeckId,
+    /// The run's sequence.
+    pub run: u64,
+    /// The deck's text as the run reads it.
+    pub text: RevisedText,
+}
+
+/// What the last completed run of a deck left.
+#[derive(Debug, Clone)]
+pub struct DeckRun {
+    /// The run's sequence. This is the only deck-to-run binding: the run's
+    /// label, deck digest and revision are read back off that run's own
+    /// receipt rather than copied here.
+    pub run: u64,
+    /// The deck's text as the run read it.
+    pub text: RevisedText,
+    /// Zero-based lines of the deck edited since.
     pub edited_lines: HashSet<usize>,
-    /// Exact editor buffer from the last successful manual-deck run.
-    pub last_run_buffer: Option<crate::state::RevisedText>,
-    /// Numeric `.param` values captured from `last_run_buffer`.
-    pub(crate) last_run_params: HashMap<String, f64>,
-    /// Editor buffer captured when the current manual-deck run started.
-    pub pending_run_buffer: Option<crate::state::RevisedText>,
-    /// Run id associated with `pending_run_buffer`.
-    pub pending_manual_run_id: Option<u64>,
-    /// Run sequence the manual-run baseline was sealed with. This is the only
-    /// deck-to-run binding: the run's label, deck digest and revision are read
-    /// back off that run's own receipt rather than copied here.
-    pub last_run_id: Option<u64>,
+}
+
+impl DeckRun {
+    /// The run of sequence `run`, which read `text`, with nothing of its deck
+    /// edited since.
+    #[must_use]
+    pub fn new(run: u64, text: impl Into<RevisedText>) -> Self {
+        Self {
+            run,
+            text: text.into(),
+            edited_lines: HashSet::new(),
+        }
+    }
+}
+
+impl ManualRunHandoff {
+    /// Keep `run` as the last run of `deck`, in place of the one before.
+    pub fn keep(&mut self, deck: DeckId, run: DeckRun) {
+        self.last.insert(deck, run);
+    }
+
+    /// The last completed run of `deck`; `None` for a deck that has not run.
+    #[must_use]
+    pub fn last_of(&self, deck: DeckId) -> Option<&DeckRun> {
+        self.last.get(&deck)
+    }
+
+    pub fn last_of_mut(&mut self, deck: DeckId) -> Option<&mut DeckRun> {
+        self.last.get_mut(&deck)
+    }
+
+    /// The sequence of the run of `deck` under way.
+    #[must_use]
+    pub fn running(&self, deck: DeckId) -> Option<u64> {
+        self.pending
+            .as_ref()
+            .filter(|pending| pending.deck == deck)
+            .map(|pending| pending.run)
+    }
+
+    /// The last run of a deck that has the sequence `run`.
+    #[must_use]
+    pub fn of_run(&self, run: u64) -> Option<&DeckRun> {
+        self.last.values().find(|last| last.run == run)
+    }
+
+    /// The newest completed run of any deck.
+    #[must_use]
+    pub fn newest(&self) -> Option<&DeckRun> {
+        self.last.values().max_by_key(|last| last.run)
+    }
+
+    /// Forget the runs of `deck`: it left the project.
+    pub fn forget(&mut self, deck: DeckId) {
+        self.last.remove(&deck);
+        self.pending.take_if(|pending| pending.deck == deck);
+    }
 }

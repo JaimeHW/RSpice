@@ -151,10 +151,16 @@ fn seed_stale_design_execution_context(state: &mut AppState) {
         .runs
         .push(rspice_app_state::state::SimulationRun::new(1));
     state.model.simulation.view.active_run_idx = Some(0);
-    state.runs.manual_run.last_run_buffer = Some("last manual run\n.end\n".into());
-    state.runs.manual_run.pending_run_buffer = Some("pending manual run\n.end\n".into());
-    state.runs.manual_run.pending_manual_run_id = Some(1);
-    state.runs.manual_run.edited_lines.insert(3);
+    let deck = rspice_app_state::state::DeckId::new();
+    state.runs.manual_run.keep(
+        deck,
+        rspice_app_runs::simulation::manual_run::DeckRun::new(1, "last manual run\n.end\n"),
+    );
+    state.runs.manual_run.pending = Some(rspice_app_runs::simulation::manual_run::PendingDeckRun {
+        deck,
+        run: 2,
+        text: "pending manual run\n.end\n".into(),
+    });
     state.results.analysis.histogram_state.selected = Some("old measurement".to_owned());
 }
 
@@ -162,10 +168,8 @@ fn assert_design_execution_context_cleared(state: &AppState) {
     assert!(state.model.workspace.content.decks.is_empty());
     assert!(state.model.simulation.source.netlist_content.is_empty());
     assert!(!state.model.simulation.retained.has_results());
-    assert!(state.runs.manual_run.last_run_buffer.is_none());
-    assert!(state.runs.manual_run.pending_run_buffer.is_none());
-    assert!(state.runs.manual_run.pending_manual_run_id.is_none());
-    assert!(state.runs.manual_run.edited_lines.is_empty());
+    assert!(state.runs.manual_run.newest().is_none());
+    assert!(state.runs.manual_run.pending.is_none());
     assert_eq!(state.results.analysis.histogram_state.selected, None);
 }
 

@@ -14,6 +14,7 @@ use crate::product::ObjectRevision;
 use crate::state::netlist_diagnostics::Diagnostic;
 use crate::state::{NetlistDocumentId, NetlistValidationReceipt};
 use crate::workbench::code::tests::{SourceHarness, harness};
+use crate::workbench::surfaces::netlist::fixtures::keep_deck_run;
 
 const EDITED_INCLUDE: &str = ".param rmodel=2.2k\n";
 
@@ -373,12 +374,12 @@ fn run_deck_snapshot_comparison_reports_the_edits_made_since_the_run() {
         &mut harness.state.netlist,
         EDITED.to_owned()
     ));
-    harness.runs.manual_run.last_run_buffer = Some(RAN.into());
-    harness.runs.manual_run.last_run_id = Some(3);
-    assert!(open_run_deck_snapshot_in(
+    keep_deck_run(&harness.state.netlist, &mut harness.runs, 3, RAN);
+    assert!(show_manual_run_input_in(
         &mut harness.model,
         &mut harness.state.netlist,
-        &harness.runs
+        &harness.runs,
+        3
     ));
 
     compare_run_deck_snapshot_in(
@@ -406,25 +407,131 @@ fn run_deck_snapshot_comparison_reports_the_edits_made_since_the_run() {
     assert_eq!(harness.model.simulation.source.netlist_content, EDITED);
 }
 
+/// A tab belongs to its own deck's run and to no other's: a deck that has not
+/// run to none, whatever another deck ran, a run's input to the run it shows
+/// though its deck has run since, and the generated netlist to none.
 #[test]
-fn run_deck_snapshot_needs_both_the_run_and_its_deck() {
-    let mut harness = deck_state();
-    harness.runs.manual_run.last_run_buffer = Some("ran\n.end\n".into());
-    assert!(run_deck_snapshot_run_id_in(&harness.runs).is_none());
-    assert!(!open_run_deck_snapshot_in(
-        &mut harness.model,
-        &mut harness.state.netlist,
-        &harness.runs
-    ));
+fn a_tab_belongs_to_its_own_decks_run_alone() {
+    use crate::workbench::documents::deck_files::{OpenDeck, install_open_deck, show_deck};
+    use rspice_app_runs::simulation::manual_run::{DeckRun, PendingDeckRun};
 
-    harness.runs.manual_run.last_run_id = Some(9);
-    harness.runs.manual_run.last_run_buffer = None;
-    assert!(run_deck_snapshot_run_id_in(&harness.runs).is_none());
-    assert!(!open_run_deck_snapshot_in(
+    fn belongs(harness: &SourceHarness) -> Option<(&'static str, u64)> {
+        run_in_front(&harness.state.netlist, &harness.runs).map(|run| match run {
+            RunInFront::Running(run) => ("running", run),
+            RunInFront::Deck(last) => ("deck", last.run),
+            RunInFront::Input(run) => ("input", run),
+        })
+    }
+
+    let mut harness = deck_state();
+    let first = harness.state.netlist.decks.first().expect("a deck").id;
+    keep_deck_run(&harness.state.netlist, &mut harness.runs, 3, ROOT);
+    assert_eq!(belongs(&harness), Some(("deck", 3)));
+
+    let other = OpenDeck::in_memory("C:/p/other.cir", "other\nR1 out 0 1k\n.op\n.end\n");
+    let second = other.id;
+    install_open_deck(
         &mut harness.model,
         &mut harness.state.netlist,
-        &harness.runs
+        &mut harness.state.netlist_open_documents,
+        &mut harness.runs,
+        other,
+    );
+    assert_eq!(belongs(&harness), None, "the second deck has not run");
+
+    harness.runs.manual_run.pending = Some(PendingDeckRun {
+        deck: second,
+        run: 4,
+        text: "other\n.end\n".into(),
+    });
+    assert_eq!(belongs(&harness), Some(("running", 4)));
+    assert!(show_deck(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        first
     ));
+    assert_eq!(
+        belongs(&harness),
+        Some(("deck", 3)),
+        "a run of the second deck leaves the first with its own"
+    );
+
+    assert!(show_manual_run_input_in(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &harness.runs,
+        3
+    ));
+    harness.runs.manual_run.keep(first, DeckRun::new(5, ROOT));
+    assert_eq!(belongs(&harness), Some(("input", 3)));
+
+    assert!(show_deck(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        first
+    ));
+    assert_eq!(belongs(&harness), Some(("deck", 5)));
+    harness.runs.manual_run.forget(first);
+    assert_eq!(belongs(&harness), None);
+
+    harness.state.netlist.set_front(NetlistTab::Generated);
+    assert_eq!(belongs(&harness), None);
+}
+
+/// The lines marked are those of the deck in front against its own last run,
+/// though another deck was in front when it ran or edited since.
+#[test]
+fn the_marked_lines_are_the_front_decks_against_its_own_run() {
+    use crate::workbench::documents::deck_files::{OpenDeck, install_open_deck, show_deck};
+
+    const RAN: &str = "ran deck\nR1 out 0 1k\n.op\n.end\n";
+    const EDITED: &str = "ran deck\nR1 out 0 2k\n.op\n.end\n";
+    let mut harness = deck_state();
+    let first = harness.state.netlist.decks.first().expect("a deck").id;
+    assert!(edit_deck_file(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        EDITED.to_owned()
+    ));
+    let other = OpenDeck::in_memory("C:/p/other.cir", "other\nR9 a 0 7\n.op\n.end\n");
+    install_open_deck(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.state.netlist_open_documents,
+        &mut harness.runs,
+        other,
+    );
+    keep_deck_run(&harness.state.netlist, &mut harness.runs, 3, RAN);
+    let marked = |harness: &SourceHarness| {
+        harness
+            .runs
+            .manual_run
+            .last_of(first)
+            .map(|last| last.edited_lines.clone())
+    };
+
+    prepare(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.runs,
+    );
+    assert_eq!(
+        marked(&harness),
+        Some(HashSet::new()),
+        "the deck in front marks nothing of the other's run"
+    );
+
+    assert!(show_deck(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        first
+    ));
+    prepare(
+        &mut harness.model,
+        &mut harness.state.netlist,
+        &mut harness.runs,
+    );
+    assert_eq!(marked(&harness), Some(HashSet::from([1])));
 }
 
 /// The executed-deck viewer: read-only, per point, and never substituting.
@@ -460,7 +567,6 @@ fn an_executed_deck_opens_read_only_at_the_point_it_was_asked_for() {
     assert!(reveal_executed_deck(
         &mut harness.model,
         &mut harness.state.netlist,
-        &harness.runs,
         &mut harness.wb,
         4,
         1
@@ -503,7 +609,6 @@ fn an_executed_deck_opens_read_only_at_the_point_it_was_asked_for() {
     assert!(reveal_executed_deck(
         &mut harness.model,
         &mut harness.state.netlist,
-        &harness.runs,
         &mut harness.wb,
         4,
         40
@@ -514,7 +619,6 @@ fn an_executed_deck_opens_read_only_at_the_point_it_was_asked_for() {
         !reveal_executed_deck(
             &mut harness.model,
             &mut harness.state.netlist,
-            &harness.runs,
             &mut harness.wb,
             5,
             0
@@ -622,7 +726,6 @@ fn an_executed_deck_claims_verification_only_when_it_reproduces_the_sealed_diges
         reveal_executed_deck(
             &mut harness.model,
             &mut harness.state.netlist,
-            &harness.runs,
             &mut harness.wb,
             sequence,
             0

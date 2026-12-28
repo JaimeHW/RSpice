@@ -305,10 +305,10 @@ pub fn reopen(
     }
     match session.run_input {
         Some((run, Some(point))) => {
-            super::comparison::open_executed_deck_in(model, netlist, runs, run, point);
+            super::comparison::open_executed_deck_in(model, netlist, run, point);
         }
-        Some((_, None)) => {
-            super::comparison::open_run_deck_snapshot_in(model, netlist, runs);
+        Some((run, None)) => {
+            super::comparison::show_manual_run_input_in(model, netlist, runs, run);
         }
         None => {}
     }
@@ -438,7 +438,7 @@ fn bring_to_front(
         }
         NetlistTab::RunInput { run, point } => match point {
             Some(point) => {
-                super::comparison::open_executed_deck_in(model, netlist, runs, *run, *point);
+                super::comparison::open_executed_deck_in(model, netlist, *run, *point);
             }
             None => {
                 super::comparison::show_manual_run_input_in(model, netlist, runs, *run);

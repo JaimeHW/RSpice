@@ -184,8 +184,7 @@ fn native_check_and_run_resolve_nested_includes_off_the_frame_and_use_exact_edit
     assert_eq!(fs::read_to_string(nested).unwrap(), CHANGED);
     assert!(!app.state.external_work());
     assert!(
-        app.state.runs.manual_run.pending_run_buffer.is_some()
-            || app.state.runs.manual_run.last_run_buffer.is_some()
+        app.state.runs.manual_run.pending.is_some() || app.state.runs.manual_run.newest().is_some()
     );
 }
 

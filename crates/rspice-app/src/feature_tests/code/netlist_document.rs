@@ -4,8 +4,9 @@
 use crate::workbench::AppState;
 use rspice_app_code::workbench::documents::netlist_document::{
     NetlistRoot, active_netlist_source_is_editable_in, close_run_deck_snapshot,
-    open_run_deck_snapshot_in,
+    show_manual_run_input_in,
 };
+use rspice_app_code::workbench::surfaces::netlist::fixtures::keep_deck_run;
 
 /// The deck a run consumed is not the deck in the editor: opening the snapshot
 /// must project the sealed bytes, and the working source must survive intact.
@@ -16,13 +17,13 @@ fn run_deck_snapshot_projects_the_sealed_deck_and_leaves_the_working_deck_alone(
 
     let mut state = AppState::default();
     state.seed_test_deck(EDITED.to_owned());
-    state.runs.manual_run.last_run_buffer = Some(RAN.into());
-    state.runs.manual_run.last_run_id = Some(3);
+    keep_deck_run(&state.code.netlist, &mut state.runs, 3, RAN);
 
-    assert!(open_run_deck_snapshot_in(
+    assert!(show_manual_run_input_in(
         &mut state.model,
         &mut state.code.netlist,
-        &state.runs
+        &state.runs,
+        3
     ));
     assert_eq!(state.code.netlist.front.root_kind(), NetlistRoot::RunInput);
     assert_eq!(state.model.simulation.source.netlist_content, RAN);
@@ -78,8 +79,10 @@ fn a_sweep_points_executed_deck_stays_on_screen_on_the_next_frames() {
     const HOT: &str = "task deck\n.OPTIONS TEMP=125\nV1 out 0 1\nR1 out 0 1k\n.op\n.end\n";
 
     let mut app = open_project_app();
-    app.state.runs.manual_run.last_run_buffer = Some(MANUAL.into());
-    app.state.runs.manual_run.last_run_id = Some(3);
+    app.state.runs.manual_run.keep(
+        rspice_app_state::state::DeckId::new(),
+        rspice_app_runs::simulation::manual_run::DeckRun::new(3, MANUAL),
+    );
     let point = |label: &str, deck: &str| ExecutedDeckPoint::new(label, deck.into(), Vec::new());
     app.state
         .model
@@ -94,7 +97,6 @@ fn a_sweep_points_executed_deck_stays_on_screen_on_the_next_frames() {
     assert!(reveal_executed_deck(
         &mut state.model,
         &mut state.code.netlist,
-        &state.runs,
         &mut state.workbench,
         4,
         1

@@ -2696,12 +2696,13 @@ pub fn desktop_deck_of(
 }
 
 /// Remove from project: the project no longer lists the deck `id`, and its
-/// tabs close; its file stays where it is. A deck holding unsaved edits is
-/// not removed.
+/// tabs close and what it last ran is forgotten; its file stays where it is.
+/// A deck holding unsaved edits is not removed.
 pub fn remove_deck(
     model: &mut Model,
     netlist: &mut NetlistDocumentState,
     open_documents: &mut HashSet<WorkspaceDocumentId>,
+    runs: &mut RunsState,
     id: DeckId,
     messages: MessageCatalog,
 ) -> Result<String, String> {
@@ -2720,6 +2721,7 @@ pub fn remove_deck(
         ));
     }
     close_deck_tab(model, netlist, open_documents, id);
+    runs.manual_run.forget(id);
     let content = &mut *model.workspace.content;
     content.decks.retain(|deck| deck.id != id);
     content.decks_dirty = true;
@@ -4088,7 +4090,7 @@ pub fn install_open_deck(
     }
     hold_open_deck(netlist, deck);
     show_deck(model, netlist, id);
-    runs.manual_run.edited_lines.clear();
+    super::netlist_document::mark_changed_lines(model, netlist, runs);
 }
 
 /// Hold `deck` open beside the decks open, in the place of its tab: it is
@@ -4204,7 +4206,6 @@ pub fn show_include(
         model,
         netlist,
         open_documents,
-        runs,
         Some(id),
         root,
         &key,

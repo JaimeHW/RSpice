@@ -438,6 +438,7 @@ fn remove_from_project_leaves_the_file() {
             &mut state.model,
             &mut state.code.netlist,
             &mut state.code.netlist_open_documents,
+            &mut state.runs,
             id,
             state.workbench.messages(),
         ),
@@ -450,6 +451,7 @@ fn remove_from_project_leaves_the_file() {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
+        &mut state.runs,
         id,
         state.workbench.messages(),
     );

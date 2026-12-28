@@ -486,6 +486,7 @@ fn a_deck_removed_while_the_launch_reopens_the_decks_is_not_reported() {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
+        &mut state.runs,
         a,
         messages,
     )

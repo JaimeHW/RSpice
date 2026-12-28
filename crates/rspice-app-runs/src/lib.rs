@@ -59,7 +59,7 @@ pub mod simulation {
     pub mod kept_trials;
     #[cfg(test)]
     pub use rspice_simulation_contract::cost_probe;
-    pub(crate) mod manual_run;
+    pub mod manual_run;
     pub mod multi_run;
     #[cfg(test)]
     pub(crate) mod netlist_gen;

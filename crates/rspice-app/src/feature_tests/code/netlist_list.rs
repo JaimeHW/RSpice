@@ -137,6 +137,7 @@ fn the_generated_row_follows_what_the_project_holds_not_its_tabs() {
         &mut state.model,
         &mut state.code.netlist,
         &mut state.code.netlist_open_documents,
+        &mut state.runs,
         id,
         messages,
     )

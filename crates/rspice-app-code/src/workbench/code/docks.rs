@@ -128,6 +128,7 @@ fn remove_project_deck(cx: &mut Cx<'_, SourceFeature>, id: crate::state::DeckId)
         cx.model,
         &mut cx.state.netlist,
         &mut cx.state.netlist_open_documents,
+        cx.runs,
         id,
         messages,
     );

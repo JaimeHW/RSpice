@@ -1186,7 +1186,6 @@ fn open_deck_include(parts: &mut NetlistNavigator<'_>, requested: &str) -> Resul
 fn outline_heading(
     model: &Model,
     netlist: &NetlistDocumentState,
-    runs: &RunsState,
     messages: MessageCatalog,
 ) -> String {
     if let Some(include) = netlist.front.include() {
@@ -1208,13 +1207,12 @@ fn outline_heading(
             )
         });
     }
-    active_netlist_artifact_name(model, netlist, runs, messages)
+    active_netlist_artifact_name(model, netlist, messages)
 }
 
 pub(crate) fn active_netlist_artifact_name(
     model: &Model,
     netlist: &NetlistDocumentState,
-    runs: &RunsState,
     messages: crate::workbench::MessageCatalog,
 ) -> String {
     match netlist.front.root_kind() {
@@ -1236,7 +1234,7 @@ pub(crate) fn active_netlist_artifact_name(
         // A synthetic filename, like the comparison's above it: an
         // identifier, never translated copy.
         NetlistRoot::RunInput => {
-            crate::workbench::documents::netlist_document::run_deck_snapshot_artifact_name_in(runs)
+            crate::workbench::documents::netlist_document::run_input_artifact_name(netlist)
         }
     }
 }

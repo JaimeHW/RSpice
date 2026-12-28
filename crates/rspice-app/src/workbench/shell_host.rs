@@ -785,7 +785,6 @@ impl Host for RSpiceApp {
             Workspace::Netlist => code_title_cell(
                 &app.state.model,
                 &app.state.code.netlist,
-                &app.state.runs,
                 app.state.workbench.messages(),
             ),
         }

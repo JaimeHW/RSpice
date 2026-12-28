@@ -478,7 +478,7 @@ fn compare_deck_menu(cx: &mut Cx<'_, SourceFeature>, ui: &mut egui::Ui, layout: 
     // A deck the project keeps as text has no file; nor has any deck in
     // the browser, which keeps them all.
     let on_disk = !deck.is_stored() && cfg!(not(target_arch = "wasm32"));
-    let last_run = netlist_document::run_deck_snapshot_run_id_in(cx.runs);
+    let last_run = cx.runs.manual_run.last_of(id).map(|last| last.run);
     let generated = cx.model.netlist_artifacts.generated_document.is_some();
     let label = messages.text(MessageId::NetlistCompareMenu);
     let response = if layout.toolbar_labels {

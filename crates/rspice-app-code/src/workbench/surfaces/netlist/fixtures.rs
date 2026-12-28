@@ -91,3 +91,18 @@ pub fn seal_manual_run(
     .expect("fresh run accepts its receipt");
     model.simulation.retained.runs.push(run);
 }
+
+/// Keep run `run` as the last run of the deck opened first, which read
+/// `text`.
+pub fn keep_deck_run(
+    netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
+    runs: &mut rspice_app_runs::workbench::slots::runs::RunsState,
+    run: u64,
+    text: &str,
+) {
+    let deck = netlist.decks.first().expect("a deck is open").id;
+    runs.manual_run.keep(
+        deck,
+        rspice_app_runs::simulation::manual_run::DeckRun::new(run, text),
+    );
+}

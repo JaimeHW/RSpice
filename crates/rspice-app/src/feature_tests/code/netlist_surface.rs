@@ -3,7 +3,7 @@
 
 use crate::workbench::{RSpiceApp, features};
 use egui::vec2;
-use rspice_app_code::workbench::surfaces::netlist::fixtures::seal_manual_run;
+use rspice_app_code::workbench::surfaces::netlist::fixtures::{keep_deck_run, seal_manual_run};
 use rspice_app_code::workbench::surfaces::netlist::{
     RunStripPhase, reveal_in_netlist, run_strip_projection, show_prepared, step_netlist_problem,
 };
@@ -111,17 +111,17 @@ fn run_strip_band(
     let mut app = RSpiceApp::test_instance();
     app.state.workbench.workspace = rspice_app_state::workbench::workspace::Workspace::Netlist;
     app.state.seed_test_deck(DECK.to_owned());
-    app.state.runs.manual_run.last_run_buffer = Some(DECK.into());
-    app.state.runs.manual_run.last_run_id = Some(7);
+    keep_deck_run(&app.state.code.netlist, &mut app.state.runs, 7, DECK);
     seal_manual_run(&mut app.state.model, 7, 0xAB, 4);
     match phase {
         RunStripPhase::Current => {}
         RunStripPhase::Snapshot => {
             assert!(
-                rspice_app_code::workbench::documents::netlist_document::open_run_deck_snapshot_in(
+                rspice_app_code::workbench::documents::netlist_document::show_manual_run_input_in(
                     &mut app.state.model,
                     &mut app.state.code.netlist,
                     &app.state.runs,
+                    7
                 )
             );
         }
@@ -136,7 +136,12 @@ fn run_strip_band(
         }
         RunStripPhase::Running => {
             seal_manual_run(&mut app.state.model, 8, 0xCD, 5);
-            app.state.runs.manual_run.pending_manual_run_id = Some(8);
+            app.state.runs.manual_run.pending =
+                Some(rspice_app_runs::simulation::manual_run::PendingDeckRun {
+                    deck: app.state.code.netlist.decks.first().expect("a deck").id,
+                    run: 8,
+                    text: DECK.into(),
+                });
         }
     }
     assert_eq!(

@@ -92,6 +92,8 @@ pub trait RunHost: ViewerHost {
 /// reads the deck, a run or its check, not by naming it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ManualDeck<'a> {
+    /// The deck of the project it is.
+    pub id: crate::state::DeckId,
     pub name: &'a str,
     pub text: &'a crate::state::RevisedText,
     pub origin: DeckOrigin<'a>,
@@ -112,6 +114,7 @@ pub enum DeckOrigin<'a> {
 /// the text is shared with the deck it copies, not copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManualDeckCopy {
+    pub id: crate::state::DeckId,
     pub name: String,
     pub text: crate::state::RevisedText,
     pub origin: DeckOriginCopy,
@@ -134,6 +137,7 @@ impl ManualDeckCopy {
             |name| name.to_string_lossy().into_owned(),
         );
         Self {
+            id: crate::state::DeckId::new(),
             name,
             text: text.into(),
             origin: DeckOriginCopy::File(path),
@@ -145,6 +149,7 @@ impl ManualDeckCopy {
     #[must_use]
     pub fn of(deck: ManualDeck<'_>) -> Self {
         Self {
+            id: deck.id,
             name: deck.name.to_owned(),
             text: deck.text.clone(),
             editor_sources: Vec::new(),
@@ -159,6 +164,7 @@ impl ManualDeckCopy {
     #[must_use]
     pub fn deck(&self) -> ManualDeck<'_> {
         ManualDeck {
+            id: self.id,
             name: &self.name,
             text: &self.text,
             origin: match &self.origin {

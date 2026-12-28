@@ -624,7 +624,7 @@ fn tab_nodes(nodes: &[egui::accesskit::Node]) -> Vec<&egui::accesskit::Node> {
 #[cfg(not(target_arch = "wasm32"))]
 fn netlist_session_of_every_tab() -> RSpiceApp {
     use rspice_app_code::workbench::documents::netlist_document::{
-        NetlistRoot, open_netlist_dependency_from_root_in, open_run_deck_snapshot_in,
+        NetlistRoot, open_netlist_dependency_from_root_in, show_manual_run_input_in,
     };
     let mut app = RSpiceApp::test_instance();
     app.state = multi_document_netlist_state();
@@ -639,12 +639,17 @@ fn netlist_session_of_every_tab() -> RSpiceApp {
         state.workbench.messages(),
     )
     .expect("the deck's include opens");
-    state.runs.manual_run.last_run_buffer = Some("ran\nR1 1 0 1k\n.op\n.end\n".into());
-    state.runs.manual_run.last_run_id = Some(3);
-    assert!(open_run_deck_snapshot_in(
+    rspice_app_code::workbench::surfaces::netlist::fixtures::keep_deck_run(
+        &state.code.netlist,
+        &mut state.runs,
+        3,
+        "ran\nR1 1 0 1k\n.op\n.end\n",
+    );
+    assert!(show_manual_run_input_in(
         &mut state.model,
         &mut state.code.netlist,
-        &state.runs
+        &state.runs,
+        3
     ));
     app
 }

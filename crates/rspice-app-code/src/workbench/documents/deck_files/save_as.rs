@@ -668,7 +668,6 @@ impl Published {
         let id = next.id;
         netlist.decks.put(next);
         show_deck(model, netlist, id);
-        runs.manual_run.edited_lines.clear();
         netlist.next_revision(&model.simulation.source.netlist_content);
         model.invalidate_source_evidence();
         name

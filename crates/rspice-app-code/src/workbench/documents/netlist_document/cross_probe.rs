@@ -4,7 +4,7 @@
 
 use rspice_core::netlist::{DeckIndex, DeckLocation, DeckSymbolKind};
 
-use super::{Model, NetlistDocumentState, NetlistRoot};
+use super::{Model, NetlistDocumentState, NetlistRoot, RunInFront};
 use crate::state::{
     AnalysisResultSourceDomain, CellViewRef, NetlistDocument, NetlistSourceIndex, RevisedText,
     SimulationRun,
@@ -380,27 +380,17 @@ fn document_run<'a>(
                 })
                 .ok_or("the design has not been run")
         }
-        NetlistRoot::Deck => {
-            if runs.manual_run.pending_manual_run_id.is_some() {
-                return Err("the deck is still running");
-            }
-            let run = runs
-                .manual_run
-                .last_run_id
-                .ok_or("the deck has not been run")?;
-            kept(
-                retained.run_by_sequence(run),
+        NetlistRoot::Deck | NetlistRoot::RunInput => match super::run_in_front(netlist, runs) {
+            Some(RunInFront::Running(_)) => Err("the deck is still running"),
+            Some(RunInFront::Deck(last)) => kept(
+                retained.run_by_sequence(last.run),
                 "the deck's run is no longer kept",
-            )
-        }
-        NetlistRoot::RunInput => {
-            let run = netlist
-                .executed_deck_view
-                .map(|selection| selection.run_id)
-                .or(runs.manual_run.last_run_id)
-                .ok_or("the run is no longer kept")?;
-            kept(retained.run_by_sequence(run), "the run is no longer kept")
-        }
+            ),
+            Some(RunInFront::Input(run)) => {
+                kept(retained.run_by_sequence(run), "the run is no longer kept")
+            }
+            None => Err("the deck has not been run"),
+        },
         NetlistRoot::Comparison => Err("a comparison is not a run's input"),
     }
 }

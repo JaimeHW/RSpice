@@ -255,6 +255,7 @@ fn answer_missing(
             cx.model,
             &mut cx.state.netlist,
             &mut cx.state.netlist_open_documents,
+            cx.runs,
             missing.id,
             messages,
         ) {

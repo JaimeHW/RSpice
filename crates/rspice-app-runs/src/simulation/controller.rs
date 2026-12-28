@@ -22,6 +22,7 @@ use crate::simulation::RunHost;
 #[cfg(test)]
 use crate::simulation::config::NoiseSweepType;
 use crate::simulation::execution::TouchstoneExportPolicy;
+use crate::simulation::manual_run::{DeckRun, PendingDeckRun};
 use crate::simulation::multi_run::AnalysisSpec;
 #[cfg(test)]
 use crate::simulation::multi_run::FrequencySweep;
@@ -920,6 +921,7 @@ impl SimulationController {
             Some(cross_probe) => Some(cross_probe.source_reference.cell.clone()),
             None => manual_deck.as_ref().map(|deck| deck.name.clone()),
         };
+        let manual_deck_id = manual_deck.as_ref().map(|deck| deck.id);
         if dispatch.intent() == SimulationRunIntent::ManualDeck {
             model.simulation.source.manual_deck_path =
                 manual_deck.map(crate::simulation::ManualDeckCopy::findings_path);
@@ -1046,15 +1048,19 @@ impl SimulationController {
                         .collect(),
                 });
         }
-        if dispatch.intent() == SimulationRunIntent::ManualDeck {
+        if dispatch.intent() == SimulationRunIntent::ManualDeck
+            && let Some(deck) = manual_deck_id
+        {
             // The text the run read, shared with the deck it was prepared
             // from; copied from the snapshot only when none was kept.
-            let manual_source = manual_text.unwrap_or_else(|| {
+            let text = manual_text.unwrap_or_else(|| {
                 crate::state::RevisedText::from(dispatch.manual_source().unwrap_or_default())
             });
-            let manual_run = &mut state.runs_mut().manual_run;
-            manual_run.pending_manual_run_id = Some(run_id);
-            manual_run.pending_run_buffer = Some(manual_source);
+            state.runs_mut().manual_run.pending = Some(PendingDeckRun {
+                deck,
+                run: run_id,
+                text,
+            });
         }
 
         // How many of its tasks solve at once is settled as it starts: the
@@ -1184,9 +1190,7 @@ impl SimulationController {
         execution.planned_tasks.clear();
         execution.abort_request = None;
         execution.trigger_abort = false;
-        let manual_run = &mut state.runs_mut().manual_run;
-        manual_run.pending_manual_run_id = None;
-        manual_run.pending_run_buffer = None;
+        state.runs_mut().manual_run.pending = None;
         self.design_execution_epoch = state.model().design_execution_epoch;
     }
 
@@ -2529,30 +2533,26 @@ impl SimulationController {
         run_success: bool,
         completed_run_id: Option<u64>,
     ) {
-        let manual_run = &mut state.runs_mut().manual_run;
-        let pending_matches = manual_run.pending_manual_run_id.is_some()
-            && manual_run.pending_manual_run_id == completed_run_id;
-        if !pending_matches {
+        let Some(PendingDeckRun { deck, run, text }) = state
+            .runs_mut()
+            .manual_run
+            .pending
+            .take_if(|pending| Some(pending.run) == completed_run_id)
+        else {
+            return;
+        };
+        if !run_success {
             return;
         }
-
-        let pending_buffer = manual_run.pending_run_buffer.take();
-        manual_run.pending_manual_run_id = None;
-
-        if run_success && let Some(buffer) = pending_buffer {
-            let current_buffer = state.model().simulation.source.netlist_content.clone();
-            let param_values = Self::manual_deck_param_values(&buffer);
-            let manual_run = &mut state.runs_mut().manual_run;
-            manual_run.last_run_buffer = Some(buffer);
-            // The deck and the run it belongs to are sealed together; nothing
-            // downstream may pair a buffer with a run it did not execute.
-            manual_run.last_run_id = completed_run_id;
-            manual_run.last_run_params = param_values;
-            if let Some(baseline) = manual_run.last_run_buffer.as_deref() {
-                manual_run.edited_lines =
-                    Self::changed_lines_against_baseline(&current_buffer, baseline);
-            }
+        // The deck and the run it belongs to are sealed together; nothing
+        // downstream may pair a text with a run it did not execute.
+        let mut last = DeckRun::new(run, text);
+        // The marks of a deck that is not at hand are worked out as it comes
+        // to the front.
+        if let Some(current) = state.manual_deck().filter(|current| current.id == deck) {
+            last.edited_lines = Self::changed_lines_against_baseline(current.text, &last.text);
         }
+        state.runs_mut().manual_run.keep(deck, last);
     }
 
     /// The lines of `current` that differ from `baseline`, the deck a run
@@ -2599,97 +2599,6 @@ impl SimulationController {
             }
         }
         changed
-    }
-
-    fn manual_deck_param_values(buffer: &str) -> std::collections::HashMap<String, f64> {
-        let mut out = std::collections::HashMap::new();
-        for line in buffer.lines() {
-            let trimmed = line.trim_start();
-            let lower = trimmed.to_ascii_lowercase();
-            if !(lower.starts_with(".param") || lower.starts_with(".parameter")) {
-                continue;
-            }
-            let Some(after_cmd) = trimmed.find(char::is_whitespace) else {
-                continue;
-            };
-            for (name, raw) in Self::manual_deck_param_assignments(&trimmed[after_cmd..]) {
-                if raw.starts_with('{') {
-                    continue;
-                }
-                if let Ok(value) = crate::quantity::engineering::parse_engineering_value(raw) {
-                    out.insert(name.to_ascii_lowercase(), value);
-                }
-            }
-        }
-        out
-    }
-
-    fn manual_deck_param_assignments(line: &str) -> Vec<(String, &str)> {
-        let bytes = line.as_bytes();
-        let mut assignments = Vec::new();
-        let mut i = 0usize;
-
-        while i < bytes.len() {
-            while i < bytes.len() && (bytes[i] as char).is_whitespace() {
-                i += 1;
-            }
-            if i >= bytes.len() || bytes[i] == b';' || bytes[i] == b'$' {
-                break;
-            }
-
-            let name_start = i;
-            while i < bytes.len() {
-                let ch = bytes[i] as char;
-                if ch.is_whitespace() || ch == '=' {
-                    break;
-                }
-                i += 1;
-            }
-            if name_start == i {
-                break;
-            }
-            let name = line[name_start..i].to_string();
-
-            while i < bytes.len() && (bytes[i] as char).is_whitespace() {
-                i += 1;
-            }
-            if i >= bytes.len() || bytes[i] != b'=' {
-                break;
-            }
-            i += 1;
-            while i < bytes.len() && (bytes[i] as char).is_whitespace() {
-                i += 1;
-            }
-            if i >= bytes.len() {
-                break;
-            }
-
-            let value_start = i;
-            if bytes[i] == b'{' {
-                let mut depth = 0i32;
-                while i < bytes.len() {
-                    match bytes[i] {
-                        b'{' => depth += 1,
-                        b'}' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                i += 1;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
-                }
-            } else {
-                while i < bytes.len() && !(bytes[i] as char).is_whitespace() {
-                    i += 1;
-                }
-            }
-            assignments.push((name, line[value_start..i].trim()));
-        }
-
-        assignments
     }
 
     fn analysis_name(&self, config: &AnalysisConfig) -> &'static str {

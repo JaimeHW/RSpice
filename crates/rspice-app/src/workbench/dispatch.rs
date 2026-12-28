@@ -999,7 +999,6 @@ pub(crate) fn open_task_deck(
     if rspice_app_code::workbench::documents::netlist_document::reveal_executed_deck(
         &mut state.model,
         &mut state.code.netlist,
-        &state.runs,
         &mut state.workbench,
         sequence,
         point,

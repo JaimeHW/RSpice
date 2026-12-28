@@ -232,7 +232,7 @@ fn outline_title(parts: &NetlistNavigator<'_>) -> (String, Option<String>, Optio
         );
     }
     (
-        super::outline_heading(parts.model, parts.netlist, parts.runs, messages),
+        super::outline_heading(parts.model, parts.netlist, messages),
         None,
         None,
     )

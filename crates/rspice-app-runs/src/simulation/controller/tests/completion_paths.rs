@@ -1,6 +1,7 @@
 //! Controller completion-path tests for exports, retained results, and terminal run state.
 
 use super::*;
+use crate::simulation::manual_run::{DeckRun, PendingDeckRun};
 
 #[test]
 fn touchstone_auto_export_uses_export_workflow_io() {
@@ -969,57 +970,100 @@ fn simulate_run_set_does_not_run_manual_deck_source() {
     assert_eq!(total_analyses, 0);
 }
 
-#[test]
-fn successful_manual_deck_run_promotes_pending_baseline() {
-    let mut state = RunTestHost::default();
-    let mut controller = SimulationController::new();
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("deck\n.param r=1k cl = 2p expr={x}\n.op\n.end\n".to_string());
-    let run_id = state.model.simulation.start_run().id;
-    bind_test_run_running(&mut state, &mut controller, run_id);
-    state.runs.manual_run.pending_manual_run_id = Some(run_id);
-    state.runs.manual_run.pending_run_buffer =
-        Some("deck\n.param r=1k cl = 2p expr={x}\n.op\n.end\n".into());
-    state.runs.manual_run.edited_lines.insert(0);
-
-    controller.finish_simulation_batch(&mut state);
-
-    assert_eq!(
-        state.runs.manual_run.last_run_buffer.as_deref(),
-        Some("deck\n.param r=1k cl = 2p expr={x}\n.op\n.end\n")
-    );
-    assert!((state.runs.manual_run.last_run_params["r"] - 1e3).abs() < 1e-9);
-    assert!((state.runs.manual_run.last_run_params["cl"] - 2e-12).abs() < 1e-21);
-    assert!(!state.runs.manual_run.last_run_params.contains_key("expr"));
-    assert!(state.runs.manual_run.pending_manual_run_id.is_none());
-    assert!(state.runs.manual_run.pending_run_buffer.is_none());
-    assert!(state.runs.manual_run.edited_lines.is_empty());
+/// The deck `text` in front of `state`, with a run of `ran` under way: the
+/// deck and the run.
+fn deck_running(
+    state: &mut RunTestHost,
+    controller: &mut SimulationController,
+    text: &str,
+    ran: &str,
+) -> (crate::state::DeckId, u64) {
+    let front =
+        crate::simulation::ManualDeckCopy::new(std::path::PathBuf::from("deck.cir"), text.into());
+    let deck = front.id;
+    state.manual_deck = Some(front);
+    let run = state.model.simulation.start_run().id;
+    bind_test_run_running(state, controller, run);
+    state.runs.manual_run.pending = Some(PendingDeckRun {
+        deck,
+        run,
+        text: ran.into(),
+    });
+    (deck, run)
 }
 
 #[test]
-fn failed_manual_deck_run_keeps_previous_baseline() {
+fn a_deck_run_that_completes_is_kept_as_the_last_run_of_its_deck() {
+    const DECK: &str = "deck\n.param r=1k\n.op\n.end\n";
     let mut state = RunTestHost::default();
     let mut controller = SimulationController::new();
-    state.runs.manual_run.last_run_buffer = Some("old\n.op\n.end\n".into());
-    let run = state.model.simulation.start_run();
-    let run_id = run.id;
-    run.success = false;
-    bind_test_run_running(&mut state, &mut controller, run_id);
-    state.runs.manual_run.pending_manual_run_id = Some(run_id);
-    state.runs.manual_run.pending_run_buffer = Some("new\n.op\n.end\n".into());
+    let (deck, run) = deck_running(&mut state, &mut controller, DECK, DECK);
+
+    controller.finish_simulation_batch(&mut state);
+
+    let last = state.runs.manual_run.last_of(deck).expect("the deck ran");
+    assert_eq!((last.run, last.text.as_str()), (run, DECK));
+    assert!(last.edited_lines.is_empty());
+    assert!(state.runs.manual_run.pending.is_none());
+}
+
+/// A run of one deck leaves the last run of another as it was, and a deck
+/// that left the project keeps none, its run under way included.
+#[test]
+fn each_deck_keeps_its_own_last_run() {
+    let mut state = RunTestHost::default();
+    let mut controller = SimulationController::new();
+    let (first, ran) = deck_running(&mut state, &mut controller, "a\n.end\n", "a\n.end\n");
+    controller.finish_simulation_batch(&mut state);
+
+    let mut controller = SimulationController::new();
+    let (second, _) = deck_running(&mut state, &mut controller, "b\n.end\n", "b\n.end\n");
+    assert_eq!(state.runs.manual_run.running(first), None);
+    assert!(state.runs.manual_run.last_of(second).is_none());
+    controller.finish_simulation_batch(&mut state);
+
+    let kept = &state.runs.manual_run;
+    assert_eq!(kept.last_of(first).map(|last| last.run), Some(ran));
+    assert_eq!(
+        kept.last_of(second).map(|last| last.text.as_str()),
+        Some("b\n.end\n")
+    );
+
+    let mut controller = SimulationController::new();
+    let (third, _) = deck_running(&mut state, &mut controller, "c\n.end\n", "c\n.end\n");
+    state.runs.manual_run.forget(third);
+    controller.finish_simulation_batch(&mut state);
+    assert!(state.runs.manual_run.last_of(third).is_none());
+}
+
+#[test]
+fn a_deck_run_that_fails_leaves_the_decks_last_run_as_it_was() {
+    let mut state = RunTestHost::default();
+    let mut controller = SimulationController::new();
+    let (deck, run) = deck_running(&mut state, &mut controller, "new\n.end\n", "new\n.end\n");
+    state
+        .runs
+        .manual_run
+        .keep(deck, DeckRun::new(run + 40, "old\n.op\n.end\n"));
+    state
+        .model
+        .simulation
+        .retained
+        .run_by_sequence_mut(run)
+        .expect("the run is kept")
+        .success = false;
 
     controller.finish_simulation_batch(&mut state);
 
     assert_eq!(
-        state.runs.manual_run.last_run_buffer.as_deref(),
+        state
+            .runs
+            .manual_run
+            .last_of(deck)
+            .map(|last| last.text.as_str()),
         Some("old\n.op\n.end\n")
     );
-    assert!(state.runs.manual_run.pending_manual_run_id.is_none());
-    assert!(state.runs.manual_run.pending_run_buffer.is_none());
+    assert!(state.runs.manual_run.pending.is_none());
 }
 
 #[test]
@@ -1638,48 +1682,34 @@ fn a_manual_decks_live_preview_from_its_segment_is_every_column_in_name_order() 
 fn successful_manual_deck_run_preserves_post_launch_diff_pips() {
     let mut state = RunTestHost::default();
     let mut controller = SimulationController::new();
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("deck\n.op\nR1 out 0 2k\n.end\n".to_string());
-    let run_id = state.model.simulation.start_run().id;
-    bind_test_run_running(&mut state, &mut controller, run_id);
-    state.runs.manual_run.pending_manual_run_id = Some(run_id);
-    state.runs.manual_run.pending_run_buffer = Some("deck\n.op\nR1 out 0 1k\n.end\n".into());
+    const RAN: &str = "deck\n.op\nR1 out 0 1k\n.end\n";
+    let edited = "deck\n.op\nR1 out 0 2k\n.end\n";
+    let (deck, _) = deck_running(&mut state, &mut controller, edited, RAN);
 
     controller.finish_simulation_batch(&mut state);
 
-    assert_eq!(
-        state.runs.manual_run.last_run_buffer.as_deref(),
-        Some("deck\n.op\nR1 out 0 1k\n.end\n")
-    );
-    assert!(state.runs.manual_run.edited_lines.contains(&2));
-    assert_eq!(state.runs.manual_run.edited_lines.len(), 1);
+    let last = state.runs.manual_run.last_of(deck).expect("the deck ran");
+    assert_eq!(last.text.as_str(), RAN);
+    assert_eq!(last.edited_lines, std::collections::HashSet::from([2]));
 }
 
 #[test]
 fn a_line_inserted_while_the_deck_ran_marks_that_line_alone() {
     let mut state = RunTestHost::default();
     let mut controller = SimulationController::new();
-    state
-        .model
-        .simulation
-        .source
-        .netlist_content
-        .set("deck\n.op\nC1 out 0 1n\nR1 out 0 1k\nR2 out 0 2k\n.end\n".to_string());
-    let run_id = state.model.simulation.start_run().id;
-    bind_test_run_running(&mut state, &mut controller, run_id);
-    state.runs.manual_run.pending_manual_run_id = Some(run_id);
-    state.runs.manual_run.pending_run_buffer =
-        Some("deck\n.op\nR1 out 0 1k\nR2 out 0 2k\n.end\n".into());
+    let edited = "deck\n.op\nC1 out 0 1n\nR1 out 0 1k\nR2 out 0 2k\n.end\n";
+    let ran = "deck\n.op\nR1 out 0 1k\nR2 out 0 2k\n.end\n";
+    let (deck, _) = deck_running(&mut state, &mut controller, edited, ran);
 
     controller.finish_simulation_batch(&mut state);
 
     assert_eq!(
-        state.runs.manual_run.edited_lines,
-        std::collections::HashSet::from([2])
+        state
+            .runs
+            .manual_run
+            .last_of(deck)
+            .map(|last| &last.edited_lines),
+        Some(&std::collections::HashSet::from([2]))
     );
 }
 
@@ -1753,20 +1783,6 @@ fn a_wholesale_catalogue_replacement_cannot_reuse_an_inspection_key_it_did_not_e
          cached an answer against; the Bins & geometry page would go on stating the \
          previous project's model cards"
     );
-}
-
-/// A hand-written deck's `.param` values are read with the engineering notation
-/// parser, so a parameter authored with its unit (`tr=1ns`) reaches the
-/// controller with its value.
-#[test]
-fn manual_deck_parameters_authored_with_units_are_read() {
-    let values = SimulationController::manual_deck_param_values(
-        "deck\n.param tr=1ns vsupply=5V rload=1k\n.end\n",
-    );
-
-    assert_eq!(values.get("tr").copied(), Some(1e-9));
-    assert_eq!(values.get("vsupply").copied(), Some(5.0));
-    assert_eq!(values.get("rload").copied(), Some(1e3));
 }
 
 /// Sealing an aborted run is a new generation of the retained evidence.

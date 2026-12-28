@@ -245,7 +245,10 @@ pub fn show(
         .map(|problem| problem.mark.clone())
         .collect::<Vec<_>>();
     super::start_changed_lines(ui.ctx(), model, netlist, runs);
-    let edited_lines = &runs.manual_run.edited_lines;
+    let unmarked = std::collections::HashSet::new();
+    let edited_lines = super::marked_deck(netlist)
+        .and_then(|deck| runs.manual_run.last_of(deck))
+        .map_or(&unmarked, |last| &last.edited_lines);
     let net_marks = super::cross_probe::net_marks(model, netlist).to_vec();
     let cross_probe_line = (netlist.front.shows_generated())
         .then_some(netlist.cross_probe_line)
@@ -759,11 +762,13 @@ pub fn commit_edit(
     }
     netlist.last_edit_time = now;
     netlist.typed_revision = Some(netlist.revision);
-    if netlist.front.include().is_none() {
-        // The line typed on is marked at once; the diff that marks the rest
-        // is worked out away from the frame.
-        runs.manual_run.edited_lines.insert(cursor_line);
-        super::refresh_diff_pips_from_baseline_in(model, netlist, runs);
+    // The line typed on is marked at once; the diff that marks the rest is
+    // worked out away from the frame.
+    if let Some(last) =
+        super::marked_deck(netlist).and_then(|deck| runs.manual_run.last_of_mut(deck))
+    {
+        last.edited_lines.insert(cursor_line);
+        super::mark_changed_lines(model, netlist, runs);
     }
 }
 

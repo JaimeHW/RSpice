@@ -43,10 +43,11 @@ fn type_and_run(replay: &mut Replay, text: &str) {
 fn run_input(replay: &Replay) -> Option<String> {
     let manual = &replay.app.state.runs.manual_run;
     manual
-        .pending_run_buffer
-        .as_deref()
-        .or(manual.last_run_buffer.as_deref())
-        .map(str::to_owned)
+        .pending
+        .as_ref()
+        .map(|pending| &pending.text)
+        .or(manual.newest().map(|last| &last.text))
+        .map(|text| text.as_str().to_owned())
 }
 
 /// Whether a run was asked for, has started or has been kept.

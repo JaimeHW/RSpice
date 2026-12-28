@@ -485,7 +485,7 @@ pub fn activate_netlist_run_input(
 ) -> bool {
     match point {
         Some(point) => crate::workbench::documents::netlist_document::open_executed_deck_in(
-            model, netlist, runs, run, point,
+            model, netlist, run, point,
         ),
         None => crate::workbench::documents::netlist_document::show_manual_run_input_in(
             model, netlist, runs, run,

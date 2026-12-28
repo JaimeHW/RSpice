@@ -31,7 +31,7 @@ use crate::workbench::design_system::{
     Problem, WorkbenchIcon, empty_state, empty_state_with_actions, paint_problem_mark,
 };
 use crate::workbench::documents::netlist_document::{
-    ExecutedDeckVerification, NetlistDocumentState, NetlistRoot, cross_probe,
+    ExecutedDeckVerification, NetlistDocumentState, cross_probe,
 };
 use crate::workbench::framework::feature::Cx;
 use rspice_app_workbench::workbench::surfaces::memory_bands;
@@ -311,11 +311,12 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
     // The run's band states the run and reports what was clicked; routing
     // that click is this surface's transaction, not the painter's.
     match run_strip(ui, cx.model, &cx.state.netlist, cx.runs, cx.wb.messages()) {
-        Some(RunStripAction::OpenDeckSnapshot) => {
-            let opened = crate::workbench::documents::netlist_document::open_run_deck_snapshot_in(
+        Some(RunStripAction::OpenDeckSnapshot(run)) => {
+            let opened = crate::workbench::documents::netlist_document::show_manual_run_input_in(
                 cx.model,
                 &mut cx.state.netlist,
                 cx.runs,
+                run,
             );
             if !opened {
                 let text = cx.wb.messages().format(
@@ -341,7 +342,6 @@ pub fn show_prepared(ui: &mut Ui, cx: &mut Cx<'_, SourceFeature>) {
             let opened = crate::workbench::documents::netlist_document::open_executed_deck_in(
                 cx.model,
                 &mut cx.state.netlist,
-                cx.runs,
                 run_id,
                 point,
             );
@@ -579,42 +579,25 @@ pub fn run_strip_projection(
     runs: &rspice_app_runs::workbench::slots::runs::RunsState,
 ) -> Option<RunStripProjection> {
     use crate::workbench::documents::netlist_document::{
-        effective_active_document_in, working_deck_source_in,
+        RunInFront, run_in_front, working_deck_source_in,
     };
 
-    let active = effective_active_document_in(netlist);
-    let (run_id, phase) = if active == NetlistRoot::RunInput {
-        // Which run the snapshot belongs to is whichever binding put it there.
-        // `last_run_id` is the *manual baseline* binding, and an executed deck
-        // is opened from a run that never touched it — reading only that one
-        // left the header silent about exactly the runs this viewer was added
-        // for.
-        let run_id = match netlist.executed_deck_view {
-            Some(selection) => selection.run_id,
-            None => netlist.manual_run_input.as_ref().map(|(run, _)| *run)?,
-        };
-        (run_id, RunStripPhase::Snapshot)
-    } else {
-        if netlist.front.include().is_some()
-            || !matches!(active, NetlistRoot::Generated | NetlistRoot::Deck)
-        {
-            return None;
-        }
-        match runs.manual_run.pending_manual_run_id {
-            Some(running) => (running, RunStripPhase::Running),
-            None => {
-                let run_id = runs.manual_run.last_run_id?;
-                let baseline = runs.manual_run.last_run_buffer.as_ref()?;
-                let phase = if netlist
-                    .run_baseline_shown
-                    .same(working_deck_source_in(model, netlist), baseline)
-                {
-                    RunStripPhase::Current
-                } else {
-                    RunStripPhase::Edited
-                };
-                (run_id, phase)
-            }
+    if netlist.front.include().is_some() {
+        return None;
+    }
+    let (run_id, phase) = match run_in_front(netlist, runs)? {
+        RunInFront::Input(run) => (run, RunStripPhase::Snapshot),
+        RunInFront::Running(run) => (run, RunStripPhase::Running),
+        RunInFront::Deck(last) => {
+            let phase = if netlist
+                .run_baseline_shown
+                .same(working_deck_source_in(model, netlist), &last.text)
+            {
+                RunStripPhase::Current
+            } else {
+                RunStripPhase::Edited
+            };
+            (last.run, phase)
         }
     };
     // The manual-deck filter belongs to the *baseline* half of this strip: a
@@ -667,8 +650,8 @@ pub fn run_strip_projection(
             .map_or(0, |selection| selection.point),
         tasks,
         deck: netlist
-            .run_deck()
-            .filter(|_| running && active == NetlistRoot::Deck)
+            .front_deck()
+            .filter(|_| running)
             .map(|deck| deck.root.name()),
         activity: model.simulation.execution.phase.clone().filter(|_| running),
         verification,
@@ -678,7 +661,8 @@ pub fn run_strip_projection(
 /// What the user asked the strip for, for the surface to carry out.
 #[derive(Clone, Copy)]
 enum RunStripAction {
-    OpenDeckSnapshot,
+    /// Open the input of the run of this sequence.
+    OpenDeckSnapshot(u64),
     OpenInResults(u64),
     Compare,
     /// Open the exact source one dispatched task's engine read. The point
@@ -750,7 +734,7 @@ fn run_strip(
                     }
                     let deck = messages.text(MessageId::NetlistRunStripOpenDeck);
                     if band_button(ui, &deck, None).clicked() {
-                        action = Some(RunStripAction::OpenDeckSnapshot);
+                        action = Some(RunStripAction::OpenDeckSnapshot(projection.run_id));
                     }
                     if let Some(next) = task_deck_hop(&projection)
                         && let Some(hop) = task_deck_button(ui, &messages, &projection, next)
@@ -1165,7 +1149,7 @@ pub(crate) fn generated_standing(
 pub mod fixtures;
 #[cfg(test)]
 mod tests {
-    use super::fixtures::{retain_generated, seal_manual_run};
+    use super::fixtures::{keep_deck_run, retain_generated, seal_manual_run};
     use super::*;
     use crate::workbench::code::tests::{SourceHarness, harness};
     use crate::workbench::documents::netlist_document::NetlistTab;
@@ -1474,8 +1458,7 @@ mod tests {
     fn ran_owned_deck(deck: &str) -> SourceHarness {
         let mut harness = harness();
         open_test_deck(&mut harness, deck);
-        harness.runs.manual_run.last_run_buffer = Some(deck.into());
-        harness.runs.manual_run.last_run_id = Some(7);
+        keep_deck_run(&harness.state.netlist, &mut harness.runs, 7, deck);
         seal_manual_run(&mut harness.model, 7, 0xAB, 4);
         harness
     }
@@ -1539,7 +1522,12 @@ mod tests {
             .text
             .set("deck\nR1 out 0 2k\n.op\n.end\n".to_owned());
         seal_manual_run(&mut harness.model, 8, 0xCD, 5);
-        harness.runs.manual_run.pending_manual_run_id = Some(8);
+        harness.runs.manual_run.pending =
+            Some(rspice_app_runs::simulation::manual_run::PendingDeckRun {
+                deck: harness.state.netlist.decks.first().expect("a deck").id,
+                run: 8,
+                text: "deck\n.end\n".into(),
+            });
 
         let projection =
             run_strip_projection(&harness.model, &harness.state.netlist, &harness.runs)
@@ -1584,10 +1572,11 @@ mod tests {
     fn run_snapshot_document_owns_the_strip_as_its_immutable_header() {
         let mut harness = ran_owned_deck("deck\nR1 out 0 1k\n.op\n.end\n");
         assert!(
-            crate::workbench::documents::netlist_document::open_run_deck_snapshot_in(
+            crate::workbench::documents::netlist_document::show_manual_run_input_in(
                 &mut harness.model,
                 &mut harness.state.netlist,
-                &harness.runs
+                &harness.runs,
+                7
             )
         );
 
@@ -1660,7 +1649,6 @@ mod tests {
             crate::workbench::documents::netlist_document::open_executed_deck_in(
                 &mut harness.model,
                 &mut harness.state.netlist,
-                &harness.runs,
                 7,
                 0,
             ),
@@ -1685,7 +1673,6 @@ mod tests {
             crate::workbench::documents::netlist_document::open_executed_deck_in(
                 &mut harness.model,
                 &mut harness.state.netlist,
-                &harness.runs,
                 7,
                 1,
             )

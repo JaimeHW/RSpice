@@ -9,6 +9,7 @@ use egui::{Key, Modifiers};
 use crate::feature_tests::replay::{Replay, only};
 use rspice_app_code::workbench::code::commands::SourceCommand;
 use rspice_app_code::workbench::documents::netlist_document::editor_id_in;
+use rspice_app_code::workbench::surfaces::netlist::fixtures::keep_deck_run;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::command_registry::CommandAvailability;
 use rspice_app_workbench::workbench::text_editor::text_editor_commands::queue_caret_char_index;
@@ -26,11 +27,15 @@ const SOURCE: &str = "V1 in 0 PULSE(0 1 0 1n 1n 5u 10u)";
 fn deck_page_at(card: &str, word: &str) -> Replay {
     let mut replay = Replay::new();
     replay.frames(Vec::new());
+    open_the_deck_at(&mut replay, "rc.cir", card, word);
+    replay
+}
+
+/// Open a deck of `DECK`'s text from a file `name`, with the caret one
+/// character into `word` on the line `card`.
+fn open_the_deck_at(replay: &mut Replay, name: &str, card: &str, word: &str) {
     assert!(
-        replay
-            .app
-            .state
-            .open_test_deck(DECK.to_owned(), None, "rc.cir"),
+        replay.app.state.open_test_deck(DECK.to_owned(), None, name),
         "the deck opens"
     );
     replay.frames(Vec::new());
@@ -46,7 +51,6 @@ fn deck_page_at(card: &str, word: &str) -> Replay {
         replay.app.state.code.netlist.cursor_line,
         DECK[..line_start].matches('\n').count()
     );
-    replay
 }
 
 /// Run `DECK` as the deck page's last run, with the waveform `named` picks
@@ -83,7 +87,7 @@ fn run_the_deck(
         })
         .expect("the run keeps the waveform");
     let state = &mut replay.app.state;
-    state.runs.manual_run.last_run_id = Some(run.id);
+    keep_deck_run(&state.code.netlist, &mut state.runs, run.id, DECK);
     state.model.simulation.retained.runs.push(run);
     key
 }
@@ -160,4 +164,26 @@ fn plotting_a_device_after_a_run_puts_its_current_on_the_plot() {
 
     assert_eq!(replay.app.state.workbench.workspace, Workspace::Results);
     assert!(shown(&replay, &key), "I(V1) is on the plot");
+}
+
+/// A second deck that names the same node plots nothing of the first deck's
+/// run: it has not run.
+#[test]
+fn a_deck_that_has_not_run_plots_nothing_of_another_decks_run() {
+    let mut replay = deck_page_at(CARD, "out");
+    run_the_deck(&mut replay, |name| {
+        name.eq_ignore_ascii_case("out") || name.eq_ignore_ascii_case("V(out)")
+    });
+    let plot = SourceCommand::PlotNodeVoltage.key();
+    assert_eq!(
+        replay.app.command_availability(plot),
+        CommandAvailability::Available
+    );
+
+    open_the_deck_at(&mut replay, "other.cir", CARD, "out");
+
+    assert_eq!(
+        replay.app.command_availability(plot),
+        CommandAvailability::Disabled("the deck has not been run")
+    );
 }

@@ -73,9 +73,10 @@ fn deck_run_started(app: &RSpiceApp) -> bool {
 fn text_run(app: &RSpiceApp) -> Option<String> {
     let handoff = &app.state.runs.manual_run;
     handoff
-        .pending_run_buffer
+        .pending
         .as_ref()
-        .or(handoff.last_run_buffer.as_ref())
+        .map(|pending| &pending.text)
+        .or(handoff.newest().map(|last| &last.text))
         .map(|text| text.as_str().to_owned())
 }
 
