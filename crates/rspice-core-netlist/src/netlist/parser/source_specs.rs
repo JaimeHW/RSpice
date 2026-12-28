@@ -1200,6 +1200,64 @@ fn parse_am_spec(
     })
 }
 
+/// LTspice 26.1.1 reports the durations it substitutes for zero edges.
+/// Both take a tenth of the shorter positive plateau, before either edge
+/// has consumed any of the available off time.
+fn ltspice_zero_pulse_edges(
+    rise: &mut Option<Value>,
+    fall: &mut Option<Value>,
+    width: Option<Value>,
+    period: &mut Value,
+    pulse_count: &mut Value,
+) {
+    if *rise != Some(0.0) && *fall != Some(0.0) {
+        return;
+    }
+    let (tr, tf, pw) = (
+        rise.unwrap_or(0.0),
+        fall.unwrap_or(0.0),
+        width.unwrap_or(0.0),
+    );
+    if tr < 0.0 || tf < 0.0 || pw < 0.0 || *period < 0.0 {
+        return;
+    }
+    let occupied = tr + pw + tf;
+    if *period <= occupied {
+        if occupied == 0.0 {
+            // An all-zero timing list yields a single 10 ns + 10 ns
+            // triangle, even with an explicit repetition count.
+            *pulse_count = 1.0;
+        } else {
+            // LTspice leaves a small positive off time even when the
+            // authored period is exactly the occupied duration.
+            let extended = occupied * (1.0 + 2e-15);
+            if !extended.is_finite() {
+                return;
+            }
+            *period = extended;
+        }
+    }
+    let off = if period.is_nan() {
+        0.0
+    } else {
+        *period - pw - tr - tf
+    };
+    let edge = if off > 0.0 && pw > 0.0 {
+        0.1 * off.min(pw)
+    } else if off > 0.0 || pw > 0.0 {
+        0.1 * off.max(pw)
+    } else if tr + tf > 0.0 {
+        0.1 * (tr + tf)
+    } else {
+        10e-9
+    };
+    for duration in [rise, fall] {
+        if *duration == Some(0.0) {
+            *duration = Some(edge);
+        }
+    }
+}
+
 fn parse_pulse_spec(
     stream: &mut TokenStream,
     line_num: usize,
@@ -1236,8 +1294,8 @@ fn parse_pulse_spec(
         source_value_or_default(stream, line_num, params, "PULSE", "TD", has_paren, 0.0)?;
     // Keep omitted timing fields as NaN sentinels so the transient resolves
     // them against its own TSTEP and TSTOP (`SourceRules::default_for`).
-    let rise = source_optional_value(stream, line_num, params, "PULSE", "TR", has_paren)?;
-    let fall = source_optional_value(stream, line_num, params, "PULSE", "TF", has_paren)?;
+    let mut rise = source_optional_value(stream, line_num, params, "PULSE", "TR", has_paren)?;
+    let mut fall = source_optional_value(stream, line_num, params, "PULSE", "TF", has_paren)?;
     let width = source_optional_value(stream, line_num, params, "PULSE", "PW", has_paren)?;
     let width_defaults_to_zero = rise.is_some() && fall.is_some() && width.is_none();
     let mut period = source_optional_value(stream, line_num, params, "PULSE", "PER", has_paren)?
@@ -1250,8 +1308,7 @@ fn parse_pulse_spec(
         close_source_args(stream, line_num, "PULSE", has_paren)?;
     }
 
-    // Apply the card's own input profile before it leaves its source
-    // scope. Only fixed positive edges have a known duration at parse time.
+    // Apply the card's own input profile before it leaves its source scope.
     if matches!(params.source_profile, Some(Ltspice | Qspice))
         && let (Some(tr), Some(tf), Some(pw)) = (rise, fall, width)
         && tr > 0.0
@@ -1266,6 +1323,7 @@ fn parse_pulse_spec(
     }
     if params.source_profile == Some(Ltspice) {
         delay = delay.max(0.0);
+        ltspice_zero_pulse_edges(&mut rise, &mut fall, width, &mut period, &mut pulse_count);
         // LTspice always emits its first pulse, even for 0 < NP < 1.
         if pulse_count > 0.0 {
             pulse_count = pulse_count.max(1.0);

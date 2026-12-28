@@ -930,6 +930,53 @@ mod tests {
     }
 
     #[test]
+    fn ltspice_zero_pulse_edges_follow_the_authored_intervals() {
+        // The reference batch reports both limits independently of TSTEP.
+        let pulse = |fields: &str, option: &str| {
+            let deck = Netlist::parse(&format!(
+                "pulse edges\nV1 a 0 PULSE(0 1 1n {fields})\n.options {option}\n.end"
+            ))
+            .unwrap();
+            let flat = crate::netlist::flatten_netlist(&deck).unwrap();
+            let ElementKind::VoltageSource(SourceSpec::Pulse {
+                rise,
+                fall,
+                period,
+                pulse_count,
+                ..
+            }) = flat[0].kind
+            else {
+                panic!("expected PULSE");
+            };
+            (rise, fall, period, pulse_count)
+        };
+        let profile = "rspice_dialect=ltspice";
+        for (fields, rise_ns, fall_ns) in [
+            ("0 0 7n 10n", 0.3, 0.3),
+            ("0 0 3n 10n", 0.3, 0.3),
+            ("0 1n 7n 10n", 0.2, 1.0),
+            ("1n 0 0 10n", 1.0, 0.9),
+            ("0 1n 7n", 0.7, 1.0),
+            ("1n 0", 1.0, 0.1),
+            ("0 0", 10.0, 10.0),
+        ] {
+            let (rise, fall, _, _) = pulse(fields, profile);
+            assert!((rise * 1e9 - rise_ns).abs() < 1e-12, "{fields}: TR={rise}");
+            assert!((fall * 1e9 - fall_ns).abs() < 1e-12, "{fields}: TF={fall}");
+        }
+        let (rise, fall, period, _) = pulse("0 0 7n 5n", profile);
+        assert!(rise > 0.0 && rise < 2e-24 && fall == rise);
+        assert!(period > 7e-9 && period < 7.0000000000001e-9);
+        assert_eq!(pulse("0 0 0 0 3", profile), (10e-9, 10e-9, 0.0, 1.0));
+        assert_eq!(pulse("0", profile).0, 10e-9);
+        assert!(pulse("0", profile).1.is_nan());
+        for option in ["rspice_source=ltspice", "rspice_dialect=rspice"] {
+            let (rise, fall, _, _) = pulse("0 0 7n 10n", option);
+            assert_eq!((rise, fall), (0.0, 0.0));
+        }
+    }
+
+    #[test]
     fn mixed_sources_bind_constant_omitted_fields_including_deferred_cards() {
         let deck = "title\n.inc local.inc\n.param next=1\nX1 c 0 pulse_cell\n.end\n";
         let netlist = with_sources(
