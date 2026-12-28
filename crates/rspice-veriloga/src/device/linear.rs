@@ -88,12 +88,11 @@ impl VerilogADevice {
                 entry += 1;
             }
         }
-        if trace.lost
-            && complete
+        if complete
             && entry == count
-            && let Some(paths) = trace.cascades(cuts, terminals)
+            && let Some(products) = trace.resolve(cuts, terminals, count)
         {
-            return DirectProducts::Cascades(paths);
+            return products;
         }
         DirectProducts::Inputs(gains)
     }
@@ -110,11 +109,24 @@ struct ProductTrace {
 impl ProductTrace {
     /// Resolve only sums of independent linear paths ending at the matrix.
     /// The original zero-cut evaluation already includes every static term.
-    fn cascades(
+    fn resolve(
         &self,
         cuts: &[(Cut, f64)],
         terminals: Vec<(usize, Factor, f64)>,
-    ) -> Option<Vec<DirectCascade>> {
+        count: usize,
+    ) -> Option<DirectProducts> {
+        // A sum of independently scaled direct charges needs only one
+        // dot product per entry. Avoid probing each ddt against every
+        // other ddt. Leave ordinary filters on their compiled route.
+        if !self.lost
+            && !cuts
+                .iter()
+                .all(|(cut, _)| matches!(cut, Cut::Derivative(_)))
+        {
+            return None;
+        }
+        let mut charges = (!self.lost).then(|| vec![0.; count]);
+        let mut pairs = Vec::new();
         let mut paths = Vec::new();
         let mut pending = Vec::new();
         // Reused assignments can describe exponentially many paths. Stay
@@ -136,8 +148,25 @@ impl ProductTrace {
                         pending.push((right, sign * polarity));
                         pending.push((left, sign));
                     }
-                    Factor::Action { stage, gain, .. } if gain.is_finite() => {
+                    Factor::Action {
+                        stage,
+                        gain,
+                        segment,
+                    } if gain.is_finite() => {
                         if gain.is_zero() {
+                            continue;
+                        }
+                        if charges.is_some() {
+                            let source = self.stages[stage];
+                            let weight = segment.multiply_binary64(sign);
+                            if source.previous.is_some()
+                                || source.wide
+                                || !weight.is_normal()
+                                || !sites_by_slot.contains_key(&source.site)
+                            {
+                                return None;
+                            }
+                            pairs.push((source.input.binary64(), weight));
                             continue;
                         }
                         let mut sites = Vec::new();
@@ -159,8 +188,24 @@ impl ProductTrace {
                     _ => return None,
                 }
             }
+            if let Some(charges) = &mut charges
+                && !pairs.is_empty()
+            {
+                let value =
+                    rspice_veriloga_runtime::arithmetic::sum_products(pairs.iter().copied())
+                        .ok()?;
+                if !value.is_normal() {
+                    // A sweep may still resolve the coefficient at frequency.
+                    return None;
+                }
+                charges[entry] = value;
+                pairs.clear();
+            }
         }
-        (!paths.is_empty()).then_some(paths)
+        if let Some(charges) = charges {
+            return Some(DirectProducts::Charges(charges));
+        }
+        (!paths.is_empty()).then_some(DirectProducts::Cascades(paths))
     }
 }
 
@@ -168,7 +213,8 @@ impl ProductTrace {
 struct Stage {
     site: DirectSite,
     previous: Option<usize>,
-    input: Option<ScaledValue>,
+    input: ScaledValue,
+    wide: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -281,9 +327,9 @@ fn direct_product(
             PushVariable(i) => {
                 let value = slots.get(i).copied().flatten();
                 if let Some(Action { stage, .. }) = value
-                    && let Some(input) = stages[stage].input
+                    && stages[stage].wide
                 {
-                    emit(stages[stage].site, input);
+                    emit(stages[stage].site, stages[stage].input);
                 }
                 value
             }
@@ -356,19 +402,19 @@ fn direct_product(
                 stack.truncate(stack.len().saturating_sub(following));
                 let value = stack.pop();
                 stack.truncate(stack.len().saturating_sub(preceding));
-                let (previous, gain, input) = match value {
+                let (previous, gain, wide) = match value {
                     Some(Scalar(0.)) => {
                         stack.push(Slope(ScaledValue::new(0.), false));
                         continue;
                     }
                     Some(Slope(gain, wide)) if gain.is_finite() => {
-                        let input = (wide && !gain.is_zero()).then_some(gain);
-                        if let Some(value) = input {
-                            emit(site, value);
+                        let wide = wide && !gain.is_zero();
+                        if wide {
+                            emit(site, gain);
                         }
-                        (None, gain, input)
+                        (None, gain, wide)
                     }
-                    Some(Action { stage, gain, .. }) => (Some(stage), gain, None),
+                    Some(Action { stage, gain, .. }) => (Some(stage), gain, false),
                     _ => {
                         stack.clear();
                         continue;
@@ -378,7 +424,8 @@ fn direct_product(
                 stages.push(Stage {
                     site,
                     previous,
-                    input,
+                    input: gain,
+                    wide,
                 });
                 Some(Action {
                     stage,

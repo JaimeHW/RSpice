@@ -1247,12 +1247,13 @@ pub(crate) struct Run {
     /// mask a dynamic one even at the largest finite probe.
     pub(crate) probe_origin: ProbeOrigin,
     /// Some when the model has a separate physical seed for stacked gains.
-    /// Holds only proven products outside the ordinary exponent range.
+    /// Holds proven direct charge sums or products needing extra range.
     pub(crate) scalable_inputs: Option<DirectProducts>,
 }
 
 pub(crate) enum DirectProducts {
     Inputs(Vec<DirectInput>),
+    Charges(Vec<f64>),
     /// An unbranched path can leave the probe range between or after
     /// transfers, even when its total DC scale is one.
     Cascades(Vec<DirectCascade>),
@@ -1340,10 +1341,13 @@ impl SmallSignalDynamics {
     /// in one replay when all the slopes have the same sign. Require every
     /// input to scale exactly. Any lost bits, overflow or cancellation
     /// sends the row through the independent measurements below.
-    fn checked_charges(
-        base: &Run,
+    fn checked_charges<'a>(
+        base: &'a Run,
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
-    ) -> Result<Option<Vec<f64>>, VmError> {
+    ) -> Result<Option<std::borrow::Cow<'a, [f64]>>, VmError> {
+        if let Some(DirectProducts::Charges(charges)) = &base.scalable_inputs {
+            return Ok(Some(std::borrow::Cow::Borrowed(charges)));
+        }
         if !base.tape.parallel_charges
             || !matches!(base.probe_origin, ProbeOrigin::Zero)
             || !matches!(&base.scalable_inputs, Some(DirectProducts::Inputs(v)) if v.is_empty())
@@ -1366,7 +1370,7 @@ impl SmallSignalDynamics {
             .iter()
             .zip(&probe.tape.cuts)
             .all(|(&(site, x), &(other, y))| site == other && y == x * Self::WIDE);
-        Ok(exact.then_some(probe.entries))
+        Ok(exact.then_some(std::borrow::Cow::Owned(probe.entries)))
     }
 
     /// Extract the direct coefficient of s. A nested ddt cannot feed a
@@ -1655,6 +1659,7 @@ impl SmallSignalDynamics {
         };
         let products = match products {
             DirectProducts::Inputs(products) => products,
+            DirectProducts::Charges(_) => return Ok(Vec::new()),
             DirectProducts::Cascades(paths) => {
                 let mut inputs = Vec::new();
                 for path in paths {

@@ -1233,6 +1233,60 @@ fn other_driven_cuts_cannot_hide_a_canceled_feedthrough() {
 }
 
 #[test]
+fn direct_charge_sums_keep_each_output_weight_and_its_static_term() {
+    for (body, cap) in [
+        (
+            "x=ddt(V(p,q)*a); I(p,q)<+3*V(p,q)+x*b*c-ddt(V(p,q))*b*a;",
+            24.,
+        ),
+        ("I(p,q)<+3*V(p,q)+ddt(V(p,q))*a*b-ddt(V(p,q))*b*a;", 0.),
+        (
+            "I(p,q)<+3*V(p,q)+ddt(V(p,q))*a*h+ddt(V(p,q))*a*b-ddt(V(p,q))*h*a;",
+            6.,
+        ),
+    ] {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            "real x; parameter real a=2,b=3,c=5,h=1e25;",
+            body,
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.set_multiplicity(7.);
+        device.begin_analysis(1);
+        let bias = [0.25, -0.5];
+        let model = device.try_small_signal_model(&bias).unwrap();
+        let mut reactive = Admittance::new();
+        device
+            .try_stamp_reactive(&bias, |row, col, v| {
+                *reactive.entry((row, col)).or_default() += Complex64::new(0., v);
+            })
+            .unwrap();
+        assert_close(
+            body,
+            1. / TAU,
+            &reactive,
+            &branch_admittance(Complex64::new(0., 7. * cap)),
+            1e-12,
+        );
+        for omega in [0., 1., 2.] {
+            let mut ac = Admittance::new();
+            model
+                .stamp(omega / TAU, |r, c, re, im| {
+                    *ac.entry((r, c)).or_default() += Complex64::new(re, im);
+                })
+                .unwrap();
+            assert_close(
+                body,
+                omega / TAU,
+                &ac,
+                &branch_admittance(Complex64::new(21., omega * 7. * cap)),
+                1e-12,
+            );
+        }
+    }
+}
+
+#[test]
 fn opposing_charge_gains_retain_a_smaller_capacitance_in_both_apis() {
     let fixture = Fixture::two_terminal("I(a,b)<+1e18*ddt(V(a,b))+ddt(V(a,b))-1e18*ddt(V(a,b));");
     let mut c = Admittance::new();
