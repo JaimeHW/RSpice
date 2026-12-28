@@ -345,6 +345,7 @@ fn worker_result_round_trip() {
         branch_currents: HashMap::from([("V1".to_string(), -0.01)]),
         device_report: None,
         checks: Default::default(),
+        power: None,
     }));
     let dc_op = round_trip_result(dc_op);
     match dc_op {

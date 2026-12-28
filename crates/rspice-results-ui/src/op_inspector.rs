@@ -13,7 +13,7 @@ use egui::{
 };
 use rspice_results::engine_evidence::{DeviceOpEntry, DeviceOpReport};
 use rspice_results::operating_point::{
-    DcOpResult, OperatingPointDeviceDetailEvidence, OperatingPointValue,
+    DcOpResult, OperatingPointDeviceDetailEvidence, OperatingPointValue, PowerBalance,
     report::{
         OperatingPointReportFacts, RetainedDeviceDetail as RetainedDetail, device_param_unit,
         retained_detail_allows, signal_leaf,
@@ -869,7 +869,7 @@ impl OpPlan {
             node_shown,
             no_match,
             scope_note: reduced_scope_note(devices, detail),
-            summary: OpSummary::of(devices),
+            summary: OpSummary::of(dc, devices),
             compare: None,
             changed: None,
             row_total: dc.map_or(0, |dc| {
@@ -1203,26 +1203,24 @@ fn off_bias(family: &str, region: &str) -> bool {
 /// The quantity a device reports its conductive power under.
 const POWER_QUANTITY: &str = "power";
 
-/// What the details pane sums over every device: the power dissipated and
-/// who dissipates most, and the transistors outside their gain region.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct OpSummary {
-    /// The sum of every device's reported power.
-    pub dissipated: Option<f64>,
-    /// The device that dissipates most, and how much.
-    pub largest: Option<(String, f64)>,
-    /// Devices outside their family's gain region, with the region.
-    pub off_bias: Vec<(String, &'static str)>,
-    /// How many transistors report a region the summary judged.
-    pub biased: usize,
-    /// The gain regions the transistors in theirs report, once each, in the
-    /// order the devices first report them.
-    pub gain_regions: Vec<&'static str>,
+/// What a run states of the power of its parts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OpPower {
+    /// Every part's, summed.
+    Parts(PowerBalance),
+    /// No more than the devices of the report state: their sum, and the one
+    /// that dissipates most.
+    Devices {
+        dissipated: f64,
+        largest: (String, f64),
+    },
 }
 
-impl OpSummary {
-    pub fn of(devices: Option<&DeviceOpReport>) -> Self {
-        let entries = devices.map_or(&[][..], |report| report.entries.as_slice());
+impl OpPower {
+    fn of(dc: Option<&DcOpResult>, entries: &[DeviceOpEntry]) -> Option<Self> {
+        if let Some(power) = dc.and_then(|dc| dc.power.as_ref()) {
+            return Some(Self::Parts(power.clone()));
+        }
         let powers: Vec<(&str, f64)> = entries
             .iter()
             .filter_map(|entry| {
@@ -1233,12 +1231,79 @@ impl OpSummary {
             })
             .filter(|(_, value)| value.is_finite())
             .collect();
+        let (name, most) = powers
+            .iter()
+            .max_by(|left, right| left.1.total_cmp(&right.1))?;
+        Some(Self::Devices {
+            dissipated: powers.iter().map(|(_, value)| value).sum(),
+            largest: ((*name).to_owned(), *most),
+        })
+    }
+
+    /// The sums, each with its name, and which of them is the first to read.
+    fn rows(&self, significant_digits: usize) -> Vec<(&'static str, String, bool)> {
+        let watts = |power: f64| fmt_column_reading(power, "W", significant_digits);
+        let (dissipated, largest, delivered) = match self {
+            Self::Parts(power) => (
+                power.dissipated,
+                power.largest.as_ref(),
+                Some(power.delivered),
+            ),
+            Self::Devices {
+                dissipated,
+                largest,
+            } => (*dissipated, Some(largest), None),
+        };
+        let mut rows = vec![("Dissipated", watts(dissipated), true)];
+        if let Some((name, power)) = largest {
+            rows.push(("Largest", format!("{name} \u{b7} {}", watts(*power)), false));
+        }
+        if let Some(delivered) = delivered {
+            rows.push(("Delivered by sources", watts(delivered), false));
+        }
+        rows
+    }
+
+    /// What the sums leave out, if anything.
+    fn left_out(&self) -> Option<String> {
+        match self {
+            Self::Parts(power) => match power.uncounted {
+                0 => None,
+                1 => Some(
+                    "One part is not counted, because its power cannot be worked out.".to_owned(),
+                ),
+                parts => Some(format!(
+                    "{parts} parts are not counted, because their power cannot be worked out."
+                )),
+            },
+            Self::Devices { .. } => Some(
+                "Only the devices in the table are counted. This run does not keep the power of \
+                 its resistors and other parts; run the analysis again to count them."
+                    .to_owned(),
+            ),
+        }
+    }
+}
+
+/// What the details pane sums over the circuit: the power its parts
+/// dissipate, and the transistors outside their gain region.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct OpSummary {
+    pub power: Option<OpPower>,
+    /// Devices outside their family's gain region, with the region.
+    pub off_bias: Vec<(String, &'static str)>,
+    /// How many transistors report a region the summary judged.
+    pub biased: usize,
+    /// The gain regions the transistors in theirs report, once each, in the
+    /// order the devices first report them.
+    pub gain_regions: Vec<&'static str>,
+}
+
+impl OpSummary {
+    pub fn of(dc: Option<&DcOpResult>, devices: Option<&DeviceOpReport>) -> Self {
+        let entries = devices.map_or(&[][..], |report| report.entries.as_slice());
         Self {
-            dissipated: (!powers.is_empty()).then(|| powers.iter().map(|(_, value)| value).sum()),
-            largest: powers
-                .iter()
-                .max_by(|left, right| left.1.total_cmp(&right.1))
-                .map(|(name, value)| ((*name).to_owned(), *value)),
+            power: OpPower::of(dc, entries),
             off_bias: entries
                 .iter()
                 .filter_map(|entry| {
@@ -1291,8 +1356,8 @@ fn gain_region_words(biased: usize, regions: &[&str]) -> String {
     }
 }
 
-/// The details pane's sums: the power the devices dissipate and the largest
-/// share of it, the transistors outside their gain region, and, when the
+/// The details pane's sums: the power the parts dissipate and the largest
+/// share of it, beside what the sources deliver, the transistors outside their gain region, and, when the
 /// sheet compares, the baseline and how many rows moved.
 pub fn summary_panel(
     ui: &mut Ui,
@@ -1301,24 +1366,12 @@ pub fn summary_panel(
     significant_digits: usize,
 ) {
     let summary = &plan.summary;
-    if let Some(dissipated) = summary.dissipated {
+    if let Some(power) = &summary.power {
         section_header(ui, "Power", None);
-        let mut rows = vec![(
-            "Dissipated",
-            fmt_column_reading(dissipated, "W", significant_digits),
-            true,
-        )];
-        if let Some((name, power)) = &summary.largest {
-            rows.push((
-                "Largest",
-                format!(
-                    "{name} \u{b7} {}",
-                    fmt_column_reading(*power, "W", significant_digits)
-                ),
-                false,
-            ));
+        crate::presentation::stat_table(ui, &power.rows(significant_digits));
+        if let Some(note) = power.left_out() {
+            crate::presentation::panel_note(ui, &note);
         }
-        crate::presentation::stat_table(ui, &rows);
     }
     if summary.biased > 0 {
         section_header(ui, "Bias", None);

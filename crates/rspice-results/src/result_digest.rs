@@ -1999,6 +1999,16 @@ fn encode_dc_op(writer: &mut ResultDigestWriter, result: &DcOpResult) {
     encode_operating_point_values(writer, &result.node_voltages);
     encode_operating_point_values(writer, &result.branch_currents);
     encode_operating_point_values(writer, &result.power_dissipation);
+    if let Some(power) = &result.power {
+        writer.string("operating-point-power-v1");
+        writer.f64(power.dissipated);
+        writer.option(power.largest.as_ref(), |writer, (name, power)| {
+            writer.string(name);
+            writer.f64(*power);
+        });
+        writer.f64(power.delivered);
+        writer.sequence(power.uncounted);
+    }
 }
 
 fn encode_operating_point_values(writer: &mut ResultDigestWriter, values: &[OperatingPointValue]) {

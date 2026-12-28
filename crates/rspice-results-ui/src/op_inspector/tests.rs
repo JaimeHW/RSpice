@@ -1032,6 +1032,7 @@ fn kept_device_power_is_a_section_after_the_branch_currents() {
         node_voltages: vec![node("V(a)", 1.0)],
         branch_currents: vec![node("I(V1)", 1.0e-3)],
         power_dissipation: vec![power("P(M1)", 1.0e-4), power("P(R1)", 2.0e-4)],
+        power: None,
     };
     let plan = plan_of(Some(&dc), None);
     assert_eq!(
@@ -1647,12 +1648,43 @@ fn the_summary_flags_bias_and_adds_up_dissipation() {
     for (entry, power) in report.entries.iter_mut().zip([1.0e-3, 4.0e-3, 0.5e-3]) {
         entry.params.push(("power", power));
     }
-    let summary = OpSummary::of(Some(&report));
-    assert!((summary.dissipated.unwrap() - 5.5e-3).abs() < 1e-15);
+    let summary = OpSummary::of(None, Some(&report));
+    let name = report.entries[1].name.clone();
+    let devices = summary.power.expect("the devices state their power");
     assert_eq!(
-        summary.largest,
-        Some((report.entries[1].name.clone(), 4.0e-3))
+        devices.rows(4),
+        [
+            ("Dissipated", "5.500 mW".to_owned(), true),
+            ("Largest", format!("{name} \u{b7} 4.000 mW"), false),
+        ]
     );
+    let note = devices.left_out().expect("the resistors are not in it");
+    assert!(note.contains("run the analysis again"), "{note}");
+
+    // A run that states every part's power is read by that alone.
+    let every_part = |uncounted| {
+        let dc = DcOpResult {
+            power: Some(PowerBalance {
+                dissipated: 54.6e-3,
+                largest: Some(("R1".to_owned(), 35.4e-3)),
+                delivered: 54.6e-3,
+                uncounted,
+            }),
+            ..DcOpResult::default()
+        };
+        OpSummary::of(Some(&dc), Some(&report)).power.unwrap()
+    };
+    assert_eq!(
+        every_part(0).rows(4),
+        [
+            ("Dissipated", "54.60 mW".to_owned(), true),
+            ("Largest", "R1 \u{b7} 35.40 mW".to_owned(), false),
+            ("Delivered by sources", "54.60 mW".to_owned(), false),
+        ]
+    );
+    assert_eq!(every_part(0).left_out(), None);
+    let note = every_part(3).left_out().expect("three are missing");
+    assert!(note.starts_with("3 parts are not counted"), "{note}");
     assert_eq!(
         summary.off_bias,
         [(report.entries[1].name.clone(), "triode")]

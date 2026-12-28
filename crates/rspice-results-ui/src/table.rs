@@ -1499,6 +1499,7 @@ mod tests {
                 unit: "A".to_owned(),
             }],
             power_dissipation: Vec::new(),
+            power: None,
         });
 
         assert_eq!(operating_point_row_count(&analysis), 2);

@@ -929,6 +929,7 @@ fn operating_point_state() -> ResultsTestHost {
         node_voltages: vec![value("V(in)", 0.72), value("V(out)", 0.9125)],
         branch_currents: Vec::new(),
         power_dissipation: Vec::new(),
+        power: None,
     });
     state_with_analysis(analysis)
 }

@@ -925,6 +925,8 @@ pub(crate) enum WorkerSimulationResultTransport {
         #[serde(default, skip_serializing_if = "HashMap::is_empty")]
         node_units: HashMap<String, String>,
         branch_currents: HashMap<String, f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        power: Option<rspice_results::operating_point::PowerBalance>,
         device_report: Option<WorkerDeviceOpReport>,
         #[serde(default, skip_serializing_if = "WorkerChecks::is_empty")]
         checks: WorkerChecks,

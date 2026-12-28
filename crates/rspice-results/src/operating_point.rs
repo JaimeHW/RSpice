@@ -21,6 +21,41 @@ pub struct OperatingPointValue {
     pub unit: String,
 }
 
+/// The power of a circuit's parts at an operating point, in watts.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PowerBalance {
+    /// What the parts that turn power into heat take in together.
+    pub dissipated: f64,
+    /// The one of them that takes in most, and how much.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub largest: Option<(String, f64)>,
+    /// What the sources deliver together, less what any of them takes in.
+    pub delivered: f64,
+    /// How many parts are in neither sum, because their power cannot be
+    /// worked out.
+    #[serde(default)]
+    pub uncounted: usize,
+}
+
+impl PowerBalance {
+    /// Why the record cannot be an operating point's, if it cannot.
+    pub fn validate(&self) -> Result<(), String> {
+        let largest = self.largest.as_ref().map(|(_, power)| *power);
+        if [Some(self.dissipated), Some(self.delivered), largest]
+            .into_iter()
+            .flatten()
+            .any(|power| !power.is_finite())
+        {
+            return Err("the power of the parts is not finite".to_owned());
+        }
+        let named = |name: &str| !name.trim().is_empty() && !name.chars().any(char::is_control);
+        if self.largest.as_ref().is_some_and(|(name, _)| !named(name)) {
+            return Err("the part that dissipates most has no valid name".to_owned());
+        }
+        Ok(())
+    }
+}
+
 /// DC operating point results - node voltages and branch currents
 #[derive(Debug, Clone, Default)]
 pub struct DcOpResult {
@@ -30,6 +65,8 @@ pub struct DcOpResult {
     pub branch_currents: Vec<OperatingPointValue>,
     /// Power dissipation by device
     pub power_dissipation: Vec<OperatingPointValue>,
+    /// The power of every part, summed; `None` where the run states none.
+    pub power: Option<PowerBalance>,
 }
 
 macro_rules! op_evidence_enum {

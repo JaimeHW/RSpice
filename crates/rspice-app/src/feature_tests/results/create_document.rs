@@ -425,6 +425,7 @@ fn release_target_table_commits_from_typed_operating_point_without_waveforms() {
         }],
         branch_currents: Vec::new(),
         power_dissipation: Vec::new(),
+        power: None,
     });
     let mut run = SimulationRun::new(7);
     run.lifecycle = SimulationRunLifecycle::Completed;

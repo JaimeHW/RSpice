@@ -166,6 +166,8 @@ pub struct ProjectDcOpResult {
     pub branch_currents: Vec<ProjectOperatingPointValue>,
     #[serde(default)]
     pub power_dissipation: Vec<ProjectOperatingPointValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<rspice_results::operating_point::PowerBalance>,
 }
 
 impl ProjectDcOpResult {
@@ -186,6 +188,7 @@ impl ProjectDcOpResult {
                 .into_iter()
                 .map(ProjectOperatingPointValue::into_op_value)
                 .collect(),
+            power: self.power,
         }
     }
 
@@ -198,6 +201,11 @@ impl ProjectDcOpResult {
         }
         for (idx, value) in self.power_dissipation.iter().enumerate() {
             value.validate(&format!("{prefix}.power_dissipation[{idx}]"))?;
+        }
+        if let Some(power) = &self.power {
+            power
+                .validate()
+                .map_err(|error| format!("{prefix}.power: {error}"))?;
         }
         Ok(())
     }
@@ -221,6 +229,7 @@ impl From<&DcOpResult> for ProjectDcOpResult {
                 .iter()
                 .map(ProjectOperatingPointValue::from)
                 .collect(),
+            power: dc_op.power.clone(),
         }
     }
 }

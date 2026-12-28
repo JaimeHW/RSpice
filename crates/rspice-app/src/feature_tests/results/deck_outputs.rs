@@ -584,3 +584,35 @@ fn a_deck_prints_copies_and_exports_what_its_reader_plots() {
         .collect();
     assert_eq!(drawn, ["B"]);
 }
+
+/// 5 V drives a diode through 500 \u{3a9} and a divider of two 1 k\u{3a9} beside it.
+/// The card counts the resistors with the diode, 54.6 mW, names the 500 \u{3a9} as
+/// the largest, and says the source delivers as much.
+#[test]
+fn an_operating_points_power_counts_its_resistors() {
+    let root = unique_temp_dir("deck-power");
+    let deck = root.join("power.cir");
+    std::fs::write(
+        &deck,
+        "* power\nV1 IN 0 5\nR1 IN A 500\nD1 A 0 DX\nR2 IN B 1k\nR3 B 0 1k\n\
+         .model DX D(IS=1e-14 RS=10)\n.op\n.end\n",
+    )
+    .expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.app.state.results.results.session.viewer = ResultViewer::Op;
+    let tree = window.results();
+    let _ = std::fs::remove_dir_all(&root);
+    let said: Vec<&str> = tree
+        .nodes
+        .iter()
+        .flat_map(|(_, node)| [node.label(), node.value()])
+        .flatten()
+        .collect();
+    let times = |text: &str| said.iter().filter(|said| said.contains(text)).count();
+    // The largest is one row; what is dissipated and what is delivered are two that read alike.
+    let largest = times("R1 \u{b7} 35.38 mW");
+    assert!(largest > 0, "{said:?}");
+    assert_eq!(times("54.56 mW"), 2 * largest, "{said:?}");
+    assert_eq!(times("not counted"), 0, "{said:?}");
+}

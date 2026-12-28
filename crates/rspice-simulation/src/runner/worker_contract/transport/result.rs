@@ -17,6 +17,7 @@ impl WorkerSimulationResultTransport {
                 node_voltages,
                 node_units,
                 branch_currents,
+                power,
                 device_report,
                 checks,
             } => Self::DcOp {
@@ -33,6 +34,7 @@ impl WorkerSimulationResultTransport {
                 node_voltages,
                 node_units,
                 branch_currents,
+                power,
                 device_report,
             },
             WorkerSimulationResult::DcSweep {
@@ -289,6 +291,7 @@ impl WorkerSimulationResultTransport {
                 node_voltages,
                 node_units,
                 branch_currents,
+                power,
                 device_report,
                 checks,
             } => {
@@ -318,6 +321,7 @@ impl WorkerSimulationResultTransport {
                     node_voltages,
                     node_units,
                     branch_currents,
+                    power,
                     device_report,
                     checks,
                 })

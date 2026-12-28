@@ -315,6 +315,7 @@ pub(super) fn two_sheet_operating_point(second_sheet_active: bool) -> DesignTest
                 .collect(),
             branch_currents: Vec::new(),
             power_dissipation: Vec::new(),
+            power: None,
         }),
     );
     state.model.simulation.retained.runs.insert(0, run);
@@ -401,6 +402,7 @@ fn operating_point_run(instances: &[(String, &'static str)]) -> SimulationRun {
                 .collect(),
             branch_currents: Vec::new(),
             power_dissipation: Vec::new(),
+            power: None,
         }),
     );
     run

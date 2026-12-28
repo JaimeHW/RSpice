@@ -191,6 +191,7 @@ pub(super) fn hierarchy_sheet() -> AppState {
                 unit: "A".to_owned(),
             }],
             power_dissipation: Vec::new(),
+            power: None,
         }),
     );
     state.model.simulation.retained.runs.insert(0, run);

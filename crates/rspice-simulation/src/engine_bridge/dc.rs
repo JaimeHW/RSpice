@@ -1005,6 +1005,14 @@ fn convert_dc_result(
         ));
     }
     let mut result = DcOpResult {
+        power: core_result.power.as_ref().map(|power| {
+            rspice_results::operating_point::PowerBalance {
+                dissipated: power.dissipated,
+                largest: power.largest.clone(),
+                delivered: power.delivered,
+                uncounted: power.uncounted,
+            }
+        }),
         mna_node_names: core_result.node_names.iter().skip(1).cloned().collect(),
         mna_branch_names: core_result.branch_names.clone(),
         mna_solution: core_result

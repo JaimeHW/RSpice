@@ -723,6 +723,7 @@ fn project_file_round_trips_persisted_simulation_results() {
                 }],
                 branch_currents: Vec::new(),
                 power_dissipation: Vec::new(),
+                power: None,
             })
             .with_measurements(vec![rspice_core::MeasureResult::success("gain", 3.0)]),
     );

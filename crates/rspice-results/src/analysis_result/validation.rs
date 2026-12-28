@@ -161,6 +161,9 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
         let valid_text =
             |text: &str| !text.trim().is_empty() && !text.chars().any(char::is_control);
         if let Some(dc_op) = &self.dc_op {
+            if let Some(power) = &dc_op.power {
+                power.validate()?;
+            }
             for (group, values) in [
                 ("node voltage", dc_op.node_voltages.as_slice()),
                 ("branch current", dc_op.branch_currents.as_slice()),

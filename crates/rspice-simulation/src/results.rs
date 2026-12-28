@@ -465,6 +465,9 @@ pub struct DcOpResult {
     /// Branch currents
     pub branch_currents: HashMap<String, f64>,
 
+    /// The power of the circuit's parts at the point.
+    pub power: Option<rspice_results::operating_point::PowerBalance>,
+
     /// Per-device operating-point report from the engine (bias and
     /// small-signal parameters with regions, in netlist order) — the data
     /// behind the OP inspector.

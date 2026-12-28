@@ -1785,6 +1785,7 @@ pub mod tests {
                     unit: "A".to_owned(),
                 }],
                 power_dissipation: Vec::new(),
+                power: None,
             }),
         );
         state.model.simulation.retained.runs.insert(0, run);
@@ -2530,6 +2531,7 @@ pub mod tests {
                     unit: "A".to_owned(),
                 }],
                 power_dissipation: Vec::new(),
+                power: None,
             }),
         );
 

@@ -164,6 +164,7 @@ impl<Clock: Fn() -> f64> ResultConversion<Clock> {
                     node_voltages,
                     branch_currents,
                     power_dissipation: Vec::new(),
+                    power: dc_result.power,
                 };
                 let mut result =
                     AnalysisResult::new(1, analysis_type, label.to_string(), (self.now)())
