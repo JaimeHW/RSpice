@@ -3746,6 +3746,9 @@ impl Engine {
                     .to_owned(),
             ));
         };
+        // Deck options can add or remove internal lead nodes. Resolve
+        // authored probes in the same namespace as the sensitivity solve.
+        let engine = self.resolved_for_netlist(netlist);
         let frequencies = ac_sweep
             .as_ref()
             .map(|sweep| {
@@ -3754,7 +3757,7 @@ impl Engine {
                     sweep.points,
                     sweep.start_freq,
                     sweep.stop_freq,
-                    self.config.resource_limits.max_result_values,
+                    engine.config.resource_limits.max_result_values,
                     abort,
                 )
             })
@@ -3762,7 +3765,7 @@ impl Engine {
         let output = if *output_is_current {
             AcSensitivityOutput::BranchCurrent(output_node.clone())
         } else {
-            let resolver = super::NodeResolver::build_with_abort(self, netlist, abort)?;
+            let resolver = super::NodeResolver::build_with_abort(&engine, netlist, abort)?;
             AcSensitivityOutput::Voltage {
                 positive: resolver.resolve(output_node, ".SENS output")?,
                 negative: resolver
@@ -3773,10 +3776,10 @@ impl Engine {
         let work = progress.stage(0.05, 0.95);
         let abort: &dyn AbortSignal = &work;
         let result = match frequencies {
-            None => self
+            None => engine
                 .run_sensitivity_dc_complete_with_abort(netlist, output, filters, abort)
                 .map(SensitivityCardResult::Dc),
-            Some(frequencies) => self
+            Some(frequencies) => engine
                 .run_sensitivity_ac_complete_with_abort(
                     netlist,
                     output,

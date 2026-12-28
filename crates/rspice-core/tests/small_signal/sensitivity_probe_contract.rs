@@ -35,6 +35,38 @@ fn authored_voltage_sensitivity_retains_physical_names_in_both_domains() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sensitivity_card_resolves_both_nodes_with_the_deck_dialect() {
+    // Native elaboration adds a lead meter to R1. Xyce omits it, so
+    // native V(out,mid) indices would select V(guard,out) in this solve.
+    let body = "Deck dialect\n.options rspice_dialect=xyce\nV1 in 0 1 AC 1\n\
+        R1 in mid 1k Rpar=1k\nR2 mid out 1k\nR3 out 0 1k\nV2 guard 0 2 AC 3\n";
+    for sweep in ["", " AC LIN 1 1k 1k"] {
+        let netlist =
+            Netlist::parse(&format!("{body}.sens V(out,mid) R3:R{sweep}\n.end\n")).unwrap();
+        let result = Engine::default()
+            .run_sensitivity_from_card_with_abort(&netlist, &netlist.analyses[0], &NoAbort)
+            .unwrap();
+        let (name, value, slope) = match &result {
+            SensitivityCardResult::Dc(r) => (
+                &r.output,
+                r.output_value.into(),
+                r.get("R3").unwrap().absolute.into(),
+            ),
+            SensitivityCardResult::Ac(r) => (
+                &r.output,
+                r.output_values[0],
+                r.get("R3").unwrap().absolute[0],
+            ),
+        };
+        assert!(name.eq_ignore_ascii_case("V(out,mid)"), "{name}");
+        // V(out,mid) = -R2/(500 + R2 + R3).
+        close(value, (-0.4).into());
+        close(slope, (1.6e-4).into());
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn sensitivity_of_an_ideal_resistor_branch_uses_its_current_and_signed_scale() {
     let engine = Engine::default();
     let y = ComplexValue::new(1e-6, std::f64::consts::TAU * 1e-6);
