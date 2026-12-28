@@ -592,6 +592,37 @@ fn kept_through(trials: u32) -> RunTestHost {
     state
 }
 
+/// A campaign run again with every trial kept has nothing to solve: the run
+/// takes the trials over, ends at once as a completed run and leaves nothing
+/// that holds the next run back or waits for a Stop.
+#[test]
+fn a_campaign_kept_whole_ends_as_soon_as_it_is_run_again() {
+    let mut state = kept_through(5);
+    run(&mut state);
+    let whole = members(&state.model.simulation.retained.runs[0]);
+    assert_eq!(whole.len(), 6, "the nominal point and 5 trials");
+
+    state.model.simulation.execution.run_intent = SimulationRunIntent::SimulateRunSet;
+    let mut controller = SimulationController::new();
+    press(&mut controller, &mut state);
+    assert!(
+        !controller.has_active_batch(),
+        "nothing is left to wait for"
+    );
+    let again = &state.model.simulation.retained.runs[0];
+    assert!(again.success && again.lifecycle.is_terminal());
+    let lines = log_of(again);
+    assert!(
+        lines.iter().any(|line| line
+            == "Monte Carlo solves no trial again: Run 1 kept all 5 of this campaign's trials."),
+        "{lines:#?}"
+    );
+    assert_eq!(solved(again), Vec::<u64>::new());
+    assert_eq!(members(again), whole);
+    assert_eq!(state.model.simulation.execution.status, "Complete");
+    assert_saves(&state);
+}
+
 /// Trials one project kept, exported and imported into another, are adopted
 /// by that project's next run of the campaign as its own kept trials are:
 /// it resumes where the exporting run stopped, and its trials hold the
