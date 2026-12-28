@@ -14,10 +14,9 @@ fn bounds(
     shapes: &Shapes,
     operand: &Expression,
 ) -> Option<Dimensions> {
-    if !valid_operand(lowerer, shapes, operand) {
-        return None;
-    }
+    let target = query_operand(lowerer, shapes, operand)?;
     let mut dims = Dimensions::default();
+    dims.ranges.extend(target.first);
     if let Expression::SystemFunction(ty) = operand
         && matches!(ty.name.as_str(), BITS_TYPE | crate::ast::PACKED_SUBARRAY)
     {
@@ -30,12 +29,12 @@ fn bounds(
         }
         return Some(dims);
     }
-    let shape = shapes.get(operand);
-    if let Some((name, consumed)) = object(operand) {
+    let shape = target.element;
+    if let Some((name, consumed)) = target.object {
         if lowerer.lookup_local(name).is_none()
             && let Some(layout) = lowerer.constants.layouts.get(name)
         {
-            dims.unpacked = layout.dimensions.len().saturating_sub(consumed);
+            dims.unpacked = dims.ranges.len() + layout.dimensions.len().saturating_sub(consumed);
             dims.ranges.extend(
                 layout
                     .dimensions

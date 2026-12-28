@@ -3,7 +3,7 @@
 //! process expression. No operand is evaluated or added to sensitivity.
 use super::expressions::{Shape, Shapes};
 use super::*;
-use crate::ast::{BITS_TYPE, DigitalExpr, SystemFunction};
+use crate::ast::{BITS_TYPE, DigitalExpr, RangeSelection, SystemFunction};
 use crate::numeric_literal::NumericLiteralValue::Integer;
 use crate::semantic::bits::Object;
 
@@ -157,7 +157,8 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                     && match &access.select {
                         crate::ast::PackedSelect::Bit(_) => coordinates <= rank,
                         crate::ast::PackedSelect::Part { msb, lsb } => {
-                            coordinates == rank
+                            (coordinates == rank
+                                || (coordinates < rank && std::ptr::eq(value, operand)))
                                 && shapes
                                     .constant(msb)
                                     .zip(shapes.constant(lsb))
@@ -178,6 +179,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             },
             Expression::Digital(DigitalExpr::IndexedPartSelect(s)) => {
                 known(&s.name)
+                    && s.indices.iter().all(|index| !shapes.get(index).real)
                     && !shapes.get(&s.base).real
                     && !shapes.get(&s.width).real
                     && shapes.indexed_width(&s.width).is_some()
@@ -249,6 +251,113 @@ fn type_width(shapes: &Shapes, call: &SystemFunction) -> Option<u32> {
     (width <= crate::semantic::MAX_DIGITAL_VECTOR_WIDTH).then_some(width)
 }
 
+struct QueryOperand<'a> {
+    element: Shape,
+    object: Option<(&'a str, usize)>,
+    // A slice replaces one unpacked dimension. The remaining dimensions
+    // begin just after that axis, whether or not its base was constant.
+    first: Option<VectorBounds>,
+}
+
+fn query_operand<'a>(
+    lowerer: &ProcessLowerer<'_>,
+    shapes: &Shapes,
+    operand: &'a Expression,
+) -> Option<QueryOperand<'a>> {
+    if !valid_operand(lowerer, shapes, operand) {
+        return None;
+    }
+    if let Expression::Digital(node) = operand
+        && let Some((name, consumed, select)) = node.range_selection()
+    {
+        let target = if lowerer.lookup_local(name).is_none()
+            && let Some(layout) = lowerer.constants.layouts.get(name)
+        {
+            layout
+                .dimensions
+                .get(consumed)
+                .map(|&dim| (dim, layout.element))
+        } else if let Some(&(msb, lsb)) = lowerer
+            .array_dimensions(name)
+            .and_then(|dims| dims.get(consumed))
+        {
+            let element = if let Some(id) = lowerer.frame_array(name) {
+                Shape {
+                    width: lowerer.local_width(id),
+                    signed: lowerer.local_signed(id),
+                    real: lowerer.local_is_real(id),
+                }
+            } else {
+                let id = lowerer.digital_array(name)?.base;
+                Shape {
+                    width: lowerer.width_of(id),
+                    signed: lowerer.signed_signal(id),
+                    real: lowerer.real_signal(id),
+                }
+            };
+            Some((VectorBounds { msb, lsb }, element))
+        } else {
+            None
+        };
+        if let Some((axis, element)) = target {
+            return Some(QueryOperand {
+                element,
+                object: Some((name, consumed + 1)),
+                first: Some(slice_range(lowerer, shapes, axis, select)?),
+            });
+        }
+    }
+    // A typedef has no executable signal slot. Its bound declaration
+    // supplies the same shape in live code as during specialization.
+    Some(QueryOperand {
+        element: declared_shape(lowerer, operand).unwrap_or_else(|| shapes.get(operand)),
+        object: object(operand),
+        first: None,
+    })
+}
+
+fn slice_range(
+    lowerer: &ProcessLowerer<'_>,
+    shapes: &Shapes,
+    axis: VectorBounds,
+    select: RangeSelection<'_>,
+) -> Option<VectorBounds> {
+    let ascending = axis.msb < axis.lsb;
+    Some(match select {
+        RangeSelection::Fixed(left, right) => {
+            let msb = shapes.constant(left)?;
+            let lsb = shapes.constant(right)?;
+            if msb != lsb && (msb < lsb) != ascending {
+                return None;
+            }
+            extent(msb, lsb)?;
+            VectorBounds { msb, lsb }
+        }
+        RangeSelection::Indexed(s) => {
+            let delta = i64::from(shapes.indexed_width(&s.width)?) - 1;
+            // A nonconstant base is unevaluated. Anchor the static range
+            // at the low (+:) or high (-:) limit of the declared dimension.
+            let base = lowerer.constant(&s.base).unwrap_or_else(|| {
+                if s.ascending {
+                    axis.msb.min(axis.lsb)
+                } else {
+                    axis.msb.max(axis.lsb)
+                }
+            });
+            let (lo, hi) = if s.ascending {
+                (base, base.checked_add(delta)?)
+            } else {
+                (base.checked_sub(delta)?, base)
+            };
+            if ascending {
+                VectorBounds { msb: lo, lsb: hi }
+            } else {
+                VectorBounds { msb: hi, lsb: lo }
+            }
+        }
+    })
+}
+
 fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -> Option<u32> {
     if call.name == BITS_TYPE {
         return type_width(shapes, call);
@@ -256,14 +365,16 @@ fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -
     let [operand] = call.args.as_slice() else {
         return None;
     };
-    if !valid_operand(lowerer, shapes, operand) {
-        return None;
+    let target = query_operand(lowerer, shapes, operand)?;
+    let mut width = if target.element.real {
+        64
+    } else {
+        target.element.width
+    };
+    if let Some(axis) = target.first {
+        width = width.checked_mul(extent(axis.msb, axis.lsb)?)?;
     }
-    // A typedef has no executable signal slot. Its bound declaration
-    // supplies the same shape in live code as during specialization.
-    let shape = declared_shape(lowerer, operand).unwrap_or_else(|| shapes.get(operand));
-    let mut width = if shape.real { 64 } else { shape.width };
-    if let Some((name, consumed)) = object(operand) {
+    if let Some((name, consumed)) = target.object {
         if consumed == 0
             && let Some(array) = lowerer.digital_array(name)
         {

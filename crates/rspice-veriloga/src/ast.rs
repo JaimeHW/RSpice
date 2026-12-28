@@ -985,7 +985,7 @@ pub(crate) const PACKED_SUBARRAY: &str = "$rspice packed subarray";
 pub(crate) const BITS_TYPE: &str = "$rspice bits type";
 
 mod array_query;
-pub(crate) use array_query::ArrayQuery;
+pub(crate) use array_query::{ArrayQuery, RangeSelection};
 
 /// An authored path. Scope selectors are distinct from terminal vector/array selectors.
 #[derive(Debug, Clone)]

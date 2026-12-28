@@ -413,6 +413,38 @@ fn bits_static_object_queries_do_not_evaluate_arguments_or_read_storage() {
 }
 
 #[test]
+fn unpacked_slice_queries_keep_directions_without_reading_the_base_or_elements() {
+    let mut h = fixture(
+        "byte desc [7:0][1:-1];
+         logic [4:0] asc [-3:4][0:3];
+         integer i;
+         localparam N=$bits(desc[3:1]);
+         logic [N-1:0] lanes;
+         logic [31:0] bytes, fixed_bits, sub, dim, order;
+         always_comb begin
+             lanes='1;
+             bytes=$bits(desc[i-:2]);
+             fixed_bits=$bits(asc[-2:0]);
+             sub=$bits(desc[3][i+:2]);
+             dim=$dimensions(desc[2+:3])*10+$unpacked_dimensions(desc[2+:3]);
+             order=$left(desc[2+:3])*100+$right(desc[2+:3])*10+$size(asc[i+:3]);
+         end",
+    );
+    let stop = expect_suspended(h.run());
+    assert!(event(&stop).is_empty());
+    assert_eq!(h.get("lanes"), "1".repeat(72));
+    for (name, value) in [
+        ("bytes", 48),
+        ("fixed_bits", 60),
+        ("sub", 16),
+        ("dim", 32),
+        ("order", 423),
+    ] {
+        assert_eq!(h.get(name), format!("{value:032b}"), "{name}");
+    }
+}
+
+#[test]
 fn bits_can_size_objects_and_control_generate_loops() {
     let mut h = fixture(
         "localparam W=7; logic [W-1:0] bus; logic [W-1:0] mem [3];
@@ -483,9 +515,15 @@ fn bits_rejects_unknown_objects_and_invalid_widths_even_in_unevaluated_operands(
         "$missing(1)",
         "i[1.5]",
         "i[2.5+:2]",
+        "mem[3:1]",
+        "mem[i:1]",
+        "mem[0+:i]",
+        "mem[0+:0]",
+        "mem[missing+:2]",
+        "mem[1.5+:2]",
     ] {
         let source = format!(
-            "module dut; integer i; function logic f(input x); f=x; endfunction
+            "module dut; integer i; byte mem[0:3]; function logic f(input x); f=x; endfunction
              localparam N=$bits({value}); logic [31:0] q; initial q=N; endmodule"
         );
         let result = compiler

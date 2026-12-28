@@ -4574,6 +4574,17 @@ impl SemanticAnalyzer {
                     continue;
                 }
                 if object
+                    && let Expression::Digital(node) = argument
+                    && let Some((array, consumed, _)) = node.range_selection()
+                    && consumed < self.unpacked_rank(array, signals, index)
+                {
+                    // An unevaluated slice retains the selected dimension.
+                    // Check its indices, but do not try to read an array as
+                    // a scalar. The query resolves its shape after binding.
+                    for coordinate in node.children() {
+                        self.check_digital_expression(coordinate, signals, index);
+                    }
+                } else if object
                     && let Expression::ArrayAccess(access) = argument
                     && self.unpacked_rank(&access.array, signals, index) > 1
                 {
