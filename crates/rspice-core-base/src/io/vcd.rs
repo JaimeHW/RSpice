@@ -1450,6 +1450,29 @@ mod tests {
         parse_vcd_bytes_with_limits(text.as_bytes(), Default::default())
     }
 
+    #[test]
+    fn compact_word_headers_and_explicit_defaults_describe_the_same_signal() {
+        let word = VcdWord {
+            name: "bus".into(),
+            range: (1, 0),
+            coding: crate::event_net::WordCoding::TwosComplement,
+            layout: None,
+            expanded: false,
+            signals: vec![0],
+        };
+        let compact = word.comment();
+        assert!(!compact.contains("layout") && !compact.contains("expanded"));
+        let explicit = compact.replace('}', r#","layout":null,"expanded":false}"#);
+        for header in [compact, explicit] {
+            let text = format!(
+                "$timescale 1 ns $end\n$scope module top $end\n\
+                 $var wire 2 ! bus [1:0] $end\n$comment {header} $end\n\
+                 $upscope $end\n$enddefinitions $end\n#0\nb10 !\n"
+            );
+            assert_eq!(parse(&text).unwrap().words, [word.clone()]);
+        }
+    }
+
     fn bits(text: &str) -> VcdValue {
         VcdValue::Logic(
             text.bytes()

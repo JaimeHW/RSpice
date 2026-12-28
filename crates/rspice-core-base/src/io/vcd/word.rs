@@ -22,12 +22,14 @@ pub struct VcdWord {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Record<T> {
+struct Record<T, Name = String> {
     ids: Vec<String>,
-    name: String,
+    name: Name,
     range: (i64, i64),
     coding: WordCoding,
+    #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<T>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     expanded: bool,
 }
 
@@ -45,13 +47,16 @@ impl VcdWord {
                 .copied()
                 .map(canonical_identifier)
                 .collect(),
-            name: self.name.clone(),
+            name: self.name.as_str(),
             range: self.range,
             coding: self.coding,
             layout: self.layout.as_deref(),
             expanded: self.expanded,
         };
         let text = serde_json::to_string(&record).expect("packed declaration is JSON data");
+        if !text.contains(['$', ' ']) {
+            return format!("{TAG} {text}");
+        }
         // Even an escaped name containing $end must stay inside the comment.
         format!(
             "{TAG} {}",
