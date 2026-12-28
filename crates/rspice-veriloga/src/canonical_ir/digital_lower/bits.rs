@@ -84,7 +84,11 @@ fn object(expression: &Expression) -> Option<(&str, usize)> {
     match expression {
         Expression::Identifier(id) => Some((&id.name, 0)),
         Expression::ArrayAccess(a) => Some((&a.array, 1)),
-        Expression::Digital(DigitalExpr::ArraySelect(a)) => {
+        // A packed part-select is itself a vector with normalized bounds.
+        // Only single indices consume declaration axes.
+        Expression::Digital(DigitalExpr::ArraySelect(a))
+            if matches!(a.select, crate::ast::PackedSelect::Bit(_)) =>
+        {
             Some((&a.name, 2 + a.additional_indices.len()))
         }
         _ => None,
@@ -135,6 +139,32 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
             Expression::ArrayLiteral(literal) => shapes.group_width(&literal.elements).is_some(),
             Expression::ArrayAccess(access) => {
                 known(&access.array) && !shapes.get(&access.index).real
+            }
+            Expression::Digital(DigitalExpr::ArraySelect(access)) => {
+                let rank = if lowerer.lookup_local(&access.name).is_none()
+                    && let Some(layout) = lowerer.constants.layouts.get(&access.name)
+                {
+                    layout.dimensions.len()
+                } else {
+                    lowerer.array_rank(&access.name)
+                };
+                let coordinates = 1 + access.additional_indices.len();
+                known(&access.name)
+                    && access
+                        .children()
+                        .iter()
+                        .all(|child| !shapes.get(child).real)
+                    && match &access.select {
+                        crate::ast::PackedSelect::Bit(_) => coordinates <= rank,
+                        crate::ast::PackedSelect::Part { msb, lsb } => {
+                            coordinates == rank
+                                && shapes
+                                    .constant(msb)
+                                    .zip(shapes.constant(lsb))
+                                    .and_then(|(hi, lo)| ProcessLowerer::bounded_part_width(hi, lo))
+                                    .is_some()
+                        }
+                    }
             }
             Expression::Digital(DigitalExpr::IntegralCast(c)) => match &c.target {
                 IntegralCastTarget::Width(w) if named_cast(lowerer, w).is_some() => true,

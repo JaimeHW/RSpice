@@ -201,6 +201,44 @@ fn routine_array_queries_keep_both_axes_in_constant_and_live_calls() {
 }
 
 #[test]
+fn partial_unpacked_queries_keep_the_remaining_axes_and_normalize_packed_slices() {
+    let source = r#"module m;
+        logic [3:0] z[1:3][0:2][3:5];
+        localparam int N=$bits(z[1][0]);
+        localparam int L=$left(z[1][0][3][2:1]);
+        logic [12:0] q;
+        initial begin : blk
+            logic [3:0] y[1:3][0:2][3:5];
+            q={N===12, L===1, $bits(y[1][0])===12, $size(y[1][0],2)===4,
+               $dimensions(z[1][0])===2, $unpacked_dimensions(z[1][0])===1,
+               $left(z[1][0])===3, $right(z[1][0])===5,
+               $dimensions(z[1][0][3][2:1])===1, $left(z[1][0][3][2:1])===1,
+               $right(z[1][0][3][2:1])===0, $size(y[1][0][3][2:1])===2,
+               $bits(z[1][0][3][2:1])===2};
+        end
+    endmodule"#;
+    assert_eq!(execute(source, ["q"]), ["1111111111111"]);
+    for expression in [
+        "z[1][0]",
+        "$bits(z[1][missing])",
+        "$bits(z[1][0.5])",
+        "$bits(z[1][2:1])",
+        "$bits(z[1][0][3][2][1])",
+    ] {
+        let source = format!(
+            "module m; logic [3:0] z[1:3][0:2][3:5]; int q; initial q={expression}; endmodule"
+        );
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{expression}"
+        );
+    }
+}
+
+#[test]
 fn dynamic_dimensions_evaluate_only_the_index_and_return_x_out_of_range() {
     let source = r#"module m;
         logic [4:0] words[1:3];

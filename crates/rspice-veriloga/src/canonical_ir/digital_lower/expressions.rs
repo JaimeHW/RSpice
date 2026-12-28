@@ -407,7 +407,11 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
                 real: false,
             },
             Expression::Digital(DigitalExpr::ArraySelect(value)) => {
-                if lowerer.selects_array_element(value) {
+                // A type query can consume a prefix of the unpacked
+                // indices. The remaining axes still have this element type.
+                if matches!(value.select, PackedSelect::Bit(_))
+                    && lowerer.array_rank(&value.name) >= 2 + value.additional_indices.len()
+                {
                     if let Some(local) = lowerer.frame_array(&value.name) {
                         Shape {
                             width: lowerer.local_width(local),

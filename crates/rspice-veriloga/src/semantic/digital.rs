@@ -4530,6 +4530,15 @@ impl SemanticAnalyzer {
                     && self.unpacked_rank(&access.array, signals, index) > 1
                 {
                     self.check_digital_expression(&access.index, signals, index);
+                } else if object
+                    && let Expression::Digital(DigitalExpr::ArraySelect(access)) = argument
+                    && matches!(access.select, PackedSelect::Bit(_))
+                    && self.unpacked_rank(&access.name, signals, index)
+                        > 2 + access.additional_indices.len()
+                {
+                    for coordinate in access.children() {
+                        self.check_digital_expression(coordinate, signals, index);
+                    }
                 } else {
                     self.check_digital_expression(argument, signals, index);
                 }
