@@ -14,8 +14,8 @@ use rspice_design_model::Point;
 
 use super::document::SchematicDocument;
 use super::movement::{
-    MAX_SHOVE_LANES, endpoint_rubber_band_route, orthogonal_route_candidates,
-    orthogonal_route_for_corresponding_points, segment_enters_body, simplify_orthogonal_route,
+    MAX_SHOVE_LANES, endpoint_rubber_band_route, orthogonal_route_for_corresponding_points,
+    segment_enters_body,
 };
 use super::wire::WireSegment;
 use super::wire_edit::folds_back;
@@ -24,6 +24,10 @@ use super::wire_edit::folds_back;
 const MAX_TURNS: usize = 128;
 /// How many ways each end of a wire is laid when both of its ends moved.
 const MAX_END_WAYS: usize = 12;
+/// What a corner, and a wire crossed, count for against length when a wire
+/// goes around, in grid steps.
+const CORNER_STEPS: i64 = 2;
+const CROSSING_STEPS: i64 = 4;
 
 /// Something a wire can touch, where it was before the edit and where it is
 /// after.
@@ -75,6 +79,31 @@ pub(super) struct Body {
     pub(super) moved: bool,
 }
 
+impl Body {
+    /// The box it takes with its pins.
+    fn extent(&self) -> Extent {
+        let (left, top, right, bottom) = self.bounds;
+        let corners = [Point::new(left, top), Point::new(right, bottom)];
+        Extent::of(corners.iter().chain(&self.pins).copied(), 0)
+    }
+
+    /// Whether a wire from `point` goes through it whichever way it leaves.
+    fn encloses(&self, point: Point) -> bool {
+        let (left, top, right, bottom) = self.bounds;
+        (left + 1..right).contains(&point.x)
+            && (top + 1..bottom).contains(&point.y)
+            && !self.pins.contains(&point)
+    }
+
+    /// How many runs of `line` go through it other than to one of its pins.
+    fn entered_by(&self, line: &[Point]) -> usize {
+        segments(line)
+            .filter(|run| run.is_horizontal() || run.is_vertical())
+            .filter(|run| segment_enters_body(*run, self.bounds, &self.pins))
+            .count()
+    }
+}
+
 /// A wire some of whose vertices stand on pins the edit moved.
 #[derive(Debug, Clone)]
 pub(super) struct CarriedWire<'a> {
@@ -94,8 +123,6 @@ pub(super) struct LaidWire {
     pub(super) points: Vec<Point>,
     /// Where each drawn vertex went.
     pub(super) indices: Vec<usize>,
-    /// Whether it touches what it touched before and nothing else.
-    pub(super) clear: bool,
 }
 
 /// One way to lay a wire: its vertices, and where each drawn one went.
@@ -114,8 +141,8 @@ pub(super) fn lay_wires(
     let scene = Scene::new(document, things, bodies, carried);
     // The wire whose pin moved against the others' way turns first, nearest
     // the pins, and each one after it a step further out. A turned part's pins
-    // move each its own way, so where that leaves a wire going around or
-    // joined, the other order is tried.
+    // move each its own way, so there the other order is tried too where this
+    // one leaves a wire going around or joined.
     let reach = |wire: &CarriedWire<'_>| {
         wire.drawn
             .iter()
@@ -129,7 +156,13 @@ pub(super) fn lay_wires(
     let mut order = (0..carried.len()).collect::<Vec<_>>();
     order.sort_by_key(|&index| reach(&carried[index]));
     let (laid, cost) = scene.lay_in_order(&order);
-    let laid = if cost == Cost::default() {
+    let mut steps = carried
+        .iter()
+        .flat_map(|wire| wire.drawn.iter().zip(&wire.moved))
+        .filter(|(from, to)| from != to)
+        .map(|(from, to)| *to - *from);
+    let step = steps.next();
+    let laid = if cost == Cost::default() || steps.all(|other| Some(other) == step) {
         laid
     } else {
         order.reverse();
@@ -138,7 +171,6 @@ pub(super) fn lay_wires(
     };
     laid.into_iter()
         .map(|choice| LaidWire {
-            clear: choice.is_clear(),
             points: choice.way.0,
             indices: choice.way.1,
         })
@@ -173,8 +205,8 @@ struct Choice {
 enum Effort {
     RubberBand,
     Turned(usize),
-    /// Crossed wires, vertices and length.
-    Around(usize, usize, i64),
+    /// Length, with what its corners and crossings count for.
+    Around(i64),
     Slanted,
 }
 
@@ -203,6 +235,8 @@ struct Run {
     line: i32,
     low: i32,
     high: i32,
+    /// The furthest any run before it on its line, or it, goes.
+    reach: i32,
     thing: usize,
     when: [bool; 2],
 }
@@ -210,9 +244,88 @@ struct Run {
 const BEFORE: usize = 0;
 const AFTER: usize = 1;
 
-/// Every thing within reach, looked up by row and column.
+/// The things on each row, or on each column, in order along it.
+#[derive(Debug)]
+struct Lines<T> {
+    items: Vec<T>,
+    /// Each line that has any, in order, and where in `items` they begin.
+    lines: Vec<(i32, usize)>,
+}
+
+impl<T> Lines<T> {
+    fn sorted(mut items: Vec<T>, place: impl Fn(&T) -> (i32, i32)) -> Self {
+        items.sort_unstable_by_key(&place);
+        let mut lines = Vec::<(i32, usize)>::new();
+        for (index, item) in items.iter().enumerate() {
+            let (line, _) = place(item);
+            if lines.last().is_none_or(|(last, _)| *last != line) {
+                lines.push((line, index));
+            }
+        }
+        Self { items, lines }
+    }
+
+    fn nth(&self, index: usize) -> &[T] {
+        let from = self.lines[index].1;
+        let next = self.lines.get(index + 1);
+        &self.items[from..next.map_or(self.items.len(), |(_, next)| *next)]
+    }
+
+    fn on(&self, line: i32) -> &[T] {
+        self.lines
+            .binary_search_by_key(&line, |(line, _)| *line)
+            .map_or(&[], |index| self.nth(index))
+    }
+
+    /// Those on each line from `low` to `high`.
+    fn between(&self, low: i32, high: i32) -> impl Iterator<Item = &[T]> {
+        let from = self.lines.partition_point(|(line, _)| *line < low);
+        self.lines[from..]
+            .iter()
+            .take_while(move |(line, _)| *line <= high)
+            .enumerate()
+            .map(move |(offset, _)| self.nth(from + offset))
+    }
+}
+
+impl Lines<Spot> {
+    /// The spots of `line` from `low` to `high`.
+    fn spots(&self, line: i32, low: i32, high: i32) -> &[Spot] {
+        let spots = self.on(line);
+        let from = spots.partition_point(|spot| spot.at < low);
+        let to = spots.partition_point(|spot| spot.at <= high);
+        &spots[from..to]
+    }
+}
+
+impl Lines<Run> {
+    fn of_runs(runs: Vec<Run>) -> Self {
+        let mut lines = Self::sorted(runs, |run| (run.line, run.low));
+        let mut before: Option<(i32, i32)> = None;
+        for run in &mut lines.items {
+            run.reach = match before {
+                Some((line, reach)) if line == run.line => reach.max(run.high),
+                _ => run.high,
+            };
+            before = Some((run.line, run.reach));
+        }
+        lines
+    }
+}
+
+/// The runs of one line that go over `at`.
+fn runs_over(runs: &[Run], at: i32) -> impl Iterator<Item = &Run> {
+    let to = runs.partition_point(|run| run.low <= at);
+    runs[..to]
+        .iter()
+        .rev()
+        .take_while(move |run| run.reach >= at)
+        .filter(move |run| run.high >= at)
+}
+
+/// Every thing within reach, as it is added.
 #[derive(Debug, Default)]
-struct Index {
+struct Places {
     rows: Vec<Spot>,
     columns: Vec<Spot>,
     row_runs: Vec<Run>,
@@ -220,127 +333,145 @@ struct Index {
     slanted: Vec<(WireSegment, usize, [bool; 2])>,
 }
 
-impl Index {
+impl Places {
     fn add(&mut self, thing: usize, points: &[Point], when: [bool; 2]) {
         for point in points {
-            self.rows.push(Spot {
-                line: point.y,
-                at: point.x,
-                thing,
-                when,
-            });
-            self.columns.push(Spot {
-                line: point.x,
-                at: point.y,
-                thing,
-                when,
-            });
+            for (spots, line, at) in [
+                (&mut self.rows, point.y, point.x),
+                (&mut self.columns, point.x, point.y),
+            ] {
+                spots.push(Spot {
+                    line,
+                    at,
+                    thing,
+                    when,
+                });
+            }
         }
         for pair in points.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            if a.y == b.y {
-                self.row_runs.push(Run {
-                    line: a.y,
-                    low: a.x.min(b.x),
-                    high: a.x.max(b.x),
-                    thing,
-                    when,
-                });
+            let (runs, line, from, to) = if a.y == b.y {
+                (&mut self.row_runs, a.y, a.x, b.x)
             } else if a.x == b.x {
-                self.column_runs.push(Run {
-                    line: a.x,
-                    low: a.y.min(b.y),
-                    high: a.y.max(b.y),
-                    thing,
-                    when,
-                });
+                (&mut self.column_runs, a.x, a.y, b.y)
             } else {
                 self.slanted.push((WireSegment::new(a, b), thing, when));
-            }
+                continue;
+            };
+            runs.push(Run {
+                line,
+                low: from.min(to),
+                high: from.max(to),
+                reach: from.max(to),
+                thing,
+                when,
+            });
         }
     }
+}
 
-    fn sort(&mut self) {
-        self.rows.sort_unstable_by_key(|spot| (spot.line, spot.at));
-        self.columns
-            .sort_unstable_by_key(|spot| (spot.line, spot.at));
-        self.row_runs
-            .sort_unstable_by_key(|run| (run.line, run.low));
-        self.column_runs
-            .sort_unstable_by_key(|run| (run.line, run.low));
+/// Every thing within reach, looked up by row and column.
+#[derive(Debug)]
+struct Index {
+    rows: Lines<Spot>,
+    columns: Lines<Spot>,
+    row_runs: Lines<Run>,
+    column_runs: Lines<Run>,
+    slanted: Vec<(WireSegment, usize, [bool; 2])>,
+}
+
+impl Index {
+    fn of(places: Places) -> Self {
+        Self {
+            rows: Lines::sorted(places.rows, |spot| (spot.line, spot.at)),
+            columns: Lines::sorted(places.columns, |spot| (spot.line, spot.at)),
+            row_runs: Lines::of_runs(places.row_runs),
+            column_runs: Lines::of_runs(places.column_runs),
+            slanted: places.slanted,
+        }
     }
 
     /// The spots on a square run, in order along it.
     fn spots_on(&self, a: Point, b: Point) -> &[Spot] {
-        let (spots, line, low, high) = if a.y == b.y {
-            (&self.rows, a.y, a.x.min(b.x), a.x.max(b.x))
+        if a.y == b.y {
+            self.rows.spots(a.y, a.x.min(b.x), a.x.max(b.x))
         } else {
-            (&self.columns, a.x, a.y.min(b.y), a.y.max(b.y))
-        };
-        let from = spots.partition_point(|spot| (spot.line, spot.at) < (line, low));
-        let to = spots.partition_point(|spot| (spot.line, spot.at) <= (line, high));
-        &spots[from..to]
+            self.columns.spots(a.x, a.y.min(b.y), a.y.max(b.y))
+        }
     }
 
     /// Add every thing that touches `line` at `when` to `found`: one whose
     /// vertex or point is on it, or whose run one of its vertices is on.
     fn touching(&self, line: &[Point], when: usize, found: &mut Vec<usize>) {
-        for pair in line.windows(2) {
+        self.any_touching(line, when, |thing| {
+            found.push(thing);
+            false
+        });
+    }
+
+    /// Whether `stop` accepts a thing that touches `line` at `when`, asked of
+    /// each until it does.
+    fn any_touching(
+        &self,
+        line: &[Point],
+        when: usize,
+        mut stop: impl FnMut(usize) -> bool,
+    ) -> bool {
+        let point = [line.first(), line.first()].map(|point| point.copied().unwrap_or_default());
+        let lone = (line.len() == 1).then_some(&point[..]);
+        for pair in lone.into_iter().chain(line.windows(2)) {
             let (a, b) = (pair[0], pair[1]);
             if a.x == b.x || a.y == b.y {
-                let spots = self.spots_on(a, b).iter();
-                found.extend(spots.filter(|spot| spot.when[when]).map(|spot| spot.thing));
+                let mut spots = self.spots_on(a, b).iter();
+                if spots.any(|spot| spot.when[when] && stop(spot.thing)) {
+                    return true;
+                }
             } else {
                 let run = WireSegment::new(a, b);
-                let spots = self.rows.iter().filter(|spot| spot.when[when]);
-                found.extend(
-                    spots
-                        .filter(|spot| run.contains_point(Point::new(spot.at, spot.line)))
-                        .map(|spot| spot.thing),
-                );
+                let mut spots = self.rows.items.iter().filter(|spot| spot.when[when]);
+                if spots.any(|spot| {
+                    run.contains_point(Point::new(spot.at, spot.line)) && stop(spot.thing)
+                }) {
+                    return true;
+                }
             }
         }
         for point in line {
-            for (runs, on, at) in [
-                (&self.row_runs, point.y, point.x),
-                (&self.column_runs, point.x, point.y),
+            for (runs, at) in [
+                (self.row_runs.on(point.y), point.x),
+                (self.column_runs.on(point.x), point.y),
             ] {
-                let from = runs.partition_point(|run| run.line < on);
-                found.extend(
-                    runs[from..]
-                        .iter()
-                        .take_while(|run| run.line == on && run.low <= at)
-                        .filter(|run| run.high >= at && run.when[when])
-                        .map(|run| run.thing),
-                );
+                if runs_over(runs, at).any(|run| run.when[when] && stop(run.thing)) {
+                    return true;
+                }
             }
-            found.extend(
-                self.slanted
-                    .iter()
-                    .filter(|(run, _, at)| at[when] && run.contains_point(*point))
-                    .map(|(_, thing, _)| *thing),
-            );
+            let mut slanted = self.slanted.iter();
+            if slanted
+                .any(|(run, thing, at)| at[when] && run.contains_point(*point) && stop(*thing))
+            {
+                return true;
+            }
         }
+        false
     }
 
-    /// How many runs `line` crosses or meets after the edit.
-    fn crossed(&self, line: &[Point]) -> usize {
+    /// How many runs `line` crosses or meets after the edit, counted no
+    /// further than past `most`.
+    fn crossed(&self, line: &[Point], most: usize) -> usize {
         line.windows(2)
-            .map(|pair| {
+            .flat_map(|pair| {
                 let (a, b) = (pair[0], pair[1]);
                 let (runs, at, low, high) = if a.y == b.y {
                     (&self.column_runs, a.y, a.x.min(b.x), a.x.max(b.x))
                 } else {
                     (&self.row_runs, a.x, a.y.min(b.y), a.y.max(b.y))
                 };
-                let from = runs.partition_point(|run| run.line < low);
-                runs[from..]
-                    .iter()
-                    .take_while(|run| run.line <= high)
-                    .filter(|run| run.when[AFTER] && (run.low..=run.high).contains(&at))
-                    .count()
+                runs.between(low, high)
+                    .flat_map(move |runs| runs_over(runs, at))
+                    .filter(|run| run.when[AFTER])
             })
-            .sum()
+            .take(most.saturating_add(1))
+            .count()
     }
 }
 
@@ -399,6 +530,14 @@ impl Extent {
         extent
     }
 
+    /// Whether the two have more than an edge in common.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.low.x < other.high.x
+            && other.low.x < self.high.x
+            && self.low.y < other.high.y
+            && other.low.y < self.high.y
+    }
+
     fn meets(&self, other: &Self) -> bool {
         self.low.x <= other.high.x
             && other.low.x <= self.high.x
@@ -417,6 +556,8 @@ struct Strand<'a> {
     square: bool,
     /// What it touched before, sorted.
     before: Vec<usize>,
+    /// The bodies of the parts whose pins it follows.
+    own: Vec<&'a Body>,
 }
 
 /// A wire already laid, which the ones after it go around.
@@ -426,12 +567,34 @@ struct Laid {
     extent: Extent,
 }
 
+/// Each run of the wires `laid`, and the box it takes.
+fn runs_of(laid: &[&Laid]) -> Vec<(WireSegment, Extent)> {
+    laid.iter()
+        .flat_map(|wire| segments(&wire.points))
+        .map(|run| (run, Extent::of([run.start, run.end].into_iter(), 0)))
+        .collect()
+}
+
+/// A body, and the box it takes with its pins.
+#[derive(Clone, Copy)]
+struct Placed<'a> {
+    body: &'a Body,
+    extent: Extent,
+}
+
 struct Scene<'a> {
     document: &'a SchematicDocument,
     things: &'a [Thing<'a>],
-    bodies: Vec<&'a Body>,
+    /// The bodies within reach, in order of their left edges.
+    bodies: Vec<Placed<'a>>,
     carried: &'a [CarriedWire<'a>],
+    /// The width of the widest of them.
+    widest: i32,
+    /// Those of the parts that moved.
+    moved_bodies: Vec<&'a Body>,
     index: Index,
+    /// The things in `index`.
+    within: Vec<usize>,
     grid: i32,
     /// For each thing and carried wire, the first one it was connected to
     /// before the edit. Asked for only when no way is clear of everything.
@@ -453,15 +616,18 @@ impl<'a> Scene<'a> {
                 .flat_map(|wire| wire.drawn.iter().chain(&wire.moved).copied()),
             grid.saturating_mul(MAX_SHOVE_LANES + 4),
         );
-        let mut index = Index::default();
+        let mut index = Places::default();
+        let mut within = Vec::new();
         for (thing, places) in things.iter().map(Thing::places).enumerate() {
             let [before, after] = places;
             if before == after {
                 if reach.meets(&Extent::of(before.iter().copied(), 0)) {
                     index.add(thing, before, [true, true]);
+                    within.push(thing);
                 }
                 continue;
             }
+            within.push(thing);
             for (points, when) in [(before, [true, false]), (after, [false, true])] {
                 if reach.meets(&Extent::of(points.iter().copied(), 0)) {
                     index.add(thing, points, when);
@@ -483,24 +649,27 @@ impl<'a> Scene<'a> {
                 }
             }
         }
-        index.sort();
-        let bodies = bodies
+        let mut bodies = bodies
             .iter()
-            .filter(|body| {
-                let (left, top, right, bottom) = body.bounds;
-                let corners = [Point::new(left, top), Point::new(right, bottom)];
-                reach.meets(&Extent::of(
-                    corners.into_iter().chain(body.pins.iter().copied()),
-                    0,
-                ))
+            .map(|body| Placed {
+                body,
+                extent: body.extent(),
             })
-            .collect();
+            .filter(|placed| reach.meets(&placed.extent))
+            .collect::<Vec<_>>();
+        bodies.sort_by_key(|placed| placed.extent.low.x);
+        let width = |placed: &Placed<'_>| placed.extent.high.x.saturating_sub(placed.extent.low.x);
         Self {
             document,
             things,
+            widest: bodies.iter().map(width).max().unwrap_or_default(),
+            moved_bodies: (bodies.iter().map(|placed| placed.body))
+                .filter(|body| body.moved)
+                .collect(),
             bodies,
             carried,
-            index,
+            index: Index::of(index),
+            within,
             grid,
             nets: OnceCell::new(),
         }
@@ -545,6 +714,7 @@ impl<'a> Scene<'a> {
                 .collect(),
             square: wire.square,
             before: self.touched_before(&wire.drawn[from..=to]),
+            own: self.followed_bodies(&wire.drawn[from..=to], &wire.moved[from..=to]),
         };
         let through = (1..last)
             .filter(|&vertex| wire.drawn[vertex] != wire.moved[vertex])
@@ -578,63 +748,67 @@ impl<'a> Scene<'a> {
         if banded.is_clear() && banded.entered == 0 {
             return banded;
         }
+        // What a moved end now stands on it is joined to whichever way the
+        // wire goes.
+        let at_ends = self.joined_at_ends(strand, laid);
+        let as_clear = |choice: &Choice| choice.joined == at_ends.len() && choice.lost == 0;
+        if as_clear(&banded) && banded.entered == 0 {
+            return banded;
+        }
         let mut tried = vec![banded];
         for (place, way) in strand
             .turned(self.stop(strand), self.grid)
             .into_iter()
             .enumerate()
         {
-            let choice = self.judge(strand, way, Effort::Turned(place), laid, true);
-            if choice.is_clear() && choice.entered == 0 {
-                return choice;
-            }
+            let choice = self.judge(strand, way, Effort::Turned(place), laid);
+            let found = as_clear(&choice) && choice.entered == 0;
             tried.push(choice);
-        }
-        for stepping_out in [false, true] {
-            let around = strand
-                .around(self.goals(strand), self.grid, stepping_out)
-                .into_iter()
-                .map(|way| {
-                    let effort = Effort::Around(
-                        self.index.crossed(&way.0)
-                            + laid
-                                .iter()
-                                .flat_map(|other| segments(&other.points))
-                                .flat_map(|run| {
-                                    segments(&way.0)
-                                        .filter(move |own| own.intersection(&run).is_some())
-                                })
-                                .count(),
-                        way.0.len(),
-                        segments(&way.0).map(|run| i64::from(run.length())).sum(),
-                    );
-                    self.judge(strand, way, effort, laid, false)
-                });
-            tried.extend(around);
-            // The turned ways are judged by the bodies they leave alone; a
-            // way around must keep out of every part's.
-            let best = tried
-                .iter()
-                .filter(|choice| choice.is_clear())
-                .min_by_key(|choice| choice.rank());
-            if let Some(best) = best
-                && (best.entered == 0 || stepping_out)
-            {
-                return best.clone();
+            if found {
+                break;
             }
         }
-        let slanted = (
-            strand.moved.to_vec(),
-            (0..strand.moved.len()).collect::<Vec<_>>(),
-        );
-        tried.push(self.judge(strand, slanted, Effort::Slanted, laid, true));
-        for choice in &mut tried {
-            self.allow_own_net(strand, choice, laid);
+        let settled = |choice: &Choice| as_clear(choice) && choice.entered == 0;
+        if !tried.last().is_some_and(settled) {
+            tried.extend(self.around(strand, &at_ends, laid));
+        }
+        if !tried.iter().any(as_clear) {
+            let slanted = (
+                strand.moved.to_vec(),
+                (0..strand.moved.len()).collect::<Vec<_>>(),
+            );
+            tried.push(self.judge(strand, slanted, Effort::Slanted, laid));
+            for choice in &mut tried {
+                self.allow_own_net(strand, choice, laid);
+            }
         }
         tried
             .into_iter()
             .min_by_key(Choice::rank)
             .expect("the rubber band was tried")
+    }
+
+    /// The things the moved ends of `strand` stand on that it was not joined
+    /// to, in order.
+    fn joined_at_ends(&self, strand: &Strand<'_>, laid: &[Laid]) -> Vec<usize> {
+        let ends = [
+            (strand.drawn.first(), strand.moved.first()),
+            (strand.drawn.last(), strand.moved.last()),
+        ];
+        let mut joined = Vec::new();
+        for (_, end) in ends {
+            let end = end.map_or(&[][..], std::slice::from_ref);
+            joined.extend(self.touched_after(strand, end, laid));
+        }
+        joined.sort_unstable();
+        joined.dedup();
+        joined.retain(|thing| strand.before.binary_search(thing).is_err() && !self.is_bus(*thing));
+        joined
+    }
+
+    /// A bus, which a wire joins only through a tap.
+    fn is_bus(&self, thing: usize) -> bool {
+        matches!(self.things.get(thing), Some(Thing::Bus { .. }))
     }
 
     /// The wire laid as the drag of one pin lays it.
@@ -656,53 +830,26 @@ impl<'a> Scene<'a> {
         } else {
             unturned()
         };
-        self.judge(strand, way, Effort::RubberBand, laid, true)
+        self.judge(strand, way, Effort::RubberBand, laid)
     }
 
-    /// What laying `strand` this `way` does. `own_body` counts only the bodies
-    /// of the parts whose pins it follows.
-    fn judge(
-        &self,
-        strand: &Strand<'_>,
-        way: Way,
-        effort: Effort,
-        laid: &[Laid],
-        own_body: bool,
-    ) -> Choice {
+    /// What laying `strand` this `way` does. Only the bodies of the parts
+    /// whose pins it follows count: it may have run through others as drawn.
+    fn judge(&self, strand: &Strand<'_>, way: Way, effort: Effort, laid: &[Laid]) -> Choice {
         let after = self.touched_after(strand, &way.0, laid);
         let joined = after
             .iter()
-            .filter(|thing| strand.before.binary_search(thing).is_err())
-            .filter(|thing| {
-                (self.things.get(**thing)).is_none_or(|thing| !matches!(thing, Thing::Bus { .. }))
-            })
+            .filter(|thing| strand.before.binary_search(thing).is_err() && !self.is_bus(**thing))
             .count();
-        let lost = strand
-            .before
-            .iter()
-            .filter(|thing| match self.things.get(**thing) {
-                Some(thing) => thing.is_kept(),
-                None => **thing != strand.thing && laid.iter().any(|other| other.thing == **thing),
-            })
+        let lost = self
+            .kept(strand, laid)
             .filter(|thing| after.binary_search(thing).is_err())
             .count();
-        let entered = self
-            .bodies
-            .iter()
-            .filter(|body| {
-                !own_body
-                    || strand.is_new()
-                    || body.moved
-                        && (strand.moved.iter().zip(strand.drawn))
-                            .any(|(to, from)| to != from && body.pins.contains(to))
-            })
-            .map(|body| {
-                segments(&way.0)
-                    .filter(|run| run.is_horizontal() || run.is_vertical())
-                    .filter(|run| segment_enters_body(*run, body.bounds, &body.pins))
-                    .count()
-            })
-            .sum();
+        let entered = if strand.is_new() {
+            self.entered(&self.bodies, &way.0)
+        } else {
+            strand.own.iter().map(|body| body.entered_by(&way.0)).sum()
+        };
         Choice {
             way,
             joined,
@@ -710,6 +857,62 @@ impl<'a> Scene<'a> {
             entered,
             effort,
         }
+    }
+
+    /// What `strand` touched before and must go on touching, of what is laid.
+    fn kept(&self, strand: &Strand<'_>, laid: &[Laid]) -> impl Iterator<Item = usize> {
+        let own = strand.thing;
+        strand
+            .before
+            .iter()
+            .copied()
+            .filter(move |thing| match self.things.get(*thing) {
+                Some(thing) => thing.is_kept(),
+                None => *thing != own && laid.iter().any(|other| other.thing == *thing),
+            })
+    }
+
+    /// How many runs of `line` go through one of `bodies`, which are in order
+    /// of their left edges.
+    fn entered(&self, bodies: &[Placed<'_>], line: &[Point]) -> usize {
+        segments(line)
+            .map(|run| {
+                let extent = Extent::of([run.start, run.end].into_iter(), 0);
+                let from = bodies.partition_point(|placed| {
+                    placed.extent.low.x.saturating_add(self.widest) < extent.low.x
+                });
+                bodies[from..]
+                    .iter()
+                    .take_while(|placed| placed.extent.low.x < extent.high.x)
+                    .filter(|placed| placed.extent.overlaps(&extent))
+                    .filter(|placed| placed.body.entered_by(&[run.start, run.end]) > 0)
+                    .count()
+            })
+            .sum()
+    }
+
+    /// How many runs `line` crosses or meets, `laid` being those of the wires
+    /// already laid. Past `most` it is not counted on.
+    fn crossed(&self, line: &[Point], laid: &[(WireSegment, Extent)], most: usize) -> usize {
+        let of_laid = segments(line).map(|own| {
+            let extent = Extent::of([own.start, own.end].into_iter(), 0);
+            laid.iter()
+                .filter(|(run, other)| other.meets(&extent) && own.intersection(run).is_some())
+                .count()
+        });
+        let of_laid = of_laid.sum::<usize>();
+        of_laid + self.index.crossed(line, most.saturating_sub(of_laid))
+    }
+
+    /// The bodies of the parts whose moved pins a wire follows.
+    fn followed_bodies(&self, drawn: &[Point], moved: &[Point]) -> Vec<&'a Body> {
+        let pins = drawn.iter().zip(moved).filter(|(from, to)| from != to);
+        let pins = pins.map(|(_, to)| to).collect::<Vec<_>>();
+        self.moved_bodies
+            .iter()
+            .copied()
+            .filter(|body| pins.iter().any(|pin| body.pins.contains(pin)))
+            .collect()
     }
 
     fn touched_before(&self, drawn: &[Point]) -> Vec<usize> {
@@ -745,10 +948,7 @@ impl<'a> Scene<'a> {
         choice.joined = self
             .touched_after(strand, &choice.way.0, laid)
             .iter()
-            .filter(|thing| nets[**thing] != nets[strand.thing])
-            .filter(|thing| {
-                (self.things.get(**thing)).is_none_or(|thing| !matches!(thing, Thing::Bus { .. }))
-            })
+            .filter(|thing| nets[**thing] != nets[strand.thing] && !self.is_bus(**thing))
             .count();
     }
 
@@ -762,9 +962,9 @@ impl<'a> Scene<'a> {
         }
         let count = self.things.len() + self.carried.len();
         let mut parent = (0..count).collect::<Vec<_>>();
-        let wires = (self.things.iter().enumerate())
-            .filter_map(|(thing, place)| match place {
-                Thing::Wire { before, .. } => Some((thing, *before)),
+        let wires = (self.within.iter())
+            .filter_map(|&thing| match self.things[thing] {
+                Thing::Wire { before, .. } => Some((thing, before)),
                 _ => None,
             })
             .chain(
@@ -773,7 +973,7 @@ impl<'a> Scene<'a> {
             );
         for (wire, drawn) in wires {
             for thing in self.touched_before(drawn) {
-                if matches!(self.things.get(thing), Some(Thing::Bus { .. })) {
+                if self.is_bus(thing) {
                     continue;
                 }
                 let (a, b) = (root(&mut parent, wire), root(&mut parent, thing));
@@ -828,6 +1028,384 @@ impl<'a> Scene<'a> {
             }
         }
     }
+}
+
+/// Where a way around rejoins its wire, and the wire from there on.
+struct Goal {
+    /// The first vertex is where the way rejoins; the rest are as drawn.
+    tail: Vec<Point>,
+    /// Which of `tail` must stay a vertex.
+    named: Vec<bool>,
+    length: i64,
+    entered: usize,
+    crossed: usize,
+}
+
+/// A line drawn vertex by vertex, without the ones it runs straight through.
+#[derive(Default)]
+struct Line {
+    points: Vec<Point>,
+    length: i64,
+}
+
+impl Line {
+    fn restart(&mut self) {
+        self.points.clear();
+        self.length = 0;
+    }
+
+    /// Go on to `point`, or say that this would fold the line back.
+    fn go(&mut self, point: Point, straight_through: bool) -> bool {
+        let Some(&last) = self.points.last() else {
+            self.points.push(point);
+            return true;
+        };
+        if last == point {
+            return true;
+        }
+        if let [.., before, _] = self.points[..] {
+            if folds_back(before, last, point) {
+                return false;
+            }
+            let level = before.y == last.y && last.y == point.y;
+            if straight_through && (level || before.x == last.x && last.x == point.x) {
+                self.points.pop();
+            }
+        }
+        self.points.push(point);
+        self.length += i64::from(last.manhattan_distance(point));
+        true
+    }
+}
+
+impl Scene<'_> {
+    /// The cheapest way to lay `strand` from where its pin is around to where
+    /// it goes on as drawn, that joins nothing but `at_ends` and loses
+    /// nothing. Where every way straight from the pin is taken or runs
+    /// through a part, it first leaves the pin by a few grid steps, so it can
+    /// turn between the pin and where it goes.
+    fn around(&self, strand: &Strand<'_>, at_ends: &[usize], laid: &[Laid]) -> Option<Choice> {
+        let backwards = strand.ends_moved() == [false, true];
+        let last = strand.drawn.len() - 1;
+        let vertex = |index: usize| if backwards { last - index } else { index };
+        let pin = strand.moved[vertex(0)];
+        let new = |thing: usize| {
+            thing != strand.thing
+                && strand.before.binary_search(&thing).is_err()
+                && at_ends.binary_search(&thing).is_err()
+                && !self.is_bus(thing)
+        };
+        let touches_new = |line: &[Point], laid: &[&Laid]| {
+            let extent = Extent::of(line.iter().copied(), 0);
+            self.index.any_touching(line, AFTER, new)
+                || laid.iter().any(|other| {
+                    other.extent.meets(&extent) && touch(&other.points, line) && new(other.thing)
+                })
+        };
+        let all_laid = laid.iter().collect::<Vec<_>>();
+        let kept = self.kept(strand, laid).collect::<Vec<_>>();
+        let at_pin = self.touched_after(strand, &[pin], laid);
+        let laid_runs = runs_of(&all_laid);
+        let goals = self
+            .goals(strand)
+            .into_iter()
+            .filter_map(|(point, rest)| {
+                // A corner a connection names is not to be gone around.
+                if (1..rest.min(last)).any(|index| strand.named.contains(&vertex(index))) {
+                    return None;
+                }
+                let on = (rest..=last).map(vertex);
+                let tail = std::iter::once(point)
+                    .chain(on.clone().map(|index| strand.drawn[index]))
+                    .collect::<Vec<_>>();
+                let still = self.touched_after(strand, &tail, laid);
+                let keeps = |thing: &usize| {
+                    still.binary_search(thing).is_ok() || at_pin.binary_search(thing).is_ok()
+                };
+                if !kept.iter().all(keeps) || touches_new(&tail, &all_laid) {
+                    return None;
+                }
+                Some(Goal {
+                    named: std::iter::once(false)
+                        .chain(on.map(|index| strand.named.contains(&index)))
+                        .collect(),
+                    length: segments(&tail).map(|run| i64::from(run.length())).sum(),
+                    entered: self.entered(&self.bodies, &tail),
+                    crossed: self.crossed(&tail, &laid_runs, usize::MAX),
+                    tail,
+                })
+            })
+            .collect::<Vec<_>>();
+        if goals.is_empty() {
+            return None;
+        }
+        // What a way there can come near.
+        let near = Extent::of(
+            goals.iter().map(|goal| goal.tail[0]).chain([pin]),
+            self.grid.saturating_mul(MAX_SHOVE_LANES + 4),
+        );
+        let laid_near = all_laid
+            .iter()
+            .copied()
+            .filter(|other| other.extent.meets(&near))
+            .collect::<Vec<_>>();
+        let runs_near = runs_of(&laid_near);
+        let bodies_near = self
+            .bodies
+            .iter()
+            .copied()
+            .filter(|placed| placed.extent.meets(&near))
+            .collect::<Vec<_>>();
+        let clear_from = |from: Point| {
+            let mut clear = Clear::from(from);
+            let row = [near.low.x, near.high.x].map(|x| Point::new(x, from.y));
+            let column = [near.low.y, near.high.y].map(|y| Point::new(from.x, y));
+            let on_row = self.index.spots_on(row[0], row[1]).iter();
+            let on_column = self.index.spots_on(column[0], column[1]).iter();
+            on_row
+                .map(|spot| (spot, Point::new(spot.at, spot.line)))
+                .chain(on_column.map(|spot| (spot, Point::new(spot.line, spot.at))))
+                .filter(|(spot, _)| spot.when[AFTER] && new(spot.thing))
+                .for_each(|(_, point)| clear.stop_at(point));
+            for other in laid_near.iter().filter(|other| new(other.thing)) {
+                other.points.iter().for_each(|point| clear.stop_at(*point));
+            }
+            clear
+        };
+        let from_goals = goals
+            .iter()
+            .map(|goal| {
+                let end = goal.tail[0];
+                let enclosing = bodies_near
+                    .iter()
+                    .filter(|placed| placed.body.encloses(pin) || placed.body.encloses(end));
+                (clear_from(end), goal.entered + enclosing.count())
+            })
+            .collect::<Vec<_>>();
+        let least_entered = from_goals.iter().map(|(_, entered)| *entered).min();
+        let steps = |count: i64| i64::from(self.grid).saturating_mul(count);
+        let mut search = Search {
+            best: None,
+            line: Line::default(),
+        };
+        for stepping_out in [false, true] {
+            let starts = if stepping_out {
+                (1..=3)
+                    .flat_map(|step| {
+                        let step = self.grid.saturating_mul(step);
+                        [(step, 0), (-step, 0), (0, step), (0, -step)]
+                    })
+                    .map(|(x, y)| Point::new(pin.x.saturating_add(x), pin.y.saturating_add(y)))
+                    .filter(|start| !touches_new(&[pin, *start], &laid_near))
+                    .map(clear_from)
+                    .collect()
+            } else {
+                vec![clear_from(pin)]
+            };
+            for lane in 0..=MAX_SHOVE_LANES {
+                for from_start in &starts {
+                    let start = from_start.from;
+                    for (goal, (from_goal, least_entered)) in goals.iter().zip(&from_goals) {
+                        // No way in this lane is shorter than this one.
+                        let shortest = goal.length
+                            + i64::from(pin.manhattan_distance(start))
+                            + i64::from(start.manhattan_distance(goal.tail[0]));
+                        let within = lane_ways(start, goal.tail[0], self.grid, lane);
+                        for (corners, detour) in within {
+                            let bound =
+                                shortest + detour + steps(CROSSING_STEPS * goal.crossed as i64);
+                            let corners = corners.into_iter().flatten();
+                            let first = corners.clone().next().unwrap_or(goal.tail[0]);
+                            let last = corners.clone().last().unwrap_or(start);
+                            if search.is_settled(*least_entered, bound)
+                                || !from_start.reaches(first)
+                                || !from_goal.reaches(last)
+                            {
+                                continue;
+                            }
+                            let line = &mut search.line;
+                            line.restart();
+                            let drawn = [pin, start]
+                                .into_iter()
+                                .chain(corners.clone())
+                                .chain([goal.tail[0]])
+                                .all(|point| line.go(point, true));
+                            // What it counts for before what it crosses.
+                            let least = goal.length
+                                + line.length
+                                + steps(
+                                    CORNER_STEPS * (line.points.len() as i64 - 1)
+                                        + CROSSING_STEPS * goal.crossed as i64,
+                                );
+                            if !drawn
+                                || search.is_settled(*least_entered, least)
+                                || (first != goal.tail[0]
+                                    && touches_new(&[first, last], &laid_near))
+                            {
+                                continue;
+                            }
+                            let entered =
+                                goal.entered + self.entered(&bodies_near, &search.line.points);
+                            if search.is_settled(entered, least) {
+                                continue;
+                            }
+                            // As many crossings as it can have and still win.
+                            let most = search.room(entered, least).map_or(usize::MAX, |room| {
+                                usize::try_from(room / steps(CROSSING_STEPS)).unwrap_or(usize::MAX)
+                            });
+                            let line = &mut search.line;
+                            let crossed =
+                                goal.crossed + self.crossed(&line.points, &runs_near, most);
+                            let went_on = (goal.tail.iter().enumerate().skip(1))
+                                .all(|(index, point)| line.go(*point, !goal.named[index - 1]));
+                            let effort = line.length
+                                + steps(
+                                    CORNER_STEPS * line.points.len() as i64
+                                        + CROSSING_STEPS * crossed as i64,
+                                );
+                            if !went_on || doubles_back(&line.points) {
+                                continue;
+                            }
+                            search.offer(entered, effort);
+                        }
+                    }
+                }
+            }
+            if (search.best.as_ref()).is_some_and(|best| Some(best.0) <= least_entered) {
+                break;
+            }
+        }
+        let (_, effort, mut points) = search.best?;
+        if backwards {
+            points.reverse();
+        }
+        let indices = strand.indices_on(&points)?;
+        let way = (points, indices);
+        let entered = self.entered(&self.bodies, &way.0);
+        let choice = self.judge(strand, way, Effort::Around(effort), laid);
+        Some(Choice { entered, ..choice })
+    }
+}
+
+/// How far a run from a point goes each way before it would join something.
+struct Clear {
+    from: Point,
+    /// The nearest thing to its left, right, up and down.
+    stops: [i32; 4],
+}
+
+impl Clear {
+    fn from(from: Point) -> Self {
+        Self {
+            from,
+            stops: [i32::MIN, i32::MAX, i32::MIN, i32::MAX],
+        }
+    }
+
+    /// Note a thing at `point`, which counts where it is level with the start.
+    fn stop_at(&mut self, point: Point) {
+        let [left, right, up, down] = &mut self.stops;
+        let (at, from, before, after) = if point.y == self.from.y {
+            (point.x, self.from.x, left, right)
+        } else if point.x == self.from.x {
+            (point.y, self.from.y, up, down)
+        } else {
+            return;
+        };
+        if at < from {
+            *before = at.max(*before);
+        } else if at > from {
+            *after = at.min(*after);
+        }
+    }
+
+    /// Whether a square run to `point` joins nothing on its way.
+    fn reaches(&self, point: Point) -> bool {
+        let [left, right, up, down] = self.stops;
+        (left < point.x && point.x < right || point.y != self.from.y)
+            && (up < point.y && point.y < down || point.x != self.from.x)
+    }
+}
+
+/// The best way around so far, and the one being drawn.
+struct Search {
+    /// The bodies it runs through, what it counts for, and its vertices.
+    best: Option<(usize, i64, Vec<Point>)>,
+    line: Line,
+}
+
+impl Search {
+    /// Whether no way through `entered` bodies or more that counts for
+    /// `effort` or more is better than the best.
+    fn is_settled(&self, entered: usize, effort: i64) -> bool {
+        let best = self.best.as_ref();
+        best.is_some_and(|best| (best.0, best.1) <= (entered, effort))
+    }
+
+    /// By how much the best counts for more than `effort`, where one through
+    /// `entered` bodies must beat it on that.
+    fn room(&self, entered: usize, effort: i64) -> Option<i64> {
+        let best = self.best.as_ref()?;
+        (best.0 <= entered).then(|| best.1 - effort)
+    }
+
+    /// Take the line drawn if it is better than the best.
+    fn offer(&mut self, entered: usize, effort: i64) {
+        if !self.is_settled(entered, effort) {
+            self.best = Some((entered, effort, self.line.points.clone()));
+        }
+    }
+}
+
+/// The corners of the square ways from `start` to `end` in the lane `lane`
+/// grid steps off the straight ones, and how much longer each is: outside
+/// both, and between them that many steps from either. Lane 0 is the ways
+/// with one corner or none.
+fn lane_ways(
+    start: Point,
+    end: Point,
+    grid: i32,
+    lane: i32,
+) -> impl Iterator<Item = ([Option<Point>; 2], i64)> {
+    let off = grid.saturating_mul(lane);
+    let straight = start.x == end.x || start.y == end.y;
+    let direct = [
+        straight.then_some([None, None]),
+        (!straight).then_some([Some(Point::new(end.x, start.y)), None]),
+        (!straight).then_some([Some(Point::new(start.x, end.y)), None]),
+    ];
+    let direct = direct.into_iter().flatten().map(|corners| (corners, 0));
+    let places = move |from: i32, to: i32| {
+        let toward = (to - from).signum() * off;
+        let between = !straight && off.unsigned_abs() < to.abs_diff(from);
+        [
+            between.then_some((from + toward, 0)),
+            between.then_some((to - toward, 0)),
+            from.min(to)
+                .checked_sub(off)
+                .map(|place| (place, 2 * i64::from(off))),
+            from.max(to)
+                .checked_add(off)
+                .map(|place| (place, 2 * i64::from(off))),
+        ]
+        .into_iter()
+        .flatten()
+    };
+    let columns = places(start.x, end.x).map(move |(x, longer)| {
+        (
+            [Some(Point::new(x, start.y)), Some(Point::new(x, end.y))],
+            longer,
+        )
+    });
+    let rows = places(start.y, end.y).map(move |(y, longer)| {
+        (
+            [Some(Point::new(start.x, y)), Some(Point::new(end.x, y))],
+            longer,
+        )
+    });
+    direct
+        .filter(move |_| lane == 0)
+        .chain(columns.chain(rows).filter(move |_| lane > 0))
 }
 
 impl Choice {
@@ -907,59 +1485,6 @@ impl Strand<'_> {
         let drawn_doubled = doubles_back(self.drawn);
         ways.into_iter()
             .filter(|(route, _)| drawn_doubled || !doubles_back(route))
-            .collect()
-    }
-
-    /// The other ways to lay the wire from where its pin is: around to one of
-    /// `goals`, and on from there as drawn. `stepping_out`, it first leaves
-    /// the pin by a few grid steps, so it can turn between the pin and where
-    /// it goes.
-    fn around(&self, goals: Vec<(Point, usize)>, grid: i32, stepping_out: bool) -> Vec<Way> {
-        let backwards = self.ends_moved() == [false, true];
-        let mut drawn = self.drawn.to_vec();
-        let mut pin = self.moved[0];
-        if backwards {
-            drawn.reverse();
-            pin = self.moved[self.moved.len() - 1];
-        }
-        let starts = if stepping_out {
-            (1..=3)
-                .flat_map(|step| {
-                    let step = grid.saturating_mul(step);
-                    [(step, 0), (-step, 0), (0, step), (0, -step)]
-                })
-                .map(|(x, y)| Point::new(pin.x.saturating_add(x), pin.y.saturating_add(y)))
-                .collect()
-        } else {
-            vec![pin]
-        };
-        let mut routes = Vec::new();
-        for start in starts {
-            for (goal, rest) in &goals {
-                for way in orthogonal_route_candidates(start, *goal, grid)
-                    .into_iter()
-                    .chain(turns_between(start, *goal, grid))
-                {
-                    let mut route = Vec::with_capacity(way.len() + drawn.len());
-                    route.extend((start != pin).then_some(pin));
-                    route.extend(way);
-                    route.extend_from_slice(drawn.get(*rest..).unwrap_or_default());
-                    if backwards {
-                        route.reverse();
-                    }
-                    routes.push(route);
-                }
-            }
-        }
-        routes
-            .into_iter()
-            .filter(|route| !doubles_back(route))
-            .filter_map(|route| {
-                let straight = simplify_orthogonal_route(route.clone());
-                [straight, route]
-                    .into_iter()
-                    .find_map(|route| self.indices_on(&route).map(|indices| (route, indices)))
-            })
             .collect()
     }
 
@@ -1053,27 +1578,5 @@ fn turns_from_end(drawn: &[Point], pin: Point, stop: Option<Point>, grid: i32) -
     turns_from_start(&reversed(drawn.to_vec()), pin, stop, grid)
         .into_iter()
         .map(|way| turned_round(way, drawn.len()))
-        .collect()
-}
-
-/// The square routes from `start` to `end` that turn between the two, a few
-/// grid steps from either.
-fn turns_between(start: Point, end: Point, grid: i32) -> Vec<Vec<Point>> {
-    let places = |from: i32, to: i32| {
-        let step = (to - from).signum() * grid;
-        let apart = to.abs_diff(from);
-        (1..=MAX_SHOVE_LANES)
-            .take_while(move |lane| grid.unsigned_abs().saturating_mul(lane.unsigned_abs()) < apart)
-            .flat_map(move |lane| [from + step * lane, to - step * lane])
-    };
-    if start.x == end.x || start.y == end.y {
-        return Vec::new();
-    }
-    places(start.x, end.x)
-        .map(|x| vec![start, Point::new(x, start.y), Point::new(x, end.y), end])
-        .chain(
-            places(start.y, end.y)
-                .map(|y| vec![start, Point::new(start.x, y), Point::new(end.x, y), end]),
-        )
         .collect()
 }

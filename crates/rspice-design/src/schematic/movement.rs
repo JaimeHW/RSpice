@@ -834,7 +834,7 @@ pub(super) fn follow_moved_pins(
     let relaid = baseline
         .wires
         .iter()
-        .filter(|wire| point_maps.contains_key(&wire.id))
+        .filter(|wire| matches!(point_maps.get(&wire.id), Some(Some(_))))
         .map(|wire| (wire.id, wire.points.as_slice()))
         .collect::<Vec<_>>();
     attachment::settle_on_relaid_wires(document, &relaid, |item| {
@@ -1079,7 +1079,13 @@ pub(super) fn lay_stretched_wires(
         .iter()
         .map(|wire| (wire.id, wire))
         .collect::<std::collections::HashMap<_, _>>();
-    let mut stretched = Vec::new();
+    // The box the moved points were in, which most wires stay out of.
+    let within = |at: fn(&Point) -> i32| {
+        let places = carried.keys().map(at);
+        places.clone().min().unwrap_or(i32::MAX)..=places.max().unwrap_or(i32::MIN)
+    };
+    let (across, down) = (within(|point| point.x), within(|point| point.y));
+    let mut stretched = Vec::<CarriedWire<'_>>::new();
     let mut things = Vec::new();
     for wire in &document.wires {
         let Some(drawn) = wires_before.get(&wire.id) else {
@@ -1093,7 +1099,11 @@ pub(super) fn lay_stretched_wires(
             });
             continue;
         }
-        let Some(moved) = carried_vertices(before, carried) else {
+        let near = before
+            .iter()
+            .any(|point| across.contains(&point.x) && down.contains(&point.y));
+        let moved = near.then(|| carried_vertices(before, carried)).flatten();
+        let Some(moved) = moved else {
             things.push(Thing::Wire {
                 before,
                 after: before,
@@ -1104,17 +1114,21 @@ pub(super) fn lay_stretched_wires(
             id: wire.id,
             drawn: before,
             moved,
-            named: baseline
-                .connections
-                .iter()
-                .filter(|connection| connection.wire_id == wire.id)
-                .map(|connection| connection.point_index)
-                .collect(),
+            named: Vec::new(),
             square: rubber_band == DragRubberBand::Orthogonal && drawn.is_orthogonal(),
         });
     }
     if stretched.is_empty() {
         return Vec::new();
+    }
+    let mut named = stretched
+        .iter_mut()
+        .map(|wire| (wire.id, &mut wire.named))
+        .collect::<std::collections::HashMap<_, _>>();
+    for connection in baseline.connections {
+        if let Some(named) = named.get_mut(&connection.wire_id) {
+            named.push(connection.point_index);
+        }
     }
     let bodies = pins_and_bodies(document, moved_pins, terminal_points_for, &mut things);
     things.extend(marks_and_taps(baseline, document));
@@ -1317,48 +1331,50 @@ pub fn bridge_broken_abutments(
             }
         }
     }
-    let mut laid = Vec::<(u64, Point)>::with_capacity(bridges.len());
-    for (from, start, end) in bridges {
-        // To the router it is a wire of no length that both pins stood on.
-        let stood = laid
-            .iter()
-            .map(|(id, at)| (*id, vec![*at, *at]))
-            .chain(
-                baseline
-                    .wires
-                    .iter()
-                    .map(|wire| (wire.id, wire.points.clone())),
-            )
-            .collect::<std::collections::HashMap<_, _>>();
-        let mut things = document
-            .wires
-            .iter()
-            .filter_map(|wire| {
-                Some(Thing::Wire {
-                    before: stood.get(&wire.id)?,
-                    after: &wire.points,
-                })
+    if bridges.is_empty() {
+        return false;
+    }
+    let stood = baseline
+        .wires
+        .iter()
+        .map(|wire| (wire.id, wire.points.as_slice()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let mut things = document
+        .wires
+        .iter()
+        .filter_map(|wire| {
+            Some(Thing::Wire {
+                before: stood.get(&wire.id)?,
+                after: &wire.points,
             })
-            .collect::<Vec<_>>();
-        let bodies = pins_and_bodies(document, moved_pins, &mut terminal_points_for, &mut things);
-        things.extend(marks_and_taps(baseline, document));
-        let bridge = CarriedWire {
-            id: 0,
-            drawn: &[from, from],
+        })
+        .collect::<Vec<_>>();
+    let bodies = pins_and_bodies(document, moved_pins, &mut terminal_points_for, &mut things);
+    things.extend(marks_and_taps(baseline, document));
+    // To the router each is a wire of no length that both pins stood on.
+    let stood_at = bridges
+        .iter()
+        .map(|&(from, _, _)| [from, from])
+        .collect::<Vec<_>>();
+    let carried = bridges
+        .iter()
+        .zip(&stood_at)
+        .map(|(&(_, start, end), drawn)| CarriedWire {
+            id: identity.allocate(document),
+            drawn,
             moved: vec![start, end],
             named: Vec::new(),
             square: true,
-        };
-        let way = lay_wires(document, &things, &bodies, &[bridge])
-            .into_iter()
-            .next();
-        if let Some(way) = way {
-            let id = identity.allocate(document);
-            document.wires.push(Wire::new(id, way.points));
-            laid.push((id, from));
-        }
-    }
-    !laid.is_empty()
+        })
+        .collect::<Vec<_>>();
+    let laid = lay_wires(document, &things, &bodies, &carried);
+    let wires = carried
+        .iter()
+        .zip(laid)
+        .map(|(bridge, way)| Wire::new(bridge.id, way.points))
+        .collect::<Vec<_>>();
+    document.wires.extend(wires);
+    true
 }
 
 pub fn move_selection_with_mode_resolved(
