@@ -174,7 +174,8 @@ pub fn show(
 
     let data = &eye.data;
     let subtitle = format!(
-        "{} acquisitions · {} UI · {summary}",
+        "{} · {} acquisitions · {} UI · {summary}",
+        signal.name,
         data.traces.len(),
         data.ui_count,
     );

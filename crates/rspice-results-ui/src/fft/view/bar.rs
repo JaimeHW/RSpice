@@ -30,8 +30,8 @@ const SELECT_WIDTH: f32 = 140.0;
 const NUMBER_WIDTH: f32 = 72.0;
 /// Width of a quantity typed in the Display menu, with its unit.
 const QUANTITY_WIDTH: f32 = 88.0;
-/// The source select's first entry: follow the first voltage plotted.
-const FIRST_PLOTTED: &str = "First plotted voltage";
+/// The source select's first entry: follow the plot.
+const AS_PLOTTED: &str = "As plotted";
 /// The gap between two groups of the bar.
 const GROUP_GAP: f32 = 8.0;
 /// What the Display button is taken to need before it was first drawn.
@@ -65,12 +65,12 @@ pub fn domain_bar(
 ) -> Option<SpectrumSettings> {
     let before = fft.settings();
     let mut settings = before.clone();
-    let shown = fft.source().unwrap_or(FIRST_PLOTTED);
+    let shown = fft.source().unwrap_or(AS_PLOTTED);
     let fold = Fold::measure(ui, &settings, shown);
 
     bar_label(ui, "Source");
     let mut names = Vec::with_capacity(sources.len() + 1);
-    names.push(FIRST_PLOTTED.to_owned());
+    names.push(AS_PLOTTED.to_owned());
     names.extend(sources.iter().cloned());
     let source = select_with_response(
         ui,
@@ -81,9 +81,9 @@ pub fn domain_bar(
         SELECT_WIDTH,
     );
     if settings.source.is_none() {
-        source
-            .response
-            .on_hover_text("Follows the first voltage plotted");
+        source.response.on_hover_text(
+            "Follows the plot: the first voltage plotted, or the first signal where no voltage is.",
+        );
     }
     if let Some(picked) = source.picked {
         settings.source = (picked > 0).then(|| names[picked].clone());

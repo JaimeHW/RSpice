@@ -66,13 +66,17 @@ pub fn domain_bar(
 ) -> BarChange {
     let before = eye.settings().clone();
     let mut settings = before.clone();
-    let fold = Fold::measure(ui, &settings);
+
+    let mut names = Vec::with_capacity(sources.len() + 1);
+    names.push(match settings.fold.source {
+        None => format!("{AS_SPECTRUM} \u{b7} {}", signal.name),
+        Some(_) => AS_SPECTRUM.to_owned(),
+    });
+    names.extend(sources.iter().map(|source| source.name.clone()));
+    let shown = settings.fold.source.as_deref().unwrap_or(&names[0]);
+    let fold = Fold::measure(ui, &settings, shown);
 
     bar_label(ui, "Signal");
-    let mut names = Vec::with_capacity(sources.len() + 1);
-    names.push(AS_SPECTRUM.to_owned());
-    names.extend(sources.iter().map(|source| source.name.clone()));
-    let shown = settings.fold.source.as_deref().unwrap_or(AS_SPECTRUM);
     let source = select_with_response(
         ui,
         "rspice.eye.source",
@@ -82,9 +86,10 @@ pub fn domain_bar(
         SELECT_WIDTH,
     );
     if settings.fold.source.is_none() {
-        source
-            .response
-            .on_hover_text("Folds the signal the spectrum reads");
+        source.response.on_hover_text(format!(
+            "Folds the signal the spectrum reads: {}.",
+            signal.name
+        ));
     }
     if let Some(picked) = source.picked {
         settings.fold.source = (picked > 0).then(|| names[picked].clone());
@@ -321,7 +326,7 @@ impl Fold {
     /// select as narrow as the bar narrows it before anything folds: the
     /// width its value needs. The Display button is measured as it was last
     /// drawn.
-    fn measure(ui: &Ui, settings: &EyeSettings) -> Self {
+    fn measure(ui: &Ui, settings: &EyeSettings, signal: &str) -> Self {
         let gap = ui.spacing().item_spacing.x;
         let font = theme::sans(tokens::FS_0, FontWeight::Regular);
         let words = |text: &str| {
@@ -332,11 +337,7 @@ impl Fold {
                 + gap
         };
         let select = |value: &str, width: f32| select_value_width(ui, value).min(width) + gap;
-        let source = words("Signal")
-            + select(
-                settings.fold.source.as_deref().unwrap_or(AS_SPECTRUM),
-                SELECT_WIDTH,
-            );
+        let source = words("Signal") + select(signal, SELECT_WIDTH);
         let kind = if settings.fold.clock.is_some() {
             CLOCKS[2]
         } else if matches!(settings.fold.timebase, EyeTimebase::Explicit { .. }) {
