@@ -21,6 +21,8 @@ use rspice_design::symbol::generated::{
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 use std::collections::BTreeMap;
 
+type NamedPorts = Vec<(u64, String)>;
+
 /// Failures of the per-frame drawing sync that the Console already holds.
 ///
 /// The drawing is synced every frame, so a failure that stands is recorded
@@ -406,7 +408,7 @@ impl Model {
         &mut self,
         schematic: &CellViewRef,
         ports: &[PortSpec],
-        named: Vec<(u64, String)>,
+        named: NamedPorts,
     ) -> Result<Option<(SymbolDocument, SymbolDocument)>, String> {
         let key = schematic.key();
         let view = self
@@ -445,7 +447,7 @@ impl Model {
     pub(crate) fn declared_ports(
         &self,
         reference: &CellViewRef,
-    ) -> Option<(Vec<PortSpec>, Vec<(u64, String)>)> {
+    ) -> Option<(Vec<PortSpec>, NamedPorts)> {
         let drawing = schematic_for_reference(self, reference)?;
         let document = drawing.document();
         let ports = document.interface_ports();
@@ -459,7 +461,7 @@ impl Model {
         &mut self,
         schematic: &CellViewRef,
         ports: &[PortSpec],
-        named: Vec<(u64, String)>,
+        named: NamedPorts,
     ) -> Result<(), String> {
         let mut view = View::new(GENERATED_SYMBOL_VIEW, ViewType::Symbol);
         store_generated_symbol(&mut view, ports, |_| None)
@@ -659,7 +661,7 @@ struct HeldDrawing {
 }
 
 /// The named ports of `document`, each by the object that declares it.
-pub(super) fn named_ports(document: &SchematicDocument) -> Vec<(u64, String)> {
+pub(super) fn named_ports(document: &SchematicDocument) -> NamedPorts {
     document
         .components
         .iter()
