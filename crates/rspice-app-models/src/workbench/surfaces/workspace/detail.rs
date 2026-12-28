@@ -314,10 +314,14 @@ fn part_detail(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalog, p
             // Laid out from the right: Edit at the end, where a model the
             // project owns has it, and the copy beside it.
             if writable || waiting {
-                edit = Button::new("Edit").show(ui).clicked();
+                edit = Button::new("Edit")
+                    .unavailable(part.text_refusal().filter(|_| !waiting).map(str::to_owned))
+                    .show(ui)
+                    .clicked();
             }
             if !project_owned && !waiting_copy {
                 edit_copy = Button::new("Edit a copy in this project")
+                    .unavailable(part.text_refusal().map(str::to_owned))
                     .show(ui)
                     .clicked();
             }

@@ -10,6 +10,7 @@
 use super::saving::Folder;
 use super::*;
 use crate::workbench::commands::vocabulary::ShellCommand;
+use rspice_app_models::workbench::models::commands::ModelsCommand;
 use rspice_app_project::workbench::project::commands::ProjectCommand;
 use rspice_app_services::services::recent_files::RecentKind;
 use rspice_app_services::workbench::lifecycle::project_lifecycle::{
@@ -21,7 +22,7 @@ use rspice_app_state::workbench::app_state::model::UnsavedModelEdit;
 use rspice_app_workbench::workbench::app::dialogs::{
     confirmation::ConfirmationHost, confirmation_state::ConfirmationResponse,
 };
-use rspice_app_workbench::workbench::framework::command_registry::ids;
+use rspice_app_workbench::workbench::framework::command_registry::{CommandAvailability, ids};
 
 /// A project linking the model file `name` in `folder`, written as `bytes`,
 /// with a transistor `M1` reading the card `nch`. Returns the app and the
@@ -301,6 +302,42 @@ fn a_card_with_blank_lines_inside_it_is_opened_and_saved_whole() {
     };
     assert!(parameters(&library).len() > 100);
     assert_eq!(parameters("pmos project"), parameters(&library));
+}
+
+/// RSpice reads a file of UTF-16 text and does not write one, so Save of a
+/// part edited in it is refused for that reason, and the same edit is saved
+/// as a copy in the project.
+#[test]
+fn a_part_of_a_utf_16_file_is_saved_as_a_copy_and_not_in_the_file() {
+    let folder = Folder::new();
+    let written = ".model nch NMOS (LEVEL=1 VTO=0.7)\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect::<Vec<_>>();
+    let (app, library) = linked_project(&folder.0, "wide.lib", &written);
+    let mut studio = ModelsStudio::open(app);
+    studio.click(|label| label.starts_with("Name: nch,"));
+    studio.click(|label| label == "Edit");
+    let save = ModelsCommand::ModelSaveRevision.key();
+    type_text(&mut studio, ".model nch NMOS (LEVEL=1 VTO=0.5)");
+    assert_eq!(
+        studio.app.command_availability(save),
+        CommandAvailability::Disabled(
+            "wide.lib is written as UTF-16 text, which RSpice reads but does not write"
+        )
+    );
+    studio.click(|label| label == "Edit a copy in this project");
+    studio.click(|label| label == "Save");
+    assert!(saved_cleanly(&studio), "{}", said(&studio));
+    let vto = |library: &str| {
+        let manager = &studio.app.state.model.model_library_manager;
+        manager.get_library(library).expect("the library").models["nch"].parameters["vto"]
+    };
+    assert_eq!((vto("nch project"), vto(&library)), (0.5, 0.7));
+    assert_eq!(
+        std::fs::read(folder.0.join("wide.lib")).expect("the file reads"),
+        written
+    );
 }
 
 /// A linked file written after the project read it is not written over:

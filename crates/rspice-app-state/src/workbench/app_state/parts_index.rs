@@ -246,6 +246,14 @@ impl Rating {
 }
 
 impl PartRow {
+    /// Why the part's text can be neither edited nor copied, when the project
+    /// keeps none of it.
+    #[must_use]
+    pub fn text_refusal(&self) -> Option<&'static str> {
+        (self.text.is_none() && self.built_in_veriloga().is_none())
+            .then_some("The project keeps no text of this part.")
+    }
+
     /// What the part states for the rating column `head`, if it does.
     #[must_use]
     pub fn rating(&self, head: &str) -> Option<&Rating> {

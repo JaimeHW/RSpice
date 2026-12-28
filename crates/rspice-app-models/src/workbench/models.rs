@@ -242,6 +242,10 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
     let in_folder = workspace
         .part_in_hand()
         .is_some_and(|part| part.in_folder.is_some());
+    let no_text = workspace
+        .part_in_hand()
+        .and_then(|part| part.text_refusal())
+        .map(|_| "the project keeps no text of the chosen part");
     let refusal = match command {
         ModelsCommand::FindPart => None,
         ModelsCommand::PlacePart => {
@@ -301,7 +305,8 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             _ if read_only => Some("the project is open read-only"),
             None => Some(NO_PART),
             Some(true) => Some("the project already owns the chosen part"),
-            Some(false) => in_folder.then_some(NOT_IN_PROJECT),
+            Some(false) if in_folder => Some(NOT_IN_PROJECT),
+            Some(false) => no_text,
         },
         ModelsCommand::ModelEditor => match workspace.part_in_hand() {
             None => Some(NO_PART),
@@ -309,14 +314,18 @@ fn rule_availability(command: ModelsCommand, reads: &CommandReads<'_>) -> Comman
             Some(part) if part.built_in_veriloga().is_some() => {
                 Some("a Verilog-A model is edited as a copy in the project")
             }
-            Some(_) => None,
+            Some(_) => no_text,
         },
         ModelsCommand::ModelSaveRevision => match workspace.editing.as_ref() {
             _ if read_only => Some("the project is open read-only"),
             _ if !reads.platform.project_lifecycle.is_open() => Some("no project is open"),
             None => Some("no model is being edited"),
             Some(edit) if !edit.unsaved() => Some("the model being edited has no changes to save"),
-            Some(_) => None,
+            Some(edit) => {
+                return edit
+                    .save_refusal(reads.model)
+                    .map_or(CommandAvailability::Available, |why| refused(&why));
+            }
         },
     };
     refusal.map_or(

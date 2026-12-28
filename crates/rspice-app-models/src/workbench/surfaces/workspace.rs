@@ -179,7 +179,7 @@ pub(crate) fn edit_part_in_hand(cx: &mut Cx<'_, ModelsFeature>, copy: bool) {
         return;
     };
     // The file of a library folder's part is copied into the project first.
-    if part.in_folder.is_some() {
+    if part.in_folder.is_some() || part.text_refusal().is_some() {
         return;
     }
     match part.built_in_veriloga() {
