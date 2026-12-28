@@ -249,6 +249,15 @@ pub fn render_hardcopy_dialog(parts: &mut HardcopyParts<'_>, ctx: &Context) {
             sentence_case(error),
         );
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if publish::waits_for_a_cancelled_job() {
+        dialog = dialog.transaction_state(
+            DialogTransactionTone::Progress,
+            "Waiting to start",
+            "The print or export that was cancelled is still stopping. This one starts as soon as \
+             it has stopped.",
+        );
+    }
     let choice = dialog.show(ctx, |ui| {
         ui.add_enabled_ui(!busy, |ui| {
             body_action = match page {
