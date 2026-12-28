@@ -2326,23 +2326,19 @@ impl CmContext {
         let event_values = vec_from_fn("digital vector output events", value_count, |index| {
             value_at(self, index)
         })?;
-        let mut output_values = Vec::new();
-        output_values
-            .try_reserve_exact(value_count)
-            .map_err(|err| {
+        let copy_output = |values: &mut Vec<DigitalValue>| -> CmResult<()> {
+            try_reserve_to_len(values, value_count).map_err(|err| {
                 context_allocation_error("digital vector output values", value_count, err)
             })?;
-        output_values.extend_from_slice(&event_values);
-
+            values.clear();
+            values.extend_from_slice(&event_values);
+            Ok(())
+        };
         match self.outputs.get_mut(name) {
-            Some(OutputValue::DigitalVector(existing)) => {
-                try_reserve_to_len(existing, value_count).map_err(|err| {
-                    context_allocation_error("digital vector output values", value_count, err)
-                })?;
-                existing.clear();
-                existing.extend_from_slice(&output_values);
-            }
+            Some(OutputValue::DigitalVector(existing)) => copy_output(existing)?,
             _ => {
+                let mut output_values = Vec::new();
+                copy_output(&mut output_values)?;
                 self.outputs
                     .insert(name.to_string(), OutputValue::DigitalVector(output_values));
             }
@@ -3943,10 +3939,31 @@ mod tests {
 
         let values = vec![DigitalValue::zero(), DigitalValue::one()];
         assert_eq!(ctx.output_digital_vector("out"), values);
+        let buffer = ctx.output_digital_vector_values("out").unwrap().as_ptr();
+        ctx.set_output_digital_vector_from_context_fn("out", 2, 0.0, |ctx, index| {
+            ctx.output_digital_vector_value("out", 1 - index).unwrap()
+        })
+        .unwrap();
+        let reversed = [DigitalValue::one(), DigitalValue::zero()];
+        assert_eq!(
+            ctx.output_digital_vector_values("out").unwrap().as_ptr(),
+            buffer
+        );
+        assert!(
+            ctx.set_output_digital_vector_from_context_fn(
+                "out",
+                usize::MAX,
+                0.0,
+                |_, _| unreachable!()
+            )
+            .is_err()
+        );
+        assert_eq!(ctx.output_digital_vector("out"), reversed);
         let events = ctx.take_pending_events();
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
         assert_eq!(events[0].values, values);
         assert_eq!(events[0].delay, 8.0e-9);
+        assert_eq!(events[1].values, reversed);
     }
 
     #[test]
