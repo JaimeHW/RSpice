@@ -286,7 +286,7 @@ fn pane_curves<'m>(
 /// How far apart, relative to their size, a fit's extremes may be and still
 /// be one level: a node held steady differs from itself only in the rounding
 /// of its solution, far below any tolerance a solver converges to.
-const FLAT_FIT_RELATIVE_SPAN: f64 = 1.0e-9;
+pub(super) const FLAT_FIT_RELATIVE_SPAN: f64 = 1.0e-9;
 
 /// The Y interval a pane fits itself to when the reader has not pinned one.
 ///

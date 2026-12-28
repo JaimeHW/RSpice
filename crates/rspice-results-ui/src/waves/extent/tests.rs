@@ -85,3 +85,44 @@ fn each_pane_of_a_two_unit_strip_keeps_its_own_envelope() {
         "the previous generation's envelopes were kept alongside the new one"
     );
 }
+
+/// A result at one frequency has an axis the reader can zoom on, whatever the
+/// frequency; one swept over two hertz at 2.4 GHz is drawn over those two.
+#[test]
+fn a_result_at_one_frequency_is_given_room_in_proportion() {
+    let range = |frequency: Vec<f64>| {
+        let mut run = rspice_results::run::SimulationRun::new(
+            1,
+            0.0,
+            rspice_results::run::ExecutionTarget::LocalDesktop,
+        );
+        let level = vec![1.0; frequency.len()];
+        run.analyses.push(
+            AnalysisResult::new(1, AnalysisType::Noise, "Noise", 0.0)
+                .with_waveforms(vec![RetainedTrace::new("onoise", frequency, level, "#fff")]),
+        );
+        let mut models = super::super::build_models(
+            &[&run],
+            &mut DerivedSeries::default(),
+            &Tokens::default(),
+            ProjectionOptions {
+                phase_continuous: false,
+                complex_display: Default::default(),
+                ac: Default::default(),
+                selection: None,
+                hidden_family_traces: &HashSet::new(),
+                waveform_visibility: &Default::default(),
+                signals: None,
+            },
+            |_| None,
+        );
+        for model in &mut models {
+            model.x_scale = XScale::Linear;
+        }
+        resolve_x_ranges(&mut models, &mut DerivedSeries::default());
+        models[0].x_range.expect("an extent")
+    };
+    let (low, high) = range(vec![2.4e9]);
+    assert!((low - 2.28e9).abs() < 1.0 && (high - 2.52e9).abs() < 1.0);
+    assert_eq!(range(vec![2.4e9, 2.4e9 + 2.0]), (2.4e9, 2.4e9 + 2.0));
+}

@@ -247,3 +247,17 @@ fn a_coordinate_reads_to_the_resolution_of_its_axis() {
         "866.2 mV"
     );
 }
+
+/// A node held steady differs from itself only in the rounding of its solution,
+/// and is given room about its value; one that moves is drawn tight.
+#[test]
+fn a_signal_constant_but_for_rounding_is_given_room() {
+    let steady = [3.3, 3.3 + 4.0e-16, 3.3 - 9.0e-16];
+    let (low, high) = finite_bounds(steady.iter(), false, 0.0).expect("bounds");
+    assert!((low - 3.135).abs() < 1.0e-9 && (high - 3.465).abs() < 1.0e-9);
+    let moving = [3.3, 3.300_001];
+    assert_eq!(
+        finite_bounds(moving.iter(), false, 0.0),
+        Some((3.3, 3.300_001))
+    );
+}

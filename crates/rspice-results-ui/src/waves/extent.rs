@@ -42,13 +42,7 @@ pub fn resolve_x_ranges(models: &mut [StripModel], derived: &mut DerivedSeries) 
             && !model.lane_traces.iter().any(|lane| lane.visible)
         {
             note_extent(0);
-            model.x_bounds.map(|(x0, x1)| {
-                if x1 > x0 {
-                    (x0, x1)
-                } else {
-                    (x0 - 1.0, x1 + 1.0)
-                }
-            })
+            model.x_bounds.map(linear_span)
         } else {
             x_range(model, derived)
         };
@@ -138,14 +132,41 @@ fn x_range(model: &StripModel, derived: &mut DerivedSeries) -> Option<(f64, f64)
     if !x0.is_finite() || !x1.is_finite() {
         return None;
     }
-    if x1 > x0 {
-        return Some((x0, x1));
-    }
     if model.x_scale == XScale::Log10 {
-        Some((x0 / 10.0, x1 * 10.0))
-    } else {
-        Some((x0 - 1.0, x1 + 1.0))
+        return Some(if one_x(x0, x1) {
+            (x0 / 10.0, x1 * 10.0)
+        } else {
+            (x0, x1)
+        });
     }
+    Some(linear_span((x0, x1)))
+}
+
+/// Whether `low..high` is one place on a sweep: the same value, or two that
+/// differ only in the last digits of how each was worked out. A sweep is
+/// stated in numbers, so one that does reach further is drawn as narrow as
+/// it is.
+fn one_x(low: f64, high: f64) -> bool {
+    high - low <= 1.0e-12 * low.abs().max(high.abs())
+}
+
+/// The X range a strip on a linear axis is drawn over: its curves' own, or
+/// room about them where they all stand at one place.
+fn linear_span((low, high): (f64, f64)) -> (f64, f64) {
+    if one_x(low, high) {
+        about_one_value(low, high)
+    } else {
+        (low, high)
+    }
+}
+
+/// The range that shows `low..high` when the two are one value: a twentieth
+/// of it either side, or a unit about zero. The share is of the value, so a
+/// result at one frequency of 2.4 GHz has an axis it can be zoomed on.
+pub(super) fn about_one_value(low: f64, high: f64) -> (f64, f64) {
+    let size = low.abs().max(high.abs());
+    let pad = if size == 0.0 { 1.0 } else { size * 0.05 };
+    (low - pad, high + pad)
 }
 
 /// Each of `axes` once, in the order they come, reading none of them: the

@@ -449,8 +449,9 @@ impl Curve {
 const Y_MARGIN: f64 = 0.04;
 
 /// The least and greatest finite value (positive only, for a logarithmic
-/// axis), `margin` of their span past each end. A single value spans a
-/// twentieth of itself either side, or a unit at zero.
+/// axis), `margin` of their span past each end. A signal held steady, whose
+/// values differ only in the rounding of its solution, is one value and is
+/// given room about it.
 fn finite_bounds<'a>(
     values: impl Iterator<Item = &'a f64>,
     positive: bool,
@@ -466,9 +467,8 @@ fn finite_bounds<'a>(
     if !high.is_finite() {
         return None;
     }
-    if low == high {
-        let pad = if low == 0.0 { 1.0 } else { low.abs() * 0.05 };
-        return Some((low - pad, high + pad));
+    if high - low <= super::pane::FLAT_FIT_RELATIVE_SPAN * low.abs().max(high.abs()) {
+        return Some(super::extent::about_one_value(low, high));
     }
     let pad = (high - low) * margin;
     Some((low - pad, high + pad))
