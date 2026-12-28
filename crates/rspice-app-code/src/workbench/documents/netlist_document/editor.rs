@@ -965,6 +965,7 @@ fn publish_check(netlist: &mut super::NetlistDocumentState, checked: CheckedSour
     ));
     netlist.missing_file_lines = checked.missing_file_lines;
     netlist.diag_revision = Some(checked.revision);
+    netlist.drop_restated_refusal();
 }
 
 /// What a check reads besides the text: the library folders its includes

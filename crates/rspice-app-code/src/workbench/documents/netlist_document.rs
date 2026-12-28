@@ -33,6 +33,7 @@ pub mod language;
 mod navigation;
 mod param_scan;
 pub(crate) mod references;
+mod run_refusal;
 pub(crate) mod session;
 mod source_index;
 mod value_at_caret;
@@ -1260,6 +1261,9 @@ pub struct NetlistDocumentState {
     /// The last findings of each document behind the tab in front, for
     /// Problems.
     behind: Vec<FindingsBehind>,
+    /// Why the last press of Run, or of Check and netlist, was refused, for
+    /// Problems, until the next.
+    run_refusal: Option<run_refusal::RunRefusal>,
     /// Revision the diagnostics were parsed for.
     diag_revision: Option<u64>,
     /// The deck's lines that differ from the last manual run's, worked out
@@ -1578,6 +1582,7 @@ impl NetlistDocumentState {
             let behind = &mut self.behind[index];
             behind.current &= stamp == behind.reads;
         }
+        self.restamp_refusal();
     }
 
     /// Whether the document `document` is still open among `decks`: the
@@ -1624,7 +1629,7 @@ impl NetlistDocumentState {
     /// The finding `diagnostic_id` among those the page holds: the document
     /// it was found in, the finding, and whether it stands current. The
     /// findings of the tab in front are looked through first, then those
-    /// kept behind.
+    /// kept behind, then why the last run was refused.
     pub(crate) fn listed_finding(
         &self,
         diagnostic_id: uuid::Uuid,
@@ -1644,15 +1649,17 @@ impl NetlistDocumentState {
         if let Some(found) = find(&self.diagnostics, diagnostic_id) {
             return Some((self.front.clone(), found, found.is_current()));
         }
-        self.open_behind().find_map(|behind| {
-            find(&behind.findings, diagnostic_id).map(|found| {
-                (
-                    behind.document.clone(),
-                    found,
-                    behind.stands(self.reads_changed) && found.is_current(),
-                )
+        self.open_behind()
+            .find_map(|behind| {
+                find(&behind.findings, diagnostic_id).map(|found| {
+                    (
+                        behind.document.clone(),
+                        found,
+                        behind.stands(self.reads_changed) && found.is_current(),
+                    )
+                })
             })
-        })
+            .or_else(|| self.refusal_finding(diagnostic_id))
     }
 
     /// What the deck `id` reads as it stands, by revision: its own file,

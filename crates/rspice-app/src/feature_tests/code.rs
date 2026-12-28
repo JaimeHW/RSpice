@@ -15,6 +15,8 @@ mod deck_in_front;
 mod deck_integrity;
 mod deck_questions;
 mod deck_read_away;
+#[cfg(not(target_arch = "wasm32"))]
+mod deck_refused;
 mod deck_run_memory;
 mod deck_run_preparing;
 mod deck_save_as;

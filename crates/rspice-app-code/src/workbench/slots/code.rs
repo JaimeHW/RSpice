@@ -87,6 +87,7 @@ impl SourceState {
                 .findings_in_front()
                 .into_iter()
                 .chain(self.netlist.findings_behind())
+                .chain(self.netlist.refused_run())
                 .collect(),
             veriloga: self.source_editing.veriloga.compiles.listed(),
         }

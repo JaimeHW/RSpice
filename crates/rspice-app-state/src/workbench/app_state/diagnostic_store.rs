@@ -1622,6 +1622,32 @@ impl Model {
         self.supersede_run_outcomes(Some(dispatched), campaign);
     }
 
+    /// Withdraw what the runs of a deck reported: a deck pressed since was
+    /// refused, and why is the newer answer. The design tells nothing of how
+    /// a deck reads now, so nothing else would age them. What a run of the
+    /// drawing reported stands or falls with the design it ran, and stays.
+    pub fn supersede_deck_run_diagnostics(&mut self) {
+        let superseded: Vec<DiagnosticInputs> = self
+            .diagnostics
+            .batches()
+            .map(|batch| &batch.inputs)
+            .filter(|inputs| {
+                let DiagnosticInputs::Run { run_sequence } = inputs else {
+                    return false;
+                };
+                self.simulation
+                    .retained
+                    .run_by_sequence(*run_sequence)
+                    .and_then(|run| run.facts.as_ref())
+                    .is_some_and(|facts| !facts.deck.is_empty())
+            })
+            .cloned()
+            .collect();
+        for inputs in &superseded {
+            self.withdraw_diagnostics(inputs);
+        }
+    }
+
     /// Withdraw every run outcome except the dispatched run's own and, inside
     /// a campaign, the outcomes of that campaign's other members.
     ///

@@ -35,6 +35,9 @@
 //! deck running, or names the deck, the line and why, with the file that
 //! wrote the line in front.
 //!
+//! Why a deck was refused is listed in Problems, at its file and line, until
+//! the deck is pressed again, and what earlier runs of a deck reported goes.
+//!
 //! Both request current findings for Problems. The desktop accepts them
 //! on a later frame even if the netlist editor is no longer in front.
 //!
@@ -482,8 +485,9 @@ fn land_deck_saves(cx: &mut Cx<'_, SourceFeature>) {
 /// how its preparation ends. Where the deck is prepared in the press, that
 /// is now.
 fn press(cx: &mut Cx<'_, SourceFeature>, action: DeckAction) {
-    // A refusal for memory stands until the deck is pressed again.
+    // A refusal stands until the deck is pressed again.
     cx.state.netlist.memory_refusal = None;
+    cx.state.netlist.withdraw_run_refusal();
     press_looking(cx, action, true);
 }
 
@@ -817,6 +821,7 @@ fn refuse(
                 ("error", &shortfall.message_of(RunOf::Deck)),
             ],
         );
+        list_refusal(cx, None, whole.clone());
         cx.model
             .record(LogSeverity::Error, LogSource::Netlist, whole);
         cx.state.netlist.memory_refusal = Some(MemoryRefusal {
@@ -832,7 +837,8 @@ fn refuse(
         .catalogued_limit()
         .map(|refusal| messages.resource_refusal(refusal));
     let finding = refusal.as_deref().unwrap_or(error.finding());
-    let notice = match show_failure(cx, error, text) {
+    let place = failure_place(&cx.state.netlist, error, text);
+    let notice = match show_failure(cx, place.as_ref()) {
         Some((Some(file), line)) => messages.format(
             in_file,
             &[
@@ -858,24 +864,102 @@ fn refuse(
             ],
         ),
     };
+    // On a line, the row says what the line's finding says; with none, the
+    // notice's sentence, which names the deck.
+    let said = if place.is_some() {
+        finding.to_owned()
+    } else {
+        notice.clone()
+    };
+    list_refusal(cx, place, said);
     cx.model.report_failure(messages.text(title), notice);
 }
 
-/// Bring the file `error` is on to the front, the caret on its line, and
-/// say where that is: a file the deck includes by its name and its own line,
-/// or the deck's line, `None` for the file. An include that cannot be shown
-/// is still named, with the deck in front.
-fn show_failure(
-    cx: &mut Cx<'_, SourceFeature>,
+/// Where a failure is: the line, from 1, and the file the deck includes that
+/// it is in, `None` for the deck's own.
+struct FailurePlace {
+    include: Option<std::path::PathBuf>,
+    line: usize,
+}
+
+/// Where `error`, which refused the deck Run runs, is: the place it names,
+/// or else the card of the instance it names, in the deck's own file, which
+/// `text` holds, or in one its include lines read.
+fn failure_place(
+    netlist: &crate::workbench::documents::netlist_document::NetlistDocumentState,
     error: &PreparationError,
     text: &str,
-) -> Option<(Option<String>, usize)> {
-    let include = error.source_location().and_then(|source| {
-        let path = source.path.as_deref()?;
-        let deck = cx.state.netlist.run_deck()?;
-        (source.line > 0 && !is_deck_file(deck, path)).then_some((deck.id, path, source.line))
+) -> Option<FailurePlace> {
+    let Some(source) = error.source_location() else {
+        if let Some(line) = failure_line(error, text) {
+            return Some(FailurePlace {
+                include: None,
+                line,
+            });
+        }
+        return netlist.run_deck()?.read_includes.iter().find_map(|read| {
+            Some(FailurePlace {
+                line: instance_card(error.message(), read.text.as_str())?,
+                include: Some(read.path.clone()),
+            })
+        });
+    };
+    let include = source.path.clone().filter(|path| {
+        netlist
+            .run_deck()
+            .is_some_and(|deck| !is_deck_file(deck, path))
     });
-    if let Some((deck, path, line)) = include {
+    (source.line > 0).then_some(FailurePlace {
+        include,
+        line: source.line,
+    })
+}
+
+/// List in Problems that the deck Run runs was refused at `place`, in the
+/// words `said`, in place of what earlier runs of a deck reported.
+fn list_refusal(cx: &mut Cx<'_, SourceFeature>, place: Option<FailurePlace>, said: String) {
+    use crate::state::netlist_diagnostics::Diagnostic;
+    use rspice_core::netlist::NetlistSourceLocation;
+    use rspice_vocabulary::diagnostics::DiagnosticSeverity;
+
+    cx.model.supersede_deck_run_diagnostics();
+    let Some((deck, root)) = cx
+        .state
+        .netlist
+        .run_deck()
+        .map(|deck| (deck.id, deck.root.path.clone()))
+    else {
+        return;
+    };
+    let mut finding = Diagnostic::current(
+        "rspice.simulation.run",
+        "RUN-REFUSED",
+        DiagnosticSeverity::Error,
+        said,
+    );
+    if let Some(FailurePlace { include, line }) = place {
+        let file = include.unwrap_or_else(|| root.clone());
+        finding =
+            finding.with_source_location(&NetlistSourceLocation::in_file(file, line), Some(&root));
+    }
+    cx.state.netlist.keep_run_refusal(deck, finding);
+}
+
+/// Bring the file a failure at `place` is in to the front, the caret on its
+/// line, and say where that is: a file the deck includes by its name and its
+/// own line, or the deck's line, `None` for the file. An include that cannot
+/// be shown is still named, with the deck in front.
+fn show_failure(
+    cx: &mut Cx<'_, SourceFeature>,
+    place: Option<&FailurePlace>,
+) -> Option<(Option<String>, usize)> {
+    let deck = cx.state.netlist.run_deck().map(|deck| deck.id);
+    if let Some(FailurePlace {
+        include: Some(path),
+        line,
+    }) = place
+        && let Some(deck) = deck
+    {
         let file = path.file_name().map_or_else(
             || path.display().to_string(),
             |name| name.to_string_lossy().into_owned(),
@@ -890,21 +974,16 @@ fn show_failure(
             cx.wb.messages(),
         );
         if shown.is_ok() {
-            put_caret(cx, line);
+            put_caret(cx, *line);
         } else {
             show_run_deck(cx);
         }
-        return Some((Some(file), line));
+        return Some((Some(file), *line));
     }
     show_run_deck(cx);
-    let line = match error.source_location() {
-        Some(source) => (source.line > 0).then_some(source.line),
-        None => failure_line(error, text),
-    };
-    if let Some(line) = line {
-        put_caret(cx, line);
-    }
-    line.map(|line| (None, line))
+    let line = place?.line;
+    put_caret(cx, line);
+    Some((None, line))
 }
 
 /// Bring the deck Run runs to the front, when it is open.
@@ -932,19 +1011,31 @@ fn is_deck_file(deck: &deck_files::OpenDeck, path: &std::path::Path) -> bool {
 }
 
 /// The deck's line a failure that names no file is on: the line it names,
-/// or else the card of the instance it names first, as "Q1 (BJT) references
-/// unknown model" names Q1.
+/// or else the card of the instance it names.
 fn failure_line(error: &PreparationError, text: &str) -> Option<usize> {
-    error.line().or_else(|| {
-        let instance = error.message().split_whitespace().next()?;
-        text.lines()
-            .position(|card| {
-                card.split_whitespace()
-                    .next()
-                    .is_some_and(|first| first.eq_ignore_ascii_case(instance))
-            })
-            .map(|index| index + 1)
-    })
+    error
+        .line()
+        .or_else(|| instance_card(error.message(), text))
+}
+
+/// The line of `text`, from 1, of the card of the instance `message` names:
+/// the word after "instance", as in "Subcircuit AMP has not been defined for
+/// instance X2", or else the first, as in "Q1 (BJT) references unknown
+/// model".
+fn instance_card(message: &str, text: &str) -> Option<usize> {
+    let mut words = message.split_whitespace();
+    let first = words.next()?;
+    let instance = words
+        .skip_while(|word| *word != "instance")
+        .nth(1)
+        .map_or(first, |word| word.trim_end_matches(['.', ',', ':']));
+    text.lines()
+        .position(|card| {
+            card.split_whitespace()
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(instance))
+        })
+        .map(|index| index + 1)
 }
 
 fn queued_inputs(cx: &Cx<'_, SourceFeature>) -> Option<Box<waiting::QueuedDeck>> {
