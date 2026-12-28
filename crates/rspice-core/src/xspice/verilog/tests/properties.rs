@@ -285,6 +285,34 @@ endmodule"#,
 }
 
 #[test]
+fn sized_bitwise_comparisons_and_boolean_literals_keep_their_value() {
+    exercise(
+        r#"module top;
+    logic clk, d;
+    logic signed s;
+    initial begin
+        clk=0; d=1; s=1;
+        #1 clk=1;
+        #1 $finish;
+    end
+    a: assert property (@(posedge clk) 1 && (d == 1) && !0);
+    b: assert property (@(posedge clk) (~d | s) === 1'b1);
+    c: assert property (@(posedge clk) ~1'b1);
+endmodule"#,
+        |r| {
+            assert_eq!(r.errors, 1, "{r:?}");
+            assert!(
+                diagnostics(r)
+                    .next()
+                    .unwrap()
+                    .text
+                    .contains("property c failed")
+            );
+        },
+    );
+}
+
+#[test]
 fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes() {
     for body in [
         "assert property (d);",
@@ -298,6 +326,12 @@ fn unsupported_property_forms_do_not_compile_as_immediates_or_vacuous_successes(
         "assert property (@(posedge c) $past(d,4097));",
         "assert property (@(posedge c) $past(d,1,c));",
         "assert property (@(posedge c) bus);",
+        "assert property (@(posedge c) ~1);",
+        "assert property (@(posedge c) d & 1);",
+        "assert property (@(posedge c) ~d == 1);",
+        "assert property (@(posedge c) 1 !== ~d);",
+        "logic signed s; assert property (@(posedge c) s == 1);",
+        "logic signed s; assert property (@(posedge c) $past(s) === 1);",
         "assert property (@(posedge c) d) else d<=1;",
         "assert property (@(posedge c) d) else n=1;",
         "assert property (@(posedge c) d) else d=1; always_ff @(posedge c) d<=0;",

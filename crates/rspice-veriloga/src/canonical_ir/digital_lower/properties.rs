@@ -27,7 +27,40 @@ fn bit(expr: &Expression) -> Option<bool> {
     }
 }
 
+// The sampled evaluator carries one bit. Logical operators consume truth
+// values, but a decimal literal can widen a bitwise operation or sign-extend
+// a comparison operand (IEEE 1800-2017 11.8.2).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    Bit,
+    ContextSized,
+    Decimal,
+}
+
+impl Shape {
+    fn compare(self, rhs: Self, span: Span) -> Result<(), Error> {
+        if matches!(
+            (self, rhs),
+            (Self::Decimal, Self::ContextSized) | (Self::ContextSized, Self::Decimal)
+        ) {
+            return Err(refuse(
+                span,
+                "use a sized one-bit literal in this sampled comparison",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Context<'_> {
+    fn shape(&self, id: DigitalSignalId) -> Shape {
+        if self.signals[usize::from(id)].signed {
+            Shape::ContextSized
+        } else {
+            Shape::Bit
+        }
+    }
+
     fn signal(&self, id: &Identifier) -> Result<DigitalSignalId, Error> {
         let s = self
             .scope
@@ -44,13 +77,17 @@ impl Context<'_> {
         Ok(s.id)
     }
 
-    fn logic(&self, expr: &Expression, out: &mut Vec<Op>, depth: usize) -> Result<(), Error> {
+    fn logic(&self, expr: &Expression, out: &mut Vec<Op>, depth: usize) -> Result<Shape, Error> {
         if depth >= MAX_OPERATIONS || out.len() >= MAX_OPERATIONS {
             return Err(refuse(expr.span(), "expression exceeds 128 operations"));
         }
         let child = |e: &Expression, ops: &mut Vec<Op>| self.logic(e, ops, depth + 1);
-        match expr {
-            Expression::Identifier(id) => out.push(Op::Read(self.signal(id)?, Sample::Current)),
+        let shape = match expr {
+            Expression::Identifier(id) => {
+                let id = self.signal(id)?;
+                out.push(Op::Read(id, Sample::Current));
+                self.shape(id)
+            }
             Expression::SystemFunction(f) => {
                 let Some(Expression::Identifier(id)) = f.args.first() else {
                     return Err(refuse(
@@ -82,11 +119,27 @@ impl Context<'_> {
                         ));
                     }
                 };
-                out.push(Op::Read(self.signal(id)?, sample));
+                let id = self.signal(id)?;
+                out.push(Op::Read(id, sample));
+                if matches!(sample, Sample::Past(_)) {
+                    self.shape(id)
+                } else {
+                    Shape::Bit
+                }
             }
             Expression::Unary(u) if matches!(u.op, UnaryOp::Not | UnaryOp::BitNot) => {
-                child(&u.operand, out)?;
+                let operand = child(&u.operand, out)?;
                 out.push(Op::Not);
+                match u.op {
+                    UnaryOp::BitNot if operand == Shape::Decimal => {
+                        return Err(refuse(
+                            u.span,
+                            "sampled bitwise negation requires a one-bit operand",
+                        ));
+                    }
+                    UnaryOp::BitNot => Shape::ContextSized,
+                    _ => Shape::Bit,
+                }
             }
             Expression::Binary(b) => {
                 let op = match b.op {
@@ -100,29 +153,53 @@ impl Context<'_> {
                         ));
                     }
                 };
-                child(&b.left, out)?;
-                child(&b.right, out)?;
+                let left = child(&b.left, out)?;
+                let right = child(&b.right, out)?;
                 out.push(op);
                 if b.op == BinaryOp::Ne {
                     out.push(Op::Not)
                 }
+                match b.op {
+                    BinaryOp::BitAnd | BinaryOp::BitOr => {
+                        if left == Shape::Decimal || right == Shape::Decimal {
+                            return Err(refuse(
+                                b.span,
+                                "sampled bitwise operators require one-bit operands",
+                            ));
+                        }
+                        Shape::ContextSized
+                    }
+                    BinaryOp::Eq | BinaryOp::Ne => {
+                        left.compare(right, b.span)?;
+                        Shape::Bit
+                    }
+                    _ => Shape::Bit,
+                }
             }
             Expression::Digital(DigitalExpr::CaseEquality(b)) => {
-                child(&b.left, out)?;
-                child(&b.right, out)?;
+                let left = child(&b.left, out)?;
+                left.compare(child(&b.right, out)?, expr.span())?;
                 out.push(Op::CaseEqual);
                 if b.negate {
                     out.push(Op::Not)
                 }
+                Shape::Bit
             }
-            _ => out.push(Op::Constant(bit(expr).ok_or_else(|| {
-                refuse(expr.span(), "expected a single-bit condition")
-            })?)),
-        }
+            _ => {
+                out.push(Op::Constant(bit(expr).ok_or_else(|| {
+                    refuse(expr.span(), "expected a single-bit condition")
+                })?));
+                if matches!(expr, Expression::Number(n) if matches!(n.raw.as_str(),"0"|"1")) {
+                    Shape::Decimal
+                } else {
+                    Shape::Bit
+                }
+            }
+        };
         if out.len() > MAX_OPERATIONS {
             return Err(refuse(expr.span(), "expression exceeds 128 operations"));
         }
-        Ok(())
+        Ok(shape)
     }
 
     fn disable(&self, expr: &Expression) -> Result<(DigitalSignalId, bool), Error> {
@@ -199,7 +276,7 @@ pub(super) fn lower(
     let clock = context.signal(&decl.clock)?;
     let mut antecedent = Vec::new();
     if let Some(expr) = &decl.antecedent {
-        context.logic(expr, &mut antecedent, 0)?
+        context.logic(expr, &mut antecedent, 0)?;
     }
     let mut consequent = Vec::new();
     context.logic(&decl.consequent, &mut consequent, 0)?;
