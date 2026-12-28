@@ -2162,8 +2162,23 @@ impl VoltageSources {
         .expect("PULSE source")
     }
 
+    /// QSPICE holds V2 indefinitely when PW is absent. A duration equal
+    /// to TSTOP can expire during a negative advance or after a restart.
+    #[doc(hidden)]
+    #[inline]
+    pub fn pulse_holds_v2(spec: &crate::netlist::SourceSpec) -> bool {
+        matches!(
+            spec,
+            crate::netlist::SourceSpec::Pulse {
+                timing_rule: crate::netlist::PulseTimingRule::Qspice,
+                width, period, ..
+            } if width.is_nan() && period.is_nan()
+        )
+    }
+
     /// Resolve a PULSE card's TD, TR, TF, PW and PER, including its own
-    /// input profile. Non-pulse specifications return `None`.
+    /// input profile. Non-pulse specifications return `None`. A zero
+    /// period plays once. See [`Self::pulse_holds_v2`] for a held step.
     #[inline]
     pub fn resolve_source_pulse_timing_with_defaults(
         spec: &crate::netlist::SourceSpec,
@@ -2216,7 +2231,13 @@ impl VoltageSources {
             if *fall == 0.0 {
                 tf = edge;
             }
-            if *period >= 0.0 {
+        }
+        // Explicit PER=0 repeats at TR+PW+TF. An omitted PER never
+        // repeats, even when a negative delay advances the pulse.
+        if *timing_rule == PulseTimingRule::Qspice {
+            if period.is_nan() {
+                per = 0.0;
+            } else if *period >= 0.0 {
                 per = period.max(tr + pw + tf);
             }
         }

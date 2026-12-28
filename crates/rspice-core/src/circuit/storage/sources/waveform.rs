@@ -550,6 +550,12 @@ impl VoltageSources {
                 let xyce_boundaries =
                     Self::pulse_dialect(context) == crate::config::SpiceDialect::Xyce;
                 let (delay, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
+                if Self::pulse_holds_v2(spec)
+                    && (time > delay + rise
+                        || (time == delay + rise && side == SourceTimeSide::RightLimit))
+                {
+                    return if DERIVATIVE { 0.0 } else { *v2 };
+                }
                 if side != SourceTimeSide::Published {
                     return Self::pulse_limit::<DERIVATIVE>(
                         [*v1, *v2],

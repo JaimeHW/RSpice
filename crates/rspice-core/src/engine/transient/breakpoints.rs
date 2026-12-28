@@ -620,6 +620,15 @@ impl Engine {
                     )
                     .expect("PULSE source");
 
+                if crate::circuit::VoltageSources::pulse_holds_v2(spec) {
+                    Self::add_source_clock_if_in_range(breakpoints, td, tstop);
+                    Self::add_source_clock_if_in_range(breakpoints, td + tr, tstop);
+                    return Self::check_source_breakpoint_collection(
+                        breakpoints,
+                        abort,
+                        max_points,
+                    );
+                }
                 let per_valid = per.is_finite() && per > 0.0;
                 // Xyce applies its modulo path for every nonzero period.  A
                 // negative period maps every nonnegative simulation time to a

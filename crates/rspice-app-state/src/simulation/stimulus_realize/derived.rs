@@ -515,7 +515,7 @@ pub fn legible_window(
         .iter()
         .filter_map(|spec| {
             let shape = transient_part(spec);
-            shape_window(shape, timing).map(|window| (window, keeps_repeating(shape)))
+            shape_window(shape, timing).map(|window| (window, keeps_repeating(shape, timing)))
         })
         .collect::<Vec<_>>();
     let (mut start, mut stop) = own.iter().fold(
@@ -552,9 +552,11 @@ pub fn legible_window(
 
 /// Whether this shape goes on doing what it does for as long as a run lasts,
 /// so that a window anywhere past its delay shows what it is.
-fn keeps_repeating(shape: &SourceSpec) -> bool {
+fn keeps_repeating(shape: &SourceSpec, timing: PreviewTiming) -> bool {
     match shape {
-        SourceSpec::Pulse { pulse_count, .. } => *pulse_count <= 0.0,
+        SourceSpec::Pulse { pulse_count, .. } => {
+            *pulse_count <= 0.0 && fundamental_period(shape, timing).is_some()
+        }
         SourceSpec::Sin { damping, .. } => *damping == 0.0,
         SourceSpec::Pat { repeat_count, .. } => *repeat_count < 0,
         SourceSpec::Pwl { repeat_from, .. } | SourceSpec::PwlFile { repeat_from, .. } => {
@@ -644,6 +646,9 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
                 return stop;
             };
             let lead = delay.max(0.0);
+            if period == 0.0 {
+                return lead + (4.0 * (rise + width + fall)).min(stop);
+            }
             if is_one_triangle(width, period, timing) {
                 return lead + ((rise + fall) * 4.0).min(stop);
             }
@@ -791,6 +796,9 @@ fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
                 time: delay + rise,
                 label: "TR",
             });
+            if VoltageSources::pulse_holds_v2(spec) {
+                return guides;
+            }
             guides.push(Guide {
                 time: delay + rise + width,
                 label: "PW",
@@ -799,8 +807,7 @@ fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
                 time: delay + rise + width + fall,
                 label: "TF",
             });
-            // A pulse with no period marks none: its stand-in period is the
-            // run's end.
+            // A pulse with no authored period marks none.
             if stated_period.is_nan() {
                 return guides;
             }
@@ -925,7 +932,13 @@ pub(super) fn breakpoints_between(
         SourceSpec::Pulse { pulse_count, .. } => {
             if let Some((delay, rise, fall, width, period)) = pulse_timing(spec, timing) {
                 collector.corner(delay);
-                if period.is_finite() && period > 0.0 {
+                if period == 0.0 {
+                    collector.corner(delay + rise);
+                    if !VoltageSources::pulse_holds_v2(spec) {
+                        collector.corner(delay + rise + width);
+                        collector.corner(delay + rise + width + fall);
+                    }
+                } else if period.is_finite() && period > 0.0 {
                     let ends = if *pulse_count > 0.0 {
                         delay + pulse_count * period
                     } else {
@@ -1207,10 +1220,15 @@ fn readouts_of(
                 return rows;
             };
             rows.push(readout("Δ", amount(v2 - v1, unit)));
-            rows.push(readout("PW", amount(width, "s")));
-            // A pulse with no period plays once: the engine's stand-in
-            // period is the run's end, where nothing follows, so the strip
-            // states no period and no share of one, as the Period field says.
+            rows.push(readout(
+                "PW",
+                if VoltageSources::pulse_holds_v2(shape) {
+                    Reading::Words("held".to_owned())
+                } else {
+                    amount(width, "s")
+                },
+            ));
+            // A pulse with no authored period states no period or duty cycle.
             let once = stated_period.is_nan();
             rows.push(readout(
                 "PER",
@@ -1464,7 +1482,7 @@ fn drawn_rms(drawn: &SourceSpec, window: PreviewWindow) -> Option<f64> {
 /// Whether a resolved `PULSE` is a single zero-width triangle: no width, and a
 /// period that never comes round within the run.
 fn is_one_triangle(width: f64, period: f64, timing: PreviewTiming) -> bool {
-    width <= 0.0 && period >= timing.tstop
+    width <= 0.0 && (period == 0.0 || period >= timing.tstop)
 }
 
 /// The `PULSE` timing this transient resolves, in card order.

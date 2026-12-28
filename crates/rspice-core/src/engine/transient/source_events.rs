@@ -183,6 +183,9 @@ fn continuous(
                     rules,
                 )
                 .expect("PULSE source");
+            if VoltageSources::pulse_holds_v2(spec) {
+                return Ok(rise > 0.0 && rise.is_finite());
+            }
             rise > 0.0
                 && fall > 0.0
                 && width >= 0.0

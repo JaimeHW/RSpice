@@ -127,8 +127,9 @@ fn qspice_zero_edges_are_limited_by_width_and_period() {
         ("0 1n 100p 10n", 1., 1000., 10000.),
         ("1n 0 0 400p", 1000., 2., 1002.),
         ("0 0 0 0", 4., 4., 8.),
-        ("0 0 7n", 4., 4., 40000.),
-        ("0 0", 0., 0., 40000.),
+        ("0 0 7n 0", 4., 4., 7008.),
+        ("0 0 7n", 4., 4., 0.),
+        ("0 0", 0., 0., 0.),
     ] {
         let deck = format!(
             "edge caps\n.options rspice_dialect=qspice\nV1 v 0 PULSE(0 1 -1n {args})\n.end"
@@ -149,6 +150,46 @@ fn qspice_zero_edges_are_limited_by_width_and_period() {
                 (actual * 1e12 - expected).abs() < 1e-9,
                 "{args}: {actual:e}"
             );
+        }
+    }
+}
+
+#[test]
+fn qspice_advanced_one_shots_do_not_rearm_on_the_old_stop_time() {
+    let netlist = Netlist::parse(
+        "once\n.options rspice_dialect=qspice\n\
+         V1 v 0 PULSE(0 1 -5n 0 0 7n)\nR1 v 0 1k\n\
+         V2 quiet 0 PULSE(0 1 -8n 0 0 7n)\nR2 quiet 0 1k\n\
+         V3 held 0 PULSE(0 1 -50n 2n 2n)\nR3 held 0 1k\n\
+         V4 step 0 PULSE(0 1 -10f 0 0)\nR4 step 0 1k\n.end",
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let events = engine
+        .transient_source_event_times_with_abort(&netlist, 40e-9, 1e-9, &[], &NoAbort)
+        .unwrap();
+    assert_eq!(events.len(), 2, "{events:?}");
+    assert!(contains_time(&events, 2.004e-9));
+    assert!(contains_time(&events, 2.008e-9));
+    let (head, end) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 40e-9, 1e-9, &NoAbort)
+        .unwrap();
+    let checkpoint = end.into_checkpoint().unwrap();
+    let (tail, _) = engine
+        .run_tran_resume_with_abort(&netlist, &checkpoint, 95e-9, 2e-9, &NoAbort)
+        .unwrap();
+    for run in [&head, &tail] {
+        for (node, value) in [("quiet", 0.), ("step", 1.), ("held", 1.)] {
+            let values = run.try_voltage_waveform_named(node).unwrap();
+            assert!(values.iter().all(|v| (v - value).abs() < 1e-9), "{node}");
+        }
+        for (&time, &v) in run
+            .time
+            .iter()
+            .zip(run.try_voltage_waveform_named("v").unwrap())
+        {
+            let expected = ((2.008e-9 - time) / 4e-12).clamp(0., 1.);
+            assert!((v - expected).abs() < 1e-8, "t={time:e} v={v}");
         }
     }
 }

@@ -207,7 +207,9 @@ impl VoltageSources {
                     return SteadyDrive::Constant;
                 }
                 let (delay, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
-                if !(period.is_finite() && period > 0.0) {
+                if Self::pulse_holds_v2(spec) {
+                    SteadyDrive::Settles { at: delay + rise }
+                } else if !(period.is_finite() && period > 0.0) {
                     SteadyDrive::Settles {
                         at: delay + rise + width + fall,
                     }
@@ -402,6 +404,9 @@ impl VoltageSources {
             | SourceSpec::RfPort { inner, .. } => Self::minimum_pss_interval(inner, context, pwl),
             SourceSpec::Pulse { v1, v2, .. } if v1 != v2 => {
                 let (_, rise, fall, width, period) = Self::resolve_pulse_timing(spec, context);
+                if Self::pulse_holds_v2(spec) {
+                    return minimum(&[rise]);
+                }
                 if rise <= 0.0 && fall <= 0.0 && width <= 0.0 {
                     return None;
                 }
@@ -760,7 +765,7 @@ impl VoltageSources {
                 transient: inner, ..
             }
             | SourceSpec::RfPort { inner, .. } => Self::pulse_span(inner, context),
-            SourceSpec::Pulse { v1, v2, .. } if v1 != v2 => {
+            SourceSpec::Pulse { v1, v2, .. } if v1 != v2 && !Self::pulse_holds_v2(spec) => {
                 let (_, rise, fall, width, _) = Self::resolve_pulse_timing(spec, context);
                 Some(rise + width + fall)
             }
