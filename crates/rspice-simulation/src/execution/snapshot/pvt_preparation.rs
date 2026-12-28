@@ -88,7 +88,10 @@ pub(super) fn attributed_pvt_point(
         point.sections.words(),
         point.voltage,
         point.temperature_celsius,
-        point.corner_contract.as_ref().map(corner_contract_digest),
+        point
+            .corner_contract
+            .as_ref()
+            .map(|contract| contract.digest),
         nominal,
     )?
     .with_swept_values(swept_values)?
@@ -125,10 +128,9 @@ pub(super) fn set_noise_temperature(task: &mut QueuedAnalysis, celsius: f64) {
 pub(super) fn expand_pvt_point_tasks(
     tasks: Vec<PreparedTask>,
     pvt_points: &[PreparedPvtPoint],
-    executable_netlist: &str,
-    corner_veriloga: &CornerVerilogARuntimes,
+    point_decks: &PointDecks,
+    run_deck: &TaskDeck,
     reference_temperature_celsius: f64,
-    limits: rspice_core::ResourceLimits,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
     use rspice_simulation_contract::config::AnalysisConfig;
     use rspice_simulation_contract::config::OpRunPointContext;
@@ -141,7 +143,7 @@ pub(super) fn expand_pvt_point_tasks(
             AnalysisInstanceId,
             ObjectRevision,
             ContentDigest,
-            Option<String>,
+            Option<TaskDeck>,
         ),
     >::new();
 
@@ -242,9 +244,8 @@ pub(super) fn expand_pvt_point_tasks(
                 Some(contract) => Some(expand_temperature_run_point_tasks(
                     &prepared,
                     contract,
-                    executable_netlist,
+                    run_deck,
                     reference_temperature_celsius,
-                    limits,
                 )?),
                 None => None,
             },
@@ -320,8 +321,8 @@ pub(super) fn expand_pvt_point_tasks(
 
             let mut config = base_config.clone();
             config.temperature_celsius = point.temperature_celsius;
-            let (source_override, nominal_supply_voltage) =
-                prepare_pvt_point_source(executable_netlist, point, corner_veriloga, limits)?;
+            let own = point_decks.point(index);
+            let nominal_supply_voltage = own.nominal_supply_voltage;
             config.run_point = OpRunPointContext {
                 index,
                 count: pvt_points.len(),
@@ -346,7 +347,7 @@ pub(super) fn expand_pvt_point_tasks(
                     )
                 })?,
             );
-            point_task.executable_netlist_override = source_override;
+            point_task.executable_netlist_override = own.deck.clone();
             point_task.task.spec = operating_point_spec(&config);
             point_task.task.config = Some(AnalysisConfig::DcOp(config));
             if pvt_points.len() > 1 {
@@ -391,349 +392,6 @@ pub(super) fn expand_pvt_point_tasks(
     }
 
     Ok(expanded)
-}
-
-/// The point's own deck, and the nominal supply its supply axis scales from.
-///
-/// A point with a corner contract binds its process's model cards and the
-/// model-library Verilog-A its process's sections name (`corner_veriloga`).
-/// Each deck is read under `limits`, the limits the run executes under.
-pub(super) fn prepare_pvt_point_source(
-    executable_netlist: &str,
-    point: &PreparedPvtPoint,
-    corner_veriloga: &CornerVerilogARuntimes,
-    limits: rspice_core::ResourceLimits,
-) -> Result<(Option<String>, Option<f64>), PreparationError> {
-    let Some(contract) = point.corner_contract.as_ref() else {
-        if point.voltage.is_some() {
-            return Err(PreparationError::new(
-                PreparationStage::AnalysisPlan,
-                "A run point sets a supply voltage but belongs to no corner, so it was not run.",
-            ));
-        }
-        let source =
-            materialize_source_overrides(executable_netlist, &point.source_overrides, limits)?;
-        let source = materialize_parameter_overrides(&source, &point.parameter_overrides);
-        let source = materialize_trial(source, point);
-        return Ok(((source != executable_netlist).then_some(source), None));
-    };
-
-    let source = crate::netlist_preparation::materialize_corner_process_source(
-        executable_netlist,
-        contract,
-        &point.sections,
-        &rspice_core::NoAbort,
-    )
-    .map_err(|error| {
-        PreparationError::new(
-            PreparationStage::ModelBindings,
-            format!(
-                "Failed to read the model sections {}: {error}",
-                point.sections.words()
-            ),
-        )
-    })?;
-    let source = corner_veriloga.bind_sections(source, &point.sections)?;
-
-    let source = materialize_source_overrides(&source, &point.source_overrides, limits)?;
-    let source = materialize_parameter_overrides(&source, &point.parameter_overrides);
-    // The voltage the point's own deck gives its supplies, before a trial
-    // spreads it, is what the listed voltage is scaled from: a single supply
-    // runs at exactly the voltage listed.
-    let nominal_supply_voltage = if point.voltage.is_some() {
-        let parsed = crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
-            PreparationError::new(
-                PreparationStage::Netlist,
-                format!("Prepared operating-point corner source is invalid: {error}"),
-            )
-            .at_line(super::super::parse_error_line(&error))
-        })?;
-        let nominal = crate::netlist_preparation::infer_nominal_supply_voltage(
-            &parsed,
-            &point.supply_source_names,
-            &rspice_core::NoAbort,
-        )
-        .map_err(|error| {
-            PreparationError::new(PreparationStage::AnalysisPlan, error.to_string())
-        })?;
-        Some(nominal)
-    } else {
-        None
-    };
-    let source = materialize_trial(source, point);
-    let source_override = (source != executable_netlist).then_some(source);
-    Ok((source_override, nominal_supply_voltage))
-}
-
-/// Freeze a global Run Set point into a spec-driven task's exact deck.
-///
-/// Service runners resolve `.OPTIONS TEMP` through their shared engine-config
-/// builder. Supply scaling is materialized as exact DC card values because the
-/// parsed-netlist environment hook is intentionally owned by configuration
-/// requests and Monte Carlo. Selection and validation mirror the core supply
-/// scaler: only explicitly bound independent voltage sources with a `DC` or
-/// `DC ... AC ...` value are eligible.
-pub(super) fn materialize_spec_run_environment_source(
-    executable_netlist: &str,
-    environment: &crate::runner::AnalysisExecutionEnvironment,
-    point_index: usize,
-    point_count: usize,
-    limits: rspice_core::ResourceLimits,
-) -> Result<String, PreparationError> {
-    if !environment.temperature_celsius.is_finite() || environment.temperature_celsius <= -273.15 {
-        return Err(PreparationError::new(
-            PreparationStage::AnalysisPlan,
-            format!(
-                "Point {}/{} has an invalid temperature",
-                point_index + 1,
-                point_count
-            ),
-        ));
-    }
-
-    let mut source = executable_netlist.to_owned();
-    match (
-        environment.supply_voltage,
-        environment.nominal_supply_voltage,
-    ) {
-        (None, None) => {}
-        (Some(supply), Some(nominal)) => {
-            if !supply.is_finite() || supply <= 0.0 || !nominal.is_finite() || nominal <= 0.0 {
-                return Err(PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    format!(
-                        "Point {}/{} has an invalid supply or nominal voltage",
-                        point_index + 1,
-                        point_count
-                    ),
-                ));
-            }
-            if environment.supply_source_names.is_empty() {
-                return Err(PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    format!(
-                        "Point {}/{} has a supply value without an explicitly bound source",
-                        point_index + 1,
-                        point_count
-                    ),
-                ));
-            }
-            let scale = supply / nominal;
-            for source_name in &environment.supply_source_names {
-                let parsed =
-                    crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
-                        let line = super::super::parse_error_line(&error);
-                        PreparationError::new(
-                            PreparationStage::Netlist,
-                            format!(
-                                "Cannot set supply {source_name:?} at point {}/{}: {error}",
-                                point_index + 1,
-                                point_count
-                            ),
-                        )
-                        .at_line(line)
-                    })?;
-                let element = parsed
-                    .elements
-                    .iter()
-                    .find(|element| element.name.eq_ignore_ascii_case(source_name))
-                    .ok_or_else(|| {
-                        PreparationError::new(
-                            PreparationStage::AnalysisPlan,
-                            format!(
-                                "Supply source {source_name:?} is absent at point {}/{}",
-                                point_index + 1,
-                                point_count
-                            ),
-                        )
-                    })?;
-                let rspice_core::netlist::ElementKind::VoltageSource(spec) = &element.kind else {
-                    return Err(PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!("Supply {source_name:?} is not an independent voltage source"),
-                    ));
-                };
-                let dc = scalable_supply_dc_value(spec).ok_or_else(|| {
-                    PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!("Supply source {source_name:?} has no scalable DC value"),
-                    )
-                })?;
-                let scaled = dc * scale;
-                if !scaled.is_finite() {
-                    return Err(PreparationError::new(
-                        PreparationStage::AnalysisPlan,
-                        format!(
-                            "Supply source {source_name:?} overflowed at point {}/{}",
-                            point_index + 1,
-                            point_count
-                        ),
-                    ));
-                }
-                source = replace_source_dc_card(&source, source_name, &scaled.to_string())
-                    .ok_or_else(|| {
-                        PreparationError::new(
-                            PreparationStage::Netlist,
-                            format!("The card for supply source {source_name:?} cannot be found"),
-                        )
-                    })?;
-            }
-        }
-        _ => {
-            return Err(PreparationError::new(
-                PreparationStage::AnalysisPlan,
-                format!(
-                    "Point {}/{} must give supply and nominal voltage together",
-                    point_index + 1,
-                    point_count
-                ),
-            ));
-        }
-    }
-
-    Ok(splice_before_terminal_end_card(
-        &source,
-        &format!(".OPTIONS TEMP={}", environment.temperature_celsius),
-    ))
-}
-
-fn scalable_supply_dc_value(spec: &rspice_core::netlist::SourceSpec) -> Option<f64> {
-    match spec {
-        rspice_core::netlist::SourceSpec::Dc(value) => Some(*value),
-        rspice_core::netlist::SourceSpec::DcAc { dc_value, .. } => Some(*dc_value),
-        _ => None,
-    }
-}
-
-fn materialize_parameter_overrides(
-    executable_netlist: &str,
-    overrides: &[(String, String)],
-) -> String {
-    if overrides.is_empty() {
-        return executable_netlist.to_owned();
-    }
-    let mut block = String::new();
-    for (name, value) in overrides {
-        block.push_str(".param ");
-        block.push_str(name);
-        block.push('=');
-        block.push_str(value);
-        block.push('\n');
-    }
-    splice_before_terminal_end_card(executable_netlist, block.trim_end())
-}
-
-/// A Monte Carlo trial's deck carries its trial: the lines that name the
-/// trial and the statistical parameters it draws.
-fn materialize_trial(source: String, point: &PreparedPvtPoint) -> String {
-    match &point.monte_carlo {
-        Some((_, lines)) => splice_before_terminal_end_card(&source, lines.trim_end()),
-        None => source,
-    }
-}
-
-fn materialize_source_overrides(
-    executable_netlist: &str,
-    overrides: &[(String, String)],
-    limits: rspice_core::ResourceLimits,
-) -> Result<String, PreparationError> {
-    let mut source = executable_netlist.to_owned();
-    for (name, value) in overrides {
-        let parsed = crate::netlist_preparation::parse_under(&source, limits).map_err(|error| {
-            PreparationError::new(
-                PreparationStage::Netlist,
-                format!("Cannot check source {name:?}: {error}"),
-            )
-            .at_line(super::super::parse_error_line(&error))
-        })?;
-        let element = parsed
-            .elements
-            .iter()
-            .find(|element| element.name.eq_ignore_ascii_case(name))
-            .ok_or_else(|| {
-                PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    format!("Source {name:?} is not in the deck"),
-                )
-            })?;
-        let spec = match &element.kind {
-            rspice_core::netlist::ElementKind::VoltageSource(spec)
-            | rspice_core::netlist::ElementKind::CurrentSource(spec) => spec,
-            _ => {
-                return Err(PreparationError::new(
-                    PreparationStage::AnalysisPlan,
-                    format!("Source {name:?} is not an independent source"),
-                ));
-            }
-        };
-        if !source_spec_has_explicit_dc(spec) {
-            return Err(PreparationError::new(
-                PreparationStage::AnalysisPlan,
-                format!("Source {name:?} has no explicit DC value to replace"),
-            ));
-        }
-        source = replace_source_dc_card(&source, name, value).ok_or_else(|| {
-            PreparationError::new(
-                PreparationStage::Netlist,
-                format!("The card for source {name:?} cannot be found"),
-            )
-        })?;
-    }
-    Ok(source)
-}
-
-fn source_spec_has_explicit_dc(spec: &rspice_core::netlist::SourceSpec) -> bool {
-    use rspice_core::netlist::SourceSpec;
-    match spec {
-        SourceSpec::Dc(_)
-        | SourceSpec::DcAc { .. }
-        | SourceSpec::DcTransient { .. }
-        | SourceSpec::DcAcTransient { .. } => true,
-        SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
-            source_spec_has_explicit_dc(inner)
-        }
-        _ => false,
-    }
-}
-
-fn replace_source_dc_card(source: &str, source_name: &str, value: &str) -> Option<String> {
-    let mut replaced = false;
-    let mut inside_subcircuit = false;
-    let mut output = String::with_capacity(source.len() + value.len());
-    for line in source.split_inclusive('\n') {
-        let newline = line.ends_with('\n');
-        let content = line.trim_end_matches(['\r', '\n']);
-        let mut tokens = content.split_whitespace().collect::<Vec<_>>();
-        let directive = tokens.first().copied().unwrap_or_default();
-        if directive.eq_ignore_ascii_case(".subckt") {
-            inside_subcircuit = true;
-        }
-        if !replaced
-            && !inside_subcircuit
-            && tokens
-                .first()
-                .is_some_and(|token| token.eq_ignore_ascii_case(source_name))
-            && tokens.len() >= 4
-        {
-            let value_index = tokens
-                .iter()
-                .position(|token| token.eq_ignore_ascii_case("DC"))
-                .and_then(|index| (index + 1 < tokens.len()).then_some(index + 1))
-                .unwrap_or(3);
-            tokens[value_index] = value;
-            output.push_str(&tokens.join(" "));
-            replaced = true;
-        } else {
-            output.push_str(content);
-        }
-        if directive.eq_ignore_ascii_case(".ends") {
-            inside_subcircuit = false;
-        }
-        if newline {
-            output.push('\n');
-        }
-    }
-    replaced.then_some(output)
 }
 
 pub(super) fn operating_point_config(
@@ -802,25 +460,27 @@ pub(super) fn operating_point_spec(
     }
 }
 
-pub(super) fn validate_retained_operating_point_contract(
+/// Check what an operating point keeps of earlier runs against the deck it
+/// runs now: `source_digest` and `executable_source` are read only where it
+/// keeps something.
+pub(super) fn validate_retained_operating_point_contract<'a>(
     task: &QueuedAnalysis,
-    source_digest: ContentDigest,
-    executable_source: &str,
+    source_digest: impl FnOnce() -> ContentDigest,
+    executable_source: impl FnOnce() -> std::borrow::Cow<'a, str>,
 ) -> Result<(), String> {
     let spec_config = operating_point_config(&task.spec);
     let Some(spec_config) = spec_config else {
         return Ok(());
     };
     spec_config.validate_for_execution()?;
-    let effective_source_digest =
-        crate::execution_identity::operating_point_effective_source_digest(
-            executable_source,
-            spec_config.run_point.clone(),
-        );
     if let Some(previous) = spec_config.previous_state.as_ref()
         && spec_config.initial_guess
             != rspice_simulation_contract::config::OpInitialGuess::PreviousCompatible
-        && previous.source_content_digest != effective_source_digest
+        && previous.source_content_digest
+            != crate::execution_identity::operating_point_effective_source_digest(
+                &executable_source(),
+                spec_config.run_point.clone(),
+            )
     {
         return Err(
             "the retained previous solution belongs to different executable source content"
@@ -828,7 +488,7 @@ pub(super) fn validate_retained_operating_point_contract(
         );
     }
     if let Some(soa_source_digest) = spec_config.violation_source_content_digest
-        && soa_source_digest != source_digest
+        && soa_source_digest != source_digest()
     {
         return Err(
             "the retained SOA violation evidence belongs to different executable source content"

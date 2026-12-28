@@ -23,9 +23,8 @@ use crate::sweeps::{CornerBaseMode, TempRunConfig};
 pub(super) fn expand_temperature_run_point_tasks(
     temperature_task: &PreparedTask,
     contract: &TempRunConfig,
-    executable_netlist: &str,
+    run_deck: &TaskDeck,
     reference_temperature_celsius: f64,
-    limits: rspice_core::ResourceLimits,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
     contract.validate().map_err(|error| {
         PreparationError::new(
@@ -42,23 +41,10 @@ pub(super) fn expand_temperature_run_point_tasks(
     let mut points = Vec::with_capacity(contract.temperatures_c.len());
     for temperature_celsius in contract.temperatures_c.iter().copied() {
         let pvt = temperature_point(temperature_celsius);
-        // A temperature point binds no sections, so no corner's Verilog-A.
-        let (deck, nominal_supply_voltage) = prepare_pvt_point_source(
-            executable_netlist,
-            &pvt,
-            &CornerVerilogARuntimes::default(),
-            limits,
-        )?;
         points.push(DeclaredPoint {
             identity: format!("{:016x}", temperature_celsius.to_bits()),
             label: format!("{temperature_celsius} \u{00b0}C"),
-            is_nominal: point_is_nominal(
-                &pvt,
-                nominal_supply_voltage,
-                reference_temperature_celsius,
-            ),
-            nominal_supply_voltage,
-            deck,
+            is_nominal: point_is_nominal(&pvt, None, reference_temperature_celsius),
             contract: TempRunConfig {
                 temperatures_c: vec![temperature_celsius],
                 base_mode: contract.base_mode.clone(),
@@ -70,7 +56,7 @@ pub(super) fn expand_temperature_run_point_tasks(
 
     mint_declared_point_tasks(
         temperature_task,
-        executable_netlist,
+        run_deck,
         &contract.base_mode,
         "temperature step",
         "rspice-temperature-run-point/v1",
@@ -85,13 +71,6 @@ struct DeclaredPoint {
     pvt: PreparedPvtPoint,
     /// Whether the point sits on the run's own reference condition.
     is_nominal: bool,
-    /// The supply the point's contract calls nominal. Only a declaration with
-    /// a supply axis resolves one, and only the operating point carries it to
-    /// the engine.
-    nominal_supply_voltage: Option<f64>,
-    /// The deck the point solves before its temperature card is spliced in.
-    /// `None` takes the run-level executable source unchanged.
-    deck: Option<String>,
     /// What distinguishes this point from the others of its declaration.
     identity: String,
     /// What distinguishes it to a reader, appended to the declaration's label.
@@ -114,7 +93,7 @@ struct DeclaredPoint {
 /// authenticates.
 fn mint_declared_point_tasks(
     declaration: &PreparedTask,
-    executable_netlist: &str,
+    run_deck: &TaskDeck,
     base_mode: &CornerBaseMode,
     what: &str,
     identity_namespace: &str,
@@ -151,19 +130,12 @@ fn mint_declared_point_tasks(
         // engine beside it, so the point's own bytes state the condition it
         // was solved at. It also reaches deck expressions in `TEMPER`, which a
         // configuration field never did.
-        let deck = point.deck.unwrap_or_else(|| executable_netlist.to_owned());
-        task.executable_netlist_override = Some(splice_before_terminal_end_card(
-            &deck,
-            &format!(".OPTIONS TEMP={}", point.pvt.temperature_celsius),
-        ));
+        let mut deck = run_deck.clone();
+        deck.before_end(&format!(".OPTIONS TEMP={}", point.pvt.temperature_celsius));
+        task.executable_netlist_override = Some(deck);
 
-        let (spec, config, analysis_line) = point_base_analysis_request(
-            base_mode,
-            &point.pvt,
-            index,
-            count,
-            point.nominal_supply_voltage,
-        );
+        let (spec, config, analysis_line) =
+            point_base_analysis_request(base_mode, &point.pvt, index, count);
         spec.validate().map_err(|error| {
             PreparationError::new(
                 PreparationStage::AnalysisPlan,
@@ -214,7 +186,6 @@ fn point_base_analysis_request(
     point: &PreparedPvtPoint,
     index: usize,
     count: usize,
-    nominal_supply_voltage: Option<f64>,
 ) -> (
     AnalysisSpec,
     Option<rspice_simulation_contract::config::AnalysisConfig>,
@@ -235,7 +206,7 @@ fn point_base_analysis_request(
                     count,
                     sections: point.sections.clone(),
                     supply_voltage: point.voltage,
-                    nominal_supply_voltage,
+                    nominal_supply_voltage: None,
                     supply_source_names: point.supply_source_names.clone(),
                 },
                 ..match base_mode {

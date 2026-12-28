@@ -241,9 +241,7 @@ V1 d 0 1\n\
                     .config
                     .as_ref()
                     .expect("a transient runs through its configuration"),
-                task.executable_netlist_override
-                    .as_deref()
-                    .unwrap_or(&snapshot.executable_netlist),
+                &task.deck(&snapshot.executable_netlist).text(),
                 None,
                 task.execution_environment.clone(),
                 &rspice_core::NoAbort,

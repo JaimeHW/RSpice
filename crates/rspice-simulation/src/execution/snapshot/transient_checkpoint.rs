@@ -93,6 +93,7 @@ fn preparation_error(error: crate::error::SimulationError) -> PreparationError {
 
 pub(super) fn route_resumes(
     parts: &mut SnapshotParts,
+    run_deck: &TaskDeck,
     limits: ResourceLimits,
     abort: &dyn AbortSignal,
 ) -> Result<(), PreparationError> {
@@ -183,10 +184,7 @@ pub(super) fn route_resumes(
         request
             .validate_times(stop_time)
             .map_err(preparation_error)?;
-        let source = task
-            .executable_netlist_override
-            .as_deref()
-            .unwrap_or(&parts.executable_netlist);
+        let source = task.deck(run_deck).written();
         // Checking a checkpoint builds the task's deck, which reads the
         // Verilog-A that deck names; held until the checks are done.
         let _installed = task
@@ -215,7 +213,7 @@ pub(super) fn route_resumes(
                     .collect();
                 match bridge.validate_transient_checkpoint(
                     &task.task.spec,
-                    source,
+                    &source,
                     task.execution_environment.clone(),
                     Some(&checkpoint),
                     &times,
@@ -279,7 +277,7 @@ pub(super) fn route_resumes(
             bridge
                 .validate_transient_checkpoint(
                     &task.task.spec,
-                    source,
+                    &source,
                     task.execution_environment.clone(),
                     checkpoint.as_ref(),
                     &request.times,

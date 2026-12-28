@@ -6,7 +6,7 @@ use super::*;
 /// One deck of a run, and the saved outputs of every task that executes it.
 struct BoundDeck<'a> {
     /// `None` for the deck the run was prepared from, parsed already.
-    text: Option<&'a str>,
+    deck: Option<&'a TaskDeck>,
     outputs: Vec<&'a mut [PreparedSavedOutput]>,
 }
 
@@ -36,7 +36,7 @@ pub(super) fn bind_decks(
     let mut decks: Vec<BoundDeck<'_>> = Vec::new();
     // The points whose tasks execute each deck.
     let mut deck_points: Vec<Vec<usize>> = Vec::new();
-    let mut deck_of_text = HashMap::new();
+    let mut known = HashMap::new();
     for task in tasks {
         let PreparedTask {
             saved_output_contracts,
@@ -56,10 +56,10 @@ pub(super) fn bind_decks(
         if saved_output_contracts.is_empty() {
             continue;
         }
-        let text = executable_netlist_override.as_deref();
-        let deck = *deck_of_text.entry(text).or_insert_with(|| {
+        let own = executable_netlist_override.as_ref();
+        let deck = *known.entry(own.map(|deck| deck.key())).or_insert_with(|| {
             decks.push(BoundDeck {
-                text,
+                deck: own,
                 outputs: Vec::new(),
             });
             deck_points.push(Vec::new());
@@ -92,7 +92,8 @@ pub(super) fn bind_decks(
 
     let longest = decks
         .iter()
-        .filter_map(|deck| deck.text)
+        .filter_map(|deck| deck.deck)
+        .map(|deck| deck.shared())
         .max_by_key(|text| text.len());
     let at_once = longest.map_or(1, |text| {
         super::super::run_memory::decks_at_once(task_bytes, text, limits)
@@ -104,12 +105,11 @@ pub(super) fn bind_decks(
         |deck| {
             PreparationError::check_abort(abort)?;
             let parsed;
-            let source = match deck.text {
-                Some(text) => {
-                    parsed =
-                        crate::netlist_preparation::parse_under(text, limits).map_err(|error| {
-                            PreparationError::new(PreparationStage::Netlist, error.to_string())
-                        })?;
+            let source = match deck.deck {
+                Some(own) => {
+                    parsed = crate::netlist_preparation::parse_under(&own.text(), limits).map_err(
+                        |error| PreparationError::new(PreparationStage::Netlist, error.to_string()),
+                    )?;
                     &parsed
                 }
                 None => parsed_netlist,

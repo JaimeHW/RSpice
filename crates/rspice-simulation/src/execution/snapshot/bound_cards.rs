@@ -20,8 +20,8 @@
 
 use super::{
     AnalysisSpec, CanonicalWriter, ContentDigest, PreparationError, PreparationStage, PreparedTask,
+    TaskDeck,
 };
-use crate::netlist_preparation::splice_before_terminal_end_card;
 
 impl PreparedTask {
     /// Declare the observation cards this task's deck carries.
@@ -216,21 +216,18 @@ fn shared_transient_stop(
 /// The FFT task inherits the producer's deck rather than the run-level one so
 /// the executed-deck archive shows, for the recorded spectrum, the deck that
 /// actually produced it.
-pub(crate) fn splice_bound_observation_cards(tasks: &mut [PreparedTask], run_level_deck: &str) {
-    let mut producer_decks: Vec<(rspice_vocabulary::product::AnalysisInstanceId, String)> =
+pub(super) fn splice_bound_observation_cards(tasks: &mut [PreparedTask], run_deck: &TaskDeck) {
+    let mut producer_decks: Vec<(rspice_vocabulary::product::AnalysisInstanceId, TaskDeck)> =
         Vec::new();
     for task in tasks.iter_mut() {
         if task.bound_observation_cards().is_empty() {
             continue;
         }
         let block = task.bound_observation_cards().join("\n");
-        let deck = task
-            .executable_netlist_override
-            .as_deref()
-            .unwrap_or(run_level_deck);
-        let spliced = splice_before_terminal_end_card(deck, &block);
-        task.executable_netlist_override = Some(spliced.clone());
-        producer_decks.push((task.instance_id(), spliced));
+        let deck = task.deck_mut(run_deck);
+        deck.before_end(&block);
+        let deck = deck.clone();
+        producer_decks.push((task.instance_id(), deck));
     }
     if producer_decks.is_empty() {
         return;

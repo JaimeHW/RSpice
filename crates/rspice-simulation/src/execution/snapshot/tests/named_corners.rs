@@ -74,10 +74,7 @@ C1 out 0 {CLOAD}\n\
     );
     assert_eq!(corner.swept_values()[0].value, "200p");
     assert!(
-        snapshot.tasks[0]
-            .executable_netlist_override
-            .as_deref()
-            .is_some_and(|deck| deck.contains(".param CLOAD=200p")),
+        own_deck(&snapshot.tasks[0]).contains(".param CLOAD=200p"),
         "the corner's value reaches its deck"
     );
     for task in &snapshot.tasks[1..] {
@@ -171,23 +168,15 @@ C1 out 0 {CLOAD}\n\
         ]
     );
 
-    let decks = snapshot
-        .tasks
-        .iter()
-        .map(|task| {
-            task.executable_netlist_override
-                .as_deref()
-                .expect("every point's deck is its own")
-        })
-        .collect::<Vec<_>>();
+    let decks = snapshot.tasks.iter().map(own_deck).collect::<Vec<_>>();
     assert!(decks[3].contains(".param CLOAD=200p"), "{}", decks[3]);
     assert!(decks[4].contains(".param CLOAD=2p"), "{}", decks[4]);
     for trial in [&decks[3..6], &decks[6..9]] {
         for deck in &trial[1..] {
-            assert_eq!(trial_block(deck), trial_block(trial[0]));
+            assert_eq!(trial_block(deck), trial_block(&trial[0]));
         }
     }
-    assert_ne!(trial_block(decks[3]), trial_block(decks[6]));
+    assert_ne!(trial_block(&decks[3]), trial_block(&decks[6]));
     // The points at their own conditions read the deck's draws at nominal.
     for deck in &decks[..3] {
         assert_eq!(

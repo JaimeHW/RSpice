@@ -123,7 +123,7 @@ fn periodic_op_handoff_snapshot_preserves_source_basis_and_distinct_numerics() {
         });
         op.numeric_override = make_numeric(AnalysisKind::OperatingPoint, "1e-7");
         let mut op = prepared("op", "OP", op);
-        op.executable_netlist_override = Some(source.into());
+        op.executable_netlist_override = Some(TaskDeck::whole(source));
         let (qp_spec, producer_line, producer_kind) = if hb {
             let spec = rspice_simulation_contract::analysis_spec::AnalysisSpec::HarmonicBalance {
                 tones: vec![rspice_simulation_contract::analysis_spec::HbToneSpec::new(

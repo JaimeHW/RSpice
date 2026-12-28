@@ -70,52 +70,20 @@ pub(super) fn run_set_point_task_label(
     label
 }
 
-/// Resolve sampling under the runner's nominal default. An authored seed
-/// pins the draw across points. A sampling deck without a seed gets the
-/// reproducible stream for its point, independent of scheduling.
-fn needs_point_seed(
-    source: &str,
-    limits: rspice_core::ResourceLimits,
-    abort: &dyn rspice_core::abort_signal::AbortSignal,
-) -> Result<bool, PreparationError> {
-    use rspice_core::netlist::{NetlistParseOptions, StatisticalParamMode};
-    let parsed = rspice_core::Netlist::parse_with_options_and_abort(
-        source,
-        NetlistParseOptions {
-            resource_limits: limits,
-            statistical_mode: StatisticalParamMode::Nominal,
-            ..Default::default()
-        },
-        abort,
-    )
-    .map_err(|error| {
-        PreparationError::from_parse(
-            PreparationStage::Netlist,
-            "Cannot resolve sampling options for this simulation",
-            error,
-        )
-    })?;
-    Ok(
-        parsed.params.statistical_mode() == StatisticalParamMode::Sample
-            && parsed.options.seed.is_none(),
-    )
-}
-
 /// Expand every ordinary plan analysis across the points it declared itself at.
 ///
-/// Each point's deck is read under `limits`, the limits its run executes
-/// under. On a machine whose `room` is known the tasks must fit its memory;
-/// elsewhere their count must fit the engine's fixed count of runs.
+/// Each point's deck is in `point_decks`. On a machine whose `room` is known
+/// the tasks must fit its memory; elsewhere their count must fit the engine's
+/// fixed count of runs.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn expand_global_run_set_tasks(
     tasks: Vec<PreparedTask>,
     pvt_points: &[PreparedPvtPoint],
+    point_decks: &PointDecks,
     participation: &RunSetParticipation,
     room: Option<RunSetRoom>,
-    executable_netlist: &str,
-    corner_veriloga: &CornerVerilogARuntimes,
+    run_deck: &TaskDeck,
     reference_temperature_celsius: f64,
-    limits: rspice_core::ResourceLimits,
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<Vec<PreparedTask>, PreparationError> {
     if pvt_points.is_empty() {
@@ -177,48 +145,14 @@ pub(super) fn expand_global_run_set_tasks(
         .map(|task| (task.instance_id, task.label.clone()))
         .collect();
 
-    let mut prepared_sources = Vec::with_capacity(pvt_points.len());
-    // Only a change of process sections can bring in different options.
-    // Source and parameter coordinates change values, never option cards.
-    let mut needs_seed = HashMap::new();
-    for point in pvt_points {
-        PreparationError::check_abort(abort)?;
-        let (mut deck, nominal) =
-            prepare_pvt_point_source(executable_netlist, point, corner_veriloga, limits)?;
-        // Monte Carlo trials supply their own mode and seed.
-        if let Some(key) = point.run_set_point_key.as_deref()
-            && point.monte_carlo.is_none()
-        {
-            let source = deck.as_deref().unwrap_or(executable_netlist);
-            let seed_point = match needs_seed.entry(&point.sections) {
-                std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
-                std::collections::hash_map::Entry::Vacant(entry) => {
-                    *entry.insert(needs_point_seed(source, limits, abort)?)
-                }
-            };
-            if seed_point {
-                let mut hash: u32 = 0x811c_9dc5;
-                for byte in key.bytes() {
-                    hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-                }
-                deck = Some(splice_before_terminal_end_card(
-                    source,
-                    &format!(".options seed={}", hash & 0x7fff_ffff),
-                ));
-            }
-        }
-        prepared_sources.push((deck, nominal));
-    }
     // Each task keeps its own copy of its point's deck: weighed before any
     // is made.
     if let Some(room) = room {
         let mut deck_bytes = 0u64;
         for task in &tasks {
             for point_index in participating_positions(task, participation)? {
-                let deck = prepared_sources[point_index]
-                    .0
-                    .as_ref()
-                    .map_or(0, String::len);
+                let deck = point_decks.point(point_index).deck.as_ref();
+                let deck = deck.map_or(0, |deck| deck.len());
                 deck_bytes = deck_bytes.saturating_add(deck as u64);
             }
         }
@@ -248,6 +182,7 @@ pub(super) fn expand_global_run_set_tasks(
         let original_identity = task.instance_id;
         let original_label = task.label.clone();
         for point_index in participating_positions(&task, participation)? {
+            PreparationError::check_abort(abort)?;
             let point = &pvt_points[point_index];
             let mut point_task = task.clone();
             if let Some(derivation) = derivations.get(&(original_identity, point_index)) {
@@ -282,8 +217,9 @@ pub(super) fn expand_global_run_set_tasks(
                     .is_some()
             });
 
-            let (source_override, nominal_supply_voltage) = &prepared_sources[point_index];
-            point_task.executable_netlist_override = source_override.clone();
+            let own = point_decks.point(point_index);
+            let nominal_supply_voltage = own.nominal_supply_voltage;
+            point_task.executable_netlist_override = own.deck.clone();
             // A named corner's point is a corner even where it sits on the
             // reference: the nominal point is a swept one.
             point_task.pvt_point = Some(
@@ -292,7 +228,7 @@ pub(super) fn expand_global_run_set_tasks(
                     point.corner.is_none()
                         && point_is_nominal(
                             point,
-                            *nominal_supply_voltage,
+                            nominal_supply_voltage,
                             reference_temperature_celsius,
                         ),
                 )
@@ -316,7 +252,7 @@ pub(super) fn expand_global_run_set_tasks(
                     count: pvt_points.len(),
                     sections: point.sections.clone(),
                     supply_voltage: point.voltage,
-                    nominal_supply_voltage: *nominal_supply_voltage,
+                    nominal_supply_voltage,
                     supply_source_names: point.supply_source_names.clone(),
                 };
                 point_task.task.spec = operating_point_spec(&config);
@@ -329,7 +265,7 @@ pub(super) fn expand_global_run_set_tasks(
                 let environment = crate::runner::AnalysisExecutionEnvironment {
                     temperature_celsius: point.temperature_celsius,
                     supply_voltage: point.voltage,
-                    nominal_supply_voltage: *nominal_supply_voltage,
+                    nominal_supply_voltage,
                     supply_source_names: point.supply_source_names.clone(),
                 };
 
@@ -349,18 +285,11 @@ pub(super) fn expand_global_run_set_tasks(
                         }
                     );
                 if materialize_environment {
-                    let deck = point_task
-                        .executable_netlist_override
-                        .as_deref()
-                        .unwrap_or(executable_netlist);
-                    point_task.executable_netlist_override =
-                        Some(materialize_spec_run_environment_source(
-                            deck,
-                            &environment,
-                            point_index,
-                            pvt_points.len(),
-                            limits,
-                        )?);
+                    point_decks.write_environment(
+                        point_index,
+                        point_task.deck_mut(run_deck),
+                        &environment,
+                    )?;
                 }
                 point_task.execution_environment = Some(environment);
             }

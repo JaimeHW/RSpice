@@ -182,18 +182,18 @@ struct Stopped;
 
 /// What makes two dispatched decks one build: the source, and the
 /// temperature it is built at ([`RunTemperature::key`]).
-type DeckKey<'a> = (&'a str, (u8, u64));
+type DeckKey<'a> = (rspice_results::deck_text::DeckKey<'a>, (u8, u64));
 
 /// The deck a task dispatches, and the temperature the runner applies to it.
 #[derive(Clone, Copy)]
 struct DispatchedDeck<'a> {
-    source: &'a str,
+    source: &'a TaskDeck,
     temperature: RunTemperature,
 }
 
 impl<'a> DispatchedDeck<'a> {
     fn key(self) -> DeckKey<'a> {
-        (self.source, self.temperature.key())
+        (self.source.key(), self.temperature.key())
     }
 }
 
@@ -263,12 +263,11 @@ impl PreparedRunSnapshot {
         progress(DeckBuildProgress { built, total });
         let longest = decks
             .iter()
-            .map(|(deck, _)| deck.source)
-            .max_by_key(|source| source.len())
-            .unwrap_or_default();
+            .map(|(deck, _)| deck.source.shared())
+            .max_by_key(|source| source.len());
         let at_once = crate::execution::run_memory::decks_at_once(
             self.task_memory_bytes,
-            longest,
+            longest.map_or("", |source| source),
             self.execution_limits,
         );
 
@@ -292,7 +291,7 @@ impl PreparedRunSnapshot {
             };
             let verdict = |deck: DispatchedDeck<'_>| {
                 let verdict = match &installed {
-                    Ok(()) => self.build_verdict(deck.source, deck.temperature, abort),
+                    Ok(()) => self.build_verdict(&deck.source.text(), deck.temperature, abort),
                     Err(message) => Some(DeckVerdict::Refused(vec![EngineRefusalKind::Build {
                         message: message.clone(),
                         instance: None,
@@ -335,10 +334,7 @@ impl PreparedRunSnapshot {
     /// else the run's. A declared corner point's deck already carries its
     /// process's cards, and the runner adds none.
     fn dispatched_deck<'a>(&'a self, task: &'a PreparedTask) -> DispatchedDeck<'a> {
-        let source = task
-            .executable_netlist_override
-            .as_deref()
-            .unwrap_or(&self.executable_netlist);
+        let source = task.deck(&self.executable_netlist);
         let environment = task.execution_environment.as_ref();
         let temperature = match crate::runner::spliced_run_temperature(&task.task, environment) {
             Some(celsius) => RunTemperature::Spliced(celsius),

@@ -1,6 +1,7 @@
 use super::*;
 use crate::engine_bridge::EngineBridge;
 use crate::transient_checkpoint::{CheckpointExecution, TransientCheckpointRequest};
+use rspice_core::abort_signal::AbortSignal;
 use rspice_core::{NoAbort, ResourceLimits};
 use rspice_results::transient_checkpoint::{
     TransientCheckpointEvidence, TransientCheckpointLibrary,
@@ -41,9 +42,19 @@ fn experiment() -> SnapshotParts {
     input
 }
 
+/// Route the resumes of `input`, whose tasks run its own deck.
+fn route(
+    input: &mut SnapshotParts,
+    limits: ResourceLimits,
+    abort: &dyn AbortSignal,
+) -> Result<(), PreparationError> {
+    let run = TaskDeck::whole(input.executable_netlist.as_str());
+    super::super::transient_checkpoint::route_resumes(input, &run, limits, abort)
+}
+
 fn execute(
     task: &PreparedTask,
-    source: &str,
+    run: &TaskDeck,
 ) -> (
     crate::results::SimulationResult,
     Vec<TransientCheckpointEvidence>,
@@ -60,9 +71,7 @@ fn execute(
     let result = EngineBridge::new()
         .run_with_transient_checkpoint(
             &config,
-            task.executable_netlist_override
-                .as_deref()
-                .unwrap_or(source),
+            &task.deck(run).text(),
             None,
             task.execution_environment.clone(),
             CheckpointExecution {
@@ -258,18 +267,13 @@ fn transient_checkpoint_preparation_refuses_wrong_missing_ambiguous_and_malforme
     select(&mut input, vec![images[0].clone()]);
     let abort = Arc::new(std::sync::atomic::AtomicBool::new(true));
     assert!(
-        super::super::transient_checkpoint::route_resumes(
-            &mut input,
-            ResourceLimits::default(),
-            &abort
-        )
-        .unwrap_err()
-        .is_aborted()
+        route(&mut input, ResourceLimits::default(), &abort)
+            .unwrap_err()
+            .is_aborted()
     );
     let mut limits = ResourceLimits::default();
     limits.max_result_values = 1;
-    let error = super::super::transient_checkpoint::route_resumes(&mut input, limits, &NoAbort)
-        .unwrap_err();
+    let error = route(&mut input, limits, &NoAbort).unwrap_err();
     assert_eq!(
         error.resource_limit().unwrap().resource,
         rspice_core::ResourceKind::ResultValues
@@ -355,11 +359,7 @@ fn transient_checkpoint_dependency_windows_and_rebinding_preserve_producer_ident
             before,
         )]);
         input.tasks.push(consumer);
-        let outcome = super::super::transient_checkpoint::route_resumes(
-            &mut input,
-            ResourceLimits::default(),
-            &NoAbort,
-        );
+        let outcome = route(&mut input, ResourceLimits::default(), &NoAbort);
         if start == 0.0 {
             assert!(
                 outcome

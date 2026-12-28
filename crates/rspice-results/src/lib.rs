@@ -25,6 +25,7 @@ pub mod counterpart;
 pub mod current_impulses;
 pub mod dc_mismatch;
 pub mod dc_sweep;
+pub mod deck_text;
 pub mod display_preferences;
 pub mod document_creation;
 pub mod drawn_strip;

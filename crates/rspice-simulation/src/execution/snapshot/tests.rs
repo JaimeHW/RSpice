@@ -7,7 +7,17 @@
 mod engine_refusals;
 mod identity;
 mod named_corners;
+mod point_decks;
 mod transient_checkpoint;
+
+/// The deck of `task`, which is not the run's own, written out.
+fn own_deck(task: &PreparedTask) -> String {
+    task.executable_netlist_override
+        .as_ref()
+        .expect("the task has a deck of its own")
+        .text()
+        .into_owned()
+}
 
 use super::*;
 use crate::execution_options::SpecExecutionOptions;
@@ -91,10 +101,7 @@ fn pvt_selected_operating_point_controls_reach_each_worker_and_solve() {
             serde_json::from_value(serde_json::to_value(&wire).unwrap()).unwrap();
         let restored = AnalysisConfig::from(restored);
         let result = crate::engine_bridge::EngineBridge::new()
-            .run(
-                &restored,
-                task.executable_netlist_override.as_ref().unwrap(),
-            )
+            .run(&restored, &own_deck(task))
             .unwrap();
         let output_voltage = result.measurement("V(out)").unwrap();
         let crate::results::SimulationResult::DcOp(result) = result else {
@@ -519,9 +526,7 @@ fn a_run_set_point_of_a_sampling_deck_draws_its_own_values() {
             .iter()
             .map(|task| {
                 let parsed = crate::netlist_preparation::parse_runner_netlist_with_abort(
-                    task.executable_netlist_override
-                        .as_deref()
-                        .expect("each point owns a deck"),
+                    &own_deck(task),
                     None,
                     &rspice_core::NoAbort,
                 )
@@ -598,22 +603,14 @@ C1 out 0 {CLOAD}\n\
         snapshot.tasks[1].config_digest
     );
 
-    let decks = snapshot
-        .tasks
-        .iter()
-        .map(|task| {
-            task.executable_netlist_override
-                .as_deref()
-                .expect("each parameter point owns a deck")
-        })
-        .collect::<Vec<_>>();
+    let decks = snapshot.tasks.iter().map(own_deck).collect::<Vec<_>>();
     assert!(decks[0].contains(".param CLOAD=2p"));
     assert!(decks[1].contains(".param CLOAD=20p"));
     for deck in decks {
         let override_position = deck.rfind(".param CLOAD=").expect("override card");
         let end_position = deck.find(".end").expect("terminal card");
         assert!(override_position < end_position);
-        rspice_core::Netlist::parse(deck).expect("point-specific deck remains executable");
+        rspice_core::Netlist::parse(&deck).expect("point-specific deck remains executable");
     }
 }
 
@@ -648,9 +645,7 @@ X1 dsub g cell\n\
                     .config
                     .as_ref()
                     .expect("configured operating point"),
-                task.executable_netlist_override
-                    .as_deref()
-                    .expect("each parameter point owns a deck"),
+                &own_deck(task),
             )
             .expect("parameter point solves");
         // Saturation at VGS=VDS=1: Id = KP/2 * W/L * (VGS-VTO)^2. The
@@ -684,10 +679,7 @@ R1 out 0 1k\n\
     assert!(snapshot.tasks[1].label.contains("source VBIAS=1.5"));
     let expected = [0.5, 1.5];
     for (task, expected_voltage) in snapshot.tasks.iter().zip(expected) {
-        let deck = task
-            .executable_netlist_override
-            .as_deref()
-            .expect("each source point owns a deck");
+        let deck = own_deck(task);
         assert!(deck.contains(&format!("VBIAS out 0 DC {expected_voltage}")));
         let result = crate::engine_bridge::EngineBridge::new()
             .run(
@@ -695,7 +687,7 @@ R1 out 0 1k\n\
                     .config
                     .as_ref()
                     .expect("configured operating point"),
-                deck,
+                &deck,
             )
             .expect("source point solves");
         let output_voltage = result.measurement("V(out)").expect("output node");
@@ -823,10 +815,7 @@ R1 out 0 1k\n\
     run.run_set = Some(global_source_run_set("VBIAS", &["0.5"]));
 
     let snapshot = PreparedRunSnapshot::new(run).expect("scoped source binding prepares");
-    let deck = snapshot.tasks[0]
-        .executable_netlist_override
-        .as_deref()
-        .expect("point deck");
+    let deck = own_deck(&snapshot.tasks[0]);
     assert!(deck.contains("VBIAS pin 0 2"));
     assert!(deck.contains("VBIAS out 0 0.5"));
 }
@@ -865,13 +854,10 @@ R1 out 0 1k\n\
         .expect("point environment remains authenticated");
     assert_eq!(environment.temperature_celsius, 125.0);
     assert_eq!(environment.supply_voltage, Some(0.9));
-    let deck = task
-        .executable_netlist_override
-        .as_deref()
-        .expect("spec task owns an exact point deck");
+    let deck = own_deck(task);
     assert!(deck.contains("VDD out 0 DC 0.9 AC 1"));
     assert!(deck.contains(".OPTIONS TEMP=125"));
-    let parsed = rspice_core::Netlist::parse(deck).expect("point deck parses");
+    let parsed = rspice_core::Netlist::parse(&deck).expect("point deck parses");
     assert_eq!(parsed.options.temp, Some(125.0));
 }
 
@@ -1945,10 +1931,7 @@ fn an_authored_iteration_budget_reaches_the_task_deck_and_changes_its_identity()
         "two tasks that run different numerics cannot share one configuration identity"
     );
 
-    let deck = authored.tasks[0]
-        .executable_netlist_override
-        .as_deref()
-        .expect("the authored budget rewrote this task's deck");
+    let deck = own_deck(&authored.tasks[0]);
     assert_eq!(
         deck.matches(".OPTIONS").count() + deck.matches(".options").count(),
         2,
@@ -1960,7 +1943,7 @@ fn an_authored_iteration_budget_reaches_the_task_deck_and_changes_its_identity()
         "a card after the terminal .end is never read:\n{deck}"
     );
 
-    let parsed = rspice_core::netlist::parse_netlist(deck).expect("the spliced deck still parses");
+    let parsed = rspice_core::netlist::parse_netlist(&deck).expect("the spliced deck still parses");
     assert_eq!(
         parsed.options.itl1,
         Some(321),
@@ -2069,10 +2052,7 @@ fn every_authored_option_reaches_its_task_deck_and_changes_its_identity() {
                 option.key()
             );
 
-            let deck = snapshot.tasks[0]
-                .executable_netlist_override
-                .as_deref()
-                .unwrap_or_else(|| panic!("{} must rewrite this task's deck", option.key()));
+            let deck = own_deck(&snapshot.tasks[0]);
             assert!(
                 deck.find(".OPTIONS")
                     .is_some_and(|card| deck.find(".end").is_some_and(|end| card < end)),
@@ -2080,7 +2060,7 @@ fn every_authored_option_reaches_its_task_deck_and_changes_its_identity() {
                 option.key()
             );
 
-            if reach_of(deck) != inherited {
+            if reach_of(&deck) != inherited {
                 moved = true;
                 break;
             }
@@ -2200,88 +2180,4 @@ fn execution_resource_policy_is_authenticated_and_reaches_dispatch() {
         .unwrap();
     let actual = task.into_runner_parts().execution_limits;
     assert_eq!(actual, expected);
-}
-
-/// A supply row sets the first supply it names to exactly the voltage it
-/// lists, and the others keep their ratio to it. The two ways a run takes a
-/// point's supply agree: scaled in the parsed deck, and written into the
-/// deck's text.
-#[test]
-fn a_supply_row_sets_its_sources_to_the_voltage_it_lists() {
-    let limits = rspice_core::ResourceLimits::default();
-    let prepare = |supplies: &[&str], listed: f64| {
-        let names: Vec<String> = (0..supplies.len()).map(|at| format!("VS{at}")).collect();
-        let sources = supplies
-            .iter()
-            .enumerate()
-            .map(|(at, value)| format!("VS{at} n{at} 0 DC {value}\nR{at} n{at} 0 1k\n"))
-            .collect::<String>();
-        let deck = format!("supplies\n.param rail=2.5\n{sources}.op\n.end\n");
-        let mut point = reference_pvt_point(27.0);
-        point.voltage = Some(listed);
-        point.supply_source_names = names.clone();
-        point.parameter_overrides = vec![("rail".to_owned(), "3".to_owned())];
-        point.corner_contract = Some(crate::sweeps::CornerRunConfig {
-            voltages: vec![listed],
-            supply_source_names: names.clone(),
-            ..Default::default()
-        });
-        prepare_pvt_point_source(&deck, &point, &Default::default(), limits)
-            .map(|(own, nominal)| (own.unwrap_or(deck), nominal.expect("a nominal"), names))
-    };
-    let solve = |netlist: &rspice_core::Netlist, count: usize| -> Vec<f64> {
-        let point = rspice_core::Engine::default()
-            .run_dc_op(netlist)
-            .expect("solves");
-        (0..count)
-            .map(|at| point.try_voltage_named(&format!("n{at}")).expect("a node"))
-            .collect()
-    };
-    for (supplies, listed, expected) in [
-        (&["5"][..], 3.3, &[3.3][..]),
-        (&["{2*rail}"], 3.3, &[3.3]),
-        (&["15", "-15"], 12.0, &[12.0, -12.0]),
-        (&["2.5", "5"], 4.0, &[4.0, 8.0]),
-        (&["-5", "10"], 4.0, &[-4.0, 8.0]),
-    ] {
-        let (deck, nominal, names) = prepare(supplies, listed).expect("prepares");
-        let mut scaled = rspice_core::Netlist::parse(&deck).expect("parses");
-        crate::netlist_preparation::apply_voltage_corner(
-            &mut scaled,
-            listed,
-            nominal,
-            &names,
-            &rspice_core::NoAbort,
-        )
-        .expect("scales");
-        let written = materialize_spec_run_environment_source(
-            &deck,
-            &crate::runner::AnalysisExecutionEnvironment {
-                temperature_celsius: 27.0,
-                supply_voltage: Some(listed),
-                nominal_supply_voltage: Some(nominal),
-                supply_source_names: names,
-            },
-            0,
-            1,
-            limits,
-        )
-        .expect("writes the supplies");
-        let written = rspice_core::Netlist::parse(&written).expect("parses");
-        for netlist in [&scaled, &written] {
-            let solved = solve(netlist, supplies.len());
-            assert!(
-                solved
-                    .iter()
-                    .zip(expected)
-                    .all(|(solved, expected)| (solved - expected).abs() < 1e-9),
-                "{supplies:?} at {listed} V: {solved:?}"
-            );
-        }
-    }
-    let refusal = prepare(&["0"], 3.3).unwrap_err().to_string();
-    assert!(
-        refusal.contains("The supply VS0 is 0 V in the design"),
-        "{refusal}"
-    );
 }

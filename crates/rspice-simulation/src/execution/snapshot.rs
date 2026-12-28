@@ -9,7 +9,6 @@ use std::sync::Arc;
 
 use crate::execution::SimulationRunIntent;
 use crate::netlist_gen::CrossProbeSnapshot;
-use crate::netlist_preparation::splice_before_terminal_end_card;
 use crate::output_contract::PreparedSavedOutput;
 use crate::preparation::QueuedAnalysis;
 pub use crate::preparation::touchstone::TouchstoneExportPolicy;
@@ -52,6 +51,7 @@ pub use engine_refusals::{
 };
 mod hierarchy_map;
 mod participation;
+mod point_decks;
 mod pvt_preparation;
 mod run_facts;
 mod run_set_room;
@@ -61,17 +61,20 @@ pub use run_set_room::run_set_machine;
 pub(crate) use run_set_room::{RunSetRoom, proven_results_bytes};
 mod run_receipt;
 mod saved_outputs;
+mod task_deck;
 
 use declared_points::expand_temperature_run_point_tasks;
 pub use derived_identity::PSS_SPECTRUM_ROLE;
 use derived_identity::{global_run_set_point_role, operating_point_run_point_role};
 use participation::{expand_global_run_set_tasks, run_set_point_task_label};
+use point_decks::PointDecks;
 use pvt_preparation::{
-    attributed_pvt_point, expand_pvt_point_tasks, materialize_spec_run_environment_source,
-    operating_point_config, operating_point_spec, point_is_nominal, prepare_pvt_point_source,
-    set_noise_temperature, temperature_point, validate_retained_operating_point_contract,
+    attributed_pvt_point, expand_pvt_point_tasks, operating_point_config, operating_point_spec,
+    point_is_nominal, set_noise_temperature, temperature_point,
+    validate_retained_operating_point_contract,
 };
 pub use run_receipt::result_source_domain;
+use task_deck::TaskDeck;
 
 use crate::preparation::{PreparationError, PreparationStage};
 
@@ -379,9 +382,9 @@ pub struct PreparedTask {
     /// Explicit per-instance override. Stable plan tasks always set this for
     /// S-parameter analyses; manual-deck tasks inherit the run-level policy.
     touchstone_export: Option<TouchstoneExportPolicy>,
-    /// Exact per-point source after process-model binding. `None` selects the
-    /// run-level executable source verbatim.
-    executable_netlist_override: Option<String>,
+    /// The deck this task runs, where it is not the run's own: its point's,
+    /// and the cards only this task has.
+    executable_netlist_override: Option<TaskDeck>,
     /// The Verilog-A this task's deck names, where its deck names other
     /// sources than the run's. `None` installs the run's set. Derived from the
     /// final deck, so a task handed another task's deck installs that deck's.
@@ -435,21 +438,33 @@ struct TaskDeckFacts {
 }
 
 impl TaskDeckFacts {
-    fn of(deck: &str) -> Self {
+    fn of(deck: &TaskDeck) -> Self {
         Self::of_digested(deck, None)
     }
 
     /// The same for a deck whose content digest is `digest`, where it was
     /// taken already.
-    fn of_digested(deck: &str, digest: Option<ContentDigest>) -> Self {
+    fn of_digested(deck: &TaskDeck, digest: Option<ContentDigest>) -> Self {
         Self {
-            digest: digest.unwrap_or_else(|| rspice_design::netlist_document::content_digest(deck)),
-            model_sources: rspice_model_library::sealed_model_sources(deck).into(),
+            digest: digest
+                .unwrap_or_else(|| rspice_design::netlist_document::content_digest(&deck.text())),
+            model_sources: Arc::clone(deck.model_sources()),
         }
     }
 }
 
 impl PreparedTask {
+    /// The deck this task runs, of a run whose own is `run`.
+    fn deck<'a>(&'a self, run: &'a TaskDeck) -> &'a TaskDeck {
+        self.executable_netlist_override.as_ref().unwrap_or(run)
+    }
+
+    /// The deck this task runs, to add a card of its own to.
+    fn deck_mut(&mut self, run: &TaskDeck) -> &mut TaskDeck {
+        self.executable_netlist_override
+            .get_or_insert_with(|| run.clone())
+    }
+
     pub(crate) fn new(
         instance_id: AnalysisInstanceId,
         source_revision: ObjectRevision,
@@ -694,7 +709,7 @@ struct PreparedPvtPoint {
     source_overrides: Vec<(String, String)>,
     /// Exact corner contract that owns process-model semantics for this
     /// point. Temperature-only axes do not carry one.
-    corner_contract: Option<crate::sweeps::CornerRunConfig>,
+    corner_contract: Option<Arc<CornerContract>>,
     /// This point's identity in the Studio's global Run Set, as the point table
     /// and a per-analysis point selection both name it. Only the global
     /// expansion mints one; a corner or temperature declaration owns its own
@@ -1187,11 +1202,21 @@ pub(crate) enum TaskSourcePolicy {
     PreparedAnalyses,
 }
 
-/// `block` after `source`'s title line, ahead of every card the source holds.
-fn splice_after_title_card(source: &str, block: &str) -> String {
-    match source.split_once('\n') {
-        Some((title, rest)) => format!("{title}\n{}\n{rest}", block.trim()),
-        None => format!("{source}\n{}\n", block.trim()),
+/// The corner contract the points of a run set share: the model cards of
+/// every choice of sections, which are most of a process kit's netlist, held
+/// and digested once.
+#[derive(Debug)]
+struct CornerContract {
+    config: crate::sweeps::CornerRunConfig,
+    digest: ContentDigest,
+}
+
+impl CornerContract {
+    fn new(config: crate::sweeps::CornerRunConfig) -> Self {
+        Self {
+            digest: corner_contract_digest(&config),
+            config,
+        }
     }
 }
 
@@ -1202,7 +1227,7 @@ fn splice_after_title_card(source: &str, block: &str) -> String {
 #[derive(Debug, Clone)]
 pub(crate) struct PreparedRunSet {
     state: RunSetState,
-    corner_contract: crate::sweeps::CornerRunConfig,
+    corner_contract: Arc<CornerContract>,
     /// What the axes may name: an axis naming a variable the test no longer
     /// holds is refused before anything runs.
     targets: RunSetTargets,
@@ -1220,7 +1245,7 @@ impl PreparedRunSet {
     ) -> Self {
         Self {
             state,
-            corner_contract,
+            corner_contract: Arc::new(CornerContract::new(corner_contract)),
             targets,
             room: None,
         }
@@ -1258,7 +1283,7 @@ pub struct PreparedRunSnapshot {
     source_digest: ContentDigest,
     pvt_points: Vec<PreparedPvtPoint>,
     tasks: Vec<PreparedTask>,
-    executable_netlist: Arc<str>,
+    executable_netlist: TaskDeck,
     save_policy: SavePolicy,
     model_identities: Vec<ModelSourceIdentity>,
     project_model_sources: Vec<PreparedModelSourceIdentity>,
@@ -1377,7 +1402,11 @@ impl PreparedRunSnapshot {
         lines: Option<Arc<rspice_core::netlist::ExpandedLineMap>>,
     ) -> Self {
         self.source_lines = lines.and_then(|lines| {
-            super::source_lines::aligned_line_map(&lines, expanded, &self.executable_netlist)
+            super::source_lines::aligned_line_map(
+                &lines,
+                expanded,
+                self.executable_netlist.shared(),
+            )
         });
         self
     }
@@ -1491,14 +1520,11 @@ impl PreparedRunSnapshot {
                 "The design changed while the run was being prepared; press Run again",
             ));
         }
+        // Every deck of the run is this one, or this one with a few changes.
+        let run_deck = TaskDeck::whole(parts.executable_netlist.as_str());
         for (index, task) in parts.tasks.iter().enumerate() {
             PreparationError::check_abort(abort)?;
-            validate_prepared_task_integrity(
-                task,
-                index,
-                parts.source_digest,
-                &parts.executable_netlist,
-            )?;
+            validate_prepared_task_integrity(task, index, parts.source_digest, &run_deck)?;
         }
 
         // Resolve the run-level PVT set before authenticating the task graph.
@@ -1515,6 +1541,20 @@ impl PreparedRunSnapshot {
             .run_set
             .as_ref()
             .is_some_and(|run_set| run_set.state.spans_points());
+        if global_run_set_has_axes {
+            progress(PreparationProgress {
+                prepared: 0,
+                total: pvt_points.len(),
+            });
+        }
+        let point_decks = PointDecks::of(
+            &run_deck,
+            &pvt_points,
+            &parts.corner_veriloga_runtimes,
+            &|deck| point_decks::read(deck, limits, abort),
+            super::run_memory::decks_at_once(0, run_deck.shared(), limits),
+            abort,
+        )?;
         parts.tasks = if global_run_set_has_axes {
             // Resolved before anything is minted, and from the run set's own
             // resolver rather than from a second reading of it here, so the
@@ -1529,12 +1569,11 @@ impl PreparedRunSnapshot {
             expand_global_run_set_tasks(
                 parts.tasks,
                 &pvt_points,
+                &point_decks,
                 &participation,
                 parts.run_set.as_ref().and_then(PreparedRunSet::room),
-                &parts.executable_netlist,
-                &parts.corner_veriloga_runtimes,
+                &run_deck,
                 parts.reference_temperature_celsius,
-                limits,
                 abort,
             )?
         } else {
@@ -1545,12 +1584,12 @@ impl PreparedRunSnapshot {
             expand_pvt_point_tasks(
                 parts.tasks,
                 &pvt_points,
-                &parts.executable_netlist,
-                &parts.corner_veriloga_runtimes,
+                &point_decks,
+                &run_deck,
                 parts.reference_temperature_celsius,
-                limits,
             )?
         };
+        drop(point_decks);
 
         // A per-analysis solver override reaches the engine exactly the way the
         // plan's own policy does: as an `.OPTIONS` card in the deck. Splicing
@@ -1564,8 +1603,8 @@ impl PreparedRunSnapshot {
         let mut run_deck_digest: Option<ContentDigest> = None;
         for task in &mut parts.tasks {
             PreparationError::check_abort(abort)?;
-            task.source_basis_digest = Some(match task.executable_netlist_override.as_deref() {
-                Some(deck) => rspice_design::netlist_document::content_digest(deck),
+            task.source_basis_digest = Some(match &task.executable_netlist_override {
+                Some(deck) => rspice_design::netlist_document::content_digest(&deck.text()),
                 None => *run_deck_digest.get_or_insert_with(|| {
                     rspice_design::netlist_document::content_digest(&parts.executable_netlist)
                 }),
@@ -1579,11 +1618,7 @@ impl PreparedRunSnapshot {
             else {
                 continue;
             };
-            let deck = task
-                .executable_netlist_override
-                .as_deref()
-                .unwrap_or(&parts.executable_netlist);
-            task.executable_netlist_override = Some(splice_before_terminal_end_card(deck, &block));
+            task.deck_mut(&run_deck).before_end(&block);
         }
 
         // Generated AC tables and bound FFT cards are scoped to their owners.
@@ -1595,24 +1630,14 @@ impl PreparedRunSnapshot {
                     && !matches!(task.task.spec, AnalysisSpec::Fft { .. })
                     && task.authored_ac_data_cards().is_none()
                 {
-                    let deck = task
-                        .executable_netlist_override
-                        .as_deref()
-                        .unwrap_or(&parts.executable_netlist);
-                    task.executable_netlist_override = Some(splice_before_terminal_end_card(
-                        deck,
-                        &task.task.analysis_line,
-                    ));
+                    let card = task.task.analysis_line.clone();
+                    task.deck_mut(&run_deck).before_end(&card);
                 }
-                if let Some(cards) = task.authored_ac_data_cards() {
-                    let deck = task
-                        .executable_netlist_override
-                        .as_deref()
-                        .unwrap_or(&parts.executable_netlist);
-                    if !deck.contains(cards) {
-                        task.executable_netlist_override =
-                            Some(splice_before_terminal_end_card(deck, cards));
-                    }
+                if let Some(cards) = task.authored_ac_data_cards()
+                    && !task.deck(&run_deck).holds(cards)
+                {
+                    let cards = cards.to_owned();
+                    task.deck_mut(&run_deck).before_end(&cards);
                 }
                 // A card around a transient state reads the deck's first
                 // .TRAN card and is the deck's one state card. The run's deck
@@ -1621,62 +1646,64 @@ impl PreparedRunSnapshot {
                 if parts.task_source_policy == TaskSourcePolicy::PreparedObservations
                     && task.transient_state.is_some()
                 {
-                    let deck = task
-                        .executable_netlist_override
-                        .as_deref()
-                        .unwrap_or(&parts.executable_netlist);
-                    task.executable_netlist_override =
-                        Some(splice_after_title_card(deck, &task.task.analysis_line));
+                    let cards = task.task.analysis_line.clone();
+                    task.deck_mut(&run_deck).after_title(&cards);
                 }
             }
-            bound_cards::splice_bound_observation_cards(
-                &mut parts.tasks,
-                &parts.executable_netlist,
-            );
+            bound_cards::splice_bound_observation_cards(&mut parts.tasks, &run_deck);
             bound_cards::validate_bound_observation_cards(&parts.tasks)?;
         }
 
         // Each task installs the Verilog-A its own deck names. A deck
         // materialized for a process corner names that corner's model-library
         // runtimes in place of the reference sections'; a deck that names what
-        // the run's deck names installs the run's set.
-        let run_directives = corner_veriloga::directive_lines(&parts.executable_netlist);
+        // the run's deck names installs the run's set. The points of one
+        // choice of sections share the text that names them.
+        let mut corner_runtimes: Vec<(TaskDeck, crate::veriloga::PreparedVerilogARuntimeSet)> =
+            Vec::new();
         for task in &mut parts.tasks {
             PreparationError::check_abort(abort)?;
-            let Some(deck) = task.executable_netlist_override.as_deref() else {
+            let Some(deck) = &task.executable_netlist_override else {
                 continue;
             };
-            if corner_veriloga::directive_lines(deck) == run_directives {
+            if deck.shares_text_with(&run_deck) || deck.veriloga() == run_deck.veriloga() {
                 continue;
             }
-            let runtimes = crate::veriloga::PreparedVerilogARuntimeSet::named_by(
-                std::iter::once(&parts.project_veriloga_runtimes)
-                    .chain(parts.corner_veriloga_runtimes.sets()),
-                deck,
-            )
-            .map_err(|error| {
-                PreparationError::new(
-                    PreparationStage::ModelBindings,
-                    format!("{}: {error}", task.label),
-                )
-            })?;
+            let known = corner_runtimes
+                .iter()
+                .find(|(known, _)| deck.shares_text_with(known));
+            let runtimes = match known {
+                Some((_, runtimes)) => runtimes.clone(),
+                None => {
+                    let runtimes = crate::veriloga::PreparedVerilogARuntimeSet::named_by(
+                        std::iter::once(&parts.project_veriloga_runtimes)
+                            .chain(parts.corner_veriloga_runtimes.sets()),
+                        deck.shared(),
+                    )
+                    .map_err(|error| {
+                        PreparationError::new(
+                            PreparationStage::ModelBindings,
+                            format!("{}: {error}", task.label),
+                        )
+                    })?;
+                    corner_runtimes.push((deck.clone(), runtimes.clone()));
+                    runtimes
+                }
+            };
             task.veriloga_runtimes = Some(runtimes);
         }
 
         if parts.task_source_policy == TaskSourcePolicy::PreparedAnalyses {
             for task in &parts.tasks {
                 PreparationError::check_abort(abort)?;
-                let deck = task
-                    .executable_netlist_override
-                    .as_deref()
-                    .unwrap_or(&parts.executable_netlist);
+                let deck = task.deck(&run_deck).text();
                 PreparationError::check_limit(
                     rspice_core::ResourceKind::ExpandedSourceBytes,
                     deck.len(),
                     limits.max_expanded_source_bytes,
                 )?;
                 crate::netlist_preparation::reject_deferred_external_sources_with_project_runtimes(
-                    deck,
+                    &deck,
                     task.veriloga_runtimes
                         .as_ref()
                         .unwrap_or(&parts.project_veriloga_runtimes),
@@ -1684,7 +1711,7 @@ impl PreparedRunSnapshot {
                     limits,
                 )?;
                 crate::netlist_preparation::validated_executable_hierarchy_with_limits_and_abort(
-                    deck, limits, abort,
+                    &deck, limits, abort,
                 )?;
             }
         }
@@ -1703,19 +1730,28 @@ impl PreparedRunSnapshot {
             .map_err(|error| PreparationError::new(PreparationStage::SourceChecks, error))?;
         {
             let mut covered = HashSet::new();
-            for deck in std::iter::once(parts.executable_netlist.as_str()).chain(
-                parts
-                    .tasks
-                    .iter()
-                    .filter_map(|task| task.executable_netlist_override.as_deref()),
-            ) {
-                if covered.insert(deck) {
-                    parts.data_files.cover(deck, limits, abort)?;
-                }
-            }
+            let decks = std::iter::once(&run_deck)
+                .chain(
+                    parts
+                        .tasks
+                        .iter()
+                        .filter_map(|task| task.executable_netlist_override.as_ref()),
+                )
+                .filter(|deck| covered.insert(deck.key()))
+                .collect();
+            each_deck::each_deck(
+                decks,
+                super::run_memory::decks_at_once(0, run_deck.shared(), limits),
+                abort,
+                |deck: &TaskDeck| {
+                    PreparationError::check_abort(abort)?;
+                    parts.data_files.cover(&deck.text(), limits, abort)
+                },
+                |_| {},
+            )?;
         }
 
-        transient_checkpoint::route_resumes(&mut parts, execution_limits, abort)?;
+        transient_checkpoint::route_resumes(&mut parts, &run_deck, execution_limits, abort)?;
 
         let mut positions = HashMap::with_capacity(parts.tasks.len());
         for (index, task) in parts.tasks.iter().enumerate() {
@@ -1725,12 +1761,7 @@ impl PreparedRunSnapshot {
                     "An analysis appears twice in the run; press Run again",
                 ));
             }
-            validate_prepared_task_integrity(
-                task,
-                index,
-                parts.source_digest,
-                &parts.executable_netlist,
-            )?;
+            validate_prepared_task_integrity(task, index, parts.source_digest, &run_deck)?;
         }
 
         for task in &parts.tasks {
@@ -2083,15 +2114,13 @@ impl PreparedRunSnapshot {
         // What the frame a run starts in reads of each task's deck, read here
         // with the rest of its preparation. The run's own deck is read once
         // for every task that runs it.
-        let mut run_deck: Option<TaskDeckFacts> = None;
+        let mut run_deck_facts: Option<TaskDeckFacts> = None;
         for task in &mut parts.tasks {
             PreparationError::check_abort(abort)?;
-            task.deck_facts = Some(match task.executable_netlist_override.as_deref() {
+            task.deck_facts = Some(match &task.executable_netlist_override {
                 Some(deck) => TaskDeckFacts::of(deck),
-                None => run_deck
-                    .get_or_insert_with(|| {
-                        TaskDeckFacts::of_digested(&parts.executable_netlist, run_deck_digest)
-                    })
+                None => run_deck_facts
+                    .get_or_insert_with(|| TaskDeckFacts::of_digested(&run_deck, run_deck_digest))
                     .clone(),
             });
         }
@@ -2106,7 +2135,7 @@ impl PreparedRunSnapshot {
             source_digest: parts.source_digest,
             pvt_points,
             tasks: parts.tasks,
-            executable_netlist: Arc::from(parts.executable_netlist),
+            executable_netlist: run_deck,
             save_policy: parts.save_policy,
             model_identities: parts.model_identities,
             project_model_sources: parts.project_model_sources,
@@ -2154,7 +2183,7 @@ impl PreparedRunSnapshot {
 
     /// Exact sealed source, available for inspection without dispatch authority.
     pub fn executable_netlist(&self) -> &str {
-        &self.executable_netlist
+        self.executable_netlist.shared()
     }
 
     pub const fn intent(&self) -> SimulationRunIntent {
@@ -2238,7 +2267,7 @@ impl PreparedRunSnapshot {
         }
         let hierarchy_map = self.hierarchy_map;
         let source_lines = self.source_lines.as_ref();
-        let executable_netlist = self.executable_netlist;
+        let executable_netlist = Arc::clone(self.executable_netlist.shared());
         let run_source_lines = source_lines.and_then(|lines| {
             super::source_lines::aligned_line_map(lines, &executable_netlist, &executable_netlist)
         });
@@ -2251,14 +2280,14 @@ impl PreparedRunSnapshot {
             .tasks
             .into_iter()
             .map(|prepared| {
-                let deck_facts = prepared.deck_facts.unwrap_or_else(|| {
-                    TaskDeckFacts::of(
-                        prepared
-                            .executable_netlist_override
-                            .as_deref()
-                            .unwrap_or(&executable_netlist),
-                    )
-                });
+                let deck_facts = prepared
+                    .deck_facts
+                    .clone()
+                    .unwrap_or_else(|| TaskDeckFacts::of(prepared.deck(&self.executable_netlist)));
+                let deck = prepared
+                    .executable_netlist_override
+                    .as_ref()
+                    .map(|deck| deck.written());
                 let touchstone_export = if matches!(
                     &prepared.task.spec,
                     rspice_simulation_contract::analysis_spec::AnalysisSpec::SParameter { .. }
@@ -2285,16 +2314,13 @@ impl PreparedRunSnapshot {
                     source_basis_digest: prepared
                         .source_basis_digest
                         .expect("prepared task has a source basis"),
-                    source_lines: match (&prepared.executable_netlist_override, source_lines) {
+                    source_lines: match (&deck, source_lines) {
                         (Some(deck), Some(lines)) => {
                             super::source_lines::aligned_line_map(lines, &executable_netlist, deck)
                         }
                         _ => run_source_lines.clone(),
                     },
-                    executable_netlist: prepared
-                        .executable_netlist_override
-                        .map(Arc::<str>::from)
-                        .unwrap_or_else(|| Arc::clone(&executable_netlist)),
+                    executable_netlist: deck.unwrap_or_else(|| Arc::clone(&executable_netlist)),
                     executable_digest: deck_facts.digest,
                     sealed_model_sources: deck_facts.model_sources,
                     project_veriloga_runtimes: prepared
@@ -2343,7 +2369,7 @@ fn validate_prepared_task_integrity(
     task: &PreparedTask,
     index: usize,
     source_digest: ContentDigest,
-    executable_netlist: &str,
+    run_deck: &TaskDeck,
 ) -> Result<(), PreparationError> {
     if task.config_digest != task.payload_digest() {
         return Err(PreparationError::new(
@@ -2354,25 +2380,23 @@ fn validate_prepared_task_integrity(
             ),
         ));
     }
-    let exact_source = task
-        .executable_netlist_override
-        .as_deref()
-        .unwrap_or(executable_netlist);
-    let exact_source_digest = if task.executable_netlist_override.is_some() {
-        rspice_design::netlist_document::content_digest(exact_source)
-    } else {
-        source_digest
-    };
-    validate_retained_operating_point_contract(&task.task, exact_source_digest, exact_source)
-        .map_err(|message| {
-            PreparationError::new(
-                PreparationStage::AnalysisPlan,
-                format!(
-                    "Prepared operating-point task {} is invalid: {message}",
-                    task.instance_id
-                ),
-            )
-        })?;
+    validate_retained_operating_point_contract(
+        &task.task,
+        || match &task.executable_netlist_override {
+            Some(deck) => rspice_design::netlist_document::content_digest(&deck.text()),
+            None => source_digest,
+        },
+        || task.deck(run_deck).text(),
+    )
+    .map_err(|message| {
+        PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            format!(
+                "Prepared operating-point task {} is invalid: {message}",
+                task.instance_id
+            ),
+        )
+    })?;
 
     saved_outputs::validate_task(task)
 }
@@ -2705,7 +2729,10 @@ fn derive_pvt_points(
             point.sections.clone(),
             point.voltage.map(f64::to_bits),
             point.temperature_celsius.to_bits(),
-            point.corner_contract.as_ref().map(corner_contract_digest),
+            point
+                .corner_contract
+                .as_ref()
+                .map(|contract| contract.digest),
         ))
     });
     if expanded.is_empty() {
@@ -2850,10 +2877,9 @@ fn snapshot_digest(parts: &SnapshotParts, pvt_points: &[PreparedPvtPoint]) -> Co
         writer.option(task.touchstone_export.as_ref(), |writer, policy| {
             policy.encode(writer);
         });
-        writer.option(
-            task.executable_netlist_override.as_ref(),
-            |writer, source| writer.string(source),
-        );
+        writer.option(task.executable_netlist_override.as_ref(), |writer, deck| {
+            writer.string(&deck.text())
+        });
         writer.option(task.source_basis_digest.as_ref(), |writer, digest| {
             writer.digest(*digest)
         });

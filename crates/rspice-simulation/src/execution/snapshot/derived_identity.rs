@@ -16,7 +16,7 @@
 
 use rspice_vocabulary::product::{AnalysisInstanceId, DerivedAnalysisIdentity, ObjectRevision};
 
-use super::{PreparedPvtPoint, PreparedTask, QueuedAnalysis, corner_contract_digest, sections_tag};
+use super::{PreparedPvtPoint, PreparedTask, QueuedAnalysis, sections_tag};
 
 /// The role a PSS spectrum companion plays for the PSS it reads.
 ///
@@ -71,7 +71,7 @@ fn point_corner_tag(point: &PreparedPvtPoint) -> String {
     point
         .corner_contract
         .as_ref()
-        .map(corner_contract_digest)
+        .map(|contract| contract.digest)
         .map_or_else(|| "none".to_owned(), |digest| digest.to_string())
 }
 

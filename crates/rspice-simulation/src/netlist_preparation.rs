@@ -308,10 +308,40 @@ pub fn apply_voltage_corner(
 /// `supply_source_names`, without its sign. A listed supply voltage is scaled
 /// from it, so the first supply takes exactly the voltage listed and the
 /// others keep their ratio to it.
-pub fn infer_nominal_supply_voltage(
+pub(crate) fn infer_nominal_supply_voltage(
     netlist: &rspice_core::Netlist,
     supply_source_names: &[String],
     abort: &dyn AbortSignal,
+) -> ServiceRunResult<Value> {
+    nominal_supply_voltage(supply_source_names, abort, |name| {
+        let element = netlist
+            .elements
+            .iter()
+            .find(|element| element.name.eq_ignore_ascii_case(name));
+        match element.map(|element| &element.kind) {
+            None => SupplySource::Absent,
+            Some(ElementKind::VoltageSource(spec)) => {
+                SupplySource::Voltage(dc_value_from_source(spec))
+            }
+            Some(_) => SupplySource::NotVoltage,
+        }
+    })
+}
+
+/// What a deck holds under the name of a supply.
+pub(crate) enum SupplySource {
+    Absent,
+    /// A part that is no independent voltage source.
+    NotVoltage,
+    /// A voltage source, and its DC value where it has one.
+    Voltage(Option<Value>),
+}
+
+/// [`infer_nominal_supply_voltage`], of a deck that `supply` reads.
+pub(crate) fn nominal_supply_voltage(
+    supply_source_names: &[String],
+    abort: &dyn AbortSignal,
+    supply: impl Fn(&str) -> SupplySource,
 ) -> ServiceRunResult<Value> {
     ensure_not_aborted(abort)?;
     let mut seen = std::collections::BTreeSet::new();
@@ -327,24 +357,23 @@ pub fn infer_nominal_supply_voltage(
                 "Supply source binding {source_name:?} is malformed or duplicated"
             )));
         }
-        let Some(element) = netlist
-            .elements
-            .iter()
-            .find(|element| element.name.eq_ignore_ascii_case(source_name))
-        else {
-            return Err(ServiceRunError::Failure(format!(
-                "Bound supply source {source_name:?} is absent from the executable netlist"
-            )));
-        };
-        let ElementKind::VoltageSource(spec) = &element.kind else {
-            return Err(ServiceRunError::Failure(format!(
-                "Bound supply source {source_name:?} is not an independent voltage source"
-            )));
-        };
-        let Some(dc) = dc_value_from_source(spec) else {
-            return Err(ServiceRunError::Failure(format!(
-                "The supply {source_name} has no DC voltage, so it cannot be set to the voltages listed for it."
-            )));
+        let dc = match supply(source_name) {
+            SupplySource::Absent => {
+                return Err(ServiceRunError::Failure(format!(
+                    "Bound supply source {source_name:?} is absent from the executable netlist"
+                )));
+            }
+            SupplySource::NotVoltage => {
+                return Err(ServiceRunError::Failure(format!(
+                    "Bound supply source {source_name:?} is not an independent voltage source"
+                )));
+            }
+            SupplySource::Voltage(None) => {
+                return Err(ServiceRunError::Failure(format!(
+                    "The supply {source_name} has no DC voltage, so it cannot be set to the voltages listed for it."
+                )));
+            }
+            SupplySource::Voltage(Some(dc)) => dc,
         };
         let abs_dc = dc.abs();
         if abs_dc <= 1e-15 {

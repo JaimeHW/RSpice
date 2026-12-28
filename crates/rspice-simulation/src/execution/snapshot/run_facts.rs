@@ -296,10 +296,7 @@ impl PreparedRunSnapshot {
             .iter()
             .filter(|task| trial_of(task) == Some(first))
         {
-            let deck = task
-                .executable_netlist_override
-                .as_deref()
-                .unwrap_or(&self.executable_netlist);
+            let deck = task.deck(&self.executable_netlist).text();
             let options = task.task.numeric_override.as_ref();
             let options = options.map(AnalysisNumericOverride::to_spice_options);
             let mut deck = deck.replacen(lines.trim_end(), "", 1);
