@@ -851,7 +851,16 @@ mode used for each group.
   signals. Inputs are read-only, and inouts require nets. Views propagate
   through wrappers. Probe the concrete instance member, such as `bus.data`.
   Use an ordinary module with scalar or vector terminals for a schematic
-  boundary. Virtual interfaces and clocking blocks are unsupported.
+  boundary. Virtual interfaces and clocking blocks in interfaces are unsupported.
+* Use [named clocking blocks](../rspice-core/src/xspice/verilog/tests/clocking.rs)
+  at module scope to sample single-bit inputs. Declare the block before use.
+  For example, `clocking cb @(posedge clk); input d; input #0 now=d; endclocking`
+  captures `cb.d` just before the time slot (`#1step`) and `cb.now` after
+  blocking and nonblocking assignments settle (`#0`). Wait for `@(cb)` to read
+  both samples. A reactive assertion write leaves the stored values intact.
+  A block can use one rising or falling edge and a `default input` skew.
+  Repeated triggers of one block in a single physical time slot are refused.
+  Other input skews, outputs, inouts and cycle delays are unsupported.
 * Task arguments, function arguments, function results and named block
   locals can also use `logic`. In a SystemVerilog routine port list,
   `function logic [7:0] pair(logic [3:0] a, b);` declares two four-bit
