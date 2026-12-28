@@ -1572,7 +1572,8 @@ impl HbSolver {
                         "HB Newton correction from a seed inside the row test is below the \
                          solve's resolution ({error}); accepting the seed"
                     );
-                    return Ok(true);
+                    return Ok(!matches!(error, HbError::SingularMatrix)
+                        || !self.rounding_exceeds_tolerance(state, abstol));
                 }
                 Err(error) if error.is_convergence_failure() => {
                     log::debug!("HB Newton correction rejected: {error}");
@@ -1608,11 +1609,64 @@ impl HbSolver {
             // Certify every update, including the last allowed one. The line
             // search has already assembled the matching KCL/KVL certificate.
             if state.rows_converged_with_branch_tolerances(tol, abstol, self.voltage_abstol) {
-                return Ok(true);
+                return self.converged_state_is_determined(state, gmin, tol, abstol, abort);
             }
         }
 
         Ok(false) // Max iterations reached
+    }
+
+    /// Whether some voltage or current of `state` is so large that a double
+    /// no longer resolves its absolute tolerance.
+    fn rounding_exceeds_tolerance(&self, state: &HbSolverState, current_abstol: Value) -> bool {
+        [
+            (&state.x, self.voltage_abstol),
+            (&state.mna_branch_currents, current_abstol),
+        ]
+        .into_iter()
+        .any(|(rows, abstol)| {
+            rows.iter()
+                .flatten()
+                .any(|value| value.norm() * Value::EPSILON > abstol)
+        })
+    }
+
+    /// Whether the equations say what the state that meets the row test is.
+    ///
+    /// The row test measures a row's residual against the row's own terms.
+    /// Where the matrix is singular, a correction adds rounding noise divided
+    /// by rounding noise, which grows until the terms of every row dwarf the
+    /// sources, and then any residual passes. Such a state is told from one
+    /// that is large for a reason by one more correction: it moves the state
+    /// by as much as the state itself.
+    fn converged_state_is_determined(
+        &mut self,
+        state: &HbSolverState,
+        gmin: Value,
+        reltol: Value,
+        current_abstol: Value,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, HbError> {
+        if !self.rounding_exceeds_tolerance(state, current_abstol) {
+            return Ok(true);
+        }
+        match self.newton_correction(state, gmin, abort)? {
+            Ok(step) => {
+                let size = self.newton_step_size(
+                    &state.x,
+                    &state.mna_branch_currents,
+                    &step,
+                    reltol,
+                    current_abstol,
+                );
+                Ok(size <= 1.0)
+            }
+            Err(HbError::SingularMatrix) => Ok(false),
+            // Below the linear solve's resolution, as at a seed that meets
+            // the row test.
+            Err(error) if error.is_convergence_failure() => Ok(true),
+            Err(error) => Err(error),
+        }
     }
 
     /// Compute full residual including GMIN contribution
@@ -4435,6 +4489,92 @@ mod exact_matrix_free_tests {
         );
         assert_eq!(state.total_iterations, 1);
         assert!(state.x.iter().flatten().all(|&v| v == Complex64::ZERO));
+    }
+
+    #[test]
+    fn a_state_past_a_doubles_resolution_converges_only_where_the_rows_determine_it() {
+        // A source across a divider, all of it at 1e20 V. No row's residual
+        // shows beside the row's own terms, so the row test passes. With none
+        // of the nodes held, every common voltage would do as well; with the
+        // source's return held at 1e20 V, no other would.
+        let level = 1e20;
+        for held in [false, true] {
+            let mut solver = HbSolver::new(HbConfig::new(1e3).with_harmonics(3), 3);
+            solver.add_resistor(0, 1, 1e3);
+            solver.add_resistor(1, 2, 1e3);
+            let tones: &[_] = &[(1, 10.0, 0.0)];
+            let mut sources = vec![("V1", 1, 3, 0.0, tones)];
+            if held {
+                sources.push(("V2", 3, 0, level, &[]));
+            }
+            for (ordinal, &(name, pos, neg, dc, tones)) in sources.iter().enumerate() {
+                let source = solver
+                    .try_add_named_voltage_source_branch_harmonics(pos, neg, dc, tones, name)
+                    .unwrap();
+                solver
+                    .try_add_periodic_voltage_source_branch(pos, neg, source, ordinal + 1, name)
+                    .unwrap();
+            }
+            let mut state = HbSolverState::new(3, 3);
+            state.try_prepare_mna_branches(sources.len(), 3).unwrap();
+            for node in &mut state.x {
+                node[0] = Complex64::new(level, 0.0);
+            }
+            let limits = HbNewtonLimits {
+                gmin: 0.0,
+                max_iterations: 4,
+                tol: 1e-3,
+                abstol: 1e-12,
+                source_scale: 1.0,
+            };
+            let converged = solver
+                .newton_inner_loop(&mut state, limits, &NoAbort)
+                .unwrap();
+            assert_eq!(converged, held);
+        }
+    }
+
+    /// A rectifier behind a transformer, on shunts so weak that rounding
+    /// outweighs what they say of its level, runs as it does with its return
+    /// grounded. Its level once ran off to 1e22 V, which passed for converged.
+    #[test]
+    fn a_rectifier_that_shunts_barely_ground_does_not_run_off() {
+        let load = |ground: &str| {
+            let deck = format!(
+                "* rectifier on an isolated winding\nv1 in 0 sin(0 10 1k)\nrs in p 1\n\
+                 l1 p 0 10m\nl2 a c 10m\nk1 l1 l2 0.99\nd1 a b dm\nc1 b c 1u\nrl b c 1k\n\
+                 {ground}\n.model dm d(rs=1)\n.end\n"
+            );
+            let result = crate::engine::Engine::new(crate::SimulationConfig::default())
+                .run_hb(
+                    &crate::Netlist::parse(&deck).unwrap(),
+                    HbConfig::new(1e3)
+                        .with_harmonics(15)
+                        .with_collocation_points(31),
+                )
+                .unwrap_or_else(|error| panic!("{ground}: {error}"))
+                .result;
+            let [b, c] = ["b", "c"].map(|wanted| {
+                result
+                    .node_names
+                    .iter()
+                    .position(|name| name.eq_ignore_ascii_case(wanted))
+                    .map(|node| result.spectral_voltages[node].coefficients.clone())
+            });
+            let b = b.expect("node b");
+            match c {
+                Some(c) => b.iter().zip(&c).map(|(b, c)| b - c).collect::<Vec<_>>(),
+                None => b,
+            }
+        };
+        let (shunted, grounded) = (load(".options rshunt=1e30"), load("vc c 0 0"));
+        assert!(grounded[0].re > 5.0, "{grounded:?}");
+        for (k, (one, other)) in shunted.iter().zip(&grounded).enumerate() {
+            assert!(
+                (one - other).norm() < 1e-6,
+                "harmonic {k}: {one} is not {other}"
+            );
+        }
     }
 
     #[test]
