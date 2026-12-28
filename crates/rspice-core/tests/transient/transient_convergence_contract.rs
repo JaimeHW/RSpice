@@ -1072,6 +1072,28 @@ fn only_the_negative_control_has_the_knot_between_two_short_pulses() {
 }
 
 #[test]
+fn file_pwl_comparisons_use_the_scaled_knots_and_repeat_seam() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+
+    let path = "rspice-transient-pwl-crossings.csv";
+    register_table(path, Arc::from(&b"0 0\n1 .5\n2 0\n"[..]));
+    let gate = "IF(abs(V(p)-.5003)<.0002,1,0)";
+    check_pwl_windows(
+        &format!("Vp p 0 AC 1 PWL(FILE='{path}' TSCALE=1m VSCALE=2 TD=100u)"),
+        gate,
+        2.1e-3,
+        &[600.1e-6, 1599.5e-6],
+    );
+    check_pwl_windows(
+        &format!("Vp p 0 PWL(FILE='{path}' TSCALE=1m VSCALE=2 R=0)"),
+        gate,
+        4e-3,
+        &[500.1e-6, 1499.5e-6, 2500.1e-6, 3499.5e-6],
+    );
+    unregister_table(path);
+}
+
+#[test]
 fn repeated_pwl_drives_keep_both_slopes_and_the_seam() {
     let test = "IF(V(p)>0.5001,IF(V(p)<0.5005,1,0),0)";
     check_pwl_windows(

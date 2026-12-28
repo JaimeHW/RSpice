@@ -244,6 +244,20 @@ struct VoltageDrives {
 }
 
 impl VoltageDrives {
+    fn waveform(mut spec: &crate::netlist::SourceSpec) -> &crate::netlist::SourceSpec {
+        use crate::netlist::SourceSpec;
+        while let SourceSpec::DcTransient { transient, .. }
+        | SourceSpec::AcTransient { transient, .. }
+        | SourceSpec::DcAcTransient { transient, .. }
+        | SourceSpec::Distortion {
+            inner: transient, ..
+        } = spec
+        {
+            spec = transient;
+        }
+        spec
+    }
+
     fn new(circuit: &crate::circuit::CircuitData, abort: &dyn AbortSignal) -> Option<Self> {
         use crate::netlist::SourceSpec;
         let mut drives = Self::default();
@@ -252,20 +266,10 @@ impl VoltageDrives {
             if i.is_multiple_of(256) && abort.is_aborted() {
                 return None;
             }
-            let mut spec = spec.as_ref();
-            while let Some(
-                SourceSpec::DcTransient { transient, .. }
-                | SourceSpec::AcTransient { transient, .. }
-                | SourceSpec::DcAcTransient { transient, .. }
-                | SourceSpec::Distortion {
-                    inner: transient, ..
-                },
-            ) = spec
-            {
-                spec = Some(transient);
-            }
-            if spec.is_none_or(|s| {
+            if spec.as_ref().map(Self::waveform).is_none_or(|s| {
                 matches!(s, SourceSpec::Pwl { .. } | SourceSpec::Pulse { .. })
+                    || (matches!(s, SourceSpec::PwlFile { .. })
+                        && sources.pwl_snapshot(i).file.is_some())
                     || s.is_constant_in_transient()
             }) {
                 drives.pairs.insert(
@@ -1490,16 +1494,25 @@ impl Engine {
         // Identical weighted source sums share one knot traversal. Keep the
         // weights as bits for grouping, in expression order for evaluation.
         let mut thresholds = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let mut cancelled = false;
         circuit
             .behavioral_sources
-            .visit_affine_voltage_thresholds(|terms, level, inclusive| {
-                if let Some(known) = drives.get_or_init(|| VoltageDrives::new(circuit, abort))
+            .visit_affine_voltage_groups(|terms, levels| {
+                if !cancelled
+                    && let Some(known) = drives.get_or_init(|| VoltageDrives::new(circuit, abort))
                     && let Some(key) = known.expression(terms)
                 {
-                    thresholds.entry(key).or_default().push((level, inclusive));
+                    let collected = thresholds.entry(key).or_default();
+                    for level in levels {
+                        if collected.len().is_multiple_of(256) && abort.is_aborted() {
+                            cancelled = true;
+                            return;
+                        }
+                        collected.push(level);
+                    }
                 }
             });
-        if matches!(drives.into_inner(), Some(None)) {
+        if cancelled || matches!(drives.into_inner(), Some(None)) {
             return Err(SimulationError::Aborted);
         }
         // PULSE ramps are affine between their physical edges, including
@@ -1515,29 +1528,48 @@ impl Engine {
         for (terms, mut levels) in thresholds {
             Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
             let mut knots = clocks.empty_like();
-            let mut single = None;
+            let mut inline = None;
+            let mut external = None;
+            let mut activation = None;
             for &(index, _) in &terms {
                 if let Some(spec) = &sources.source_specs[index] {
+                    let spec = VoltageDrives::waveform(spec);
+                    let snapshot = sources.pwl_snapshot(index);
                     // Stream a single nonrepeating waveform directly. Even
                     // a large PWL needs no second copy of its knot schedule.
-                    if terms.len() == 1
-                        && let crate::netlist::SourceSpec::Pwl {
-                            points,
-                            delay,
-                            repeat_from: None,
-                        } = spec
-                    {
-                        single = Some((points, *delay));
-                        break;
+                    if terms.len() == 1 {
+                        use crate::netlist::SourceSpec;
+                        match (spec, snapshot.file) {
+                            (
+                                SourceSpec::Pwl {
+                                    points,
+                                    delay,
+                                    repeat_from: None,
+                                },
+                                _,
+                            ) if snapshot.sorted => {
+                                inline = Some(points.iter().map(move |&(t, _)| t + delay));
+                                activation = Some(*delay);
+                            }
+                            (
+                                SourceSpec::PwlFile {
+                                    delay,
+                                    repeat_from: None,
+                                    ..
+                                },
+                                Some(file),
+                            ) if file.time_scale > 0.0 => {
+                                external = Some(file.scaled_knot_times().map(move |t| t + delay));
+                                activation = Some(*delay);
+                            }
+                            _ => {}
+                        }
+                        if activation.is_some() {
+                            break;
+                        }
                     }
                     Self::add_source_spec_breakpoints_with_pwl(
-                        &mut knots,
-                        spec,
-                        crate::circuit::PwlSnapshot::default(),
-                        window,
-                        context,
-                        abort,
-                        max_points,
+                        &mut knots, spec, snapshot, window, context, abort, max_points,
                     )?;
                 }
             }
@@ -1559,9 +1591,15 @@ impl Engine {
             // segments. At a repeated seam or duplicate knot, the value
             // at the clock itself need not agree with either adjacent side.
             let mut start = 0.0;
-            let direct = single.into_iter().flat_map(|(points, delay)| {
-                std::iter::once(delay).chain(points.iter().map(move |&(t, _)| t + delay))
-            });
+            // An offset can shift a file knot before TD. Only a dialect
+            // that holds zero until TD can skip such knots.
+            let direct = activation
+                .filter(|_| {
+                    crate::circuit::VoltageSources::pwl_is_zero_before_delay(window.rules.dialect)
+                })
+                .into_iter()
+                .chain(inline.into_iter().flatten())
+                .chain(external.into_iter().flatten());
             let stops = direct
                 .take_while(|t| *t <= window.tstop)
                 .chain(knots.times().iter().copied())
@@ -2142,8 +2180,15 @@ mod tests {
             collect(drive, "V(p)", &NoAbort, 2),
             Err(SimulationError::ResourceLimit(_))
         ));
+        // A repeated factor is a square. The ramp crosses sqrt(0.5) on
+        // either side of the discontinuous reset at one millisecond.
+        let crossing = 0.5_f64.sqrt() * 1e-3;
+        assert_delays_close(
+            &collect(drive, "V(p)*V(p)", &NoAbort, usize::MAX).unwrap(),
+            &[crossing, 1e-3, 1e-3 + crossing],
+        );
         for (drive, input) in [
-            (drive, "V(p)*V(p)"),
+            (drive, "V(p)*(V(p)+1)"),
             ("V1 p 0 PWL(0 0 1m 1) Rser=10\nR2 p 0 10", "V(p)"),
             (
                 "V1 x 0 PWL(0 0 1m 1)\nR2 x q 1k\nC2 q 0 1n\nE1 p 0 q 0 2",

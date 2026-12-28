@@ -1576,6 +1576,11 @@ impl VoltageSources {
         self.transient_value_at_on_side(index, time, SourceTimeSide::Published)
     }
 
+    /// The build-time table and ordering used by `transient_value_at_on_side`.
+    pub(crate) fn pwl_snapshot(&self, index: usize) -> PwlSnapshot<'_> {
+        self.pwl_records[index].snapshot()
+    }
+
     pub(crate) fn transient_value_at_on_side(
         &self,
         index: usize,
@@ -1587,7 +1592,7 @@ impl VoltageSources {
                 spec,
                 time,
                 self.transient_context,
-                self.pwl_records[index].snapshot(),
+                self.pwl_snapshot(index),
                 side,
             ),
             None => self.dc_values[index],

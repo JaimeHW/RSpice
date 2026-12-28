@@ -593,6 +593,20 @@ impl BehavioralSources {
         &self,
         mut emit: impl FnMut(&[(usize, Value)], Value, bool),
     ) {
+        self.visit_affine_voltage_groups(|terms, levels| {
+            for (level, inclusive) in levels {
+                emit(terms, level, inclusive);
+            }
+        });
+    }
+
+    /// Resolve a table's control once, before reading any of its knots.
+    /// A control the circuit cannot predict leaves the iterator untouched.
+    #[doc(hidden)]
+    pub fn visit_affine_voltage_groups(
+        &self,
+        mut group: impl FnMut(&[(usize, Value)], &mut dyn Iterator<Item = (Value, bool)>),
+    ) {
         // Accumulate the voltage terms of scale * expr and return the
         // constant part. Do not linearize a dynamic multiplier or divisor.
         fn affine(
@@ -679,7 +693,42 @@ impl BehavioralSources {
                 _ => None,
             }
         }
-        fn visit(expr: &Expr, test: &mut impl FnMut(BinaryOp, &Expr, &Expr)) {
+        fn magnitude_levels(
+            func: Function,
+            offset: Value,
+            level: Value,
+            inclusive: bool,
+        ) -> impl Iterator<Item = (Value, bool)> {
+            let root = if func == Function::Sqr {
+                level.sqrt()
+            } else {
+                level
+            };
+            // The rounded root can fall just inside or outside the window.
+            // Test the source arithmetic before bracketing its transition.
+            // The decreasing branch reverses which side owns equality.
+            [(-root - offset, true), (root - offset, false)]
+                .into_iter()
+                .filter_map(move |(value, decreasing)| {
+                    if level < 0.0 || (level == 0.0 && inclusive) || !value.is_finite() {
+                        return None;
+                    }
+                    let x = value + offset;
+                    let actual = if func == Function::Sqr {
+                        x * x
+                    } else {
+                        x.abs()
+                    };
+                    let high = actual > level || (actual == level && inclusive);
+                    Some((value, high ^ decreasing))
+                })
+        }
+        enum Boundary<'a> {
+            Comparison(BinaryOp, &'a Expr, &'a Expr),
+            Table(&'a Expr, &'a crate::expr::LookupTable),
+        }
+        fn visit(expr: &Expr, inspect: &mut impl FnMut(Boundary<'_>)) {
+            let mut test = |op, a: &Expr, b: &Expr| inspect(Boundary::Comparison(op, a, b));
             match expr {
                 Expr::Binary { op, left, right } => {
                     if matches!(
@@ -693,21 +742,17 @@ impl BehavioralSources {
                     ) {
                         test(*op, left, right);
                     }
-                    visit(left, test);
-                    visit(right, test);
+                    visit(left, inspect);
+                    visit(right, inspect);
                 }
-                Expr::Unary { operand, .. } => visit(operand, test),
+                Expr::Unary { operand, .. } => visit(operand, inspect),
                 Expr::LookupTable { input, table } => {
-                    if let LookupInterpolation::Smoothed(law) = &table.interpolation {
-                        for &knot in law.breakpoints() {
-                            test(BinaryOp::Ge, input, &Expr::Const(knot));
-                        }
-                    } else if table.transient_breakpoints {
-                        for &(knot, _) in table.points.iter() {
-                            test(BinaryOp::Ge, input, &Expr::Const(knot));
-                        }
+                    if table.transient_breakpoints
+                        || matches!(table.interpolation, LookupInterpolation::Smoothed(_))
+                    {
+                        inspect(Boundary::Table(input, table));
                     }
-                    visit(input, test);
+                    visit(input, inspect);
                 }
                 Expr::Function { func, args } => {
                     // These functions compare their inputs even when no
@@ -746,7 +791,7 @@ impl BehavioralSources {
                         _ => {}
                     }
                     for arg in args {
-                        visit(arg, test);
+                        visit(arg, inspect);
                     }
                 }
                 _ => {}
@@ -761,8 +806,46 @@ impl BehavioralSources {
                 return;
             }
             let resolve = |name: &str| bindings.get(*program.node_map.get(name)?).copied();
-            visit(expr, &mut |op, left, right| {
+            visit(expr, &mut |boundary| {
                 terms.clear();
+                let (op, left, right) = match boundary {
+                    Boundary::Comparison(op, left, right) => (op, left, right),
+                    Boundary::Table(input, table) => {
+                        let magnitude = magnitude(input, &context);
+                        let base = magnitude.map_or(input, |(x, _)| x);
+                        let Some(offset) = affine(base, &context, 1.0, &resolve, &mut terms) else {
+                            return;
+                        };
+                        if terms.is_empty() || !offset.is_finite() {
+                            return;
+                        }
+                        let mut knots = |xs: &mut dyn Iterator<Item = Value>| {
+                            if let Some((_, func)) = magnitude {
+                                group(
+                                    &terms,
+                                    &mut xs.flat_map(|x| magnitude_levels(func, offset, x, true)),
+                                );
+                            } else {
+                                group(
+                                    &terms,
+                                    &mut xs
+                                        .map(|x| x - offset)
+                                        .filter(|v| v.is_finite())
+                                        .map(|v| (v, true)),
+                                );
+                            }
+                        };
+                        if let LookupInterpolation::Smoothed(law) = &table.interpolation {
+                            knots(&mut law.breakpoints().iter().copied());
+                        } else {
+                            knots(&mut table.points.iter().map(|&(x, _)| x));
+                        }
+                        return;
+                    }
+                };
+                let mut emit = |terms: &[(usize, Value)], level, inclusive| {
+                    group(terms, &mut std::iter::once((level, inclusive)));
+                };
                 for (expr, bound, reversed) in [(left, right, false), (right, left, true)] {
                     let Some((input, func)) = magnitude(expr, &context) else {
                         continue;
@@ -777,31 +860,8 @@ impl BehavioralSources {
                         return;
                     }
                     let mut cross = |level: Value, inclusive: bool| {
-                        if level < 0.0 || (level == 0.0 && inclusive) {
-                            return;
-                        }
-                        let root = if func == Function::Sqr {
-                            level.sqrt()
-                        } else {
-                            level
-                        };
-                        // The rounded root can fall just inside or outside
-                        // the window. Test the same arithmetic as the source
-                        // before bracketing its transition. The decreasing
-                        // branch reverses which side owns equality.
-                        for (value, decreasing) in [(-root - offset, true), (root - offset, false)]
-                        {
-                            if !value.is_finite() {
-                                continue;
-                            }
-                            let x = value + offset;
-                            let actual = if func == Function::Sqr {
-                                x * x
-                            } else {
-                                x.abs()
-                            };
-                            let high = actual > level || (actual == level && inclusive);
-                            emit(&terms, value, high ^ decreasing);
+                        for (value, high) in magnitude_levels(func, offset, level, inclusive) {
+                            emit(&terms, value, high);
                         }
                     };
                     if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
