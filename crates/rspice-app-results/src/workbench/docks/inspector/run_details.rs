@@ -1062,7 +1062,7 @@ fn states_one_temperature(run: &crate::state::SimulationRun, index: usize) -> bo
 /// other points: the sweep member it is, then its corner, supply,
 /// temperature and swept values where the run took more than one of each.
 /// `None` for a run of one point.
-fn point_words(
+pub(crate) fn point_words(
     run: &crate::state::SimulationRun,
     analysis: &crate::state::AnalysisResult,
 ) -> Option<String> {

@@ -6,8 +6,8 @@ use super::{
     operational_state,
 };
 use crate::state::{
-    AnalysisResultPayload, AnalysisType, BusNotations, RunHistoryRevision,
-    SchematicAnnotationVisibility, bus_notations,
+    AnalysisResult, AnalysisResultPayload, AnalysisType, BusNotations, RunHistoryRevision,
+    SchematicAnnotationVisibility, SimulationRun, bus_notations,
 };
 #[cfg(test)]
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
@@ -19,7 +19,9 @@ use rspice_results::operating_point::report::{
     OperatingPointReportFacts, RetainedDeviceDetail as RetainedDetail, retained_detail_allows,
     signal_leaf,
 };
-use rspice_results_ui::op_inspector::{self as viewer, OpAbsence, OpAction, OpEvidence};
+use rspice_results_ui::op_inspector::{
+    self as viewer, OpAbsence, OpAction, OpBaselinePoint, OpEvidence,
+};
 use std::{borrow::Cow, collections::BTreeSet, sync::Arc};
 fn retained_detail(analysis: &crate::state::AnalysisResult) -> Option<RetainedDetail> {
     match analysis.result_payload.as_ref() {
@@ -286,17 +288,13 @@ fn op_plan(state: &mut ResultsParts<'_>, analysis: AnalysisPresentationKey) -> O
         detail.as_ref(),
     );
     if let Some(compare) = key.compare
-        && let Some(baseline) = state
-            .model
-            .simulation
-            .retained
-            .runs
-            .iter()
-            .find(|run| run.dataset_id == compare.baseline)
-            .and_then(|run| {
-                let active = state.model.simulation.active_run()?;
-                baseline_analysis(active, analysis_result, run)
-            })
+        && let Some(active) = state.model.simulation.active_run()
+        && let Some((_, baseline)) = baseline_point(
+            &state.model.simulation,
+            active,
+            analysis_result,
+            compare.baseline,
+        )
     {
         display = display.with_baseline(
             viewer::OpBaseline::new(baseline.dc_op.as_ref(), baseline.device_op.as_ref()),
@@ -309,21 +307,58 @@ fn op_plan(state: &mut ResultsParts<'_>, analysis: AnalysisPresentationKey) -> O
     state.results.plans.op = Some(Arc::clone(&built));
     Some(built)
 }
-/// The operating point of `other` that `analysis` of `run` compares against:
-/// the same analysis solved at the same point, where it retained values.
-fn baseline_analysis<'a>(
-    run: &crate::state::SimulationRun,
-    analysis: &crate::state::AnalysisResult,
-    other: &'a crate::state::SimulationRun,
-) -> Option<&'a crate::state::AnalysisResult> {
-    counterpart(run, analysis, other).ok().filter(|baseline| {
-        baseline.success && (baseline.dc_op.is_some() || baseline.device_op.is_some())
-    })
+/// Whether `analysis` is an operating point another can be read against: a
+/// solved one that kept its values.
+fn holds_point(analysis: &AnalysisResult) -> bool {
+    analysis.analysis_type == AnalysisType::DcOp
+        && analysis.success
+        && (analysis.dc_op.is_some() || analysis.device_op.is_some())
+}
+
+/// The operating point `baseline` names to `analysis` of `run`, and the run
+/// that holds it.
+fn baseline_point<'a>(
+    simulation: &'a crate::state::SimulationState,
+    run: &SimulationRun,
+    analysis: &AnalysisResult,
+    baseline: OpBaselinePoint,
+) -> Option<(&'a SimulationRun, &'a AnalysisResult)> {
+    let dataset = match baseline {
+        OpBaselinePoint::SamePoint(dataset) => dataset,
+        OpBaselinePoint::Point(key) => key.dataset_id(),
+    };
+    let other = simulation
+        .retained
+        .runs
+        .iter()
+        .find(|other| other.dataset_id == dataset)?;
+    let point = match baseline {
+        OpBaselinePoint::SamePoint(_) => counterpart(run, analysis, other).ok()?,
+        OpBaselinePoint::Point(key) => key.resolve(other)?.1,
+    };
+    holds_point(point).then_some((other, point))
+}
+
+/// An operating point as the bar names it: its run, and the point where the
+/// run solved more than one.
+fn point_label(run: &SimulationRun, analysis: &AnalysisResult) -> String {
+    let name = run_label(run);
+    let points = run
+        .analyses
+        .iter()
+        .filter(|other| holds_point(other))
+        .count();
+    if points < 2 {
+        return name;
+    }
+    let point = crate::workbench::docks::inspector::run_details::point_words(run, analysis)
+        .unwrap_or_else(|| analysis.label.clone());
+    format!("{name} \u{b7} {point}")
 }
 
 /// A run as the bar names it: by its number, and its label unless the label
 /// already starts with that number.
-fn run_label(run: &crate::state::SimulationRun) -> String {
+fn run_label(run: &SimulationRun) -> String {
     let name = format!("Run {}", run.id);
     let label = run.label.trim();
     if label.is_empty() {
@@ -338,21 +373,35 @@ fn run_label(run: &crate::state::SimulationRun) -> String {
     }
 }
 
-/// The other runs whose operating point the shown one can be compared with.
-fn baseline_candidates(state: ResultsReads<'_>) -> Vec<(crate::product::DatasetId, String)> {
+/// The operating points the shown one can be compared with: the other points
+/// of its own run, and of every other run the same point, or each point it
+/// has where it has not that one.
+fn baseline_candidates(state: ResultsReads<'_>) -> Vec<(OpBaselinePoint, String)> {
     let simulation = &state.model.simulation;
     let (Some(active), Some(analysis)) = (simulation.active_run(), simulation.active_analysis())
     else {
         return Vec::new();
     };
-    simulation
-        .retained
-        .runs
-        .iter()
-        .filter(|run| run.dataset_id != active.dataset_id)
-        .filter(|run| baseline_analysis(active, analysis, run).is_some())
-        .map(|run| (run.dataset_id, run_label(run)))
-        .collect()
+    let shown = AnalysisPresentationKey::new(active.dataset_id, analysis);
+    let mut candidates = Vec::new();
+    for run in &simulation.retained.runs {
+        let same = OpBaselinePoint::SamePoint(run.dataset_id);
+        if run.dataset_id != active.dataset_id
+            && let Some((_, point)) = baseline_point(simulation, active, analysis, same)
+        {
+            candidates.push((same, point_label(run, point)));
+            continue;
+        }
+        candidates.extend(
+            run.analyses
+                .iter()
+                .filter(|point| holds_point(point))
+                .map(|point| (AnalysisPresentationKey::new(run.dataset_id, point), point))
+                .filter(|(key, _)| *key != shown)
+                .map(|(key, point)| (OpBaselinePoint::Point(key), point_label(run, point))),
+        );
+    }
+    candidates
 }
 
 /// The sheet's controls in its bar: the operating point to compare with.
@@ -535,14 +584,10 @@ pub fn right_panel(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     );
     if let Some(plan) = plan.as_ref() {
         let baseline = plan.key.compare.and_then(|compare| {
-            state
-                .model
-                .simulation
-                .retained
-                .runs
-                .iter()
-                .find(|run| run.dataset_id == compare.baseline)
-                .map(run_label)
+            let simulation = &state.model.simulation;
+            let (run, analysis) = (simulation.active_run()?, simulation.active_analysis()?);
+            baseline_point(simulation, run, analysis, compare.baseline)
+                .map(|(run, point)| point_label(run, point))
         });
         viewer::summary_panel(
             ui,
@@ -793,5 +838,105 @@ mod tests {
         );
         let (rows, offsets) = after.display.row_counts();
         assert_eq!(offsets, rows);
+    }
+
+    /// An operating point at each temperature, V(out) holding the
+    /// temperature.
+    fn temperatures(
+        id: u64,
+        authored: crate::product::AnalysisInstanceId,
+        celsius: &[f64],
+    ) -> SimulationRun {
+        use rspice_results::provenance::{AnalysisResultProvenance, AnalysisResultPvtPoint};
+
+        let points = celsius
+            .iter()
+            .map(|celsius| {
+                AnalysisResultPvtPoint::new(String::new(), None, *celsius, None, *celsius == 27.0)
+                    .expect("a point")
+            })
+            .collect::<Vec<_>>();
+        let mut run = SimulationRun::new(id);
+        // Its own label says when it ran, which no test can know.
+        run.label = format!("Run {id}");
+        for (point, celsius) in points.iter().zip(celsius) {
+            let mut analysis = AnalysisResult::new(1, AnalysisType::DcOp, "OP").with_provenance(
+                AnalysisResultProvenance::new_with_authored_source_domain(
+                    crate::state::AnalysisResultSourceDomain::SimulationPlan,
+                    crate::product::AnalysisInstanceId::new(),
+                    authored,
+                    crate::product::ObjectRevision::INITIAL,
+                    crate::product::ContentDigest::from_bytes([id as u8; 32]),
+                    Vec::new(),
+                )
+                .expect("provenance")
+                .with_pvt_point(Some(point.clone())),
+            );
+            analysis.dc_op = Some(DcOpResult {
+                node_voltages: vec![crate::state::OperatingPointValue {
+                    name: "V(out)".to_owned(),
+                    value: *celsius,
+                    unit: "V".to_owned(),
+                }],
+                ..DcOpResult::default()
+            });
+            run.add_analysis(analysis);
+        }
+        let mut facts = rspice_results::run_facts::RunFacts::default();
+        for celsius in celsius {
+            facts.add_temperature(*celsius);
+        }
+        run.facts = Some(facts);
+        run
+    }
+
+    /// Compare lists the run and the point: another run's same point, that
+    /// run's own points where it lacks this one, and the shown run's others.
+    /// The same point follows the reader from point to point.
+    #[test]
+    fn compare_names_the_run_and_the_point() {
+        let authored = crate::product::AnalysisInstanceId::new();
+        let mut state = ResultsTestHost::default();
+        state.model.simulation.retained.runs = vec![
+            temperatures(1, authored, &[-40.0, 27.0, 125.0]),
+            temperatures(2, authored, &[-55.0, -40.0, 125.0]),
+        ]
+        .into();
+        assert!(state.model.simulation.select_run(1));
+        let names = |state: &ResultsTestHost| {
+            baseline_candidates(state.results_reads())
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect::<Vec<_>>()
+        };
+        state.model.simulation.view.active_analysis_idx = Some(1);
+        assert_eq!(
+            names(&state),
+            [
+                "Run 1 \u{b7} \u{2212}40 \u{b0}C",
+                "Run 2 \u{b7} \u{2212}55 \u{b0}C",
+                "Run 2 \u{b7} 125 \u{b0}C",
+            ]
+        );
+        state.model.simulation.view.active_analysis_idx = Some(0);
+        assert_eq!(
+            names(&state),
+            [
+                "Run 1 \u{b7} \u{2212}40 \u{b0}C",
+                "Run 1 \u{b7} 27 \u{b0}C",
+                "Run 1 \u{b7} 125 \u{b0}C",
+                "Run 2 \u{b7} \u{2212}40 \u{b0}C",
+                "Run 2 \u{b7} 125 \u{b0}C",
+            ]
+        );
+        let simulation = &state.model.simulation;
+        let same = OpBaselinePoint::SamePoint(simulation.retained.runs[0].dataset_id);
+        let shown = &simulation.retained.runs[1];
+        for (index, celsius) in [(1, -40.0), (2, 125.0)] {
+            let (_, point) = baseline_point(simulation, shown, &shown.analyses[index], same)
+                .expect("Run 1 has this point");
+            let values = point.dc_op.as_ref().expect("its values");
+            assert_eq!(values.node_voltages[0].value, celsius);
+        }
     }
 }

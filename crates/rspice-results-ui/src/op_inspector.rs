@@ -1046,11 +1046,20 @@ impl OpPlan {
     }
 }
 
+/// Which operating point the sheet reads against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpBaselinePoint {
+    /// The other run's solve of the same analysis at the same point as the
+    /// one shown, whichever point that is.
+    SamePoint(rspice_vocabulary::product::DatasetId),
+    /// One operating point, whichever one is shown.
+    Point(rspice_results::result_presentation::AnalysisPresentationKey),
+}
+
 /// The operating point the sheet reads against, and how it reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpCompare {
-    /// The dataset of the other run whose operating point is the baseline.
-    pub baseline: rspice_vocabulary::product::DatasetId,
+    pub baseline: OpBaselinePoint,
     /// Each value as its change from the baseline's rather than itself.
     pub delta: bool,
 }
@@ -1347,28 +1356,33 @@ pub fn summary_panel(
     }
 }
 
-/// The baseline select: the width of a run's number and a short label, at
-/// which the bar still holds the filter, the select and the reading switch
-/// clear of Export on the narrowest sheet.
+/// The baseline select: the width of a run's number and a point, at which
+/// the bar still holds the filter, the select and the reading switch clear of
+/// Export on the narrowest sheet.
 const BASELINE_WIDTH: f32 = 140.0;
 
-/// The sheet's controls in its bar: the other run's operating point to
-/// compare against, and whether each value reads as itself or as its change.
-/// `false` when no other run holds an operating point.
+/// The sheet's controls in its bar: the operating point to compare against,
+/// and whether each value reads as itself or as its change. `false` when
+/// there is no other operating point.
 pub fn domain_bar(
     ui: &mut Ui,
-    candidates: &[(rspice_vocabulary::product::DatasetId, String)],
+    candidates: &[(OpBaselinePoint, String)],
     compare: &mut Option<OpCompare>,
 ) -> bool {
     if candidates.is_empty() {
         *compare = None;
         return false;
     }
-    let current = compare.filter(|held| candidates.iter().any(|(id, _)| *id == held.baseline));
+    let current =
+        compare.filter(|held| candidates.iter().any(|(point, _)| *point == held.baseline));
     let mut names = vec!["No baseline".to_owned()];
     names.extend(candidates.iter().map(|(_, label)| label.clone()));
     let index = current
-        .and_then(|held| candidates.iter().position(|(id, _)| *id == held.baseline))
+        .and_then(|held| {
+            candidates
+                .iter()
+                .position(|(point, _)| *point == held.baseline)
+        })
         .map_or(0, |at| at + 1);
     crate::chrome::bars::bar_label(ui, "Compare");
     let mut next = current;
