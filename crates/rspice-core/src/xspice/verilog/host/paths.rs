@@ -61,6 +61,7 @@ pub(super) struct PulseStyle {
 /// that gives it: `None` for the default, which rejects every pulse.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PathDelay {
+    pub(super) source_tick: u64,
     pub(super) ticks: u64,
     pub(super) limits: Option<[u64; 2]>,
 }
@@ -188,8 +189,8 @@ impl PathDelays {
             .unwrap_or_default()
     }
 
-    /// The delay, from `now`, of `destination`'s change from `from` to `to`,
-    /// and the pulse limits of the path it follows.
+    /// The source tick, delay and pulse limits of the path a change from
+    /// `from` to `to` follows. An undelayed change is due now.
     pub(super) fn delay(
         &self,
         store: &DigitalSignalStore,
@@ -198,6 +199,7 @@ impl PathDelays {
         now: u64,
     ) -> PathDelay {
         let undelayed = PathDelay {
+            source_tick: now,
             ticks: 0,
             limits: None,
         };
@@ -253,9 +255,8 @@ impl PathDelays {
             .map(|index| &self.tables.paths[*index])
             .min_by_key(|path| path.ticks[transition])
             .map_or(undelayed, |path| PathDelay {
-                ticks: latest
-                    .saturating_add(path.ticks[transition])
-                    .saturating_sub(now),
+                source_tick: latest,
+                ticks: path.ticks[transition],
                 limits: path.limits,
             })
     }

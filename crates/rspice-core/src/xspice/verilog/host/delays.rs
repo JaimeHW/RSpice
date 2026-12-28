@@ -155,15 +155,15 @@ impl PendingDrives {
 
     /// Schedule a module path destination's change to `value` at `tick`
     /// (sections 14.4 and 14.6), as the module documentation describes;
-    /// `current` is what it has now. `Err` carries a path delay that ends
-    /// past the last 64-bit tick.
+    /// `current` is what it has now. `Err` carries the source tick and
+    /// path delay when the due tick exceeds the 64-bit range.
     fn schedule_path(
         &mut self,
         store: &mut DigitalSignalStore,
         (signal, value): (DigitalSignalId, FourStateValue),
         current: FourStateValue,
         tick: u64,
-    ) -> Result<(), u64> {
+    ) -> Result<(), (u64, u64)> {
         let owner = PendingOwner::Net(signal);
         let Some(style) = self.paths.as_ref().map(|paths| paths.style(signal)) else {
             return Ok(());
@@ -181,7 +181,13 @@ impl PendingDrives {
                 return Ok(());
             };
             let delay = paths.delay(store, signal, (from, &value), tick);
-            let due = tick.checked_add(delay.ticks).ok_or(delay.ticks)?;
+            // Section 14.4 counts from the source change. A distributed
+            // delay may already have consumed the entire path delay.
+            let due = delay
+                .source_tick
+                .checked_add(delay.ticks)
+                .ok_or((delay.source_tick, delay.ticks))?
+                .max(tick);
             let Some(&(lead_due, ref lead_value)) = lead else {
                 if due == tick {
                     apply(store, DelayRequest::Net { signal, value });
@@ -477,10 +483,12 @@ impl DigitalHost {
                 && self.store.path_destination(*signal)
             {
                 let target = (*signal, value.clone());
-                if let Err(delay) = pending.schedule_path(&mut self.store, target, current, tick) {
+                if let Err((source, delay)) =
+                    pending.schedule_path(&mut self.store, target, current, tick)
+                {
                     return Err(DigitalRunError::DelayPastTimeRange {
                         what: format!("the path delay into {}", signal_name(&self.plan, *signal)),
-                        tick,
+                        tick: source,
                         delay,
                     });
                 }

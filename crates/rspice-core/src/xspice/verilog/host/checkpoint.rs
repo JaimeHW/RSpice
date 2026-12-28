@@ -2157,6 +2157,49 @@ endmodule"#;
         }
     }
 
+    #[test]
+    fn module_path_delay_checks_the_source_tick_across_restore() {
+        for distributed in ["", "#3"] {
+            let source = format!(
+                "`timescale 1ns/1ns\nmodule p(input a, output y);
+                   assign {distributed} y = a;
+                   specify (a => y) = 7; endspecify
+                 endmodule"
+            );
+            for remaining in [6, 7] {
+                let mut original = host(&source);
+                original.start().unwrap();
+                force(&mut original, "a", 1, 0, 1);
+                original.advance_to(9).unwrap();
+                let at = u64::MAX - remaining;
+                let a = signal(&original, "a");
+                let result = original
+                    .force(a, FourStateValue::from_u64(1, 1), at)
+                    .and_then(|()| {
+                        // With a distributed delay the path is evaluated
+                        // only after the pending driver is restored.
+                        let mut resumed = original
+                            .restored_checkpoint(&image(&original), HostCheckpointLimits::default())
+                            .unwrap();
+                        let y = signal(&resumed, "y");
+                        resumed.advance_to(u64::MAX - 1)?;
+                        assert_eq!(resumed.read(y).unwrap().spelling(), "0");
+                        resumed.advance_to(u64::MAX)?;
+                        assert_eq!(resumed.read(y).unwrap().spelling(), "1");
+                        Ok(())
+                    });
+                if remaining == 7 {
+                    result.unwrap();
+                } else {
+                    assert!(matches!(
+                        result,
+                        Err(DigitalRunError::DelayPastTimeRange { tick, delay: 7, .. }) if tick == at
+                    ));
+                }
+            }
+        }
+    }
+
     /// IEEE 1364-2005 sections 15.5.1 and 15.5.2: an image taken inside the
     /// windows of two `$setuphold` checks that share the delayed clock `dk`
     /// resumes both. The second check's setup of -4 delays `dk` by 4, so the
