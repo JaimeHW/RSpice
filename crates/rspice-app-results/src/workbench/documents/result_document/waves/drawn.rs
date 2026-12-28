@@ -50,7 +50,7 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
             return Err(format!("{} is still being read", analysis.label));
         }
         let expressions = super::expressions::drawn_strip_exprs(&mut results, model, &paper)?;
-        let family = rspice_results_ui::waves::family_of(&run.analyses, model.analysis_index);
+        let family = model.family.clone();
         let with = DrawnWith {
             analysis_id: analysis.id,
             expressions,

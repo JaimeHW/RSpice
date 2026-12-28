@@ -23,6 +23,8 @@
 //! Only a quantity whose value differs between points is a swept axis: a
 //! corner run at one temperature does not sweep the temperature.
 
+use std::collections::HashMap;
+
 use crate::analysis_result::AnalysisResult;
 use crate::family_metadata::AnalysisResultFamilyMetadata;
 use crate::number_format::{spice_coordinate, swept_device_unit};
@@ -87,25 +89,28 @@ impl SweptAxis {
         }
     }
 
-    /// The distinct values, in the order they first appear.
+    /// Which of the distinct values each row takes, numbered in the order
+    /// they first appear.
     #[must_use]
-    pub fn levels(&self) -> Vec<SweptValue> {
-        let mut levels: Vec<SweptValue> = Vec::new();
-        for value in &self.values {
-            if !levels.iter().any(|level| same_value(level, value)) {
-                levels.push(value.clone());
-            }
+    pub fn row_levels(&self) -> Vec<usize> {
+        #[derive(PartialEq, Eq, Hash)]
+        enum Level<'v> {
+            Number(u64),
+            Text(&'v str),
         }
-        levels
-    }
-
-    /// Which of [`Self::levels`] row `row` takes.
-    #[must_use]
-    pub fn level_of(&self, row: usize) -> Option<usize> {
-        let value = self.values.get(row)?;
-        self.levels()
+        let mut levels: HashMap<Level<'_>, usize> = HashMap::new();
+        self.values
             .iter()
-            .position(|level| same_value(level, value))
+            .map(|value| {
+                let next = levels.len();
+                *levels
+                    .entry(match value {
+                        SweptValue::Number(value) => Level::Number(value.to_bits()),
+                        SweptValue::Text(text) => Level::Text(text),
+                    })
+                    .or_insert(next)
+            })
+            .collect()
     }
 }
 
@@ -200,25 +205,32 @@ impl SweepTable {
         let Some(axis) = self.axis(x) else {
             return Vec::new();
         };
+        let levels: Vec<Vec<usize>> = self
+            .axes
+            .iter()
+            .filter(|other| other.name != x)
+            .map(SweptAxis::row_levels)
+            .collect();
         let mut curves: Vec<SweepCurve> = Vec::new();
+        let mut places: HashMap<String, usize> = HashMap::new();
         for row in 0..self.rows.len() {
             if axis.number(row).is_none() {
                 continue;
             }
             let label = self.curve_label(row, x);
-            match curves.iter_mut().find(|curve| curve.label == label) {
-                Some(curve) => curve.rows.push(row),
-                None => curves.push(SweepCurve {
-                    levels: self
-                        .axes
-                        .iter()
-                        .filter(|other| other.name != x)
-                        .map(|other| other.level_of(row).unwrap_or(0))
-                        .collect(),
-                    label,
-                    rows: vec![row],
-                }),
+            if let Some(&place) = places.get(&label) {
+                curves[place].rows.push(row);
+                continue;
             }
+            places.insert(label.clone(), curves.len());
+            curves.push(SweepCurve {
+                levels: levels
+                    .iter()
+                    .map(|levels| levels.get(row).copied().unwrap_or(0))
+                    .collect(),
+                label,
+                rows: vec![row],
+            });
         }
         for curve in &mut curves {
             curve.rows.sort_by(|a, b| {
@@ -389,9 +401,7 @@ fn in_analysis_table<W: AsRef<RetainedWaveform>>(
                         .collect(),
                 },
             ]);
-            let rows = (0..x_values.len())
-                .map(|row| point_name(&axes, row))
-                .collect();
+            let rows = point_names(&axes, x_values.len());
             (rows, axes)
         }
         _ => return None,
@@ -509,9 +519,7 @@ fn expanded_table<A: AsRef<AnalysisResult<W>>, W: AsRef<RetainedWaveform>>(
     if axes.is_empty() {
         return None;
     }
-    let rows = (0..members.len())
-        .map(|row| point_name(&axes, row))
-        .collect();
+    let rows = point_names(&axes, members.len());
     let mut outputs: Vec<SweepOutput> = Vec::new();
     for (row, &member) in members.iter().enumerate() {
         for measurement in &analyses[member].as_ref().measurements {
@@ -770,7 +778,11 @@ fn output_slot(
 /// Keep only the axes whose value differs between rows.
 fn varying(axes: Vec<SweptAxis>) -> Vec<SweptAxis> {
     axes.into_iter()
-        .filter(|axis| axis.levels().len() > 1)
+        .filter(|axis| {
+            axis.values
+                .iter()
+                .any(|value| !same_value(value, &axis.values[0]))
+        })
         .collect()
 }
 
@@ -781,45 +793,59 @@ const CORNER_AXIS: &str = "corner";
 /// beside a Monte Carlo run's trials.
 pub const NOMINAL_POINT: &str = "Nominal";
 
-/// A point named by every axis that varies, as a legend names it:
-/// `r=2k, C1=10pF`, `ff, temp=125 °C`.
+/// Each of the `rows` points named by every axis that varies, as a legend
+/// names it: `r=2k, C1=10pF`, `ff, temp=125 °C`.
 ///
 /// A point a corner names is named by the corner, and after it only by what
-/// tells it from the corner's other points: the sections and values the
-/// corner sets are what its name stands for, so the fast corner is `ff`,
-/// never `ff, ff`. A point no corner names is named by its values alone.
+/// tells the corner's points apart: the sections and values the corner sets
+/// are what its name stands for, so the fast corner is `ff`, never `ff, ff`.
+/// A point no corner names is named by its values alone.
 #[must_use]
-pub fn point_name(axes: &[SweptAxis], row: usize) -> String {
+pub fn point_names(axes: &[SweptAxis], rows: usize) -> Vec<String> {
     let corner = axes.iter().find(|axis| axis.name == CORNER_AXIS);
-    let named = corner
-        .map(|axis| axis.spelled(row))
-        .filter(|name| !name.is_empty());
-    // The other rows of the corner that names this one.
-    let siblings: Vec<usize> = match (corner, &named) {
-        (Some(corner), Some(name)) => (0..corner.values.len())
-            .filter(|&other| corner.spelled(other) == *name)
-            .collect(),
-        _ => Vec::new(),
-    };
-    let tells_apart = |axis: &SweptAxis| {
-        named.is_none()
-            || siblings.iter().any(
-                |&other| match (axis.values.get(other), axis.values.get(row)) {
-                    (Some(other), Some(own)) => !same_value(other, own),
-                    _ => false,
-                },
-            )
-    };
-    named
-        .clone()
-        .into_iter()
-        .chain(
-            axes.iter()
-                .filter(|axis| axis.name != CORNER_AXIS && tells_apart(axis))
-                .map(|axis| axis.assignment(row)),
-        )
-        .collect::<Vec<_>>()
-        .join(", ")
+    let corners: Vec<Option<String>> = (0..rows)
+        .map(|row| {
+            corner
+                .map(|axis| axis.spelled(row))
+                .filter(|name| !name.is_empty())
+        })
+        .collect();
+    // The first point of each corner, and the axes whose value differs
+    // between that point and another of the corner's.
+    let mut told_apart: HashMap<&str, (usize, Vec<bool>)> = HashMap::new();
+    for (row, name) in corners.iter().enumerate() {
+        let Some(name) = name else {
+            continue;
+        };
+        let (first, differs) = told_apart
+            .entry(name)
+            .or_insert_with(|| (row, vec![false; axes.len()]));
+        for (differs, axis) in differs.iter_mut().zip(axes) {
+            if let (Some(first), Some(own)) = (axis.values.get(*first), axis.values.get(row)) {
+                *differs |= !same_value(first, own);
+            }
+        }
+    }
+    corners
+        .iter()
+        .enumerate()
+        .map(|(row, name)| {
+            let differs = name.as_deref().and_then(|name| told_apart.get(name));
+            name.clone()
+                .into_iter()
+                .chain(
+                    axes.iter()
+                        .enumerate()
+                        .filter(|(place, axis)| {
+                            axis.name != CORNER_AXIS
+                                && differs.is_none_or(|(_, differs)| differs[*place])
+                        })
+                        .map(|(_, axis)| axis.assignment(row)),
+                )
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .collect()
 }
 
 /// A unit as a column head writes it: a temperature in degrees Celsius,

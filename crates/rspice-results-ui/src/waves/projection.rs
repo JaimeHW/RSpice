@@ -796,6 +796,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                 (color, palette_slot),
             );
         }
+        let named_family = family.and_then(member_family::Family::named).map(Arc::new);
         // A selection slices one analysis's own rows; with one in force the
         // host is drawn as that analysis alone.
         let family = family.filter(|_| sample_selection.is_none());
@@ -1119,6 +1120,7 @@ pub fn build_models<A: AsRef<AnalysisResult<RetainedTrace>>, R: AsRef<Simulation
                     })
                     .collect()
             }),
+            family: named_family,
             dataset_ranks,
             dataset_plotted: dataset_rank,
             signal_columns: analysis.waveforms.len(),

@@ -403,6 +403,9 @@ pub struct StripModel {
     /// The analysis of each point of the family the strip draws, by the
     /// ordinal its curves carry; empty for a strip of one analysis.
     pub points: Vec<AnalysisPresentationKey>,
+    /// The members of the family the strip hosts, named once as the strip is
+    /// built; none for a strip of one analysis.
+    pub family: Option<Arc<FamilyMembers>>,
     /// The strip's shared X extent over its visible traces.
     ///
     /// Resolved while the model is built rather than on demand: the axis,

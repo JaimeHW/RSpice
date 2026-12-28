@@ -357,3 +357,47 @@ fn a_pvt_family_reads_its_corners_and_temperatures() {
         Some(("frequency".to_owned(), "Hz".to_owned()))
     );
 }
+
+/// Twenty thousand points are named, levelled and laid in curves by one pass
+/// over them, each as a short family's are.
+#[test]
+fn a_family_of_many_points_is_named_in_one_pass() {
+    const CORNERS: usize = 10_000;
+    let corner = |row: usize| format!("corner {}", row / 2);
+    let rows = 2 * CORNERS;
+    let axes = vec![
+        SweptAxis {
+            name: CORNER_AXIS.to_owned(),
+            unit: String::new(),
+            values: (0..rows).map(|row| SweptValue::Text(corner(row))).collect(),
+        },
+        SweptAxis {
+            name: "sections".to_owned(),
+            unit: String::new(),
+            values: (0..rows).map(|row| SweptValue::Text(corner(row))).collect(),
+        },
+        SweptAxis {
+            name: "r".to_owned(),
+            unit: String::new(),
+            values: (0..rows)
+                .map(|row| SweptValue::Number(if row.is_multiple_of(2) { 1.0 } else { 2.0 }))
+                .collect(),
+        },
+    ];
+    let names = point_names(&axes, rows);
+    assert_eq!(names[0], "corner 0, r=1");
+    assert_eq!(names[rows - 1], format!("corner {}, r=2", CORNERS - 1));
+    let levels = axes[0].row_levels();
+    assert_eq!((levels[0], levels[rows - 1]), (0, CORNERS - 1));
+    let table = SweepTable {
+        rows: names,
+        analyses: (0..rows).collect(),
+        axes,
+        outputs: Vec::new(),
+        signal_axis: None,
+    };
+    let curves = table.curves("r");
+    assert_eq!(curves.len(), CORNERS);
+    assert_eq!(curves[CORNERS - 1].rows, [rows - 2, rows - 1]);
+    assert_eq!(curves[CORNERS - 1].levels, [CORNERS - 1, CORNERS - 1]);
+}

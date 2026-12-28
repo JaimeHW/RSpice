@@ -930,6 +930,10 @@ fn a_monte_carlo_runs_family_is_counted_in_trials_beside_its_nominal() {
             .map(|trace| &trace.name)
             .collect::<Vec<_>>()
     );
+    assert_eq!(
+        strip.family.as_ref().map(|family| family.count()),
+        Some("nominal and 12 trials".to_owned())
+    );
     let named = |members: &[usize]| {
         crate::waves::header::coincident_name(strip, members, &|name: &str| {
             std::borrow::Cow::Borrowed(name)

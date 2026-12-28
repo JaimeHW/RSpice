@@ -81,13 +81,11 @@ pub(super) fn sources(model: &Model) -> Vec<Source> {
                     .map(|(analysis, _)| &analysis.data)
                     .collect::<Vec<_>>(),
             );
+            let names = rspice_results::sweep_table::point_names(&axes, solved.len());
             let points = solved
                 .into_iter()
-                .enumerate()
-                .map(|(row, (_, volts))| Point {
-                    label: rspice_results::sweep_table::point_name(&axes, row),
-                    volts,
-                })
+                .zip(names)
+                .map(|((_, volts), label)| Point { label, volts })
                 .collect::<Vec<_>>();
             let name = run.name().to_owned();
             Source {

@@ -373,16 +373,21 @@ fn family_values(simulation: &SimulationState, expr: &CalculatorExpr) -> Option<
         .active_analysis_idx
         .and_then(|index| rspice_results_ui::waves::family_of(&run.analyses, index));
     if let Some(legend) = &legend {
+        // Each member's label, by the waveforms its analysis keeps.
+        let labels: std::collections::HashMap<*const crate::state::RetainedTrace, &String> = legend
+            .members
+            .iter()
+            .filter_map(|(at, label)| {
+                let waveforms = &run.analyses.get(*at)?.waveforms;
+                (!waveforms.is_empty()).then_some((waveforms.as_ptr(), label))
+            })
+            .collect();
         for member in &mut members {
             let family_measurements::MemberSource::Waveforms(waveforms) = member.source else {
                 continue;
             };
-            if let Some((_, label)) = legend.members.iter().find(|(at, _)| {
-                run.analyses
-                    .get(*at)
-                    .is_some_and(|sibling| std::ptr::eq(sibling.waveforms.as_slice(), waveforms))
-            }) {
-                label.clone_into(&mut member.label);
+            if let Some(label) = labels.get(&waveforms.as_ptr()) {
+                (*label).clone_into(&mut member.label);
             }
         }
     }

@@ -662,21 +662,25 @@ fn family_responses(
     model: &BodeModel,
 ) -> Option<Option<std::sync::Arc<FamilyResponses>>> {
     let run = state.model.simulation.active_run()?;
-    let family = rspice_results_ui::waves::family_of(&run.analyses, model.margins.analysis_index)?;
     let key = egui::Id::new((
         "rspice.results.bode.family",
         state.model.simulation.view.data_version,
         run.dataset_id,
         &model.signal,
-        family
-            .members
-            .iter()
-            .map(|(analysis, _)| *analysis)
-            .collect::<Vec<_>>(),
+        model.margins.analysis_index,
     ));
-    if let Some(held) = ui.data(|data| data.get_temp(key)) {
-        return Some(Some(held));
+    // An analysis drawn on its own is remembered as such, so no later frame
+    // names the members of the run's families to find it in none.
+    type Held = Option<std::sync::Arc<FamilyResponses>>;
+    if let Some(held) = ui.data(|data| data.get_temp::<Held>(key)) {
+        return held.map(Some);
     }
+    let Some(family) =
+        rspice_results_ui::waves::family_of(&run.analyses, model.margins.analysis_index)
+    else {
+        ui.data_mut(|data| data.insert_temp::<Held>(key, None));
+        return None;
+    };
     let under_way = key.with("read so far");
     let mut read = ui
         .data(|data| data.get_temp::<std::sync::Arc<MembersRead>>(under_way))
@@ -743,7 +747,7 @@ fn family_responses(
     });
     ui.data_mut(|data| {
         data.remove::<std::sync::Arc<MembersRead>>(under_way);
-        data.insert_temp(key, std::sync::Arc::clone(&held));
+        data.insert_temp::<Held>(key, Some(std::sync::Arc::clone(&held)));
     });
     Some(Some(held))
 }

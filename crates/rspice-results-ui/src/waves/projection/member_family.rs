@@ -31,7 +31,7 @@ use rspice_results::analysis_result::AnalysisResult;
 use rspice_results::analysis_type::AnalysisType;
 use rspice_results::family_projection::FamilyColorStyle;
 use rspice_results::provenance::{AnalysisResultFamilyMember, AnalysisResultPvtPoint};
-use rspice_results::sweep_table::{NOMINAL_POINT, point_axes, point_name};
+use rspice_results::sweep_table::{NOMINAL_POINT, SweptAxis, point_axes, point_names};
 use rspice_results::waveform::RetainedTrace;
 
 use super::{FamilyTraceStyle, FamilyTraceVisibilityKey, ProjectionContext, StripTrace, TraceKind};
@@ -102,6 +102,22 @@ pub(super) struct Family {
     nominal: bool,
     /// The members in family order, the host first.
     pub members: Vec<MemberSlot>,
+}
+
+impl Family {
+    /// The family as its analyses' details name it; none for one member on
+    /// its own.
+    pub fn named(&self) -> Option<FamilyMembers> {
+        (self.members.len() > 1).then(|| FamilyMembers {
+            kind: self.kind,
+            nominal: self.nominal,
+            members: self
+                .members
+                .iter()
+                .map(|slot| (slot.analysis, slot.label.clone()))
+                .collect(),
+        })
+    }
 }
 
 /// How one analysis of the active run takes part in a member family.
@@ -308,16 +324,19 @@ fn pvt_kind(points: &[&AnalysisResult<RetainedTrace>]) -> MemberKind {
 /// named by every quantity that differs between points.
 fn swept_styles(points: &[&AnalysisResult<RetainedTrace>]) -> Vec<(FamilyTraceStyle, String)> {
     let axes = point_axes(points);
-    (0..points.len())
-        .map(|row| {
-            let level = |axis: usize| axes.get(axis).and_then(|axis| axis.level_of(row));
+    let levels: Vec<Vec<usize>> = axes.iter().take(3).map(SweptAxis::row_levels).collect();
+    point_names(&axes, points.len())
+        .into_iter()
+        .enumerate()
+        .map(|(row, name)| {
+            let level = |axis: usize| levels.get(axis)?.get(row).copied();
             let style = FamilyTraceStyle {
                 color: level(0).map(|ordinal| FamilyColorStyle { ordinal }),
                 dash_ordinal: level(1),
                 marker_ordinal: level(2),
                 width_points: None,
             };
-            (style, point_name(&axes, row))
+            (style, name)
         })
         .collect()
 }
@@ -528,7 +547,9 @@ impl FamilyMembers {
 }
 
 /// The family `analysis` is drawn in among `analyses`, host or member;
-/// none for an analysis drawn on its own.
+/// none for an analysis drawn on its own. It names every member of every
+/// family of the run: a strip's own is kept on its model
+/// ([`super::StripModel::family`]), which is where a frame reads it.
 pub fn family_of<A: AsRef<AnalysisResult<RetainedTrace>>>(
     analyses: &[A],
     analysis: usize,
@@ -537,21 +558,11 @@ pub fn family_of<A: AsRef<AnalysisResult<RetainedTrace>>>(
         .into_values()
         .find_map(|role| match role {
             FamilyRole::Host(family)
-                if family.members.len() > 1
-                    && family.members.iter().any(|slot| slot.analysis == analysis) =>
+                if family.members.iter().any(|slot| slot.analysis == analysis) =>
             {
-                Some(family)
+                family.named()
             }
             _ => None,
-        })
-        .map(|family| FamilyMembers {
-            kind: family.kind,
-            nominal: family.nominal,
-            members: family
-                .members
-                .into_iter()
-                .map(|slot| (slot.analysis, slot.label))
-                .collect(),
         })
 }
 
