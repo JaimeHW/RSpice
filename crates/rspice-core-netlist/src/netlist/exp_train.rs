@@ -162,7 +162,7 @@ impl ExpTrain {
             return (0.0, 0.0);
         }
         let (train, index, start) = self.qspice_pulse(time, left);
-        self.qspice_curve(time - start + self.repeat_shift(train, index))
+        self.qspice_curve(time, start, self.repeat_shift(train, index), left)
     }
 
     fn qspice_pulse(&self, time: Value, left: bool) -> (u64, u64, Value) {
@@ -177,18 +177,32 @@ impl ExpTrain {
         (train, index, train_start + index as Value * self.period)
     }
 
+    fn qspice_onsets(&self, start: Value, shift: Value) -> [Value; 2] {
+        [start - shift, start + self.td2 - shift]
+    }
+
     /// The first pulse's curve. A repeat that picks up below `V1`, on a tail
     /// that undershot, holds `V1` until its shifted time reaches zero.
-    fn qspice_curve(&self, s: Value) -> (Value, Value) {
-        if s < 0.0 {
+    fn qspice_curve(&self, time: Value, start: Value, shift: Value, left: bool) -> (Value, Value) {
+        let [rise, fall] = self.qspice_onsets(start, shift);
+        if time < rise || (left && time == rise) {
             return (0.0, 0.0);
         }
+        // Choose the side on the same absolute clock used for breakpoints.
+        // Reconstructing local time can put an exact corner on either side.
+        let s = if time == rise {
+            0.0
+        } else if time == fall {
+            self.td2
+        } else {
+            (time - start + shift).max(0.0)
+        };
         let mut value = -(-s / self.tau1).exp_m1();
         let mut slope = (-s / self.tau1).exp() / self.tau1;
-        if s > self.td2 {
-            let fall = -(s - self.td2) / self.tau2;
-            value += fall.exp_m1();
-            slope -= fall.exp() / self.tau2;
+        if time > fall || (!left && time == fall) {
+            let decay = -(s - self.td2).max(0.0) / self.tau2;
+            value += decay.exp_m1();
+            slope -= decay.exp() / self.tau2;
         }
         (value, slope)
     }
@@ -246,9 +260,9 @@ impl ExpTrain {
         }
         match self.dialect {
             ExpTrainDialect::Qspice => {
-                let (train, index, _) = self.qspice_pulse(time, false);
-                self.pulse_edges(train, index)
-                    .map(|t| (t <= time).then_some(t))
+                let (train, index, start) = self.qspice_pulse(time, false);
+                let [rise, fall] = self.qspice_onsets(start, self.repeat_shift(train, index));
+                [rise.max(start), fall.max(start).max(rise)].map(|t| (t <= time).then_some(t))
             }
             ExpTrainDialect::Ltspice => {
                 let mut recent: [Option<Value>; 2] = [None; 2];
@@ -287,8 +301,32 @@ impl ExpTrain {
                     .take_while(move |index| {
                         first + train_offset + *index as Value * self.period <= stop
                     })
-                    .flat_map(move |index| self.pulse_edges(train, index))
+                    .flat_map(move |index| self.pulse_corners(train, index).into_iter().flatten())
             })
+            .filter(move |&edge| edge <= stop)
+    }
+
+    fn pulse_corners(&self, train: u64, index: u64) -> [Option<Value>; 3] {
+        let [start, fall] = self.pulse_edges(train, index);
+        if self.dialect == ExpTrainDialect::Ltspice {
+            return [Some(start), None, Some(fall)];
+        }
+        let shift = self.repeat_shift(train, index);
+        let [rise, _] = self.qspice_onsets(start, shift);
+        // A replacement supersedes any remaining edges of the old pulse.
+        let next = if self.pulses.is_none_or(|count| index < count - 1) {
+            let origin = self.td1 + train as Value * self.burst.unwrap_or(0.0);
+            origin + (index as Value + 1.0) * self.period
+        } else {
+            self.burst.map_or(Value::INFINITY, |spacing| {
+                self.td1 + (train as Value + 1.0) * spacing
+            })
+        };
+        [
+            Some(start),
+            (rise > start && rise < fall && rise < next).then_some(rise),
+            (fall < next).then_some(fall),
+        ]
     }
 
     fn pulse_edges(&self, train: u64, index: u64) -> [Value; 2] {
@@ -296,8 +334,8 @@ impl ExpTrain {
         match self.dialect {
             ExpTrainDialect::Qspice => {
                 let start = self.td1 + train_offset + index as Value * self.period;
-                let fall = start + self.td2 - self.repeat_shift(train, index);
-                [start, fall.max(start)]
+                let [rise, fall] = self.qspice_onsets(start, self.repeat_shift(train, index));
+                [start, fall.max(start).max(rise)]
             }
             ExpTrainDialect::Ltspice => {
                 let offset = train_offset + index as Value * self.period;
@@ -414,6 +452,29 @@ mod tests {
                 (25.0, 0.238962),
             ],
         );
+    }
+
+    #[test]
+    fn shifted_recovery_and_fall_have_distinct_incoming_and_outgoing_slopes() {
+        let train = qspice([1., 10., 5., 1., 20.], None, None);
+        let clocks = train.edges_until(42. * US).collect::<Vec<_>>();
+        assert_eq!(clocks.len(), 6, "{clocks:?}");
+        let recovery = clocks[3];
+        assert!((recovery / US - 22.269277416050663).abs() < 1e-12);
+        assert_eq!(train.recent_edges(recovery.next_down()), [None, None]);
+        assert_eq!(train.recent_edges(recovery), [Some(recovery), None]);
+        assert_eq!(train.value_and_slope(recovery, true), (0., 0.));
+        assert_eq!(
+            train.value_and_slope(recovery, false),
+            (0., 1. / train.tau1)
+        );
+        for fall in [clocks[1], clocks[4]] {
+            let (value, before) = train.value_and_slope(fall, true);
+            let (other, after) = train.value_and_slope(fall, false);
+            assert_eq!(value, other);
+            assert!((before * US - (-0.5_f64).exp() / 10.).abs() < 1e-14);
+            assert!(((before - after) * US - 1.).abs() < 1e-14);
+        }
     }
 
     // QSPICE64 build Oct 27 2026: the level a later train resumes from is
