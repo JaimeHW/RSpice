@@ -235,6 +235,81 @@ fn clipped_prbs_ramps_hold_the_rail_until_the_last_overlap_ends() {
 }
 
 #[test]
+fn long_prbs_ramps_sum_whole_periods_and_preserve_small_slopes() {
+    // A 31-bit pattern with 16 ones and eight falling edges per period.
+    let width = 31.0 * 2.0_f64.powi(36);
+    let make = |fall, jitter| {
+        Prbs::new(
+            [0.0, 1.0],
+            timing(-width, 1.0, width, fall),
+            &[2, 5],
+            3,
+            jitter,
+        )
+        .unwrap()
+    };
+    let uniform = make(width, Jitter::default());
+    assert_eq!(uniform.value_and_slope(0.0, false), (16.0 / 31.0, 0.0));
+
+    // Delaying each fall by one bit's duration adds its age divided
+    // by width * (width + 1). Sum the mean age at each falling phase.
+    let slower = make(width + 1.0, Jitter::default());
+    let mut mean_age = 0.0;
+    for (i, pair) in slower.first_bits(32).windows(2).enumerate() {
+        if pair == [true, false] {
+            mean_age += (width + 31.0) * 0.5 - (i + 1) as Value;
+        }
+    }
+    let expected = 16.0 / 31.0 + mean_age / (31.0 * (width + 1.0));
+    let slope = 8.0 / (31.0 * (width + 1.0));
+    let (value, derivative) = slower.value_and_slope(0.0, false);
+    assert!((value - expected).abs() < 1e-14);
+    assert!((derivative / slope - 1.0).abs() < 1e-14);
+    let clipped = make(
+        0.125,
+        Jitter {
+            random_rms: 0.05,
+            ..Jitter::default()
+        },
+    );
+    assert_eq!(clipped.value_and_slope(0.0, false), (0.0, 0.0));
+}
+
+#[test]
+fn long_prbs_ramps_match_the_sum_of_moved_edges() {
+    let jitter = Jitter {
+        random_rms: 0.05,
+        ..Jitter::default()
+    };
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(-400.0, 1.0, 310.25, 311.0),
+        &[2, 5],
+        3,
+        jitter,
+    )
+    .unwrap();
+    let bits = prbs.first_bits(500);
+    for t in [0.0, 1.25, prbs.edge_time(405), prbs.edge_time(111) + 311.0] {
+        let mut expected = Value::from(bits[0]);
+        for (i, pair) in bits.windows(2).enumerate() {
+            if pair[0] != pair[1] {
+                let age = t - prbs.edge_time((i + 1) as u64);
+                let (sign, duration) = if pair[1] {
+                    (1.0, 310.25)
+                } else {
+                    (-1.0, 311.0)
+                };
+                expected += sign * (age / duration).clamp(0.0, 1.0);
+            }
+        }
+        let value = prbs.value_and_slope(t, false).0;
+        assert!((value - expected.clamp(0.0, 1.0)).abs() < 1e-13);
+        assert_eq!(value, prbs.value_and_slope(t, true).0);
+    }
+}
+
+#[test]
 fn the_breakpoints_are_every_ramp_start_and_end() {
     let prbs = source(&[7, 6], 0x7f, Jitter::default());
     let bits = prbs.first_bits(400);

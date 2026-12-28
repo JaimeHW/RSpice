@@ -18,6 +18,7 @@
 
 mod jitter;
 mod lfsr;
+mod overlap;
 #[cfg(test)]
 mod tests;
 
@@ -25,6 +26,10 @@ pub use jitter::{Jitter, JitterShape, JitterTone};
 pub use lfsr::{MAX_LENGTH, MIN_LENGTH, standard_taps};
 
 use crate::Value;
+
+/// Switch to summing whole periods for long overlaps. This does not
+/// truncate the history or limit the number of active bits.
+const DIRECT_BITS: u64 = 256;
 
 /// When a source's bits change and how its edges are shaped.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -259,6 +264,13 @@ impl Prbs {
             return (self.level(self.bit(0)), 0.0);
         }
         let longest = self.timing.rise.max(self.timing.fall);
+        if longest > self.timing.bit_period
+            && (longest > Value::MAX / DIRECT_BITS as Value
+                || (longest > self.timing.bit_period * DIRECT_BITS as Value
+                    && time >= self.edge_time(DIRECT_BITS + 1)))
+        {
+            return self.many_ramps(time, left, latest);
+        }
         let mut start = latest.saturating_sub(63);
         let mut bits = self.register.bits_from(&self.memo, start);
         let mut bit = |index: u64| {
@@ -338,6 +350,15 @@ impl Prbs {
                 (delta, 1.0 - delta)
             }
         };
+        self.ramp_output([from_low, from_high], [falls, rises], left)
+    }
+
+    fn ramp_output(
+        &self,
+        [from_low, from_high]: [Value; 2],
+        [falls, rises]: [u64; 2],
+        left: bool,
+    ) -> (Value, Value) {
         let evaluate = |low: Value, high: Value| {
             let span = high - low;
             let (rate, slope) = if rises + falls == 1 {
@@ -347,7 +368,18 @@ impl Prbs {
                     (-1.0, -span / self.timing.fall)
                 }
             } else {
-                let rate = rises as Value / self.timing.rise - falls as Value / self.timing.fall;
+                // Preserve the one unmatched ramp in a large group of
+                // almost equal rise and fall rates.
+                let relative =
+                    (self.timing.fall - self.timing.rise) / self.timing.rise.max(self.timing.fall);
+                let rate = if relative.abs() < 0.25 {
+                    let paired = rises.min(falls);
+                    (rises - paired) as Value / self.timing.rise
+                        - (falls - paired) as Value / self.timing.fall
+                        + paired as Value * relative / self.timing.rise.min(self.timing.fall)
+                } else {
+                    rises as Value / self.timing.rise - falls as Value / self.timing.fall
+                };
                 (rate, span * rate)
             };
             // At a crossing only the side outside the rails is flat.

@@ -1,0 +1,151 @@
+//! Evaluation of PRBS ramps that span many bit times.
+
+use super::{DIRECT_BITS, Prbs, PrbsTiming, Value};
+
+impl Prbs {
+    // Walk a bounded slice after one jump, including the bit preceding
+    // its first edge, even when the source started far before time zero.
+    fn bit_pairs(&self, from: u64, end: u64) -> impl Iterator<Item = (u64, bool, bool)> + '_ {
+        let mut bits = self.register.bits_starting_at(from);
+        let mut before = bits.next().unwrap_or(false);
+        (from..end)
+            .zip(bits)
+            .map(move |(index, bit)| (index + 1, std::mem::replace(&mut before, bit), bit))
+    }
+
+    // With equal edge durations the sum of ramps is the moving average
+    // of the ideal bits over that duration. Slowing one direction adds a
+    // triangular correction of one sign for each transition of that kind.
+    #[cold]
+    pub(super) fn many_ramps(&self, time: Value, left: bool, latest: u64) -> (Value, Value) {
+        if self.is_constant() {
+            return (self.level(self.bit(0)), 0.0);
+        }
+        let PrbsTiming {
+            rise,
+            fall,
+            bit_period,
+            ..
+        } = self.timing;
+        let short = rise.min(fall);
+        let long = rise.max(fall);
+        let rising = rise > fall;
+        let incoming = latest;
+        let latest = if left {
+            self.latest_edge(time, false)
+        } else {
+            latest
+        };
+        let first = self.latest_corner(time, false, long);
+        let split = self.latest_corner(time, false, short);
+        let fraction = (long - short) / long;
+        let triangle = |k| {
+            let start = self.edge_time(k);
+            if time == start + long {
+                0.0
+            } else if time == start + short {
+                fraction
+            } else if k > split {
+                fraction * ((time - start) / short)
+            } else {
+                (long - (time - start)) / long
+            }
+        };
+        // A partial sum above one proves the level is clamped, even
+        // without knowing any of the other nonnegative corrections.
+        // Use extra margin for rounding, then keep accumulating if needed.
+        if long > short && latest.saturating_sub(first) > 128 {
+            let mid = first + (latest - first) / 2;
+            let mut sum = 0.0;
+            for (k, prev, bit) in self.bit_pairs(mid, latest).take(128) {
+                if bit != prev && bit == rising {
+                    sum += triangle(k);
+                    if sum > 1.5 {
+                        return (self.level(!rising), 0.0);
+                    }
+                }
+            }
+        }
+        // Only ideal edges repeat on a uniform time grid. Jitter requires
+        // the individual clocks of all contributing transitions.
+        let period = if self.ideal && latest.saturating_sub(first) > DIRECT_BITS {
+            self.sequence_period()
+        } else {
+            u64::MAX
+        };
+        let mut counts = [0_u64; 2];
+        let mut correction = 0.0;
+        // Time spent at each bit level in the most recent short window.
+        let mut dwell = [0.0; 2];
+        for (start, end, recent) in [(first, split, false), (split, latest, true)] {
+            let len = end.saturating_sub(start);
+            if len == 0 {
+                continue;
+            }
+            let mut widths = [0_u64; 2];
+            let mut prior_age = short;
+            // Over complete periods the same transition repeats with
+            // linearly varying weight. Its mean is the endpoint average.
+            for (k, before, now) in self.bit_pairs(start, start + len.min(period)) {
+                let copies = 1 + (end - k) / period;
+                widths[usize::from(before)] += copies;
+                if now != before && (recent || now == rising) {
+                    if recent && !self.ideal {
+                        let age = (time - self.edge_time(k)).min(short);
+                        dwell[usize::from(before)] += prior_age - age;
+                        prior_age = age;
+                    }
+                    counts[usize::from(now)] += copies;
+                    if long > short && now == rising {
+                        let last = k + (copies - 1) * period;
+                        correction += if k == last {
+                            triangle(k)
+                        } else {
+                            0.5 * copies as Value * (triangle(k) + triangle(last))
+                        };
+                        if correction > 1.5 {
+                            return (self.level(!rising), 0.0);
+                        }
+                    }
+                }
+            }
+            if recent && !self.ideal {
+                dwell[usize::from(self.bit(latest))] += prior_age;
+            } else if recent {
+                let initial = self.bit(start);
+                widths[usize::from(initial)] -= 1;
+                dwell = widths.map(|n| n as Value * bit_period);
+                let first_end = self.edge_time(start + 1);
+                if time != first_end + short {
+                    dwell[usize::from(initial)] += (short - (time - first_end)).max(0.0);
+                }
+                dwell[usize::from(self.bit(latest))] += (time - self.edge_time(latest)).min(short);
+            }
+        }
+        if split == latest {
+            dwell[usize::from(self.bit(latest))] = short;
+        }
+        if left {
+            // Both limits use the same voltage. For incoming slopes include
+            // ramps ending now, and exclude those just starting.
+            let changes = |first, end, rising| {
+                if first >= end {
+                    return 0;
+                }
+                self.bit_pairs(first, end)
+                    .filter(|&(_, before, bit)| bit != before && bit == rising)
+                    .count() as u64
+            };
+            for (up, duration) in [(false, fall), (true, rise)] {
+                let previous = self.latest_corner(time, true, duration);
+                let done = if up == rising { first } else { split };
+                counts[usize::from(up)] += changes(previous, done, up);
+                counts[usize::from(up)] -= changes(incoming, latest, up);
+            }
+        }
+        let signed = if rising { -correction } else { correction };
+        let from_low = dwell[1] / short + signed;
+        let from_high = dwell[0] / short - signed;
+        self.ramp_output([from_low, from_high], counts, left)
+    }
+}
