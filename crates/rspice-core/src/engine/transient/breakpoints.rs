@@ -1081,20 +1081,24 @@ impl Engine {
         if repeating_knots.is_empty() {
             return Self::check_source_breakpoint_collection(breakpoints, abort, max_points);
         }
+        let lower = breakpoints.minimum_clock();
         Self::check_periodic_source_schedule(
-            (tstop - repeat_start) / period,
+            (tstop - repeat_start.max(lower)) / period,
             repeating_knots.len(),
             max_points,
         )?;
-        let mut cycle = 1.0;
-        let mut previous_seam = last;
+        // A negative file offset can put millions of complete cycles
+        // before zero. Keep a neighbouring cycle for quotient rounding,
+        // and the original cycle index for every represented knot clock.
+        let mut cycle = (((lower - last) / period).floor() - 1.0).max(1.0);
+        let mut previous_seam = last + period * (cycle - 1.0);
         loop {
             if (cycle as usize).is_multiple_of(1024) {
                 Self::check_source_breakpoint_collection(breakpoints, abort, max_points)?;
             }
             let cycle_offset = period * cycle;
             let next_seam = last + cycle_offset;
-            if previous_seam < tstop && next_seam <= previous_seam {
+            if !cycle.is_finite() || (previous_seam < tstop && next_seam <= previous_seam) {
                 return Err(crate::engine::SimulationError::Circuit(format!(
                     "transient PWL period {period:.17e} cannot advance a represented source-event clock near {previous_seam:.17e}"
                 )));
@@ -1110,7 +1114,7 @@ impl Engine {
                 Self::add_source_clock_if_in_range(breakpoints, repeated, tstop);
                 added = true;
             }
-            if !added || repeat_start + cycle_offset > tstop {
+            if !added || next_seam >= tstop {
                 break;
             }
             cycle += 1.0;
@@ -1196,7 +1200,17 @@ impl Engine {
             return Self::check_source_breakpoint_collection(clocks, abort, max_points);
         }
         let forward = period > 0.0;
-        let edge = if forward { lower } else { stop };
+        // Budget only the active part of the train. A late activation
+        // can leave no repetitions at all in the requested window.
+        let first = origin + period * first_cycle;
+        let (edge, end) = if forward {
+            (lower.max(first), stop)
+        } else {
+            (stop.min(first), lower)
+        };
+        if (forward && edge > end) || (!forward && edge < end) {
+            return Self::check_source_breakpoint_collection(clocks, abort, max_points);
+        }
         let distance = (edge - origin) / period;
         if !distance.is_finite() {
             return Err(SimulationError::Circuit(
@@ -1207,7 +1221,7 @@ impl Engine {
         // the boundary against rounding of the quotient. Preserve the same
         // multiply-then-add event clock as sided waveform evaluation.
         let mut cycle = (distance.floor() - 1.0).max(first_cycle);
-        Self::check_periodic_source_schedule((stop - lower) / period.abs(), 1, max_points)?;
+        Self::check_periodic_source_schedule((end - edge) / period, 1, max_points)?;
         loop {
             Self::check_source_breakpoint_collection(clocks, abort, max_points)?;
             let at = origin + period * cycle;

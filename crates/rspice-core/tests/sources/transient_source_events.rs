@@ -53,6 +53,80 @@ fn repeating_pwl_events_preserve_distinct_authored_times_at_small_scales() {
 }
 
 #[test]
+fn repeated_file_events_skip_inactive_cycles_before_zero() {
+    use rspice_core::device::pwl_file::{register_table, unregister_table};
+    use rspice_core::engine::TransientStartupMode;
+
+    let path = "rspice-advanced-pwl-source-events.csv";
+    register_table(path, std::sync::Arc::from(&b"0 0\n1 1\n2 0\n"[..]));
+    // Both offsets advance an integral number of periods. In the decimal
+    // case the quotient for the first seam rounds below the integer.
+    for (scale, offset) in [(2.0_f64.powi(-28), -1.), (3e-9, -0.75)] {
+        let stop = 8.5 * scale;
+        let step = scale / 2.;
+        let netlist = Netlist::parse(&format!(
+            "advanced triangle\nV1 v 0 PWL(FILE='{path}' TSCALE={scale} TOFFSET={offset} R=0)\n\
+             R1 v 0 1k\n.tran 0 {stop}\n.end"
+        ))
+        .unwrap();
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_result_values = 9;
+        let events = Engine::new(config)
+            .transient_source_event_times_with_abort(&netlist, stop, step, &[], &NoAbort)
+            .unwrap();
+        assert_eq!(events.len(), 9, "{events:?}");
+        assert_eq!(events[0], 0.);
+        for (k, &t) in events.iter().enumerate() {
+            assert!((t - k as f64 * scale).abs() <= f64::EPSILON, "{events:?}");
+        }
+        let engine = Engine::default();
+        let whole = engine.run_tran(&netlist, stop, step).unwrap();
+        let values = whole.try_voltage_waveform_named("v").unwrap();
+        for (&t, &v) in whole.time.iter().zip(values) {
+            let phase = (t / scale).rem_euclid(2.);
+            assert!((v - phase.min(2. - phase)).abs() < 1e-7, "t={t:e} v={v}");
+        }
+        let (first, end) = engine
+            .run_tran_checkpointed_at_with_startup_mode_and_abort(
+                &netlist,
+                (stop, step),
+                events[4],
+                TransientStartupMode::OperatingPoint,
+                &NoAbort,
+            )
+            .unwrap();
+        let checkpoint = end.into_checkpoint().unwrap();
+        let (tail, _) = engine
+            .run_tran_resume_with_abort(&netlist, &checkpoint, stop, step, &NoAbort)
+            .unwrap();
+        let seam = first.time.len() - 1;
+        assert_eq!(tail.time, whole.time[seam..]);
+        assert_eq!(
+            tail.try_voltage_waveform_named("v").unwrap(),
+            &values[seam..]
+        );
+    }
+    unregister_table(path);
+}
+
+#[test]
+fn exact_pwl_events_do_not_budget_repetitions_before_activation() {
+    // A lossless line requests physical clocks. Only the final few ns
+    // of the window can contain repetitions, if any.
+    for delay in [1., 0.125 - 6e-9] {
+        let netlist = Netlist::parse(&format!(
+            "late triangle\nV1 v 0 PWL(0 0 1n 1 2n 0) TD={delay} R=0\n\
+             T1 v 0 out 0 Z0=50 TD=.01\nR1 out 0 50\n.tran 0 .125\n.end"
+        ))
+        .unwrap();
+        let result = Engine::default().run_tran(&netlist, 0.125, 0.01).unwrap();
+        let values = result.try_voltage_waveform_named("v").unwrap();
+        let peak = values.iter().copied().fold(0.0_f64, f64::max);
+        assert_eq!(peak, if delay > 0.125 { 0. } else { 1. });
+    }
+}
+
+#[test]
 fn authored_event_catalog_keeps_redundant_flat_pwl_knots() {
     let netlist = Netlist::parse(
         "authored flat events\nV1 in 0 PWL(0 0 1n 0 2n 0 3n 1 4n 0) R=0\nR1 in 0 1k\n.end\n",
