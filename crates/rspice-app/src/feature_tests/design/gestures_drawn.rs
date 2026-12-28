@@ -1421,3 +1421,68 @@ fn with_nothing_selected_the_keys_act_on_the_part_under_the_pointer() {
             .is_empty()
     );
 }
+
+/// A Mac's delete key is Backspace: it deletes what is selected, but while a
+/// wire is being drawn it takes back the wire's last point.
+#[test]
+fn on_a_mac_backspace_deletes_and_first_takes_back_a_point_of_the_wire() {
+    let mut fixture = Fixture::new(false);
+    fixture.ctx.set_os(egui::os::OperatingSystem::Mac);
+    let click = |fixture: &mut Fixture, x: f32| {
+        let at = fixture.origin + egui::vec2(x, 100.0);
+        fixture.frame(vec![egui::Event::PointerMoved(at)], true);
+        fixture.frame(vec![fixture.button(x, true)], true);
+        fixture.frame(vec![fixture.button(x, false)], true);
+    };
+    click(&mut fixture, 100.0);
+    let selected = |fixture: &Fixture| {
+        let editor = &fixture.app.state.model.schematic.session.editor;
+        editor.selection.single_component()
+    };
+    let parts = |fixture: &Fixture| {
+        fixture
+            .app
+            .state
+            .model
+            .schematic
+            .document()
+            .components
+            .len()
+    };
+    assert!(selected(&fixture).is_some());
+
+    fixture.app.state.model.schematic.arm_tool(Tool::Wire);
+    fixture
+        .app
+        .state
+        .model
+        .schematic
+        .session
+        .editor
+        .selection
+        .select_component(1);
+    let points = |fixture: &Fixture| {
+        let drawing = &fixture
+            .app
+            .state
+            .model
+            .schematic
+            .session
+            .editor
+            .wire_drawing;
+        drawing.active.then(|| drawing.points.len())
+    };
+    click(&mut fixture, 300.0);
+    click(&mut fixture, 400.0);
+    let drawn = points(&fixture).expect("a wire is being drawn");
+    assert!(drawn > 1);
+    fixture.frame(vec![key(egui::Key::Backspace)], true);
+    assert!(points(&fixture).is_none_or(|left| left < drawn));
+    assert_eq!(parts(&fixture), 1);
+
+    fixture.app.state.model.schematic.cancel_tool();
+    click(&mut fixture, 100.0);
+    assert!(selected(&fixture).is_some());
+    fixture.frame(vec![key(egui::Key::Backspace)], true);
+    assert_eq!(parts(&fixture), 0);
+}

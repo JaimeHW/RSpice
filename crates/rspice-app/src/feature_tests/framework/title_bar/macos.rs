@@ -106,14 +106,12 @@ fn the_macos_menus_give_the_rspice_menu_its_rows_and_window_its_own() {
 #[test]
 fn the_browser_on_a_mac_keeps_about_and_preferences_and_has_no_window_rows() {
     let app = title_test_app();
-    for os in [OperatingSystem::Mac, OperatingSystem::Windows] {
+    for (platform, os) in [
+        (CommandPlatform::MacBrowser, OperatingSystem::Mac),
+        (CommandPlatform::Browser, OperatingSystem::Windows),
+    ] {
         for menu in ALL_MENUS {
-            let rows = menu_pin_for(
-                application_menu_entries(menu),
-                &app,
-                CommandPlatform::Browser,
-                os,
-            );
+            let rows = menu_pin_for(application_menu_entries(menu), &app, platform, os);
             assert!(
                 rows.iter().all(|row| !row.contains("check-for-updates")),
                 "{os:?} {}: {rows:#?}",
@@ -125,7 +123,7 @@ fn the_browser_on_a_mac_keeps_about_and_preferences_and_has_no_window_rows() {
         menu_pin_for(
             application_menu_entries(menu),
             &app,
-            CommandPlatform::Browser,
+            CommandPlatform::MacBrowser,
             OperatingSystem::Mac,
         )
     };
@@ -190,12 +188,32 @@ fn macos_menus_write_keys_as_glyphs_in_apples_order() {
         "New project\u{2026} | new-project | \u{21E7}\u{2318}N | on",
         "Save as\u{2026} | save-project-as | \u{2325}\u{21E7}\u{2318}S | on",
         "Undo | undo | \u{2318}Z | off: nothing to undo",
-        "  Project | project | \u{2325}1 | on",
-        "Previous document | previous-document | \u{21E7}\u{2318}\u{21E5} | off: only one document is open",
+        "  Project | project | \u{2318}1 | on",
+        "Previous document | previous-document | \u{2303}\u{21E7}\u{21E5} | off: only one document is open",
+        "Minimize | minimize-window | \u{2318}M | on",
     ] {
         assert!(
             rows.iter().any(|row| row == expected),
             "{expected}\n{rows:#?}"
+        );
+    }
+    for (id, key) in [
+        ("next-document", "\u{2303}\u{21E5}"),
+        ("full-screen", "\u{2303}\u{2318}F"),
+        ("find-replace", "\u{2325}\u{2318}F"),
+        ("delete-selection", "\u{232B}"),
+        ("start-run", "\u{2318}\u{21A9}"),
+        ("stop-run", "\u{21E7}\u{2318}\u{21A9}"),
+        ("mirror-selection-horizontal", "\u{2303}M"),
+    ] {
+        let shown = rows
+            .iter()
+            .filter(|row| row.split(" | ").nth(1) == Some(id))
+            .map(|row| key_of(row))
+            .collect::<Vec<_>>();
+        assert!(
+            !shown.is_empty() && shown.iter().all(|shown| *shown == key),
+            "{id}: {shown:?}\n{rows:#?}"
         );
     }
 }

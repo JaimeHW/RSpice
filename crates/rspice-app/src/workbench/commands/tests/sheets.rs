@@ -156,10 +156,10 @@ fn sheet_chords_have_exactly_one_owner_on_every_platform() {
         // bare Page Up/Down can never mean two things at once.
         assert_eq!(
             ShellCommand::NextDocument.default_shortcut_label(platform),
-            if platform == CommandPlatform::Desktop {
-                "Ctrl+Tab"
-            } else {
-                "Ctrl+Alt+Page Down"
+            match platform {
+                CommandPlatform::Desktop => "Ctrl+Tab",
+                CommandPlatform::Mac => "\u{2303}\u{21E5}",
+                _ => "Ctrl+Alt+Page Down",
             }
         );
     }

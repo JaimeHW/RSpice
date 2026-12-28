@@ -108,7 +108,7 @@ fn the_pages_context_reads_the_rows_the_host_reads_once_the_page_has_drawn() {
     let entries = rspice_app_code::workbench::code::SOURCE_EDITOR_MENU;
     let places = [
         (CommandPlatform::Desktop, OperatingSystem::Windows),
-        (CommandPlatform::Desktop, OperatingSystem::Mac),
+        (CommandPlatform::Mac, OperatingSystem::Mac),
         (CommandPlatform::Browser, OperatingSystem::Nix),
         (CommandPlatform::Phone, OperatingSystem::Android),
     ];

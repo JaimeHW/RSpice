@@ -409,7 +409,7 @@ fn analyze_prefix(
                     .iter()
                     .copied()
                     .zip(strokes)
-                    .all(|(actual, expected)| actual.stroke() == Some(*expected))
+                    .all(|(actual, expected)| actual.stroke(platform) == Some(*expected))
             {
                 continue;
             }
@@ -430,15 +430,19 @@ fn analyze_prefix(
 
 /// Whether `sequence` is still the shell's while `focus` holds the keyboard:
 /// beside a focused button, row or switch, a sequence that opens with a key
-/// held with Command or Option, unless the widget takes that key itself.
+/// held with Command, Control or Option, unless the widget takes that key
+/// itself.
 fn shell_key_beside(focus: KeyFocus, sequence: &crate::state::shortcuts::ShortcutSequence) -> bool {
     let KeyFocus::Widget { takes } = focus else {
         return true;
     };
     sequence.strokes().first().is_some_and(|stroke| {
-        let taken =
-            stroke.primary() && !stroke.alt() && !stroke.shift() && takes.contains(&stroke.key());
-        (stroke.primary() || stroke.alt()) && !taken
+        let taken = stroke.primary()
+            && !stroke.control()
+            && !stroke.alt()
+            && !stroke.shift()
+            && takes.contains(&stroke.key());
+        (stroke.primary() || stroke.control() || stroke.alt()) && !taken
     })
 }
 
@@ -475,9 +479,7 @@ fn single_key_canvas_binding_allowed(
         environment.workspace,
         Workspace::Results | Workspace::Stimulus
     ) || sequence.strokes().len() != 1
-        || sequence.strokes()[0].primary()
-        || sequence.strokes()[0].alt()
-        || sequence.strokes()[0].shift()
+        || !sequence.strokes()[0].is_bare()
     {
         return true;
     }

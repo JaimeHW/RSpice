@@ -6,6 +6,7 @@
 use egui::Event;
 
 use super::{InputState, Key, Modifiers};
+use crate::state::command_catalog::CommandPlatform;
 use crate::state::shortcuts::ShortcutStroke;
 
 /// One non-repeating key-down event in exact egui event order.
@@ -24,9 +25,10 @@ impl ShortcutKeyPress {
         self.modifiers
     }
 
-    /// The stroke the press makes, `None` where no binding could name it.
-    pub const fn stroke(self) -> Option<ShortcutStroke> {
-        ShortcutStroke::of_press(self.key, self.modifiers)
+    /// The stroke the press makes on `platform`, `None` where no binding
+    /// could name it.
+    pub const fn stroke(self, platform: CommandPlatform) -> Option<ShortcutStroke> {
+        ShortcutStroke::of_press(self.key, self.modifiers, platform)
     }
 }
 
@@ -102,6 +104,13 @@ impl ShortcutInputSnapshot {
     pub fn leave(&mut self, key: Key) {
         self.key_presses
             .retain(|press| press.key != key || !press.modifiers.command);
+    }
+
+    /// Leave the presses of `key` alone to what acts on them itself this
+    /// frame.
+    pub fn leave_bare(&mut self, key: Key) {
+        self.key_presses
+            .retain(|press| press.key != key || press.modifiers.any());
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -223,7 +232,7 @@ mod tests {
             },
         ] {
             assert_eq!(
-                ShortcutStroke::of_press(Key::K, modifiers),
+                ShortcutStroke::of_press(Key::K, modifiers, CommandPlatform::Desktop),
                 Some(ShortcutStroke::new(Key::K, true, false, false))
             );
         }
@@ -239,7 +248,50 @@ mod tests {
                 ..Modifiers::NONE
             },
         ] {
-            assert_eq!(ShortcutStroke::of_press(Key::K, modifiers), None);
+            assert_eq!(
+                ShortcutStroke::of_press(Key::K, modifiers, CommandPlatform::Desktop),
+                None
+            );
+        }
+    }
+
+    /// On a Mac Control is a key beside Command, and a browser there, which
+    /// reports it as egui's command as well, makes the same strokes.
+    #[test]
+    fn control_and_command_are_two_modifiers_on_a_mac() {
+        let command = ShortcutStroke::new(Key::K, true, false, false);
+        let control = ShortcutStroke::new(Key::K, false, false, false).with_control();
+        let held = |ctrl, mac_cmd, command| Modifiers {
+            ctrl,
+            mac_cmd,
+            command,
+            ..Modifiers::NONE
+        };
+        for (modifiers, platform, stroke) in [
+            (held(false, true, true), CommandPlatform::Mac, command),
+            (Modifiers::COMMAND, CommandPlatform::Mac, command),
+            (held(true, false, false), CommandPlatform::Mac, control),
+            (
+                held(true, true, true),
+                CommandPlatform::Mac,
+                command.with_control(),
+            ),
+            (
+                held(false, true, true),
+                CommandPlatform::MacBrowser,
+                command,
+            ),
+            (
+                held(true, false, true),
+                CommandPlatform::MacBrowser,
+                control,
+            ),
+        ] {
+            assert_eq!(
+                ShortcutStroke::of_press(Key::K, modifiers, platform),
+                Some(stroke),
+                "{modifiers:?} {platform:?}"
+            );
         }
     }
 }

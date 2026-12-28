@@ -303,6 +303,17 @@ impl DesignState {
         model.schematic.has_pending_operation() || self.floating_paste.is_some()
     }
 
+    /// Whether a wire, a bus, a shape or a symbol's outline is part drawn,
+    /// so that Backspace takes back its last point.
+    pub fn outline_in_progress(&self, model: &Model) -> bool {
+        let editor = &model.schematic.session.editor;
+        let symbol = &self.symbol.editor;
+        editor.wire_drawing.active
+            || editor.bus_drawing.active
+            || !editor.documentation_shape_drawing.points.is_empty()
+            || (symbol.tool.draws() && symbol.has_draft())
+    }
+
     /// What a floating Paste or Duplicate reads and writes of this state.
     pub fn floating_copy_parts(&mut self) -> FloatingCopyParts<'_> {
         FloatingCopyParts {

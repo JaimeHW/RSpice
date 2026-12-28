@@ -110,12 +110,8 @@ impl LibraryCommand {
 }
 
 const ALL: &[CommandPlatform] = &CommandPlatform::ALL;
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
-const HOST: &[CommandPlatform] = &[
-    CommandPlatform::Browser,
-    CommandPlatform::Tablet,
-    CommandPlatform::Phone,
-];
+const DESKTOP: &[CommandPlatform] = CommandPlatform::DESKTOPS;
+const HOST: &[CommandPlatform] = CommandPlatform::HOSTED;
 
 const fn primary(chord: ShortcutChord, platforms: &'static [CommandPlatform]) -> ShortcutBinding {
     ShortcutBinding {

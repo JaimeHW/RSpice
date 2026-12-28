@@ -74,8 +74,12 @@ impl<'de> Deserialize<'de> for ShortcutKey {
 #[serde(rename_all = "kebab-case")]
 pub struct ShortcutStroke {
     key: ShortcutKey,
+    /// Control, and Command on a Mac.
     #[serde(default, skip_serializing_if = "is_false")]
     primary: bool,
+    /// A Mac's Control, which is a key beside Command there.
+    #[serde(default, skip_serializing_if = "is_false")]
+    control: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     alt: bool,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -92,47 +96,118 @@ impl ShortcutStroke {
         Self {
             key: ShortcutKey::new(key),
             primary,
+            control: false,
             alt,
             shift,
         }
     }
 
-    /// The stroke that pressing `key` with `modifiers` held makes. `None`
-    /// where Control and Command are held together, and for macOS's Control,
-    /// which no stroke holds.
+    /// The stroke with a Mac's Control held too.
     #[must_use]
-    pub const fn of_press(key: Key, modifiers: Modifiers) -> Option<Self> {
-        let named = if modifiers.command {
-            !(modifiers.ctrl && modifiers.mac_cmd)
+    pub const fn with_control(mut self) -> Self {
+        self.control = true;
+        self
+    }
+
+    /// The stroke that pressing `key` with `modifiers` held makes on
+    /// `platform`. `None` where the modifiers are none a stroke there has:
+    /// off a Mac, Control and Command together or Command alone.
+    #[must_use]
+    pub const fn of_press(
+        key: Key,
+        modifiers: Modifiers,
+        platform: CommandPlatform,
+    ) -> Option<Self> {
+        let Modifiers {
+            alt,
+            ctrl,
+            shift,
+            mac_cmd,
+            command,
+        } = modifiers;
+        if platform.is_mac() {
+            // A browser gives Control as egui's command as well.
+            let stroke = Self::new(key, mac_cmd || (command && !ctrl), alt, shift);
+            return Some(if ctrl { stroke.with_control() } else { stroke });
+        }
+        let named = if command {
+            !(ctrl && mac_cmd)
         } else {
-            !modifiers.ctrl && !modifiers.mac_cmd
+            !ctrl && !mac_cmd
         };
         if named {
-            Some(Self::new(
-                key,
-                modifiers.command,
-                modifiers.alt,
-                modifiers.shift,
-            ))
+            Some(Self::new(key, command, alt, shift))
         } else {
             None
         }
     }
 
-    /// Whether RSpice is given this key on `platform`. A browser keeps the
-    /// keys of its windows and tabs and never gives them to a page. F5 it
-    /// would give, and the page leaves it alone, so that a key which reloads
-    /// it always remains.
+    /// Whether RSpice is given this key on `platform`: a browser keeps the
+    /// keys of its windows and tabs, and macOS those of its own.
     #[must_use]
     pub fn reaches(self, platform: CommandPlatform) -> bool {
-        let kept = match self.key() {
+        if !platform.is_mac() {
+            return !self.control && !(platform.is_browser() && self.is_kept_by_browsers());
+        }
+        !(self.is_kept_by_macos() || platform.is_browser() && self.is_kept_by_mac_browsers())
+    }
+
+    /// F5 a browser would give, and the page leaves it alone, so that a key
+    /// which reloads it always remains.
+    fn is_kept_by_browsers(self) -> bool {
+        match self.key() {
             Key::N | Key::T | Key::W | Key::Tab => self.primary && !self.alt,
             Key::PageUp | Key::PageDown => self.primary && !self.alt && !self.shift,
             Key::F4 => self.primary || self.alt,
             Key::F5 => !self.alt,
             _ => false,
-        };
-        platform != CommandPlatform::Browser || !kept
+        }
+    }
+
+    fn is_kept_by_mac_browsers(self) -> bool {
+        let command_alone = self.primary && !self.control && !self.alt;
+        match self.key() {
+            Key::N | Key::T | Key::W => command_alone,
+            Key::Q => command_alone && !self.shift,
+            // The tab before and the tab after.
+            Key::OpenBracket | Key::CloseBracket => command_alone && self.shift,
+            Key::ArrowLeft | Key::ArrowRight => self.primary && self.alt,
+            Key::Tab | Key::PageUp | Key::PageDown => self.control,
+            Key::F5 => !self.alt,
+            _ => false,
+        }
+    }
+
+    /// The keys macOS acts on itself: those that change the application or
+    /// its window, hide it, open Spotlight and Mission Control, and speak.
+    fn is_kept_by_macos(self) -> bool {
+        match self.key() {
+            Key::Tab | Key::Backtick => self.primary,
+            Key::Space => self.primary || self.control,
+            Key::H => self.primary && !self.shift && !self.control,
+            Key::F5 => self.primary && !self.shift,
+            Key::F11 => self.is_bare(),
+            Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                self.control && !self.primary && !self.alt
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether no modifier is held.
+    #[must_use]
+    pub const fn is_bare(self) -> bool {
+        !self.primary && !self.control && !self.alt && !self.shift
+    }
+
+    /// Whether the stroke writes a character into text that has the
+    /// keyboard, as Option and a letter do on a Mac.
+    #[must_use]
+    pub fn writes_text(self, platform: CommandPlatform) -> bool {
+        !self.primary
+            && !self.control
+            && (!self.alt || platform.is_mac())
+            && is_printing_key(self.key())
     }
 
     #[must_use]
@@ -143,6 +218,11 @@ impl ShortcutStroke {
     #[must_use]
     pub const fn primary(self) -> bool {
         self.primary
+    }
+
+    #[must_use]
+    pub const fn control(self) -> bool {
+        self.control
     }
 
     #[must_use]
@@ -163,6 +243,9 @@ impl ShortcutStroke {
     pub fn display_label_for(self, operating_system: OperatingSystem) -> String {
         if operating_system.is_mac() {
             let mut label = String::new();
+            if self.control {
+                label.push('\u{2303}');
+            }
             if self.alt {
                 label.push('\u{2325}');
             }
@@ -176,7 +259,7 @@ impl ShortcutStroke {
             return label;
         }
         let mut parts = Vec::with_capacity(4);
-        if self.primary {
+        if self.primary || self.control {
             parts.push("Ctrl");
         }
         if self.alt {
@@ -188,6 +271,34 @@ impl ShortcutStroke {
         parts.push(key_name(self.key.get()));
         parts.join("+")
     }
+}
+
+/// Whether `key` stands for a character, which a press without Control or
+/// Command writes.
+fn is_printing_key(key: Key) -> bool {
+    matches!(
+        key,
+        Key::Space
+            | Key::Colon
+            | Key::Comma
+            | Key::Backslash
+            | Key::Slash
+            | Key::Pipe
+            | Key::Questionmark
+            | Key::Exclamationmark
+            | Key::OpenBracket
+            | Key::CloseBracket
+            | Key::OpenCurlyBracket
+            | Key::CloseCurlyBracket
+            | Key::Backtick
+            | Key::Minus
+            | Key::Period
+            | Key::Plus
+            | Key::Equals
+            | Key::Semicolon
+            | Key::Quote
+    ) || (Key::Num0..=Key::Num9).contains(&key)
+        || (Key::A..=Key::Z).contains(&key)
 }
 
 /// The key's name as Windows and Linux menus write it: an arrow by its
@@ -739,9 +850,9 @@ mod tests {
         );
     }
 
-    /// An Apple menu writes a chord as glyphs, Option then Shift then
-    /// Command, with the key straight after and its own glyph where it has
-    /// one: ⌥⇧⌘S, ⇧⌘⌫.
+    /// An Apple menu writes a chord as glyphs, Control then Option then Shift
+    /// then Command, with the key straight after and its own glyph where it
+    /// has one: ⌥⇧⌘S, ⇧⌘⌫, ⌃⌘F.
     #[test]
     fn apple_labels_write_the_modifiers_as_glyphs_in_apples_order() {
         assert_eq!(
@@ -757,6 +868,12 @@ mod tests {
             ShortcutStroke::new(Key::F4, false, true, false)
                 .display_label_for(OperatingSystem::Mac),
             "\u{2325}F4"
+        );
+        assert_eq!(
+            ShortcutStroke::new(Key::F, true, false, false)
+                .with_control()
+                .display_label_for(OperatingSystem::Mac),
+            "\u{2303}\u{2318}F"
         );
         assert_eq!(
             ShortcutStroke::new(Key::Backspace, true, false, true)

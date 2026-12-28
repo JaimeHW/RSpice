@@ -178,6 +178,7 @@ fn binding_row(binding: &ShortcutBinding) -> String {
     let mut keys = format!("{:?}", chord.key);
     for (held, modifier) in [
         (chord.primary, "primary"),
+        (chord.control, "control"),
         (chord.alt, "alt"),
         (chord.shift, "shift"),
     ] {

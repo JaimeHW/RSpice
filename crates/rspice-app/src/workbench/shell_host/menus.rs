@@ -1117,8 +1117,7 @@ pub(in crate::workbench) const APPLICATION_MENU: &[MenuEntry] = &[
     Separator,
     MenuEntry::command_as(SettingsCommand::Preferences.key(), "Settings\u{2026}"),
     Separator,
-    // macOS answers ⌘Q itself, from the menu every application has.
-    command_as(ShellCommand::Exit, "Quit RSpice").shows_key("\u{2318}Q"),
+    command_as(ShellCommand::Exit, "Quit RSpice"),
 ];
 
 /// What the compact layout's Menu button holds: every application menu,

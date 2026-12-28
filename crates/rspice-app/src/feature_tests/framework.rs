@@ -13,6 +13,7 @@ mod docks;
 mod document_bar;
 mod drawers;
 mod inspector;
+mod mac_keys;
 mod measurement_rows;
 mod navigator;
 mod shortcuts;

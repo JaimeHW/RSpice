@@ -72,8 +72,7 @@ pub fn shows_application_menu(
     platform: crate::state::command_catalog::CommandPlatform,
     os: egui::os::OperatingSystem,
 ) -> bool {
-    platform == crate::state::command_catalog::CommandPlatform::Desktop
-        && os == egui::os::OperatingSystem::Mac
+    platform.is_desktop() && os == egui::os::OperatingSystem::Mac
 }
 
 /// Where `label` underlines its access key `key`: the first letter that is
@@ -200,19 +199,6 @@ fn show_context_menu(
     shown.and_then(|shown| shown.inner)
 }
 
-pub fn shortcut_for_occurrence(
-    host: &impl menu_entries::MenuLookup,
-    platform: crate::state::command_catalog::CommandPlatform,
-    operating_system: egui::os::OperatingSystem,
-    command: crate::state::command_catalog::CommandKey,
-    shortcut_override: Option<&str>,
-) -> String {
-    shortcut_override.map_or_else(
-        || host.shortcut_label(command, platform, operating_system),
-        str::to_owned,
-    )
-}
-
 pub(super) fn menu_popup_max_height(ui: &Ui) -> f32 {
     menu_popup_height_for_viewport(ui.ctx().content_rect().height())
 }
@@ -228,8 +214,5 @@ pub fn menu_popup_height_for_viewport(viewport_height: f32) -> f32 {
 pub const fn file_menu_shows_exit(
     platform: crate::state::command_catalog::CommandPlatform,
 ) -> bool {
-    matches!(
-        platform,
-        crate::state::command_catalog::CommandPlatform::Desktop
-    )
+    platform.is_desktop()
 }

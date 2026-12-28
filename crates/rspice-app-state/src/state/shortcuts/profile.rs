@@ -18,7 +18,7 @@ use super::{
 };
 use crate::product::CommandId;
 use crate::state::command_catalog::{
-    CommandCatalog, CommandKey, CommandPlatform, ShortcutContext, ShortcutKind,
+    CommandCatalog, CommandKey, CommandPlatform, ShortcutChord, ShortcutContext, ShortcutKind,
 };
 
 /// Persisted user shortcut profile. Command entries stay raw until they are
@@ -355,7 +355,7 @@ impl ShortcutPreferences {
                     return Some(binding);
                 };
                 let stroke = *stroke;
-                if stroke.primary() || stroke.alt() || stroke.shift() {
+                if !stroke.is_bare() {
                     return Some(binding);
                 }
                 match self.policies.single_key_canvas() {
@@ -422,7 +422,6 @@ impl ShortcutPreferences {
                 ShortcutProfileIssueCode::MalformedProfileRoot,
                 None,
                 None,
-                None,
                 "shortcut profile root is not understood by this build".to_owned(),
             ));
         }
@@ -430,7 +429,6 @@ impl ShortcutPreferences {
             issues.push(ShortcutProfileIssue::new(
                 ShortcutProfileIssueSeverity::Error,
                 ShortcutProfileIssueCode::MalformedCommandId,
-                None,
                 None,
                 None,
                 format!("'{raw_id}' is not a valid command identifier"),
@@ -443,7 +441,6 @@ impl ShortcutPreferences {
                     ShortcutProfileIssueSeverity::Warning,
                     ShortcutProfileIssueCode::UnknownCommand,
                     Some(id.clone()),
-                    None,
                     None,
                     format!("{} belongs to a command not available in this build", id),
                 ));
@@ -499,9 +496,10 @@ impl ShortcutPreferences {
             for right_index in (left_index + 1)..effective.len() {
                 let left = &effective[left_index];
                 let right = &effective[right_index];
-                let Some(platform) = shared_platform(&left.binding, &right.binding) else {
+                let platforms = shared_platforms(&left.binding, &right.binding);
+                if platforms.is_empty() {
                     continue;
-                };
+                }
                 if !shortcut_contexts_overlap(left.context, right.context) {
                     continue;
                 }
@@ -534,7 +532,7 @@ impl ShortcutPreferences {
                         ShortcutProfileIssueSeverity::Warning
                     };
                     issues.push(ShortcutProfileIssue::collision(
-                        severity, code, left, right, platform,
+                        severity, code, left, right, platforms,
                     ));
                 }
             }
@@ -545,28 +543,38 @@ impl ShortcutPreferences {
                 catalog.primary_is_reserved_on(*command, CommandPlatform::Browser)
             })
         {
-            let has_browser_alternate =
-                self.resolved_bindings(catalog, command)
-                    .iter()
-                    .any(|binding| {
-                        binding.slot() == ShortcutBindingSlot::Alternate
-                            && binding.supports(CommandPlatform::Browser)
-                    });
-            if !has_browser_alternate {
+            let bindings = self.resolved_bindings(catalog, command);
+            let has_alternate = |platform| {
+                bindings.iter().any(|binding| {
+                    binding.slot() == ShortcutBindingSlot::Alternate && binding.supports(platform)
+                })
+            };
+            let bound_on_macs = bindings
+                .iter()
+                .any(|binding| binding.supports(CommandPlatform::Mac));
+            let lacking = [CommandPlatform::Browser, CommandPlatform::MacBrowser]
+                .into_iter()
+                .filter(|platform| *platform == CommandPlatform::Browser || bound_on_macs)
+                .filter(|platform| !has_alternate(*platform))
+                .collect::<Vec<_>>();
+            if !lacking.is_empty() {
                 let acknowledged = self.policies.protected_shortcuts()
                     == ProtectedShortcutPolicy::AllowWithConfirmation
                     && self.protected_override_acknowledged(command);
-                issues.push(ShortcutProfileIssue::for_command_with_severity(
-                    if acknowledged {
-                        ShortcutProfileIssueSeverity::Warning
-                    } else {
-                        ShortcutProfileIssueSeverity::Error
-                    },
-                    ShortcutProfileIssueCode::MissingBrowserAlternate,
-                    command,
-                    Some(ShortcutBindingSlot::Alternate),
-                    "browser-reserved primary requires a browser alternate".to_owned(),
-                ));
+                issues.push(
+                    ShortcutProfileIssue::for_command_with_severity(
+                        if acknowledged {
+                            ShortcutProfileIssueSeverity::Warning
+                        } else {
+                            ShortcutProfileIssueSeverity::Error
+                        },
+                        ShortcutProfileIssueCode::MissingBrowserAlternate,
+                        command,
+                        Some(ShortcutBindingSlot::Alternate),
+                        "browser-reserved primary requires a browser alternate".to_owned(),
+                    )
+                    .on(lacking),
+                );
             }
         }
 
@@ -597,15 +605,19 @@ fn default_bindings(
             ResolvedShortcutBinding::from_default(
                 slot,
                 binding.platforms.to_vec(),
-                ShortcutSequence::single(ShortcutStroke::new(
-                    binding.chord.key,
-                    binding.chord.primary,
-                    binding.chord.alt,
-                    binding.chord.shift,
-                )),
+                ShortcutSequence::single(shipped_stroke(binding.chord)),
             )
         })
         .collect()
+}
+
+fn shipped_stroke(chord: ShortcutChord) -> ShortcutStroke {
+    let stroke = ShortcutStroke::new(chord.key, chord.primary, chord.alt, chord.shift);
+    if chord.control {
+        stroke.with_control()
+    } else {
+        stroke
+    }
 }
 
 struct EffectiveBinding {
@@ -614,13 +626,14 @@ struct EffectiveBinding {
     binding: ResolvedShortcutBinding,
 }
 
-fn shared_platform(
+fn shared_platforms(
     left: &ResolvedShortcutBinding,
     right: &ResolvedShortcutBinding,
-) -> Option<CommandPlatform> {
+) -> Vec<CommandPlatform> {
     CommandPlatform::ALL
         .into_iter()
-        .find(|platform| left.supports(*platform) && right.supports(*platform))
+        .filter(|platform| left.supports(*platform) && right.supports(*platform))
+        .collect()
 }
 
 pub const fn shortcut_contexts_overlap(left: ShortcutContext, right: ShortcutContext) -> bool {
@@ -734,7 +747,8 @@ pub struct ShortcutProfileIssue {
     severity: ShortcutProfileIssueSeverity,
     code: ShortcutProfileIssueCode,
     command_id: Option<CommandId>,
-    platform: Option<CommandPlatform>,
+    /// The platforms it is on; none for one that is wherever the profile is.
+    platforms: Vec<CommandPlatform>,
     slot: Option<ShortcutBindingSlot>,
     message: String,
 }
@@ -744,7 +758,6 @@ impl ShortcutProfileIssue {
         severity: ShortcutProfileIssueSeverity,
         code: ShortcutProfileIssueCode,
         command_id: Option<CommandId>,
-        platform: Option<CommandPlatform>,
         slot: Option<ShortcutBindingSlot>,
         message: String,
     ) -> Self {
@@ -752,10 +765,15 @@ impl ShortcutProfileIssue {
             severity,
             code,
             command_id,
-            platform,
+            platforms: Vec::new(),
             slot,
             message,
         }
+    }
+
+    fn on(mut self, platforms: Vec<CommandPlatform>) -> Self {
+        self.platforms = platforms;
+        self
     }
 
     fn for_command(
@@ -780,7 +798,7 @@ impl ShortcutProfileIssue {
         slot: Option<ShortcutBindingSlot>,
         message: String,
     ) -> Self {
-        Self::new(severity, code, Some(command.id()), None, slot, message)
+        Self::new(severity, code, Some(command.id()), slot, message)
     }
 
     fn collision(
@@ -788,22 +806,22 @@ impl ShortcutProfileIssue {
         code: ShortcutProfileIssueCode,
         left: &EffectiveBinding,
         right: &EffectiveBinding,
-        platform: CommandPlatform,
+        platforms: Vec<CommandPlatform>,
     ) -> Self {
         Self::new(
             severity,
             code,
             Some(left.command.id()),
-            Some(platform),
             Some(left.binding.slot()),
             format!(
                 "{} conflicts with {} on {} ({})",
                 left.command.as_str(),
                 right.command.as_str(),
-                platform.label(),
+                platforms[0].label(),
                 left.binding.display_label()
             ),
         )
+        .on(platforms)
     }
 
     #[must_use]
@@ -839,6 +857,18 @@ pub struct ShortcutProfileAudit {
 }
 
 impl ShortcutProfileAudit {
+    /// The issues to show where `shown` tells the platforms the reader sees
+    /// the keys of: theirs, and any that keeps the profile from being used.
+    #[must_use]
+    pub fn shown_on(mut self, shown: impl Fn(CommandPlatform) -> bool) -> Self {
+        self.issues.retain(|issue| {
+            issue.severity == ShortcutProfileIssueSeverity::Error
+                || issue.platforms.is_empty()
+                || issue.platforms.iter().any(|platform| shown(*platform))
+        });
+        self
+    }
+
     #[must_use]
     pub fn is_valid(&self) -> bool {
         self.issues

@@ -280,8 +280,7 @@ pub enum DesignCommand {
 }
 
 const EVERYWHERE: &[CommandPlatform] = &CommandPlatform::ALL;
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
-const DESKTOP_BROWSER: &[CommandPlatform] = &[CommandPlatform::Desktop, CommandPlatform::Browser];
+const DESKTOP_BROWSER: &[CommandPlatform] = CommandPlatform::DESKTOPS_AND_BROWSERS;
 
 const fn primary(chord: ShortcutChord, platforms: &'static [CommandPlatform]) -> ShortcutBinding {
     ShortcutBinding {
@@ -321,10 +320,17 @@ const RENAME_SELECTION: &[ShortcutBinding] = &[primary(
     DESKTOP_BROWSER,
 )];
 // A browser keeps Ctrl+H for its history, so there the menu reaches it.
-const FIND_REPLACE: &[ShortcutBinding] = &[primary(
-    chord(Key::H, true, false, false, "Ctrl+H"),
-    DESKTOP,
-)];
+// Command+H hides a Mac's application, where Replace is Option+Command+F.
+const FIND_REPLACE: &[ShortcutBinding] = &[
+    primary(
+        chord(Key::H, true, false, false, "Ctrl+H"),
+        CommandPlatform::WINDOWS_AND_LINUX,
+    ),
+    primary(
+        chord(Key::F, true, true, false, "\u{2325}\u{2318}F"),
+        CommandPlatform::MAC,
+    ),
+];
 // KiCad's Find steps through its hits on F3 and Shift+F3, as most editors do.
 const FIND_NEXT: &[ShortcutBinding] = &[primary(
     chord(Key::F3, false, false, false, "F3"),
@@ -427,14 +433,27 @@ const ROTATE_SELECTION_CCW: &[ShortcutBinding] = &[primary(
     chord(Key::R, true, false, true, "Ctrl+Shift+R"),
     EVERYWHERE,
 )];
-const MIRROR_SELECTION_HORIZONTAL: &[ShortcutBinding] = &[primary(
-    chord(Key::M, true, false, false, "Ctrl+M"),
-    EVERYWHERE,
-)];
-const MIRROR_SELECTION_VERTICAL: &[ShortcutBinding] = &[primary(
-    chord(Key::M, true, false, true, "Ctrl+Shift+M"),
-    EVERYWHERE,
-)];
+// Command+M minimizes a Mac's window, so the flips are on Control there.
+const MIRROR_SELECTION_HORIZONTAL: &[ShortcutBinding] = &[
+    primary(
+        chord(Key::M, true, false, false, "Ctrl+M"),
+        CommandPlatform::ALL_BUT_MACS,
+    ),
+    primary(
+        chord(Key::M, false, false, false, "\u{2303}M").with_control(),
+        CommandPlatform::MAC_AND_ITS_BROWSER,
+    ),
+];
+const MIRROR_SELECTION_VERTICAL: &[ShortcutBinding] = &[
+    primary(
+        chord(Key::M, true, false, true, "Ctrl+Shift+M"),
+        CommandPlatform::ALL_BUT_MACS,
+    ),
+    primary(
+        chord(Key::M, false, false, true, "\u{2303}\u{21E7}M").with_control(),
+        CommandPlatform::MAC_AND_ITS_BROWSER,
+    ),
+];
 const OBJECT_PROPERTIES: &[ShortcutBinding] =
     &[primary(chord(Key::Q, false, false, false, "Q"), EVERYWHERE)];
 const MOVE_SELECTION: &[ShortcutBinding] =

@@ -343,7 +343,7 @@ const fn chord(
 }
 
 const ALL_PLATFORMS: &[CommandPlatform] = &CommandPlatform::ALL;
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
+const DESKTOP: &[CommandPlatform] = CommandPlatform::DESKTOPS;
 const NO_BINDINGS: &[ShortcutBinding] = &[];
 const UNDO: &[ShortcutBinding] = &[primary(
     chord(Key::Z, true, false, false, "Ctrl+Z"),
@@ -372,10 +372,22 @@ const DUPLICATE: &[ShortcutBinding] = &[primary(
     chord(Key::D, true, false, false, "Ctrl+D"),
     ALL_PLATFORMS,
 )];
-const DELETE: &[ShortcutBinding] = &[primary(
-    chord(Key::Delete, false, false, false, "Delete"),
-    ALL_PLATFORMS,
-)];
+// The key a Mac's keyboard calls Delete is Backspace; the other one is on
+// its full-size keyboards only.
+const DELETE: &[ShortcutBinding] = &[
+    primary(
+        chord(Key::Delete, false, false, false, "Delete"),
+        CommandPlatform::ALL_BUT_MACS,
+    ),
+    primary(
+        chord(Key::Backspace, false, false, false, "\u{232B}"),
+        CommandPlatform::MAC_AND_ITS_BROWSER,
+    ),
+    alternate(
+        chord(Key::Delete, false, false, false, "\u{2326}"),
+        CommandPlatform::MAC_AND_ITS_BROWSER,
+    ),
+];
 const SELECT_ALL: &[ShortcutBinding] = &[primary(
     chord(Key::A, true, false, false, "Ctrl+A"),
     ALL_PLATFORMS,

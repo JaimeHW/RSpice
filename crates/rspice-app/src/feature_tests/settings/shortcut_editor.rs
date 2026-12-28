@@ -34,11 +34,7 @@ fn capture_platforms_preserve_defaults_and_protected_alternates() {
             CommandPlatform::Desktop,
             command_registry(),
         ),
-        vec![
-            CommandPlatform::Browser,
-            CommandPlatform::Tablet,
-            CommandPlatform::Phone
-        ]
+        CommandPlatform::HOSTED
     );
 }
 
@@ -53,11 +49,7 @@ fn protected_override_requires_explicit_persisted_draft_acknowledgement() {
             &CommandRegistry,
             ids::SAVE,
             ShortcutBindingSlot::Alternate,
-            vec![
-                CommandPlatform::Browser,
-                CommandPlatform::Tablet,
-                CommandPlatform::Phone,
-            ],
+            CommandPlatform::HOSTED.to_vec(),
             None,
         )
         .unwrap();
@@ -90,12 +82,12 @@ fn search_matches_context_and_binding_text() {
     };
     let os = egui::os::OperatingSystem::Windows;
     assert!(
-        filtered_commands(&editor, os, command_registry())
+        filtered_commands(&editor, CommandPlatform::Desktop, os, command_registry())
             .contains(&SourceCommand::GenerateNetlist.key())
     );
     editor.query = "verification".to_owned();
     assert!(
-        filtered_commands(&editor, os, command_registry())
+        filtered_commands(&editor, CommandPlatform::Desktop, os, command_registry())
             .iter()
             .all(|command| {
                 editor_context(*command, command_registry()) == ShortcutEditorContext::Verification
@@ -146,6 +138,7 @@ fn ordered_same_frame_keydowns_produce_one_multi_stroke_sequence() {
             editor.draft.as_ref().unwrap(),
             ids::SAVE,
             ShortcutBindingSlot::Primary,
+            CommandPlatform::Desktop,
             egui::os::OperatingSystem::Windows,
             command_registry(),
         )
@@ -191,6 +184,7 @@ fn the_keys_of_copy_cut_and_paste_can_be_recorded() {
                 editor.draft.as_ref().unwrap(),
                 ids::SAVE,
                 ShortcutBindingSlot::Primary,
+                CommandPlatform::Desktop,
                 egui::os::OperatingSystem::Windows,
                 command_registry(),
             )
@@ -255,6 +249,116 @@ fn a_recorded_key_the_browser_keeps_leaves_the_browsers_key_as_it_was() {
         assert_eq!(label(CommandPlatform::Desktop), desktop);
         assert_eq!(label(CommandPlatform::Browser), "Ctrl+K", "{desktop:?}");
     }
+}
+
+/// On a Mac Control is recorded as the key it is, beside Command, and only
+/// there: the other platforms keep theirs, as they have no such key. A key
+/// macOS acts on itself is refused.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn control_is_recorded_on_a_mac_and_a_key_of_the_system_is_refused() {
+    let control = Modifiers::CTRL;
+    let command = Modifiers {
+        mac_cmd: true,
+        ..Modifiers::COMMAND
+    };
+    let record = |key, modifiers| {
+        let ctx = Context::default();
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mut editor = ShortcutEditorState::default();
+        editor.open(&ShortcutPreferences::default());
+        editor.recording = Some(ShortcutCaptureTarget {
+            command: ids::COMMAND_PALETTE,
+            slot: ShortcutBindingSlot::Primary,
+        });
+        let press = |key, modifiers| egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let _ = ctx.run_headless(
+            egui::RawInput {
+                events: vec![press(key, modifiers), press(Key::Enter, Modifiers::NONE)],
+                ..egui::RawInput::default()
+            },
+            |ctx| process_key_capture(ctx, &mut editor, command_registry()),
+        );
+        editor
+    };
+    let label = |editor: &ShortcutEditorState, platform| {
+        editor.draft.as_ref().unwrap().resolved_label(
+            &CommandRegistry,
+            ids::COMMAND_PALETTE,
+            platform,
+            egui::os::OperatingSystem::Mac,
+        )
+    };
+
+    let editor = record(Key::Y, control);
+    assert_eq!(label(&editor, CommandPlatform::Mac), "\u{2303}Y");
+    assert_eq!(label(&editor, CommandPlatform::MacBrowser), "\u{2303}Y");
+    assert_eq!(label(&editor, CommandPlatform::Desktop), "\u{2318}K");
+    let stored = serde_json::to_string(editor.draft.as_ref().unwrap()).unwrap();
+    let read: ShortcutPreferences = serde_json::from_str(&stored).unwrap();
+    assert_eq!(&read, editor.draft.as_ref().unwrap());
+
+    let editor = record(Key::Tab, command);
+    assert_eq!(
+        editor.error_summary.as_deref(),
+        Some("macOS keeps \u{2318}\u{21E5} for itself. Record another key.")
+    );
+    assert_eq!(label(&editor, CommandPlatform::Mac), "\u{2318}K");
+}
+
+/// A key recorded on one computer is another's too, except where it is
+/// another command's there: 1 with Control is free on Windows, and with
+/// Command it opens Project on a Mac. The editor shows each its own keys.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_key_recorded_on_windows_leaves_a_mac_the_one_it_has_where_the_new_one_is_taken() {
+    use egui::os::OperatingSystem::{Mac, Windows};
+    let ctx = Context::default();
+    ctx.set_os(Windows);
+    let mut editor = ShortcutEditorState::default();
+    editor.open(&ShortcutPreferences::default());
+    editor.recording = Some(ShortcutCaptureTarget {
+        command: ids::COMMAND_PALETTE,
+        slot: ShortcutBindingSlot::Primary,
+    });
+    let press = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: Some(key),
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let ctrl = Modifiers {
+        ctrl: true,
+        ..Modifiers::COMMAND
+    };
+    let _ = ctx.run_headless(
+        egui::RawInput {
+            events: vec![press(Key::Num1, ctrl), press(Key::Enter, Modifiers::NONE)],
+            ..egui::RawInput::default()
+        },
+        |ctx| process_key_capture(ctx, &mut editor, command_registry()),
+    );
+
+    let draft = editor.draft.as_ref().unwrap();
+    assert!(draft.audit(&CommandRegistry).is_valid());
+    let shown = |command, here, os| {
+        let slot = ShortcutBindingSlot::Primary;
+        binding_for_slot(draft, command, slot, here, os, command_registry()).unwrap_or_default()
+    };
+    let exit = crate::workbench::commands::vocabulary::ShellCommand::Exit.key();
+    let windows = |command| shown(command, CommandPlatform::Desktop, Windows);
+    let mac = |command| shown(command, CommandPlatform::Mac, Mac);
+    assert_eq!(windows(ids::COMMAND_PALETTE), "Ctrl+1");
+    assert_eq!(mac(ids::COMMAND_PALETTE), "\u{2318}K");
+    assert_eq!(windows(exit), "Alt+F4");
+    assert_eq!(mac(exit), "\u{2318}Q");
 }
 
 #[test]
@@ -322,6 +426,7 @@ fn valid_save_atomically_replaces_the_live_profile() {
             state.model.preferences.shortcuts(),
             ids::SAVE,
             ShortcutBindingSlot::Primary,
+            CommandPlatform::Desktop,
             egui::os::OperatingSystem::Windows,
             command_registry(),
         )

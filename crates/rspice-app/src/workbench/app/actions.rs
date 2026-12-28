@@ -166,6 +166,11 @@ impl RSpiceApp {
         if paste_was_requested(ctx) {
             snapshot.leave(Key::V);
         }
+        // A wire or an outline being drawn takes its last point back on
+        // Backspace, which is Delete's key on a Mac.
+        if canvas_focus && self.state.design.outline_in_progress(&self.state.model) {
+            snapshot.leave_bare(Key::Backspace);
+        }
         let injected_now =
             ctx.input(|input| std::time::Duration::from_secs_f64(input.time.max(0.0)));
         let profile = self.state.model.preferences.shortcuts().clone();

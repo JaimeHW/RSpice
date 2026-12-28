@@ -60,26 +60,80 @@ pub trait CommandCatalog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CommandPlatform {
+    /// The application on Windows or Linux.
     Desktop,
+    /// The application on a Mac.
+    Mac,
+    /// A browser anywhere but on a Mac.
     Browser,
+    /// A browser on a Mac, or on an iPad, whose keyboard is a Mac's.
+    MacBrowser,
     Tablet,
     Phone,
 }
 
 impl CommandPlatform {
-    pub const ALL: [Self; 4] = [Self::Desktop, Self::Browser, Self::Tablet, Self::Phone];
+    pub const ALL: [Self; 6] = [
+        Self::Desktop,
+        Self::Mac,
+        Self::Browser,
+        Self::MacBrowser,
+        Self::Tablet,
+        Self::Phone,
+    ];
+    /// Where RSpice is an application with windows of its own.
+    pub const DESKTOPS: &'static [Self] = &[Self::Desktop, Self::Mac];
+    /// Where RSpice runs in a host that keeps keys for itself.
+    pub const HOSTED: &'static [Self] =
+        &[Self::Browser, Self::MacBrowser, Self::Tablet, Self::Phone];
+    pub const DESKTOPS_AND_BROWSERS: &'static [Self] =
+        &[Self::Desktop, Self::Mac, Self::Browser, Self::MacBrowser];
+    pub const WINDOWS_AND_LINUX: &'static [Self] = &[Self::Desktop];
+    pub const MAC: &'static [Self] = &[Self::Mac];
+    pub const MAC_AND_ITS_BROWSER: &'static [Self] = &[Self::Mac, Self::MacBrowser];
+    pub const ALL_BUT_MACS: &'static [Self] =
+        &[Self::Desktop, Self::Browser, Self::Tablet, Self::Phone];
+    pub const ALL_BUT_MAC: &'static [Self] = &[
+        Self::Desktop,
+        Self::Browser,
+        Self::MacBrowser,
+        Self::Tablet,
+        Self::Phone,
+    ];
+    pub const ALL_BUT_MAC_BROWSER: &'static [Self] = &[
+        Self::Desktop,
+        Self::Mac,
+        Self::Browser,
+        Self::Tablet,
+        Self::Phone,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
             Self::Desktop => "Desktop",
+            Self::Mac => "Mac",
             Self::Browser => "Browser",
+            Self::MacBrowser => "Mac browser",
             Self::Tablet => "Tablet",
             Self::Phone => "Phone",
         }
     }
 
     pub const fn has_browser_reserved_primary(self) -> bool {
-        matches!(self, Self::Browser)
+        self.is_browser()
+    }
+
+    pub const fn is_browser(self) -> bool {
+        matches!(self, Self::Browser | Self::MacBrowser)
+    }
+
+    pub const fn is_desktop(self) -> bool {
+        matches!(self, Self::Desktop | Self::Mac)
+    }
+
+    /// Whether the keyboard has a Mac's Command, Option and Control.
+    pub const fn is_mac(self) -> bool {
+        matches!(self, Self::Mac | Self::MacBrowser)
     }
 }
 
@@ -162,6 +216,8 @@ pub enum ShortcutKind {
 pub struct ShortcutChord {
     pub key: Key,
     pub primary: bool,
+    /// A Mac's Control, which is a key beside Command there.
+    pub control: bool,
     pub alt: bool,
     pub shift: bool,
     pub label: &'static str,
@@ -172,10 +228,17 @@ impl ShortcutChord {
         Self {
             key,
             primary,
+            control: false,
             alt,
             shift,
             label,
         }
+    }
+
+    /// The chord with a Mac's Control held too.
+    pub const fn with_control(mut self) -> Self {
+        self.control = true;
+        self
     }
 }
 

@@ -23,14 +23,10 @@ pub enum HardcopyCommand {
 
 const NONE: &[ShortcutBinding] = &[];
 
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
+const DESKTOP: &[CommandPlatform] = CommandPlatform::DESKTOPS;
 /// The browser keeps Ctrl+P and Ctrl+Shift+P for itself, so a browser,
 /// tablet or phone profile takes the Alt chords instead.
-const HOST: &[CommandPlatform] = &[
-    CommandPlatform::Browser,
-    CommandPlatform::Tablet,
-    CommandPlatform::Phone,
-];
+const HOST: &[CommandPlatform] = CommandPlatform::HOSTED;
 
 const fn binding(
     kind: ShortcutKind,

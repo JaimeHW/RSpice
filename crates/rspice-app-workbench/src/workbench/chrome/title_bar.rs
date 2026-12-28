@@ -21,7 +21,6 @@ pub mod menu_entries;
 mod menu_row;
 use application_menus::{
     ALL_MENUS, ApplicationMenu, configure_menu_popup, file_menu_shows_exit, menu_popup_max_height,
-    shortcut_for_occurrence,
 };
 pub use application_menus::{
     context_menu_below, context_menu_over, context_menu_under_row, source_editor_context_menu_over,

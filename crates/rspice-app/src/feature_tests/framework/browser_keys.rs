@@ -159,6 +159,60 @@ fn a_press_that_writes_text_is_left_to_the_text() {
     assert!(!keys.takes(&composing));
 }
 
+/// On a Mac a browser reports Option and a character without AltGraph. In a
+/// field the character is the text's; Command or Control with it is a chord.
+/// Command and Control are told apart.
+#[test]
+fn option_and_a_character_is_left_to_the_text_on_a_mac() {
+    let keys = BoundKeys::of(
+        &ShortcutPreferences::default(),
+        &CommandRegistry,
+        CommandPlatform::MacBrowser,
+        false,
+    );
+    let option = Modifiers::ALT;
+    let command = Modifiers {
+        mac_cmd: true,
+        ..Modifiers::COMMAND
+    };
+    let in_text = |press| PagePress {
+        in_text: true,
+        ..press
+    };
+    // # is Option+3 on a British keyboard, and Option+3 opens Simulate.
+    let hash = press("#", "Digit3", option);
+    assert!(keys.takes(&hash));
+    assert!(!keys.takes(&in_text(hash)));
+    let dead = press("Dead", "Digit4", option);
+    assert!(!keys.takes(&in_text(dead)));
+    for full_screen in [
+        press("f", "KeyF", command | option),
+        press("\u{192}", "KeyF", command | option),
+    ] {
+        assert!(keys.takes(&full_screen));
+        assert!(keys.takes(&in_text(full_screen)));
+    }
+    let palette = press("k", "KeyK", command);
+    assert!(keys.takes(&palette));
+    assert!(keys.takes(&in_text(palette)));
+    // Control+K ends a line in a Mac's text; it is not Command+K.
+    assert!(!keys.takes(&press("k", "KeyK", CTRL)));
+    // The browser's own: its tabs, quitting it and hiding it.
+    for (key, code, modifiers) in [
+        ("t", "KeyT", command),
+        ("w", "KeyW", command),
+        ("q", "KeyQ", command),
+        ("h", "KeyH", command),
+        ("{", "BracketLeft", command | Modifiers::SHIFT),
+        ("Tab", "Tab", CTRL),
+        ("c", "KeyC", command),
+        ("v", "KeyV", command),
+    ] {
+        let press = press(key, code, modifiers);
+        assert!(!keys.takes(&press), "{press:?}");
+    }
+}
+
 /// The browser answers these with the clipboard, which it does not do for a
 /// press the page takes, whatever they are bound to.
 #[test]

@@ -747,8 +747,8 @@ fn the_source_editors_keys_clash_with_no_other_command() {
             for mine in editor.bindings {
                 for theirs in other.bindings {
                     let (a, b) = (mine.chord, theirs.chord);
-                    let same_chord =
-                        (a.key, a.primary, a.alt, a.shift) == (b.key, b.primary, b.alt, b.shift);
+                    let same_chord = (a.key, a.primary, a.control, a.alt, a.shift)
+                        == (b.key, b.primary, b.control, b.alt, b.shift);
                     let shared_platform = mine
                         .platforms
                         .iter()

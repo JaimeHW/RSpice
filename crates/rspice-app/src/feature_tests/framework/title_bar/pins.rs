@@ -20,12 +20,13 @@ pub(super) fn menu_pin_on(
     app: &RSpiceApp,
     os: egui::os::OperatingSystem,
 ) -> Vec<String> {
-    menu_pin_for(
-        entries,
-        app,
-        rspice_app_state::state::command_catalog::CommandPlatform::Desktop,
-        os,
-    )
+    use rspice_app_state::state::command_catalog::CommandPlatform;
+    let platform = if os.is_mac() {
+        CommandPlatform::Mac
+    } else {
+        CommandPlatform::Desktop
+    };
+    menu_pin_for(entries, app, platform, os)
 }
 
 /// `entries` as rows read on `platform` and `os`.

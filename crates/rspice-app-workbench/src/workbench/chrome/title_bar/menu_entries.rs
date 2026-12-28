@@ -42,14 +42,11 @@ pub enum MenuAction {
     OpenRecent(crate::services::recent_files::RecentFile),
 }
 
-/// A command's row as written down: which command, under what label, with
-/// which key.
+/// A command's row as written down: which command, under what label.
 #[derive(Clone, Copy)]
 pub struct MenuCommand {
     pub command: CommandKey,
     label: MenuLabel,
-    /// `None` shows the command's own key; `Some(key)` shows `key`.
-    shortcut: Option<&'static str>,
     /// The row is one of a group of which exactly one is on.
     radio: bool,
     /// The row is left out, rather than greyed, while it cannot run.
@@ -175,7 +172,6 @@ impl MenuEntry {
         Self::Command(MenuCommand {
             command: key,
             label: MenuLabel::Command,
-            shortcut: None,
             radio: false,
             offered_only: false,
             access: None,
@@ -187,7 +183,6 @@ impl MenuEntry {
         Self::Command(MenuCommand {
             command: key,
             label: MenuLabel::Fixed(label),
-            shortcut: None,
             radio: false,
             offered_only: false,
             access: None,
@@ -200,7 +195,6 @@ impl MenuEntry {
         Self::Command(MenuCommand {
             command: key,
             label: MenuLabel::Fixed(label),
-            shortcut: None,
             radio: false,
             offered_only: true,
             access: None,
@@ -213,25 +207,10 @@ impl MenuEntry {
         Self::Command(MenuCommand {
             command: key,
             label: MenuLabel::Fixed(label),
-            shortcut: None,
             radio: true,
             offered_only: false,
             access: None,
         })
-    }
-
-    /// The row with `label` at its right edge in place of its command's own
-    /// key: a key the platform answers itself, such as macOS's ⌘Q.
-    pub const fn shows_key(self, label: &'static str) -> Self {
-        match self {
-            Self::Command(mut command) => {
-                command.shortcut = Some(label);
-                Self::Command(command)
-            }
-            Self::Submenu { .. } | Self::Separator | Self::Only(..) | Self::RecentFiles(_) => {
-                panic!("only a command's row shows a key")
-            }
-        }
     }
 
     /// A row that opens `entries` as a menu of their own beside it.
@@ -463,7 +442,7 @@ fn push_menu_rows(
                     MenuLabel::Command => app.menu_label(item.command),
                     MenuLabel::Fixed(label) => label.into(),
                 },
-                shortcut: shortcut_for_occurrence(app, platform, os, item.command, item.shortcut),
+                shortcut: app.shortcut_label(item.command, platform, os),
                 availability: match app.availability(item.command) {
                     CommandAvailability::Disabled(_) if item.offered_only => {
                         CommandAvailability::Hidden

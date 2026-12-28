@@ -21,7 +21,7 @@ use rspice_app_state::state::VerificationPage;
 use rspice_app_state::state::command_catalog::CommandKey;
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::chrome::title_bar::application_menus::{
-    ALL_MENUS, ApplicationMenu, file_menu_shows_exit, shortcut_for_occurrence,
+    ALL_MENUS, ApplicationMenu, file_menu_shows_exit,
 };
 use rspice_app_workbench::workbench::chrome::title_bar::menu_entries::{MenuEntry, menu_rows};
 use rspice_app_workbench::workbench::chrome::title_bar::*;
@@ -358,41 +358,14 @@ fn f10_then_enter_opens_the_focused_application_menu() {
 }
 
 #[test]
-fn occurrence_specific_shortcuts_can_be_suppressed_or_overridden() {
-    let app = RSpiceApp::test_instance();
-    assert_eq!(
-        shortcut_for_occurrence(
-            &app,
-            rspice_app_state::state::command_catalog::CommandPlatform::Desktop,
-            egui::os::OperatingSystem::Windows,
-            ShellCommand::KeyboardShortcuts.key(),
-            Some("")
-        ),
-        ""
-    );
-    assert_eq!(
-        shortcut_for_occurrence(
-            &app,
-            rspice_app_state::state::command_catalog::CommandPlatform::Desktop,
-            egui::os::OperatingSystem::Windows,
-            ShellCommand::KeyboardShortcuts.key(),
-            Some("Ctrl+Alt+R")
-        ),
-        "Ctrl+Alt+R"
-    );
-    assert_eq!(
-        DesignCommand::DescendHierarchy.declared_spec().label,
-        "Descend with options…"
-    );
-}
-
-#[test]
 fn exit_is_a_desktop_lifecycle_action_not_a_browser_menu_item() {
     use rspice_app_state::state::command_catalog::CommandPlatform;
 
     assert!(file_menu_shows_exit(CommandPlatform::Desktop));
+    assert!(file_menu_shows_exit(CommandPlatform::Mac));
     for platform in [
         CommandPlatform::Browser,
+        CommandPlatform::MacBrowser,
         CommandPlatform::Tablet,
         CommandPlatform::Phone,
     ] {
@@ -416,35 +389,32 @@ fn menu_shortcuts_are_projected_from_the_typed_registry() {
             .find(|binding| binding.supports(platform))
             .map_or("", |binding| binding.chord.label);
         assert_eq!(
-            shortcut_for_occurrence(
+            Host::shortcut_label(
                 &app,
-                platform,
-                egui::os::OperatingSystem::Windows,
                 command.key,
-                None
+                platform,
+                egui::os::OperatingSystem::Windows
             ),
             declared
         );
     }
     for command in [ShellCommand::ToggleFullScreen, ShellCommand::ToggleConsole] {
         assert_eq!(
-            shortcut_for_occurrence(
+            Host::shortcut_label(
                 &app,
-                platform,
-                egui::os::OperatingSystem::Windows,
                 command.key(),
-                None
+                platform,
+                egui::os::OperatingSystem::Windows
             ),
             command.default_shortcut_label(platform)
         );
     }
     assert_eq!(
-        shortcut_for_occurrence(
+        Host::shortcut_label(
             &app,
-            platform,
-            egui::os::OperatingSystem::Windows,
             ShellCommand::KeyboardShortcuts.key(),
-            None
+            platform,
+            egui::os::OperatingSystem::Windows
         ),
         ""
     );

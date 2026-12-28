@@ -7,6 +7,7 @@
 pub use super::*;
 use std::sync::Arc;
 
+use crate::state::command_catalog::CommandPlatform;
 use crate::state::shortcuts::ShortcutStroke;
 use crate::state::{CellViewRef, LibraryManager, ViewType};
 use crate::ui::accessibility::{counted, grouped};
@@ -428,7 +429,7 @@ fn hand_on_undo(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
                 [stroke] => Some(*stroke),
                 _ => None,
             })
-            .any(|stroke| consume_stroke(ctx, stroke))
+            .any(|stroke| consume_stroke(ctx, stroke, platform))
     });
     if let Some(command) = pressed {
         cx.execute(command);
@@ -436,24 +437,14 @@ fn hand_on_undo(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
 }
 
 /// Take a press of `stroke` from this frame's input, its modifiers exact.
-fn consume_stroke(ctx: &Context, stroke: ShortcutStroke) -> bool {
-    let mut modifiers = egui::Modifiers::NONE;
-    if stroke.primary() {
-        modifiers |= egui::Modifiers::COMMAND;
-    }
-    if stroke.alt() {
-        modifiers |= egui::Modifiers::ALT;
-    }
-    if stroke.shift() {
-        modifiers |= egui::Modifiers::SHIFT;
-    }
+fn consume_stroke(ctx: &Context, stroke: ShortcutStroke, platform: CommandPlatform) -> bool {
     ctx.input_mut(|input| {
         let before = input.events.len();
         input.events.retain(|event| {
             !matches!(
                 event,
-                egui::Event::Key { key, pressed: true, modifiers: pressed, .. }
-                    if *key == stroke.key() && pressed.matches_exact(modifiers)
+                egui::Event::Key { key, pressed: true, modifiers, .. }
+                    if ShortcutStroke::of_press(*key, *modifiers, platform) == Some(stroke)
             )
         });
         input.events.len() != before

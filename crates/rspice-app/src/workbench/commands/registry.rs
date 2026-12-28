@@ -17,12 +17,10 @@ use rspice_app_workbench::workbench::framework::command_registry::CommandAvailab
 use rspice_app_workbench::workbench::framework::feature::held_back;
 
 const ALL: &[CommandPlatform] = &CommandPlatform::ALL;
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
-const HOST: &[CommandPlatform] = &[
-    CommandPlatform::Browser,
-    CommandPlatform::Tablet,
-    CommandPlatform::Phone,
-];
+const DESKTOP: &[CommandPlatform] = CommandPlatform::DESKTOPS;
+const HOST: &[CommandPlatform] = CommandPlatform::HOSTED;
+const WINDOWS_AND_LINUX: &[CommandPlatform] = CommandPlatform::WINDOWS_AND_LINUX;
+const MAC: &[CommandPlatform] = CommandPlatform::MAC;
 
 const fn primary(chord: ShortcutChord, platforms: &'static [CommandPlatform]) -> ShortcutBinding {
     ShortcutBinding {
@@ -58,10 +56,16 @@ const CLOSE_DOCUMENT: &[ShortcutBinding] = &[
         HOST,
     ),
 ];
-const EXIT: &[ShortcutBinding] = &[primary(
-    chord(Key::F4, false, true, false, "Alt+F4"),
-    DESKTOP,
-)];
+const EXIT: &[ShortcutBinding] = &[
+    primary(
+        chord(Key::F4, false, true, false, "Alt+F4"),
+        WINDOWS_AND_LINUX,
+    ),
+    primary(chord(Key::Q, true, false, false, "\u{2318}Q"), MAC),
+];
+// macOS leaves these two to the application, which has them in its menus.
+const MINIMIZE_WINDOW: &[ShortcutBinding] =
+    &[primary(chord(Key::M, true, false, false, "\u{2318}M"), MAC)];
 const COMMAND_PALETTE: &[ShortcutBinding] =
     &[primary(chord(Key::K, true, false, false, "Ctrl+K"), ALL)];
 // Virtuoso and ADS both repeat the last command on a bare key; `.` was
@@ -75,7 +79,14 @@ const REPEAT_LAST_COMMAND: &[ShortcutBinding] =
 // These commands therefore ship with no default chord; the shortcut editor
 // can assign one, and the Results menu is the discoverable way in.
 const FULL_SCREEN: &[ShortcutBinding] = &[
-    primary(chord(Key::F11, false, false, false, "F11"), DESKTOP),
+    primary(
+        chord(Key::F11, false, false, false, "F11"),
+        WINDOWS_AND_LINUX,
+    ),
+    primary(
+        chord(Key::F, true, false, false, "\u{2303}\u{2318}F").with_control(),
+        MAC,
+    ),
     alternate(chord(Key::F, true, true, false, "Ctrl+Alt+F"), HOST),
 ];
 const TOGGLE_NAVIGATOR: &[ShortcutBinding] =
@@ -89,7 +100,12 @@ const TOGGLE_CONSOLE: &[ShortcutBinding] = &[
 const PREVIOUS_DOCUMENT: &[ShortcutBinding] = &[
     primary(
         chord(Key::Tab, true, false, true, "Ctrl+Shift+Tab"),
-        DESKTOP,
+        WINDOWS_AND_LINUX,
+    ),
+    // Command+Tab changes the application, so a Mac's tabs are on Control.
+    primary(
+        chord(Key::Tab, false, false, true, "\u{2303}\u{21E7}\u{21E5}").with_control(),
+        MAC,
     ),
     alternate(
         chord(Key::PageUp, true, true, false, "Ctrl+Alt+Page Up"),
@@ -97,7 +113,14 @@ const PREVIOUS_DOCUMENT: &[ShortcutBinding] = &[
     ),
 ];
 const NEXT_DOCUMENT: &[ShortcutBinding] = &[
-    primary(chord(Key::Tab, true, false, false, "Ctrl+Tab"), DESKTOP),
+    primary(
+        chord(Key::Tab, true, false, false, "Ctrl+Tab"),
+        WINDOWS_AND_LINUX,
+    ),
+    primary(
+        chord(Key::Tab, false, false, false, "\u{2303}\u{21E5}").with_control(),
+        MAC,
+    ),
     alternate(
         chord(Key::PageDown, true, true, false, "Ctrl+Alt+Page Down"),
         HOST,
@@ -111,17 +134,27 @@ const NEW_APPLICATION_WINDOW: &[ShortcutBinding] = &[primary(
     DESKTOP,
 )];
 const HELP_CENTER: &[ShortcutBinding] = &[primary(chord(Key::F1, false, false, false, "F1"), ALL)];
-/// Each workspace's chord, by its place on the rail: Alt+1 for the first,
+/// A workspace's chords: Alt and its digit, and Command and its digit on a
+/// Mac, where Option and a digit write a character. A Mac's browsers change
+/// their tab on Command and a digit.
+macro_rules! workspace_chords {
+    ($($key:ident $digit:literal),*) => {
+        [$(&[
+            primary(
+                chord(Key::$key, false, true, false, concat!("Alt+", $digit)),
+                CommandPlatform::ALL_BUT_MAC,
+            ),
+            primary(
+                chord(Key::$key, true, false, false, concat!("\u{2318}", $digit)),
+                MAC,
+            ),
+        ]),*]
+    };
+}
+/// Each workspace's chords, by its place on the rail: Alt+1 for the first,
 /// down to Alt+8 for the last. A workspace's key is where the reader sees it.
-const WORKSPACE_CHORDS: [&[ShortcutBinding]; Workspace::ALL.len()] = [
-    &[primary(chord(Key::Num1, false, true, false, "Alt+1"), ALL)],
-    &[primary(chord(Key::Num2, false, true, false, "Alt+2"), ALL)],
-    &[primary(chord(Key::Num3, false, true, false, "Alt+3"), ALL)],
-    &[primary(chord(Key::Num4, false, true, false, "Alt+4"), ALL)],
-    &[primary(chord(Key::Num5, false, true, false, "Alt+5"), ALL)],
-    &[primary(chord(Key::Num6, false, true, false, "Alt+6"), ALL)],
-    &[primary(chord(Key::Num7, false, true, false, "Alt+7"), ALL)],
-    &[primary(chord(Key::Num8, false, true, false, "Alt+8"), ALL)],
+const WORKSPACE_CHORDS: [&[ShortcutBinding]; Workspace::ALL.len()] = workspace_chords![
+    Num1 "1", Num2 "2", Num3 "3", Num4 "4", Num5 "5", Num6 "6", Num7 "7", Num8 "8"
 ];
 
 impl ShellCommand {
@@ -206,6 +239,7 @@ impl ShellCommand {
             Self::OpenWorkspace(workspace) => WORKSPACE_CHORDS[workspace.rail_index()],
             Self::CloseActiveDocument => CLOSE_DOCUMENT,
             Self::Exit => EXIT,
+            Self::MinimizeWindow => MINIMIZE_WINDOW,
             Self::RepeatLastCommand => REPEAT_LAST_COMMAND,
             Self::ToggleFullScreen => FULL_SCREEN,
             Self::ToggleNavigator => TOGGLE_NAVIGATOR,
@@ -360,19 +394,30 @@ mod tests {
     }
 
     /// A workspace's chord is its place on the rail, Alt+1 for the first
-    /// down to Alt+8 for the last, and no other command binds it.
+    /// down to Alt+8 for the last and Command and the digit on a Mac, and no
+    /// other command binds it.
     #[test]
     fn each_workspace_chord_is_its_place_on_the_rail() {
         for platform in CommandPlatform::ALL {
+            let modifier = if platform == CommandPlatform::Mac {
+                "\u{2318}"
+            } else {
+                "Alt+"
+            };
             for (index, workspace) in Workspace::ALL.into_iter().enumerate() {
                 let command = ShellCommand::OpenWorkspace(workspace);
                 assert_eq!(
                     command.default_shortcut_label(platform),
-                    format!("Alt+{}", index + 1),
+                    format!("{modifier}{}", index + 1),
                     "{workspace:?} on {platform:?}"
                 );
+                let binding = command
+                    .shortcut_bindings()
+                    .iter()
+                    .find(|binding| binding.supports(platform))
+                    .expect("a workspace has a key everywhere");
                 assert_eq!(
-                    binding_owners(command.shortcut_bindings()[0].chord, platform),
+                    binding_owners(binding.chord, platform),
                     vec![command],
                     "{workspace:?} on {platform:?}"
                 );
@@ -390,9 +435,14 @@ mod tests {
             ShellCommand::Exit.default_shortcut_label(CommandPlatform::Desktop),
             "Alt+F4"
         );
+        assert_eq!(
+            ShellCommand::Exit.default_shortcut_label(CommandPlatform::Mac),
+            "\u{2318}Q"
+        );
 
         for platform in [
             CommandPlatform::Browser,
+            CommandPlatform::MacBrowser,
             CommandPlatform::Tablet,
             CommandPlatform::Phone,
         ] {

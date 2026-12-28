@@ -9,7 +9,6 @@
 use super::*;
 use crate::state::command_catalog::CommandCatalog;
 use crate::workbench::framework::command_registry::Registry;
-use rspice_app_workbench::workbench::app_state::session::shortcuts::runtime_command_platform;
 
 pub(super) fn key_capture_control(
     ui: &mut Ui,
@@ -125,7 +124,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
     let Some(target) = editor.recording else {
         return;
     };
-    let platform = runtime_command_platform(ctx);
+    let here = runtime_command_platform(ctx);
     let events = ctx.input(|input| {
         input
             .events
@@ -147,20 +146,20 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
         }
         let no_modifiers = modifiers_are_empty(modifiers);
         if key == Key::Enter && no_modifiers && !editor.capture_strokes.is_empty() {
-            finish_capture(editor, target, platform, registry);
+            finish_capture(editor, target, here, ctx.os(), registry);
             return;
         }
         if key == Key::Backspace && no_modifiers && editor.capture_strokes.is_empty() {
-            clear_capture(editor, target, platform, registry);
+            clear_capture(editor, target, here, registry);
             return;
         }
-        let Some(stroke) = ShortcutStroke::of_press(key, modifiers) else {
+        let Some(stroke) = ShortcutStroke::of_press(key, modifiers, here) else {
             continue;
         };
         editor.capture_strokes.push(stroke);
         editor.capture_last_input_at = Some(ctx.input(|input| input.time));
         if editor.capture_strokes.len() == MAX_SHORTCUT_SEQUENCE_STROKES {
-            finish_capture(editor, target, platform, registry);
+            finish_capture(editor, target, here, ctx.os(), registry);
             return;
         }
     }
@@ -179,7 +178,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
     if let (Some(timeout), Some(last)) = (timeout, editor.capture_last_input_at) {
         let now = ctx.input(|input| input.time);
         if !editor.capture_strokes.is_empty() && now - last >= timeout {
-            finish_capture(editor, target, platform, registry);
+            finish_capture(editor, target, here, ctx.os(), registry);
         } else {
             ctx.request_repaint_after(Duration::from_secs_f64((timeout - (now - last)).max(0.01)));
         }
@@ -189,7 +188,8 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
 pub(super) fn finish_capture(
     editor: &mut ShortcutEditorState,
     target: ShortcutCaptureTarget,
-    platform: CommandPlatform,
+    here: CommandPlatform,
+    operating_system: egui::os::OperatingSystem,
     registry: &Registry,
 ) {
     let strokes = std::mem::take(&mut editor.capture_strokes);
@@ -197,22 +197,21 @@ pub(super) fn finish_capture(
         cancel_capture(editor);
         return;
     };
-    if !sequence.reaches(platform) {
+    if !sequence.reaches(here) {
         cancel_capture(editor);
+        let keeper = if here.is_browser() {
+            "The browser"
+        } else {
+            "macOS"
+        };
         editor.error_summary = Some(format!(
-            "The browser keeps {sequence} for itself. Record another key."
+            "{keeper} keeps {} for itself. Record another key.",
+            sequence.display_label_for(operating_system)
         ));
         return;
     }
-    // Where the key never reaches RSpice, the one bound there stays.
-    let mut platforms = binding_platforms(
-        editor.draft.as_ref().expect("editor draft"),
-        target.command,
-        target.slot,
-        platform,
-        registry,
-    );
-    platforms.retain(|platform| sequence.reaches(*platform));
+    let draft = editor.draft.as_ref().expect("editor draft");
+    let platforms = platforms_to_record(draft, target, &sequence, here, registry);
     match editor.draft.as_mut().expect("editor draft").set_binding(
         registry,
         target.command,
@@ -273,10 +272,46 @@ pub(super) fn modifiers_are_empty(modifiers: Modifiers) -> bool {
         && !modifiers.command
 }
 
+/// Where a reader on `here` who records `sequence` for `target` binds it.
+/// Another platform keeps the key it has where it is never given the new one,
+/// and where the new one is another command's there and not here.
+fn platforms_to_record(
+    profile: &ShortcutPreferences,
+    target: ShortcutCaptureTarget,
+    sequence: &ShortcutSequence,
+    here: CommandPlatform,
+    registry: &Registry,
+) -> Vec<CommandPlatform> {
+    let ShortcutCaptureTarget { command, slot } = target;
+    let before = blocking_issue_count(&profile.audit(registry));
+    let collides = |platform| {
+        let mut bound = profile.clone();
+        bound
+            .set_binding(
+                registry,
+                command,
+                slot,
+                vec![platform],
+                Some(sequence.clone()),
+            )
+            .is_ok()
+            && blocking_issue_count(&bound.audit(registry)) > before
+    };
+    let mut platforms = binding_platforms(profile, command, slot, here, registry);
+    platforms.retain(|platform| sequence.reaches(*platform));
+    if platforms.contains(&here) && !collides(here) {
+        platforms.retain(|platform| *platform == here || !collides(*platform));
+    }
+    if platforms.is_empty() {
+        platforms.push(here);
+    }
+    platforms
+}
+
 /// The platforms whose key a reader on `here` changes in `slot`: `here` and
 /// those that share its binding. Where the slot has no key here, those it has
 /// none on; but on a desktop the alternate of a key the browser keeps is the
-/// browser's, and stays so.
+/// browser's, and stays so unless the desktop ships one of its own.
 pub fn binding_platforms(
     profile: &ShortcutPreferences,
     command: CommandKey,
@@ -284,25 +319,34 @@ pub fn binding_platforms(
     here: CommandPlatform,
     registry: &Registry,
 ) -> Vec<CommandPlatform> {
-    let mut bindings = profile.resolved_bindings(registry, command);
-    bindings.retain(|binding| binding.slot() == slot);
+    let bound_in = |profile: &ShortcutPreferences| {
+        let mut bindings = profile.resolved_bindings(registry, command);
+        bindings.retain(|binding| binding.slot() == slot);
+        bindings
+    };
+    let bindings = bound_in(profile);
     if let Some(binding) = bindings.iter().find(|binding| binding.supports(here)) {
         return binding.platforms().to_vec();
     }
     let reserved = registry.primary_is_reserved_on(command, CommandPlatform::Browser);
     let mut platforms = match slot {
-        ShortcutBindingSlot::Primary if reserved => vec![CommandPlatform::Desktop],
-        ShortcutBindingSlot::Alternate if reserved => vec![
-            CommandPlatform::Browser,
-            CommandPlatform::Tablet,
-            CommandPlatform::Phone,
-        ],
+        ShortcutBindingSlot::Primary if reserved => CommandPlatform::DESKTOPS.to_vec(),
+        ShortcutBindingSlot::Alternate if reserved => CommandPlatform::HOSTED.to_vec(),
         ShortcutBindingSlot::Primary | ShortcutBindingSlot::Alternate => {
             CommandPlatform::ALL.to_vec()
         }
     };
+    let ships_here = bound_in(&ShortcutPreferences::default())
+        .iter()
+        .any(|binding| binding.supports(here));
+    if ships_here && !platforms.contains(&here) {
+        platforms.push(here);
+    }
     if !platforms.contains(&here)
-        && let Some(binding) = bindings.first()
+        && let Some(binding) = bindings.iter().find(|binding| {
+            let mut platforms = binding.platforms().iter();
+            platforms.any(|platform| is_shown(here, *platform))
+        })
     {
         return binding.platforms().to_vec();
     }

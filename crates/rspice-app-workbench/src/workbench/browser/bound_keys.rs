@@ -66,14 +66,23 @@ impl BoundKeys {
     /// clipboard.
     #[must_use]
     pub fn takes(&self, press: &PagePress<'_>) -> bool {
-        let character = press.key.chars().count() == 1;
-        if press.composing || (press.alt_graph && character && !press.modifiers.mac_cmd) {
+        let mac = self.platform.is_mac();
+        // A dead key writes the accent of the character after it.
+        let character = press.key.chars().count() == 1 || press.key == "Dead";
+        // The third character of a key: held with AltGr, which is reported as
+        // Control and Alt, and on a Mac with Option.
+        let third = if mac {
+            press.modifiers.alt && !press.modifiers.ctrl && !press.modifiers.mac_cmd
+        } else {
+            press.alt_graph
+        };
+        if press.composing || (character && third && (press.in_text || !mac)) {
             return false;
         }
         // The key eframe reads from the press.
         let Some(stroke) = Key::from_name(press.key)
             .or_else(|| Key::from_name(press.code))
-            .and_then(|key| ShortcutStroke::of_press(key, press.modifiers))
+            .and_then(|key| ShortcutStroke::of_press(key, press.modifiers, self.platform))
         else {
             return false;
         };
@@ -89,6 +98,7 @@ impl BoundKeys {
 fn is_clipboard_key(stroke: ShortcutStroke) -> bool {
     let (primary, shift) = (stroke.primary(), stroke.shift());
     !stroke.alt()
+        && !stroke.control()
         && match stroke.key() {
             Key::C | Key::X => primary && !shift,
             Key::V => primary,
@@ -101,7 +111,10 @@ fn is_clipboard_key(stroke: ShortcutStroke) -> bool {
 /// Whether `stroke` writes, erases or moves in the text that has the
 /// keyboard.
 fn edits_text(stroke: ShortcutStroke) -> bool {
-    !stroke.primary() && !stroke.alt() && !(Key::F1..=Key::F35).contains(&stroke.key())
+    !stroke.primary()
+        && !stroke.control()
+        && !stroke.alt()
+        && !(Key::F1..=Key::F35).contains(&stroke.key())
 }
 
 #[cfg(target_arch = "wasm32")]

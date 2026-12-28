@@ -22,6 +22,7 @@ use crate::ui::widgets::{
 };
 use crate::workbench::app::dialogs::review_primitives::problem_note;
 use crate::workbench::framework::command_registry::Registry;
+use rspice_app_workbench::workbench::app_state::session::shortcuts::runtime_command_platform;
 
 use super::preferences_shell::{
     control_width, preference_row, searchable_row, section_heading, value_column,
@@ -444,8 +445,14 @@ pub fn render_editor(ctx: &Context, state: &mut PreferencesDialogs<'_>) {
 fn render_editor_body(ui: &mut Ui, editor: &mut ShortcutEditorState, registry: &Registry) {
     editor_toolbar(ui, editor, registry);
 
-    let audit = editor.draft.as_ref().expect("editor draft").audit(registry);
-    let commands = filtered_commands(editor, ui.ctx().os(), registry);
+    let here = runtime_command_platform(ui.ctx());
+    let audit = editor
+        .draft
+        .as_ref()
+        .expect("editor draft")
+        .audit(registry)
+        .shown_on(|platform| is_shown(here, platform));
+    let commands = filtered_commands(editor, here, ui.ctx().os(), registry);
     if commands.is_empty() {
         let t = Tokens::get(ui.ctx());
         egui::Frame::NONE
@@ -569,6 +576,7 @@ fn editor_table(
     commands: &[CommandKey],
     registry: &Registry,
 ) {
+    let here = runtime_command_platform(ui.ctx());
     let viewport_width = ui.available_width().max(1.0);
     let narrow = viewport_width <= ENGINEERING_TABLE_BREAKPOINT;
     let table_width = if narrow {
@@ -653,6 +661,7 @@ fn editor_table(
                                     &platform_summary(
                                         editor.draft.as_ref().expect("editor draft"),
                                         command,
+                                        here,
                                         registry,
                                     ),
                                     false,
@@ -780,6 +789,7 @@ fn capture_button(
         editor.draft.as_ref().expect("editor draft"),
         command,
         slot,
+        runtime_command_platform(ui.ctx()),
         ui.ctx().os(),
         registry,
     );
@@ -868,8 +878,16 @@ fn synchronize_editor_validation(editor: &mut ShortcutEditorState, registry: &Re
 /// bindings the editor edits.
 pub(crate) const COMMAND_REFERENCE: CommandKey = CommandKey::new("command-reference");
 
+/// Whether a reader on `here` is shown the keys bound on `platform`: a
+/// Mac's keyboard has keys of its own, so its keys are shown on one and the
+/// other platforms' elsewhere.
+fn is_shown(here: CommandPlatform, platform: CommandPlatform) -> bool {
+    platform.is_mac() == here.is_mac()
+}
+
 pub fn filtered_commands(
     editor: &ShortcutEditorState,
+    here: CommandPlatform,
     operating_system: egui::os::OperatingSystem,
     registry: &Registry,
 ) -> Vec<CommandKey> {
@@ -890,6 +908,12 @@ pub fn filtered_commands(
                 .expect("editor draft")
                 .resolved_bindings(registry, *command)
                 .into_iter()
+                .filter(|binding| {
+                    binding
+                        .platforms()
+                        .iter()
+                        .any(|platform| is_shown(here, *platform))
+                })
                 .map(|binding| binding.sequence().display_label_for(operating_system))
                 .collect::<Vec<_>>()
                 .join(" ");
@@ -941,39 +965,60 @@ fn context_matches(
     filter == ShortcutEditorContext::All || editor_context(command, registry) == filter
 }
 
+/// The key in `slot` a reader on `here` presses, or, where the slot has none
+/// there, those of the other platforms it is shown the keys of.
 pub fn binding_for_slot(
     profile: &ShortcutPreferences,
     command: CommandKey,
     slot: ShortcutBindingSlot,
+    here: CommandPlatform,
     operating_system: egui::os::OperatingSystem,
     registry: &Registry,
 ) -> Option<String> {
-    let bindings = profile
-        .resolved_bindings(registry, command)
-        .into_iter()
-        .filter(|binding| binding.slot() == slot)
+    let mut bindings = profile.resolved_bindings(registry, command);
+    bindings.retain(|binding| {
+        let mut platforms = binding.platforms().iter();
+        binding.slot() == slot && platforms.any(|platform| is_shown(here, *platform))
+    });
+    if bindings.iter().any(|binding| binding.supports(here)) {
+        bindings.retain(|binding| binding.supports(here));
+    }
+    let mut labels = bindings
+        .iter()
         .map(|binding| binding.sequence().display_label_for(operating_system))
         .collect::<Vec<_>>();
-    (!bindings.is_empty()).then(|| bindings.join(" / "))
+    labels.dedup();
+    (!labels.is_empty()).then(|| labels.join(" / "))
 }
 
 fn platform_summary(
     profile: &ShortcutPreferences,
     command: CommandKey,
+    here: CommandPlatform,
     registry: &Registry,
 ) -> String {
     let mut platforms = profile
         .resolved_bindings(registry, command)
         .into_iter()
         .flat_map(|binding| binding.platforms().to_vec())
+        .filter(|platform| is_shown(here, *platform))
         .collect::<Vec<_>>();
     platforms.sort_unstable();
     platforms.dedup();
-    if platforms == CommandPlatform::ALL {
+    if CommandPlatform::ALL
+        .into_iter()
+        .filter(|platform| is_shown(here, *platform))
+        .eq(platforms.iter().copied())
+    {
         return "all".to_owned();
     }
     platforms
         .into_iter()
+        .map(|platform| match platform {
+            CommandPlatform::Mac => CommandPlatform::Desktop,
+            CommandPlatform::MacBrowser => CommandPlatform::Browser,
+            platform => platform,
+        })
         .map(|platform| platform.label().to_lowercase())
         .collect::<Vec<_>>()
         .join(" / ")

@@ -336,13 +336,9 @@ pub enum SourceDocumentRequest {
 }
 
 const ALL: &[CommandPlatform] = &CommandPlatform::ALL;
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
-const DESKTOP_BROWSER: &[CommandPlatform] = &[CommandPlatform::Desktop, CommandPlatform::Browser];
-const HOST: &[CommandPlatform] = &[
-    CommandPlatform::Browser,
-    CommandPlatform::Tablet,
-    CommandPlatform::Phone,
-];
+const DESKTOP: &[CommandPlatform] = CommandPlatform::DESKTOPS;
+const DESKTOP_BROWSER: &[CommandPlatform] = CommandPlatform::DESKTOPS_AND_BROWSERS;
+const HOST: &[CommandPlatform] = CommandPlatform::HOSTED;
 
 const fn primary(chord: ShortcutChord, platforms: &'static [CommandPlatform]) -> ShortcutBinding {
     ShortcutBinding {
@@ -385,10 +381,11 @@ const TOGGLE_LINE_COMMENT: &[ShortcutBinding] = &[primary(
     chord(Key::Slash, true, false, false, "Ctrl+/"),
     ALL,
 )];
-// VS Code's block comment key on Windows and Linux.
+// VS Code's block comment key. On a Mac it writes a letter into the text the
+// command acts on, so there the menu reaches it; Word wrap is the same.
 const TOGGLE_BLOCK_COMMENT: &[ShortcutBinding] = &[primary(
     chord(Key::A, false, true, true, "Alt+Shift+A"),
-    ALL,
+    CommandPlatform::ALL_BUT_MACS,
 )];
 const DUPLICATE_LINE: &[ShortcutBinding] =
     &[primary(chord(Key::D, true, false, false, "Ctrl+D"), ALL)];
@@ -416,13 +413,14 @@ const FORMAT_DOCUMENT: &[ShortcutBinding] = &[primary(
     chord(Key::I, true, false, true, "Ctrl+Shift+I"),
     DESKTOP,
 )];
+// A Mac's browsers change their tab on Command+Shift and a bracket.
 const FOLD_SELECTION: &[ShortcutBinding] = &[primary(
     chord(Key::OpenBracket, true, false, true, "Ctrl+Shift+["),
-    ALL,
+    CommandPlatform::ALL_BUT_MAC_BROWSER,
 )];
 const UNFOLD_AT_CARET: &[ShortcutBinding] = &[primary(
     chord(Key::CloseBracket, true, false, true, "Ctrl+Shift+]"),
-    ALL,
+    CommandPlatform::ALL_BUT_MAC_BROWSER,
 )];
 // The whole document folds on the brackets that fold one region, with Alt.
 // A shipped key is one chord, and Ctrl+K, the prefix other editors fold
@@ -436,8 +434,10 @@ const UNFOLD_ALL: &[ShortcutBinding] = &[primary(
     chord(Key::CloseBracket, true, true, false, "Ctrl+Alt+]"),
     ALL,
 )];
-const TOGGLE_WORD_WRAP: &[ShortcutBinding] =
-    &[primary(chord(Key::Z, false, true, false, "Alt+Z"), ALL)];
+const TOGGLE_WORD_WRAP: &[ShortcutBinding] = &[primary(
+    chord(Key::Z, false, true, false, "Alt+Z"),
+    CommandPlatform::ALL_BUT_MACS,
+)];
 // F12 opens a browser's developer tools, so definition and references are
 // desktop keys. F2 is Rename selection on a schematic and Rename symbol in
 // a focused source editor; as with Ctrl+D the focused surface decides.
@@ -482,10 +482,17 @@ const FIND_CODE_DOCUMENT: &[ShortcutBinding] =
     &[primary(chord(Key::F, true, false, false, "Ctrl+F"), ALL)];
 // A browser keeps Ctrl+H for its history, so there the menu reaches it, as
 // the schematic's Find and replace does.
-const REPLACE_IN_CODE_DOCUMENT: &[ShortcutBinding] = &[primary(
-    chord(Key::H, true, false, false, "Ctrl+H"),
-    DESKTOP,
-)];
+// Command+H hides a Mac's application, where Replace is Option+Command+F.
+const REPLACE_IN_CODE_DOCUMENT: &[ShortcutBinding] = &[
+    primary(
+        chord(Key::H, true, false, false, "Ctrl+H"),
+        CommandPlatform::WINDOWS_AND_LINUX,
+    ),
+    primary(
+        chord(Key::F, true, true, false, "\u{2325}\u{2318}F"),
+        CommandPlatform::MAC,
+    ),
+];
 
 /// New deck's name: on the desktop it asks where the new file goes; where
 /// there is no file system it makes the deck at once.
@@ -849,7 +856,7 @@ mod tests {
     use egui::os::OperatingSystem;
     use egui::{Key, Modifiers};
 
-    use super::SourceCommand;
+    use super::{CommandPlatform, SourceCommand};
     use crate::workbench::text_editor::virtual_text_editor::keeps_key;
 
     /// Command as macOS reports it: the physical key and the portable flag.
@@ -898,8 +905,13 @@ mod tests {
                     OperatingSystem::Nix,
                     OperatingSystem::Mac,
                 ] {
+                    let there = |platform: &CommandPlatform| platform.is_mac() == os.is_mac();
+                    if !binding.platforms.iter().any(there) {
+                        continue;
+                    }
                     let mut modifiers = Modifiers {
                         alt: chord.alt,
+                        ctrl: chord.control,
                         shift: chord.shift,
                         ..Modifiers::NONE
                     };

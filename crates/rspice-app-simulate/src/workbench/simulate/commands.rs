@@ -50,12 +50,10 @@ pub enum SimulateCommand {
     Verify(VerificationPage),
 }
 
-const DESKTOP: &[CommandPlatform] = &[CommandPlatform::Desktop];
-const HOST: &[CommandPlatform] = &[
-    CommandPlatform::Browser,
-    CommandPlatform::Tablet,
-    CommandPlatform::Phone,
-];
+const DESKTOP: &[CommandPlatform] = CommandPlatform::DESKTOPS;
+const HOST: &[CommandPlatform] = CommandPlatform::HOSTED;
+const WINDOWS_AND_LINUX: &[CommandPlatform] = CommandPlatform::WINDOWS_AND_LINUX;
+const MAC: &[CommandPlatform] = CommandPlatform::MAC;
 
 const fn primary(chord: ShortcutChord, platforms: &'static [CommandPlatform]) -> ShortcutBinding {
     ShortcutBinding {
@@ -84,14 +82,28 @@ const fn chord(
 }
 
 const NONE: &[ShortcutBinding] = &[];
+// A Mac's function keys are the keyboard's own until fn is held, and macOS
+// speaks on Command+F5, so there Run and its neighbours are on Return.
 const RUN: &[ShortcutBinding] = &[
-    primary(chord(Key::F5, false, false, false, "F5"), DESKTOP),
+    primary(chord(Key::F5, false, false, false, "F5"), WINDOWS_AND_LINUX),
+    primary(
+        chord(Key::Enter, true, false, false, "\u{2318}\u{21A9}"),
+        MAC,
+    ),
+    alternate(chord(Key::F5, false, false, false, "F5"), MAC),
     alternate(chord(Key::Enter, true, false, false, "Ctrl+Enter"), HOST),
 ];
 // Run's key with Ctrl, as Run's browser chord with Alt: the check before a
 // run sits beside the run.
 const CHECK: &[ShortcutBinding] = &[
-    primary(chord(Key::F5, true, false, false, "Ctrl+F5"), DESKTOP),
+    primary(
+        chord(Key::F5, true, false, false, "Ctrl+F5"),
+        WINDOWS_AND_LINUX,
+    ),
+    primary(
+        chord(Key::Enter, true, true, false, "\u{2325}\u{2318}\u{21A9}"),
+        MAC,
+    ),
     alternate(chord(Key::Enter, true, true, false, "Ctrl+Alt+Enter"), HOST),
 ];
 // Run's key with Ctrl and Shift: every ticked test rather than the open one.
@@ -100,7 +112,15 @@ const RUN_ENABLED_TESTS: &[ShortcutBinding] = &[primary(
     DESKTOP,
 )];
 const STOP: &[ShortcutBinding] = &[
-    primary(chord(Key::F5, false, false, true, "Shift+F5"), DESKTOP),
+    primary(
+        chord(Key::F5, false, false, true, "Shift+F5"),
+        WINDOWS_AND_LINUX,
+    ),
+    primary(
+        chord(Key::Enter, true, false, true, "\u{21E7}\u{2318}\u{21A9}"),
+        MAC,
+    ),
+    alternate(chord(Key::F5, false, false, true, "\u{21E7}F5"), MAC),
     alternate(
         chord(Key::Enter, true, false, true, "Ctrl+Shift+Enter"),
         HOST,

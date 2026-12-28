@@ -158,7 +158,8 @@ fn access_keys_belong_to_the_windows_and_linux_desktop() {
     assert!(access_keys_apply(CommandPlatform::Desktop, Nix));
     // A macOS menu has none, and the browser keeps Alt and a letter for its
     // own menus.
-    assert!(!access_keys_apply(CommandPlatform::Desktop, Mac));
+    assert!(!access_keys_apply(CommandPlatform::Mac, Mac));
+    assert!(!access_keys_apply(CommandPlatform::MacBrowser, Mac));
     for os in [Windows, Nix, Mac] {
         assert!(!access_keys_apply(CommandPlatform::Browser, os));
         assert!(!access_keys_apply(CommandPlatform::Tablet, os));

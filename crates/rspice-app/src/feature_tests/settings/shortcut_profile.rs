@@ -336,11 +336,7 @@ fn protected_override_acknowledgement_is_persisted_and_invalidated_by_edits() {
             &CommandRegistry,
             ids::SAVE,
             ShortcutBindingSlot::Alternate,
-            vec![
-                CommandPlatform::Browser,
-                CommandPlatform::Tablet,
-                CommandPlatform::Phone,
-            ],
+            CommandPlatform::HOSTED.to_vec(),
             None,
         )
         .unwrap();
@@ -357,7 +353,7 @@ fn protected_override_acknowledgement_is_persisted_and_invalidated_by_edits() {
             &CommandRegistry,
             ids::SAVE,
             ShortcutBindingSlot::Primary,
-            vec![CommandPlatform::Desktop],
+            CommandPlatform::DESKTOPS.to_vec(),
             Some(sequence(Key::F13, false)),
         )
         .unwrap();
