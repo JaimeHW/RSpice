@@ -346,7 +346,7 @@ impl ReferencePlot {
     }
 
     /// Wait for the picture being worked out, for a test that draws it.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub(super) fn settle(&self) {
         if let Some(job) = &self.job {
             assert!(job.wait(std::time::Duration::from_secs(60)));

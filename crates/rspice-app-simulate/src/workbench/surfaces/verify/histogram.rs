@@ -232,15 +232,6 @@ fn binned(samples: &[(f64, bool)], limits: &[Bound], per_root: f64) -> Option<Hi
     })
 }
 
-/// A tick's label: engineering notation with the output's unit, with as many
-/// places as the step needs for two neighbours to differ.
-pub(super) fn tick_text(value: f64, step: f64, unit: &str) -> String {
-    rspice_results::number_format::tick_with_unit(
-        &rspice_results::number_format::tick_label_with_step(value, step),
-        unit,
-    )
-}
-
 /// The page's inks in place of the canvas theme's while a plot that sits on
 /// the page or a panel draws, and the canvas theme's again once it has: the
 /// plot's ground is the one it stands on, so its ticks, grid and frame take
