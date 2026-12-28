@@ -153,6 +153,11 @@ impl DigitalSignalStore {
         self.delays.driver(slot).is_some()
     }
 
+    pub(crate) fn delays_driver(&self, driver: DigitalDriverId) -> bool {
+        self.contribution_slot(driver)
+            .is_some_and(|slot| self.delayed_driver(slot))
+    }
+
     /// Whether `signal` is a module path's destination, whose changes wait
     /// for the delay the host chooses.
     pub(crate) fn path_destination(&self, signal: DigitalSignalId) -> bool {
@@ -236,11 +241,7 @@ impl DigitalSignalStore {
     /// payload is exactly the 64 known ABI bits, including signed zero
     /// and the reserved wreal X/Z encodings, never a numeric conversion.
     pub(super) fn hold_real_drive(&mut self, drive: &DigitalRealDrive) -> bool {
-        if self.delays.tables.drivers.is_empty()
-            || !self
-                .contribution_slot(drive.driver)
-                .is_some_and(|slot| self.delayed_driver(slot))
-        {
+        if self.delays.tables.drivers.is_empty() || !self.delays_driver(drive.driver) {
             return false;
         }
         self.delays.requests.push(DelayRequest::Drive {

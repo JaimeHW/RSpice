@@ -60,7 +60,7 @@ pub(super) struct PendingDrives {
     due: BTreeMap<u64, BTreeSet<PendingOwner>>,
     /// Each owner's pending updates in due order, at most one per tick: one
     /// at most but for a module path destination's pulse.
-    slots: BTreeMap<PendingOwner, Vec<(u64, FourStateValue)>>,
+    slots: BTreeMap<PendingOwner, VecDeque<(u64, FourStateValue)>>,
     /// `None` for a plan with no module path, or a run that leaves them out
     /// (`.options hdl_path_delays=no`).
     pub(super) paths: Option<super::paths::PathDelays>,
@@ -108,7 +108,7 @@ impl PendingDrives {
 
     /// The owner's last pending update.
     fn last(&self, owner: PendingOwner) -> Option<&(u64, FourStateValue)> {
-        self.slots.get(&owner).and_then(|queue| queue.last())
+        self.slots.get(&owner).and_then(VecDeque::back)
     }
 
     /// Queue an update after the owner's others, cancelling any due later
@@ -118,10 +118,10 @@ impl PendingDrives {
             self.pop(owner);
         }
         let queue = self.slots.entry(owner).or_default();
-        match queue.last_mut() {
+        match queue.back_mut() {
             Some(last) if last.0 == due => last.1 = value,
             _ => {
-                queue.push((due, value));
+                queue.push_back((due, value));
                 self.due.entry(due).or_default().insert(owner);
             }
         }
@@ -130,7 +130,7 @@ impl PendingDrives {
     /// Take back the owner's last pending update.
     fn pop(&mut self, owner: PendingOwner) -> Option<(u64, FourStateValue)> {
         let queue = self.slots.get_mut(&owner)?;
-        let last = queue.pop()?;
+        let last = queue.pop_back()?;
         if queue.is_empty() {
             self.slots.remove(&owner);
         }
@@ -169,13 +169,10 @@ impl PendingDrives {
             return Ok(());
         };
         loop {
-            let queue = self.slots.get(&owner).map_or(&[][..], Vec::as_slice);
-            let lead = queue.last().cloned();
-            let before = match queue {
-                [.., (_, before), _] => before.clone(),
-                _ => current.clone(),
-            };
-            let from = lead.as_ref().map_or(&before, |(_, value)| value);
+            let mut queue = self.slots.get(&owner).into_iter().flatten().rev();
+            let lead = queue.next();
+            let before = queue.next().map_or(&current, |(_, value)| value);
+            let from = lead.map_or(before, |(_, value)| value);
             if *from == value {
                 // The pending update, or what the destination has, stands.
                 return Ok(());
@@ -185,7 +182,7 @@ impl PendingDrives {
             };
             let delay = paths.delay(store, signal, (from, &value), tick);
             let due = tick.checked_add(delay.ticks).ok_or(delay.ticks)?;
-            let Some((lead_due, lead_value)) = lead else {
+            let Some(&(lead_due, ref lead_value)) = lead else {
                 if due == tick {
                     apply(store, DelayRequest::Net { signal, value });
                 } else {
@@ -193,11 +190,11 @@ impl PendingDrives {
                 }
                 return Ok(());
             };
-            let shown = shown_as_x(&before, &lead_value);
             let width = due.checked_sub(lead_due);
             match (width, delay.limits) {
                 // Section 14.6.4.2: a trailing edge due first.
                 (None, _) if style.show_cancelled => {
+                    let shown = shown_as_x(before, lead_value);
                     if style.on_detect {
                         self.cancel(owner);
                         apply(
@@ -217,6 +214,7 @@ impl PendingDrives {
                 (Some(width), Some([reject, error])) if width >= reject => {
                     if width < error {
                         // Section 14.6.4.1: the pulse shows `x`.
+                        let shown = shown_as_x(before, lead_value);
                         if style.on_detect {
                             self.cancel(owner);
                             apply(
@@ -249,11 +247,14 @@ impl PendingDrives {
             .iter()
             .flat_map(|(due, owners)| {
                 owners.iter().filter_map(move |owner| {
-                    let (_, value) = self.slots.get(owner)?.iter().find(|(at, _)| at == due)?;
+                    // push replaces coincident edges and removes later
+                    // ones, so each queue has strictly increasing ticks.
+                    let queue = self.slots.get(owner)?;
+                    let index = queue.binary_search_by_key(due, |(at, _)| *at).ok()?;
                     Some(PendingDriveImage {
                         due: *due,
                         owner: *owner,
-                        value: value.clone(),
+                        value: queue[index].1.clone(),
                     })
                 })
             })
@@ -528,9 +529,8 @@ impl DigitalHost {
             for owner in entry.remove() {
                 // The owner's first update is the one due now.
                 if let Some(queue) = pending.slots.get_mut(&owner)
-                    && !queue.is_empty()
+                    && let Some((_, value)) = queue.pop_front()
                 {
-                    let (_, value) = queue.remove(0);
                     if queue.is_empty() {
                         pending.slots.remove(&owner);
                     }
@@ -582,12 +582,7 @@ impl DigitalHost {
         let mut previous = 0;
         for update in image {
             let delayed = match update.owner {
-                PendingOwner::Driver(driver) => self
-                    .plan
-                    .delays
-                    .drivers
-                    .iter()
-                    .any(|delay| delay.driver == driver),
+                PendingOwner::Driver(driver) => self.store.delays_driver(driver),
                 PendingOwner::Net(signal) => self.store.delays_net(signal),
             };
             let current = self

@@ -2300,6 +2300,37 @@ endmodule"#;
         assert!(error.contains("out of order"), "{error}");
     }
 
+    #[test]
+    fn path_queue_replaces_coincident_edges_after_repeated_firing() {
+        let mut original = host(
+            "`timescale 1ns/1ns
+             module p(input a, output y);
+               assign y = a;
+               specify specparam PATHPULSE$ = (0); (a => y) = (7, 9); endspecify
+             endmodule",
+        );
+        original.start().unwrap();
+        // Each rise lands at the preceding fall's tick and replaces it.
+        // Stop after a fall so the last pending edge still drives zero.
+        for tick in (1..=49).step_by(2) {
+            original.advance_to(tick).unwrap();
+            force(&mut original, "a", 1, (tick / 2) % 2, tick);
+        }
+        let saved = transport(&image(&original));
+        let mut restored = original
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        assert_eq!(image(&restored), saved);
+        for run in [&mut original, &mut restored] {
+            for (tick, expected) in [(50, "1"), (54, "1"), (58, "0")] {
+                assert_eq!(run.next_tick(), Some(tick));
+                run.advance_to(tick).unwrap();
+                assert_eq!(run.read(signal(run, "y")).unwrap().spelling(), expected);
+            }
+            assert_eq!(run.next_tick(), None);
+        }
+    }
+
     /// A rejected trial takes back the pending updates
     /// with the rest of the host. A trial in which a pulse shorter than the
     /// delay cancels a pending update, so that it stops being the next tick,
