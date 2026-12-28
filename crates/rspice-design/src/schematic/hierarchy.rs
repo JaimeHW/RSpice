@@ -9,16 +9,19 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 use super::{
     component::{Component, LibraryCellInstance},
+    component_display::SchematicParameterLabelVisibility,
     component_edit::{self, ComponentPlacement},
     component_type::ComponentType,
     document::SchematicDocument,
     identity::SchematicIdentity,
-    junction_edit,
+    ink, junction_edit,
     label_side::{LabelGround, placed_label_sides, stand_labels},
     net_label::{NetLabel, NetLabelKind},
     port::{PortContract, PortDirection, PortDiscipline, PortSignalType, PortSpec},
     rotation::Rotation,
-    terminal_connection, wire_edit,
+    terminal_connection,
+    value_label::component_value_label,
+    wire_edit,
 };
 use crate::pin_roles::interface_pin;
 use crate::resolved_symbol::ResolvedCellSymbol;
@@ -2601,7 +2604,8 @@ fn in_line_position(
 }
 
 /// Where the new block stands on the parent, the wires that join its pins
-/// to their nets, and each kept wire end that moves onto a pin.
+/// to their nets, and each kept wire end that moves onto a pin. No wire runs
+/// through the block's own name or caption where the sheet leaves another way.
 type InstancePlacement = (Point, Vec<Vec<Point>>, Vec<(Point, Point)>);
 
 fn hierarchy_instance_position(
@@ -2649,10 +2653,22 @@ fn hierarchy_instance_position(
         .iter()
         .map(|port| kept_run(&parent.document, &terminals, port.parent_anchor))
         .collect::<Vec<_>>();
-    let routed = |position: Point| {
-        let candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
+    let name = parent
+        .identity
+        .clone()
+        .generate_name(&parent.document, ComponentType::CellInstance);
+    let caption = super::functional_catalog::placement_value(binding);
+    let routed = |position: Point, off_letters: bool| {
+        let mut candidate = Component::new(u64::MAX, ComponentType::CellInstance, position)
             .with_library_cell(binding.clone());
+        candidate.name.clone_from(&name);
+        candidate.value.clone_from(&caption);
         let bounds = candidate.bounding_box();
+        let letters = if off_letters {
+            letter_bounds(&candidate)
+        } else {
+            Vec::new()
+        };
         if obstacles
             .iter()
             .any(|obstacle| rectangles_overlap(bounds, *obstacle))
@@ -2700,6 +2716,9 @@ fn hierarchy_instance_position(
             let outward = outward_step(terminal, bounds, grid);
             let fits_to = |route: &Vec<Point>, target: Point| {
                 route_clears_own_body(route, terminal, bounds)
+                    && !route
+                        .windows(2)
+                        .any(|pair| crosses_any((pair[0], pair[1]), &letters))
                     && route_is_safe(route, target, &port.source_net, plan, &obstacles, &routes)
             };
             let fits = |route: &Vec<Point>| fits_to(route, port.parent_anchor);
@@ -2800,25 +2819,51 @@ fn hierarchy_instance_position(
             })
         })
         .collect::<Vec<_>>();
-    let shortest = in_line
+    [true, false]
         .into_iter()
-        .filter_map(|position| {
-            let routes = routed(position)?;
-            Some((wire_length(&routes), position, routes))
+        .find_map(|off_letters| {
+            let shortest = in_line
+                .iter()
+                .filter_map(|position| {
+                    let routes = routed(*position, off_letters)?;
+                    Some((wire_length(&routes), *position, routes))
+                })
+                .min_by_key(|(length, ..)| *length);
+            if let Some((_, position, routes)) = shortest {
+                return Some((position, routes, Vec::new()));
+            }
+            rings.clone().find_map(|delta| {
+                let position = checked_add(plan.origin, delta)?;
+                Some((position, routed(position, off_letters)?, Vec::new()))
+            })
         })
-        .min_by_key(|(length, ..)| *length);
-    if let Some((_, position, routes)) = shortest {
-        return Ok((position, routes, Vec::new()));
-    }
-    for delta in rings {
-        let Some(position) = checked_add(plan.origin, delta) else {
-            continue;
-        };
-        if let Some(routes) = routed(position) {
-            return Ok((position, routes, Vec::new()));
-        }
-    }
-    Err(HierarchyExtractionError::NoPlacement)
+        .ok_or(HierarchyExtractionError::NoPlacement)
+}
+
+/// The boxes the name and the caption of `block` take, in whole units.
+fn letter_bounds(block: &Component) -> Vec<(i32, i32, i32, i32)> {
+    ink::lettering_boxes(
+        block,
+        ink::lettering_symbol(block, || None),
+        SchematicParameterLabelVisibility::NamesAndValues,
+        |part| component_value_label(part).into_owned(),
+    )
+    .into_iter()
+    .map(|letters| {
+        (
+            letters.min.x.floor() as i32,
+            letters.min.y.floor() as i32,
+            letters.max.x.ceil() as i32,
+            letters.max.y.ceil() as i32,
+        )
+    })
+    .collect()
+}
+
+fn crosses_any(segment: (Point, Point), boxes: &[(i32, i32, i32, i32)]) -> bool {
+    boxes
+        .iter()
+        .any(|bounds| segment_intersects_rect(segment, *bounds))
 }
 
 /// The drawn length of `routes`.
