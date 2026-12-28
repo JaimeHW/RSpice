@@ -2113,6 +2113,33 @@ pub enum DigitalArgumentUse {
     Reference,
 }
 
+/// The side-effect-free actions supported on deferred immediate assertions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum DeferredDiagnostic {
+    Info,
+    Warning,
+    Error,
+}
+
+impl DeferredDiagnostic {
+    pub(crate) fn from_task(name: &str) -> Option<Self> {
+        Some(match name {
+            "$info" => Self::Info,
+            "$warning" => Self::Warning,
+            "$error" => Self::Error,
+            _ => return None,
+        })
+    }
+
+    fn task(self) -> &'static str {
+        match self {
+            Self::Info => "$info",
+            Self::Warning => "$warning",
+            Self::Error => "$error",
+        }
+    }
+}
+
 /// Every system task and function the digital subset registers (design P2
 /// section 1.3). Pure functions (`$signed`, `$clog2`, math, conversions) are
 /// not here: they are ordinary operators of the expression graph.
@@ -2181,6 +2208,11 @@ pub enum DigitalSystemCallKind {
         conditional: bool,
         overlap: bool,
     },
+    /// Report a captured assertion decision after the process has settled.
+    DeferredReport {
+        postponed: bool,
+        diagnostic: DeferredDiagnostic,
+    },
     /// Record one immediate cover observation and return success.
     ImmediateCover,
 }
@@ -2191,6 +2223,18 @@ pub(crate) const IMMEDIATE_COVER: &str = "$rspice immediate cover";
 impl DigitalSystemCallKind {
     /// The kind a `$name` spells, or `None` for a name outside the subset.
     pub fn from_name(name: &str) -> Option<Self> {
+        // Whitespace keeps the parser's internal names out of HDL source.
+        if let Some(action) = name.strip_prefix("$rspice deferred ") {
+            let (phase, task) = action.split_once(' ')?;
+            return Some(Self::DeferredReport {
+                postponed: match phase {
+                    "final" => true,
+                    "#0" => false,
+                    _ => return None,
+                },
+                diagnostic: DeferredDiagnostic::from_task(task)?,
+            });
+        }
         let radix = |prefix: &str| {
             name.strip_prefix(prefix)
                 .and_then(DigitalRadix::from_suffix)
@@ -2309,6 +2353,14 @@ impl DigitalSystemCallKind {
             Self::Urandom => "$urandom".into(),
             Self::UrandomRange => "$urandom_range".into(),
             Self::TestPlusargs => "$test$plusargs".into(),
+            Self::DeferredReport {
+                postponed,
+                diagnostic,
+            } => format!(
+                "$rspice deferred {} {}",
+                if postponed { "final" } else { "#0" },
+                diagnostic.task()
+            ),
             Self::ImmediateCover => IMMEDIATE_COVER.into(),
             Self::ValuePlusargs => "$value$plusargs".into(),
             Self::Fopen => "$fopen".into(),
@@ -2493,7 +2545,7 @@ impl DigitalSystemCallKind {
                 (2, Some(2))
             }
             Self::UrandomRange => (1, Some(2)),
-            Self::TestPlusargs | Self::ImmediateCover => (1, Some(1)),
+            Self::TestPlusargs | Self::ImmediateCover | Self::DeferredReport { .. } => (1, Some(1)),
             Self::ValuePlusargs => (2, Some(2)),
             Self::Fopen => (1, Some(2)),
             Self::Fclose | Self::Fgetc | Self::Ftell | Self::Rewind | Self::Feof => (1, Some(1)),

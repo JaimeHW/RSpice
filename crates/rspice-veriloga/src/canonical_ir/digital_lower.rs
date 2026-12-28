@@ -1560,6 +1560,22 @@ fn lower_with_analog_variables(
     );
     let start_order = start_order(digital, root_processes, &frame_processes, processes.len());
 
+    // Disabling the outermost process scope is another flush point.
+    // Local jumps can bypass the host, so refuse that combination until
+    // such jumps carry the process-scope boundary in the plan.
+    if !calls.disabled.is_empty()
+        && let Some(report) = calls.sites.iter().find(|site| {
+            matches!(
+                site.kind,
+                super::digital::DigitalSystemCallKind::DeferredReport { .. }
+            )
+        })
+    {
+        diagnostics.push(DigitalLoweringDiagnostic::refusal(
+            "deferred immediate assertions with procedural disable are unsupported",
+            report.span,
+        ));
+    }
     disable::resolve_disables(
         &mut processes,
         &mut plan_routines,

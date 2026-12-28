@@ -2012,6 +2012,13 @@ impl CanonicalDigitalPlan {
                 ));
             }
             // A function enabled as a task has no result; a task never has one.
+            if matches!(site.kind, DigitalSystemCallKind::DeferredReport { .. })
+                && !matches!(site.arguments.as_slice(), [DigitalSystemArgument::String(message)] if !message.contains('%'))
+            {
+                return Err(error(
+                    "a deferred assertion report needs a fixed literal message",
+                ));
+            }
             if site.result.is_some() && !site.kind.is_function() {
                 return Err(error("digital system call result disagrees with its kind"));
             }

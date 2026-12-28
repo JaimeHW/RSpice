@@ -160,6 +160,46 @@ impl Parser<'_> {
         Ok(())
     }
 
+    pub(super) fn deferred_assertion_follows(&self) -> bool {
+        let offset = if self.labeled_assertion_follows() {
+            3
+        } else {
+            1
+        };
+        self.tokens.get(self.pos + offset).is_some_and(|token| {
+            token.kind == TokenKind::Hash
+                || (token.kind == TokenKind::SvReserved && token.text.as_deref() == Some("final"))
+        })
+    }
+
+    // The decision executes immediately. The chosen report site, including
+    // its message, remains immutable until the host matures or flushes it.
+    fn defer_action(action: &mut DigitalStatement, postponed: bool) -> Result<(), ParseError> {
+        use crate::canonical_ir::digital::{DeferredDiagnostic, DigitalSystemCallKind};
+        if matches!(action, DigitalStatement::Null(_)) {
+            return Ok(());
+        }
+        if let DigitalStatement::SystemTask(task) = action
+            && let Some(diagnostic) = DeferredDiagnostic::from_task(&task.name)
+            && matches!(task.args.as_slice(), [Expression::StringLit(text)] if !text.value.contains('%'))
+        {
+            task.name = DigitalSystemCallKind::DeferredReport {
+                postponed,
+                diagnostic,
+            }
+            .name()
+            .into();
+            return Ok(());
+        }
+        Err(ParseError::new(
+            ParseErrorKind::UnsupportedConstruct {
+                context: "deferred immediate assertion".into(),
+                found: "action requires $error, $warning or $info with one plain string".into(),
+            },
+            action.span(),
+        ))
+    }
+
     pub(super) fn parse_assertion(&mut self) -> Result<DigitalStatement, ParseError> {
         let statement = self.current_span();
         let label = if self.labeled_assertion_follows() {
@@ -171,8 +211,23 @@ impl Parser<'_> {
         };
         let start = self.current_span();
         let keyword = self.advance().text.clone().expect("assertion keyword");
-        if self.check(TokenKind::Hash) || self.current().text.as_deref() == Some("final") {
-            return Err(self.unsupported_assertion("deferred immediate assertion"));
+        let deferred = if self.match_token(TokenKind::Hash) {
+            if !self.check(TokenKind::IntegerLiteral) || self.current().text.as_deref() != Some("0")
+            {
+                return Err(self.unsupported_assertion("expected #0 or final"));
+            }
+            self.advance();
+            Some(false)
+        } else if self.check(TokenKind::SvReserved)
+            && self.current().text.as_deref() == Some("final")
+        {
+            self.advance();
+            Some(true)
+        } else {
+            None
+        };
+        if keyword == "cover" && deferred.is_some() {
+            return Err(self.unsupported_assertion("deferred cover"));
         }
         if matches!(
             self.current().text.as_deref(),
@@ -200,12 +255,12 @@ impl Parser<'_> {
         // A bare semicolon is the first production. An else after it
         // therefore belongs to an enclosing if or assertion, if any.
         let null = self.check(TokenKind::Semicolon);
-        let pass = if !cover && self.check(TokenKind::Else) {
+        let mut pass = if !cover && self.check(TokenKind::Else) {
             DigitalStatement::Null(start)
         } else {
             self.parse_digital_statement()?
         };
-        let fail = if cover {
+        let mut fail = if cover {
             None
         } else if !null && self.match_token(TokenKind::Else) {
             Some(self.parse_digital_statement()?)
@@ -213,13 +268,23 @@ impl Parser<'_> {
             Some(DigitalStatement::SystemTask(SystemFunction {
                 name: "$error".into(),
                 args: vec![Expression::StringLit(StringLit {
-                    value: format!("immediate {keyword} failed").into(),
+                    value: if deferred.is_some() {
+                        format!("deferred {keyword} failed").into()
+                    } else {
+                        format!("immediate {keyword} failed").into()
+                    },
                     span: start,
                 })],
                 span: start,
             }))
         };
         let span = start.extend(self.previous_span());
+        if let Some(postponed) = deferred {
+            Self::defer_action(&mut pass, postponed)?;
+            if let Some(failure) = &mut fail {
+                Self::defer_action(failure, postponed)?;
+            }
+        }
         let decision = DigitalStatement::Conditional(DigitalConditional {
             qualifier: None,
             condition,
