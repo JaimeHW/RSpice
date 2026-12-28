@@ -58,7 +58,7 @@ impl ErrorTally {
         };
         self.maximum_absolute_error = self.maximum_absolute_error.max(absolute_error);
         self.maximum_relative_error = self.maximum_relative_error.max(relative_error);
-        let failed = absolute_error > tolerance.allowed(baseline);
+        let failed = !(absolute_error <= tolerance.allowed(baseline));
         self.rows += 1;
         self.failed_rows += usize::from(failed);
         failed
@@ -83,9 +83,9 @@ pub struct ComparisonPolicy {
     pub execution: ComparisonExecutionContract,
 }
 
-/// Fully declared numerical behavior for the currently implemented exact
-/// comparison engine. New algorithms must add explicit variants rather than
-/// silently changing alignment or interpolation semantics.
+/// How a comparison's rows were made, stated in full. New algorithms must add
+/// explicit variants rather than silently changing alignment or interpolation
+/// semantics.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComparisonExecutionContract {
     #[serde(default)]
@@ -103,8 +103,7 @@ pub struct ComparisonExecutionContract {
 impl ComparisonExecutionContract {
     pub fn validate(&self) -> Result<(), VisualizationError> {
         match &self.alignment {
-            ComparisonAlignmentMethod::ExactCoordinateRows
-            | ComparisonAlignmentMethod::AbsoluteXAxis => {}
+            ComparisonAlignmentMethod::AbsoluteXAxis => {}
             ComparisonAlignmentMethod::FirstThresholdCrossing {
                 signal_key,
                 threshold,
@@ -148,22 +147,11 @@ impl ComparisonExecutionContract {
                 }
             }
         }
-        let exact_policy = matches!(
-            self.alignment,
-            ComparisonAlignmentMethod::ExactCoordinateRows
-                | ComparisonAlignmentMethod::AbsoluteXAxis
-        );
-        let exact_resampling = matches!(
-            self.resampling,
-            ComparisonResamplingPolicy::NoneRetainSourceGrid
-                | ComparisonResamplingPolicy::ExactCoordinateIntersection
-        );
-        if exact_policy
-            != matches!(
-                self.interpolation,
-                ComparisonInterpolationPolicy::NoneExactOnly
-            )
-            || exact_policy != exact_resampling
+        // Rows both runs hold are read as they are; any other rows are read
+        // between samples. A moved baseline shares no axis with the result.
+        let as_held = self.resampling == ComparisonResamplingPolicy::NoneRetainSourceGrid;
+        if as_held != (self.interpolation == ComparisonInterpolationPolicy::NoneExactOnly)
+            || (as_held && self.alignment != ComparisonAlignmentMethod::AbsoluteXAxis)
         {
             return Err(VisualizationError::InvalidValue {
                 field: "comparison.execution",
@@ -179,9 +167,7 @@ impl ComparisonExecutionContract {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComparisonAlignmentMethod {
-    /// Compatibility spelling for receipts written by the original exact-row engine.
     #[default]
-    ExactCoordinateRows,
     AbsoluteXAxis,
     FirstThresholdCrossing {
         #[serde(deserialize_with = "deserialize_key_string")]
@@ -206,17 +192,19 @@ pub enum ComparisonAlignmentMethod {
 pub enum ComparisonInterpolationPolicy {
     #[default]
     NoneExactOnly,
+    /// Straight between two samples of a run: in X, or in log X on a sweep
+    /// spaced by a constant ratio.
     MonotoneLinear,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ComparisonResamplingPolicy {
+    /// Both runs hold the same X values, and those are the rows.
     #[default]
     NoneRetainSourceGrid,
-    ExactCoordinateIntersection,
-    BaselineOntoCandidateGrid,
-    UniformOverlapGrid,
+    /// A row at every X either run holds, over the stretch both cover.
+    UnionOverlapGrid,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -250,11 +238,52 @@ pub struct SignalComparison {
     pub maximum_relative_error: f64,
 }
 
+/// The stretch of X two runs were compared over, on the candidate's axis, and
+/// how much of each run lies in it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ComparisonCoverage {
+    pub first: f64,
+    pub last: f64,
+    /// The candidate's samples inside the stretch, of all it has.
+    pub candidate_rows: usize,
+    pub candidate_samples: usize,
+    /// The baseline's samples inside the stretch, of all it has.
+    pub baseline_rows: usize,
+    pub baseline_samples: usize,
+}
+
+impl ComparisonCoverage {
+    /// Whether every sample of both runs lies in the stretch.
+    #[must_use]
+    pub const fn is_whole(&self) -> bool {
+        self.candidate_rows == self.candidate_samples && self.baseline_rows == self.baseline_samples
+    }
+
+    fn validate(&self, rows: usize) -> Result<(), VisualizationError> {
+        let ordered = self.first.is_finite() && self.last.is_finite() && self.first <= self.last;
+        if !ordered
+            || self.candidate_rows > self.candidate_samples
+            || self.baseline_rows > self.baseline_samples
+            || rows < self.candidate_rows.max(self.baseline_rows)
+            || rows > self.candidate_rows.saturating_add(self.baseline_rows)
+        {
+            return Err(VisualizationError::InvalidValue {
+                field: "comparison-receipt.coverage",
+                message:
+                    "the compared rows must agree with the samples each run has in the stretch"
+                        .to_owned(),
+            });
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComparisonReceipt {
     pub baseline: DatasetBinding,
     pub candidate: DatasetBinding,
     pub policy: ComparisonPolicy,
+    pub coverage: ComparisonCoverage,
     pub rows_compared: usize,
     pub signals: Vec<SignalComparison>,
     pub disposition: ComparisonDisposition,
@@ -276,6 +305,7 @@ impl ComparisonReceipt {
                 message: "a receipt must contain compared rows and at least one signal".to_owned(),
             });
         }
+        self.coverage.validate(self.rows_compared)?;
         let mut signal_keys = HashSet::new();
         for signal in &self.signals {
             validate_key("comparison-receipt.signal-key", &signal.signal_key)?;

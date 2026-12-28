@@ -4,9 +4,10 @@
 //! runs in turn, from wherever the run keeps it. A stored run's columns are
 //! read for the comparison alone and never kept by the run, so nothing of
 //! either run is held once the comparison ends, and comparing three signals of
-//! a twenty-signal run reads those three. Before any sample is compared the two
-//! runs are brought onto one set of rows under the alignment the reader chose,
-//! and the receipt records that alignment, its interpolation and resampling.
+//! a twenty-signal run reads those three. The two runs are lined up as the
+//! reader chose, then read at every X either holds over the stretch both
+//! cover, and the receipt records the alignment, that stretch and how much of
+//! each run lies in it.
 
 use std::borrow::Cow;
 
@@ -21,6 +22,7 @@ use crate::visualization_document::{
     NumericTolerance,
 };
 use crate::waveform::{RetainedWaveform, WaveformValues};
+use crate::waveform_walk::{Curve, WalkRule, walk};
 use rspice_vocabulary::product::DatasetBinding;
 
 /// How the baseline and candidate series are brought onto one X axis before
@@ -317,14 +319,6 @@ impl Bracket {
             _ => self.value(axis, values),
         }
     }
-
-    /// Where on the axis this is.
-    fn x(self, axis: &[f64]) -> f64 {
-        match self {
-            Self::On(index) => axis[index],
-            Self::Between { target, .. } => target,
-        }
-    }
 }
 
 /// How a resampled signal runs between two of its samples: straight in X, or
@@ -426,36 +420,6 @@ fn first_threshold_crossing(axis: &[f64], values: &[f64], threshold: f64) -> Res
     Err("The alignment signal never crosses the threshold.".to_owned())
 }
 
-/// The rows both axes hold exactly, as each run's sample index.
-fn exact_intersection(
-    baseline_axis: &[f64],
-    candidate_axis: &[f64],
-) -> Result<(Vec<usize>, Vec<usize>), String> {
-    let (mut baseline_rows, mut candidate_rows) = (Vec::new(), Vec::new());
-    let (mut baseline_index, mut candidate_index) = (0_usize, 0_usize);
-    while baseline_index < baseline_axis.len() && candidate_index < candidate_axis.len() {
-        let baseline_x = baseline_axis[baseline_index];
-        let candidate_x = candidate_axis[candidate_index];
-        if baseline_x.to_bits() == candidate_x.to_bits() {
-            baseline_rows.push(baseline_index);
-            candidate_rows.push(candidate_index);
-            baseline_index += 1;
-            candidate_index += 1;
-        } else if baseline_x < candidate_x {
-            baseline_index += 1;
-        } else {
-            candidate_index += 1;
-        }
-    }
-    if candidate_rows.is_empty() {
-        return Err(
-            "The runs share no X value exactly; align by threshold or correlation instead."
-                .to_owned(),
-        );
-    }
-    Ok((baseline_rows, candidate_rows))
-}
-
 fn uniform_grid(start: f64, end: f64, count: usize) -> Result<(Vec<f64>, f64), String> {
     if !start.is_finite() || !end.is_finite() || start >= end || count < 3 {
         return Err("The runs' X axes do not overlap.".to_owned());
@@ -553,44 +517,10 @@ fn cross_correlation_lag(
     best.ok_or_else(|| "No valid cross-correlation lag was evaluated.".to_owned())
 }
 
-/// How one run's samples become the compared rows.
-enum RowSource {
-    /// Sample `rows[i]` of the run at row `i`.
-    Samples(Vec<usize>),
-    /// The run interpolated at each row on `axis`: the run's own axis, moved
-    /// as the alignment moved it.
-    Interpolated { axis: Vec<f64>, at: Vec<Bracket> },
-}
-
-impl RowSource {
-    fn len(&self) -> usize {
-        match self {
-            Self::Samples(rows) => rows.len(),
-            Self::Interpolated { at, .. } => at.len(),
-        }
-    }
-
-    /// Row `row` of `values`, the run's samples of one signal.
-    fn value(&self, row: usize, values: &[f64]) -> Result<f64, String> {
-        match self {
-            Self::Samples(rows) => Ok(values[rows[row]]),
-            Self::Interpolated { axis, at } => at[row].value(axis, values),
-        }
-    }
-
-    /// Where row `row` falls on the run's own axis, `own_axis`.
-    fn x(&self, row: usize, own_axis: &[f64]) -> f64 {
-        match self {
-            Self::Samples(rows) => own_axis[rows[row]],
-            Self::Interpolated { axis, at } => at[row].x(axis),
-        }
-    }
-}
-
-/// The two runs on one set of rows, and the contract that put them there.
+/// How the two runs were lined up: how far the baseline moves along X, and
+/// the contract that states it.
 struct Alignment {
-    baseline: RowSource,
-    candidate: RowSource,
+    baseline_shift: f64,
     execution: ComparisonExecutionContract,
 }
 
@@ -716,29 +646,24 @@ fn align(
     options: &ComparisonOptions<'_>,
     alignment_key: String,
 ) -> Result<Alignment, String> {
-    let exact = |alignment| ComparisonExecutionContract {
-        alignment,
-        interpolation: ComparisonInterpolationPolicy::NoneExactOnly,
-        resampling: ComparisonResamplingPolicy::ExactCoordinateIntersection,
-        extrapolation: ComparisonExtrapolationPolicy::Forbid,
-        precision: ComparisonPrecisionPolicy::SourceF64NoRounding,
-    };
-    let interpolated = |alignment, resampling| ComparisonExecutionContract {
-        alignment,
-        interpolation: ComparisonInterpolationPolicy::MonotoneLinear,
-        resampling,
-        extrapolation: ComparisonExtrapolationPolicy::Forbid,
-        precision: ComparisonPrecisionPolicy::SourceF64NoRounding,
+    let moved = |alignment, baseline_shift| Alignment {
+        baseline_shift,
+        execution: ComparisonExecutionContract {
+            alignment,
+            interpolation: ComparisonInterpolationPolicy::MonotoneLinear,
+            resampling: ComparisonResamplingPolicy::UnionOverlapGrid,
+            extrapolation: ComparisonExtrapolationPolicy::Forbid,
+            precision: ComparisonPrecisionPolicy::SourceF64NoRounding,
+        },
     };
     match options.alignment {
         ComparisonAlignmentDraft::AbsoluteXAxis => {
-            let (baseline_rows, candidate_rows) =
-                exact_intersection(baseline_axis, candidate_axis)?;
-            Ok(Alignment {
-                baseline: RowSource::Samples(baseline_rows),
-                candidate: RowSource::Samples(candidate_rows),
-                execution: exact(ComparisonAlignmentMethod::AbsoluteXAxis),
-            })
+            let mut alignment = moved(ComparisonAlignmentMethod::AbsoluteXAxis, 0.0);
+            if exact_axis(baseline_axis, candidate_axis) {
+                alignment.execution.interpolation = ComparisonInterpolationPolicy::NoneExactOnly;
+                alignment.execution.resampling = ComparisonResamplingPolicy::NoneRetainSourceGrid;
+            }
+            Ok(alignment)
         }
         ComparisonAlignmentDraft::FirstThresholdCrossing => {
             let (candidate_values, baseline_values) = alignment_signal.ok_or_else(|| {
@@ -749,50 +674,15 @@ fn align(
                 first_threshold_crossing(baseline_axis, baseline_values, threshold)?;
             let candidate_crossing =
                 first_threshold_crossing(candidate_axis, candidate_values, threshold)?;
-            let baseline_shifted = baseline_axis
-                .iter()
-                .map(|coordinate| coordinate - baseline_crossing)
-                .collect::<Vec<_>>();
-            let candidate_shifted = candidate_axis
-                .iter()
-                .map(|coordinate| coordinate - candidate_crossing)
-                .collect::<Vec<_>>();
-            let overlap_start = baseline_shifted[0].max(candidate_shifted[0]);
-            let overlap_end = baseline_shifted[baseline_shifted.len() - 1]
-                .min(candidate_shifted[candidate_shifted.len() - 1]);
-            let candidate_rows = candidate_shifted
-                .iter()
-                .enumerate()
-                .filter_map(|(index, coordinate)| {
-                    (*coordinate >= overlap_start && *coordinate <= overlap_end).then_some(index)
-                })
-                .collect::<Vec<_>>();
-            if candidate_rows.len() < 2 {
-                return Err(
-                    "Aligned at their threshold crossings, the runs overlap by fewer than two samples."
-                        .to_owned(),
-                );
-            }
-            let at = candidate_rows
-                .iter()
-                .map(|index| bracket(&baseline_shifted, candidate_shifted[*index]))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Alignment {
-                baseline: RowSource::Interpolated {
-                    axis: baseline_shifted,
-                    at,
+            Ok(moved(
+                ComparisonAlignmentMethod::FirstThresholdCrossing {
+                    signal_key: alignment_key,
+                    threshold,
+                    baseline_crossing,
+                    candidate_crossing,
                 },
-                candidate: RowSource::Samples(candidate_rows),
-                execution: interpolated(
-                    ComparisonAlignmentMethod::FirstThresholdCrossing {
-                        signal_key: alignment_key,
-                        threshold,
-                        baseline_crossing,
-                        candidate_crossing,
-                    },
-                    ComparisonResamplingPolicy::BaselineOntoCandidateGrid,
-                ),
-            })
+                candidate_crossing - baseline_crossing,
+            ))
         }
         ComparisonAlignmentDraft::CrossCorrelation => {
             let (candidate_values, baseline_values) = alignment_signal
@@ -818,51 +708,17 @@ fn align(
                 maximum_lag_samples,
             )?;
             let baseline_shift = selected_lag_samples as f64 * sample_interval;
-            let aligned_start = candidate_axis[0].max(baseline_axis[0] + baseline_shift);
-            let aligned_end = candidate_axis[candidate_axis.len() - 1]
-                .min(baseline_axis[baseline_axis.len() - 1] + baseline_shift);
-            if aligned_start >= aligned_end {
-                return Err("Shifted to line up, the runs no longer overlap.".to_owned());
-            }
-            let final_count =
-                (((aligned_end - aligned_start) / sample_interval).floor() as usize) + 1;
-            if final_count < 3 {
-                return Err(
-                    "Shifted to line up, the runs overlap by fewer than three samples.".to_owned(),
-                );
-            }
-            let coordinates = (0..final_count)
-                .map(|index| aligned_start + sample_interval * index as f64)
-                .collect::<Vec<_>>();
-            let baseline_at = coordinates
-                .iter()
-                .map(|coordinate| bracket(baseline_axis, coordinate - baseline_shift))
-                .collect::<Result<Vec<_>, _>>()?;
-            let candidate_at = coordinates
-                .iter()
-                .map(|coordinate| bracket(candidate_axis, *coordinate))
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(Alignment {
-                baseline: RowSource::Interpolated {
-                    axis: baseline_axis.to_vec(),
-                    at: baseline_at,
+            Ok(moved(
+                ComparisonAlignmentMethod::CrossCorrelation {
+                    signal_key: alignment_key,
+                    maximum_lag_samples,
+                    selected_lag_samples,
+                    sample_interval,
+                    coefficient,
+                    baseline_shift,
                 },
-                candidate: RowSource::Interpolated {
-                    axis: candidate_axis.to_vec(),
-                    at: candidate_at,
-                },
-                execution: interpolated(
-                    ComparisonAlignmentMethod::CrossCorrelation {
-                        signal_key: alignment_key,
-                        maximum_lag_samples,
-                        selected_lag_samples,
-                        sample_interval,
-                        coefficient,
-                        baseline_shift,
-                    },
-                    ComparisonResamplingPolicy::UniformOverlapGrid,
-                ),
-            })
+                baseline_shift,
+            ))
         }
     }
 }
@@ -954,7 +810,14 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
         .execution
         .validate()
         .map_err(|error| error.to_string())?;
-    let rows = alignment.candidate.len();
+    let rule = WalkRule {
+        baseline_shift: alignment.baseline_shift,
+        ..WalkRule::default()
+    };
+    let (candidate_warp, baseline_warp) =
+        (AxisWarp::of(&candidate_axis), AxisWarp::of(&baseline_axis));
+    let mut coverage = None;
+    let mut rows = 0;
     let mut tallies = Vec::with_capacity(compared.len());
     let mut places = Vec::new();
     for (index, signal) in compared.iter().enumerate() {
@@ -962,33 +825,54 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
         let baseline_values = signal_samples(signal.baseline, "baseline")?;
         let mut tally = ErrorTally::default();
         let mut open: Option<ComparisonPlace> = None;
-        for row in 0..rows {
-            let baseline_value = alignment.baseline.value(row, &baseline_values)?;
-            let candidate_value = alignment.candidate.value(row, &candidate_values)?;
-            if tally.add(baseline_value, candidate_value, tolerance) {
-                let x = alignment.candidate.x(row, &candidate_axis);
-                let error = candidate_value - baseline_value;
-                let place = open.get_or_insert(ComparisonPlace {
-                    signal: index,
-                    first: x,
-                    last: x,
-                    worst_x: x,
-                    worst_error: error,
-                });
-                place.last = x;
-                if error.abs() > place.worst_error.abs() {
-                    place.worst_x = x;
-                    place.worst_error = error;
+        let covered = walk(
+            Curve {
+                x: &candidate_axis,
+                y: &candidate_values,
+                warp: candidate_warp,
+            },
+            Curve {
+                x: &baseline_axis,
+                y: &baseline_values,
+                warp: baseline_warp,
+            },
+            rule,
+            |row| {
+                if tally.add(row.baseline, row.candidate, tolerance) {
+                    let error = row.difference();
+                    let place = open.get_or_insert(ComparisonPlace {
+                        signal: index,
+                        first: row.x,
+                        last: row.x,
+                        worst_x: row.x,
+                        worst_error: error,
+                    });
+                    place.last = row.x;
+                    if error.abs() > place.worst_error.abs() {
+                        place.worst_x = row.x;
+                        place.worst_error = error;
+                    }
+                } else if let Some(place) = open.take() {
+                    places.push(place);
                 }
-            } else if let Some(place) = open.take() {
-                places.push(place);
-            }
-        }
+            },
+        )
+        .ok_or_else(|| {
+            "The runs cover no stretch of X in common, so they cannot be compared.".to_owned()
+        })?;
         places.extend(open);
+        rows = tally.rows;
+        coverage = Some(covered);
         tallies.push(tally.into_signal(format!("signal:{index}")));
         if !progress(index + 1, compared.len()) {
             return Err("The comparison was stopped.".to_owned());
         }
+    }
+    let coverage = coverage.ok_or("Choose at least one signal to compare.")?;
+    if coverage.first == coverage.last && !coverage.is_whole() {
+        return Err(
+            "The runs have a single X value in common, so they cannot be compared.".to_owned(),
+        );
     }
     let disposition = if tallies.iter().any(|signal| signal.failed_rows > 0) {
         ComparisonDisposition::Failed
@@ -1002,6 +886,7 @@ pub fn compare_runs<W: AsRef<RetainedWaveform>>(
             tolerance,
             execution: alignment.execution,
         },
+        coverage,
         rows_compared: rows,
         signals: tallies,
         disposition,

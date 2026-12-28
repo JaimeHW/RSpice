@@ -1735,6 +1735,14 @@ fn a_comparison_receipt_that_contradicts_itself_is_refused() {
             tolerance: NumericTolerance::new(0.0, 0.0).unwrap(),
             execution: ComparisonExecutionContract::default(),
         },
+        coverage: ComparisonCoverage {
+            first: 0.0,
+            last: 2.0,
+            candidate_rows: 3,
+            candidate_samples: 3,
+            baseline_rows: 3,
+            baseline_samples: 3,
+        },
         rows_compared: 3,
         signals: vec![SignalComparison {
             signal_key: "v(out)".to_owned(),

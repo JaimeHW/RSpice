@@ -671,10 +671,7 @@ fn finished(
     let x_unit = outcome.coordinate_unit.clone().unwrap_or_default();
     let x = |value: f64| fmt_si_significant(value, &x_unit, digits);
     let alignment = match &outcome.receipt.policy.execution.alignment {
-        ComparisonAlignmentMethod::ExactCoordinateRows
-        | ComparisonAlignmentMethod::AbsoluteXAxis => {
-            "Aligned by X value: rows where both runs hold the same X.".to_owned()
-        }
+        ComparisonAlignmentMethod::AbsoluteXAxis => "Aligned by X value.".to_owned(),
         ComparisonAlignmentMethod::FirstThresholdCrossing {
             threshold,
             baseline_crossing,

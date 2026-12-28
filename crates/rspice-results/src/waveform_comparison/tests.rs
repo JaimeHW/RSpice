@@ -103,7 +103,7 @@ fn comparison_records_threshold_and_cross_correlation_alignment_parameters() {
     ));
     assert_eq!(
         threshold_receipt.policy.execution.resampling,
-        ComparisonResamplingPolicy::BaselineOntoCandidateGrid
+        ComparisonResamplingPolicy::UnionOverlapGrid
     );
 
     let correlation_candidate = source(
@@ -575,4 +575,126 @@ fn a_comparison_names_what_it_cannot_compare() {
         (error.as_str(), stopped),
         ("The comparison was stopped.", 1)
     );
+}
+
+/// The same damped ringing solved at `steps` steps of its own, uneven as a
+/// transient's are, and `error` out between 3 and 4 ms.
+fn ringing(number: u64, steps: usize, error: f64) -> SimulationRun {
+    let time: Vec<f64> = (0..=steps)
+        .map(|step| {
+            let part = step as f64 / steps as f64;
+            10.0e-3 * (0.7 * part + 0.3 * part * part)
+        })
+        .collect();
+    let values = time
+        .iter()
+        .map(|t| {
+            let ring = (-t * 200.0).exp() * (t * 2.0e3).sin();
+            if (3.0e-3..4.0e-3).contains(t) {
+                ring + error
+            } else {
+                ring
+            }
+        })
+        .collect();
+    source(number, number, time, values)
+}
+
+/// Two transients of different steps share their first and last point alone.
+/// They are compared at every point of both, so a difference between those
+/// two is found, and the receipt says what was compared.
+#[test]
+fn runs_of_different_steps_are_compared_at_every_point_of_both() {
+    let with_tolerance = || ComparisonOptions {
+        absolute_tolerance: 1.0e-3,
+        ..options(ComparisonAlignmentDraft::AbsoluteXAxis)
+    };
+    let candidate = ringing(1, 12_000, 0.0);
+    let same = compare(
+        &candidate,
+        &ringing(2, 9_001, 0.0),
+        &["V(out)"],
+        with_tolerance(),
+    )
+    .unwrap();
+    assert_eq!(same.receipt.disposition, ComparisonDisposition::Passed);
+    // The first and the last point are the ones both hold.
+    assert_eq!(same.receipt.rows_compared, 12_001 + 9_002 - 2);
+    assert!(same.receipt.coverage.is_whole());
+    assert_eq!(same.receipt.coverage.candidate_samples, 12_001);
+    assert_eq!(same.receipt.coverage.baseline_samples, 9_002);
+
+    let parted = compare(
+        &candidate,
+        &ringing(2, 9_001, 0.5),
+        &["V(out)"],
+        with_tolerance(),
+    )
+    .unwrap();
+    assert_eq!(parted.receipt.disposition, ComparisonDisposition::Failed);
+    let [place] = parted.places[..] else {
+        panic!("the runs part in one place: {:?}", parted.places);
+    };
+    assert!((place.first - 3.0e-3).abs() < 2.0e-6, "{place:?}");
+    assert!((place.last - 4.0e-3).abs() < 2.0e-6, "{place:?}");
+    assert!((place.worst_error.abs() - 0.5).abs() < 1.0e-3, "{place:?}");
+}
+
+/// A run that stopped early is compared over what it has, and the receipt
+/// says how much of the other that is.
+#[test]
+fn a_shorter_run_is_compared_over_the_stretch_it_covers() {
+    let ramp = |number: u64, points: usize| {
+        let x: Vec<f64> = (0..points).map(|point| point as f64).collect();
+        source(number, number, x.clone(), x)
+    };
+    let outcome = compare(
+        &ramp(1, 11),
+        &ramp(2, 6),
+        &["V(out)"],
+        options(ComparisonAlignmentDraft::AbsoluteXAxis),
+    )
+    .unwrap();
+    let coverage = outcome.receipt.coverage;
+    assert_eq!((coverage.first, coverage.last), (0.0, 5.0));
+    assert_eq!(
+        (coverage.candidate_rows, coverage.candidate_samples),
+        (6, 11)
+    );
+    assert_eq!((coverage.baseline_rows, coverage.baseline_samples), (6, 6));
+    assert!(!coverage.is_whole());
+
+    let apart = source(3, 3, vec![20.0, 21.0], vec![0.0, 1.0]);
+    let error = compare(
+        &ramp(1, 11),
+        &apart,
+        &["V(out)"],
+        options(ComparisonAlignmentDraft::AbsoluteXAxis),
+    )
+    .expect_err("nothing in common");
+    assert!(error.contains("no stretch of X in common"), "{error}");
+}
+
+/// Lined up at a threshold, a glitch only the baseline has a point at is
+/// still compared.
+#[test]
+fn threshold_alignment_reads_the_baselines_own_points_too() {
+    let candidate = source(1, 1, vec![0.0, 1.0, 4.0], vec![-1.0, 1.0, 1.0]);
+    let baseline = source(
+        2,
+        2,
+        vec![10.0, 11.0, 12.0, 13.0, 14.0],
+        vec![-1.0, 1.0, 1.0, 5.0, 1.0],
+    );
+    let outcome = compare(
+        &candidate,
+        &baseline,
+        &["V(out)"],
+        options(ComparisonAlignmentDraft::FirstThresholdCrossing),
+    )
+    .unwrap();
+    let [place] = outcome.places[..] else {
+        panic!("one place: {:?}", outcome.places);
+    };
+    assert_eq!((place.worst_x, place.worst_error), (3.0, -4.0));
 }
