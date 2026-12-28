@@ -407,7 +407,10 @@ mod tests {
         let front = model.workspace.content.active_schematic_reference();
         assert_eq!(model.replace_text(&front.key(), &replacement), Ok(2));
         assert!(wired_to(model.schematic.document()));
-        assert_eq!(model.schematic.document().components, [now.clone()]);
+        assert_eq!(
+            model.schematic.document().components,
+            std::slice::from_ref(&now)
+        );
         let names = |model: &Model| {
             let labels = &model.schematic.document().net_labels;
             labels.iter().filter(|label| label.name == "NEW").count()
