@@ -946,8 +946,9 @@ fn validate_printer_publication(
         )));
     }
     let (expected_width, expected_height) = job.raster_geometry.physical_size_px();
-    for (index, page) in pages.pages().iter().enumerate() {
-        if page.page_number() != index as u32 + 1
+    for (page, planned) in pages.pages().iter().zip(plan.pagination().pages()) {
+        // A range of the pages keeps their own numbers: 2 and 3 of three.
+        if page.page_number() != planned.number()
             || page.dpi() != job.resolution_dpi
             || page.width() != expected_width
             || page.height() != expected_height
@@ -955,7 +956,7 @@ fn validate_printer_publication(
         {
             return Err(HardcopyPrintError::PrinterPublicationMismatch(format!(
                 "page {} geometry, order, resolution, or byte length differs from the plan",
-                index + 1
+                planned.number()
             )));
         }
         if let Some(shortfall) = printer_margin_shortfall(

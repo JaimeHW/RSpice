@@ -16,7 +16,7 @@ use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata};
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, BackgroundMode, ColorMapping, ContentExtent, DecorationSetup, FontPolicy,
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyPlanId, HardcopyScope, HardcopySetup, Length,
-    Orientation, PageMargins, PaperSize, PhysicalPageSetup, PrintMappingTable,
+    Orientation, PageMargins, PageRange, PaperSize, PhysicalPageSetup, PrintMappingTable,
     PrinterRasterGeometry, RenderSetup, ScaleMode, StandardPaper,
 };
 
@@ -761,6 +761,46 @@ fn spool_transaction_aborts_on_write_failure_and_cancellation() {
             pages_completed: 0,
         })
     ));
+}
+
+/// A range of the pages keeps the pages' own numbers, so pages 2 and 3 of a
+/// tiled drawing are what the printer is sent, in that order.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_page_range_that_starts_after_page_one_is_sent_to_the_printer() {
+    let capabilities =
+        PrinterCapabilitySnapshot::try_from_descriptor(capability_descriptor()).unwrap();
+    let whole = native_plan_with_layout(
+        &capabilities,
+        PrinterMediaSource::AutomaticCompatibleTray,
+        72,
+        DuplexMode::Off,
+        1,
+        false,
+        ContentExtent::try_new(
+            Length::from_micrometres(700_000),
+            Length::from_micrometres(100_000),
+        )
+        .unwrap(),
+        ScaleMode::EngineeringOneToOne,
+    );
+    assert!(whole.pagination().pages().len() >= 3);
+    let range = PageRange::try_new(2, 3).unwrap();
+    let plan = HardcopyPlan::compile(
+        source(),
+        whole.setup().clone().with_page_range(Some(range)).unwrap(),
+        whole.content_extent(),
+    )
+    .unwrap();
+    let pages = rendered_pages(&plan, 72);
+    let numbers = pages
+        .pages()
+        .iter()
+        .map(rspice_hardcopy::render::PrinterRasterPage::page_number)
+        .collect::<Vec<_>>();
+    assert_eq!(numbers, [2, 3]);
+    let job = resolve_native_printer_job(&plan, &capabilities).unwrap();
+    assert_eq!(validate_printer_publication(&plan, &pages, &job), Ok(()));
 }
 
 #[test]
