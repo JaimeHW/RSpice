@@ -17,6 +17,7 @@ pub use plan_configuration::{
 mod reference_preparation;
 mod schematic_buffers;
 mod veriloga_cells;
+mod veriloga_copy;
 #[cfg(not(target_arch = "wasm32"))]
 mod veriloga_disk;
 mod veriloga_starter;
@@ -26,6 +27,7 @@ pub use veriloga_cells::{
     resolve_veriloga_import, resolve_veriloga_import_with_profile, survey_veriloga_bundle,
     veriloga_view,
 };
+pub use veriloga_copy::VerilogACopy;
 #[cfg(not(target_arch = "wasm32"))]
 pub use veriloga_disk::{
     ChangedSourceFile, DiskClosure, DiskInclude, DiskIncludeLine, SourceFilesRead,

@@ -1357,6 +1357,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
             veriloga.push(VerilogAFileToImport {
                 path: file.path,
                 library: cells_in.clone(),
+                copy,
                 handed_sources: read.handed_sources,
             });
             continue;

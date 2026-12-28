@@ -24,7 +24,7 @@ use std::time::Duration;
 use egui::Context;
 
 use crate::state::workspace::DeclaredModule;
-use crate::state::workspace::ImportedInclude;
+use crate::state::workspace::{ImportedInclude, VerilogACopy};
 use crate::state::{
     CellViewRef, ProjectSourceBundle, ProjectSourceDependency, ProjectSourceFile,
     ProjectSourceOwner,
@@ -130,101 +130,20 @@ pub(crate) fn systemverilog_parse_error(form: &VerilogAImportFormState) -> Optio
     ))
 }
 
-/// What a copy into the project folder takes: the root and each include
-/// found beside it, from where each is to where it goes. Headers from
-/// include folders and the built-in headers stay where they are.
-#[derive(Debug, Clone)]
-pub(in crate::workbench) struct CopyPlan {
-    /// The destination as the copy hint names it, relative to the project's parent.
-    pub project: String,
-    destination: PathBuf,
-    isolated: bool,
-    /// Each file by the path the import names it by, with where it is read
-    /// from and where it is written.
-    pub files: Vec<(String, std::path::PathBuf, std::path::PathBuf)>,
-}
-
-impl CopyPlan {
-    /// The first file the project folder already has, by its name there.
-    fn clash(&self) -> Option<&str> {
-        if self.isolated && self.destination.symlink_metadata().is_ok() {
-            return Some(&self.project);
-        }
-        self.files
-            .iter()
-            .find(|(_, _, to)| to.exists())
-            .map(|(name, _, _)| name.as_str())
-    }
-}
-
-/// Whether `path` is inside `folder`, compared as the disk resolves both.
-fn is_inside(path: &Path, folder: &Path) -> bool {
-    let resolved = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    resolved(path).starts_with(resolved(folder))
-}
-
-/// The copy the form offers: for a file read from a folder outside the
-/// project folder, when the project has one.
-pub(in crate::workbench) fn copy_plan(
-    form: &VerilogAImportFormState,
-    project_folder: Option<&Path>,
-) -> Option<CopyPlan> {
-    let folder = form.folder.as_deref()?;
-    let project = project_folder?;
-    if is_inside(folder, project) {
-        return None;
-    }
-    let names = std::iter::once(form.file_name.clone()).chain(
-        form.closure
-            .files
-            .iter()
-            .filter(|file| {
-                file.include == ImportedInclude::Found && !form.from_folders.contains(&file.path)
-            })
-            .map(|file| file.path.clone()),
-    );
-    // A vendor's own discipline.h must not become the standard header of
-    // other models in the project. Also preserve a built-in selected by the
-    // survey when an older project already has a header of that name.
-    let isolated = form.closure.files.iter().any(|file| match file.include {
-        ImportedInclude::Found => {
-            !form.from_folders.contains(&file.path)
-                && rspice_veriloga::stdlib::builtin_include_document(&file.path).is_some()
-        }
-        ImportedInclude::BuiltIn => project.join(&file.path).is_file(),
-        ImportedInclude::Missing { .. } => false,
-    });
-    let destination = if isolated {
-        let name = Path::new(&form.file_name).file_name()?.to_string_lossy();
-        project.join(format!("{name}.sources"))
-    } else {
-        project.to_path_buf()
-    };
-    let label = project
-        .parent()
-        .and_then(|parent| destination.strip_prefix(parent).ok())
-        .unwrap_or(&destination);
-    Some(CopyPlan {
-        project: label.display().to_string(),
-        files: names
-            .map(|name| {
-                let (from, to) = (folder.join(&name), destination.join(&name));
-                (name, from, to)
-            })
-            .collect(),
-        destination,
-        isolated,
-    })
-}
-
 /// The copy the form offers into the project of `model`. A library kept in
 /// a folder of its own takes the source's text into its own files, so
 /// nothing is copied beside the project for it.
-fn offered_copy(model: &Model, form: &VerilogAImportFormState) -> Option<CopyPlan> {
+fn offered_copy(model: &Model, form: &VerilogAImportFormState) -> Option<VerilogACopy> {
     if model.library_manager.is_referenced(&form.library) {
         return None;
     }
-    copy_plan(form, model.workspace.content.project.data_root())
+    VerilogACopy::plan(
+        &form.file_name,
+        form.folder.as_deref()?,
+        &form.closure,
+        &form.from_folders,
+        model.workspace.content.project.data_root()?,
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -256,17 +175,18 @@ impl WrittenCopy {
     }
 }
 
-/// Copy each file of `copy`, never over a file already there. A copy that
-/// fails part way takes back what it wrote. Returns the files written.
+/// Copy each file of `copy`, never over a file already there. An included
+/// file that is there with the same text stays as it is. A copy that fails
+/// part way takes back what it wrote. Returns the files written.
 #[cfg(not(target_arch = "wasm32"))]
-fn copy_into_project(copy: &CopyPlan) -> Result<WrittenCopy, String> {
+fn copy_into_project(copy: &VerilogACopy) -> Result<WrittenCopy, String> {
     let mut written = WrittenCopy::default();
     if copy.isolated {
         std::fs::create_dir(&copy.destination)
             .map_err(|error| format!("{} could not be created: {error}", copy.project))?;
         written.private_folder = Some(copy.destination.clone());
     }
-    for (name, from, to) in &copy.files {
+    for (name, from, to) in copy.files_to_write() {
         let copied = (|| -> std::io::Result<()> {
             if let Some(folder) = to.parent() {
                 std::fs::create_dir_all(folder)?;
@@ -299,7 +219,7 @@ fn keep_in_file(
     model: &Model,
     form: &VerilogAImportFormState,
     bundle: &mut ProjectSourceBundle,
-    copy: Option<&CopyPlan>,
+    copy: Option<&VerilogACopy>,
 ) -> Result<WrittenCopy, String> {
     let Some(folder) = form.folder.as_deref() else {
         return Ok(WrittenCopy::default());
@@ -430,7 +350,11 @@ fn shown_path(form: &VerilogAImportFormState, project_folder: Option<&Path>) -> 
 }
 
 /// What the copy's tooltip says goes into the project folder.
-fn copy_hint(messages: &MessageCatalog, form: &VerilogAImportFormState, copy: &CopyPlan) -> String {
+fn copy_hint(
+    messages: &MessageCatalog,
+    form: &VerilogAImportFormState,
+    copy: &VerilogACopy,
+) -> String {
     let leaf = |name: &str| name.rsplit('/').next().unwrap_or(name).to_owned();
     let includes = copy
         .files
@@ -492,7 +416,10 @@ impl ImportDestinations {
             path: shown_path(form, project),
             copy_hint: copy.as_ref().map(|plan| copy_hint(messages, form, plan)),
             copy_destination: copy.as_ref().map(|plan| plan.destination.clone()),
-            clash: copy.as_ref().and_then(CopyPlan::clash).map(str::to_owned),
+            clash: copy
+                .as_ref()
+                .and_then(|plan| plan.clash(&[]))
+                .map(str::to_owned),
             changes,
         }
     }
@@ -969,7 +896,7 @@ pub fn publish_veriloga_import(
             form.file_name
         ));
     }
-    if let Some(file) = copy.as_ref().and_then(CopyPlan::clash) {
+    if let Some(file) = copy.as_ref().and_then(|plan| plan.clash(&[])) {
         return Err(format!(
             "The project folder already has {file}, and nothing is written over it."
         ));
@@ -1087,6 +1014,7 @@ pub fn import_veriloga_file(
     let result = import_dropped_veriloga_sources(model, veriloga, sources).and_then(|()| {
         if let Some(form) = veriloga.import_form.as_mut() {
             file.library.clone_into(&mut form.library);
+            form.copy = file.copy;
         }
         publish_veriloga_import(model, veriloga)
     });

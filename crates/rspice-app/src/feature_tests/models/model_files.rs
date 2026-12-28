@@ -269,6 +269,71 @@ fn of_two_files_with_one_name_only_the_first_is_added() {
     );
 }
 
+/// A stage of gain `GAIN`, whose header is shared by the models beside it.
+#[cfg(not(target_arch = "wasm32"))]
+fn stage(name: &str) -> String {
+    format!(
+        "`include \"disciplines.vams\"\n`include \"common.vams\"\n\
+         module {name}(inp, out);\ninout inp, out; electrical inp, out;\n\
+         analog V(out) <+ `GAIN * V(inp);\nendmodule\n"
+    )
+}
+
+/// The sheet over `files`, read, in a project saved in the folder `project`.
+#[cfg(not(target_arch = "wasm32"))]
+fn sheet_of(files: &[PathBuf], project: &Path) -> Replay {
+    let mut replay = on_models();
+    let held = &mut replay.app.state.model.workspace.content.project;
+    held.set_path(project.join("kit.rspiceproj"));
+    script_next_choice(ScriptedChoice::ChoseSeveral(files.to_vec()));
+    let command = ModelsCommand::AddModelFile.key();
+    replay.app.execute_command_key(command);
+    wait_until_read(&mut replay);
+    replay
+}
+
+/// The file on disk each Verilog-A cell of the project reads, by cell.
+#[cfg(not(target_arch = "wasm32"))]
+fn veriloga_files(replay: &Replay) -> Vec<(String, PathBuf)> {
+    use rspice_app_state::state::ProjectSourceOwner;
+    let content = &replay.app.state.model.workspace.content;
+    let mut files = content
+        .project_sources
+        .iter_bundles()
+        .filter_map(|bundle| match bundle.owner() {
+            ProjectSourceOwner::CellView { reference } => {
+                Some((reference.cell.clone(), bundle.file()?.to_path_buf()))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    files.sort();
+    files
+}
+
+/// Two Verilog-A files added together both become cells, though each one's
+/// compile waits for the one before it, and the header they share is copied
+/// into the project once.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn every_veriloga_file_of_one_add_becomes_a_cell() {
+    let (vendor, project) = (folder("both"), folder("both-project"));
+    write(&vendor, "common.vams", "`define GAIN 2\n");
+    let files = ["first", "second"].map(|name| write(&vendor, &format!("{name}.va"), &stage(name)));
+    let mut replay = sheet_of(&files, &project);
+
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    replay.frames(Vec::new());
+    let made = ["first", "second"].map(|name| (name.to_owned(), format!("{name}.va").into()));
+    assert_eq!(veriloga_files(&replay), made);
+    for name in ["first.va", "second.va", "common.vams"] {
+        assert!(project.join(name).is_file(), "{name} is copied");
+    }
+    for folder in [vendor, project] {
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
 /// The files of a folder a browser hands over: the engineer ticks the model
 /// files to add with a press on each one's row, and each comes with the
 /// files it includes.

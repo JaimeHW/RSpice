@@ -811,6 +811,9 @@ pub struct ImportVerilogAFiles {
 pub struct VerilogAFileToImport {
     pub path: std::path::PathBuf,
     pub library: String,
+    /// Whether the project takes a copy of the file and the files beside it
+    /// that it includes, rather than reading them where they are.
+    pub copy: bool,
     /// The file's text and that of each file it includes, by name, when a
     /// browser or a drop handed them over: no path reads them. Empty for a
     /// file on this computer.
