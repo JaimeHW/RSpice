@@ -55,12 +55,31 @@ fn shifted_segment_value(
 ) -> Value {
     // Event clocks select the interval. Evaluate the ramp in authored time:
     // adding a large delay to its endpoints must not change its duration.
+    if left.1 == right.1 {
+        return left.1;
+    }
+    if delay == 0.0 && cycle == 0.0 {
+        return crate::numerics::interpolate_segment(left, right, time);
+    }
     let weight = rspice_veriloga_runtime::arithmetic::sum_products_ratio(
         [(time, 1.0), (delay, -1.0), (left.0, -1.0), (period, -cycle)].into_iter(),
         [(right.0, 1.0), (left.0, -1.0)].into_iter(),
     )
     .unwrap_or(Value::NAN);
-    interpolate(left.1, right.1, weight)
+    let value = interpolate(left.1, right.1, weight);
+    if crate::numerics::near_segment_knot(0.0, 1.0, weight)
+        || !value.is_finite()
+        || value.abs() < Value::EPSILON.sqrt() * left.1.abs().max(right.1.abs())
+    {
+        crate::numerics::interpolate_projected_segment(
+            left,
+            right,
+            1.0,
+            [(time, 1.0), (-delay, 1.0), (-period, cycle)],
+        )
+    } else {
+        value
+    }
 }
 
 impl VoltageSources {

@@ -3191,7 +3191,9 @@ impl VoltageSources {
             // knots as well as at vertical steps.
             if (delay != 0.0 || offset != 0.0)
                 && !(DERIVATIVE && clock == first_clock)
-                && (clock <= (t1 + delay) + offset || clock >= (t2 + delay) + offset || time == t1)
+                && (clock <= (t1 + delay) + offset
+                    || clock >= (t2 + delay) + offset
+                    || (!DERIVATIVE && crate::numerics::near_segment_knot(t1, t2, time)))
                 && offset.is_finite()
                 && (sorted || sorted_pwl_times(points))
             {
@@ -5352,6 +5354,28 @@ mod tests {
                         VoltageSources::pwl_limit::<false>(&points, time, 0.0, None, side, false),
                         time
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn inverse_pwl_clocks_keep_the_last_sample_before_a_knot() {
+        let points = [(0.0, 1e30), (1.0, 1.0)];
+        for (delay, repeat) in [(-0.5, None), (-1.5, Some(0.0))] {
+            let mut time = 0.5_f64;
+            for _ in 0..5 {
+                time = time.next_down();
+                let expected = (0.5 - time) * 1e30 + 1.0;
+                let value = VoltageSources::pwl_time_component::<false>(
+                    &points, time, delay, repeat, true, false,
+                );
+                assert!((value / expected - 1.0).abs() < 1e-15);
+                for side in [SourceTimeSide::LeftLimit, SourceTimeSide::RightLimit] {
+                    let value = VoltageSources::pwl_limit::<false>(
+                        &points, time, delay, repeat, side, false,
+                    );
+                    assert!((value / expected - 1.0).abs() < 1e-15);
                 }
             }
         }

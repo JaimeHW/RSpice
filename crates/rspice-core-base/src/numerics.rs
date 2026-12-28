@@ -544,6 +544,36 @@ fn exact_segment((x0, y0): (Value, Value), (x1, y1): (Value, Value), x: Value) -
     }
 }
 
+/// Whether rounding an inverse clock may dominate a segment's short side.
+#[doc(hidden)]
+#[inline]
+pub fn near_segment_knot(left: Value, right: Value, time: Value) -> bool {
+    let margin = (right - left) * Value::EPSILON.sqrt();
+    time - left <= margin || right - time <= margin
+}
+
+/// Evaluate a ramp when the inverse clock is a sum of products divided
+/// by a scale. Keep each term separate through the final value ratio.
+#[doc(hidden)]
+#[cold]
+pub fn interpolate_projected_segment(
+    (x0, y0): (Value, Value),
+    (x1, y1): (Value, Value),
+    scale: Value,
+    clock: [(Value, Value); 3],
+) -> Value {
+    let numerator = [[x1, scale, y0], [-x0, scale, y1]].into_iter().chain(
+        clock
+            .into_iter()
+            .flat_map(|(a, b)| [[a, b, y1], [-a, b, y0]]),
+    );
+    rspice_veriloga_runtime::arithmetic::sum_triple_products_ratio(
+        numerator,
+        [[x1, scale, 1.0], [-x0, scale, 1.0]],
+    )
+    .unwrap_or(Value::NAN)
+}
+
 /// Interpolate or extrapolate a single finite segment.
 #[doc(hidden)]
 #[inline]
@@ -652,7 +682,12 @@ pub fn pwl_repeat_displacement(time: Value, end: Value, period: Value) -> Option
     pwl_repeat_phase_and_cycle(time, end, period).map(|(phase, _)| phase)
 }
 
-fn pwl_repeat_phase_and_cycle(time: Value, end: Value, period: Value) -> Option<(Value, Value)> {
+#[doc(hidden)]
+pub fn pwl_repeat_phase_and_cycle(
+    time: Value,
+    end: Value,
+    period: Value,
+) -> Option<(Value, Value)> {
     if !time.is_finite()
         || !end.is_finite()
         || !period.is_finite()

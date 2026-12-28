@@ -406,9 +406,10 @@ impl PwlWaveform {
         }
         let last = self.times[self.times.len() - 1];
         let (physical, repeat) = self.playback_clock(repeat_from, source_delay, time);
+        let end_clock = physical(last);
         if let Some((start, period)) = repeat
-            && let Some(phase) =
-                crate::numerics::pwl_repeat_displacement(time, physical(last), period)
+            && let Some((phase, cycle)) =
+                crate::numerics::pwl_repeat_phase_and_cycle(time, end_clock, period)
         {
             // Evaluate directly in raw table time. Adding the offset back
             // before interpolating would round away the recovered phase.
@@ -417,8 +418,8 @@ impl PwlWaveform {
             } else if phase < 0.0 {
                 last + phase / self.time_scale.abs()
             } else if DERIVATIVE && self.time_scale > 0.0 {
-                if self.raw_component::<false>(last, |_| false)
-                    != self.raw_component::<false>(start, |_| false)
+                if self.raw_component::<false>(last, None, |raw| raw)
+                    != self.raw_component::<false>(start, None, |raw| raw)
                 {
                     return Value::NAN;
                 }
@@ -428,18 +429,31 @@ impl PwlWaveform {
             } else {
                 last
             };
-            let cycle =
-                ((time - physical(last)) / period).round() + if phase > 0.0 { 1.0 } else { 0.0 };
-            return self.raw_component::<DERIVATIVE>(t, |raw| {
-                phase != 0.0 && raw > start && raw < last && physical(raw) + period * cycle == time
-            });
+            let cycle = cycle + if phase > 0.0 { 1.0 } else { 0.0 };
+            let anchor = if phase > 0.0 { start } else { last };
+            let terms = [
+                (anchor, self.time_scale),
+                (phase, self.time_scale.signum()),
+                (0.0, 0.0),
+            ];
+            return self.raw_component::<DERIVATIVE>(
+                t,
+                (phase != 0.0).then_some((time, &terms)),
+                |raw| {
+                    if raw == start {
+                        end_clock + period * (cycle - 1.0)
+                    } else {
+                        physical(raw) + period * cycle
+                    }
+                },
+            );
         }
         self.time_component::<DERIVATIVE>(time, source_delay)
     }
 
     fn time_component<const DERIVATIVE: bool>(&self, time: Value, source_delay: Value) -> Value {
         if self.time_scale == 1.0 && self.time_offset == 0.0 && source_delay == 0.0 {
-            return self.raw_component::<DERIVATIVE>(time, |_| false);
+            return self.raw_component::<DERIVATIVE>(time, None, |raw| raw);
         }
         let delta = (time - source_delay) - self.time_offset;
         let t = if !time.is_finite() || !source_delay.is_finite() {
@@ -454,7 +468,10 @@ impl PwlWaveform {
                 self.time_scale,
             )
         };
-        self.raw_component::<DERIVATIVE>(t, |raw| self.project_time(raw, source_delay) == time)
+        let terms = [(time, 1.0), (-source_delay, 1.0), (-self.time_offset, 1.0)];
+        self.raw_component::<DERIVATIVE>(t, Some((time, &terms)), |raw| {
+            self.project_time(raw, source_delay)
+        })
     }
 
     fn scale_value(&self, value: Value) -> Value {
@@ -465,10 +482,12 @@ impl PwlWaveform {
         }
     }
 
+    #[inline]
     fn raw_component<const DERIVATIVE: bool>(
         &self,
         t: Value,
-        on_knot: impl Fn(Value) -> bool,
+        query: Option<(Value, &[(Value, Value); 3])>,
+        project: impl Fn(Value) -> Value,
     ) -> Value {
         let scaled_start = || self.scale_value(self.values[0]);
         let scaled_end = || self.scale_value(self.values[self.values.len() - 1]);
@@ -492,10 +511,19 @@ impl PwlWaveform {
         // Compare numerically so signed zeros share a clock. Inverting a
         // transformed knot can land on either side of it. Authenticate the
         // neighbouring candidates by exact forward projection.
-        let position = if i < self.times.len() && (self.times[i] == t || on_knot(self.times[i])) {
+        let position = if let Some((time, _)) = query {
+            let at = self.times.get(i).map(|&raw| project(raw));
+            if at == Some(time) {
+                Ok(i)
+            } else if i > 0 && project(self.times[i - 1]) == time {
+                Ok(i - 1)
+            } else if at.is_some_and(|clock| (clock < time) == (self.time_scale > 0.0)) {
+                Err(i + 1)
+            } else {
+                Err(i)
+            }
+        } else if self.times.get(i) == Some(&t) {
             Ok(i)
-        } else if i > 0 && on_knot(self.times[i - 1]) {
-            Ok(i - 1)
         } else {
             Err(i)
         };
@@ -520,7 +548,18 @@ impl PwlWaveform {
                 let v0 = self.values[idx - 1];
                 let v1 = self.values[idx];
 
-                crate::numerics::interpolate_segment((t0, v0), (t1, v1), t)
+                if let Some((_, terms)) = query
+                    && crate::numerics::near_segment_knot(t0, t1, t)
+                {
+                    crate::numerics::interpolate_projected_segment(
+                        (t0, v0),
+                        (t1, v1),
+                        self.time_scale,
+                        *terms,
+                    )
+                } else {
+                    crate::numerics::interpolate_segment((t0, v0), (t1, v1), t)
+                }
             }
         };
         self.scale_value(value)
@@ -1035,6 +1074,33 @@ mod tests {
                 assert_eq!(wave.value_at(time), expected);
             }
             assert!(wave.unshifted_points().all(|(_, v)| v == expected));
+        }
+    }
+
+    #[test]
+    fn projected_pwl_ramps_keep_the_last_sample_before_a_knot() {
+        let wave = PwlWaveform::new(vec![(0.0, 1e30), (1.0, 1.0)]).unwrap();
+        for (scale, offset, delay, repeat) in [
+            (1.0, 0.0, -0.5, None),
+            (1.0, -0.5, 0.0, None),
+            (-1.0, 0.5, 0.0, None),
+            (1.0, 0.0, -1.5, Some(0.0)),
+        ] {
+            let w = wave.clone().with_scaling(scale, 1.0, offset, 0.0);
+            let end: Value = 0.5 * scale;
+            let mut t = end;
+            for _ in 0..5 {
+                t = if scale > 0.0 {
+                    t.next_down()
+                } else {
+                    t.next_up()
+                };
+                let expected = (end - t).abs() * 1e30 + 1.0;
+                let value = w.published_at_repeating::<false>(t, repeat, delay);
+                let slope = w.published_at_repeating::<true>(t, repeat, delay);
+                assert!((value / expected - 1.0).abs() < 1e-15);
+                assert_eq!(slope, -1e30 / scale);
+            }
         }
     }
 
