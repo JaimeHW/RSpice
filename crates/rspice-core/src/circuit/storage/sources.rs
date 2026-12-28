@@ -1216,25 +1216,28 @@ impl VoltageSources {
         })
     }
 
-    /// Grounded stack voltages and their constraint rows, only if a
-    /// cancellation amplifies rounding along a path. Ordinary sources
+    /// Grounded voltages and their constraint rows when a stack cancels
+    /// or a shared current row has low bits to recover. Ordinary sources
     /// need no shift and allocate nothing.
-    pub(crate) fn cancelling_stack(
+    pub(crate) fn bias_offsets(
         &self,
         num_nodes: usize,
         rhs: &[Value],
+        current_roundoff: bool,
     ) -> Option<Vec<(usize, usize, Value)>> {
         let VoltageConstraintProjectionState::Ready(tree) = &self.constraint_projection else {
             return None;
         };
         let component = tree.components.first()?;
-        if tree.held_nodes.is_some() || !component.grounded || component.nodes.len() < 4 {
+        if !component.grounded
+            || (!current_roundoff && (tree.held_nodes.is_some() || component.nodes.len() < 4))
+        {
             return None;
         }
         let row = |parent: VoltageConstraintProjectionParent| {
             num_nodes + self.branch_indices[parent.source_index] - 1
         };
-        let mut cancellation = false;
+        let mut cancellation = current_roundoff;
         for entry in &component.nodes[1..] {
             let parent = entry.parent?;
             let target = parent.target_sign * rhs[row(parent)];

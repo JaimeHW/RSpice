@@ -1101,11 +1101,16 @@ impl CircuitData {
     /// Only shared independent-source rows can have low parts to carry.
     #[inline]
     fn keep_current_roundoff(&self) -> bool {
-        #[cfg(feature = "veriloga")]
-        if self.current_sources.len() > 1 {
-            return self.has_veriloga_devices() || self.has_mixed_signal_hosts();
+        if self.current_sources.len() < 2 {
+            return false;
         }
-        false
+        #[cfg(feature = "veriloga")]
+        if self.has_veriloga_devices() || self.has_mixed_signal_hosts() {
+            return true;
+        }
+        // A VCCS can cancel the high current only when the matrix
+        // is applied to the independent voltage source's potential.
+        !self.vccs.is_empty() && !self.voltage_sources.is_empty()
     }
 
     /// This token belongs to this assembly alone.

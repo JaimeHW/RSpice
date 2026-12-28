@@ -476,8 +476,8 @@ impl Engine {
         time: Value,
         gmin: Value,
         linear_system: TransientOperatingPointLinearSystem,
-    ) -> Result<(), SimulationError> {
-        let currents = match linear_system {
+    ) -> Result<crate::circuit::StampRemainders, SimulationError> {
+        let mut currents = match linear_system {
             TransientOperatingPointLinearSystem::IdealInductorShorts => {
                 Self::stamp_transient_operating_point_linear(circuit, matrix, rhs, time, gmin, true)
             }
@@ -486,6 +486,7 @@ impl Engine {
             }
         };
 
+        let mut roundoff = crate::circuit::StampRemainders::default();
         if !circuit.behavioral_sources.is_empty()
             && !circuit.behavioral_sources.has_solution_dependent_sources()
         {
@@ -493,6 +494,8 @@ impl Engine {
             circuit
                 .stamp_bias_sources::<false>(matrix, rhs, &zero_solution, time, currents)
                 .map_err(SimulationError::from)?;
+        } else if matches!(currents, Some(BiasCurrents::Roundoff(_))) {
+            roundoff = BiasCurrents::take_roundoff(&mut currents);
         } else if let Some(currents) = currents {
             currents.stamp(&circuit.current_sources, rhs);
         }
@@ -507,7 +510,7 @@ impl Engine {
             let zero_solution = vec![0.0; rhs.len()];
             circuit.stamp_mixed_operating_point(matrix, rhs, &zero_solution, time)?;
         }
-        Ok(())
+        Ok(roundoff)
     }
 }
 

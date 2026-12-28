@@ -478,10 +478,12 @@ impl Engine {
         circuit: &CircuitData,
         matrix: &mut StaticMatrix,
         rhs: &[Value],
+        roundoff: crate::circuit::StampRemainders,
     ) -> Result<Vec<Value>, SolverError> {
-        let Some(stack) = circuit
-            .voltage_sources
-            .cancelling_stack(circuit.num_nodes(), rhs)
+        let Some(stack) =
+            circuit
+                .voltage_sources
+                .bias_offsets(circuit.num_nodes(), rhs, !roundoff.is_empty())
         else {
             return matrix.solve(rhs);
         };
@@ -490,6 +492,7 @@ impl Engine {
             offset[node] = voltage;
         }
         let mut shifted = matrix.correction_rhs(rhs, &offset)?;
+        roundoff.finish(&mut shifted);
         // The stack satisfies its constraints by construction. Subtracting
         // adjacent rounded potentials could lose their small difference.
         for &(_, row, _) in &stack {
@@ -523,13 +526,21 @@ impl Engine {
                         matrix: &mut StaticMatrix,
                         rhs: &mut Vec<Value>,
                         gmin_floor: Value|
-         -> Result<(), SimulationError> {
+         -> Result<crate::circuit::StampRemainders, SimulationError> {
             matrix.clear_values();
             rhs.fill(0.0);
             if circuit.has_linear_dc_current_mix() {
                 Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
                 circuit.stamp_linear_dc_current_mix(matrix, rhs, &vec![0.; size])?;
-                return Ok(());
+                return Ok(Default::default());
+            }
+            if !circuit.vccs.is_empty()
+                && circuit.current_sources.len() > 1
+                && circuit.behavioral_sources.is_empty()
+            {
+                Self::stamp_nodal_gmin(circuit, matrix, gmin_floor);
+                let mut currents = circuit.stamp_dc_bias(matrix, rhs, 1.);
+                return Ok(BiasCurrents::take_roundoff(&mut currents));
             }
             self.stamp_dc_direct(circuit, matrix, rhs, gmin_floor);
             if !circuit.behavioral_sources.is_empty()
@@ -540,7 +551,7 @@ impl Engine {
                     .stamp_behavioral_sources(matrix, rhs, &zero_solution, 0.0)
                     .map_err(SimulationError::from)?;
             }
-            Ok(())
+            Ok(Default::default())
         };
         if self.tries_zero_dc_nodal_floor(circuit) {
             loop {
@@ -550,8 +561,8 @@ impl Engine {
                 circuit.zero_dc_nodal_floor = true;
                 let assembled = assemble(circuit, matrix, &mut rhs, 0.0);
                 circuit.zero_dc_nodal_floor = false;
-                assembled?;
-                let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs);
+                let roundoff = assembled?;
+                let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs, roundoff);
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
@@ -566,9 +577,9 @@ impl Engine {
             }
         }
         let gmin_floor = self.dc_nodal_gmin_floor(circuit);
-        assemble(circuit, matrix, &mut rhs, gmin_floor)?;
+        let roundoff = assemble(circuit, matrix, &mut rhs, gmin_floor)?;
 
-        let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs);
+        let direct_result = Self::solve_linear_bias(circuit, matrix, &rhs, roundoff);
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
@@ -3523,7 +3534,7 @@ impl Engine {
         }
         matrix.clear_values();
         let mut rhs = vec![0.0; circuit.matrix_size()];
-        Self::stamp_linear_transient_operating_point_system(
+        let roundoff = Self::stamp_linear_transient_operating_point_system(
             circuit,
             matrix,
             &mut rhs,
@@ -3537,7 +3548,7 @@ impl Engine {
         // Newton correction depends on a reference solution.
         Self::apply_node_voltage_constraints(circuit, matrix, &mut rhs, constraints)?;
         let mut values = if constraints.is_empty() {
-            Self::solve_linear_bias(circuit, matrix, &rhs)
+            Self::solve_linear_bias(circuit, matrix, &rhs, roundoff)
         } else {
             matrix.solve(&rhs)
         }

@@ -12,6 +12,30 @@ use rspice_core::engine::{Engine, SimulationConfig};
 use rspice_core::netlist::{ElementKind, Netlist, flatten_netlist};
 
 #[test]
+fn opposing_vccs_preserve_dc_and_transient_startup() {
+    for deck in [
+        "I1 0 p 1f\nG1 p 0 p 0 1\nG2 p 0 p 0 -1\nR1 p 0 1e15",
+        "I1 0 p 1f\nG2 p 0 p 0 -1\nG1 p 0 p 0 1\nR1 p 0 1e15",
+        "V1 x 0 1\nG1 0 p x 0 1e15\nG2 0 p x 0 1m\nG3 0 p x 0 -1e15\nR1 p 0 1k\nC1 p 0 1u",
+        "V1 x 0 1\nG1 0 p x 0 1e15\nI1 0 p -1e15\nI2 0 p 1m\nR1 p 0 1k\nC1 p 0 1u",
+    ] {
+        let netlist = Netlist::parse(&format!("VCCS cancellation\n{deck}\n.end\n")).unwrap();
+        let engine = Engine::default();
+        let op = engine.run_dc_op(&netlist).unwrap();
+        let node = op
+            .node_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("p"))
+            .unwrap();
+        assert!((op.node_voltages[node] - 1.0).abs() < 1e-12, "{deck}");
+        let result = engine.run_tran(&netlist, 1e-3, 1e-5).unwrap();
+        for &v in result.try_voltage_waveform_named("p").unwrap() {
+            assert!((v - 1.0).abs() < 1e-10, "{deck}: {v}");
+        }
+    }
+}
+
+#[test]
 fn native_cccs_transient_current_is_selectable_without_physical_events() {
     use rspice_core::SpiceDialect;
     let source = Netlist::parse("F observation\nV1 n 0 PWL(0 0 1n 1 2n 0)\nR1 n 0 1k\nF1 out 0 V1 -2\nR2 out 0 1k\n.options GMIN=0\n.save v(out) i(f1)\n.end\n").unwrap();
