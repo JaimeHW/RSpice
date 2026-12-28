@@ -620,8 +620,18 @@ use super::census_models::{SHIPPED_CENSUS_MODELS, shipped_census_models};
 /// the three HiSIM-HV variants, HiSIM-SOTB, HICUM L0/L2, r2_et_cmc and
 /// ekv3_rf changed. Total size rose by 32,400 bytes to 448,772,640,
 /// with 796,213 helper calls as before.
+///
+/// 028e2a79… includes the frozen ddx readbacks in the three HiSIM-HV
+/// variants and separated AC tangents in every model except the two
+/// R2 variants. Preserving integration guards also changes r2_et_cmc.
+/// The higher-derivative, quotient and sharing changes
+/// affect BSIM-CMG 108, BSIM-SOI 4.6.1/4.7.0, HiSIM-HV, HiSIM-SOI,
+/// HiSIM-SOTB, ekv3_rf and VBIC. The stacked solver slopes affect
+/// both ASM-ESD variants, ekv_va and VBIC. System V emission on
+/// Windows reproduced 36e04895… before these changes and now totals
+/// 455,111,644 bytes and 812,017 helper calls.
 const SHIPPED_CENSUS_DIGEST: &str =
-    "36e048951d0bd68e7dd781e43e8923b45cfcdb1c003c0f20a82ebfdf4685045f";
+    "028e2a7995dc113e1fb0b130d339b2f64c7f812fb25aabc5fe523fbecfc08109";
 
 /// One shipped module's compiled machine-code digest.
 struct ModelImageDigest {
