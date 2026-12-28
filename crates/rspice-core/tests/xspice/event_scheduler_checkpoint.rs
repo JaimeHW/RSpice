@@ -156,6 +156,51 @@ fn event_checkpoint_roundtrip_preserves_order_values_and_cancellation() {
 }
 
 #[test]
+fn dense_driver_cancellation_keeps_region_order_across_clone_and_restore() {
+    let mut original = EventScheduler::new(SchedulerLimits::default());
+    // Insert in reverse time and region order, with two events at each instant.
+    for i in (0..512).rev() {
+        original
+            .schedule_at(
+                at(f64::from(i / 2)),
+                if i % 2 == 0 {
+                    SchedulerRegion::Active
+                } else {
+                    SchedulerRegion::Monitor
+                },
+                target("burst"),
+                EventValue::Real(f64::from(i)),
+            )
+            .unwrap();
+    }
+    original.run_due_events(at(31.0), |_, _| {}).unwrap();
+    let mut cloned = original.clone();
+    let mut restored = EventScheduler::new(SchedulerLimits::default());
+    restore(&mut restored, &image(&original));
+    for kernel in [&mut original, &mut cloned, &mut restored] {
+        let replace = |kernel: &mut EventScheduler| {
+            kernel.schedule_superseding_at(
+                at(200.0),
+                SchedulerRegion::Active,
+                target("burst"),
+                EventValue::Real(-1.0),
+            )
+        };
+        assert_eq!(replace(kernel), 112);
+        let mut values = Vec::new();
+        kernel
+            .run_due_events(at(300.0), |event, _| values.push(event.value))
+            .unwrap();
+        let expected = (64..400)
+            .map(|i| EventValue::Real(f64::from(i)))
+            .chain([EventValue::Real(-1.0)]);
+        assert!(values.into_iter().eq(expected));
+        assert_eq!(kernel.pending(), 0);
+        assert_eq!(replace(kernel), 0);
+    }
+}
+
+#[test]
 fn event_checkpoint_keeps_slot_budgets_and_rejects_failed_slots() {
     let limits = SchedulerLimits {
         max_delta_cycles_per_tick: 2,

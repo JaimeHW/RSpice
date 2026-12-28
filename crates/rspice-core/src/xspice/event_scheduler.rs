@@ -70,7 +70,7 @@
 use super::EventValue;
 use rspice_veriloga_runtime::loop_abort;
 use std::cmp::Reverse;
-use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, BinaryHeap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::mem;
 use std::sync::Arc;
@@ -1379,14 +1379,7 @@ struct EventQueues {
     /// This is the index [`EventScheduler::schedule_superseding_at`] consults;
     /// without it, superseding a driver's own pending output would mean
     /// scanning the whole queue.
-    ///
-    /// A flat list per driver, not a map by tick: a driver has one pending
-    /// event almost always — that is what supersession *means* — so the map
-    /// bought an ordering nothing reads and charged a node and a `Vec` per
-    /// activation for it. Nothing here is ordered, because both readers cancel
-    /// by unique sequence and neither outcome depends on the order the
-    /// cancellations happen in.
-    driver_events: Vec<Vec<PendingRef>>,
+    driver_events: Vec<DriverEvents>,
 }
 
 /// Written out so that `clone_from` refills every queue in place: a mixed
@@ -1461,6 +1454,76 @@ impl Clone for EventQueues {
 /// which is unique across the scheduler, and the region a promoted event was
 /// scheduled into no longer says which queue it is sitting in.
 type PendingRef = (Instant, u64);
+
+/// Most drivers have one pending event. Keep those lists flat, including
+/// their reusable buffers across rollback. A dense stimulus may queue an
+/// entire burst on one driver, where scanning the list per insertion and
+/// removal costs quadratic time. Only those drivers need an ordered index.
+#[derive(Debug)]
+enum DriverEvents {
+    Few(Vec<PendingRef>),
+    // Boxing keeps the per-driver entry the size of the original Vec.
+    #[expect(
+        clippy::box_collection,
+        reason = "only drivers with dense bursts should pay for the tree header"
+    )]
+    Many(Box<BTreeSet<PendingRef>>),
+}
+
+impl Default for DriverEvents {
+    fn default() -> Self {
+        Self::Few(Vec::new())
+    }
+}
+
+impl Clone for DriverEvents {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Few(entries) => Self::Few(entries.clone()),
+            Self::Many(entries) => Self::Many(entries.clone()),
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        match (self, source) {
+            (Self::Few(dst), Self::Few(src)) => dst.clone_from(src),
+            (Self::Many(dst), Self::Many(src)) => dst.clone_from(src),
+            (dst, src) => *dst = src.clone(),
+        }
+    }
+}
+
+impl DriverEvents {
+    #[inline]
+    fn push(&mut self, entry: PendingRef) {
+        match self {
+            Self::Few(entries) if entries.len() < 128 => entries.push(entry),
+            Self::Few(entries) => {
+                *self = Self::Many(Box::new(entries.iter().copied().chain([entry]).collect()));
+            }
+            Self::Many(entries) => {
+                entries.insert(entry);
+            }
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, entry: PendingRef) {
+        match self {
+            Self::Few(entries) => {
+                if let Some(i) = entries.iter().position(|e| e.1 == entry.1) {
+                    entries.swap_remove(i);
+                }
+            }
+            Self::Many(entries) => {
+                entries.remove(&entry);
+                if entries.is_empty() {
+                    *self = Self::default();
+                }
+            }
+        }
+    }
+}
 
 impl EventQueues {
     /// Place an event, routing it to the current slot or the future tier.
@@ -1559,7 +1622,7 @@ impl EventQueues {
         let interned = Arc::make_mut(&mut self.interned);
         interned.targets.push(target.clone());
         interned.ids.insert(target, id);
-        self.driver_events.push(Vec::new());
+        self.driver_events.push(DriverEvents::default());
         self.activations.push(0);
         id
     }
@@ -1694,20 +1757,8 @@ impl EventQueues {
     /// exhausted, which is what lets [`Self::promote`] be a swap.
     fn pop_active(&mut self) -> Option<PendingEvent> {
         let event = self.slot[SchedulerRegion::Active.index()].pop_front()?;
-        self.forget_driver_event(event.target, event.sequence);
+        self.driver_events[event.target.index()].remove((event.at, event.sequence));
         Some(event)
-    }
-
-    /// Drop one event from the driver index.
-    ///
-    /// Matched on the sequence alone, which is unique across the scheduler,
-    /// and removed by swapping the last entry down: the list is unordered by
-    /// construction.
-    fn forget_driver_event(&mut self, target: TargetId, sequence: u64) {
-        let pending = &mut self.driver_events[target.index()];
-        if let Some(position) = pending.iter().position(|(_, filed)| *filed == sequence) {
-            pending.swap_remove(position);
-        }
     }
 
     /// Remove one unexecuted event wherever it is held.
@@ -1739,26 +1790,49 @@ impl EventQueues {
     /// Cancel every unexecuted event of `target` at or after `at`, and
     /// report how many were cancelled.
     fn supersede_driver(&mut self, target: TargetId, at: Instant) -> usize {
-        if self.driver_events[target.index()].is_empty() {
-            return 0;
+        let index = target.index();
+        if let DriverEvents::Few(entries) = &mut self.driver_events[index] {
+            if entries.is_empty() {
+                return 0;
+            }
+            if let &[(when, sequence)] = entries.as_slice() {
+                if when < at {
+                    return 0;
+                }
+                entries.clear();
+                self.remove_scheduled(sequence);
+                return 1;
+            }
         }
         // Lifted out so that cancelling an entry can reach the queues, and put
         // back afterwards so the driver keeps the capacity it has already paid
         // for. Nothing cancelled here can re-file against this driver:
         // `remove_scheduled` only takes events out of the tiers.
-        let mut pending = mem::take(&mut self.driver_events[target.index()]);
+        let mut pending = mem::take(&mut self.driver_events[index]);
         let mut cancelled = 0;
-        let mut position = 0;
-        while position < pending.len() {
-            if pending[position].0 < at {
-                position += 1;
-                continue;
+        match &mut pending {
+            DriverEvents::Few(entries) => entries.retain(|&(when, sequence)| {
+                if when < at {
+                    return true;
+                }
+                self.remove_scheduled(sequence);
+                cancelled += 1;
+                false
+            }),
+            DriverEvents::Many(entries) => {
+                while let Some(&(when, sequence)) = entries.last()
+                    && when >= at
+                {
+                    entries.pop_last();
+                    self.remove_scheduled(sequence);
+                    cancelled += 1;
+                }
+                if entries.is_empty() {
+                    return cancelled;
+                }
             }
-            let (_, sequence) = pending.swap_remove(position);
-            self.remove_scheduled(sequence);
-            cancelled += 1;
         }
-        self.driver_events[target.index()] = pending;
+        self.driver_events[index] = pending;
         cancelled
     }
 
