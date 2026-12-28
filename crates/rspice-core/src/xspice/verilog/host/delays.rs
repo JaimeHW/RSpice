@@ -589,6 +589,18 @@ impl DigitalHost {
                 .delayed_current(&request_of(update.owner, update.value.clone()));
             let queues = matches!(update.owner, PendingOwner::Net(signal)
                 if pending.paths.is_some() && self.store.path_destination(signal));
+            let signal = match update.owner {
+                PendingOwner::Net(signal) => signal,
+                PendingOwner::Driver(driver) => driver.signal,
+            };
+            if update.value.has_unknown()
+                && self
+                    .plan
+                    .signal(signal)
+                    .is_some_and(|net| net.kind.is_two_state())
+            {
+                return Err("pending two-state drive contains X or Z".into());
+            }
             if !delayed
                 || matches!(update.owner, PendingOwner::Driver(driver)
                     if self.store.is_real(driver.signal) && update.value.to_u64().is_none())

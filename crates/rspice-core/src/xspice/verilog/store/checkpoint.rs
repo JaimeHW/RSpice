@@ -312,9 +312,10 @@ impl DigitalSignalStore {
         Ok(restored)
     }
 
-    fn validate_checkpoint_resolution(&self) -> Result<(), String> {
+    fn validate_checkpoint_resolution(&mut self) -> Result<(), String> {
         let connected = self.validate_connected_checkpoint()?;
-        for signal in &self.plan.signals {
+        let plan = Arc::clone(&self.plan);
+        for signal in &plan.signals {
             let index = usize::from(signal.id);
             if signal.procedurally_assignable {
                 continue;
@@ -332,7 +333,10 @@ impl DigitalSignalStore {
                 let expected = self
                     .forced_real(signal.id)
                     .unwrap_or_else(|| self.resolve_real(signal.id));
-                if (driven || signal.kind.resolution() == Some(DigitalRealResolution::FourState))
+                if (driven
+                    || signal.kind.resolution().is_some_and(|mode| {
+                        mode.is_user_function() || mode == DigitalRealResolution::FourState
+                    }))
                     && expected.to_bits() != self.reals[index].to_bits()
                 {
                     return Err("real net value differs from its driver resolution".into());
@@ -342,7 +346,8 @@ impl DigitalSignalStore {
             {
                 // A net delay's stage holds what the net shows apart from
                 // what its drivers resolve to (`store/delays.rs`).
-                let expected = self.overlay_forced(signal.id, self.resolve(signal.id));
+                let resolved = self.resolve(signal.id);
+                let expected = self.overlay_forced(signal.id, resolved);
                 for bit in 0..signal.width {
                     if !connected.contains(&DigitalBitConnection {
                         signal: signal.id,
@@ -353,6 +358,9 @@ impl DigitalSignalStore {
                     }
                 }
             }
+        }
+        if self.resolver_failure.get().is_some() {
+            return Err("resolution function failed while checking the restored drivers".into());
         }
         Ok(())
     }
@@ -421,6 +429,58 @@ mod tests {
         store.take_transitions();
         store.external_changes.clear();
         store.drain_traces(&mut Default::default());
+    }
+
+    #[test]
+    fn resolved_integral_checkpoint_keeps_masked_drivers_and_validates_empty_nets() {
+        let mut original = store(
+            r#"`begin_keywords "1800-2017"
+module stored;
+  function automatic bit [3:0] merge(input bit [3:0] d[]);
+    merge = d.size() == 0 ? 4'b1010 : 4'b0000;
+    foreach (d[i]) merge = merge | d[i];
+  endfunction
+  nettype bit [3:0] bus_t with merge;
+  bus_t empty, data;
+  assign data=4'b1111;
+  assign #3 data=4'b01xz;
+endmodule
+`end_keywords
+"#,
+        );
+        let empty = signal(&original, "empty");
+        let data = signal(&original, "data");
+        assert_eq!(original.value(empty).unwrap().spelling(), "1010");
+        assert_eq!(original.value(data).unwrap().spelling(), "0000");
+        run_drivers(&mut original);
+        let requests = original.take_delay_requests();
+        let [DelayRequest::Drive { driver, value }] = requests.as_slice() else {
+            panic!("one delayed contribution");
+        };
+        drain(&mut original);
+        assert_eq!(value.spelling(), "0100");
+        original.apply_drive(*driver, value.clone());
+        assert!(original.take_transitions().is_empty());
+        let image = transport(&original.checkpoint().unwrap());
+        let mut resumed = restore(&original, &image).unwrap();
+        let first = original
+            .plan
+            .drivers_of(data)
+            .find(|d| d.id != *driver)
+            .unwrap()
+            .id;
+        for store in [&mut original, &mut resumed] {
+            store.apply_drive(first, FourStateValue::from_u64(4, 8));
+            assert_eq!(store.value(data).unwrap().spelling(), "1100");
+            drain(store);
+        }
+        assert_eq!(
+            resumed.checkpoint().unwrap(),
+            original.checkpoint().unwrap()
+        );
+        let mut malformed = image;
+        malformed.values[usize::from(empty)] = malformed.values[usize::from(data)].clone();
+        assert!(restore(&original, &malformed).is_err());
     }
 
     #[test]

@@ -277,7 +277,8 @@ pub fn link_digital_plans(
             signal.span.source_file_id = source_files[&signal.span.source_file_id];
             // A net of a real nettype carries the identity of its resolution
             // function, which moves with this instance's entries.
-            if let DigitalSignalKind::Real(DigitalRealResolution::Function(resolver)) = signal.kind
+            if let DigitalSignalKind::Real(DigitalRealResolution::Function(resolver))
+            | DigitalSignalKind::ResolvedIntegral { resolver, .. } = &mut signal.kind
             {
                 let Some(&id) = resolver_map.get(resolver.index()) else {
                     return Err(error(format!(
@@ -286,9 +287,7 @@ pub fn link_digital_plans(
                         instance.name, signal.name
                     )));
                 };
-                signal.kind = DigitalSignalKind::Real(DigitalRealResolution::Function(
-                    DigitalRealResolverId(id),
-                ));
+                *resolver = DigitalRealResolverId(id);
             }
             slots.push(signal);
         }

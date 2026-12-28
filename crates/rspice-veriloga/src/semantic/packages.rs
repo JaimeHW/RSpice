@@ -398,6 +398,7 @@ impl Unit {
         &self,
         scope: Scope<'_>,
         nettype: &NettypeDecl,
+        data: Option<&SvPackedType>,
     ) -> Result<Option<NettypeResolver>, SemanticError> {
         let Some(target) = &nettype.resolution else {
             return Ok(None);
@@ -410,12 +411,13 @@ impl Unit {
                     nettype_error(
                         format!(
                             "the resolution function `{}` of nettype `{}` is not declared in \
-                             {}, and nothing it imports declares it; a real nettype resolves \
-                             through `{RESOLVER_SIGNATURE}` (IEEE 1800-2017 sections 6.6.7 \
+                             {}, and nothing it imports declares it. Expected \
+                             `{}` (IEEE 1800-2017 sections 6.6.7 \
                              and 26.3)",
                             target.written(),
                             nettype.name,
-                            scope.describe()
+                            scope.describe(),
+                            resolver_signature(data)
                         ),
                         target.span,
                     )
@@ -426,6 +428,7 @@ impl Unit {
             target,
             &nettype.name,
             found_in.qualify(&target.name),
+            data,
         )
         .map(Some)
     }
@@ -702,14 +705,21 @@ impl ModuleScope<'_, '_> {
     fn module_resolver(
         &self,
         nettype: &NettypeDecl,
+        data: Option<&SvPackedType>,
     ) -> Result<Option<NettypeResolver>, SemanticError> {
         let Some(target) = &nettype.resolution else {
             return Ok(None);
         };
         if let Some(package) = &target.package {
             let (scope, declared) = self.unit.scoped(package, &target.name, target.span)?;
-            return resolver_of(declared, target, &nettype.name, scope.qualify(&target.name))
-                .map(Some);
+            return resolver_of(
+                declared,
+                target,
+                &nettype.name,
+                scope.qualify(&target.name),
+                data,
+            )
+            .map(Some);
         }
         if let Some(function) = self
             .module
@@ -722,21 +732,28 @@ impl ModuleScope<'_, '_> {
                 target,
                 &nettype.name,
                 target.name.clone(),
+                data,
             )
             .map(Some);
         }
         match self.bound.get(target.name.as_str()) {
-            Some(&(scope, declared)) => {
-                resolver_of(declared, target, &nettype.name, scope.qualify(&target.name)).map(Some)
-            }
+            Some(&(scope, declared)) => resolver_of(
+                declared,
+                target,
+                &nettype.name,
+                scope.qualify(&target.name),
+                data,
+            )
+            .map(Some),
             None => Err(nettype_error(
                 format!(
                     "the resolution function `{}` of nettype `{}` is not declared in module \
-                     `{}`, and nothing it imports declares it; a real nettype resolves through \
-                     `{RESOLVER_SIGNATURE}` (IEEE 1800-2017 sections 6.6.7 and 26.3)",
+                     `{}`, and nothing it imports declares it. Expected \
+                     `{}` (IEEE 1800-2017 sections 6.6.7 and 26.3)",
                     target.written(),
                     nettype.name,
-                    self.module.name
+                    self.module.name,
+                    resolver_signature(data)
                 ),
                 target.span,
             )),
@@ -1031,27 +1048,30 @@ fn not_a_nettype(target: &TypeRef, declared: Declared<'_>) -> SemanticError {
 /// nettype, for a message about one that does not have it.
 const RESOLVER_SIGNATURE: &str = "function real f(input real drivers[]);";
 
-/// Check that `declared`, which the `with` clause of nettype `nettype`
-/// named, is a function this compiler can resolve a real net with, and bind
-/// it under `qualified`.
-///
-/// The rules are section 6.6.7's, as the reference front ends enforce them:
-/// a function and not a task, one argument, that argument an input dynamic
-/// array of the nettype's data type, and a result of the nettype's data
-/// type. The data type here is always `real`, because that is the only
-/// nettype data this compiler reads.
+fn resolver_signature(data: Option<&SvPackedType>) -> &'static str {
+    if data.is_some() {
+        "function T f(input T drivers[]);"
+    } else {
+        RESOLVER_SIGNATURE
+    }
+}
+
+/// IEEE 1800-2017 6.6.7. Resolve the result and element types at the
+/// declaration, including functions that no instance will call.
 fn resolver_of(
     declared: Declared<'_>,
     target: &TypeRef,
     nettype: &str,
     qualified: SmolStr,
+    data: Option<&SvPackedType>,
 ) -> Result<NettypeResolver, SemanticError> {
     let written = target.written();
     let refuse = |detail: String| {
+        let signature = resolver_signature(data);
         Err(nettype_error(
             format!(
-                "the resolution function `{written}` of nettype `{nettype}` {detail}; a real \
-                 nettype resolves through `{RESOLVER_SIGNATURE}` (IEEE 1800-2017 section 6.6.7)"
+                "the resolution function `{written}` of nettype `{nettype}` {detail}. Expected \
+                 `{signature}` (IEEE 1800-2017 section 6.6.7)"
             ),
             target.span,
         ))
@@ -1063,7 +1083,11 @@ fn resolver_of(
         DigitalRoutineKind::Function(ty) => ty,
         DigitalRoutineKind::Task => return refuse("is a task, not a function".into()),
     };
-    if result.kind != DigitalRoutineValueKind::Real || result.range.is_some() {
+    if let Some(data) = data {
+        if !crate::canonical_ir::digital_lower::matches_resolver_type(data, result) {
+            return refuse("must return the net's integral type, including its state domain, signing and fixed bounds".into());
+        }
+    } else if result.kind != DigitalRoutineValueKind::Real || result.range.is_some() {
         return refuse("does not return a real".into());
     }
     let [argument] = function.arguments.as_slice() else {
@@ -1089,7 +1113,14 @@ fn resolver_of(
             argument.name, argument.name
         ));
     }
-    if argument.ty.kind != DigitalRoutineValueKind::Real || argument.ty.range.is_some() {
+    if let Some(data) = data {
+        if !crate::canonical_ir::digital_lower::matches_resolver_type(data, &argument.ty) {
+            return refuse(format!(
+                "must take `{}[]` with the same element type as the net, including its state domain, signing and fixed bounds",
+                argument.name
+            ));
+        }
+    } else if argument.ty.kind != DigitalRoutineValueKind::Real || argument.ty.range.is_some() {
         return refuse(format!(
             "declares its argument `{}` an array of something other than `real`",
             argument.name

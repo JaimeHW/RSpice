@@ -448,6 +448,20 @@ impl ProcessLowerer<'_> {
     ) -> BlockId {
         // IEEE 1364-2005 section 10.4.5 d): a constant function ignores its
         // system tasks.
+        if self
+            .driver_array
+            .as_ref()
+            .is_some_and(|(_, shape)| !shape.real)
+        {
+            self.error(
+                format!(
+                    "system task `{}` is not allowed in an integral resolution function",
+                    task.name
+                ),
+                task.span,
+            );
+            return block;
+        }
         if self.constant_expression {
             return block;
         }

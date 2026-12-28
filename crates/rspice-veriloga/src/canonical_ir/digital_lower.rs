@@ -102,6 +102,7 @@ mod local_storage;
 mod overrides;
 mod qualified;
 mod real_resolvers;
+pub(crate) use real_resolvers::matches_resolver_type;
 mod references;
 mod routines;
 mod system_calls;
@@ -2974,8 +2975,7 @@ fn lower_signal(
     let resolution = signal
         .class
         .nettype_resolution()
-        .and_then(|index| resolvers?.get(index as usize).copied())
-        .map(DigitalRealResolution::Function);
+        .and_then(|index| resolvers?.get(index as usize).copied());
     DigitalSignal {
         synthetic: signal.synthetic,
         local: None,
@@ -2983,14 +2983,20 @@ fn lower_signal(
         id,
         name,
         kind: match (signal.class.is_real(), signal.class.wreal_resolution()) {
-            (false, _) if signal.class.is_two_state() => DigitalSignalKind::TwoState,
-            (false, _) => DigitalSignalKind::FourState,
+            (false, _) => match resolution {
+                Some(resolver) => DigitalSignalKind::ResolvedIntegral {
+                    resolver,
+                    two_state: signal.class.is_two_state(),
+                },
+                None if signal.class.is_two_state() => DigitalSignalKind::TwoState,
+                None => DigitalSignalKind::FourState,
+            },
             // A nettype net with a resolution function answers `None` to
             // `wreal_resolution`, because no net-type keyword names what it
             // does; `resolution` above is what it does.
-            (true, _) if resolution.is_some() => {
-                DigitalSignalKind::Real(resolution.expect("checked"))
-            }
+            (true, _) if resolution.is_some() => DigitalSignalKind::Real(
+                DigitalRealResolution::Function(resolution.expect("checked")),
+            ),
             (true, Some(resolution)) => DigitalSignalKind::Real(match resolution {
                 WrealResolution::Single => DigitalRealResolution::Single,
                 WrealResolution::Sum => DigitalRealResolution::Sum,
@@ -3472,7 +3478,7 @@ struct ProcessLowerer<'a> {
     /// asks their count through `DigitalResolverDriverCount`. `None` in
     /// every other body, where the name denotes whatever it ordinarily
     /// would.
-    driver_array: Option<SmolStr>,
+    driver_array: Option<(SmolStr, routines::RoutineShape)>,
 }
 
 impl IndexedPartSelectExpr {
@@ -3502,8 +3508,14 @@ impl ProcessLowerer<'_> {
 
     /// Whether `name` is the driver array of the nettype resolution
     /// function being lowered (IEEE 1800-2017 section 6.6.7).
+    fn driver_shape(&self, name: &str) -> Option<routines::RoutineShape> {
+        self.driver_array
+            .as_ref()
+            .and_then(|(drivers, shape)| (drivers == name).then_some(*shape))
+    }
+
     fn is_driver_array(&self, name: &str) -> bool {
-        self.driver_array.as_deref() == Some(name)
+        self.driver_shape(name).is_some()
     }
 
     /// `$size(drivers)` on the driver array: the number of drivers the net
@@ -5987,8 +5999,12 @@ impl ProcessLowerer<'_> {
         match expression {
             // A driver of a real net carries a real; its count is an
             // integer (IEEE 1800-2017 section 6.6.7).
-            Expression::ArrayAccess(access) if self.is_driver_array(&access.array) => true,
-            Expression::Identifier(identifier) if self.is_driver_array(&identifier.name) => true,
+            Expression::ArrayAccess(access) if self.is_driver_array(&access.array) => self
+                .driver_shape(&access.array)
+                .is_some_and(|shape| shape.real),
+            Expression::Identifier(identifier) if self.is_driver_array(&identifier.name) => self
+                .driver_shape(&identifier.name)
+                .is_some_and(|shape| shape.real),
             Expression::Call(call) if self.user_function(call).is_some() => self
                 .user_function(call)
                 .and_then(|function| function.result)

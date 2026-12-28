@@ -74,7 +74,7 @@ pub(super) type RoutineTable = BTreeMap<SmolStr, RoutineSignature>;
 /// The table of a body that can call no routine.
 pub(super) static NO_ROUTINES: RoutineTable = BTreeMap::new();
 
-fn shape(
+pub(super) fn shape(
     ty: &DigitalRoutineType,
     constants: &ResolvedConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
@@ -565,7 +565,7 @@ pub(super) struct RoutineScope<'a> {
     /// The driver array of a nettype resolution function, when that is
     /// what is being lowered (section 6.6.7); see
     /// [`super::ProcessLowerer::driver_array`].
-    pub driver_array: Option<SmolStr>,
+    pub driver_array: Option<(SmolStr, RoutineShape)>,
 }
 
 /// Lower one routine of a scope.

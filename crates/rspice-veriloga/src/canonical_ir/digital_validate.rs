@@ -510,13 +510,37 @@ impl CanonicalDigitalPlan {
             // A net of a real nettype resolves through the plan's own entry
             // for its resolution function, so the identity it carries has to
             // name one (IEEE 1800-2017 section 6.6.7).
-            if let Some(DigitalRealResolution::Function(resolver)) = signal.kind.resolution()
-                && self.real_resolver(resolver).is_none()
+            if let DigitalSignalKind::Real(DigitalRealResolution::Function(id))
+            | DigitalSignalKind::ResolvedIntegral { resolver: id, .. } = signal.kind
             {
-                return Err(error(format!(
-                    "digital signal '{}' resolves through a function this plan does not hold",
-                    signal.name
-                )));
+                let Some(result) = self
+                    .real_resolver(id)
+                    .and_then(|resolver| resolver.routines.first())
+                    .and_then(|routine| routine.result.as_ref())
+                else {
+                    return Err(error(format!(
+                        "digital signal '{}' resolves through a function this plan does not hold",
+                        signal.name
+                    )));
+                };
+                let matches = if signal.kind.is_real() {
+                    result.value_type == CfgValueType::Real
+                } else {
+                    signal.nettype
+                        && !signal.procedurally_assignable
+                        && result.value_type
+                            == (CfgValueType::FourState {
+                                width: signal.width,
+                            })
+                        && result.two_state == signal.kind.is_two_state()
+                        && result.signed == signal.signed
+                };
+                if !matches {
+                    return Err(error(format!(
+                        "resolution function type disagrees with digital signal '{}'",
+                        signal.name
+                    )));
+                }
             }
         }
         for alias in &self.bit_aliases {
@@ -801,7 +825,7 @@ impl CanonicalDigitalPlan {
         for (index, resolver) in self.real_resolvers.iter().enumerate() {
             if resolver.id.index() != index || resolver.name.is_empty() {
                 return Err(error(
-                    "a real nettype's resolution functions must have dense IDs and names",
+                    "a nettype's resolution functions must have dense IDs and names",
                 ));
             }
             // Its routines are its own, numbered from zero, and each keeps its
@@ -822,7 +846,11 @@ impl CanonicalDigitalPlan {
             // values. A plan read back from an artifact is checked here and
             // nowhere else, so an id outside the table would otherwise reach
             // the interpreter.
-            if usize::from(resolver.result) >= resolver.function.values.len() {
+            if !matches!(
+                (resolver.function.values.get(usize::from(resolver.result)),
+                 resolver.routines.first().and_then(|routine| routine.result.as_ref())),
+                (Some(value), Some(result)) if value.value_type == result.value_type
+            ) {
                 return Err(error(format!(
                     "the resolution function `{}` must answer one of its own values",
                     resolver.name

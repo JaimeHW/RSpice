@@ -346,6 +346,14 @@ pub(super) fn shapes(lowerer: &ProcessLowerer<'_>, root: &Expression) -> Shapes 
             continue;
         }
         let shape = match expression {
+            Expression::ArrayAccess(access) if lowerer.is_driver_array(&access.array) => {
+                let driver = lowerer.driver_array.as_ref().expect("driver array").1;
+                Shape {
+                    width: driver.width(),
+                    signed: driver.signed,
+                    real: driver.real,
+                }
+            }
             Expression::Digital(DigitalExpr::IntegralCast(cast)) => {
                 let operand = get(&cast.operand);
                 let (width, signed) = match &cast.target {
@@ -789,11 +797,18 @@ pub(super) fn lower_prepared(
             }
             Work::ResolverDriver(block, signed) => {
                 let index = values.pop().expect("driver index");
-                values.push(lowerer.builder.push(
-                    block,
-                    CfgValueType::Real,
-                    CfgValueKind::DigitalResolverDriver { index, signed },
-                ));
+                values.push(
+                    lowerer.builder.push(
+                        block,
+                        lowerer
+                            .driver_array
+                            .as_ref()
+                            .expect("driver array")
+                            .1
+                            .value_type(),
+                        CfgValueKind::DigitalResolverDriver { index, signed },
+                    ),
+                );
                 continue;
             }
             Work::IndexedSelect(block, input, range, signed, width, select) => {

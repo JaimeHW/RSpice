@@ -1625,7 +1625,7 @@ impl DigitalSignalStore {
     ///
     /// A net with drivers is activated too. Its drivers have produced
     /// nothing yet, so the function sees an array of the right length full
-    /// of the `real` default, which is the state the clause describes as
+    /// of the element default, which is the state the clause describes as
     /// "no value changes on drivers at time zero".
     ///
     /// Each member of a net resolves the whole net, so writing only its own
@@ -1633,14 +1633,57 @@ impl DigitalSignalStore {
     /// value: the loop reaches each of them in turn.
     fn activate_nettype_resolutions(&mut self) {
         for index in 0..self.kinds.len() {
-            let DigitalSignalKind::Real(resolution) = self.kinds[index] else {
-                continue;
-            };
-            if !resolution.is_user_function() {
-                continue;
+            let signal = DigitalSignalId::from(index);
+            match self.kinds[index] {
+                DigitalSignalKind::Real(resolution) if resolution.is_user_function() => {
+                    let value = self.resolve_real(signal);
+                    self.reals[index] = RealSlot::from_abi(value);
+                }
+                DigitalSignalKind::ResolvedIntegral { .. } => {
+                    self.values[index] = self.resolve(signal);
+                }
+                _ => {}
             }
-            let value = self.resolve_real(DigitalSignalId::from(index));
-            self.reals[index] = RealSlot::from_abi(value);
+        }
+    }
+
+    /// Read packed contributions directly and reuse the evaluator's buffers.
+    /// Normal wires and unresolved nettypes never invoke a function.
+    fn resolve(&mut self, signal: DigitalSignalId) -> FourStateValue {
+        let index = usize::from(signal);
+        let DigitalSignalKind::ResolvedIntegral {
+            resolver,
+            two_state,
+        } = self.kinds[index]
+        else {
+            return self.resolve_builtin(signal);
+        };
+        let span = self.spans[index];
+        let width = self.widths[index];
+        let drivers = &self.contributions[span.start..span.start + span.count];
+        // An uninitialized slot is still a driver. A missing or unknown
+        // index reads the element default as well.
+        let read =
+            |offset: Option<usize>| match offset.and_then(|i| drivers.get(i)).map(|c| &c.value) {
+                Some(ContributionValue::FourState(Some(value))) => value.clone(),
+                _ if two_state => FourStateValue::zero(width),
+                _ => FourStateValue::splat(width, FourStateBit::Unknown),
+            };
+        let Some(runtime) = self.real_resolvers.get(resolver.index()) else {
+            let _ = self.resolver_failure.set((
+                format!("a net names the resolution function {resolver}"),
+                DigitalEvalError::UnsealedPlan,
+            ));
+            return read(None);
+        };
+        match runtime.resolve_packed(span.count, &read, &mut self.expression_scratch) {
+            Ok(value) => value,
+            Err(error) => {
+                let _ = self
+                    .resolver_failure
+                    .set((runtime.name().to_owned(), error));
+                read(None)
+            }
         }
     }
 
@@ -1650,7 +1693,7 @@ impl DigitalSignalStore {
     /// [`RESOLUTION_TABLE`]'s identity, so the starting value contributes
     /// nothing and a net with one driver resolves to exactly that driver's
     /// output over the bits it covers.
-    fn resolve(&self, signal: DigitalSignalId) -> FourStateValue {
+    fn resolve_builtin(&self, signal: DigitalSignalId) -> FourStateValue {
         let index = usize::from(signal);
         let width = self.widths[index];
         let span = self.spans[index];

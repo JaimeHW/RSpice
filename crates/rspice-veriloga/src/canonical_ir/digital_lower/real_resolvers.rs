@@ -1,4 +1,4 @@
-//! The resolution functions of real nettypes (IEEE 1800-2017 section 6.6.7).
+//! The resolution functions of user-defined nettypes (IEEE 1800-2017 section 6.6.7).
 //!
 //! A resolution function is not one of the design's routines, so it is not
 //! lowered as one. Nothing in a process calls it; the kernel enters it while
@@ -21,6 +21,24 @@ use super::routines::{RoutineScope, lower_routine, signatures};
 use super::*;
 use crate::ast::NettypeResolver;
 use crate::semantic::AnalyzedDigitalRoutine;
+
+/// A resolver is closed over its argument. Refuse ranges that would
+/// require a caller's parameter environment instead of guessing a width.
+pub(crate) fn matches_resolver_type(
+    data: &crate::ast::SvPackedType,
+    ty: &crate::ast::DigitalRoutineType,
+) -> bool {
+    let expected = crate::ast::DigitalRoutineType {
+        kind: crate::ast::DigitalRoutineValueKind::Integral(data.integral),
+        signedness: data.signedness,
+        range: data.range.clone(),
+    };
+    let constants = ResolvedConstants::default();
+    let shape = |ty| routines::shape(ty, &constants, Default::default());
+    matches!((shape(&expected), shape(ty)), (Some(a), Some(b))
+        if !b.real && a.two_state == b.two_state && a.packed == b.packed
+            && a.bounds == b.bounds && a.signed == b.signed)
+}
 
 /// Lower every resolution function `scopes` name, and answer, for each
 /// scope, where each of its nettypes' functions landed.
@@ -95,7 +113,7 @@ fn lower_one(
         let mut diagnostics = diagnostics;
         for diagnostic in &mut diagnostics {
             diagnostic.diagnostic.message = format!(
-                "the resolution function `{name}` of a real nettype: {}",
+                "the resolution function `{name}` of a nettype: {}",
                 diagnostic.diagnostic.message
             );
         }
@@ -114,6 +132,9 @@ fn lower_one(
     if !diagnostics.is_empty() {
         return Err(refuse(diagnostics));
     }
+    let shape = table[&analyzed.routine.name]
+        .result
+        .expect("checked resolution function");
     let mut signals = Vec::new();
     let mut probes = Vec::new();
     let arrays = HashMap::new();
@@ -152,7 +173,7 @@ fn lower_one(
             prefix: "",
             constant: true,
             local_storage: &HashMap::new(),
-            driver_array: Some(drivers),
+            driver_array: Some((drivers, shape)),
         },
     )
     .map_err(refuse)?;
@@ -166,18 +187,9 @@ fn lower_one(
     // Its own blocks are not in that list: a `begin ... end` body declares a
     // scope, and those travel with the resolver for its routines to name.
     //
-    // Nor is a system task, which never reaches here: a resolution function
-    // is lowered the way a constant function is, and that lowering drops a
-    // task statement where it stands. So a `$display` left in a resolution
-    // function for debugging costs nothing but its own output, which is the
-    // right trade — a real-number-modelling library that elaborates
-    // everywhere else should not fail over a debug line. The output does not
-    // appear because a net is resolved below the level that performs output:
-    // the kernel calls the function while a driver is being written, with no
-    // process scope of the design around it to print from and no sink to
-    // print to. A system *function* does reach here, and is refused: its
-    // value cannot be answered at all, and section 6.6.7 asks a resolution
-    // function to "have no side effects" in any case.
+    // Preserve the legacy real resolver's treatment of debug tasks.
+    // Integral resolvers reject tasks in system_task_statement. Neither
+    // can reach a host call while the kernel is committing a drive.
     let missing = if !calls.sites.is_empty() {
         Some("a system function")
     } else if !calls.pending_disables.is_empty() {
@@ -211,7 +223,7 @@ fn lower_one(
     builder.seal_block(entry);
     let call = builder.push(
         entry,
-        CfgValueType::Real,
+        shape.value_type(),
         CfgValueKind::DigitalCall {
             routine: routine.id,
             args: Vec::new(),

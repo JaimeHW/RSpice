@@ -499,11 +499,24 @@ pub enum DigitalSignalKind {
     /// SystemVerilog two-state variable. Storage uses the same packed
     /// representation, with every unknown bit converted to zero on entry.
     TwoState,
+    /// A packed net with a user function. The resolver table is shared
+    /// with real nets, but the operands and result stay in the bit domain.
+    ResolvedIntegral {
+        resolver: DigitalRealResolverId,
+        two_state: bool,
+    },
 }
 
 impl DigitalSignalKind {
     pub const fn is_two_state(self) -> bool {
-        matches!(self, Self::TwoState)
+        matches!(
+            self,
+            Self::TwoState
+                | Self::ResolvedIntegral {
+                    two_state: true,
+                    ..
+                }
+        )
     }
 
     pub const fn is_real(self) -> bool {
@@ -512,7 +525,7 @@ impl DigitalSignalKind {
 
     pub const fn resolution(self) -> Option<DigitalRealResolution> {
         match self {
-            Self::FourState | Self::TwoState => None,
+            Self::FourState | Self::TwoState | Self::ResolvedIntegral { .. } => None,
             Self::Real(resolution) => Some(resolution),
         }
     }
@@ -680,6 +693,7 @@ impl DigitalSignal {
         !self.procedurally_assignable
             && match self.kind {
                 DigitalSignalKind::Real(resolution) => resolution == DigitalRealResolution::Single,
+                DigitalSignalKind::ResolvedIntegral { .. } => false,
                 _ => self.nettype,
             }
     }

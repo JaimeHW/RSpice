@@ -30,6 +30,7 @@ impl<'u> Definition<'u> {
         nettype: &NettypeDecl,
         data: &SvPackedType,
         scope: Option<Scope<'u>>,
+        resolver: Option<NettypeResolver>,
     ) -> Result<Self, SemanticError> {
         if data.aggregate.is_some() || data.enumeration.is_some() {
             return Err(nettype_error(
@@ -37,17 +38,11 @@ impl<'u> Definition<'u> {
                 nettype.span,
             ));
         }
-        if let Some(target) = &nettype.resolution {
-            return Err(nettype_error(
-                "a resolution function for integral nettype data is not supported".into(),
-                target.span,
-            ));
-        }
         Ok(Self {
             declaration: nettype.span.start,
             packed: Some(Box::new(data.clone())),
             scope,
-            resolver: None,
+            resolver,
         })
     }
 
@@ -100,10 +95,17 @@ impl Unit {
             NettypeData::Real => {
                 return Ok(Definition::real(
                     nettype,
-                    self.nettype_resolver(scope, nettype)?,
+                    self.nettype_resolver(scope, nettype, None)?,
                 ));
             }
-            NettypeData::Integral(ty) => return Definition::integral(nettype, ty, Some(scope)),
+            NettypeData::Integral(ty) => {
+                return Definition::integral(
+                    nettype,
+                    ty,
+                    Some(scope),
+                    self.nettype_resolver(scope, nettype, Some(ty))?,
+                );
+            }
             NettypeData::Alias(target) => target,
         };
         let (owner, declared) = match &target.package {
@@ -125,7 +127,12 @@ impl Unit {
                     ));
                 }
                 let (owner, ty) = self.type_source(owner, alias)?;
-                Definition::integral(nettype, ty, Some(owner))
+                Definition::integral(
+                    nettype,
+                    ty,
+                    Some(owner),
+                    self.nettype_resolver(scope, nettype, Some(ty))?,
+                )
             }
             other => Err(not_a_nettype(target, other)),
         }
@@ -140,8 +147,16 @@ impl<'u> ModuleScope<'_, 'u> {
         depth: usize,
     ) -> Result<Definition<'u>, SemanticError> {
         match &nettype.data {
-            NettypeData::Real => Ok(Definition::real(nettype, self.module_resolver(nettype)?)),
-            NettypeData::Integral(data) => Definition::integral(nettype, data, None),
+            NettypeData::Real => Ok(Definition::real(
+                nettype,
+                self.module_resolver(nettype, None)?,
+            )),
+            NettypeData::Integral(data) => Definition::integral(
+                nettype,
+                data,
+                None,
+                self.module_resolver(nettype, Some(data))?,
+            ),
             NettypeData::Alias(target) => {
                 if let Some(ty) = types.and_then(|t| t.aliases.get(target.written().as_str())) {
                     if target.package.is_none()
@@ -155,7 +170,12 @@ impl<'u> ModuleScope<'_, 'u> {
                             target.span,
                         ));
                     }
-                    return Definition::integral(nettype, ty, None);
+                    return Definition::integral(
+                        nettype,
+                        ty,
+                        None,
+                        self.module_resolver(nettype, Some(ty))?,
+                    );
                 }
                 check_alias(nettype, depth)?;
                 self.nettype(target, types, depth + 1)

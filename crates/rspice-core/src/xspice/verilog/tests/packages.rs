@@ -300,6 +300,127 @@ endmodule
 }
 
 #[test]
+fn integral_resolvers_see_zero_one_and_many_drivers_across_alias_ports() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package types;
+  function automatic logic [3:0] merge(input logic [3:0] d[]);
+    merge = 4'b1010;
+    if (d.size() == 1) merge = d[0];
+    if (d.size() > 1) begin
+      merge = 0;
+      foreach(d[i]) merge = merge | d[i];
+    end
+  endfunction
+  nettype logic [3:0] bus_t with merge;
+endpackage
+module leaf import types::*; (inout bus_t x);
+  assign x = 4'b0100;
+endmodule
+module top;
+  nettype types::bus_t alias_t;
+  alias_t none, one, many;
+  logic [3:0] source;
+  assign one = source;
+  assign many = source;
+  leaf u(many);
+  initial begin
+    source = 4'b10xz;
+    #1 $display("%b %b %b", none, one, many);
+    source = 4'b0010;
+    #1 $display("%b %b %b", none, one, many);
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "1010 10xz 11xx\n1010 0010 0110\n");
+}
+
+#[test]
+fn integral_resolver_preserves_sign_width_and_driver_state_domain() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+module top;
+  function automatic logic signed [3:0] neg(input logic signed [3:0] d[]);
+    neg = 0;
+    foreach(d[i]) if (d[i] < 0) neg = neg + d[i];
+  endfunction
+  function automatic byte add(input byte d[]);
+    add = d.size();
+    foreach(d[i]) add = add + d[i];
+  endfunction
+  function automatic logic [79:0] mask(input logic [79:0] d[]);
+    mask = 0;
+    foreach(d[i]) mask = mask | d[i];
+  endfunction
+  nettype logic signed [3:0] signed_t with neg;
+  nettype byte sum_t with add;
+  nettype logic [79:0] mask_t with mask;
+  signed_t n;
+  sum_t a;
+  mask_t m;
+  assign n = -3;
+  assign n = 2;
+  assign n = -1;
+  assign a = 8'b10xz0001;
+  assign a = 3;
+  assign m = 80'h80000000000000000004;
+  assign m = 80'h10000000000000000001;
+  initial #1 $display("%0d %0d %h", n, a, m);
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "-4 -122 90000000000000000005\n");
+}
+
+#[test]
+fn driver_reads_outside_the_array_return_the_element_default() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+module top;
+  function automatic logic [3:0] bad(input logic [3:0] d[]);
+    bad = d[-1] ^ d[1'bx] ^ d[65'h10000000000000000];
+  endfunction
+  function automatic bit [3:0] good(input bit [3:0] d[]);
+    good = d[d.size()];
+    foreach (d[i]) good = good ^ d[i];
+  endfunction
+  nettype logic [3:0] data_t with bad;
+  nettype bit [3:0] bits_t with good;
+  data_t a;
+  bits_t b, empty;
+  assign a = 0;
+  assign b = 4'b1xz1;
+  assign b = 4'b0100;
+  initial #1 $display("%b %b %b", a, b, empty);
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "xxxx 1101 0000\n");
+}
+
+#[test]
+fn integral_resolvers_check_the_whole_signature_and_reject_side_effects() {
+    for (result, input, body, reason) in [
+        ("bit [3:0]", "logic [3:0]", "", "must return"),
+        ("logic [3:0]", "bit [3:0]", "", "same element type"),
+        ("logic [3:0]", "logic signed [3:0]", "", "same element type"),
+        ("logic [3:0]", "logic [0:3]", "", "same element type"),
+        ("logic [7:0]", "logic [7:0]", "", "must return"),
+        ("logic [3:0]", "logic [3:0]", "$display(7);", "system task"),
+    ] {
+        let detail = refused(&format!(
+            "module top; function automatic {result} f(input {input} d[]); {body} f=0; endfunction\n\
+             nettype logic [3:0] sample with f; sample x; endmodule\n"
+        ));
+        assert!(detail.contains(reason), "{result} {input} {body}: {detail}");
+    }
+}
+
+#[test]
 fn integral_net_drivers_and_port_identity_are_checked_before_execution() {
     for (decl, reason) in [
         (
