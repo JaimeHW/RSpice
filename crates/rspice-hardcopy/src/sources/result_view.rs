@@ -589,23 +589,18 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
     presentation: &ResultsQuickViewPresentation,
     active: &RetainedQuickViewSource<'_, W>,
 ) -> Result<SemanticPlot, HardcopySourceError> {
-    let QuickSpectrum {
-        settings,
-        fidelity,
-        window,
-    } = &presentation.spectrum;
+    let QuickSpectrum { settings, window } = &presentation.spectrum;
     let waveform =
         selected_retained_waveform(active, settings.source.as_deref(), "FFT source waveform")?;
     let unit = rspice_results::calculator::retained::operand_unit(&waveform.name, Some(waveform))
         .unwrap_or_default();
-    // Read as the spectrum sheet reads it: the record validated a block at
-    // a time and only the rows of the time window held, so a long stored
-    // transient prints rather than being read whole.
+    // Read as the spectrum sheet reads it, a block at a time, so a long
+    // stored transient prints rather than being held whole.
     let input = rspice_results::fft::pipeline::prepare_fft_input_from_columns(
         (&waveform.name, &unit),
         &waveform.x,
         &waveform.y,
-        settings.input_options(*fidelity),
+        settings.input_options(),
     )
     .map_err(|error| {
         HardcopySourceError::InvalidVisualizationSource(format!(

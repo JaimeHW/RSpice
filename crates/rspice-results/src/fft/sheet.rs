@@ -4,7 +4,6 @@
 
 use thiserror::Error;
 
-use super::InputFidelity;
 use super::data::{
     FftBuildError, FftData, SpectrumAnalysis, SpectrumAnalysisError, SpectrumMeasurement,
     SpectrumNormalization, SpectrumTransform,
@@ -60,15 +59,16 @@ impl SpectrumSettings {
         }
     }
 
-    /// How the record is read off the signal, at `fidelity`.
+    /// How the record is read off the signal.
     #[must_use]
-    pub fn input_options(&self, fidelity: InputFidelity) -> FftInputOptions {
+    pub fn input_options(&self) -> FftInputOptions {
         let (samples, rate) = match self.sampling {
             SpectrumSampling::Auto => (None, None),
             SpectrumSampling::Count(count) => (Some(count), None),
             SpectrumSampling::Rate(rate) => (None, Some(rate)),
         };
-        FftInputOptions::with_policy(fidelity.input_policy())
+        let transform = self.transform();
+        FftInputOptions::default()
             .with_time_window(
                 self.record
                     .map(|(start, stop)| FftTimeWindow::new(start, stop)),
@@ -79,6 +79,7 @@ impl SpectrumSettings {
                 SpectrumResampling::Interpolate => Resampling::Linear,
                 SpectrumResampling::SampleAndHold => Resampling::SampleAndHold,
             })
+            .with_transform(transform.averages, transform.padding)
     }
 
     /// How the record is transformed.

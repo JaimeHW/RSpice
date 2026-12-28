@@ -1,46 +1,37 @@
-//! FFT Input Preparation Pipeline
+//! A transient's record as the uniformly spaced samples a spectrum is taken
+//! from.
 //!
-//! Converts raw time-domain simulation output into a numerically robust,
-//! uniformly-sampled sequence suitable for FFT processing.
-//!
-//! Key steps:
-//! - Validate the complete authored record without dropping evidence
-//! - Resample variable-step data to a uniform grid
-//! - Anti-alias low-pass filter before decimation
-//! - Optional strict point cap for responsive UI paths
+//! The number of samples is chosen first: the count or the rate the reader
+//! set, or as many as the record holds. A record with no more rows than that
+//! is read straight onto that grid. One with more is put on a grid at least
+//! as dense as its rows, and of that grid's own transform only the part below
+//! half the new rate is kept and turned back into samples. That is the
+//! anti-alias filter: nothing above half the new rate folds back, everything
+//! below keeps its level, and the record is one period to it as it is to the
+//! transform, so a coherent record stays coherent.
 
-use std::f64::consts::PI;
 use thiserror::Error;
 
-use crate::fft::binary_parts::{
-    materialize_binary_parts, normalize_binary_parts, positive_binary_parts,
-};
+use super::data::{BlockTransform, FftBuildError, transformed};
+use record::{Columns, Rows, Slices, Survey, Window};
+use rustfft::num_complex::Complex;
+
+mod record;
+#[cfg(test)]
+mod reduction_tests;
 
 /// Minimum usable sample count for FFT processing.
 pub const MIN_FFT_SAMPLES: usize = super::data::MIN_FFT_DATA_SAMPLES;
 
-/// Default point cap for interactive FFT computation.
-pub const DEFAULT_MAX_FFT_POINTS: usize = 65_536;
-
-/// Maximum reference-quality FFT preparation point count.
-///
-/// This keeps memory/time bounded while still preserving far more detail than
-/// the interactive cap when users need analysis-grade fidelity.
+/// The most samples a spectrum is taken from: the longest transform's length.
+/// The record itself can hold any number of rows.
 pub const MAX_REFERENCE_RESAMPLE_POINTS: usize =
     rspice_core::numerics::rustfft_qualification::MAX_QUALIFIED_RUSTFFT_LENGTH;
-
-const GRID_RELATIVE_TOLERANCE: f64 = 1.0e-9;
-const MAX_QUALIFIED_DECIMATION_FACTOR: usize = 32;
-const FIR_TAPS_PER_DECIMATION_FACTOR: usize = 32;
-const MIN_FIR_TAPS: usize = 63;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FftInputAllocationStage {
     Name,
-    SelectedSamples,
     ResampledSamples,
-    FirCoefficients,
-    DecimatedSamples,
     ExactSumPartials,
 }
 
@@ -48,10 +39,7 @@ impl FftInputAllocationStage {
     const fn label(self) -> &'static str {
         match self {
             Self::Name => "FFT input name",
-            Self::SelectedSamples => "selected FFT input samples",
             Self::ResampledSamples => "resampled FFT input",
-            Self::FirCoefficients => "anti-alias FIR coefficients",
-            Self::DecimatedSamples => "decimated FFT input",
             Self::ExactSumPartials => "exact DC-mean residuals",
         }
     }
@@ -70,8 +58,6 @@ pub enum FftInputError {
     },
     #[error("FFT input requires at least {minimum} samples; received {length}")]
     InsufficientSamples { length: usize, minimum: usize },
-    #[error("FFT input has {length} samples; the qualified preparation limit is {maximum}")]
-    SampleLimit { length: usize, maximum: usize },
     #[error("FFT input time {index} is non-finite ({value:?})")]
     NonFiniteTime { index: usize, value: f64 },
     #[error("FFT input sample {index} is non-finite ({value:?})")]
@@ -84,20 +70,22 @@ pub enum FftInputError {
         previous: f64,
         current: f64,
     },
-    #[error("interactive FFT point cap must be between {minimum} and {maximum}; received {value}")]
-    InvalidPointCap {
-        value: usize,
-        minimum: usize,
-        maximum: usize,
-    },
     #[error("FFT target sample count must be between {minimum} and {maximum}; received {value}")]
     InvalidTargetCount {
         value: usize,
         minimum: usize,
         maximum: usize,
     },
-    #[error("FFT target sample count {target} exceeds the interactive point cap {point_cap}")]
-    TargetExceedsPointCap { target: usize, point_cap: usize },
+    /// The rate asked for gives too few or too many samples of this record.
+    #[error(
+        "At {rate} Hz this record gives {count} samples. A spectrum takes {minimum} to {maximum}."
+    )]
+    SamplesAtRate {
+        rate: f64,
+        count: f64,
+        minimum: usize,
+        maximum: usize,
+    },
     #[error("FFT time window must have finite ordered bounds; received [{start:?}, {end:?}]")]
     InvalidTimeWindow { start: f64, end: f64 },
     #[error("FFT time window [{start:?}, {end:?}] holds only {retained} samples")]
@@ -106,95 +94,31 @@ pub enum FftInputError {
         end: f64,
         retained: usize,
     },
-    #[error(
-        "explicit FFT resampling from {source_count} to {target_count} samples would reduce rate without a qualified anti-alias filter"
-    )]
-    UnqualifiedRateReduction {
-        source_count: usize,
-        target_count: usize,
-    },
-    #[error(
-        "FFT decimation factor {factor} exceeds the qualified single-stage anti-alias limit of {maximum}"
-    )]
-    DecimationQualification { factor: usize, maximum: usize },
     #[error("FFT input could not reserve {requested} units for {stage}")]
     Allocation {
         stage: &'static str,
         requested: usize,
     },
-    #[error("FFT timebase cannot be represented at interval {index}: {reason}")]
-    Timebase { index: usize, reason: &'static str },
+    /// The record starts so late that its times cannot tell its steps apart.
     #[error(
-        "FFT timestamp resolution {resolution:?} s at interval {index} cannot qualify nominal interval {nominal_interval:?} s"
+        "The times of this record are written to the nearest {resolution:e} s, too coarse for its steps of {step:e} s"
     )]
-    TimestampResolution {
-        index: usize,
-        resolution: f64,
-        nominal_interval: f64,
-    },
+    TimestampResolution { resolution: f64, step: f64 },
     #[error("FFT sample rate is not representable as a finite positive value ({sample_rate:?})")]
     InvalidSampleRate { sample_rate: f64 },
-    #[error(
-        "FFT interpolation at output {output_index}, source segment {segment} failed: {reason}"
-    )]
-    Interpolation {
-        output_index: usize,
-        segment: usize,
-        reason: &'static str,
-    },
+    #[error("FFT sample {index} has no row of the record on both sides")]
+    Unbracketed { index: usize },
+    /// The record's own transform, which it is reduced through, failed.
+    #[error("{0}")]
+    Reduction(#[from] FftBuildError),
     #[error("FFT numerical {stage} failed at index {index}: {reason}")]
     Numerical {
         stage: &'static str,
         index: usize,
         reason: &'static str,
     },
-    #[error(
-        "FFT prepared-output invariant failed (length {length}, sample rate {sample_rate:?}, decimation {decimation_factor})"
-    )]
-    OutputInvariant {
-        length: usize,
-        sample_rate: f64,
-        decimation_factor: usize,
-    },
-}
-
-/// FFT input preparation policy.
-///
-/// - `Reference`: preserve available time-domain detail (no implicit
-///   decimation), bounded by `MAX_REFERENCE_RESAMPLE_POINTS` for safety.
-/// - `Interactive`: enforce a hard point cap for responsiveness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FftInputPolicy {
-    Reference,
-    Interactive { max_points: usize },
-}
-
-impl FftInputPolicy {
-    pub const fn reference() -> Self {
-        Self::Reference
-    }
-
-    pub const fn interactive_default() -> Self {
-        Self::Interactive {
-            max_points: DEFAULT_MAX_FFT_POINTS,
-        }
-    }
-
-    fn point_cap(self) -> Result<Option<usize>, FftInputError> {
-        match self {
-            Self::Reference => Ok(None),
-            Self::Interactive { max_points } => {
-                if !(MIN_FFT_SAMPLES..=MAX_REFERENCE_RESAMPLE_POINTS).contains(&max_points) {
-                    return Err(FftInputError::InvalidPointCap {
-                        value: max_points,
-                        minimum: MIN_FFT_SAMPLES,
-                        maximum: MAX_REFERENCE_RESAMPLE_POINTS,
-                    });
-                }
-                Ok(Some(max_points))
-            }
-        }
-    }
+    #[error("FFT prepared-output invariant failed (length {length}, sample rate {sample_rate:?})")]
+    OutputInvariant { length: usize, sample_rate: f64 },
 }
 
 /// The record a spectrum transforms: from `start`, inclusive, to `end`,
@@ -253,41 +177,38 @@ impl Resampling {
 /// End-to-end FFT input preparation options.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FftInputOptions {
-    /// Data fidelity/performance policy.
-    pub policy: FftInputPolicy,
     /// The record to transform; `None` is the whole record, its last sample
     /// taken as the end of its one period.
     pub time_window: Option<FftTimeWindow>,
     /// The transform's sample count `N`; `None` takes as many as the record
-    /// holds inside its window.
+    /// holds inside its window, as [`auto_sample_count`] counts them.
     pub target_samples: Option<usize>,
     /// The rate the record is sampled at, in hertz, when the reader set a
     /// rate rather than a count: `N` is the rate times the record's length.
     pub target_rate: Option<f64>,
     /// How samples off the record's own grid are made.
     pub resampling: Resampling,
+    /// The equal records the samples are cut into for averaging, and each
+    /// one's transform's length over its own: what a count taken from the
+    /// record has to suit.
+    pub averages: usize,
+    pub padding: usize,
 }
 
 impl Default for FftInputOptions {
     fn default() -> Self {
         Self {
-            policy: FftInputPolicy::interactive_default(),
             time_window: None,
             target_samples: None,
             target_rate: None,
             resampling: Resampling::Linear,
+            averages: 1,
+            padding: 1,
         }
     }
 }
 
 impl FftInputOptions {
-    pub fn with_policy(policy: FftInputPolicy) -> Self {
-        Self {
-            policy,
-            ..Self::default()
-        }
-    }
-
     pub fn with_time_window(mut self, time_window: Option<FftTimeWindow>) -> Self {
         self.time_window = time_window;
         self
@@ -307,6 +228,79 @@ impl FftInputOptions {
         self.resampling = resampling;
         self
     }
+
+    pub fn with_transform(mut self, averages: usize, padding: usize) -> Self {
+        self.averages = averages;
+        self.padding = padding;
+        self
+    }
+
+    /// The samples these options take of `window`.
+    fn sample_count(&self, window: &Window, survey: &Survey) -> Result<usize, FftInputError> {
+        if let Some(count) = self.target_samples {
+            return Ok(count);
+        }
+        let Some(rate) = self.target_rate else {
+            return Ok(auto_sample_count(
+                window.inside,
+                survey.uniform,
+                self.averages,
+                self.padding,
+            ));
+        };
+        let count = (rate * (window.stop - window.start)).round();
+        let (minimum, maximum) = (MIN_FFT_SAMPLES, MAX_REFERENCE_RESAMPLE_POINTS);
+        if count >= minimum as f64 && count <= maximum as f64 {
+            Ok(count as usize)
+        } else {
+            Err(FftInputError::SamplesAtRate {
+                rate,
+                count,
+                minimum,
+                maximum,
+            })
+        }
+    }
+}
+
+/// The samples taken of a record of `rows` rows when the reader sets neither
+/// a count nor a rate: as many as it holds, shared equally among `averages`
+/// records, each no longer than a transform `padding` times its length.
+///
+/// Rows at uniform steps are the samples themselves, so their number is kept
+/// or lowered. Any other record is resampled in any case, and its number is
+/// raised to the next with no prime factor above 5, which transforms fastest.
+#[must_use]
+pub fn auto_sample_count(
+    rows: usize,
+    uniform_steps: bool,
+    averages: usize,
+    padding: usize,
+) -> usize {
+    let (averages, padding) = (averages.max(1), padding.max(1));
+    if rows / averages < MIN_FFT_SAMPLES {
+        // Too few to share out, which the transform reports.
+        return rows.min(MAX_REFERENCE_RESAMPLE_POINTS);
+    }
+    let most = MAX_REFERENCE_RESAMPLE_POINTS / averages.max(padding);
+    let each = if uniform_steps {
+        (rows / averages).min(most)
+    } else {
+        (rows.div_ceil(averages)..=most)
+            .find(|count| only_small_factors(*count))
+            .or_else(|| (1..=most).rev().find(|count| only_small_factors(*count)))
+            .unwrap_or(most)
+    };
+    averages * each
+}
+
+fn only_small_factors(mut count: usize) -> bool {
+    for factor in [2, 3, 5] {
+        while count > 1 && count.is_multiple_of(factor) {
+            count /= factor;
+        }
+    }
+    count == 1
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -319,939 +313,169 @@ pub struct PreparedFftInput {
     pub samples: Vec<f64>,
     /// Effective sample rate (Hz) for `samples`.
     pub sample_rate: f64,
-    /// The record's own samples inside the record window.
+    /// The record's own rows inside the record window.
     pub original_count: usize,
-    /// Final decimation factor (1 means no decimation).
-    pub decimation_factor: usize,
+    /// Those rows stand at uniform steps.
+    pub uniform_steps: bool,
     /// The record's mean over its window, taken out before the transform.
     pub dc_level: f64,
     /// The record transformed, `[start, end)`.
     pub record: FftTimeWindow,
 }
 
-#[derive(Debug, Clone)]
-struct UniformSeries {
-    samples: Vec<f64>,
-    sample_rate: f64,
-}
 /// Prepare a waveform for FFT analysis using explicit options.
 ///
 /// The authored record is validated as a whole. Invalid samples, invalid
-/// configuration, unqualified rate reduction, allocation failure, and
-/// unrepresentable derived values are errors rather than silently discarded
-/// evidence. Slices state no unit.
+/// configuration, allocation failure, and unrepresentable derived values are
+/// errors rather than silently discarded evidence. Slices state no unit.
 pub fn prepare_fft_input_with_options(
     name: &str,
     time: &[f64],
     values: &[f64],
     options: FftInputOptions,
 ) -> Result<PreparedFftInput, FftInputError> {
-    let (point_cap, target_samples) = validate_options(options)?;
-    validate_source(time, values)?;
-    let windowed = select_time_window(time, values, options.time_window)?;
-    let target_samples = target_samples.map_or_else(
-        || target_at_rate(options, &windowed, point_cap),
-        |count| Ok(Some(count)),
-    )?;
-    prepare_windowed(
-        name,
-        windowed,
-        point_cap,
-        target_samples,
-        options.resampling,
-    )
+    prepare((name, ""), &Slices { time, values }, options)
 }
 
 /// Prepare a waveform for FFT analysis as [`prepare_fft_input_with_options`] prepares the same
-/// samples, reading its columns rather than slices: the complete record is validated a block at a
-/// time as it is read, and only the rows of the time window are held. A record kept in a results
-/// store is prepared whatever its length; a block that cannot be read is
+/// samples, reading its columns rather than slices. The columns are read a block at a time, so a
+/// record kept in a results store is prepared whatever its length; a block that cannot be read is
 /// [`FftInputError::Unreadable`]. The record is known by its name and the unit it is in.
 pub fn prepare_fft_input_from_columns(
+    label: (&str, &str),
+    time: &crate::waveform::WaveformValues,
+    values: &crate::waveform::WaveformValues,
+    options: FftInputOptions,
+) -> Result<PreparedFftInput, FftInputError> {
+    prepare(label, &Columns { time, values }, options)
+}
+
+fn prepare(
     (name, unit): (&str, &str),
-    time: &crate::waveform::WaveformValues,
-    values: &crate::waveform::WaveformValues,
+    record: &dyn Rows,
     options: FftInputOptions,
 ) -> Result<PreparedFftInput, FftInputError> {
-    let (point_cap, target_samples) = validate_options(options)?;
-    validate_source_columns(time, values)?;
-    let windowed = select_time_window_columns(time, values, options.time_window)?;
-    let target_samples = target_samples.map_or_else(
-        || target_at_rate(options, &windowed, point_cap),
-        |count| Ok(Some(count)),
-    )?;
-    let prepared = prepare_windowed(
-        name,
-        windowed,
-        point_cap,
-        target_samples,
-        options.resampling,
-    )?;
-    Ok(PreparedFftInput {
-        unit: try_owned_name(unit)?,
-        ..prepared
-    })
-}
-
-/// The point cap and target count `options` ask for, once they agree.
-fn validate_options(
-    options: FftInputOptions,
-) -> Result<(Option<usize>, Option<usize>), FftInputError> {
-    let point_cap = options.policy.point_cap()?;
-    let target_samples = validate_target_count(options.target_samples)?;
-    if let (Some(point_cap), Some(target)) = (point_cap, target_samples)
-        && target > point_cap
-    {
-        return Err(FftInputError::TargetExceedsPointCap { target, point_cap });
-    }
-    Ok((point_cap, target_samples))
-}
-
-/// The sample count a rate the reader set asks of the record: the rate times
-/// the record's length, to the nearest sample.
-fn target_at_rate(
-    options: FftInputOptions,
-    windowed: &WindowedRows,
-    point_cap: Option<usize>,
-) -> Result<Option<usize>, FftInputError> {
-    let Some(rate) = options.target_rate else {
-        return Ok(None);
-    };
-    let count = rate * (windowed.stop - windowed.start);
-    if !(count.is_finite() && count >= 0.0) {
-        return Err(FftInputError::InvalidTimeWindow {
-            start: windowed.start,
-            end: windowed.stop,
-        });
-    }
-    let count = validate_target_count(Some(count.round() as usize))?;
-    if let (Some(point_cap), Some(target)) = (point_cap, count)
-        && target > point_cap
-    {
-        return Err(FftInputError::TargetExceedsPointCap { target, point_cap });
-    }
-    Ok(count)
-}
-
-/// The pipeline from the validated rows of the time window on.
-fn prepare_windowed(
-    name: &str,
-    windowed: WindowedRows,
-    point_cap: Option<usize>,
-    target_samples: Option<usize>,
-    resampling: Resampling,
-) -> Result<PreparedFftInput, FftInputError> {
-    let WindowedRows {
-        rows,
-        start,
-        stop,
-        in_window,
-    } = windowed;
-    let original_count = in_window;
-
-    let explicit_decimation = match target_samples {
-        Some(target_count) if target_count < original_count => {
-            if !original_count.is_multiple_of(target_count) {
-                return Err(FftInputError::UnqualifiedRateReduction {
-                    source_count: original_count,
-                    target_count,
-                });
-            }
-            let factor = original_count / target_count;
-            if factor > MAX_QUALIFIED_DECIMATION_FACTOR {
-                return Err(FftInputError::DecimationQualification {
-                    factor,
-                    maximum: MAX_QUALIFIED_DECIMATION_FACTOR,
-                });
-            }
-            Some(factor)
-        }
-        _ => None,
-    };
-
-    // The record's own density first: a rate reduction happens only through
-    // the qualified anti-alias path below, never by resampling straight onto
-    // the lower rate.
-    let grid_count = match (explicit_decimation, target_samples) {
-        (Some(_), _) | (None, None) => original_count,
-        (None, Some(target)) => target,
-    };
-    let mut uniform = record_on_grid(&rows, start, stop, grid_count, resampling)?;
-
-    let mut dc_level = remove_dc_offset(&mut uniform.samples)?;
-
-    let mut decimation_factor = 1usize;
-    if let Some(factor) = explicit_decimation {
-        uniform = anti_alias_decimate(&uniform, factor)?;
-        decimation_factor = factor;
-        dc_level += remove_dc_offset(&mut uniform.samples)?;
-    } else if let Some(max_points) = point_cap
-        && uniform.samples.len() > max_points
-    {
-        decimation_factor = ceil_div(uniform.samples.len(), max_points);
-        uniform = anti_alias_decimate(&uniform, decimation_factor)?;
-        // Edge extension and finite FIR arithmetic can introduce a small
-        // residual mean even when the source was centered. Authenticate
-        // the actual retained record, not the pre-filter intermediate.
-        dc_level += remove_dc_offset(&mut uniform.samples)?;
-    }
-
-    if uniform.samples.len() < MIN_FFT_SAMPLES
-        || uniform.samples.len() > MAX_REFERENCE_RESAMPLE_POINTS
-        || !uniform.sample_rate.is_finite()
-        || uniform.sample_rate <= 0.0
-        || decimation_factor == 0
-        || uniform.samples.iter().any(|value| !value.is_finite())
-    {
-        return Err(FftInputError::OutputInvariant {
-            length: uniform.samples.len(),
-            sample_rate: uniform.sample_rate,
-            decimation_factor,
-        });
-    }
-
-    Ok(PreparedFftInput {
-        name: try_owned_name(name)?,
-        unit: String::new(),
-        samples: uniform.samples,
-        sample_rate: uniform.sample_rate,
-        original_count,
-        decimation_factor,
-        dc_level,
-        record: FftTimeWindow::new(start, stop),
-    })
-}
-
-fn validate_target_count(target: Option<usize>) -> Result<Option<usize>, FftInputError> {
-    let Some(value) = target else {
-        return Ok(None);
-    };
-    if !(MIN_FFT_SAMPLES..=MAX_REFERENCE_RESAMPLE_POINTS).contains(&value) {
-        return Err(FftInputError::InvalidTargetCount {
-            value,
-            minimum: MIN_FFT_SAMPLES,
-            maximum: MAX_REFERENCE_RESAMPLE_POINTS,
-        });
-    }
-    Ok(Some(value))
-}
-
-fn validate_source(time: &[f64], values: &[f64]) -> Result<(), FftInputError> {
-    validate_source_counts(time.len(), values.len())?;
-    let mut previous = None;
-    for (index, (&t, &value)) in time.iter().zip(values).enumerate() {
-        validate_source_sample(index, t, value, previous)?;
-        previous = Some(t);
-    }
-    Ok(())
-}
-
-/// [`validate_source`] over columns, a block of each at a time.
-fn validate_source_columns(
-    time: &crate::waveform::WaveformValues,
-    values: &crate::waveform::WaveformValues,
-) -> Result<(), FftInputError> {
-    validate_source_counts(time.len(), values.len())?;
-    let mut previous = None;
-    let mut index = 0;
-    column_pairs(time, values, 0..time.len(), |t, value| {
-        validate_source_sample(index, t, value, previous)?;
-        previous = Some(t);
-        index += 1;
-        Ok(())
-    })
-}
-
-/// Each pair of samples of `time` and `values` over `rows`, in order, read a block of each column
-/// at a time; the columns' blocks need not line up.
-fn column_pairs(
-    time: &crate::waveform::WaveformValues,
-    values: &crate::waveform::WaveformValues,
-    rows: std::ops::Range<usize>,
-    mut each: impl FnMut(f64, f64) -> Result<(), FftInputError>,
-) -> Result<(), FftInputError> {
-    let unreadable = |failure: crate::waveform::ColumnReadFailure| {
-        FftInputError::Unreadable(failure.to_string())
-    };
-    let (mut times, mut samples) = (time.blocks(rows.clone()), values.blocks(rows));
-    let (mut time_block, mut time_at) = (std::borrow::Cow::Borrowed(&[][..]), 0);
-    let (mut value_block, mut value_at) = (std::borrow::Cow::Borrowed(&[][..]), 0);
-    loop {
-        if time_at == time_block.len() {
-            let Some(block) = times.next() else {
-                return Ok(());
-            };
-            (time_block, time_at) = (block.map_err(unreadable)?, 0);
-        }
-        if value_at == value_block.len() {
-            let Some(block) = samples.next() else {
-                return Ok(());
-            };
-            (value_block, value_at) = (block.map_err(unreadable)?, 0);
-        }
-        let run = (time_block.len() - time_at).min(value_block.len() - value_at);
-        for (&t, &value) in time_block[time_at..time_at + run]
-            .iter()
-            .zip(&value_block[value_at..value_at + run])
-        {
-            each(t, value)?;
-        }
-        time_at += run;
-        value_at += run;
-    }
-}
-
-fn validate_source_counts(time_count: usize, value_count: usize) -> Result<(), FftInputError> {
-    if time_count != value_count {
-        return Err(FftInputError::LengthMismatch {
-            time_count,
-            value_count,
-        });
-    }
-    if time_count < MIN_FFT_SAMPLES {
-        return Err(FftInputError::InsufficientSamples {
-            length: time_count,
-            minimum: MIN_FFT_SAMPLES,
-        });
-    }
-    Ok(())
-}
-
-/// Sample `index` of the record, `t` and `value`, after the time `previous`.
-fn validate_source_sample(
-    index: usize,
-    t: f64,
-    value: f64,
-    previous: Option<f64>,
-) -> Result<(), FftInputError> {
-    if !t.is_finite() {
-        return Err(FftInputError::NonFiniteTime { index, value: t });
-    }
-    if !value.is_finite() {
-        return Err(FftInputError::NonFiniteValue { index, value });
-    }
-    if let Some(previous) = previous
-        && t <= previous
-    {
-        return Err(FftInputError::NonIncreasingTime {
-            index,
-            previous,
-            current: t,
-        });
-    }
-    Ok(())
-}
-
-fn validate_retained_count(retained: usize) -> Result<(), FftInputError> {
-    if retained > MAX_REFERENCE_RESAMPLE_POINTS {
-        return Err(FftInputError::SampleLimit {
-            length: retained,
-            maximum: MAX_REFERENCE_RESAMPLE_POINTS,
-        });
-    }
-    Ok(())
-}
-
-/// The rows of a record window and the window itself: every row from the
-/// last at or before its start to the first at or after its end, so each
-/// point of the transform's grid in `[start, stop)` is bracketed.
-struct WindowedRows {
-    rows: Vec<(f64, f64)>,
-    start: f64,
-    stop: f64,
-    /// The rows inside `[start, stop)`.
-    in_window: usize,
-}
-
-/// The record `[start, stop)` a window asks of a record from `first` to
-/// `last`: the whole record when none is set, and otherwise the window kept
-/// inside the record.
-fn record_bounds(
-    first: f64,
-    last: f64,
-    time_window: Option<FftTimeWindow>,
-) -> Result<(f64, f64), FftInputError> {
-    let Some(window) = time_window else {
-        return Ok((first, last));
-    };
-    let window = window.validated()?;
-    let (start, stop) = (window.start.max(first), window.end.min(last));
-    if stop > start {
-        Ok((start, stop))
+    validate_target_count(options.target_samples)?;
+    record::validate(record)?;
+    let window = Window::of(record, options.time_window)?;
+    let survey = window.survey(record)?;
+    let count = options.sample_count(&window, &survey)?;
+    let sample_rate = window.rate(count)?;
+    let (mut samples, level) = if count < window.inside {
+        reduced(record, &window, &survey, count, options.resampling)?
     } else {
-        Err(FftInputError::InsufficientWindowSamples {
-            start: window.start,
-            end: window.end,
-            retained: 0,
-        })
-    }
-}
-
-/// How close to the record's end a written sample is taken to be at it: a
-/// millionth of a step, the slack a time accumulated step by step can miss
-/// the end it was meant to land on by.
-fn end_tolerance(start: f64, stop: f64, samples: usize) -> f64 {
-    let samples = samples.max(1) as f64;
-    (stop / samples - start / samples) * 1.0e-6
-}
-
-/// Whether the instant `t` is the record's end `stop`, or past it.
-fn at_or_past(t: f64, stop: f64, tolerance: f64) -> bool {
-    t >= stop - tolerance
-}
-
-/// The index range of the rows a record `[start, stop)` reads, bracketing
-/// rows included, and how many rows lie inside it, from the count of rows
-/// before an instant.
-fn window_rows(
-    len: usize,
-    start: f64,
-    stop: f64,
-    rows_before: impl Fn(&dyn Fn(f64) -> bool) -> usize,
-) -> (std::ops::Range<usize>, usize) {
-    let through_start = rows_before(&|t| t <= start);
-    let before_start = rows_before(&|t| t < start);
-    let tolerance = end_tolerance(start, stop, rows_before(&|t| t < stop) - before_start);
-    let before_stop = rows_before(&|t| !at_or_past(t, stop, tolerance));
-    let first = through_start.saturating_sub(1);
-    let end = (before_stop + 1).min(len);
-    (first..end, before_stop.saturating_sub(before_start))
-}
-
-fn select_time_window(
-    time: &[f64],
-    values: &[f64],
-    time_window: Option<FftTimeWindow>,
-) -> Result<WindowedRows, FftInputError> {
-    let (start, stop) = record_bounds(time[0], time[time.len() - 1], time_window)?;
-    let (range, in_window) = window_rows(time.len(), start, stop, |before| {
-        time.partition_point(|t| before(*t))
-    });
-    validate_window_rows(in_window, Some(FftTimeWindow::new(start, stop)), || {
-        FftTimeWindow::new(start, stop)
-    })?;
-
-    let mut selected = Vec::new();
-    try_reserve_exact(
-        &mut selected,
-        range.len(),
-        FftInputAllocationStage::SelectedSamples,
-    )?;
-    selected.extend(
-        time[range.clone()]
-            .iter()
-            .copied()
-            .zip(values[range].iter().copied()),
-    );
-    Ok(WindowedRows {
-        rows: selected,
-        start,
-        stop,
-        in_window,
-    })
-}
-
-/// [`select_time_window`] over columns: the window's bounds found by search, and only its rows
-/// read, a block of each column at a time.
-fn select_time_window_columns(
-    time: &crate::waveform::WaveformValues,
-    values: &crate::waveform::WaveformValues,
-    time_window: Option<FftTimeWindow>,
-) -> Result<WindowedRows, FftInputError> {
-    let first = time.sample(0).unwrap_or(f64::NAN);
-    let last = time.sample(time.len() - 1).unwrap_or(f64::NAN);
-    let (start, stop) = record_bounds(first, last, time_window)?;
-    let (range, in_window) = window_rows(time.len(), start, stop, |before| {
-        time.partition_point(before)
-    });
-    validate_window_rows(in_window, Some(FftTimeWindow::new(start, stop)), || {
-        FftTimeWindow::new(start, stop)
-    })?;
-
-    let mut selected = Vec::new();
-    try_reserve_exact(
-        &mut selected,
-        range.len(),
-        FftInputAllocationStage::SelectedSamples,
-    )?;
-    column_pairs(time, values, range, |t, value| {
-        selected.push((t, value));
-        Ok(())
-    })?;
-    Ok(WindowedRows {
-        rows: selected,
-        start,
-        stop,
-        in_window,
-    })
-}
-
-/// Whether a window of `retained` rows can be prepared: `window`, or the whole record's span,
-/// names it when it holds too few.
-fn validate_window_rows(
-    retained: usize,
-    window: Option<FftTimeWindow>,
-    record: impl FnOnce() -> FftTimeWindow,
-) -> Result<(), FftInputError> {
-    if retained < MIN_FFT_SAMPLES {
-        let window = window.unwrap_or_else(record);
-        return Err(FftInputError::InsufficientWindowSamples {
-            start: window.start,
-            end: window.end,
-            retained,
-        });
-    }
-    validate_retained_count(retained)
-}
-
-/// The record `[start, stop)` as `count` samples on its uniform grid,
-/// `start + k·(stop − start)/count`, at the rate `count/(stop − start)`.
-///
-/// When the record's own samples inside the window are that grid, they are
-/// taken as they stand. Otherwise each grid point is made from the record
-/// as `resampling` says: a record whose steps are not uniform, as every
-/// transient with a switching edge is, is resampled rather than refused.
-fn record_on_grid(
-    rows: &[(f64, f64)],
-    start: f64,
-    stop: f64,
-    count: usize,
-    resampling: Resampling,
-) -> Result<UniformSeries, FftInputError> {
-    let interval_count = count.checked_add(1).ok_or(FftInputError::Timebase {
-        index: count,
-        reason: "sample count exceeds this platform",
-    })?;
-    let (nominal_interval, sample_rate) = qualified_grid_metrics(start, stop, interval_count)?;
-    let first_inside = rows.partition_point(|(t, _)| *t < start);
-    let tolerance = end_tolerance(start, stop, count);
-    let inside = rows[first_inside..]
-        .iter()
-        .take_while(|(t, _)| !at_or_past(*t, stop, tolerance))
-        .count();
-    if inside == count
-        && let Some(samples) = sample_grid(start, stop, count, nominal_interval, |index, time| {
-            let (t, value) = rows[first_inside + index];
-            Ok(((t - time).abs() <= GRID_RELATIVE_TOLERANCE * nominal_interval).then_some(value))
-        })?
-    {
-        return Ok(UniformSeries {
-            samples,
+        let mut samples = room_for_samples(count)?;
+        window.on_grid(record, count, options.resampling, &mut |sample| {
+            samples.push(sample);
+            Ok(())
+        })?;
+        (samples, 0.0)
+    };
+    let dc_level = level + remove_dc_offset(&mut samples)?;
+    if samples.len() != count || samples.iter().any(|value| !value.is_finite()) {
+        return Err(FftInputError::OutputInvariant {
+            length: samples.len(),
             sample_rate,
         });
     }
-    let mut upper = 0usize;
-    let samples = sample_grid(start, stop, count, nominal_interval, |index, time| {
-        while upper < rows.len() && rows[upper].0 < time {
-            upper += 1;
-        }
-        value_at(rows, upper, time, index, resampling).map(Some)
-    })?
-    .ok_or(FftInputError::Timebase {
-        index: 0,
-        reason: "resampling left a grid point without a value",
-    })?;
-    Ok(UniformSeries {
+    Ok(PreparedFftInput {
+        name: try_owned_name(name)?,
+        unit: try_owned_name(unit)?,
         samples,
         sample_rate,
+        original_count: window.inside,
+        uniform_steps: survey.uniform,
+        dc_level,
+        record: FftTimeWindow::new(window.start, window.stop),
     })
 }
 
-/// The `count` points of the grid `start + k·(stop − start)/count`, each
-/// checked to stand one nominal interval after the last, and the sample
-/// `sample` gives at each: `None` once it gives none.
-fn sample_grid(
-    start: f64,
-    stop: f64,
+/// The window as `count` samples, fewer than its rows, and its mean, which
+/// is taken out of them.
+fn reduced(
+    record: &dyn Rows,
+    window: &Window,
+    survey: &Survey,
     count: usize,
-    nominal_interval: f64,
-    mut sample: impl FnMut(usize, f64) -> Result<Option<f64>, FftInputError>,
-) -> Result<Option<Vec<f64>>, FftInputError> {
-    let count_value = exactly_represented_usize(count).ok_or(FftInputError::Timebase {
-        index: count,
-        reason: "sample count is not exactly representable",
+    resampling: Resampling,
+) -> Result<(Vec<f64>, f64), FftInputError> {
+    let mut samples = room_for_samples(count)?;
+    // The rows are transformed about the middle of their range, and in units
+    // of half of it, so no sum overflows and a large mean costs a small
+    // signal none of its digits.
+    let middle = 0.5 * survey.least + 0.5 * survey.greatest;
+    let reach = 0.5 * survey.greatest - 0.5 * survey.least;
+    if reach == 0.0 {
+        samples.resize(count, 0.0);
+        return Ok((samples, middle));
+    }
+    // Rows at uniform steps are their own grid. Others are put on one at
+    // least as dense, a whole number of points to each sample.
+    let grid = if survey.uniform {
+        window.inside
+    } else {
+        window.inside.div_ceil(count) * count
+    };
+    let mut transform = BlockTransform::new(grid, count / 2 + 1)?;
+    let mut bins = vec![Complex::new(0.0, 0.0); count / 2 + 1];
+    let mut block = Vec::with_capacity(transform.block().min(grid));
+    let mut done = 0;
+    window.on_grid(record, grid, resampling, &mut |sample| {
+        block.push(Complex::new((sample - middle) / reach, 0.0));
+        if block.len() == transform.block() {
+            transform.add(&block, done, 0, &mut bins);
+            done += block.len();
+            block.clear();
+        }
+        Ok(())
     })?;
+    if !block.is_empty() {
+        transform.add(&block, done, 0, &mut bins);
+    }
+    drop((block, transform));
+
+    // Back to samples: the inverse transform is the forward one of the
+    // conjugate, and the bins above half the rate mirror those below.
+    let mut mirrored = vec![Complex::new(0.0, 0.0); count];
+    for (index, bin) in bins.iter().enumerate().skip(1) {
+        mirrored[index] = bin.conj();
+        mirrored[count - index] = *bin;
+    }
+    if count.is_multiple_of(2) {
+        // The bin at half the rate stands for both signs of its frequency.
+        mirrored[count / 2] = Complex::new(2.0 * bins[count / 2].re, 0.0);
+    }
+    let scale = reach / grid as f64;
+    let level = middle + bins[0].re * scale;
+    samples.extend(
+        transformed(mirrored, count)?
+            .iter()
+            .map(|sample| sample.re * scale),
+    );
+    Ok((samples, level))
+}
+
+fn room_for_samples(count: usize) -> Result<Vec<f64>, FftInputError> {
     let mut samples = Vec::new();
     try_reserve_exact(
         &mut samples,
         count,
         FftInputAllocationStage::ResampledSamples,
     )?;
-    let mut previous_time = None;
-    for output_index in 0..count {
-        let time = if output_index == 0 {
-            start
-        } else {
-            let index_value =
-                exactly_represented_usize(output_index).ok_or(FftInputError::Timebase {
-                    index: output_index,
-                    reason: "resampling grid index is not exactly representable",
-                })?;
-            qualified_affine(start, stop, index_value / count_value).map_err(|reason| {
-                FftInputError::Interpolation {
-                    output_index,
-                    segment: output_index.saturating_sub(1),
-                    reason,
-                }
-            })?
-        };
-        if let Some(previous) = previous_time {
-            if time <= previous {
-                return Err(FftInputError::Timebase {
-                    index: output_index,
-                    reason: "uniform destination time is not representable after its predecessor",
-                });
-            }
-            let ratio =
-                qualified_interval_ratio(previous, time, output_index - 1, nominal_interval)?;
-            if (ratio - 1.0).abs() > GRID_RELATIVE_TOLERANCE + 8.0 * f64::EPSILON {
-                return Err(FftInputError::Timebase {
-                    index: output_index - 1,
-                    reason: "generated uniform interval exceeds the qualified grid tolerance",
-                });
-            }
-        }
-        previous_time = Some(time);
-        let Some(value) = sample(output_index, time)? else {
-            return Ok(None);
-        };
-        samples.push(value);
-    }
-    Ok(Some(samples))
+    Ok(samples)
 }
 
-/// The record's value at the grid instant `time`, `upper` the first row at
-/// or after it.
-fn value_at(
-    rows: &[(f64, f64)],
-    upper: usize,
-    time: f64,
-    output_index: usize,
-    resampling: Resampling,
-) -> Result<f64, FftInputError> {
-    if upper >= rows.len() {
-        return Err(FftInputError::Interpolation {
-            output_index,
-            segment: rows.len().saturating_sub(2),
-            reason: "destination time could not be bracketed",
-        });
-    }
-    let value = if rows[upper].0 == time {
-        rows[upper].1
-    } else if upper == 0 {
-        return Err(FftInputError::Interpolation {
-            output_index,
-            segment: 0,
-            reason: "destination time precedes the source grid",
-        });
-    } else {
-        match resampling {
-            Resampling::Linear => interpolate_segment(rows, upper - 1, time, output_index)?,
-            Resampling::SampleAndHold => rows[upper - 1].1,
+fn validate_target_count(target: Option<usize>) -> Result<(), FftInputError> {
+    match target {
+        Some(value) if !(MIN_FFT_SAMPLES..=MAX_REFERENCE_RESAMPLE_POINTS).contains(&value) => {
+            Err(FftInputError::InvalidTargetCount {
+                value,
+                minimum: MIN_FFT_SAMPLES,
+                maximum: MAX_REFERENCE_RESAMPLE_POINTS,
+            })
         }
-    };
-    if !value.is_finite() {
-        return Err(FftInputError::Numerical {
-            stage: "resampling",
-            index: output_index,
-            reason: "result is non-finite",
-        });
+        _ => Ok(()),
     }
-    Ok(value)
-}
-
-fn qualified_interval_ratio(
-    previous: f64,
-    current: f64,
-    index: usize,
-    nominal_interval: f64,
-) -> Result<f64, FftInputError> {
-    let actual = scaled_positive_difference(current, previous).ok_or(FftInputError::Timebase {
-        index,
-        reason: "sample interval cannot be scaled",
-    })?;
-    let nominal = scaled_positive_value(nominal_interval).ok_or(FftInputError::Timebase {
-        index,
-        reason: "nominal interval cannot be scaled",
-    })?;
-    let resolution = value_ulp(previous).max(value_ulp(current));
-    let resolution_scaled =
-        scaled_positive_value(resolution).ok_or(FftInputError::TimestampResolution {
-            index,
-            resolution,
-            nominal_interval,
-        })?;
-    let relative_resolution = scaled_positive_ratio(resolution_scaled, actual).ok_or(
-        FftInputError::TimestampResolution {
-            index,
-            resolution,
-            nominal_interval,
-        },
-    )?;
-    if !resolution.is_finite() || relative_resolution > GRID_RELATIVE_TOLERANCE {
-        return Err(FftInputError::TimestampResolution {
-            index,
-            resolution,
-            nominal_interval,
-        });
-    }
-    scaled_positive_ratio(actual, nominal).ok_or(FftInputError::Timebase {
-        index,
-        reason: "sample-interval ratio is not representable",
-    })
-}
-
-fn anti_alias_decimate(
-    input: &UniformSeries,
-    factor: usize,
-) -> Result<UniformSeries, FftInputError> {
-    if factor <= 1 {
-        let mut samples = Vec::new();
-        try_reserve_exact(
-            &mut samples,
-            input.samples.len(),
-            FftInputAllocationStage::DecimatedSamples,
-        )?;
-        samples.extend_from_slice(&input.samples);
-        return Ok(UniformSeries {
-            samples,
-            sample_rate: input.sample_rate,
-        });
-    }
-    if factor > MAX_QUALIFIED_DECIMATION_FACTOR {
-        return Err(FftInputError::DecimationQualification {
-            factor,
-            maximum: MAX_QUALIFIED_DECIMATION_FACTOR,
-        });
-    }
-    if input.samples.len() < MIN_FFT_SAMPLES
-        || !input.sample_rate.is_finite()
-        || input.sample_rate <= 0.0
-    {
-        return Err(FftInputError::OutputInvariant {
-            length: input.samples.len(),
-            sample_rate: input.sample_rate,
-            decimation_factor: factor,
-        });
-    }
-
-    let taps = fir_tap_count(factor)?;
-    let cutoff = 0.45 / factor as f64;
-    let fir = design_lowpass_fir(taps, cutoff)?;
-    let decimated = apply_decimating_fir(&input.samples, &fir, factor)?;
-    if decimated.len() < MIN_FFT_SAMPLES {
-        return Err(FftInputError::InsufficientSamples {
-            length: decimated.len(),
-            minimum: MIN_FFT_SAMPLES,
-        });
-    }
-
-    let sample_rate = input.sample_rate / factor as f64;
-    if !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return Err(FftInputError::InvalidSampleRate { sample_rate });
-    }
-
-    Ok(UniformSeries {
-        samples: decimated,
-        sample_rate,
-    })
-}
-
-fn ceil_div(n: usize, d: usize) -> usize {
-    n / d + usize::from(!n.is_multiple_of(d))
-}
-
-fn fir_tap_count(factor: usize) -> Result<usize, FftInputError> {
-    let mut taps = FIR_TAPS_PER_DECIMATION_FACTOR
-        .checked_mul(factor)
-        .ok_or(FftInputError::DecimationQualification {
-            factor,
-            maximum: MAX_QUALIFIED_DECIMATION_FACTOR,
-        })?
-        .max(MIN_FIR_TAPS);
-    if taps.is_multiple_of(2) {
-        taps = taps
-            .checked_add(1)
-            .ok_or(FftInputError::DecimationQualification {
-                factor,
-                maximum: MAX_QUALIFIED_DECIMATION_FACTOR,
-            })?;
-    }
-    Ok(taps)
-}
-
-fn design_lowpass_fir(taps: usize, cutoff: f64) -> Result<Vec<f64>, FftInputError> {
-    if taps < 3 || taps.is_multiple_of(2) || !cutoff.is_finite() || !(0.0..0.5).contains(&cutoff) {
-        return Err(FftInputError::Numerical {
-            stage: "anti-alias filter design",
-            index: taps,
-            reason: "tap count or cutoff is outside the qualified domain",
-        });
-    }
-    let m = (taps - 1) as f64;
-    let center = m * 0.5;
-    let mut coeffs = Vec::new();
-    try_reserve_exact(&mut coeffs, taps, FftInputAllocationStage::FirCoefficients)?;
-
-    for n in 0..taps {
-        let k = n as f64 - center;
-        let sinc = if k == 0.0 {
-            2.0 * cutoff
-        } else {
-            (2.0 * PI * cutoff * k).sin() / (PI * k)
-        };
-
-        // Blackman window for strong stopband suppression.
-        let w =
-            0.42 - 0.5 * (2.0 * PI * n as f64 / m).cos() + 0.08 * (4.0 * PI * n as f64 / m).cos();
-        let coefficient = sinc * w;
-        if !coefficient.is_finite() {
-            return Err(FftInputError::Numerical {
-                stage: "anti-alias filter design",
-                index: n,
-                reason: "coefficient is non-finite",
-            });
-        }
-        coeffs.push(coefficient);
-    }
-
-    let mut coefficient_sum =
-        ExactFloatSum::with_capacity(taps, FftInputAllocationStage::ExactSumPartials)?;
-    for &coefficient in &coeffs {
-        coefficient_sum.add(coefficient)?;
-    }
-    let sum = coefficient_sum.finish()?;
-    if !sum.is_finite() || sum == 0.0 {
-        return Err(FftInputError::Numerical {
-            stage: "anti-alias filter normalization",
-            index: taps,
-            reason: "coefficient sum is zero or non-finite",
-        });
-    }
-    for (index, coefficient) in coeffs.iter_mut().enumerate() {
-        let unnormalized = *coefficient;
-        *coefficient /= sum;
-        if !coefficient.is_finite() || (unnormalized != 0.0 && *coefficient == 0.0) {
-            return Err(FftInputError::Numerical {
-                stage: "anti-alias filter normalization",
-                index,
-                reason: "normalization erased or overflowed a coefficient",
-            });
-        }
-    }
-    Ok(coeffs)
-}
-
-fn apply_decimating_fir(
-    samples: &[f64],
-    coeffs: &[f64],
-    factor: usize,
-) -> Result<Vec<f64>, FftInputError> {
-    if samples.is_empty() || coeffs.is_empty() || factor == 0 {
-        return Err(FftInputError::Numerical {
-            stage: "anti-alias filtering",
-            index: 0,
-            reason: "samples or coefficients are empty, or decimation is zero",
-        });
-    }
-
-    let half = (coeffs.len() / 2) as isize;
-    let last = samples.len().saturating_sub(1) as isize;
-    let scale = samples
-        .iter()
-        .fold(0.0_f64, |max, value| max.max(value.abs()));
-    if !scale.is_finite() {
-        return Err(FftInputError::Numerical {
-            stage: "anti-alias input scaling",
-            index: 0,
-            reason: "source scale is non-finite",
-        });
-    }
-    let output_count = ceil_div(samples.len(), factor);
-    let mut out = Vec::new();
-    try_reserve_exact(
-        &mut out,
-        output_count,
-        FftInputAllocationStage::DecimatedSamples,
-    )?;
-    if scale == 0.0 {
-        out.resize(output_count, 0.0);
-        return Ok(out);
-    }
-
-    for output_index in 0..output_count {
-        let center_index = output_index
-            .checked_mul(factor)
-            .ok_or(FftInputError::Numerical {
-                stage: "anti-alias filtering",
-                index: output_index,
-                reason: "decimated source index exceeds this platform",
-            })?;
-        let mut sum = 0.0;
-        let mut compensation = 0.0;
-        for (tap_idx, &c) in coeffs.iter().enumerate() {
-            let src = center_index as isize + tap_idx as isize - half;
-            let src_idx = src.clamp(0, last) as usize;
-            let normalized = samples[src_idx] / scale;
-            if !normalized.is_finite() || (samples[src_idx] != 0.0 && normalized == 0.0) {
-                return Err(FftInputError::Numerical {
-                    stage: "anti-alias input scaling",
-                    index: src_idx,
-                    reason: "normalization erased or overflowed a sample",
-                });
-            }
-            let product = normalized * c;
-            if !product.is_finite() || (normalized != 0.0 && c != 0.0 && product == 0.0) {
-                return Err(FftInputError::Numerical {
-                    stage: "anti-alias convolution",
-                    index: output_index,
-                    reason: "a filter product is unrepresentable",
-                });
-            }
-            let next = sum + product;
-            if !next.is_finite() {
-                return Err(FftInputError::Numerical {
-                    stage: "anti-alias convolution",
-                    index: output_index,
-                    reason: "filter accumulation is non-finite",
-                });
-            }
-            let residual = if sum.abs() >= product.abs() {
-                (sum - next) + product
-            } else {
-                (product - next) + sum
-            };
-            compensation += residual;
-            if !compensation.is_finite() {
-                return Err(FftInputError::Numerical {
-                    stage: "anti-alias convolution",
-                    index: output_index,
-                    reason: "filter compensation is non-finite",
-                });
-            }
-            sum = next;
-        }
-        let normalized_output = sum + compensation;
-        if !normalized_output.is_finite()
-            || (normalized_output == 0.0 && (sum != 0.0 || compensation != 0.0))
-        {
-            return Err(FftInputError::Numerical {
-                stage: "anti-alias convolution",
-                index: output_index,
-                reason: "compensated output is unrepresentable",
-            });
-        }
-        let output = normalized_output * scale;
-        if !output.is_finite() || (normalized_output != 0.0 && output == 0.0) {
-            return Err(FftInputError::Numerical {
-                stage: "anti-alias output scaling",
-                index: output_index,
-                reason: "restoring the source scale erased or overflowed the output",
-            });
-        }
-        out.push(if output == 0.0 { 0.0 } else { output });
-    }
-    Ok(out)
 }
 
 /// Take the record's mean out of it, and return the mean.
@@ -1343,193 +567,6 @@ fn remove_dc_offset(samples: &mut [f64]) -> Result<f64, FftInputError> {
     Ok(represented_mean)
 }
 
-#[derive(Clone, Copy)]
-struct ScaledPositive {
-    mantissa: f64,
-    exponent: i32,
-}
-
-fn qualified_grid_metrics(
-    start: f64,
-    end: f64,
-    sample_count: usize,
-) -> Result<(f64, f64), FftInputError> {
-    let interval_count = sample_count.checked_sub(1).ok_or(FftInputError::Timebase {
-        index: 0,
-        reason: "sample count has no interval",
-    })?;
-    let count = exactly_represented_usize(interval_count).ok_or(FftInputError::Timebase {
-        index: interval_count,
-        reason: "interval count is not exactly representable",
-    })?;
-    let span = scaled_positive_difference(end, start).ok_or(FftInputError::Timebase {
-        index: interval_count.saturating_sub(1),
-        reason: "record span is not representable in scaled form",
-    })?;
-    let count_scaled = scaled_positive_value(count).ok_or(FftInputError::Timebase {
-        index: interval_count,
-        reason: "interval count cannot be scaled",
-    })?;
-    let interval = scaled_positive_ratio(span, count_scaled).ok_or(FftInputError::Timebase {
-        index: interval_count,
-        reason: "nominal sample interval is outside finite representable range",
-    })?;
-    let sample_rate = scaled_positive_ratio(count_scaled, span)
-        .ok_or(FftInputError::InvalidSampleRate { sample_rate: 0.0 })?;
-    if !interval.is_finite() || interval <= 0.0 {
-        return Err(FftInputError::Timebase {
-            index: interval_count,
-            reason: "nominal sample interval is not finite and positive",
-        });
-    }
-    if !sample_rate.is_finite() || sample_rate <= 0.0 {
-        return Err(FftInputError::InvalidSampleRate { sample_rate });
-    }
-    Ok((interval, sample_rate))
-}
-
-fn interpolate_segment(
-    data: &[(f64, f64)],
-    segment: usize,
-    time: f64,
-    output_index: usize,
-) -> Result<f64, FftInputError> {
-    let (t0, value0) = data[segment];
-    let (t1, value1) = data[segment + 1];
-    let numerator = scaled_positive_difference(time, t0).ok_or(FftInputError::Interpolation {
-        output_index,
-        segment,
-        reason: "query offset is not representable in scaled form",
-    })?;
-    let denominator = scaled_positive_difference(t1, t0).ok_or(FftInputError::Interpolation {
-        output_index,
-        segment,
-        reason: "source interval is not representable in scaled form",
-    })?;
-    let fraction =
-        scaled_positive_ratio(numerator, denominator).ok_or(FftInputError::Interpolation {
-            output_index,
-            segment,
-            reason: "interpolation fraction is not representable",
-        })?;
-    if !fraction.is_finite() || fraction <= 0.0 || fraction >= 1.0 {
-        return Err(FftInputError::Interpolation {
-            output_index,
-            segment,
-            reason: "interior interpolation fraction is not strictly inside (0, 1)",
-        });
-    }
-    // Neighbouring values a few units in the last place apart can round onto
-    // an endpoint; the straight line between them is then that endpoint.
-    qualified_affine(value0, value1, fraction).or_else(|_| {
-        let value = value0 * (1.0 - fraction) + value1 * fraction;
-        if value.is_finite() {
-            Ok(value.clamp(value0.min(value1), value0.max(value1)))
-        } else {
-            Err(FftInputError::Interpolation {
-                output_index,
-                segment,
-                reason: "interpolated value is not finite",
-            })
-        }
-    })
-}
-
-fn qualified_affine(start: f64, end: f64, fraction: f64) -> Result<f64, &'static str> {
-    if !start.is_finite() || !end.is_finite() {
-        return Err("affine endpoints are non-finite");
-    }
-    if !fraction.is_finite() || !(0.0..=1.0).contains(&fraction) {
-        return Err("affine fraction is outside [0, 1]");
-    }
-    if fraction == 0.0 || start == end {
-        return Ok(start);
-    }
-    if fraction == 1.0 {
-        return Ok(end);
-    }
-    let (complement, complement_residual) = error_free_sum(1.0, -fraction)?;
-    if complement + complement_residual <= 0.0 {
-        return Err("affine complement is unrepresentable");
-    }
-    let mut expansion = BoundedExactFloatSum::<6>::new();
-    for (weight, endpoint) in [
-        (complement, start),
-        (complement_residual, start),
-        (fraction, end),
-    ] {
-        let (product, residual) = error_free_product(weight, endpoint)?;
-        expansion.add(product)?;
-        expansion.add(residual)?;
-    }
-    let result = expansion.finish()?;
-    if !result.is_finite() || result <= start.min(end) || result >= start.max(end) {
-        return Err("interior affine result is not representable strictly between its endpoints");
-    }
-    Ok(result)
-}
-
-struct BoundedExactFloatSum<const CAPACITY: usize> {
-    partials: [f64; CAPACITY],
-    len: usize,
-}
-
-impl<const CAPACITY: usize> BoundedExactFloatSum<CAPACITY> {
-    const fn new() -> Self {
-        Self {
-            partials: [0.0; CAPACITY],
-            len: 0,
-        }
-    }
-
-    fn add(&mut self, mut value: f64) -> Result<(), &'static str> {
-        if !value.is_finite() {
-            return Err("floating-point expansion component is non-finite");
-        }
-        if value == 0.0 {
-            return Ok(());
-        }
-        let mut retained = 0usize;
-        for index in 0..self.len {
-            let mut partial = self.partials[index];
-            if value.abs() < partial.abs() {
-                std::mem::swap(&mut value, &mut partial);
-            }
-            let high = value + partial;
-            if !high.is_finite() {
-                return Err("floating-point expansion accumulation is non-finite");
-            }
-            let low = partial - (high - value);
-            if low != 0.0 {
-                self.partials[retained] = low;
-                retained += 1;
-            }
-            value = high;
-        }
-        if value != 0.0 {
-            if retained == CAPACITY {
-                return Err("floating-point expansion exceeded its fixed capacity");
-            }
-            self.partials[retained] = value;
-            retained += 1;
-        }
-        self.len = retained;
-        Ok(())
-    }
-
-    fn finish(self) -> Result<f64, &'static str> {
-        let mut result = 0.0;
-        for partial in self.partials.into_iter().take(self.len) {
-            let next = result + partial;
-            if !next.is_finite() {
-                return Err("floating-point expansion result is non-finite");
-            }
-            result = next;
-        }
-        Ok(if result == 0.0 { 0.0 } else { result })
-    }
-}
-
 struct ExactFloatSum {
     partials: Vec<f64>,
 }
@@ -1614,111 +651,9 @@ fn error_free_sum(left: f64, right: f64) -> Result<(f64, f64), &'static str> {
     Ok((sum, residual))
 }
 
-fn error_free_product(left: f64, right: f64) -> Result<(f64, f64), &'static str> {
-    let product = left * right;
-    if !product.is_finite() {
-        return Err("floating-point product is non-finite");
-    }
-    if left != 0.0 && right != 0.0 && product == 0.0 {
-        return Err("floating-point product underflowed");
-    }
-    let residual = left.mul_add(right, -product);
-    if !residual.is_finite() {
-        return Err("floating-point product residual is non-finite");
-    }
-    if !product_is_exact(left, right, product) && (residual == 0.0 || residual.is_subnormal()) {
-        return Err("floating-point product has an uncertified underflow-scale residual");
-    }
-    Ok((product, residual))
-}
-
-fn product_is_exact(left: f64, right: f64, product: f64) -> bool {
-    if left == 0.0 || right == 0.0 {
-        return product == 0.0;
-    }
-    let (left_significand, left_exponent) = finite_binary_components(left);
-    let (right_significand, right_exponent) = finite_binary_components(right);
-    let exact_significand = u128::from(left_significand) * u128::from(right_significand);
-    let exact_exponent = left_exponent + right_exponent;
-    let (rounded_significand, rounded_exponent) = finite_binary_components(product);
-    canonical_dyadic(exact_significand, exact_exponent)
-        == canonical_dyadic(u128::from(rounded_significand), rounded_exponent)
-}
-
-fn canonical_dyadic(significand: u128, exponent: i32) -> (u128, i32) {
-    debug_assert!(significand != 0);
-    let trailing_zeros = significand.trailing_zeros();
-    (
-        significand >> trailing_zeros,
-        exponent + trailing_zeros as i32,
-    )
-}
-
-fn finite_binary_components(value: f64) -> (u64, i32) {
-    const FRACTION_BITS: u64 = (1_u64 << 52) - 1;
-    let bits = value.to_bits() & !(1_u64 << 63);
-    let exponent_bits = ((bits >> 52) & 0x7ff) as i32;
-    let fraction = bits & FRACTION_BITS;
-    if exponent_bits == 0 {
-        (fraction, -1074)
-    } else {
-        ((1_u64 << 52) | fraction, exponent_bits - 1023 - 52)
-    }
-}
-
-fn scaled_positive_value(value: f64) -> Option<ScaledPositive> {
-    let (mantissa, exponent) = positive_binary_parts(value)?;
-    Some(ScaledPositive { mantissa, exponent })
-}
-
-fn scaled_positive_difference(high: f64, low: f64) -> Option<ScaledPositive> {
-    if !high.is_finite() || !low.is_finite() || high <= low {
-        return None;
-    }
-    let scale = high.abs().max(low.abs());
-    if !scale.is_finite() || scale <= 0.0 {
-        return None;
-    }
-    let normalized_difference = high / scale - low / scale;
-    scaled_positive_product([normalized_difference, scale])
-}
-
-fn scaled_positive_product<const N: usize>(values: [f64; N]) -> Option<ScaledPositive> {
-    let mut mantissa = 1.0;
-    let mut exponent = 0_i32;
-    for value in values {
-        let (factor_mantissa, factor_exponent) = positive_binary_parts(value)?;
-        mantissa *= factor_mantissa;
-        exponent = exponent.checked_add(factor_exponent)?;
-        normalize_binary_parts(&mut mantissa, &mut exponent)?;
-    }
-    Some(ScaledPositive { mantissa, exponent })
-}
-
-fn scaled_positive_ratio(numerator: ScaledPositive, denominator: ScaledPositive) -> Option<f64> {
-    let mut mantissa = numerator.mantissa / denominator.mantissa;
-    let mut exponent = numerator.exponent.checked_sub(denominator.exponent)?;
-    normalize_binary_parts(&mut mantissa, &mut exponent)?;
-    materialize_binary_parts(mantissa, exponent)
-}
-
 fn exactly_represented_usize(value: usize) -> Option<f64> {
     let represented = value as f64;
     (represented.is_finite() && represented as usize == value).then_some(represented)
-}
-
-fn value_ulp(value: f64) -> f64 {
-    if !value.is_finite() {
-        return f64::INFINITY;
-    }
-    let upward = (value.next_up() - value).abs();
-    let downward = (value - value.next_down()).abs();
-    match (upward.is_finite(), downward.is_finite()) {
-        (true, true) => upward.max(downward),
-        (true, false) => upward,
-        (false, true) => downward,
-        (false, false) => f64::INFINITY,
-    }
 }
 
 fn try_owned_name(name: &str) -> Result<String, FftInputError> {
@@ -1749,6 +684,7 @@ fn try_reserve_exact<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f64::consts::PI;
 
     fn uniform_record(length: usize, start: f64, interval: f64) -> (Vec<f64>, Vec<f64>) {
         let time = (0..length)
@@ -1831,28 +767,20 @@ mod tests {
     #[test]
     fn invalid_configuration_is_rejected_instead_of_clamped_or_ignored() {
         let (time, values) = uniform_record(32, 0.0, 1.0);
-        let invalid_cap = FftInputOptions::with_policy(FftInputPolicy::Interactive {
-            max_points: MIN_FFT_SAMPLES - 1,
-        });
-        assert!(matches!(
-            prepare_fft_input_with_options("cap", &time, &values, invalid_cap),
-            Err(FftInputError::InvalidPointCap { .. })
-        ));
-
         let invalid_target = FftInputOptions::default().with_target_samples(Some(0));
         assert!(matches!(
             prepare_fft_input_with_options("target", &time, &values, invalid_target),
             Err(FftInputError::InvalidTargetCount { .. })
         ));
 
-        let conflicting_counts = FftInputOptions::with_policy(FftInputPolicy::Interactive {
-            max_points: MIN_FFT_SAMPLES,
-        })
-        .with_target_samples(Some(MIN_FFT_SAMPLES + 1));
-        assert!(matches!(
-            prepare_fft_input_with_options("counts", &time, &values, conflicting_counts),
-            Err(FftInputError::TargetExceedsPointCap { .. })
-        ));
+        // A second at 2 Hz is no spectrum, and neither is one of 10⁸ samples.
+        for rate in [2.0 / 31.0, 1.0e8 / 31.0, f64::NAN] {
+            let options = FftInputOptions::default().with_target_rate(Some(rate));
+            assert!(matches!(
+                prepare_fft_input_with_options("rate", &time, &values, options),
+                Err(FftInputError::SamplesAtRate { .. })
+            ));
+        }
 
         let invalid_window =
             FftInputOptions::default().with_time_window(Some(FftTimeWindow::new(f64::NAN, 1.0)));
@@ -1875,24 +803,13 @@ mod tests {
             prepare_fft_input_with_options("window", &time, &values, short_window),
             Err(FftInputError::InsufficientWindowSamples { retained: 4, .. })
         ));
-
-        assert_eq!(
-            validate_retained_count(MAX_REFERENCE_RESAMPLE_POINTS + 1),
-            Err(FftInputError::SampleLimit {
-                length: MAX_REFERENCE_RESAMPLE_POINTS + 1,
-                maximum: MAX_REFERENCE_RESAMPLE_POINTS,
-            })
-        );
     }
 
     #[test]
     fn allocation_failures_preserve_every_preparation_stage() {
         for stage in [
             FftInputAllocationStage::Name,
-            FftInputAllocationStage::SelectedSamples,
             FftInputAllocationStage::ResampledSamples,
-            FftInputAllocationStage::FirCoefficients,
-            FftInputAllocationStage::DecimatedSamples,
             FftInputAllocationStage::ExactSumPartials,
         ] {
             let mut bytes = Vec::<u8>::new();
@@ -1917,19 +834,15 @@ mod tests {
     #[test]
     fn uniform_record_preserves_rate_and_removes_dc() {
         let (time, values) = uniform_record(32, 0.0, 0.25);
-        let prepared = prepare_fft_input_with_options(
-            "ordinary",
-            &time,
-            &values,
-            FftInputOptions::with_policy(FftInputPolicy::Reference),
-        )
-        .expect("ordinary uniform record should qualify");
+        let prepared =
+            prepare_fft_input_with_options("ordinary", &time, &values, FftInputOptions::default())
+                .expect("ordinary uniform record should qualify");
         assert_eq!(prepared.name, "ordinary");
         // The last sample ends the record's one period: 31 samples over
         // [0, 7.75) at 4 per second.
         assert_eq!(prepared.original_count, 31);
         assert_eq!(prepared.samples.len(), 31);
-        assert_eq!(prepared.decimation_factor, 1);
+        assert!(prepared.uniform_steps);
         assert_eq!(prepared.sample_rate, 4.0);
         assert_eq!(prepared.record, FftTimeWindow::new(0.0, 7.75));
         assert!(prepared.samples.iter().all(|value| value.is_finite()));
@@ -1947,7 +860,7 @@ mod tests {
                 "constant",
                 &time,
                 &values,
-                FftInputOptions::with_policy(FftInputPolicy::Reference),
+                FftInputOptions::default(),
             )
             .expect("a finite constant record has an exact zero centered signal");
             assert!(prepared.samples.iter().all(|value| *value == 0.0));
@@ -1962,12 +875,7 @@ mod tests {
         let mut values = vec![f64::MAX; MIN_FFT_SAMPLES + 1];
         values[3] = f64::from_bits(1);
         assert!(matches!(
-            prepare_fft_input_with_options(
-                "mixed",
-                &time,
-                &values,
-                FftInputOptions::with_policy(FftInputPolicy::Reference)
-            ),
+            prepare_fft_input_with_options("mixed", &time, &values, FftInputOptions::default()),
             Err(FftInputError::Numerical {
                 stage: "DC input scaling",
                 index: 3,
@@ -1984,31 +892,36 @@ mod tests {
                 (time, 3.0 * time - 7.0)
             })
             .collect::<Vec<_>>();
-        let (start, stop) = (data[0].0, data[MIN_FFT_SAMPLES].0);
-        let resampled = record_on_grid(&data, start, stop, MIN_FFT_SAMPLES, Resampling::Linear)
-            .expect("linear data should resample exactly on a qualified grid");
-        assert_eq!(resampled.samples.len(), MIN_FFT_SAMPLES);
-        assert_eq!(resampled.samples[0], data[0].1);
-        assert_eq!(resampled.sample_rate, MIN_FFT_SAMPLES as f64 / stop);
-        for (index, value) in resampled.samples.iter().enumerate() {
-            let fraction = index as f64 / MIN_FFT_SAMPLES as f64;
-            let time =
-                qualified_affine(start, stop, fraction).expect("test grid must be representable");
+        let (time, values): (Vec<_>, Vec<_>) = data.iter().copied().unzip();
+        let stop = time[MIN_FFT_SAMPLES];
+        let on_grid = |resampling| {
+            let rows = Slices {
+                time: &time,
+                values: &values,
+            };
+            let window = Window::of(&rows, None).expect("the whole record");
+            let mut samples = Vec::new();
+            window
+                .on_grid(&rows, MIN_FFT_SAMPLES, resampling, &mut |sample| {
+                    samples.push(sample);
+                    Ok(())
+                })
+                .expect("a grid inside the record");
+            samples
+        };
+        let resampled = on_grid(Resampling::Linear);
+        assert_eq!(resampled.len(), MIN_FFT_SAMPLES);
+        assert_eq!(resampled[0], values[0]);
+        for (index, value) in resampled.iter().enumerate() {
+            let time = stop * index as f64 / MIN_FFT_SAMPLES as f64;
             let expected = 3.0 * time - 7.0;
-            assert!((*value - expected).abs() <= 2.0 * value_ulp(expected));
+            let ulp = expected.abs().next_up() - expected.abs();
+            assert!((*value - expected).abs() <= 2.0 * ulp);
         }
 
         // Sample and hold keeps the last sample at or before each point.
-        let held = record_on_grid(
-            &data,
-            start,
-            stop,
-            MIN_FFT_SAMPLES,
-            Resampling::SampleAndHold,
-        )
-        .expect("held data on a qualified grid");
-        for (index, value) in held.samples.iter().enumerate() {
-            let time = start + (stop - start) * index as f64 / MIN_FFT_SAMPLES as f64;
+        for (index, value) in on_grid(Resampling::SampleAndHold).iter().enumerate() {
+            let time = stop * index as f64 / MIN_FFT_SAMPLES as f64;
             let before = data.iter().rev().find(|(t, _)| *t <= time).expect("a row");
             assert_eq!(*value, before.1, "grid point {index} at {time}");
         }
@@ -2018,23 +931,14 @@ mod tests {
     fn overflowing_raw_time_span_still_has_a_qualified_finite_rate() {
         let interval_count = MIN_FFT_SAMPLES as f64;
         let time = (0..=MIN_FFT_SAMPLES)
-            .map(|index| {
-                if index == 0 {
-                    -f64::MAX
-                } else if index == MIN_FFT_SAMPLES {
-                    f64::MAX
-                } else {
-                    qualified_affine(-f64::MAX, f64::MAX, index as f64 / interval_count)
-                        .expect("the extreme uniform time grid must remain representable")
-                }
-            })
+            .map(|index| f64::MAX * (2.0 * index as f64 / interval_count - 1.0))
             .collect::<Vec<_>>();
         let values = vec![f64::MAX; MIN_FFT_SAMPLES + 1];
         let prepared = prepare_fft_input_with_options(
             "extreme-time",
             &time,
             &values,
-            FftInputOptions::with_policy(FftInputPolicy::Reference),
+            FftInputOptions::default(),
         )
         .expect("raw span overflow is not a semantic failure when the rate is representable");
         assert!(prepared.sample_rate.is_finite() && prepared.sample_rate > 0.0);
@@ -2053,120 +957,32 @@ mod tests {
                 "poor-resolution",
                 &time,
                 &values,
-                FftInputOptions::with_policy(FftInputPolicy::Reference)
+                FftInputOptions::default()
             ),
             Err(FftInputError::TimestampResolution { .. })
         ));
     }
 
+    /// A record that starts long after time zero is put on its grid by the
+    /// time since its start, whose steps its times still tell apart.
     #[test]
-    fn generated_resampling_grid_must_meet_the_timestamp_resolution_contract() {
-        let start = 1.0e16;
-        let interval = 4.0e9;
+    fn a_record_far_from_time_zero_is_resampled() {
+        let (start, interval) = (1.0e16, 4.0e9);
         let time = (0..=MIN_FFT_SAMPLES)
             .map(|index| start + interval * index as f64)
             .collect::<Vec<_>>();
         let values = (0..=MIN_FFT_SAMPLES)
             .map(|index| index as f64)
             .collect::<Vec<_>>();
-        let options =
-            FftInputOptions::with_policy(FftInputPolicy::Reference).with_target_samples(Some(1024));
-        assert!(matches!(
-            prepare_fft_input_with_options("quantized-grid", &time, &values, options),
-            Err(FftInputError::TimestampResolution { .. })
-        ));
-    }
-
-    #[test]
-    fn integral_rate_reduction_is_filtered_and_unqualified_reductions_fail_closed() {
-        let (time, values) = uniform_record(65, 0.0, 1.0);
-        let qualified_reduction =
-            FftInputOptions::with_policy(FftInputPolicy::Reference).with_target_samples(Some(32));
-        let prepared =
-            prepare_fft_input_with_options("reduce", &time, &values, qualified_reduction)
-                .expect("an integral twofold reduction has a qualified anti-alias path");
-        assert_eq!(prepared.samples.len(), 32);
-        assert_eq!(prepared.decimation_factor, 2);
-
-        let unqualified_reduction =
-            FftInputOptions::with_policy(FftInputPolicy::Reference).with_target_samples(Some(31));
-        assert!(matches!(
-            prepare_fft_input_with_options("reduce", &time, &values, unqualified_reduction),
-            Err(FftInputError::UnqualifiedRateReduction {
-                source_count: 64,
-                target_count: 31
-            })
-        ));
-
-        let input = UniformSeries {
-            samples: vec![0.0; MIN_FFT_SAMPLES * 33],
-            sample_rate: 1.0,
-        };
-        assert!(matches!(
-            anti_alias_decimate(&input, 33),
-            Err(FftInputError::DecimationQualification {
-                factor: 33,
-                maximum: 32
-            })
-        ));
-    }
-
-    #[test]
-    fn bounded_interactive_decimation_is_filtered_and_suppresses_aliases() {
-        const SOURCE_COUNT: usize = 2048;
-        const FACTOR: usize = 8;
-        const OUTPUT_COUNT: usize = SOURCE_COUNT / FACTOR;
-        const LOW_SOURCE_FREQUENCY: f64 = 0.4 / FACTOR as f64;
-        const REJECTED_SOURCE_FREQUENCY: f64 = 0.55 / FACTOR as f64;
-        const LOW_OUTPUT_FREQUENCY: f64 = 0.4;
-        const ALIAS_OUTPUT_FREQUENCY: f64 = 0.45;
-
-        let time = (0..SOURCE_COUNT)
-            .map(|index| index as f64)
-            .collect::<Vec<_>>();
-        let values = (0..SOURCE_COUNT)
-            .map(|index| {
-                let index = index as f64;
-                (2.0 * PI * LOW_SOURCE_FREQUENCY * index).sin()
-                    + (2.0 * PI * REJECTED_SOURCE_FREQUENCY * index).sin()
-            })
-            .collect::<Vec<_>>();
-        let options = FftInputOptions::with_policy(FftInputPolicy::Interactive {
-            max_points: OUTPUT_COUNT,
-        });
-        let prepared = prepare_fft_input_with_options("decimated", &time, &values, options)
-            .expect("eightfold interactive decimation is inside the qualified FIR bound");
-        assert_eq!(prepared.decimation_factor, FACTOR);
-        assert_eq!(prepared.samples.len(), OUTPUT_COUNT);
-        assert_eq!(prepared.sample_rate, 1.0 / FACTOR as f64);
-        assert!(prepared.samples.iter().all(|value| value.is_finite()));
-
-        // Exclude the edge-extension region and use 200 retained points so
-        // both 0.4 and 0.45 cycles/output-sample are coherent projections.
-        let interior = &prepared.samples[28..228];
-        let amplitude = |frequency: f64| {
-            let (in_phase, quadrature) = interior.iter().enumerate().fold(
-                (0.0, 0.0),
-                |(in_phase, quadrature), (index, &sample)| {
-                    let angle = 2.0 * PI * frequency * index as f64;
-                    (
-                        in_phase + sample * angle.cos(),
-                        quadrature + sample * angle.sin(),
-                    )
-                },
-            );
-            2.0 * in_phase.hypot(quadrature) / interior.len() as f64
-        };
-        let retained_amplitude = amplitude(LOW_OUTPUT_FREQUENCY);
-        let alias_amplitude = amplitude(ALIAS_OUTPUT_FREQUENCY);
-        assert!(
-            (0.95..=1.05).contains(&retained_amplitude),
-            "passband amplitude {retained_amplitude:?} is outside the qualified tolerance"
-        );
-        assert!(
-            alias_amplitude < 1.0e-3,
-            "stopband alias amplitude {alias_amplitude:?} exceeds the qualified limit"
-        );
+        let options = FftInputOptions::default().with_target_samples(Some(1024));
+        let prepared = prepare_fft_input_with_options("late", &time, &values, options)
+            .expect("steps two thousand million times the times' own spacing");
+        // The times are 2 s apart at the closest, 5e-10 of a step, and a row
+        // that close to a grid point is the sample there.
+        for (index, sample) in prepared.samples.iter().enumerate() {
+            let expected = index as f64 / 64.0;
+            assert!((sample + prepared.dc_level - expected).abs() <= 2.0e-9);
+        }
     }
 
     /// A column kept in a store, read a block at a time.
@@ -2211,11 +1027,10 @@ mod tests {
         use crate::waveform::{BLOCK_SAMPLES, WaveformValues};
         let rows = 3 * BLOCK_SAMPLES + 17;
         let (time, values) = uniform_record(rows, 0.0, 1.0e-9);
-        let options = FftInputOptions::with_policy(FftInputPolicy::interactive_default())
-            .with_time_window(Some(FftTimeWindow {
-                start: 1.0e-6,
-                end: (rows - 500) as f64 * 1.0e-9,
-            }));
+        let options = FftInputOptions::default().with_time_window(Some(FftTimeWindow {
+            start: 1.0e-6,
+            end: (rows - 500) as f64 * 1.0e-9,
+        }));
         let prepared = prepare_fft_input_with_options("v", &time, &values, options);
         assert!(prepared.is_ok(), "{prepared:?}");
         let columns = [
@@ -2255,6 +1070,19 @@ mod tests {
             prepare_fft_input_from_columns(("v", ""), &stored(&time), &stored(&gap), options),
             Err(FftInputError::NonFiniteValue { index, .. }) if index == BLOCK_SAMPLES + 3
         ));
+        for reduced in [
+            options.with_target_samples(Some(4096)),
+            options.with_target_samples(Some(1000)),
+        ] {
+            let prepared = prepare_fft_input_with_options("v", &time, &values, reduced);
+            assert!(prepared.is_ok(), "{prepared:?}");
+            for (time, values) in &columns {
+                assert_eq!(
+                    prepare_fft_input_from_columns(("v", ""), time, values, reduced),
+                    prepared
+                );
+            }
+        }
         let narrow = options.with_time_window(Some(FftTimeWindow {
             start: 1.0e-6,
             end: 1.0e-6 + 2.0e-9,
@@ -2284,8 +1112,7 @@ mod tests {
             .map(|t| (2.0 * PI * 1.0e3 * t).sin())
             .collect::<Vec<_>>();
         for window in [None, Some(FftTimeWindow::new(0.0, cycles * 1.0e-3))] {
-            let options =
-                FftInputOptions::with_policy(FftInputPolicy::Reference).with_time_window(window);
+            let options = FftInputOptions::default().with_time_window(window);
             let prepared = prepare_fft_input_with_options("V(out)", &time, &values, options)
                 .expect("a coherent record");
             assert_eq!(prepared.samples.len(), n);
@@ -2356,13 +1183,9 @@ mod tests {
         use crate::fft::data::{FftData, SpectrumAnalysis, SpectrumNormalization};
         use crate::fft::window::WindowFunction;
         let (time, values) = rc_square_wave(20);
-        let prepared = prepare_fft_input_with_options(
-            "V(out)",
-            &time,
-            &values,
-            FftInputOptions::with_policy(FftInputPolicy::Reference),
-        )
-        .expect("a transient record resamples");
+        let prepared =
+            prepare_fft_input_with_options("V(out)", &time, &values, FftInputOptions::default())
+                .expect("a transient record resamples");
         let data = FftData::from_time_domain_with_normalization(
             "V(out)",
             &prepared.samples,

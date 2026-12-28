@@ -109,7 +109,12 @@ impl FftState {
         self.log_frequency = settings.log_frequency;
         self.phase = settings.phase;
 
-        if !before.same_record(settings) {
+        let another_count = settings.sampling == SpectrumSampling::Auto
+            && self
+                .source_cache
+                .as_ref()
+                .is_some_and(|source| !source.is_the_auto_count(settings));
+        if !before.same_record(settings) || another_count {
             self.clear();
             return SettingsChange::Record;
         }
@@ -165,7 +170,7 @@ mod tests {
                 samples,
                 sample_rate: 4096.0,
                 original_count: 4096,
-                decimation_factor: 1,
+                uniform_steps: true,
                 dc_level: 0.0,
                 record: FftTimeWindow::new(0.0, 1.0),
             })
@@ -231,5 +236,27 @@ mod tests {
         assert_eq!(state.adopt_settings(&other_source), SettingsChange::Record);
         assert!(!state.has_data());
         assert_eq!(state.source(), Some("V(in)"));
+    }
+
+    /// The 4096 samples held make two equal records and not three, so a third
+    /// average is of a record prepared again. A count the reader set is
+    /// theirs, and stays.
+    #[test]
+    fn averages_the_samples_cannot_share_prepare_the_record_again() {
+        let averaged = |state: &FftState, averages| SpectrumSettings {
+            averages,
+            ..state.settings()
+        };
+        let mut state = loaded();
+        let (two, three) = (averaged(&state, 2), averaged(&state, 3));
+        assert_eq!(state.adopt_settings(&two), SettingsChange::Recomputed);
+        assert_eq!(state.adopt_settings(&three), SettingsChange::Record);
+        assert!(!state.has_data());
+
+        let mut state = loaded();
+        state.sample_count_auto = false;
+        state.sample_count = 4096;
+        let three = averaged(&state, 3);
+        assert_eq!(state.adopt_settings(&three), SettingsChange::Recomputed);
     }
 }

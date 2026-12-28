@@ -34,6 +34,8 @@ impl FftState {
             // Moving the existing Vec avoids Arc<[T]>'s second large copy.
             samples: Arc::new(input.samples),
             sample_rate: input.sample_rate,
+            rows: input.original_count,
+            uniform_steps: input.uniform_steps,
             record: (input.record.start, input.record.end),
             dc_level: input.dc_level,
         });
@@ -135,7 +137,7 @@ impl FftState {
 
     /// How the record is read off its signal, by the settings.
     pub fn input_options_for_waveform(&self) -> FftInputOptions {
-        self.settings().input_options(self.input_fidelity)
+        self.settings().input_options()
     }
 
     /// Keep the UI `N` control value synchronized with the effective FFT input.
@@ -234,7 +236,7 @@ mod tests {
             samples,
             sample_rate: 64.0,
             original_count: 64,
-            decimation_factor: 1,
+            uniform_steps: true,
             dc_level: 0.0,
             record: crate::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
         };
@@ -274,7 +276,7 @@ mod tests {
             samples: vec![0.0; 16],
             sample_rate: 16.0,
             original_count: 16,
-            decimation_factor: 1,
+            uniform_steps: true,
             dc_level: 0.0,
             record: crate::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
         };
@@ -338,7 +340,7 @@ mod tests {
                 samples: vec![0.0; 16],
                 sample_rate: 16.0,
                 original_count: 16,
-                decimation_factor: 1,
+                uniform_steps: true,
                 dc_level: 0.0,
                 record: crate::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
             })
@@ -360,7 +362,7 @@ mod tests {
                 samples,
                 sample_rate: 64.0,
                 original_count: 64,
-                decimation_factor: 1,
+                uniform_steps: true,
                 dc_level: 0.0,
                 record: crate::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
             })

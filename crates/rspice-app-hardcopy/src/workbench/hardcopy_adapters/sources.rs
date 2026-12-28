@@ -132,7 +132,6 @@ fn capture_results_quick_view_presentation(
             source: reads.results.viewer_reading(reads.model).fft_source,
             ..fft.settings()
         },
-        fidelity: fft.input_fidelity,
         window: sheet_window(reads.results, ResultViewer::Fft),
     })?
     .with_eye(

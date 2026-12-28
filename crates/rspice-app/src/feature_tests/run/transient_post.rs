@@ -43,7 +43,7 @@ fn seed_fft(state: &mut AppState, analysis: SpecializedViewerCacheProvenance) {
             samples: vec![0.0; 16],
             sample_rate: 16.0,
             original_count: 16,
-            decimation_factor: 1,
+            uniform_steps: true,
             dc_level: 0.0,
             record: rspice_results_ui::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
         })
@@ -192,7 +192,7 @@ fn design_replacement_rejects_a_late_successful_fft_completion() {
                 samples: vec![1.0; 32],
                 sample_rate: 32.0,
                 original_count: 32,
-                decimation_factor: 1,
+                uniform_steps: true,
                 dc_level: 0.0,
                 record: rspice_results_ui::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
             })),
@@ -298,7 +298,7 @@ fn failed_fft_recompute_cannot_leave_the_coordinator_ready() {
             samples,
             sample_rate: 16.0,
             original_count: 16,
-            decimation_factor: 1,
+            uniform_steps: true,
             dc_level: 0.0,
             record: rspice_results_ui::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
         })
@@ -361,7 +361,7 @@ fn failed_fft_analysis_cannot_leave_the_coordinator_ready() {
                 .collect(),
             sample_rate: 64.0,
             original_count: 64,
-            decimation_factor: 1,
+            uniform_steps: true,
             dc_level: 0.0,
             record: rspice_results_ui::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
         })

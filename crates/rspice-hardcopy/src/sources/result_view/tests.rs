@@ -730,11 +730,7 @@ fn a_printed_spectrum_is_taken_and_drawn_by_its_sheets_settings() {
         )
         .unwrap();
         let presentation = presentation
-            .with_spectrum(QuickSpectrum {
-                settings,
-                window,
-                ..QuickSpectrum::default()
-            })
+            .with_spectrum(QuickSpectrum { settings, window })
             .unwrap();
         quick_fft_plot(&presentation, &source).unwrap()
     };

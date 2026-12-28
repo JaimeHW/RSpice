@@ -2,7 +2,6 @@
 
 use super::*;
 use rspice_results::eye_fold::{EyeFold, EyeTimebase};
-use rspice_results::fft::InputFidelity;
 use rspice_results::fft::settings::SpectrumSettings;
 use rspice_results::histogram::HistogramDisplayMode;
 use rspice_results::smith::{DEFAULT_REFERENCE_OHM, ResponseReading, SmithGrid};
@@ -15,7 +14,6 @@ use serde::{Deserialize, Serialize};
 pub struct QuickSpectrum {
     /// The sheet's settings, their source the signal it transforms.
     pub settings: SpectrumSettings,
-    pub fidelity: InputFidelity,
     pub window: RetainedQuickViewport,
 }
 

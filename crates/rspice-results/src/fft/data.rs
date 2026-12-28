@@ -11,6 +11,7 @@ mod normalization;
 mod point;
 
 pub use analysis::{HarmonicCoverage, SpectrumAnalysis, SpectrumMeasurement};
+pub(crate) use chirp::{BlockTransform, transformed};
 pub(crate) use error::MIN_FFT_DATA_SAMPLES;
 pub use error::{
     FftAllocationStage, FftBuildError, SpectrumAnalysisAllocationStage, SpectrumAnalysisError,

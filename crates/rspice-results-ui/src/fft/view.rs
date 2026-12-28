@@ -1154,7 +1154,7 @@ mod tests {
             samples,
             sample_rate: 8192.0,
             original_count: 8192,
-            decimation_factor: 1,
+            uniform_steps: true,
             dc_level: 0.0,
             record: crate::fft::pipeline::FftTimeWindow::new(0.0, 1.0),
         })

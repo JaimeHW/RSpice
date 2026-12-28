@@ -3,16 +3,15 @@
 //! Viewer state for FFT/spectrum display.
 
 use super::data::{FftData, SpectrumAnalysis, SpectrumNormalization};
-use super::pipeline::Resampling;
+use super::pipeline::{Resampling, auto_sample_count};
 use super::window::{KaiserBeta, WindowFunction};
-use rspice_results::fft::settings::{SpectrumBand, SpectrumScale};
+use rspice_results::fft::settings::{SpectrumBand, SpectrumScale, SpectrumSettings};
 use std::sync::Arc;
 
 mod data_ops;
 mod settings;
 mod view;
 
-pub use rspice_results::fft::InputFidelity;
 pub use rspice_results::fft::sheet::FftFailure;
 const DEFAULT_MANUAL_SAMPLE_COUNT: usize = 4096;
 
@@ -23,10 +22,29 @@ pub struct FftSourceCache {
     pub unit: String,
     pub samples: Arc<Vec<f64>>,
     pub sample_rate: f64,
+    /// The rows of the record the samples were taken from, and whether they
+    /// stand at uniform steps.
+    pub rows: usize,
+    pub uniform_steps: bool,
     /// The record the samples were taken over, `[start, stop)` in seconds.
     pub record: (f64, f64),
     /// The record's mean, taken out before the transform.
     pub dc_level: f64,
+}
+
+impl FftSourceCache {
+    /// Whether the samples are as many as Auto takes under `settings`, whose
+    /// averages and padding the count follows.
+    fn is_the_auto_count(&self, settings: &SpectrumSettings) -> bool {
+        let transform = settings.transform();
+        self.samples.len()
+            == auto_sample_count(
+                self.rows,
+                self.uniform_steps,
+                transform.averages,
+                transform.padding,
+            )
+    }
 }
 
 // =============================================================================
@@ -57,8 +75,6 @@ pub struct FftState {
     pub normalization: SpectrumNormalization,
     /// Window function
     pub window: WindowFunction,
-    /// Input preparation fidelity policy.
-    pub input_fidelity: InputFidelity,
     /// Auto-select full source time range for FFT.
     pub time_window_auto: bool,
     /// Manual FFT time-window start.
@@ -113,7 +129,6 @@ impl Default for FftState {
             unkept_choice: None,
             normalization: SpectrumNormalization::Rms,
             window: WindowFunction::Hanning,
-            input_fidelity: InputFidelity::Reference,
             time_window_auto: true,
             time_window_start: 0.0,
             time_window_end: 0.0,
