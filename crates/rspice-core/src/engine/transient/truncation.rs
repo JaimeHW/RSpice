@@ -3511,9 +3511,8 @@ impl Engine {
     /// level on (t,t+h]. The first Xyce predictor is the solution at t.
     /// Its error includes a finite algebraic jump which no smaller h removes.
     ///
-    /// For a linear load, recover just that jump. In A x = b, applying
-    /// A to the solution difference on a prescribed drive's row gives
-    /// its exact RHS change. Solve for that excitation with state increments
+    /// Measure the discrete RHS change at the accepted time, holding
+    /// all other inputs fixed. Solve for that excitation with state increments
     /// fixed at zero. The remaining correction still includes the full
     /// capacitor voltages and inductor currents, their response elsewhere
     /// and every independent source ramp. Keep the ordinary rejection when
@@ -3539,29 +3538,19 @@ impl Engine {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);
         }
-        let mut drive = vec![false; size];
+        let mut rhs = vec![0.0; size];
         for host in &circuit.mixed_signal_hosts {
-            let changed = host.accepted_discrete_read_step();
-            if !host
-                .analog_device()
-                .visit_discrete_drive_rows(|row| drive[row] |= changed)
+            if host
+                .add_discrete_read_step(accepted, &mut rhs, circuit.diodes.is_empty())
+                .is_none()
             {
                 return Ok(None);
             }
         }
-        // A current source on the same KCL row could contribute an
-        // independent continuous RHS change. A voltage source has its own row.
-        let sources = &circuit.current_sources;
-        if !drive.iter().any(|&changed| changed)
-            || sources.source_specs.iter().enumerate().any(|(i, spec)| {
-                spec.as_ref().is_some_and(|s| !s.is_constant_in_transient())
-                    && [sources.node_pos[i], sources.node_neg[i]]
-                        .into_iter()
-                        .any(|node| node > 0 && drive[node - 1])
-            })
-        {
+        if rhs.iter().all(|&v| v == 0.0) {
             return Ok(None);
         }
+        let drive: Vec<_> = rhs.iter().map(|&v| v != 0.0).collect();
         let mut held = vec![false; size];
         for stamp in &circuit.capacitors.stamps {
             for node in [stamp.pp.row, stamp.nn.row] {
@@ -3592,9 +3581,12 @@ impl Engine {
         charge_event::circuit::PreparedEventCircuit::isolate_driven_rows(
             matrix, &mut held, &drive, abort,
         )?;
+        let mut nonlinear = drive;
+        nonlinear.fill(false);
         if !circuit.diodes.is_empty() {
             let constant = stateless
-                && sources
+                && circuit
+                    .current_sources
                     .source_specs
                     .iter()
                     .chain(&circuit.voltage_sources.source_specs)
@@ -3609,7 +3601,8 @@ impl Engine {
                         if !constant {
                             return Ok(None);
                         }
-                        drive[node - 1] = true;
+                        nonlinear[node - 1] = true;
+                        rhs[node - 1] = 0.0;
                     }
                 }
             }
@@ -3621,14 +3614,13 @@ impl Engine {
         if storage.saturating_add(size.saturating_mul(64)) > limits.max_result_values {
             return Ok(None);
         }
-        let mut rhs = vec![0.0; size];
         let mut endpoint = matrix.clone_structure();
         for (index, (row, col, value)) in matrix.stored_entries().enumerate() {
             if index % 2048 == 0 && abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
             if !held[row] {
-                if drive[row] {
+                if nonlinear[row] {
                     rhs[row] += value * (candidate[col] - accepted[col]);
                 }
                 if !held[col] {
@@ -3637,8 +3629,11 @@ impl Engine {
             }
         }
         for (i, &fixed) in held.iter().enumerate() {
-            if fixed && endpoint.try_add(i, i, 1.0).is_err() {
-                return Ok(None);
+            if fixed {
+                rhs[i] = 0.0;
+                if endpoint.try_add(i, i, 1.0).is_err() {
+                    return Ok(None);
+                }
             }
         }
         if rhs.iter().any(|v| !v.is_finite()) || rhs.iter().all(|&v| v == 0.0) {

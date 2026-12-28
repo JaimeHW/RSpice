@@ -6182,10 +6182,61 @@ impl MixedSignalHost {
             .then_some(self.state.accepted_time + OFFICIAL_BRIDGE_TIMING_MIN)
     }
 
-    pub(crate) fn accepted_discrete_read_step(&self) -> bool {
+    fn accepted_discrete_read_step(&self) -> bool {
         self.state.started
             && !self.state.accepted_steps_sampled_holds
             && self.accepted_point_stepped_a_read()
+    }
+
+    /// The two observations use the same accepted time and analog point.
+    /// Switching only the corresponding discrete sample cancels a mixed
+    /// source's continuous motion, even when it shares a KCL row with a ramp.
+    pub(crate) fn add_discrete_read_step(
+        &self,
+        accepted: &[f64],
+        rhs: &mut [f64],
+        allow_time: bool,
+    ) -> Option<()> {
+        if !self.analog.is_instantaneous_drive(allow_time) {
+            return None;
+        }
+        if !self.accepted_discrete_read_step() {
+            return Some(());
+        }
+        let mut probe = self.analog_device().clone();
+        probe.try_set_time(self.state.accepted_time).ok()?;
+        let settled = self
+            .trial
+            .as_ref()
+            .map_or(&self.state.digital, |trial| &trial.rollback);
+        for right in [false, true] {
+            for (index, input) in self.discrete_inputs.iter().enumerate() {
+                if !input.feeds_equations {
+                    continue;
+                }
+                if !input.reads_left_limit() {
+                    return None;
+                }
+                if right {
+                    input
+                        .sample(&mut probe, read_discrete_value(settled, input))
+                        .ok()?;
+                } else if let Some(trial) = &self.trial {
+                    let held = trial.vectors.discrete_inputs.get(index)?;
+                    probe.sample_discrete_state(input.variable, held[0]).ok()?;
+                    probe.sample_discrete_state(input.validity, held[1]).ok()?;
+                }
+            }
+            probe
+                .try_stamp_with_mode(
+                    accepted,
+                    |_, _, _| {},
+                    |row, value| rhs[row] += if right { value } else { -value },
+                    rspice_veriloga::vm::VerilogAEvaluationMode::StaticDaeProbe,
+                )
+                .ok()?;
+        }
+        Some(())
     }
 
     /// Whether a discrete value the analog equations read at its left limit

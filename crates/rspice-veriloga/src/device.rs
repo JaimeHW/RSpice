@@ -7561,39 +7561,40 @@ impl VerilogADevice {
             })
     }
 
-    /// Visit the right-hand-side rows of a mixed module whose electrical
-    /// outputs are exclusively static functions of discrete reads and
-    /// constants. The caller must discard visits on an inconclusive proof.
+    /// Prove the module is a prescribed source with no dynamic operators,
+    /// analog feedback, task effects or noise. A nonlinear load can require
+    /// an additionally time-independent source.
     #[doc(hidden)]
-    pub fn visit_discrete_drive_rows(&self, mut visit: impl FnMut(usize)) -> bool {
+    pub fn is_instantaneous_drive(&self, allow_time: bool) -> bool {
         use crate::codegen::BytecodeProgram;
         use Instruction::*;
         let discrete = |code: &BytecodeProgram| {
             code.instructions.iter().all(|op| {
-                matches!(
-                    op,
-                    PushConst(_)
-                        | PushParam(_)
-                        | PushParamGiven(_)
-                        | PushVariable(_)
-                        | DiscreteValue
-                        | Add
-                        | Sub
-                        | Mul
-                        | Div
-                        | Neg
-                        | Eq
-                        | Ne
-                        | Lt
-                        | Gt
-                        | Le
-                        | Ge
-                        | And
-                        | Or
-                        | Not
-                        | JumpIfFalse(_)
-                        | Jump(_)
-                )
+                (allow_time && matches!(op, PushTime))
+                    || matches!(
+                        op,
+                        PushConst(_)
+                            | PushParam(_)
+                            | PushParamGiven(_)
+                            | PushVariable(_)
+                            | DiscreteValue
+                            | Add
+                            | Sub
+                            | Mul
+                            | Div
+                            | Neg
+                            | Eq
+                            | Ne
+                            | Lt
+                            | Gt
+                            | Le
+                            | Ge
+                            | And
+                            | Or
+                            | Not
+                            | JumpIfFalse(_)
+                            | Jump(_)
+                    )
             })
         };
         let model = &self.model;
@@ -7617,11 +7618,6 @@ impl VerilogADevice {
                 || !discrete(&program.value_program)
             {
                 return false;
-            }
-            for location in &program.stamp_locations {
-                if let Some(row) = self.stamp_index_to_node(&location.row) {
-                    visit(row);
-                }
             }
         }
         true

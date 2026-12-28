@@ -6500,6 +6500,34 @@ endmodule"#
     assert_eq!(result.try_voltage_waveform(p).unwrap().last(), Some(&1.0));
 }
 
+fn xyce_edge_replay(deck: &str) -> TransientResult {
+    let mut config = SimulationConfig {
+        spice_dialect: rspice_core::engine::SpiceDialect::Xyce,
+        ..SimulationConfig::default()
+    };
+    config.resource_limits.max_result_values = 10_000;
+    let engine = Engine::new(config);
+    let netlist = Netlist::parse(deck).unwrap();
+    let (stop, step) = (1.5e-6, 1e-7);
+    let (result, scheduled) = engine
+        .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
+            &netlist,
+            stop,
+            step,
+            TransientStartupMode::OperatingPoint,
+            &[1e-6],
+            &NoAbort,
+        )
+        .unwrap();
+    let saved = through_disk(&scheduled[0].checkpoint);
+    assert_eq!(saved.time, 1e-6);
+    let (resumed, _) = engine
+        .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
+        .unwrap();
+    assert_resumes_bit_for_bit(&result, &resumed, saved.time);
+    result
+}
+
 /// A stepped drive also moves its resistive tap instantaneously. The RC and
 /// RL responses and an independent ramp still need their full LTE checks.
 #[test]
@@ -6522,12 +6550,6 @@ module xyce_current(i);
   analog I(i)<+ -0.001*q;
 endmodule"#,
     );
-    let mut config = SimulationConfig {
-        spice_dialect: rspice_core::engine::SpiceDialect::Xyce,
-        ..SimulationConfig::default()
-    };
-    config.resource_limits.max_result_values = 10_000;
-    let engine = Engine::new(config);
     let load = "X2 inj xyce_current\nRi inj 0 1k\n\
         R1 p tap 500\nR2 tap held 500\nC1 held 0 1n\n\
         R3 p rl 1k\nL1 rl 0 1m\nVr r 0 PWL(0 0 1u 0 2u 1)\nR4 r slow 1k\nC2 slow 0 1n\n";
@@ -6544,31 +6566,14 @@ endmodule"#,
             model.deck_path(),
             current.deck_path()
         );
-        let netlist = Netlist::parse(&deck).unwrap();
-        let (stop, step) = (1.5e-6, 1e-7);
-        let (result, scheduled) = engine
-            .run_tran_checkpoint_schedule_with_startup_mode_and_abort(
-                &netlist,
-                stop,
-                step,
-                TransientStartupMode::OperatingPoint,
-                &[1e-6],
-                &NoAbort,
-            )
-            .unwrap();
-        let saved = through_disk(&scheduled[0].checkpoint);
-        assert_eq!(saved.time, 1e-6);
-        let (resumed, _) = engine
-            .run_tran_resume_with_abort(&netlist, &saved, stop, step, &NoAbort)
-            .unwrap();
-        assert_resumes_bit_for_bit(&result, &resumed, saved.time);
+        let result = xyce_edge_replay(&deck);
         let waveform = |name| {
             result
                 .try_voltage_waveform(result.node_index_named(name).unwrap())
                 .unwrap()
         };
         let p = waveform("p");
-        let edge = result.time.iter().position(|&t| t == saved.time).unwrap();
+        let edge = result.time.iter().position(|&t| t == 1e-6).unwrap();
         assert_eq!((p[edge], p[edge + 1]), (0.0, 1.0));
         if devices == static_diode {
             let d = waveform("d");
@@ -6593,6 +6598,45 @@ endmodule"#,
                 assert!((slow[i] - ramp_response).abs() < 0.001, "slow at t={t}");
             }
         }
+    }
+}
+
+/// Both the mixed voltage and a current injected on an overlapping KCL row
+/// keep slewing after a digital step. Recover only the discrete displacement.
+#[test]
+fn xyce_keeps_continuous_ramps_when_a_discrete_drive_steps() {
+    let model = ModelFile::new(
+        "xyce_timed",
+        r#"`timescale 1fs/1fs
+module xyce_timed(p, i);
+  inout p, i; electrical p, i; reg q=0;
+  initial #(64'd1000000000) q=1;
+  analog begin
+    V(p)<+ q + ($abstime > 1e-6 ? 2.5e5 * ($abstime - 1e-6) : 0);
+    I(i)<+ -0.001*q;
+  end
+endmodule"#,
+    );
+    let deck = format!(
+        "* digital voltage and current\n.va \"{}\"\nX1 p inj xyce_timed\n\
+        I1 inj 0 PWL(0 0 1u 0 2u -250u)\nRi inj 0 1k\nR1 p held 1k\nC1 held 0 1n\n\
+        .options TIMEINT ERROPTION=0 MINTIMESTEPSBP=12\n.end\n",
+        model.deck_path()
+    );
+    let result = xyce_edge_replay(&deck);
+    let waveform = |name| {
+        result
+            .try_voltage_waveform(result.node_index_named(name).unwrap())
+            .unwrap()
+    };
+    let (p, inj, held) = (waveform("p"), waveform("inj"), waveform("held"));
+    for (i, &t) in result.time.iter().enumerate() {
+        let u = ((t - 1e-6) / 1e-6).max(0.);
+        let drive = if t > 1e-6 { 1. + 0.25 * u } else { 0. };
+        let expected = 0.75 * (1. - (-u).exp()) + 0.25 * u;
+        assert!((p[i] - drive).abs() < 1e-8, "drive at t={t}");
+        assert!((inj[i] - drive).abs() < 1e-8, "current at t={t}");
+        assert!((held[i] - expected).abs() < 0.001, "held at t={t}");
     }
 }
 
