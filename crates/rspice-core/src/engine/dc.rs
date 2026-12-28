@@ -1781,6 +1781,8 @@ impl Engine {
         }
         let rebound = self.ambient_deck(netlist, abort)?;
         let netlist = rebound.as_deref().unwrap_or(netlist);
+        // Not a point of a sweep, nor the bias another analysis starts from.
+        let stands_alone = lifecycle.is_none() && linearize.is_none();
         let engine = self.resolved_for_netlist(netlist);
 
         let mut circuit = if let Some(circuit) = prepared {
@@ -2037,6 +2039,13 @@ impl Engine {
             &mut result,
             None,
         )?;
+        if stands_alone {
+            result.power = Some(super::transient::power_balance(
+                &mut circuit,
+                &solution,
+                &device_op_report,
+            ));
+        }
         circuit.append_passive_names(&mut result.branch_names);
         circuit.project_dc_passive_currents(&solution, &mut result.branch_currents, &drops);
         engine.ensure_result_values(dc_result_value_count(&result, &device_op_report))?;

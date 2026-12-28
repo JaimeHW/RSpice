@@ -24,6 +24,8 @@
 //! over a backward-Euler step.
 //!
 //! The cost is bookkeeping: no solve, at each accepted point one pass over the devices.
+//!
+//! [`power_balance`] reads the same terminals once, at an operating point, where no charge moves.
 
 use std::collections::{HashMap, HashSet};
 
@@ -203,7 +205,28 @@ impl EnergyMeter {
         if !options.steady_state.requested && !options.efficiency.requested() {
             return Ok(None);
         }
-        let mut meter = Self {
+        let mut meter = Self::empty(reltol);
+        let periodic = meter.read_clock(circuit, tstop);
+        meter.read_circuit(circuit, &periodic);
+        for (option, named) in [
+            ("EFFINPUT", &options.efficiency.input),
+            ("EFFLOAD", &options.efficiency.load),
+        ] {
+            if let Some(name) = named
+                && meter.ledger.device(name).is_none()
+            {
+                return Err(SimulationError::Circuit(format!(
+                    ".OPTIONS {option} names {name}, which is not a device of this circuit."
+                )));
+            }
+        }
+        meter.size();
+        Ok(Some(meter))
+    }
+
+    /// A ledger of no device.
+    fn empty(reltol: Value) -> Self {
+        Self {
             parts: Vec::new(),
             stamped: Vec::new(),
             strays: Vec::new(),
@@ -218,33 +241,23 @@ impl EnergyMeter {
             last: None,
             energy: Vec::new(),
             current_squared: Vec::new(),
-        };
-        meter.read_circuit(circuit, tstop);
-        for (option, named) in [
-            ("EFFINPUT", &options.efficiency.input),
-            ("EFFLOAD", &options.efficiency.load),
-        ] {
-            if let Some(name) = named
-                && meter.ledger.device(name).is_none()
-            {
-                return Err(SimulationError::Circuit(format!(
-                    ".OPTIONS {option} names {name}, which is not a device of this circuit."
-                )));
-            }
         }
-        let devices = meter.ledger.devices.len();
-        let terminals = meter
+    }
+
+    /// Make room for every part's terminals and every device's traces.
+    fn size(&mut self) {
+        let devices = self.ledger.devices.len();
+        let terminals = self
             .parts
             .last()
             .map_or(0, |part| part.first + part.tap.terminals());
-        meter.terminals = vec![(0.0, 0.0); terminals];
-        meter.current = vec![0.0; devices];
-        meter.energy = vec![0.0; devices];
-        meter.current_squared = vec![0.0; devices];
-        meter.ledger.energy = vec![Vec::new(); devices];
-        meter.ledger.current_squared = vec![Vec::new(); devices];
-        meter.ledger.current = vec![Vec::new(); devices];
-        Ok(Some(meter))
+        self.terminals = vec![(0.0, 0.0); terminals];
+        self.current = vec![0.0; devices];
+        self.energy = vec![0.0; devices];
+        self.current_squared = vec![0.0; devices];
+        self.ledger.energy = vec![Vec::new(); devices];
+        self.ledger.current_squared = vec![Vec::new(); devices];
+        self.ledger.current = vec![Vec::new(); devices];
     }
 
     fn device(&mut self, name: &str, kind: LedgerKind, periodic: bool) -> usize {
@@ -275,11 +288,13 @@ impl EnergyMeter {
         });
     }
 
-    fn read_circuit(&mut self, circuit: &crate::circuit::CircuitData, tstop: Value) {
-        let electrical = |node: NodeId| !circuit.non_electrical_state_nodes.contains(&node);
-        let unknown = |ordinal: usize| circuit.num_nodes() + ordinal - 1;
-        let derived = |kind, index| DerivedTransientBranchCurrent { kind, index };
-
+    /// The clock the circuit's sources share over a run to `tstop`, and the names of the sources
+    /// whose waveform repeats, in upper case.
+    fn read_clock(
+        &mut self,
+        circuit: &crate::circuit::CircuitData,
+        tstop: Value,
+    ) -> HashSet<String> {
         let mut periodic = HashSet::new();
         let mut periods = Vec::new();
         let mut origin: Option<Value> = None;
@@ -300,6 +315,15 @@ impl EnergyMeter {
                 origin: source_clock_origin(origin, period),
             })
         });
+        periodic
+    }
+
+    /// Every device of `circuit` and the terminals it is read at; `periodic` names the sources
+    /// whose waveform repeats.
+    fn read_circuit(&mut self, circuit: &crate::circuit::CircuitData, periodic: &HashSet<String>) {
+        let electrical = |node: NodeId| !circuit.non_electrical_state_nodes.contains(&node);
+        let unknown = |ordinal: usize| circuit.num_nodes() + ordinal - 1;
+        let derived = |kind, index| DerivedTransientBranchCurrent { kind, index };
         let repeats = |name: &str| periodic.contains(&name.to_ascii_uppercase());
 
         let sources = &circuit.voltage_sources;
@@ -615,168 +639,200 @@ impl EnergyMeter {
     }
 
     /// Every part's terminal voltages and currents and each device's main current at
-    /// `solution`, into `self.terminals` and `self.current`.
+    /// `solution`, into `self.terminals` and `self.current`. Without `sources` the solution is an
+    /// operating point, where no charge moves and a source holds its DC value.
     fn measure(
         &mut self,
         time: Value,
         circuit: &mut crate::circuit::CircuitData,
         solution: &[Value],
-        sources: TransientSampleSources<'_>,
+        sources: Option<TransientSampleSources<'_>>,
     ) -> Result<(), SimulationError> {
         self.current.fill(0.0);
+        for place in 0..self.parts.len() {
+            let current = self.read_part(place, time, circuit, solution, sources)?;
+            let part = &self.parts[place];
+            if part.main {
+                self.current[part.device] += current;
+            }
+        }
+        Ok(())
+    }
+
+    /// The terminal voltages and currents of the part at `place` of `self.parts`, into its
+    /// `self.terminals`, as [`Self::measure`] reads them, and its main current.
+    fn read_part(
+        &mut self,
+        place: usize,
+        time: Value,
+        circuit: &mut crate::circuit::CircuitData,
+        solution: &[Value],
+        sources: Option<TransientSampleSources<'_>>,
+    ) -> Result<Value, SimulationError> {
         let voltage = |node: NodeId| Engine::solution_node_voltage(solution, node);
-        for part in &self.parts {
-            let slots = &mut self.terminals[part.first..part.first + part.tap.terminals()];
-            let current = match part.tap {
-                Tap::Derived { pos, neg, branch } => {
-                    let current = Engine::derived_transient_branch_current(
+        let part = &self.parts[place];
+        let slots = &mut self.terminals[part.first..part.first + part.tap.terminals()];
+        Ok(match part.tap {
+            Tap::Derived { pos, neg, branch } => {
+                let current = match sources {
+                    Some(sources) => Engine::derived_transient_branch_current(
                         circuit,
                         solution,
                         (time, sources.source_side),
                         Some(sources.diode_history),
                         branch,
-                    )?;
-                    slots[0] = (voltage(pos) - voltage(neg), current);
-                    current
-                }
-                Tap::Branch { pos, neg, unknown } => {
-                    let current = solution.get(unknown).copied().unwrap_or(0.0);
-                    slots[0] = (voltage(pos) - voltage(neg), current);
-                    current
-                }
-                Tap::Junction { pos, neg, index } => {
-                    let drop = voltage(pos) - voltage(neg);
-                    let displacement = sources.diode_history.cqd_prev.get(index).copied();
-                    let current = circuit.diodes.devices[index].stamped_conduction_current(drop)
-                        + displacement.unwrap_or(0.0);
-                    slots[0] = (drop, current);
-                    current
-                }
-                Tap::Mosfet { index } => {
-                    let mosfet = &circuit.mosfets.devices[index];
-                    let displacement = sources
-                        .mosfet_history
-                        .accepted_displacement_currents
-                        .get(index)
-                        .copied()
-                        .unwrap_or([0.0; 5]);
-                    let currents = mosfet
-                        .reported_currents_at(solution, displacement)
-                        .map_err(SimulationError::Circuit)?;
-                    let nodes = [
-                        mosfet.node_drain,
-                        mosfet.node_gate,
-                        mosfet.node_source,
-                        mosfet.node_bulk,
-                    ];
-                    fill(slots, &voltage, &nodes, &currents);
-                    currents[0]
-                }
-                Tap::Bjt { index } => {
-                    let bjt = &circuit.bjts.devices[index];
-                    let history = sources.bjt_history;
-                    // Before its first step a transistor carries only its operating point's
-                    // static currents.
-                    let currents = match history.accepted_terminal_currents.get(index) {
-                        Some(Some(currents)) => *currents,
-                        _ if bjt.mna_promoted() => bjt.mna_terminal_currents_at_solution(solution),
-                        _ => bjt.operating_point_terminal_currents(),
-                    };
-                    let nodes = [
-                        bjt.node_collector,
-                        bjt.node_base,
-                        bjt.node_emitter,
-                        bjt.node_substrate,
-                    ];
-                    fill(&mut slots[..4], &voltage, &nodes, &currents);
-                    // The share of the base-collector charge outside the base resistance flows
-                    // from the authored base to the collector.
-                    slots[4] = match bjt.legacy_external_bc_charge_nodes() {
-                        Some([base, collector]) => (
-                            voltage(base) - voltage(collector),
-                            history
-                                .accepted_external_bc_current
-                                .get(index)
-                                .copied()
-                                .unwrap_or(0.0),
-                        ),
-                        None => (0.0, 0.0),
-                    };
-                    currents[0]
-                }
-                Tap::Jfet {
-                    index,
-                    split_charge,
-                } => {
-                    let jfet = &circuit.jfets[index];
+                    )?,
+                    None => static_branch_current(circuit, solution, branch)?,
+                };
+                slots[0] = (voltage(pos) - voltage(neg), current);
+                current
+            }
+            Tap::Branch { pos, neg, unknown } => {
+                let current = solution.get(unknown).copied().unwrap_or(0.0);
+                slots[0] = (voltage(pos) - voltage(neg), current);
+                current
+            }
+            Tap::Junction { pos, neg, index } => {
+                let drop = voltage(pos) - voltage(neg);
+                let displacement =
+                    sources.and_then(|sources| sources.diode_history.cqd_prev.get(index).copied());
+                let current = circuit.diodes.devices[index].stamped_conduction_current(drop)
+                    + displacement.unwrap_or(0.0);
+                slots[0] = (drop, current);
+                current
+            }
+            Tap::Mosfet { index } => {
+                let mosfet = &circuit.mosfets.devices[index];
+                let displacement = sources
+                    .and_then(|sources| {
+                        let history = &sources.mosfet_history;
+                        history.accepted_displacement_currents.get(index).copied()
+                    })
+                    .unwrap_or([0.0; 5]);
+                let currents = mosfet
+                    .reported_currents_at(solution, displacement)
+                    .map_err(SimulationError::Circuit)?;
+                let nodes = [
+                    mosfet.node_drain,
+                    mosfet.node_gate,
+                    mosfet.node_source,
+                    mosfet.node_bulk,
+                ];
+                fill(slots, &voltage, &nodes, &currents);
+                currents[0]
+            }
+            Tap::Bjt { index } => {
+                let bjt = &circuit.bjts.devices[index];
+                let history = sources.map(|sources| sources.bjt_history);
+                // At an operating point, and before its first step, a transistor carries only
+                // its static currents.
+                let accepted =
+                    history.and_then(|history| history.accepted_terminal_currents.get(index));
+                let currents = match accepted {
+                    Some(Some(currents)) => *currents,
+                    _ if bjt.mna_promoted() => bjt.mna_terminal_currents_at_solution(solution),
+                    _ => bjt.operating_point_terminal_currents(),
+                };
+                let nodes = [
+                    bjt.node_collector,
+                    bjt.node_base,
+                    bjt.node_emitter,
+                    bjt.node_substrate,
+                ];
+                fill(&mut slots[..4], &voltage, &nodes, &currents);
+                // The share of the base-collector charge outside the base resistance flows
+                // from the authored base to the collector.
+                slots[4] = match bjt.legacy_external_bc_charge_nodes() {
+                    Some([base, collector]) => (
+                        voltage(base) - voltage(collector),
+                        history
+                            .and_then(|history| {
+                                history.accepted_external_bc_current.get(index).copied()
+                            })
+                            .unwrap_or(0.0),
+                    ),
+                    None => (0.0, 0.0),
+                };
+                currents[0]
+            }
+            Tap::Jfet {
+                index,
+                split_charge,
+            } => {
+                let jfet = &circuit.jfets[index];
+                let displacement = sources.map_or([0.0; 3], |sources| {
                     let history = sources.jfet_history;
                     let column = |column: &[Value]| column.get(index).copied().unwrap_or(0.0);
-                    let displacement = [
+                    [
                         column(&history.accepted_cqgs),
                         column(&history.accepted_cqgd),
                         column(&history.accepted_cqds),
-                    ];
-                    // Its drain and source currents are read on its series resistances, which
-                    // carry the currents into the intrinsic drain and source.
-                    let currents = jfet
-                        .authored_reported_currents(solution, displacement)
-                        .map_err(SimulationError::Circuit)?;
-                    if split_charge {
-                        // Account for each capacitor at its own terminal.
-                        // Its series resistor already has a separate tap.
-                        let [cs, cd] = jfet.gate_charge_nodes();
-                        let [id, ig, is, ..] = currents;
-                        let [igs, igd, _] = displacement;
-                        let nodes = [jfet.drain, jfet.gate, jfet.source, cs, cd];
-                        fill(
-                            slots,
-                            &voltage,
-                            &nodes,
-                            &[id + igd, ig, is + igs, -igs, -igd],
-                        );
-                    } else {
-                        let nodes = [jfet.drain, jfet.gate, jfet.source];
-                        fill(slots, &voltage, &nodes, &currents[..3]);
+                    ]
+                });
+                // Its drain and source currents are read on its series resistances, which
+                // carry the currents into the intrinsic drain and source.
+                let currents = jfet
+                    .authored_reported_currents(solution, displacement)
+                    .map_err(SimulationError::Circuit)?;
+                if split_charge {
+                    // Account for each capacitor at its own terminal.
+                    // Its series resistor already has a separate tap.
+                    let [cs, cd] = jfet.gate_charge_nodes();
+                    let [id, ig, is, ..] = currents;
+                    let [igs, igd, _] = displacement;
+                    let nodes = [jfet.drain, jfet.gate, jfet.source, cs, cd];
+                    fill(
+                        slots,
+                        &voltage,
+                        &nodes,
+                        &[id + igd, ig, is + igs, -igs, -igd],
+                    );
+                } else {
+                    let nodes = [jfet.drain, jfet.gate, jfet.source];
+                    fill(slots, &voltage, &nodes, &currents[..3]);
+                }
+                currents[0]
+            }
+            Tap::Tline { index } => {
+                let line = &circuit.tlines[index];
+                let v1 = voltage(line.node1_pos) - voltage(line.node1_neg);
+                let v2 = voltage(line.node2_pos) - voltage(line.node2_neg);
+                // A line solved with port branches carries its port currents as unknowns;
+                // any other carries the currents its Norton companion gives at the point, and
+                // at an operating point is a lossless joint of its two ends.
+                let branches = line
+                    .txl_branch_ordinals()
+                    .or_else(|| line.ltra_branch_ordinals())
+                    .or_else(|| line.zero_length_branch_ordinals())
+                    .or_else(|| line.rg_branch_ordinals());
+                let (i1, i2) = match branches {
+                    Some((first, second)) => {
+                        let current = |ordinal| {
+                            solution
+                                .get(circuit.get_branch_matrix_index(ordinal) - 1)
+                                .copied()
+                                .unwrap_or(0.0)
+                        };
+                        (current(first), current(second))
                     }
-                    currents[0]
-                }
-                Tap::Tline { index } => {
-                    let line = &circuit.tlines[index];
-                    let v1 = voltage(line.node1_pos) - voltage(line.node1_neg);
-                    let v2 = voltage(line.node2_pos) - voltage(line.node2_neg);
-                    // A line solved with port branches carries its port currents as unknowns;
-                    // any other carries the currents its Norton companion gives at the point.
-                    let branches = line
-                        .txl_branch_ordinals()
-                        .or_else(|| line.ltra_branch_ordinals())
-                        .or_else(|| line.zero_length_branch_ordinals())
-                        .or_else(|| line.rg_branch_ordinals());
-                    let (i1, i2) = match branches {
-                        Some((first, second)) => {
-                            let current = |ordinal| {
-                                solution
-                                    .get(circuit.get_branch_matrix_index(ordinal) - 1)
-                                    .copied()
-                                    .unwrap_or(0.0)
-                            };
-                            (current(first), current(second))
-                        }
-                        None => line.transient_port_response(time).port_currents(v1, v2),
-                    };
-                    slots[0] = (v1, i1);
-                    slots[1] = (v2, i2);
-                    i1
-                }
-                Tap::Stamped { index, .. } => {
-                    let Stamped {
-                        family,
-                        index,
-                        rows,
-                        excluded,
-                    } = &self.stamped[index];
-                    let mut currents = circuit
-                        .static_row_currents(*family, *index, solution)
-                        .map_err(SimulationError::Circuit)?;
+                    None if sources.is_none() => (0.0, 0.0),
+                    None => line.transient_port_response(time).port_currents(v1, v2),
+                };
+                slots[0] = (v1, i1);
+                slots[1] = (v2, i2);
+                i1
+            }
+            Tap::Stamped { index, .. } => {
+                let Stamped {
+                    family,
+                    index,
+                    rows,
+                    excluded,
+                } = &self.stamped[index];
+                let mut currents = circuit
+                    .static_row_currents(*family, *index, solution)
+                    .map_err(SimulationError::Circuit)?;
+                if let Some(sources) = sources {
                     let mut stamp = RowStamp::new(solution, circuit.num_nodes(), excluded);
                     charge_currents(
                         circuit,
@@ -787,34 +843,30 @@ impl EnergyMeter {
                         &mut stamp,
                     );
                     currents.extend(stamp.currents().map_err(SimulationError::Circuit)?);
-                    for slot in slots.iter_mut() {
-                        *slot = (0.0, 0.0);
-                    }
-                    for (row, current) in currents {
-                        match rows.iter().position(|&own| own == row) {
-                            Some(at) => slots[at].1 += current,
-                            None if current != 0.0
-                                && !circuit.non_electrical_state_nodes.contains(&row) =>
-                            {
-                                let name = family.inventory_name();
-                                if !self.strays.contains(&name) {
-                                    self.strays.push(name);
-                                }
-                            }
-                            None => {}
-                        }
-                    }
-                    for (slot, &row) in slots.iter_mut().zip(rows) {
-                        slot.0 = voltage(row);
-                    }
-                    slots.first().map_or(0.0, |slot| slot.1)
                 }
-            };
-            if part.main {
-                self.current[part.device] += current;
+                for slot in slots.iter_mut() {
+                    *slot = (0.0, 0.0);
+                }
+                for (row, current) in currents {
+                    match rows.iter().position(|&own| own == row) {
+                        Some(at) => slots[at].1 += current,
+                        None if current != 0.0
+                            && !circuit.non_electrical_state_nodes.contains(&row) =>
+                        {
+                            let name = family.inventory_name();
+                            if !self.strays.contains(&name) {
+                                self.strays.push(name);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                for (slot, &row) in slots.iter_mut().zip(rows) {
+                    slot.0 = voltage(row);
+                }
+                slots.first().map_or(0.0, |slot| slot.1)
             }
-        }
-        Ok(())
+        })
     }
 
     fn record(&mut self, time: Value) {
@@ -849,7 +901,7 @@ impl EnergyMeter {
         solution: &[Value],
         sources: TransientSampleSources<'_>,
     ) -> Result<(), SimulationError> {
-        self.measure(time, circuit, solution, sources)?;
+        self.measure(time, circuit, solution, Some(sources))?;
         self.record(time);
         self.last = Some(self.point(time));
         Ok(())
@@ -865,7 +917,7 @@ impl EnergyMeter {
         sources: TransientSampleSources<'_>,
         method: IntegrationMethod,
     ) -> Result<(), SimulationError> {
-        self.measure(time, circuit, solution, sources)?;
+        self.measure(time, circuit, solution, Some(sources))?;
         let held = method == IntegrationMethod::BackwardEuler;
         if let Some(Point {
             time: from,
@@ -917,7 +969,7 @@ impl EnergyMeter {
         solution: &[Value],
         sources: TransientSampleSources<'_>,
     ) -> Result<(), SimulationError> {
-        self.measure(time, circuit, solution, sources)?;
+        self.measure(time, circuit, solution, Some(sources))?;
         self.last = Some(self.point(time));
         Ok(())
     }
@@ -971,6 +1023,175 @@ impl EnergyMeter {
         ledger.report = ledger.report(window, kind, choice).ok();
         ledger
     }
+}
+
+/// The current of `branch` at an operating point: none in a capacitor, the DC value of an
+/// independent source.
+fn static_branch_current(
+    circuit: &mut crate::circuit::CircuitData,
+    solution: &[Value],
+    branch: DerivedTransientBranchCurrent,
+) -> Result<Value, SimulationError> {
+    match branch.kind {
+        DerivedTransientBranchCurrentKind::LinearCapacitor => Ok(0.0),
+        DerivedTransientBranchCurrentKind::IndependentCurrentSource => {
+            Ok(circuit.current_sources.dc_values[branch.index])
+        }
+        _ => Engine::derived_transient_branch_current(
+            circuit,
+            solution,
+            (0.0, SourceTimeSide::Published),
+            None,
+            branch,
+        ),
+    }
+}
+
+/// The power of every part of `circuit` at the operating point `solution`, from the voltage at
+/// each of its terminals and the current into it, as the ledger reads them.
+///
+/// `report` is the devices' report at the same point: it holds the currents of the Verilog-A
+/// instances, which the ledger does not read, and the power of the electronic loads. A source is
+/// one by its card, whether it gives power or takes it in; any other part that gives power, as a
+/// Verilog-A module can, counts as a source too. A part whose power cannot be worked out is
+/// counted as such, and never fails the operating point.
+pub(in crate::engine) fn power_balance(
+    circuit: &mut crate::circuit::CircuitData,
+    solution: &[Value],
+    report: &crate::circuit::DeviceOpReport,
+) -> crate::PowerBalance {
+    let mut meter = EnergyMeter::empty(0.0);
+    meter.read_circuit(circuit, &HashSet::new());
+    meter.size();
+
+    // A net in other units than volts carries no electrical power.
+    let units = circuit.potential_units();
+    let electrical = |node: NodeId| units.get(node).is_none_or(Option::is_none);
+    let mut powers = vec![Some(0.0); meter.ledger.devices.len()];
+    for place in 0..meter.parts.len() {
+        if let Tap::Derived { pos, neg, .. } | Tap::Branch { pos, neg, .. } = meter.parts[place].tap
+            && (!electrical(pos) || !electrical(neg))
+        {
+            continue;
+        }
+        meter.strays.clear();
+        let read = meter.read_part(place, 0.0, circuit, solution, None);
+        // A stamp that reaches a row that is not the part's own is not all read.
+        let read = read.is_ok() && meter.strays.is_empty();
+        let part = &meter.parts[place];
+        let terminals = &meter.terminals[part.first..part.first + part.tap.terminals()];
+        let power: Value = terminals.iter().map(|(volts, amps)| volts * amps).sum();
+        let device = &mut powers[part.device];
+        *device = device.filter(|_| read).map(|device| device + power);
+    }
+
+    let behavioral = &circuit.behavioral_sources;
+    let controlled: HashSet<String> = [
+        &circuit.vcvs.names,
+        &circuit.vccs.names,
+        &circuit.cccs.names,
+        &circuit.ccvs.names,
+    ]
+    .into_iter()
+    .flatten()
+    .chain(behavioral.voltage_sources.iter().map(|source| &source.name))
+    .chain(
+        // A resistor whose value is an expression runs as a current source.
+        behavioral
+            .current_sources
+            .iter()
+            .filter(|source| !source.has_two_terminal_observables())
+            .map(|source| &source.name),
+    )
+    .map(|name| name.to_ascii_uppercase())
+    .collect();
+
+    let loads = circuit.electronic_loads.iter();
+    let loads: HashSet<&str> = loads.map(|load| &*load.name).collect();
+    let mut balance = crate::PowerBalance::default();
+    let mut largest: Option<(&str, Value)> = None;
+    #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
+    let voltage = |node: NodeId| Engine::solution_node_voltage(solution, node);
+    {
+        let mut count = |name, source: bool, power: Option<Value>| {
+            let Some(power) = power.filter(|power| power.is_finite()) else {
+                balance.uncounted += 1;
+                return;
+            };
+            if source || power < 0.0 {
+                balance.delivered -= power;
+            } else {
+                balance.dissipated += power;
+                if power > largest.map_or(0.0, |(_, most)| most) {
+                    largest = Some((name, power));
+                }
+            }
+        };
+        for (device, &power) in meter.ledger.devices.iter().zip(&powers) {
+            let source = matches!(
+                device.kind,
+                LedgerKind::VoltageSource | LedgerKind::CurrentSource
+            ) || controlled.contains(&device.name.to_ascii_uppercase());
+            count(&device.name, source, power);
+        }
+        #[cfg(feature = "veriloga-builtins-base")]
+        for device in circuit.generated_veriloga_devices.iter() {
+            let power = device
+                .external_terminals()
+                .iter()
+                .zip(device.terminal_currents())
+                .zip(&device.nodes)
+                .filter(|((terminal, _), _)| terminal.discipline.eq_ignore_ascii_case("electrical"))
+                .map(|((_, current), &node)| voltage(node) * current)
+                .sum();
+            count(&device.instance_name, false, Some(power));
+        }
+        #[cfg(feature = "veriloga")]
+        let modules: HashMap<&str, &crate::circuit::ModuleOpReport> = report
+            .entries
+            .iter()
+            .filter_map(|entry| Some((&*entry.name, entry.module.as_ref()?)))
+            .collect();
+        #[cfg(feature = "veriloga")]
+        for device in circuit.veriloga_devices.iter() {
+            let power = modules.get(&*device.name).map(|module| {
+                device
+                    .terminal_names()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(terminal, port)| {
+                        let current = module.quantities.iter().find(|quantity| {
+                            quantity.units == "A" && quantity.port.as_deref() == Some(port.as_ref())
+                        })?;
+                        Some(voltage(device.node_for_terminal(terminal)) * current.value)
+                    })
+                    .sum()
+            });
+            count(&device.name, false, power);
+        }
+        let label = crate::circuit::OpLabel::POWER.as_str();
+        for entry in &report.entries {
+            if loads.contains(&*entry.name) {
+                let power = entry.params.iter().find(|(name, _)| *name == label);
+                count(&entry.name, false, power.map(|(_, power)| *power));
+            }
+        }
+    }
+    balance.largest = largest.map(|(name, power)| (name.to_owned(), power));
+
+    // A code model without an analog port, a gate or a counter, takes in no power.
+    let code_models = circuit
+        .xspice_instances
+        .iter()
+        .filter(|instance| instance.has_analog_stamp_surface())
+        .filter(|instance| !loads.contains(&*instance.name))
+        .count();
+    #[cfg(feature = "veriloga")]
+    let mixed_modules = circuit.mixed_signal_hosts.len();
+    #[cfg(not(feature = "veriloga"))]
+    let mixed_modules = 0;
+    balance.uncounted += code_models + circuit.coupled_tlines.len() + mixed_modules;
+    balance
 }
 
 /// The currents the charges of `family`'s device at `index` carry at the accepted point, into

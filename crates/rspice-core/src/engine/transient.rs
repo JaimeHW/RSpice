@@ -1258,6 +1258,7 @@ mod channel_load;
 #[cfg(feature = "veriloga")]
 mod derivative_chains;
 mod energy_ledger;
+pub(super) use energy_ledger::power_balance;
 mod interpolant;
 mod jfet_load;
 mod load_rows;

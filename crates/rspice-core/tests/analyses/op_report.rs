@@ -921,3 +921,69 @@ fn intrinsic_voltage_observations_preserve_polarity_and_series_drops() {
         }
     }
 }
+
+/// 5 V drives a diode through 500 \u{3a9} and a divider of two 1 k\u{3a9} beside it.
+/// The diode's junction stands at 0.71 V behind its own 10 \u{3a9}, so 8.41 mA
+/// flow into it and 2.5 mA into the divider: 54.6 mW in all, all of it out of
+/// the source, and 35.4 mW of it in the 500 \u{3a9}.
+#[test]
+fn the_power_of_an_operating_point_counts_every_part() {
+    let deck = "\
+* power
+V1 in 0 5
+R1 in a 500
+D1 a 0 DX
+R2 in b 1k
+R3 b 0 1k
+.model DX D(IS=1e-14 RS=10)
+.op
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let (op, _) = engine
+        .run_dc_op_with_report(&netlist)
+        .expect("operating point solves");
+    let power = op.power.as_ref().expect("an operating point has its power");
+    let into_diode = (5.0 - op.try_voltage_named("a").unwrap()) / 500.0;
+    let expected = 5.0 * (into_diode + 2.5e-3);
+    assert!((expected - 54.6e-3).abs() < 0.1e-3, "{expected}");
+    assert!(
+        (power.dissipated - expected).abs() < 1e-6 * expected,
+        "{power:?}"
+    );
+    assert!(
+        (power.delivered - expected).abs() < 1e-6 * expected,
+        "{power:?}"
+    );
+    let (largest, most) = power.largest.as_ref().expect("a part takes most");
+    assert!(largest.eq_ignore_ascii_case("R1"), "{largest}");
+    let in_r1 = 500.0 * into_diode * into_diode;
+    assert!((most - in_r1).abs() < 1e-6 * in_r1, "{most} vs {in_r1}");
+    assert_eq!(power.uncounted, 0);
+}
+
+/// 1 kV across 1 k\u{3a9} is 1 kW. The controlled source feeds ground from ground,
+/// so the circuit solves whatever it carries, but 1 kV times its gain is more
+/// than a number can hold: its power is not known, and the rest is.
+#[test]
+fn a_part_whose_current_cannot_be_read_leaves_the_operating_point_solved() {
+    let deck = "\
+* power of a part that cannot be read
+V1 in 0 1k
+R1 in 0 1k
+G1 0 0 in 0 1e306
+.op
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let engine = Engine::new(SimulationConfig::default());
+    let (op, _) = engine
+        .run_dc_op_with_report(&netlist)
+        .expect("operating point solves");
+    assert_eq!(op.try_voltage_named("in"), Some(1e3));
+    let power = op.power.expect("an operating point has its power");
+    assert_eq!(power.uncounted, 1, "{power:?}");
+    assert!((power.dissipated - 1e3).abs() < 1e-6, "{power:?}");
+    assert!((power.delivered - 1e3).abs() < 1e-6, "{power:?}");
+}

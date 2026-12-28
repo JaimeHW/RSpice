@@ -25,6 +25,21 @@ use crate::event_net::{EventOnlyNetKind, EventTraceSurface, event_only_voltage_r
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+/// The power of a circuit's parts at its operating point, in watts.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PowerBalance {
+    /// What the parts that turn power into heat take in together.
+    pub dissipated: Value,
+    /// The one of them that takes in most, and how much.
+    pub largest: Option<(String, Value)>,
+    /// What the sources, independent and controlled, deliver together, less
+    /// what any of them takes in.
+    pub delivered: Value,
+    /// How many parts are in neither sum, because their power cannot be
+    /// worked out.
+    pub uncounted: usize,
+}
+
 /// Simulation result containing node voltages and branch currents
 #[derive(Debug, Clone)]
 pub struct SimulationResult {
@@ -83,6 +98,9 @@ pub struct SimulationResult {
     /// not a voltage (`K` for a thermal net), aligned with `node_voltages`;
     /// `None` is volts. Private for the same reason `event_only_nodes` is.
     potential_units: Vec<Option<String>>,
+    /// The power of the circuit's parts, where the result is an operating
+    /// point solved for itself; `None` for a point of a sweep.
+    pub power: Option<PowerBalance>,
 }
 
 /// What a node-indexed slot holds when a Verilog-A instance owns it as a
@@ -124,6 +142,7 @@ impl SimulationResult {
             event_only_nodes: vec![None; num_nodes + 1],
             instance_unknowns: vec![None; num_nodes + 1],
             potential_units: vec![None; num_nodes + 1],
+            power: None,
         }
     }
 
