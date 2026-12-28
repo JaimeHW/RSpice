@@ -652,6 +652,24 @@ fn add_parser_diagnostics(netlist: &Netlist, result: &mut ValidationResult) {
     }
 }
 
+/// The parts of the deck that no element connects to ground, as far as its
+/// cards tell. None when an option puts an element from every node to ground.
+fn isolated_parts(
+    netlist: &Netlist,
+    elements: &[rspice_core::netlist::Element],
+    reference: Option<&str>,
+) -> Vec<rspice_core::netlist::IsolatedPart> {
+    let options = &netlist.options;
+    let shunted = [options.rshunt, options.gshunt, options.cshunt]
+        .into_iter()
+        .flatten()
+        .any(|value| value > 0.0);
+    if shunted {
+        return Vec::new();
+    }
+    rspice_core::netlist::isolated_parts(elements, reference, &rspice_core::netlist::CardsAlone)
+}
+
 fn check_connectivity(
     netlist: &Netlist,
     elements: &[rspice_core::netlist::Element],
@@ -674,21 +692,44 @@ fn check_connectivity(
         // refuse to run. So it walks to the reference the build took: node 0,
         // or the net a deck that names no node 0 has aliased to it.
         if let Ok(dc_paths) = rspice_core::netlist::analyze_dc_ground_paths(elements, reference) {
+            // The build ties a part that no element connects to ground, so
+            // its reference has a path to a fixed voltage.
+            let isolated = isolated_parts(netlist, elements, reference);
             // A compiled module's equations decide the nodes on its terminals
             // (`V(o) <+ x` drives `o` from ground), which this walk cannot
             // see, so the engine does not warn about them and neither does
             // this command.
-            let module_decided = dc_paths
+            let decided = dc_paths
                 .floating_components
                 .iter()
                 .zip(&dc_paths.floating_component_has_module_terminal)
-                .filter(|(_, has_module_terminal)| **has_module_terminal)
+                .filter(|(nodes, has_module_terminal)| {
+                    **has_module_terminal
+                        || isolated.iter().any(|part| nodes.contains(&part.reference))
+                })
                 .flat_map(|(nodes, _)| nodes.iter().cloned())
                 .collect::<std::collections::HashSet<_>>();
+            for part in &isolated {
+                let level = netlist
+                    .initial_conditions
+                    .iter()
+                    .rfind(|condition| {
+                        condition.reference.is_none()
+                            && condition.node.eq_ignore_ascii_case(&part.reference)
+                    })
+                    .map_or(0.0, |condition| condition.voltage);
+                result.warnings.push(ValidationIssue {
+                    compiler_diagnostic: None,
+                    message: part.notice(level),
+                    element: None,
+                    line: None,
+                    code: Some("TOPOLOGY_ISOLATED_PART".to_string()),
+                });
+            }
             for node in dc_paths
                 .no_dc_path_nodes
                 .into_iter()
-                .filter(|node| !module_decided.contains(node))
+                .filter(|node| !decided.contains(node))
             {
                 result.warnings.push(ValidationIssue {
                     compiler_diagnostic: None,

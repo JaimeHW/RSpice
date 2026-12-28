@@ -1125,7 +1125,7 @@ diagnostics on stderr.
 
 | Option | Effect |
 | :--- | :--- |
-| `--connectivity` | Also warn about nodes with one device terminal (`TOPOLOGY_ONE_DEVICE_TERMINAL`) or no DC path to ground (`TOPOLOGY_NO_DC_PATH`) |
+| `--connectivity` | Also warn about nodes with one device terminal (`TOPOLOGY_ONE_DEVICE_TERMINAL`) or no DC path to ground (`TOPOLOGY_NO_DC_PATH`), and about parts of the circuit that no element connects to ground, with the node each one's voltages are then measured from (`TOPOLOGY_ISOLATED_PART`) |
 | `--models` | Also warn about undefined model references |
 | `--strict` | Fail on any warning (exit 2) |
 | `--converters` | Also list the converters the build inserts on mixed-signal boundaries, one row each: the node, the port that meets it, what it converts (`A→D`, `D→A`, `A↔D`, or `A→R`, `R→A`, `A↔R` with a real port), the module, the rule that chose it, the supply, and the parameters the connect statement set. With `--json`, the document's `converters` array holds each record, with its instance and every parameter's value and source (an infinite value is `null`) |

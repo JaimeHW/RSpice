@@ -274,3 +274,41 @@ fn a_node_with_no_dc_path_to_an_automatic_reference_is_warned() {
         );
     }
 }
+
+/// A part no element connects to ground is one warning that names its
+/// reference, and its nodes are not also warned one by one.
+#[test]
+fn a_part_nothing_connects_to_ground_is_one_warning() {
+    let dir = test_dir("isolated_part");
+    let deck = dir.join("deck.cir");
+    std::fs::write(
+        &deck,
+        "* isolated winding\nV1 p 0 SIN(0 1 50)\nL1 p 0 1\nL2 a b 1\nK1 L1 L2 1\n\
+         R1 a c 1k\nR2 c b 1k\n.ic V(b)=2\n.tran 1u 1m\n.end\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rspice"))
+        .arg("check")
+        .arg(&deck)
+        .args(["--connectivity", "--json"])
+        .output()
+        .unwrap();
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {output:?}"));
+    let warned = report["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| {
+            ["code", "message"].map(|field| warning[field].as_str().unwrap_or_default().to_owned())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        warned,
+        [[
+            "TOPOLOGY_ISOLATED_PART",
+            "Nodes A, B, C have no connection to ground; V(B) is taken as 2 V."
+        ]],
+        "{report}"
+    );
+}
