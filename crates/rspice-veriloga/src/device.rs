@@ -9473,6 +9473,7 @@ impl VerilogADevice {
             if let (Some(slot), Seed::Physical(scale)) = (low_slot, &seed) {
                 device.context.variables[slot] = *scale;
             }
+            let zero = matches!(seed, Seed::Zero);
             device.context.small_signal_tape = Some(replay.begin(seed));
             let entries = Self::run_small_signal_entries(device, &structural_values);
             let mut tape = *device
@@ -9485,11 +9486,18 @@ impl VerilogADevice {
             if let Some(error) = tape.error {
                 return Err(error);
             }
+            let scalable_inputs = low_slot.filter(|_| zero).map(|low| {
+                if tape.cuts.iter().any(|(_, v)| !v.is_normal()) {
+                    device.direct_products(low, structural_values.len())
+                } else {
+                    Vec::new()
+                }
+            });
             Ok(Run {
                 entries,
                 tape,
                 probe_origin: Default::default(),
-                scalable_inputs: low_slot.is_some(),
+                scalable_inputs,
             })
         };
         let measured = (|| {
@@ -13399,7 +13407,7 @@ impl VerilogADevice {
                 entries,
                 tape,
                 probe_origin: Default::default(),
-                scalable_inputs: false,
+                scalable_inputs: None,
             })
         };
         let measured = (|| {

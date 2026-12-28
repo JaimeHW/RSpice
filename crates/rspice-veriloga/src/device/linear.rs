@@ -11,9 +11,168 @@
 use super::VerilogADevice;
 use super::model_facts::ModelFacts;
 use crate::codegen::{AssignmentStep, BytecodeProgram, CompiledModel, Instruction};
+use crate::small_signal::{Cut, DirectInput};
 use crate::vm::{Shared, VmError};
+use rspice_veriloga_runtime::arithmetic::ScaledValue;
 use rspice_veriloga_runtime::{AnalogAnalysisPhase, GeneratedSimulationParameters};
 use std::sync::Arc;
+
+impl VerilogADevice {
+    /// A shared JIT prelude can visit actions in a different order from
+    /// the scalar Jacobians. Identify each input by site and destination.
+    pub(super) fn direct_products(&self, low: usize, mut entry: usize) -> Vec<DirectInput> {
+        let mut gains = Vec::new();
+        let mut stack = Vec::new();
+        let mut slots = Vec::new();
+        let mut product = |program: &BytecodeProgram,
+                           slots: &[Option<Factor>],
+                           emit: &mut dyn FnMut(Cut, ScaledValue)| {
+            direct_product(
+                &program.instructions,
+                low,
+                &self.context.parameters,
+                slots,
+                &mut stack,
+                emit,
+            )
+        };
+        for step in &self.model.assignment_steps {
+            let AssignmentStep::Assign(assignment) = step else {
+                // An indexed store or a loop can replace an earlier slope.
+                slots.clear();
+                break;
+            };
+            let value = product(&assignment.program, &slots, &mut |_, _| {});
+            if value.is_some() && slots.len() <= assignment.var_index {
+                slots.resize(assignment.var_index + 1, None);
+            }
+            if let Some(slot) = slots.get_mut(assignment.var_index) {
+                *slot = value;
+            }
+        }
+        for (index, mapped) in self.matrix_indices.jacobian.iter().enumerate() {
+            if !self.program_active.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let jacobians = &self.model.stamp_programs[index].jacobian_programs;
+            for m in mapped {
+                if m.row.is_none() || m.col.is_none() {
+                    continue;
+                }
+                product(
+                    &jacobians[m.jacobian_idx].program,
+                    &slots,
+                    &mut |site, gain| gains.push(DirectInput { entry, site, gain }),
+                );
+                entry += 1;
+            }
+        }
+        gains
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Factor {
+    Scalar(f64),
+    Slope(ScaledValue, bool),
+    Action(Cut, ScaledValue),
+}
+
+/// Track only an unbranched product of a single solver direction and
+/// literal or parameter factors. Never reassociate a scalar subexpression:
+/// (a*b)*V must retain the authored rounding of a*b. An unknown operation
+/// discards the known suffix of the stack.
+fn direct_product(
+    mut ops: &[Instruction],
+    low: usize,
+    parameters: &[f64],
+    slots: &[Option<Factor>],
+    stack: &mut Vec<Factor>,
+    emit: &mut dyn FnMut(Cut, ScaledValue),
+) -> Option<Factor> {
+    use Factor::*;
+    use Instruction::*;
+    if ops
+        .iter()
+        .any(|op| matches!(op, Jump(_) | JumpBack(_) | JumpIfFalse(_)))
+    {
+        return None;
+    }
+    stack.clear();
+    while let [op, rest @ ..] = ops {
+        // (1 - probe) + low or its exact half when a gain has been
+        // split around the sum.
+        if let [PushConst(1.), PushVariable(probe), Sub, tail @ ..] = ops
+            && *probe == low + 1
+        {
+            let (unit, remaining) = match tail {
+                [PushVariable(l), Add, r @ ..] if *l == low => (1., r),
+                [
+                    PushConst(1.),
+                    PushVariable(l),
+                    PushConst(1.),
+                    PushConst(2.),
+                    SumProductsDiv(2),
+                    r @ ..,
+                ] if *l == low => (0.5, r),
+                _ => return None,
+            };
+            stack.push(Slope(ScaledValue::new(unit), false));
+            ops = remaining;
+            continue;
+        }
+        ops = rest;
+        let result = match *op {
+            PushConst(v) => Some(Scalar(v)),
+            PushParam(i) => parameters.get(i).copied().map(Scalar),
+            PushVariable(i) => slots.get(i).copied().flatten(),
+            Neg => match stack.pop() {
+                Some(Slope(v, w)) => Some(Slope(v.negated(), w)),
+                _ => None,
+            },
+            Mul | Div => match (stack.pop(), stack.pop()) {
+                (Some(Scalar(x)), Some(Slope(v, w))) => {
+                    let factor = ScaledValue::new(x);
+                    let next = if matches!(op, Mul) {
+                        v.multiply(factor)
+                    } else {
+                        v.divide(factor)
+                    };
+                    Some(Slope(next, w || !next.is_regular()))
+                }
+                (Some(Slope(v, w)), Some(Scalar(x))) if matches!(op, Mul) => {
+                    let next = v.multiply(ScaledValue::new(x));
+                    Some(Slope(next, w || !next.is_regular()))
+                }
+                _ => None,
+            },
+            DdtDerivativeState(k) | IdtDerivativeState(k) => {
+                let site = if matches!(op, DdtDerivativeState(_)) {
+                    Cut::Derivative(k)
+                } else {
+                    stack.pop();
+                    Cut::Integral(Some(k))
+                };
+                let value = stack.pop();
+                stack.pop();
+                match value {
+                    Some(Slope(v, true)) if v.is_finite() && !v.is_zero() => Some(Action(site, v)),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        if let Some(factor) = result {
+            if let Action(site, gain) = factor {
+                emit(site, gain);
+            }
+            stack.push(factor);
+        } else {
+            stack.clear();
+        }
+    }
+    stack.pop().filter(|f| !matches!(f, Scalar(_)))
+}
 
 /// What the proof that a module's equations are linear in its unknowns found
 /// their coefficients and sources to depend on besides what the instance is

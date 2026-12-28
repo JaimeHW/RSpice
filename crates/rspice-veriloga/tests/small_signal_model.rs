@@ -661,6 +661,69 @@ fn stacked_input_gains_keep_their_range_until_after_the_operator() {
 }
 
 #[test]
+fn products_outside_the_probe_range_reach_nested_operators() {
+    for (input, omega, expected) in [
+        ("ddt(ddt(a*(a*(a*V(p,q)))))", 1e300, -1e-150),
+        ("ddt(ddt(V(p,q)/b/b/b))", 1e300, -1e-150),
+        ("ddt(ddt(1e-250*(1e-250*(1e-250*V(p,q)))))", 1e300, -1e-150),
+        ("idt(idt(V(p,q)*b*b*b,0),0)", 1e300, -1e150),
+        ("idt(idt(a*(a*(a*V(p,q))),0),0)", 1e-300, -1e-150),
+    ] {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            "parameter real a=1e-250,b=1e250;",
+            &format!("I(p,q)<+{input};"),
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.begin_analysis(1);
+        let model = device.try_small_signal_model(&[0., 0.]).unwrap();
+        let mut result = [[0.; 2]; 2];
+        model
+            .stamp(omega / TAU, |i, j, g, _| result[i][j] += g)
+            .unwrap();
+        for (i, row) in result.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                let target = if i == j { expected } else { -expected };
+                assert!(
+                    (v / target - 1.).abs() < 5e-13,
+                    "{input} at ({i},{j}): {v:e}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn extended_gains_survive_assignment_boundaries_and_keep_their_sign() {
+    for body in [
+        "x=a*V(p,q); y=x/b; z=a*y; I(p)<+ddt(ddt(z));",
+        "x=ddt(a*(a*(a*V(p,q)))); I(p)<+ddt(x);",
+        "x=a*V(p,q); y=a*x; x=0; I(p)<+ddt(ddt(a*y));",
+        "x=a*V(p,q); y=a*x; z=a*y; I(p)<+ddt(ddt(z))+ddt(ddt((a*a)*x));",
+    ] {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            "parameter real a=1e-250,b=1e250; real x,y,z;",
+            body,
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.begin_analysis(1);
+        let model = device.try_small_signal_model(&[0., 0.]).unwrap();
+        let mut result = [0.; 2];
+        model
+            .stamp(1e300 / TAU, |i, j, g, _| {
+                if i == 0 {
+                    result[j] += g
+                }
+            })
+            .unwrap();
+        for (v, expected) in result.into_iter().zip([-1e-150, 1e-150]) {
+            assert!((v / expected - 1.).abs() < 5e-13, "{body}: {v:e}");
+        }
+    }
+}
+
+#[test]
 fn scaled_input_replay_preserves_authored_rounding_and_independent_feeds() {
     for (expr, real, imag) in [
         ("ddt(a*b*V(p))", 0., 0.),

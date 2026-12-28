@@ -1196,9 +1196,15 @@ pub(crate) struct Run {
     /// Baseline with physical directions off, when a direct term could
     /// mask a dynamic one even at the largest finite probe.
     pub(crate) probe_origin: ProbeOrigin,
-    /// All physical tangents are homogeneous and the model has a separate
-    /// seed for operator inputs with multiple independent gains.
-    pub(crate) scalable_inputs: bool,
+    /// Some when the model has a separate physical seed for stacked gains.
+    /// Holds only proven products outside the ordinary exponent range.
+    pub(crate) scalable_inputs: Option<Vec<DirectInput>>,
+}
+
+pub(crate) struct DirectInput {
+    pub(crate) entry: usize,
+    pub(crate) site: Cut,
+    pub(crate) gain: ScaledValue,
 }
 
 impl Run {
@@ -1272,11 +1278,12 @@ impl SmallSignalDynamics {
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
         transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
     ) -> Result<Vec<(usize, f64)>, VmError> {
-        let inputs = Self::recover_inputs(base, &mut run)?;
+        let mut inputs = Self::recover_inputs(base, &mut run)?;
         if base.tape.has_products || !inputs.is_empty() {
             let mut factors = Vec::new();
-            return Calls::measure_with_probes(base, run, transfer, Some(&mut factors))?
-                .product_reactive(&factors, &inputs);
+            let calls = Calls::measure_with_probes(base, run, transfer, Some(&mut factors))?;
+            calls.restore_direct_inputs(base, &mut inputs);
+            return calls.product_reactive(&factors, &inputs);
         }
         Ok(Self::probe_class(&mut run, base, Cut::Derivative(0), false)?.0)
     }
@@ -1415,7 +1422,7 @@ impl SmallSignalDynamics {
         // Flat until a seeded run shows a cut's input moving.
         let mut flat = Vec::with_capacity(classes.len());
         let mut entries = Vec::new();
-        let scaled_inputs = Self::recover_inputs(base, &mut run)?;
+        let mut scaled_inputs = Self::recover_inputs(base, &mut run)?;
         let mut nested = base.tape.has_products || !scaled_inputs.is_empty();
         for &class in &classes {
             if nested {
@@ -1450,6 +1457,7 @@ impl SmallSignalDynamics {
 
         let mut probe_factors = Vec::new();
         let mut calls = Calls::measure_with_probes(base, run, transfer, Some(&mut probe_factors))?;
+        calls.restore_direct_inputs(base, &mut scaled_inputs);
         calls.entries.sort_unstable_by_key(|t| (t.0, t.1));
         Ok(Self(Dynamics::Nested {
             driven_integral: calls.driven_integral(&scaled_inputs),
@@ -1520,7 +1528,10 @@ impl SmallSignalDynamics {
         run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
     ) -> Result<Vec<ScaledValue>, VmError> {
         let cuts = &base.tape.cuts;
-        if !base.scalable_inputs || base.tape.has_products || cuts.is_empty() {
+        let Some(products) = &base.scalable_inputs else {
+            return Ok(Vec::new());
+        };
+        if base.tape.has_products || cuts.is_empty() {
             return Ok(Vec::new());
         }
         let mut scaled: Vec<ScaledValue> = Vec::new();
@@ -1556,6 +1567,9 @@ impl SmallSignalDynamics {
                 }
                 scaled[i] = ScaledValue::new(measured).multiply(ScaledValue::new(1. / scale));
             }
+        }
+        if !products.is_empty() && scaled.is_empty() {
+            scaled.extend(cuts.iter().map(|&(_, x)| ScaledValue::new(x)));
         }
         Ok(scaled)
     }
@@ -2381,8 +2395,9 @@ impl Calls {
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
         transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
     ) -> Result<Self, VmError> {
-        let inputs = SmallSignalDynamics::recover_inputs(base, &mut run)?;
+        let mut inputs = SmallSignalDynamics::recover_inputs(base, &mut run)?;
         let mut calls = Self::measure_with_probes(base, run, transfer, None)?;
+        calls.restore_direct_inputs(base, &mut inputs);
         for (input, scaled) in calls.inputs.iter_mut().zip(inputs) {
             // Descriptor coefficients have no separate exponent. Never
             // silently disconnect a nonzero input to a descriptor state.
@@ -2394,6 +2409,42 @@ impl Calls {
             }
         }
         Ok(calls)
+    }
+
+    /// Identify a call by its state slot and a matrix entry it drives.
+    /// Follow edges backwards so this also works for nested operators.
+    /// A direct physical input cannot itself depend on an earlier call.
+    fn restore_direct_inputs(&self, base: &Run, inputs: &mut [ScaledValue]) {
+        let Some(products) = &base.scalable_inputs else {
+            return;
+        };
+        if products.is_empty() || inputs.is_empty() {
+            return;
+        }
+        let mut destinations = vec![None; self.cuts.len()];
+        for &(entry, call, _) in &self.entries {
+            destinations[call] = Some(entry);
+        }
+        for (i, feeds) in self.feeds.iter().enumerate().rev() {
+            let Some(entry) = destinations[i] else {
+                continue;
+            };
+            if feeds.is_empty() && !self.inputs[i].is_normal() {
+                let start = products.partition_point(|p| p.entry < entry);
+                let mut matched = products[start..]
+                    .iter()
+                    .take_while(|p| p.entry == entry)
+                    .filter(|p| p.site == self.cuts[i].0);
+                if let Some(product) = matched.next()
+                    && matched.next().is_none()
+                {
+                    inputs[i] = product.gain;
+                }
+            }
+            for &(earlier, _) in feeds {
+                destinations[earlier] = Some(entry);
+            }
+        }
     }
 
     fn measure_with_probes(

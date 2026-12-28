@@ -4655,7 +4655,7 @@ endmodule
                     tape,
                     entries: vec![h.read_f64(FRAME_RESULT_OFFSET as usize)],
                     probe_origin: Default::default(),
-                    scalable_inputs: low.is_some(),
+                    scalable_inputs: low.map(|_| Vec::new()),
                 })
             };
             let mut base = run(Seed::Zero).unwrap();
