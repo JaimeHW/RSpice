@@ -81,6 +81,29 @@ fn passive_sensitivity_preserves_scale_before_the_copy_count() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn shunt_sensitivity_uses_the_resolved_drop_in_both_solves() {
+    // At 1 kHz the parallel impedance per copy is (1-j)*0.5 mΩ.
+    // The actual voltage drop is less than one ulp at the input.
+    let z = ComplexValue::new(0.5e-3, -0.5e-3);
+    let h = 1. / (1. + z / 6e12);
+    let dc = h * h * z * z * ComplexValue::new(0., std::f64::consts::TAU * 1e3) / 6e12;
+    let dm = h * h * z / 36e12;
+    for (probe, scale) in [("V(out)", 1.), ("I(V1)", -1e-12), ("I(R1)", 1e-12)] {
+        let SensitivityCardResult::Ac(result) = run(
+            "Parallel shunt\nV1 a 0 1 AC 1\nR1 a out 1m M=6 Cpar=0.15915494309189535\nR2 out 0 1e12\n",
+            probe,
+            "CR1#PAR R1_M",
+            " AC LIN 1 1k 1k",
+        ) else {
+            unreachable!()
+        };
+        close(result.get("CR1#PAR").unwrap().absolute[0], dc * scale);
+        close(result.get("R1_M").unwrap().absolute[0], dm * scale);
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn shunted_resistor_differentiates_the_intrinsic_current_not_the_meter() {
     // Vout = (1/R + 1/Rpar) / (1/R + 1/Rpar + 1/Rload).
     // The public current includes Rpar, but only R changes.

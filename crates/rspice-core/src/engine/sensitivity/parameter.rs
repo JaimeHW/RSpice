@@ -303,14 +303,19 @@ fn voltage(solution: &[Complex64], pair: [Option<usize>; 2]) -> Complex64 {
 /// physical stamp. Resolve only moved rows, once for the entire sweep.
 #[derive(Default)]
 pub(super) struct MeteredRows {
-    branches: HashMap<String, usize>,
+    // Physical matrix row and, for a metered resistor, its storage index.
+    branches: HashMap<String, (usize, Option<usize>)>,
     ac_capacitors: HashMap<String, (usize, Value)>,
     nodes: HashMap<String, [Option<usize>; 2]>,
+    ordered_resistors: bool,
 }
 
 impl MeteredRows {
     pub(super) fn new(circuit: &CircuitData) -> Self {
-        let mut rows = Self::default();
+        let mut rows = Self {
+            ordered_resistors: circuit.resistor_branches.branch_indices.is_sorted(),
+            ..Self::default()
+        };
         for (i, &row) in circuit.capacitors.ac_current_rows.iter().enumerate() {
             if let Some(row) = row {
                 rows.ac_capacitors
@@ -320,7 +325,7 @@ impl MeteredRows {
         if circuit.terminal_probe_nodes.is_empty() {
             return rows;
         }
-        for (name, &branch) in circuit
+        for (i, (name, &branch)) in circuit
             .resistor_branches
             .names
             .iter()
@@ -332,10 +337,14 @@ impl MeteredRows {
                     .iter()
                     .zip(&circuit.inductors.branch_indices),
             )
+            .enumerate()
         {
             if circuit.get_branch_by_name(name) != Some(branch) {
-                rows.branches
-                    .insert(name.clone(), circuit.get_branch_matrix_index(branch) - 1);
+                let index = (i < circuit.resistor_branches.names.len()).then_some(i);
+                rows.branches.insert(
+                    name.clone(),
+                    (circuit.get_branch_matrix_index(branch) - 1, index),
+                );
             }
         }
         for (name, stamp) in circuit
@@ -362,6 +371,87 @@ impl MeteredRows {
         }
         rows
     }
+
+    /// A shunt's two terminal voltages can round equal. Use its owner's
+    /// resolved V = R I instead, only for a parallel nodal stamp on the
+    /// very same terminals. A helper with its own current row uses that row.
+    fn shunt_forcing(
+        &self,
+        circuit: &CircuitData,
+        element: &Element,
+        field: ElementParameterDirection,
+        solution: &[Complex64],
+        frequency: Option<Value>,
+    ) -> Option<(usize, Value, ComplexDirection)> {
+        use crate::netlist::GeneratedPassiveHelperRole as Role;
+        let ElementProvenance::GeneratedPassiveHelper { owner, role } = &element.provenance else {
+            return None;
+        };
+        // A current-controlled source may add terms to the transpose
+        // equation of this branch. Keep the general stamp in that case.
+        if !matches!(role, Role::ParallelCapacitance | Role::ParallelResistance)
+            || !circuit.cccs.ctrl_branch.is_empty()
+            || !circuit.ccvs.ctrl_branch.is_empty()
+        {
+            return None;
+        }
+        let ElementParameterDirection::Passive { value, direction } = field else {
+            return None;
+        };
+        let links = &circuit.resistor_branches;
+        let index = if let Some(&(_, index)) = self.branches.get(owner) {
+            index?
+        } else {
+            // A device without a lead meter exposes the physical branch.
+            if !self.ordered_resistors {
+                return None;
+            }
+            links
+                .branch_indices
+                .binary_search(&circuit.get_branch_by_name(owner)?)
+                .ok()?
+        };
+        let terminals = match self.nodes.get(&element.name) {
+            Some(&nodes) => nodes,
+            None => [
+                circuit.get_node_by_name(&element.nodes[0])?.checked_sub(1),
+                circuit.get_node_by_name(&element.nodes[1])?.checked_sub(1),
+            ],
+        };
+        if !links.names[index].eq_ignore_ascii_case(owner)
+            || terminals
+                != [
+                    links.node_pos[index].checked_sub(1),
+                    links.node_neg[index].checked_sub(1),
+                ]
+        {
+            return None;
+        }
+        let row = circuit.get_branch_matrix_index(links.branch_indices[index]) - 1;
+        let r = if frequency.is_some() {
+            links.small_signal_resistances[index]
+        } else {
+            links.resistances[index]
+        };
+        let current = solution[row];
+        let forcing = match (role, &element.kind) {
+            (Role::ParallelCapacitance, ElementKind::Capacitor { .. })
+                if !self.ac_capacitors.contains_key(&element.name) =>
+            {
+                times_phasor(
+                    direction * std::f64::consts::TAU * frequency? * r,
+                    Complex64::new(-current.im, current.re),
+                )
+            }
+            (Role::ParallelResistance, ElementKind::Resistor { .. })
+                if circuit.get_branch_by_name(&element.name).is_none() =>
+            {
+                times_phasor(-direction / value / value * r, current)
+            }
+            _ => return None,
+        };
+        Some((row, r, forcing))
+    }
 }
 
 /// Assemble db - dA*x without narrowing a field derivative before its owning
@@ -384,11 +474,15 @@ fn add_element_direction(
         ],
     };
     let passive_row = || {
-        meters.branches.get(&element.name).copied().or_else(|| {
-            circuit
-                .get_branch_by_name(&element.name)
-                .map(|b| circuit.get_branch_matrix_index(b) - 1)
-        })
+        meters
+            .branches
+            .get(&element.name)
+            .map(|&(row, _)| row)
+            .or_else(|| {
+                circuit
+                    .get_branch_by_name(&element.name)
+                    .map(|b| circuit.get_branch_matrix_index(b) - 1)
+            })
     };
     let mut inject = |current: ComplexDirection| {
         if let Some(index) = terminals[0] {
@@ -1004,6 +1098,20 @@ impl Engine {
                         // those terms as they are emitted, without allocating
                         // or scanning a separate matrix-sized forcing vector.
                         let mut contribute = |element: &Element, direction| {
+                            if let Some((row, r, forcing)) = meters.shunt_forcing(
+                                &prepared.circuit,
+                                element,
+                                direction,
+                                &solution,
+                                frequencies.map(|_| frequency),
+                            ) {
+                                // The transpose equation gives w+ - w- = R wI + cI.
+                                // Keep the direct cI term when observing this very branch.
+                                derivative = derivative
+                                    - weighted(forcing * r, adjoint[row])
+                                    - weighted(forcing, observation[row]);
+                                return Ok(());
+                            }
                             add_element_direction(
                                 |row, forcing| {
                                     derivative = derivative + weighted(forcing, adjoint[row])
