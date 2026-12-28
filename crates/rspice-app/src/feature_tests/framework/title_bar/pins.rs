@@ -456,7 +456,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  Join collinear wires | join-collinear-wires |  | on",
             "  Align matching pins | align-matching-pins |  | off: Select two blocks without wires or annotations",
             "  Arrange net labels | arrange-net-labels |  | on",
-            "  Reset label position | reset-label-position |  | off: select a part whose name or value has been moved",
+            "  Reset label position | reset-label-position |  | off: select a moved part label or a locked net name",
             "Standard values >",
             "  Snap to standard value | snap-to-standard-value |  | off: select a resistor, capacitor or inductor whose value is off the series",
             "  ---",
