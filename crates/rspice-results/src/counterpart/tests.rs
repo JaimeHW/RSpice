@@ -65,16 +65,16 @@ fn temperatures(
 }
 
 /// The label of what answers in `other` to the analysis at `index` of `run`,
-/// which is one answer whether it is walked for or looked up.
+/// which is one answer whether it is asked for alone or with all the others.
 fn found<'a>(
     run: &SimulationRun,
     index: usize,
     other: &'a SimulationRun,
 ) -> Result<&'a str, NoCounterpart> {
     let answer = counterpart(run, &run.analyses[index], other);
-    let looked_up = SolvedRun::of(run).counterpart(index, &SolvedRun::of(other));
-    let looked_up = looked_up.map(|at| std::ptr::from_ref(&other.analyses[at]));
-    assert_eq!(looked_up, answer.ok().map(std::ptr::from_ref));
+    let with_the_others = counterparts(run, other)[index];
+    let with_the_others = with_the_others.map(|at| std::ptr::from_ref(&other.analyses[at]));
+    assert_eq!(with_the_others, answer.map(std::ptr::from_ref));
     answer.map(|analysis| analysis.label.as_str())
 }
 
@@ -235,51 +235,53 @@ fn a_swept_part_is_found_by_its_value() {
     assert_eq!(found(&second, 1, &first), Err(NoCounterpart::Point));
 }
 
+/// A run of the deck `file`: an operating point, then two transients at each
+/// value of the resistor it steps. Every analysis of an edited deck has a new
+/// identity.
+fn deck(number: u64, file: &str, ohms: &[f64]) -> SimulationRun {
+    let mut run = run(number);
+    run.facts = Some(RunFacts {
+        deck: file.into(),
+        ..RunFacts::default()
+    });
+    let mut add = |kind: AnalysisType, label: &str, member: Option<AnalysisResultFamilyMember>| {
+        run.add_analysis(
+            AnalysisResult::new(0, kind, label, 0.0).with_provenance(
+                AnalysisResultProvenance::new_with_source_domain(
+                    AnalysisResultSourceDomain::ManualDeck,
+                    AnalysisInstanceId::new(),
+                    ObjectRevision::INITIAL,
+                    ContentDigest::from_bytes([2; 32]),
+                    Vec::new(),
+                )
+                .unwrap()
+                .with_family_member(member)
+                .unwrap(),
+            ),
+        );
+    };
+    add(AnalysisType::DcOp, "OP", None);
+    for (index, value) in ohms.iter().enumerate() {
+        for transient in ["first", "second"] {
+            add(
+                AnalysisType::Transient,
+                &format!("{transient} at {value}"),
+                Some(AnalysisResultFamilyMember::StepPoint {
+                    index,
+                    coordinate: vec![AnalysisResultStepCoordinate {
+                        name: "r".into(),
+                        value: *value,
+                        unit: String::new(),
+                    }],
+                }),
+            );
+        }
+    }
+    run
+}
+
 #[test]
 fn an_edited_deck_answers_to_its_earlier_run_by_kind_place_and_step() {
-    // Every analysis of an edited deck has a new identity.
-    let deck = |number: u64, file: &str, ohms: &[f64]| {
-        let mut run = run(number);
-        run.facts = Some(RunFacts {
-            deck: file.into(),
-            ..RunFacts::default()
-        });
-        let mut add =
-            |kind: AnalysisType, label: &str, member: Option<AnalysisResultFamilyMember>| {
-                run.add_analysis(
-                    AnalysisResult::new(0, kind, label, 0.0).with_provenance(
-                        AnalysisResultProvenance::new_with_source_domain(
-                            AnalysisResultSourceDomain::ManualDeck,
-                            AnalysisInstanceId::new(),
-                            ObjectRevision::INITIAL,
-                            ContentDigest::from_bytes([2; 32]),
-                            Vec::new(),
-                        )
-                        .unwrap()
-                        .with_family_member(member)
-                        .unwrap(),
-                    ),
-                );
-            };
-        add(AnalysisType::DcOp, "OP", None);
-        for (index, value) in ohms.iter().enumerate() {
-            for transient in ["first", "second"] {
-                add(
-                    AnalysisType::Transient,
-                    &format!("{transient} at {value}"),
-                    Some(AnalysisResultFamilyMember::StepPoint {
-                        index,
-                        coordinate: vec![AnalysisResultStepCoordinate {
-                            name: "r".into(),
-                            value: *value,
-                            unit: String::new(),
-                        }],
-                    }),
-                );
-            }
-        }
-        run
-    };
     let before = deck(1, "C:/decks/rc.cir", &[1e3, 2e3]);
     let after = deck(2, "C:/decks/rc.cir", &[2e3, 3e3]);
     assert_eq!(found(&after, 0, &before), Ok("OP"));
@@ -361,8 +363,8 @@ fn an_expression_reads_the_same_corner_of_the_run_it_names() {
 }
 
 /// The counterparts of a whole run are those of its analyses one by one,
-/// where a corner was put in before the others and where the trials were
-/// drawn from another seed.
+/// where a corner was put in before the others, where the trials were drawn
+/// from another seed and where a deck was edited.
 #[test]
 fn the_counterparts_of_a_run_are_those_of_its_analyses() {
     let authored = AnalysisInstanceId::new();
@@ -396,5 +398,31 @@ fn the_counterparts_of_a_run_are_those_of_its_analyses() {
     assert_eq!(
         counterparts(&trials(1, 7), &trials(2, 8)),
         [Err(NoCounterpart::Point); 3]
+    );
+
+    // The deck steps from another value on, so its first point is the
+    // earlier run's second, and one of its transients is new there.
+    let before = deck(1, "C:/decks/rc.cir", &[1e3, 2e3]);
+    let after = deck(2, "C:/decks/rc.cir", &[2e3, 3e3]);
+    assert_eq!(
+        counterparts(&after, &before),
+        [
+            Ok(0),
+            Ok(3),
+            Ok(4),
+            Err(NoCounterpart::Point),
+            Err(NoCounterpart::Point)
+        ]
+    );
+    let mut longer = deck(3, "C:/decks/rc.cir", &[2e3]);
+    longer.add_analysis(longer.analyses[2].clone());
+    assert_eq!(
+        counterparts(&longer, &before),
+        [Ok(0), Ok(3), Ok(4), Err(NoCounterpart::Point)]
+    );
+    let another = deck(4, "C:/decks/amp.cir", &[1e3, 2e3]);
+    assert_eq!(
+        counterparts(&another, &before),
+        [Err(NoCounterpart::Analysis); 5]
     );
 }

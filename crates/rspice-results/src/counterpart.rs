@@ -12,7 +12,7 @@
 //! makes it another; its analyses answer to each other by their kind and their
 //! place among the deck's analyses of that kind.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use rspice_vocabulary::product::AnalysisInstanceId;
@@ -71,7 +71,9 @@ where
     B: AsRef<AnalysisResult<W>>,
 {
     let Some(own) = analysis.provenance.as_ref() else {
-        return unattributed(analysis, other).ok_or(NoCounterpart::Analysis);
+        return unattributed(analysis, other)
+            .map(|found| &other.analyses[found])
+            .ok_or(NoCounterpart::Analysis);
     };
     let solve = other
         .analyses
@@ -82,85 +84,107 @@ where
         .iter()
         .map(AsRef::as_ref)
         .take_while(|earlier| earlier.id != analysis.id);
-    let asked = (analysis, own);
-    answering(asked, (run, other), solve, earlier, 0..other.analyses.len())
+    let (asked, all) = ((analysis, own), 0..other.analyses.len());
+    answering(asked, (run, other), solve, earlier, all.clone())
         .map(|found| &other.analyses[found])
-        .ok_or_else(|| absence(asked, (run, other)))
+        .ok_or_else(|| {
+            let known = known_as(analysis.analysis_type, own);
+            let solved = other
+                .analyses
+                .iter()
+                .filter(|theirs| known_in_run(theirs.as_ref()) == Some(known))
+                .count();
+            absence(asked, (run, other), all, solved)
+        })
 }
 
-/// The analyses of one run by the points they were solved at.
+/// The place in `other` of the counterpart of each analysis of `run`, in
+/// order: what [`counterpart`] finds for it, or what `other` is missing.
 ///
 /// [`counterpart`] walks both runs for the one analysis it is asked about,
 /// which for each of a run's thousands of points comes to the square of their
 /// number. This reads each run once and looks every answer up.
-pub struct SolvedRun<'a, A> {
-    run: &'a SimulationRun<A>,
+#[must_use]
+pub fn counterparts<A, B, W>(
+    run: &SimulationRun<A>,
+    other: &SimulationRun<B>,
+) -> Vec<Result<usize, NoCounterpart>>
+where
+    A: AsRef<AnalysisResult<W>>,
+    B: AsRef<AnalysisResult<W>>,
+{
+    let (own_places, places) = (Places::of(run), Places::of(other));
+    run.analyses
+        .iter()
+        .enumerate()
+        .map(|(index, analysis)| {
+            let analysis = analysis.as_ref();
+            let Some(own) = analysis.provenance.as_ref() else {
+                return unattributed(analysis, other).ok_or(NoCounterpart::Analysis);
+            };
+            let asked = (analysis, own);
+            let marks = marks(analysis.analysis_type, own);
+            let solve = places.solves.get(&own.source_instance_id()).copied();
+            let earlier = own_places
+                .standing_at(&marks)
+                .into_iter()
+                .take_while(|earlier| *earlier < index)
+                .map(|earlier| run.analyses[earlier].as_ref());
+            let candidates = places.standing_at(&marks);
+            answering(
+                asked,
+                (run, other),
+                solve,
+                earlier,
+                candidates.iter().copied(),
+            )
+            .ok_or_else(|| {
+                let known = known_as(analysis.analysis_type, own);
+                let solved = places.solved.get(&known).copied().unwrap_or(0);
+                absence(asked, (run, other), candidates.into_iter(), solved)
+            })
+        })
+        .collect()
+}
+
+/// The analyses of one run by the points they were solved at.
+#[derive(Default)]
+struct Places {
     /// The first analysis of each execution identity.
     solves: HashMap<AnalysisInstanceId, usize>,
     /// The analyses under each mark of their place, in the run's order.
-    places: HashMap<u64, Vec<usize>>,
+    marked: HashMap<u64, Vec<usize>>,
+    /// How many times the run solved each analysis.
+    solved: HashMap<Known, usize>,
 }
 
-impl<'a, A> SolvedRun<'a, A> {
-    #[must_use]
-    pub fn of<W>(run: &'a SimulationRun<A>) -> Self
+impl Places {
+    fn of<A, W>(run: &SimulationRun<A>) -> Self
     where
         A: AsRef<AnalysisResult<W>>,
     {
-        let mut solves = HashMap::with_capacity(run.analyses.len());
-        let mut places = HashMap::<u64, Vec<usize>>::with_capacity(run.analyses.len());
+        let mut places = Self::default();
         for (index, analysis) in run.analyses.iter().enumerate() {
             let analysis = analysis.as_ref();
             let Some(provenance) = &analysis.provenance else {
                 continue;
             };
-            solves
-                .entry(provenance.source_instance_id())
-                .or_insert(index);
+            let solve = provenance.source_instance_id();
+            places.solves.entry(solve).or_insert(index);
             for mark in marks(analysis.analysis_type, provenance) {
-                places.entry(mark).or_default().push(index);
+                places.marked.entry(mark).or_default().push(index);
             }
+            let known = known_as(analysis.analysis_type, provenance);
+            *places.solved.entry(known).or_default() += 1;
         }
-        Self {
-            run,
-            solves,
-            places,
-        }
-    }
-
-    /// The analysis of `other` that answers to the one at `index` of this
-    /// run, by its index there: the one [`counterpart`] finds, which says too
-    /// what `other` is missing where it holds none.
-    #[must_use]
-    pub fn counterpart<B, W>(&self, index: usize, other: &SolvedRun<'_, B>) -> Option<usize>
-    where
-        A: AsRef<AnalysisResult<W>>,
-        B: AsRef<AnalysisResult<W>>,
-    {
-        let analysis = self.run.analyses[index].as_ref();
-        let Some(own) = analysis.provenance.as_ref() else {
-            let answer = unattributed(analysis, other.run)?;
-            let mut candidates = other.run.analyses.iter();
-            return candidates.position(|candidate| std::ptr::eq(candidate, answer));
-        };
-        let marks = marks(analysis.analysis_type, own);
-        let earlier = self.standing_at(&marks).into_iter();
-        answering(
-            (analysis, own),
-            (self.run, other.run),
-            other.solves.get(&own.source_instance_id()).copied(),
-            earlier
-                .take_while(|earlier| *earlier < index)
-                .map(|earlier| self.run.analyses[earlier].as_ref()),
-            other.standing_at(&marks).into_iter(),
-        )
+        places
     }
 
     /// Every analysis under one of `marks`, in the run's order.
     fn standing_at(&self, marks: &[u64]) -> Vec<usize> {
         let mut standing: Vec<usize> = marks
             .iter()
-            .filter_map(|mark| self.places.get(mark))
+            .filter_map(|mark| self.marked.get(mark))
             .flatten()
             .copied()
             .collect();
@@ -174,10 +198,10 @@ impl<'a, A> SolvedRun<'a, A> {
 type Asked<'q, W> = (&'q AnalysisResult<W>, &'q AnalysisResultProvenance);
 
 /// The analysis that answers to `asked`, of the first of `runs`, in the
-/// second, by its index there. `solve` is the first
-/// analysis there of the same execution identity; `earlier` are the analyses
-/// its own run solved before it and `candidates` those of the other run, each
-/// in its run's order and with every one solved at its place among them.
+/// second, by its index there. `solve` is the first analysis there of the
+/// same execution identity; `earlier` are the analyses its own run solved
+/// before it and `candidates` those of the other run, each in its run's order
+/// and with every one solved at its place among them.
 fn answering<'r, A, B, W: 'r>(
     asked: Asked<'_, W>,
     runs: (&SimulationRun<A>, &SimulationRun<B>),
@@ -202,10 +226,8 @@ where
     if deck && !same_deck(run, other) {
         return None;
     }
-    let mut here = candidates.filter(|candidate| {
-        same_analysis(asked, other.analyses[*candidate].as_ref())
-            .is_some_and(|theirs| same_place(own, theirs))
-    });
+    let mut here =
+        candidates.filter(|candidate| solved_there(asked, other.analyses[*candidate].as_ref()));
     if deck {
         // The place of this analysis among its deck's of the same kind.
         let before = earlier
@@ -234,42 +256,56 @@ where
     }
 }
 
-/// What the second of `runs` is missing, which holds no answer to `asked`.
+/// What the second of `runs` is missing, which holds no answer to `asked`:
+/// `candidates` are as [`answering`] takes them, and `solved` is how many
+/// times that run solved the analysis, at whatever points.
 fn absence<A, B, W>(
     asked: Asked<'_, W>,
     (run, other): (&SimulationRun<A>, &SimulationRun<B>),
+    candidates: impl Iterator<Item = usize>,
+    solved: usize,
 ) -> NoCounterpart
 where
     B: AsRef<AnalysisResult<W>>,
 {
-    let (_, own) = asked;
-    let deck = own.source_domain() == AnalysisResultSourceDomain::ManualDeck;
-    let solved_elsewhere = (!deck || same_deck(run, other))
-        && other.analyses.iter().any(|candidate| {
-            same_analysis(asked, candidate.as_ref()).is_some_and(|theirs| !same_place(own, theirs))
-        });
-    if solved_elsewhere {
+    let deck = asked.1.source_domain() == AnalysisResultSourceDomain::ManualDeck;
+    let here = candidates
+        .filter(|candidate| solved_there(asked, other.analyses[*candidate].as_ref()))
+        .count();
+    if (!deck || same_deck(run, other)) && solved > here {
         NoCounterpart::Point
     } else {
         NoCounterpart::Analysis
     }
 }
 
-/// What `candidate`'s run recorded of its solve, when it is a solve of the
-/// analysis `asked` is one of, at whatever point: a test's by the identity
-/// the test keeps, a deck's by its kind.
-fn same_analysis<'c, W>(
-    (analysis, own): Asked<'_, W>,
-    candidate: &'c AnalysisResult<W>,
-) -> Option<&'c AnalysisResultProvenance> {
-    let theirs = candidate.provenance.as_ref()?;
-    let same = candidate.analysis_type == analysis.analysis_type
-        && if own.source_domain() == AnalysisResultSourceDomain::ManualDeck {
-            theirs.source_domain() == AnalysisResultSourceDomain::ManualDeck
-        } else {
-            theirs.authored_source_instance_id() == own.authored_source_instance_id()
-        };
-    same.then_some(theirs)
+/// What tells an analysis from the others of its run, at whatever point it
+/// was solved: its kind, and the identity a test keeps for it. A deck keeps
+/// none.
+type Known = (AnalysisType, Option<AnalysisInstanceId>);
+
+fn known_as(kind: AnalysisType, provenance: &AnalysisResultProvenance) -> Known {
+    let deck = provenance.source_domain() == AnalysisResultSourceDomain::ManualDeck;
+    (
+        kind,
+        (!deck).then(|| provenance.authored_source_instance_id()),
+    )
+}
+
+/// What `analysis` is known as; `None` for one no run made.
+fn known_in_run<W>(analysis: &AnalysisResult<W>) -> Option<Known> {
+    let provenance = analysis.provenance.as_ref()?;
+    Some(known_as(analysis.analysis_type, provenance))
+}
+
+/// Whether `candidate` is a solve of the analysis `asked` is one of, at the
+/// same place.
+fn solved_there<W>((analysis, own): Asked<'_, W>, candidate: &AnalysisResult<W>) -> bool {
+    known_in_run(candidate) == Some(known_as(analysis.analysis_type, own))
+        && candidate
+            .provenance
+            .as_ref()
+            .is_some_and(|theirs| same_place(own, theirs))
 }
 
 /// The identity `analysis` was solved under; `None` for one no run made.
@@ -278,90 +314,16 @@ fn solved_as<W>(analysis: &AnalysisResult<W>) -> Option<AnalysisInstanceId> {
     Some(provenance.source_instance_id())
 }
 
-/// The place in `other` of the counterpart of each analysis of `run`, in
-/// order: what [`counterpart`] finds for it, or what `other` is missing.
-///
-/// Two runs of one test list their analyses alike, so each is looked for at
-/// its own place first, and a trial of a seed the other run did not draw from
-/// is not looked for among its trials at all: the time this takes grows with
-/// the number of analyses, but for the points only one of the two has.
-#[must_use]
-pub fn counterparts<A, B, W>(
-    run: &SimulationRun<A>,
-    other: &SimulationRun<B>,
-) -> Vec<Result<usize, NoCounterpart>>
-where
-    A: AsRef<AnalysisResult<W>>,
-    B: AsRef<AnalysisResult<W>>,
-{
-    let seed = |provenance: &AnalysisResultProvenance| trial(provenance).map(|trial| trial.seed);
-    let seeds = other
-        .analyses
-        .iter()
-        .filter_map(|analysis| seed(analysis.as_ref().provenance.as_ref()?))
-        .collect::<HashSet<_>>();
-    run.analyses
-        .iter()
-        .enumerate()
-        .map(|(index, analysis)| {
-            let analysis = analysis.as_ref();
-            if other
-                .analyses
-                .get(index)
-                .is_some_and(|candidate| same_solve(analysis, candidate.as_ref()))
-            {
-                return Ok(index);
-            }
-            if let Some(own) = analysis.provenance.as_ref()
-                && seed(own).is_some_and(|seed| !seeds.contains(&seed))
-                && other.analyses.iter().any(|candidate| {
-                    candidate
-                        .as_ref()
-                        .provenance
-                        .as_ref()
-                        .is_some_and(|theirs| {
-                            theirs.authored_source_instance_id()
-                                == own.authored_source_instance_id()
-                        })
-                })
-            {
-                return Err(NoCounterpart::Point);
-            }
-            let found = counterpart(run, analysis, other)?;
-            other
-                .analyses
-                .iter()
-                .position(|candidate| std::ptr::eq(candidate, found))
-                .ok_or(NoCounterpart::Analysis)
-        })
-        .collect()
-}
-
-/// Whether two results are of one solve: its identity is made of the analysis
-/// and the point's place and conditions, all but the trial it drew.
-fn same_solve<W>(own: &AnalysisResult<W>, theirs: &AnalysisResult<W>) -> bool {
-    own.analysis_type == theirs.analysis_type
-        && match (own.provenance.as_ref(), theirs.provenance.as_ref()) {
-            (Some(own), Some(theirs)) => {
-                own.source_instance_id() == theirs.source_instance_id()
-                    && trial(own) == trial(theirs)
-            }
-            _ => false,
-        }
-}
-
-/// The one result of `other` that no run made either, of the same kind and
-/// name, or of the same kind where it holds just one: two imported files.
-fn unattributed<'a, B, W>(
-    analysis: &AnalysisResult<W>,
-    other: &'a SimulationRun<B>,
-) -> Option<&'a B>
+/// The one result of `other` that no run made either, by its index there, of
+/// the same kind and name, or of the same kind where it holds just one: two
+/// imported files.
+fn unattributed<B, W>(analysis: &AnalysisResult<W>, other: &SimulationRun<B>) -> Option<usize>
 where
     B: AsRef<AnalysisResult<W>>,
 {
     let only = |labelled: bool| {
-        let mut same = other.analyses.iter().filter(|candidate| {
-            let candidate = (*candidate).as_ref();
+        let mut same = (0..other.analyses.len()).filter(|candidate| {
+            let candidate = other.analyses[*candidate].as_ref();
             candidate.provenance.is_none()
                 && candidate.analysis_type == analysis.analysis_type
                 && (!labelled || candidate.label == analysis.label)

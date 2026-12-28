@@ -19,7 +19,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rspice_results::counterpart::{SolvedRun, counterpart};
+use rspice_results::counterpart::{NoCounterpart, counterpart, counterparts};
 use rspice_results_ui::session::{DocumentXyPlot, PersistentPaneContext, XyStrip};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 
@@ -297,26 +297,26 @@ fn in_places_of(
 
 /// The runs a view reads and the one it moves onto, each read once: every
 /// answer is then looked up.
-pub(super) struct Tabled<'a> {
-    runs: HashMap<DatasetId, TabledRun<'a>>,
+pub(super) struct Tabled {
+    /// The place of each analysis of a run, by what the view knows it as.
+    known: HashMap<DatasetId, HashMap<crate::product::AnalysisInstanceId, usize>>,
+    /// What answers to each analysis of a run the view reads, in the run it
+    /// moves onto.
+    answers: HashMap<DatasetId, Vec<Result<usize, NoCounterpart>>>,
     /// For a run the history no longer keeps, what [`in_places_of`] says of
     /// each analysis the view remembers of it.
     places: HashMap<DatasetId, HashMap<crate::product::AnalysisInstanceId, usize>>,
 }
 
-struct TabledRun<'a> {
-    solved: SolvedRun<'a, crate::state::AnalysisResult>,
-    of_identity: HashMap<crate::product::AnalysisInstanceId, usize>,
-}
-
-impl<'a> Tabled<'a> {
+impl Tabled {
     pub(super) fn of(
-        state: ResultsReads<'a>,
+        state: ResultsReads<'_>,
         document: &VisualizationDocument,
-        run: &'a SimulationRun,
+        run: &SimulationRun,
     ) -> Self {
         let mut tabled = Self {
-            runs: HashMap::from([(run.dataset_id, TabledRun::of(run))]),
+            known: HashMap::from([(run.dataset_id, known_places(run))]),
+            answers: HashMap::new(),
             places: HashMap::new(),
         };
         for dataset in document.datasets() {
@@ -325,7 +325,8 @@ impl<'a> Tabled<'a> {
                 continue;
             }
             if let Some(held) = retained_run(state.model, id) {
-                tabled.runs.insert(id, TabledRun::of(held));
+                tabled.known.insert(id, known_places(held));
+                tabled.answers.insert(id, counterparts(held, run));
             } else if let Some(remembered) = dataset.run_source() {
                 tabled.places.insert(id, in_places_of(remembered, run));
             }
@@ -334,44 +335,27 @@ impl<'a> Tabled<'a> {
     }
 }
 
-impl<'a> TabledRun<'a> {
-    fn of(run: &'a SimulationRun) -> Self {
-        let mut of_identity = HashMap::with_capacity(run.analyses.len());
-        for (index, analysis) in run.analyses.iter().enumerate() {
-            let id = super::create_document::source_analysis_identity(run, analysis);
-            of_identity.entry(id).or_insert(index);
-        }
-        Self {
-            solved: SolvedRun::of(run),
-            of_identity,
-        }
+/// The place of each analysis of `run`, by what a view knows it as.
+fn known_places(run: &SimulationRun) -> HashMap<crate::product::AnalysisInstanceId, usize> {
+    let mut places = HashMap::with_capacity(run.analyses.len());
+    for (index, analysis) in run.analyses.iter().enumerate() {
+        let id = super::create_document::source_analysis_identity(run, analysis);
+        places.entry(id).or_insert(index);
     }
+    places
 }
 
-impl FindAnalysis for Tabled<'_> {
+impl FindAnalysis for Tabled {
     fn of_identity(
         &self,
         run: &SimulationRun,
         id: crate::product::AnalysisInstanceId,
     ) -> Option<usize> {
-        self.runs
-            .get(&run.dataset_id)?
-            .of_identity
-            .get(&id)
-            .copied()
+        self.known.get(&run.dataset_id)?.get(&id).copied()
     }
 
-    fn counterpart(
-        &self,
-        held: &SimulationRun,
-        index: usize,
-        run: &SimulationRun,
-    ) -> Option<usize> {
-        let (held, run) = (
-            self.runs.get(&held.dataset_id)?,
-            self.runs.get(&run.dataset_id)?,
-        );
-        held.solved.counterpart(index, &run.solved)
+    fn counterpart(&self, held: &SimulationRun, index: usize, _: &SimulationRun) -> Option<usize> {
+        self.answers.get(&held.dataset_id)?.get(index)?.ok()
     }
 
     fn in_place_of(&self, read: PaneDataBinding, _: &SimulationRun) -> Option<usize> {
