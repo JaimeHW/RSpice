@@ -15,6 +15,82 @@ fn checked(top: &SchematicDocument, views: &HashMap<String, SchematicDocument>) 
     run_check_with_hierarchy(top, &hierarchy, DrcConfig::default())
 }
 
+/// One conductor per bit of the bus, even for a reversed or renamed port.
+/// Leave off the second module to exercise a genuinely floating bus.
+fn rx_bus(second: Option<PortDirection>) -> SchematicDocument {
+    use crate::schematic::bus::{Bus, BusDeclaration};
+
+    let cell = |id, name: &str, pin: &str, direction| {
+        let mut binding = LibraryCellInstance::new("work", "amp", "verilog");
+        binding.bind_interface(&[PortSpec {
+            name: pin.to_owned(),
+            direction,
+        }]);
+        part(id, ComponentType::CellInstance, name).with_library_cell(binding)
+    };
+    let driver = cell(1, "X1", "rx[7:0]", PortDirection::Out);
+    let load = cell(2, "X2", "data[0:7]", second.unwrap_or(PortDirection::In));
+    let bus = Bus::segment(
+        500,
+        driver.terminal_positions()[0].1,
+        load.terminal_positions()[0].1,
+        Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+    )
+    .unwrap();
+    SchematicDocument {
+        components: if second.is_some() {
+            vec![driver, load]
+        } else {
+            vec![driver]
+        },
+        buses: vec![bus],
+        ..SchematicDocument::default()
+    }
+}
+
+#[test]
+fn vector_pins_are_checked_on_the_bus_bits_instead_of_phantom_scalar_nodes() {
+    let libraries = digital_amp_library();
+    let views = buffers([]);
+    let hierarchy = HierarchySource::from_workspace(&libraries, &views);
+    let check = |sheet: SchematicDocument| {
+        run_check_with_hierarchy(&sheet, &hierarchy, DrcConfig::default())
+    };
+    let pair = check(rx_bus(Some(PortDirection::In)));
+    assert!(
+        of_type(&pair, DrcViolationType::FloatingNode).is_empty(),
+        "{:?}",
+        pair.violations()
+    );
+    let drivers = check(rx_bus(Some(PortDirection::Out)));
+    assert_eq!(
+        of_type(&drivers, DrcViolationType::DuplicateBusMemberDriver).len(),
+        8,
+        "{:?}",
+        drivers.violations()
+    );
+
+    let mut single = rx_bus(None);
+    // One load on bit 3 binds only that lane. The others remain floating.
+    let load = labelled(vec![between(
+        3,
+        ComponentType::Resistor,
+        "R3",
+        "RX[3]",
+        "0",
+    )]);
+    single.components.extend(load.components);
+    single.net_labels.extend(load.net_labels);
+    let result = check(single);
+    let floating = of_type(&result, DrcViolationType::FloatingNode);
+    assert_eq!(floating.len(), 7, "{:?}", result.violations());
+    assert!(
+        floating
+            .iter()
+            .all(|finding| finding.message.contains("RX[") && !finding.message.contains("RX[3]"))
+    );
+}
+
 /// A MOSFET with each named terminal on the node beside it.
 fn mos(
     id: u64,

@@ -13,7 +13,7 @@ use std::collections::{HashMap, HashSet};
 use super::checker::component_identity;
 use super::input::ComponentInfo;
 use super::types::DrcLocation;
-use crate::connectivity::ExtractedConnectivity;
+use crate::connectivity::{ExtractedConnectivity, deck_bit_name};
 use crate::schematic::port::PortDirection;
 
 /// What the rules know about one electrical node.
@@ -112,40 +112,77 @@ pub(super) fn fold_nets(
         entry.numbered |= net.label.is_none();
     }
 
+    // A drawn vector pin has one geometric point, but no scalar terminal
+    // there in the deck. Resolve its bus members once per bus, including
+    // bits aliased through a tap, label or ground.
+    let vectors = &connectivity.vector_nets;
+    let conductors: Vec<Vec<String>> = vectors
+        .nets
+        .iter()
+        .map(|vector| {
+            if vector.terminals.is_empty() {
+                return Vec::new();
+            }
+            vector
+                .declaration
+                .members()
+                .into_iter()
+                .map(|member| {
+                    let bit = deck_bit_name(&vector.declaration.name, member.index);
+                    connectivity
+                        .net_named(&bit)
+                        .map_or(bit, crate::connectivity::Net::spice_name)
+                })
+                .collect()
+        })
+        .collect();
+
     for component in components {
         if super::stopped() {
             return nets;
         }
         let identity = component_identity(component);
         for pin in &component.pins {
-            let terminal = DrcLocation::Terminal {
-                component_id: component.id,
-                component_name: component.name.clone(),
-                pin_name: pin.name.clone(),
-                point: pin.point,
-            };
-            let entry = nets.entry(pin.net_name.clone()).or_default();
-            entry.is_ground |= crate::schematic::ground_names::is_ground_reference(&pin.net_name);
-            entry.connection_count += 1;
-            entry.terminals.push((component.id, pin.name.clone()));
-            if !pin.attached {
-                entry.unattached_count += 1;
-                if pin.optional {
-                    entry.optional_open_count += 1;
+            let bind = |entry: &mut NetInfo| {
+                let terminal = DrcLocation::Terminal {
+                    component_id: component.id,
+                    component_name: component.name.clone(),
+                    pin_name: pin.name.clone(),
+                    point: pin.point,
+                };
+                entry.connection_count += 1;
+                entry.terminals.push((component.id, pin.name.clone()));
+                if !pin.attached {
+                    entry.unattached_count += 1;
+                    if pin.optional {
+                        entry.optional_open_count += 1;
+                    }
                 }
+                entry.continues_outside |= component.is_interface_port || pin.on_global;
+                if component.is_ground_symbol {
+                    entry.ground_symbol_count += 1;
+                }
+                if pin.direction == Some(PortDirection::In) {
+                    entry.declared_inputs.push(terminal.clone());
+                }
+                if pin.drives() {
+                    entry.output_drivers.insert(identity.clone());
+                    entry.output_pins.push(terminal.clone());
+                }
+                entry.on_node.push(terminal);
+            };
+            if let Some(&index) = vectors.terminal_net.get(&(component.id, pin.point)) {
+                for name in &conductors[index] {
+                    if let Some(entry) = nets.get_mut(name) {
+                        bind(entry);
+                    }
+                }
+            } else {
+                let entry = nets.entry(pin.net_name.clone()).or_default();
+                entry.is_ground |=
+                    crate::schematic::ground_names::is_ground_reference(&pin.net_name);
+                bind(entry);
             }
-            entry.continues_outside |= component.is_interface_port || pin.on_global;
-            if component.is_ground_symbol {
-                entry.ground_symbol_count += 1;
-            }
-            if pin.direction == Some(PortDirection::In) {
-                entry.declared_inputs.push(terminal.clone());
-            }
-            if pin.drives() {
-                entry.output_drivers.insert(identity.clone());
-                entry.output_pins.push(terminal.clone());
-            }
-            entry.on_node.push(terminal);
         }
     }
 

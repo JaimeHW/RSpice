@@ -213,6 +213,9 @@ pub struct ExtractedConnectivity {
     /// Every name the drawing writes on a net, folded, to that net's
     /// identity: the names it does not carry as well as the one it does.
     net_of_name: HashMap<String, usize>,
+    /// Reuse the extraction's index for named bit lookups. A bus can have
+    /// thousands of members, each of which may have been merged or renamed.
+    vector_net_positions: FastMap<usize, usize>,
     /// Each global written on a net that carries another name, with that net.
     renamed_globals: Vec<(String, usize)>,
     /// The net each number the drawing keeps leads to, in its table's order.
@@ -236,6 +239,9 @@ impl ExtractedConnectivity {
     /// netlist gives it, or any other name written on it.
     pub fn net_named(&self, name: &str) -> Option<&Net> {
         let id = *self.net_of_name.get(&name_key(name))?;
+        if let Some(&position) = self.vector_net_positions.get(&id) {
+            return self.nets.get(position);
+        }
         self.nets.iter().find(|net| net.id == id)
     }
 
@@ -1208,12 +1214,7 @@ where
         // A vector terminal joins the vector net of the bus beneath it, which
         // no scalar net records: that bus meets it as a wire meets a scalar
         // terminal.
-        let on_buses: FastSet<Point> = self
-            .vector_nets
-            .nets
-            .iter()
-            .flat_map(|net| net.terminals.iter().copied())
-            .collect();
+        let on_buses = &self.vector_nets.terminal_net;
 
         let mut bound: Vec<(u64, String, Point, usize)> = Vec::new();
         let mut terminal_counts: FastMap<usize, usize> = FastMap::default();
@@ -1245,7 +1246,7 @@ where
                 attached: spans.get(&net).copied().unwrap_or_default() > 1
                     || terminal_counts.get(&net).copied().unwrap_or_default() > 1
                     || annotations.contains(&point)
-                    || on_buses.contains(&point),
+                    || on_buses.contains_key(&(component_id, point)),
             })
             .collect()
     }
@@ -1315,6 +1316,11 @@ where
             .collect();
 
         ExtractedConnectivity {
+            vector_net_positions: if self.vector_nets.nets.is_empty() {
+                FastMap::default()
+            } else {
+                net_positions
+            },
             nets: self.nets,
             point_to_net: self.point_to_net.into_iter().collect(),
             terminals,

@@ -1023,7 +1023,8 @@ impl DrcChecker {
                         id,
                         DrcViolationType::FloatingNode,
                         format!(
-                            "Node '{name}' has only {connections} connection{}",
+                            "Node '{}' has only {connections} connection{}",
+                            net.display_name,
                             if connections == 1 { "" } else { "s" }
                         ),
                         net.location(name),
@@ -1149,7 +1150,7 @@ impl DrcChecker {
                     DrcViolationType::ShortedOutputs,
                     format!(
                         "Net '{}' has {} declared output drivers: {}",
-                        net_name,
+                        net.display_name,
                         drivers.len(),
                         drivers.join(", ")
                     ),
