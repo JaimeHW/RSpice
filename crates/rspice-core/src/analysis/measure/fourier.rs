@@ -89,10 +89,17 @@ pub(super) fn xyce_total_harmonic_distortion(
     let scale = grid
         .iter()
         .fold(0.0_f64, |peak, value| peak.max(value.abs()));
-    let mut sine = vec![0.0; num_freq];
-    let mut cosine = vec![0.0; num_freq];
+    // A common power of two cancels in THD. Keep the running sums
+    // finite when many near-maximum samples add in phase.
+    let gain = crate::analysis::fourier::binary_unit(scale).recip();
+    let scale = scale * gain;
+    let mut bins = Vec::new();
+    bins.try_reserve_exact(num_freq)
+        .map_err(|_| "the Fourier spectrum is too large")?;
+    bins.resize(num_freq, (0.0, 0.0));
     for (i, value) in grid.into_iter().enumerate() {
-        for (harmonic, (sine, cosine)) in sine.iter_mut().zip(cosine.iter_mut()).enumerate() {
+        let value = value * gain;
+        for (harmonic, (sine, cosine)) in bins.iter_mut().enumerate() {
             let angle =
                 harmonic as Value * 2.0 * std::f64::consts::PI * i as Value / grid_size as Value;
             *sine += value * angle.sin();
@@ -100,8 +107,8 @@ pub(super) fn xyce_total_harmonic_distortion(
         }
     }
     let magnitude = |harmonic: usize| {
-        let sine = sine[harmonic] * 2.0 / grid_size as Value;
-        let cosine = cosine[harmonic] * 2.0 / grid_size as Value;
+        let sine = bins[harmonic].0 * 2.0 / grid_size as Value;
+        let cosine = bins[harmonic].1 * 2.0 / grid_size as Value;
         sine.hypot(cosine)
     };
     let fundamental = magnitude(1);
@@ -129,6 +136,27 @@ mod tests {
         let times = [0.0, 0.25, 0.5, 0.5, 0.75, 1.0];
         assert_eq!(thd(&times, &[0.0, 1.0, 0.0, 0.0, -1.0, 0.0]), Ok(expected));
         assert!(thd(&times, &[0.0, 1.0, 0.0, 2.0, -1.0, 0.0]).is_err());
+    }
+
+    #[test]
+    fn spline_and_harmonic_ratio_survive_changes_in_time_and_level_units() {
+        for period in [1e-160, 1.0, 1e160] {
+            let time: Vec<_> = (0..=256).map(|i| period * (i as Value / 256.)).collect();
+            for level in [1e-305, 1.0, 1e307] {
+                let values: Vec<_> = (0..=256)
+                    .map(|i| {
+                        let angle = std::f64::consts::TAU * i as Value / 256.;
+                        level * (angle.sin() + 0.1 * (3. * angle).sin())
+                    })
+                    .collect();
+                let thd =
+                    xyce_total_harmonic_distortion(&time, &values, 1. / period, 10, 200).unwrap();
+                assert!(
+                    (thd - 10.).abs() < 1e-4,
+                    "period={period:e} level={level:e} THD={thd}"
+                );
+            }
+        }
     }
 
     #[test]

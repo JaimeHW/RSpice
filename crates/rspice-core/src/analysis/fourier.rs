@@ -1527,6 +1527,12 @@ fn uniform_grid(
     Ok((grid_time, grid_values))
 }
 
+/// A power of two with finite normal reciprocal for scaling the
+/// spline and DFT. Ordinary waveforms retain their original rounding.
+pub(super) fn binary_unit(peak: Value) -> Value {
+    libm::scalbn(1.0, libm::ilogb(peak).clamp(-1022, 1022))
+}
+
 /// Xyce's Fourier resampling (N_IO_FourierMgr.C interpolateData_, and the
 /// `FOUR` measure's N_IO_MeasureFourier.C:244-308): a natural cubic spline
 /// through `time`/`values`, whose first sample is the last one at or before
@@ -1541,36 +1547,44 @@ pub(crate) fn natural_spline_grid(
     grid_size: usize,
 ) -> Option<Vec<Value>> {
     let n = time.len();
-    if n < 3 || values.len() != n {
+    if n < 3 || values.len() != n || start < time[0] || step <= 0.0 || !step.is_finite() {
         return None;
     }
-    // The natural spline's second derivatives z.
-    let h = time
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .collect::<Vec<_>>();
-    let b = (0..n - 1)
-        .map(|i| (6.0 / h[i]) * (values[i + 1] - values[i]))
-        .collect::<Vec<_>>();
-    let mut u = vec![0.0; n - 1];
-    let mut v = vec![0.0; n - 1];
-    u[1] = 2.0 * (h[0] + h[1]);
-    v[1] = b[1] - b[0];
-    for i in 2..n - 1 {
-        u[i] = 2.0 * (h[i] + h[i - 1]) - h[i - 1] * h[i - 1] / u[i - 1];
-        v[i] = b[i] - b[i - 1] - h[i - 1] * v[i - 1] / u[i - 1];
-    }
-    let mut z = vec![0.0; n];
-    for i in (1..n - 1).rev() {
-        z[i] = (v[i] - h[i] * z[i + 1]) / u[i];
-    }
+    // Use binary units close to one grid interval and one peak.
+    // A finite waveform can otherwise overflow a divided difference
+    // or underflow the cubic coefficient long before evaluation.
+    let clock = binary_unit(step).recip();
+    let unit = binary_unit(values.iter().fold(0.0_f64, |m, v| m.max(v.abs())));
+    let gain = unit.recip();
+    let width = |i: usize| (time[i + 1] - time[i]) * clock;
+    let sample = |i: usize| values[i] * gain;
 
-    let mut grid = Vec::with_capacity(grid_size);
-    // Successive grid points never move backwards. Locate the knots in
-    // one forward walk even when a period has millions of accepted rows.
-    if start < time[0] || step < 0.0 {
-        return None;
+    // Eliminate the tridiagonal system in one walk. Only the pivots
+    // and transformed RHS are needed for back substitution. Reuse
+    // the latter for the natural spline's second derivatives.
+    let mut pivots = vec![0.0; n - 1];
+    let mut z = vec![0.0; n];
+    let mut h = width(0);
+    let mut b = (6.0 / h) * (sample(1) - sample(0));
+    for i in 1..n - 1 {
+        let next_h = width(i);
+        let next_b = (6.0 / next_h) * (sample(i + 1) - sample(i));
+        pivots[i] = 2.0 * (h + next_h);
+        z[i] = next_b - b;
+        if i > 1 {
+            pivots[i] -= h * h / pivots[i - 1];
+            z[i] -= h * z[i - 1] / pivots[i - 1];
+        }
+        h = next_h;
+        b = next_b;
     }
+    for i in (1..n - 1).rev() {
+        z[i] = (z[i] - width(i) * z[i + 1]) / pivots[i];
+    }
+    let mut grid = Vec::new();
+    grid.try_reserve_exact(grid_size).ok()?;
+    // Successive grid points never move backwards. Locate the knots
+    // in one forward walk even with millions of accepted rows.
     let mut j = 0;
     for i in 0..grid_size {
         // The nth ordinate and its DFT phase must describe the same
@@ -1582,12 +1596,12 @@ pub(crate) fn natural_spline_grid(
         grid.push(if j == n - 1 {
             values[j]
         } else {
-            let a = (z[j + 1] - z[j]) / (6.0 * h[j]);
+            let h = width(j);
+            let a = (z[j + 1] - z[j]) / (6.0 * h);
             let b = z[j] / 2.0;
-            let c =
-                -(h[j] / 6.0) * z[j + 1] - (h[j] / 3.0) * z[j] + (values[j + 1] - values[j]) / h[j];
-            let offset = elapsed - (time[j] - start);
-            values[j] + offset * (c + offset * (b + offset * a))
+            let c = -(h / 6.0) * z[j + 1] - (h / 3.0) * z[j] + (sample(j + 1) - sample(j)) / h;
+            let offset = (elapsed - (time[j] - start)) * clock;
+            (sample(j) + offset * (c + offset * (b + offset * a))) * unit
         });
     }
     Some(grid)
