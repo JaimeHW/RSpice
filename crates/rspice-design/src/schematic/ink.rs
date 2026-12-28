@@ -664,13 +664,16 @@ pub(super) fn wire_ink(points: &[Point]) -> Vec<Ink> {
         .collect()
 }
 
-/// The ink of a bus: its two strands, and the signals it declares beside its
-/// last point.
+/// Reserve the full bus band and the declaration alongside its route.
 pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
-    let half = (BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD) / 2.0;
+    let half = BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD / 2.0;
     let mut ink = Vec::new();
     for run in bus.points.windows(2) {
         let (start, end) = (world(run[0]), world(run[1]));
+        if start.x == end.x || start.y == end.y {
+            ink.push(Ink::Area(joined(square(start, half), square(end, half))));
+            continue;
+        }
         let length = (end.x - start.x).hypot(end.y - start.y);
         if length > 0.0 {
             // Across the run, out to a strand's far edge.
@@ -678,7 +681,7 @@ pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
                 (start.y - end.y) / length * half,
                 (end.x - start.x) / length * half,
             );
-            ink.extend([-1.0, 1.0].map(|side| {
+            ink.extend([-1.0, 0.0, 1.0].map(|side| {
                 let strand = |at: LayoutPoint| {
                     LayoutPoint::new(at.x + across.0 * side, at.y + across.1 * side)
                 };
@@ -687,7 +690,7 @@ pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
         }
     }
     if let (Some(placed), Some(declared)) = (bus_declaration_placement(bus), &bus.declaration) {
-        ink.push(Ink::Area(text_box(
+        ink.push(Ink::Letters(text_box(
             placed,
             &declared.to_string(),
             SMALL_TEXT_WORLD,

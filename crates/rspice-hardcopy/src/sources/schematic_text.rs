@@ -181,7 +181,7 @@ pub fn instance_texts(
     texts
 }
 
-/// A bus's declaration beside its last point, as the canvas letters it, so
+/// A bus's declaration alongside its route, as the canvas letters it, so
 /// the page says which signals the bus carries.
 pub fn bus_declaration_text(bus: &Bus) -> Option<SchematicText> {
     Some(SchematicText {

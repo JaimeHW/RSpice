@@ -32,7 +32,7 @@ pub const INSTANCE_VALUE_WORLD: f32 = 9.0;
 /// references.
 pub const SMALL_TEXT_WORLD: f32 = 9.0;
 
-/// A bus declaration's bottom-left corner, from the bus's last point.
+/// A bus declaration's clearance from the centreline, across or above it.
 pub const BUS_DECLARATION_OFFSET: LayoutPoint = LayoutPoint::new(8.0, -8.0);
 /// A tap slice's bottom-left corner, from the tap's connection point.
 pub const TAP_SLICE_OFFSET: LayoutPoint = LayoutPoint::new(5.0, -7.0);
@@ -230,6 +230,30 @@ pub fn instance_label_layout(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bus_name_clears_both_ends_in_either_drawing_direction() {
+        use super::super::bus::BusDeclaration;
+        let mut bus = Bus::new(
+            1,
+            vec![Point::new(0, 0), Point::new(120, 0), Point::new(120, 10)],
+            Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+        )
+        .unwrap();
+        let placed = bus_declaration_placement(&bus).unwrap();
+        let name = text_box(placed, "RX[7:0]", SMALL_TEXT_WORLD);
+        assert!(name.min.x > 0.0 && name.max.x < 120.0 && name.max.y < -4.0);
+        assert_eq!(placed.anchor.x, 60.0);
+        bus.points.reverse();
+        assert_eq!(bus_declaration_placement(&bus), Some(placed));
+        bus.points = vec![Point::new(0, 0), Point::new(0, 120)];
+        let name = text_box(
+            bus_declaration_placement(&bus).unwrap(),
+            "RX[7:0]",
+            SMALL_TEXT_WORLD,
+        );
+        assert!(name.min.x > 4.0 && name.min.y > 0.0 && name.max.y < 120.0);
+    }
 
     /// A connector whose name reads left of its point stands its tab at the
     /// far end of the name, clear of the point and the pin or wire there,
@@ -447,19 +471,48 @@ pub fn text_box(placed: PlacedText, text: &str, size: f32) -> LayoutRect {
     }
 }
 
-/// Where a bus's declaration (`DATA[7:0]`) stands: its bottom-left corner
-/// off the bus's last point. A bus with no declaration letters nothing.
+/// Keep the name between endpoints, which often stand on symbol pins.
+/// Choose a long straight run, breaking ties by geometry so drawing the
+/// route in reverse leaves its name in the same place.
 pub fn bus_declaration_placement(bus: &Bus) -> Option<PlacedText> {
     bus.declaration.as_ref()?;
-    let end = bus.points.last()?;
-    Some(PlacedText::new(
-        LayoutPoint::new(
-            end.x as f32 + BUS_DECLARATION_OFFSET.x,
-            end.y as f32 + BUS_DECLARATION_OFFSET.y,
-        ),
-        TextEdge::Start,
-        TextEdge::End,
-    ))
+    let run = bus.points.windows(2).max_by_key(|pair| {
+        let (a, b) = (pair[0], pair[1]);
+        let (dx, dy) = (a.x.abs_diff(b.x), a.y.abs_diff(b.y));
+        (
+            dx == 0 || dy == 0,
+            dx.max(dy),
+            dx,
+            a.x.min(b.x),
+            a.y.min(b.y),
+        )
+    })?;
+    let (a, b) = (run[0], run[1]);
+    let x = (a.x as f32 + b.x as f32) * 0.5;
+    let y = (a.y as f32 + b.y as f32) * 0.5;
+    let gap = BUS_DECLARATION_OFFSET;
+    Some(if a.y == b.y {
+        PlacedText::new(
+            LayoutPoint::new(x, y + gap.y),
+            TextEdge::Center,
+            TextEdge::End,
+        )
+    } else if a.x == b.x {
+        PlacedText::new(
+            LayoutPoint::new(x + gap.x, y),
+            TextEdge::Start,
+            TextEdge::Center,
+        )
+    } else {
+        // Stay on the high side of a diagonal, away from its high end.
+        let rises = (a.x < b.x) != (a.y < b.y);
+        let (dx, edge) = if rises {
+            (-gap.x, TextEdge::End)
+        } else {
+            (gap.x, TextEdge::Start)
+        };
+        PlacedText::new(LayoutPoint::new(x + dx, y + gap.y), edge, TextEdge::End)
+    })
 }
 
 /// Where a tap's bit slice (`DATA[3]`) stands: its bottom-left corner off

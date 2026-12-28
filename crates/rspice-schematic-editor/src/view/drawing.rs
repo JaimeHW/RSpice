@@ -34,19 +34,11 @@ use super::symbol_context::SchematicSymbolContext;
 use super::viewport::Viewport;
 
 pub(crate) const PROBE_RADIUS: f32 = 9.0;
-/// Where a bus declaration and a tap slice stand, in world units, from the
-/// shared layout the SVG and the printed page read too.
-pub(crate) const BUS_DECLARATION_OFFSET_WU: Vec2 = layout_vec(label_layout::BUS_DECLARATION_OFFSET);
-pub(crate) const TAP_SLICE_OFFSET_WU: Vec2 = layout_vec(label_layout::TAP_SLICE_OFFSET);
 pub(crate) const SMALL_TEXT_WORLD: f32 = label_layout::SMALL_TEXT_WORLD;
 /// Mono advance per glyph at [`SMALL_TEXT_WORLD`], for a greeked bar.
 const SMALL_TEXT_GLYPH_WORLD: f32 = 6.7 * SMALL_TEXT_WORLD / 11.0;
 pub(crate) const INSTANCE_NAME_WORLD: f32 = label_layout::INSTANCE_NAME_WORLD;
 pub(crate) const INSTANCE_VALUE_WORLD: f32 = label_layout::INSTANCE_VALUE_WORLD;
-
-const fn layout_vec(point: LayoutPoint) -> Vec2 {
-    Vec2::new(point.x, point.y)
-}
 
 pub(crate) const fn layout_pos(point: LayoutPoint) -> Pos2 {
     Pos2::new(point.x, point.y)
@@ -434,12 +426,14 @@ pub fn draw_bus(
         }
     }
 
-    if let (Some(declaration), Some(anchor)) = (&bus.declaration, bus.points.last()) {
+    if let (Some(declaration), Some(placed)) = (
+        &bus.declaration,
+        label_layout::bus_declaration_placement(bus),
+    ) {
         draw_small_electrical_text(
             painter,
             viewport,
-            *anchor,
-            BUS_DECLARATION_OFFSET_WU,
+            placed,
             &declaration.to_string(),
             // Text never takes the selection colour.
             palette.net_label,
@@ -447,24 +441,24 @@ pub fn draw_bus(
     }
 }
 
-/// A bus declaration or tap slice: 9-wu mono text whose bottom-left corner
-/// sits `offset_world` from `anchor`. Below the legibility floor it greeks
+/// A bus declaration or tap slice at its print anchor. Below the legibility floor it greeks
 /// into a bar in the same place, so the reader still sees a name there.
 fn draw_small_electrical_text(
     painter: &Painter,
     viewport: &Viewport,
-    anchor: Point,
-    offset_world: Vec2,
+    placed: label_layout::PlacedText,
     text: &str,
     color: egui::Color32,
 ) {
     let ppp = painter.pixels_per_point();
-    let corner = viewport.schematic_to_screen(anchor) + offset_world * viewport.zoom;
+    let anchor = viewport.schematic_to_screen(Point::origin())
+        + layout_pos(placed.anchor).to_vec2() * viewport.zoom;
+    let align = text_align(placed.horizontal, placed.vertical);
     match lod::text_lod(SMALL_TEXT_WORLD, viewport.zoom, ppp, TextClass::Electrical) {
         TextLod::Draw(size) => {
             painter.text(
-                corner,
-                egui::Align2::LEFT_BOTTOM,
+                anchor,
+                align,
                 text,
                 rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Medium),
                 color,
@@ -478,12 +472,9 @@ fn draw_small_electrical_text(
                 viewport.zoom,
                 ppp,
             );
-            let middle = corner.y - line_height * 0.5;
+            let line = align.anchor_size(anchor, Vec2::new(width, line_height));
             painter.rect_filled(
-                Rect::from_min_size(
-                    Pos2::new(corner.x, middle - bar.height_pt * 0.5),
-                    Vec2::new(width, bar.height_pt),
-                ),
+                Rect::from_center_size(line.center(), Vec2::new(width, bar.height_pt)),
                 0.0,
                 color.gamma_multiply(lod::GREEK_ALPHA),
             );
@@ -521,8 +512,7 @@ pub fn draw_bus_tap(
     draw_small_electrical_text(
         painter,
         viewport,
-        tap.connection_point,
-        TAP_SLICE_OFFSET_WU,
+        label_layout::tap_slice_placement(tap),
         &tap.slice.to_string(),
         palette.net_label,
     );

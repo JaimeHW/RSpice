@@ -1292,10 +1292,12 @@ fn a_printed_bus_reads_as_the_canvas_draws_it() {
     let strand = |y: f64| vec![compiled.at(120.0, y), compiled.at(400.0, y)];
     assert_eq!(strands, [strand(156.0), strand(160.0), strand(164.0)]);
 
-    // The declaration stands 8 wu right of and 8 wu above the bus's end,
-    // its bottom-left corner there: a 9-wu line box up, Plex's ascent down.
-    let (x, y) = compiled.at(408.0, 152.0 - 11.7 + 9.225);
-    assert_eq!(compiled.text("DATA[7:0]"), (x, y, TextAnchor::Start, 2_250));
+    // Centred 8 wu above the bus, clear of the terminals at either end.
+    let (x, y) = compiled.at(260.0, 152.0 - 11.7 + 9.225);
+    assert_eq!(
+        compiled.text("DATA[7:0]"),
+        (x, y, TextAnchor::Middle, 2_250)
+    );
 
     // Each tap takes the canvas's route at 2 wu, breakout and all, and
     // letters its bit 5 wu right of and 7 wu above its connection point.
