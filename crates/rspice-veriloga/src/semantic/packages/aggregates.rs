@@ -128,12 +128,6 @@ impl SvTypes {
             let SvTypeSpec::Integral(data) = &field.ty else {
                 unreachable!()
             };
-            if !data.inner.is_empty() {
-                return Err(error(
-                    "a packed field requires a flat element type".into(),
-                    field.span,
-                ));
-            }
             bits &= data.integral.is_two_state();
         }
         ty.integral = if bits {
@@ -251,16 +245,24 @@ impl Shapes {
             union = data.union;
             let mut width = 0u32;
             for field in data.fields.iter().rev() {
-                let SvTypeSpec::Integral(inner) = &field.ty else {
+                let SvTypeSpec::Integral(field_type) = &field.ty else {
                     return Err(error("unresolved packed field type".into(), field.span));
                 };
-                if inner.record.is_some() {
+                // Both package imports and locally bound fields reach this
+                // layout. Never size a multidimensional field by its first axis.
+                if !field_type.inner.is_empty() {
+                    return Err(error(
+                        "a packed field requires a flat element type".into(),
+                        field.span,
+                    ));
+                }
+                if field_type.record.is_some() {
                     return Err(error(
                         "a packed field cannot contain an unpacked record".into(),
                         field.span,
                     ));
                 }
-                let mut inner = (**inner).clone();
+                let mut inner = (**field_type).clone();
                 // The space is not a source identifier character. A field
                 // cast uses the exact same conversion as a named type cast.
                 let name: SmolStr = format!("{key} {}", field.name).into();

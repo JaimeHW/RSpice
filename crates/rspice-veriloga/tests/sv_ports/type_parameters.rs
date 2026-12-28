@@ -309,3 +309,16 @@ fn generated_packed_typedefs_keep_their_specialized_shapes() {
         assert_eq!(initial(&plan, &format!("b.g[{i}].depth")), "00000010");
     }
 }
+
+#[test]
+fn imported_fields_cannot_drop_inner_packed_dimensions() {
+    let src = "package p;
+        typedef logic [1:0][3:0] lanes;
+        typedef struct packed {lanes data;logic valid;} word_t;
+    endpackage
+    module top; p::word_t q; endmodule";
+    let error = compile(src).unwrap_err().to_string();
+    assert!(error.contains("flat element type"), "{error}");
+    let flat = compile(&src.replace("[1:0][3:0]", "[7:0]")).unwrap();
+    assert_eq!(signal(&flat, "q").width, 9);
+}
