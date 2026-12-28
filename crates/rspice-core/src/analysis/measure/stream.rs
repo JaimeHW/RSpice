@@ -1733,22 +1733,19 @@ impl Measure {
                 // ends at the window's last sample.
                 let period_start = axis
                     .fourier_end(window)
-                    .filter(|_| at > 0.0)
-                    .map(|end| (at * end - 1.0) / at);
+                    .and_then(|end| super::fourier::last_period_start(at, end));
                 match period_start {
-                    Some(start) if start.abs() < Value::EPSILON || start > 0.0 => {
-                        Self::Fourier(FourierState {
-                            signal,
-                            at,
-                            num_freq,
-                            grid_size,
-                            window,
-                            period_start: (start.abs() >= Value::EPSILON).then_some(start),
-                            time: Vec::new(),
-                            values: Vec::new(),
-                        })
-                    }
-                    _ => Self::Done(MeasureResult::failed(
+                    Some(start) => Self::Fourier(FourierState {
+                        signal,
+                        at,
+                        num_freq,
+                        grid_size,
+                        window,
+                        period_start: (start > 0.0).then_some(start),
+                        time: Vec::new(),
+                        values: Vec::new(),
+                    }),
+                    None => Self::Done(MeasureResult::failed(
                         name,
                         "the window holds less than one period of AT",
                     )),

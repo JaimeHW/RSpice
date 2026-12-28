@@ -9,6 +9,22 @@
 use crate::Value;
 use crate::analysis::fourier::resolved_fundamental;
 
+/// First instant of the final complete cycle. A rounding allowance on
+/// the period scales with the clock. An absolute tolerance in seconds
+/// can accept a fraction of a cycle at high frequency.
+pub(super) fn last_period_start(at: Value, end: Value) -> Option<Value> {
+    let period = at.recip();
+    if !(period > 0.0 && period.is_finite() && end.is_finite()) {
+        return None;
+    }
+    let start = end - period;
+    if start.abs() <= 4.0 * Value::EPSILON * period {
+        Some(0.0)
+    } else {
+        (start > 0.0 && start < end).then_some(start)
+    }
+}
+
 /// The total harmonic distortion, in percent, of the last period `1/at` of
 /// `time`/`values` (the window's accepted steps), as Xyce's `FOUR` measure
 /// reports it: harmonics 2 to `num_freq - 1` over the fundamental. An error
@@ -23,24 +39,15 @@ pub(super) fn xyce_total_harmonic_distortion(
     grid_size: usize,
 ) -> Result<Value, &'static str> {
     const SHORT_WINDOW: &str = "the window holds less than one period of AT";
-    // Without a fundamental there is no period to read.
-    if at <= 0.0 {
-        return Err(SHORT_WINDOW);
-    }
     let end_time = *time.last().ok_or(SHORT_WINDOW)?;
-    let period = 1.0 / at;
-    // getLastPeriod_: the period that ends at the last step opens on the last
-    // step at or before its start.
-    let mut last_period_start = (at * end_time - 1.0) / at;
-    let start = if last_period_start.abs() < Value::EPSILON {
-        last_period_start = 0.0;
+    let period = at.recip();
+    let last_period_start = last_period_start(at, end_time).ok_or(SHORT_WINDOW)?;
+    let start = if last_period_start == 0.0 {
         0
-    } else if last_period_start > 0.0 {
-        time.iter()
-            .rposition(|time| *time <= last_period_start)
-            .ok_or(SHORT_WINDOW)?
     } else {
-        return Err(SHORT_WINDOW);
+        time.partition_point(|&time| time <= last_period_start)
+            .checked_sub(1)
+            .ok_or(SHORT_WINDOW)?
     };
     let time = &time[start..];
     let values = &values[start..];

@@ -170,6 +170,24 @@ fn streamed(netlist: &Netlist, run: &TransientResult, chunk: usize) -> Option<Ve
 }
 
 #[test]
+fn fourier_window_is_measured_in_periods_even_below_a_femtosecond() {
+    let netlist = deck(&format!(
+        "{XYCE}\n.meas tran full FOUR V(out) AT=1e16\n.meas tran half FOUR V(out) AT=5e15"
+    ));
+    let mut run = run(257);
+    for i in 0..=256 {
+        let fraction = i as Value / 256.;
+        run.time[i] = fraction * 1e-16;
+        let angle = std::f64::consts::TAU * fraction;
+        run.voltages[0][i] = angle.sin() + 0.1 * (3. * angle).sin();
+    }
+    let batch = evaluate_tran_measurements_with_abort(&netlist, &run, &NoAbort).unwrap();
+    assert_same(&streamed(&netlist, &run, 17).unwrap(), &batch);
+    assert!((batch[0].value.unwrap() - 10.).abs() < 1e-4, "{batch:?}");
+    assert!(batch[1].error.is_some(), "{batch:?}");
+}
+
+#[test]
 fn extreme_levels_survive_streaming_and_real_event_averages() {
     use crate::analysis::transient::{RealTrace, RealTracePoint};
     let analog = deck(".meas tran a AVG V(out)\n.meas tran r RMS V(out)");
