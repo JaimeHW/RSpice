@@ -745,6 +745,116 @@ fn a_recompile_and_the_instances_it_updates_are_one_undo_step() {
     assert_eq!(drawn_pins(&user, x1).len(), 5);
 }
 
+/// The starter, compilation, bus and scalar connections, export and project
+/// reader all have to agree on the same ports at the same coordinates.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_compiled_bus_and_its_placed_symbols_survive_reload_and_guard_port_removal() {
+    use rspice_app_code::workbench::app::dialogs::library::new_veriloga_device::open_new_veriloga_device_form_in;
+    use rspice_app_services::workbench::lifecycle::project_lifecycle::{
+        DestinationAuthority, SaveScope, save_native,
+    };
+    use rspice_app_state::state::{
+        BusDeclaration, VerilogAInterfaceOutcome, library_cell_placement_candidates,
+    };
+
+    let (mut user, top) = flow::new_project();
+    let mut place = |name: &str, source: &str, x| {
+        let state = &mut user.app.state;
+        open_new_veriloga_device_form_in(&state.model, &mut state.code.new_veriloga_device);
+        let form = &mut state.code.new_veriloga_device;
+        form.library.clone_from(&top.library);
+        form.name = name.to_owned();
+        form.ports.clear();
+        let view = user
+            .app
+            .commit_new_veriloga_device()
+            .expect("empty starter");
+        recompile(&mut user, &view, source);
+        user.app.state.open_workspace_view(top.clone());
+        user.settle();
+        let model = &mut user.app.state.model;
+        let candidate = library_cell_placement_candidates(&model.library_manager, &model.workspace)
+            .into_iter()
+            .find(|candidate| candidate.cell == name && candidate.ready)
+            .expect("compiled device is on the shelf");
+        let id = model
+            .schematic
+            .add_library_cell_component(Point::new(x, 200), candidate.binding);
+        (view, id)
+    };
+    let (source, driver) = place(
+        "receiver",
+        "module receiver(output reg [7:0] rx, output reg valid, output reg bad);
+        initial begin rx = 8'h5a; valid = 1; bad = 0; end
+        endmodule\n",
+        200,
+    );
+    let (_, checker) = place("scoreboard", "module scoreboard(input [7:0] rx, input valid, input bad, output reg pass, output reg fail);
+        always @(*) begin pass = valid && !bad && (rx == 8'h5a); fail = bad; end
+        endmodule\n", 480);
+    let pins = |user: &User| [driver, checker].map(|id| drawn_pins(user, id));
+    let before = pins(&user);
+    let link = |name| before.each_ref().map(|pins| pin(pins, name).1);
+    let [from, to] = link("rx[7:0]");
+    let schematic = &mut user.app.state.model.schematic;
+    schematic
+        .add_bus(
+            vec![from, to],
+            Some(BusDeclaration::parse("rx[7:0]").expect("bus name")),
+        )
+        .expect("bus");
+    for name in ["valid", "bad"] {
+        let [from, to] = link(name);
+        assert_eq!(from.y, to.y, "the pin rows line up");
+        schematic.add_wire(vec![from, to]).expect("scalar wire");
+    }
+    for name in ["pass", "fail"] {
+        schematic.add_net_label(pin(&before[1], name).1, name.to_owned());
+    }
+    user.settle();
+    let cards = |user: &User| ["X1", "X2"].map(|name| deck_line(user, name).expect("export"));
+    let deck = cards(&user);
+    for line in &deck {
+        assert!(
+            line.to_ascii_lowercase()
+                .contains("rx#7 rx#6 rx#5 rx#4 rx#3 rx#2 rx#1 rx#0"),
+            "{line}"
+        );
+    }
+    let path = std::env::temp_dir().join(format!("rspice-bus-{}.rspiceproj", uuid::Uuid::new_v4()));
+    save_native(
+        &mut user.app.state,
+        SaveScope::AllDocuments,
+        &path,
+        DestinationAuthority::UserSelected,
+    )
+    .expect("save");
+    drop(user);
+    let mut reopened = User::new(RSpiceApp::test_instance());
+    assert!(reopened.app.state.load_project_from_path(&path));
+    reopened.app.state.open_workspace_view(top);
+    reopened.settle();
+    assert_eq!(pins(&reopened), before);
+    assert_eq!(cards(&reopened), deck);
+    recompile(
+        &mut reopened,
+        &source,
+        "module receiver(output reg valid, output reg bad);
+        initial begin valid = 1; bad = 0; end
+        endmodule\n",
+    );
+    assert_eq!(
+        interface_outcome(&reopened),
+        VerilogAInterfaceOutcome::Held {
+            removed: vec!["rx[7:0]".to_owned()],
+            instances: 1,
+        }
+    );
+    drop(reopened);
+    let _ = std::fs::remove_file(path);
+}
+
 /// A recompile that drops a port a wire holds on a placed instance changes
 /// nothing about the ports: the cell keeps them, the instance keeps its pin
 /// and its wire, the strip says why with Update symbol and instances beside

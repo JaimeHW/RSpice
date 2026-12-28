@@ -46,7 +46,6 @@ use rspice_design::library::metadata::{
 };
 use rspice_design::schematic::owned::Schematic;
 use rspice_design::symbol::SymbolDocument;
-use rspice_design::symbol::edit::resolve_symbol_instance_wiring;
 use rspice_design::symbol::generated::{
     GENERATED_PORTS_KEY, GENERATED_SYMBOL_VIEW, encode_ports, generated_interface_document,
     is_generated_symbol, store_generated_interface_symbol,
@@ -148,8 +147,8 @@ pub struct InstanceRule<'a> {
     /// A placement fixes the terminal geometry even when its only connection
     /// is a label, bus or another pin with no wire segment between them.
     pub placed: bool,
-    /// The pins a wire holds on placed instances, drawn as the symbol given.
-    pub wired: &'a dyn Fn(&SymbolDocument) -> WiredPins,
+    /// The pins attached to a net on placed instances before publication.
+    pub wired: &'a dyn Fn() -> WiredPins,
     /// Take a wired pin off the symbol and the instances anyway: Update
     /// symbol and instances. Without it a compile that would leaves the
     /// cell's ports and symbol as they were.
@@ -160,7 +159,7 @@ impl InstanceRule<'_> {
     /// A cell nothing places yet.
     pub const UNPLACED: InstanceRule<'static> = InstanceRule {
         placed: false,
-        wired: &|_| WiredPins::new(),
+        wired: &WiredPins::new,
         release_wired: false,
     };
 }
@@ -589,7 +588,7 @@ fn kept_generated_symbol(
         .map(|pin| pin.name.clone())
         .collect::<Vec<_>>();
     if instances.placed && !removed.is_empty() && !instances.release_wired {
-        let wired = (instances.wired)(&drawn);
+        let wired = (instances.wired)();
         let held = (removed.iter())
             .filter(|name| wired.contains_key(&name.to_ascii_lowercase()))
             .cloned()
@@ -648,7 +647,7 @@ impl Model {
             wrote,
             redraws,
         } = {
-            let wired = |drawn: &SymbolDocument| self.wired_pins(&symbol, drawn);
+            let wired = || self.wired_pins(&symbol);
             apply_compiled_interface(
                 &mut candidate,
                 &self.workspace.content.schematic_buffers,
@@ -721,30 +720,45 @@ impl Model {
         outcome
     }
 
-    /// The pins of `symbol`'s cell, drawn as `drawn`, that a wire holds on a
-    /// placed instance in any drawing, with the instances holding each.
-    fn wired_pins(&self, symbol: &CellViewRef, drawn: &SymbolDocument) -> WiredPins {
-        let catalogs = &self.workspace.content.design_management;
+    /// Only a port removal needs connectivity. Extract once per affected sheet
+    /// against the existing library, before the candidate replaces it. A label,
+    /// a bus, or a neighbouring terminal can hold a pin without a wire vertex.
+    fn wired_pins(&self, symbol: &CellViewRef) -> WiredPins {
+        use crate::state::SheetDocuments;
+
         let mut wired = WiredPins::new();
-        for drawing in self.drawings() {
-            let key = drawing.cell_view.key();
-            let catalog = catalogs.sheet_catalog(&key);
-            let sheet_of = |id: u64| {
-                catalog.and_then(|catalog| {
-                    catalog
-                        .sheet_for_object(id)
-                        .or_else(|| catalog.active_sheet_id())
-                })
+        let placements = self.cell_instances(&symbol.library, &symbol.cell, None);
+        for group in placements.chunk_by(|a, b| a.schematic == b.schematic) {
+            let Some(drawing) = self.drawing(&group[0].schematic) else {
+                continue;
             };
-            let ends =
-                resolve_symbol_instance_wiring(drawing.document, symbol, drawn, |part, wire| {
-                    sheet_of(part) == sheet_of(wire)
-                });
-            for end in ends.ends() {
-                wired
-                    .entry(end.terminal.to_ascii_lowercase())
-                    .or_default()
-                    .insert((key.clone(), end.component_id));
+            let key = drawing.cell_view.key();
+            let sheets = self.sheet_membership(&key);
+            let parts = group
+                .iter()
+                .map(|placement| placement.component_id)
+                .collect::<BTreeSet<_>>();
+            let affected = parts
+                .iter()
+                .map(|&id| (sheets.sheet(id), id))
+                .collect::<BTreeMap<_, _>>();
+            let documents = SheetDocuments::of(drawing.document, sheets);
+            for part in affected.into_values() {
+                let document = documents.with_part(part);
+                let symbols = self.symbol_context_of(document);
+                let nets = rspice_design::connectivity::extract(
+                    document,
+                    |binding| symbols.resolved_binding_symbol(binding).cloned(),
+                    |_| None,
+                );
+                for terminal in nets.terminals {
+                    if terminal.attached && parts.contains(&terminal.component_id) {
+                        wired
+                            .entry(terminal.pin.to_ascii_lowercase())
+                            .or_default()
+                            .insert((key.clone(), terminal.component_id));
+                    }
+                }
             }
         }
         wired
