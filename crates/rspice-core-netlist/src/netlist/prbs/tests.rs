@@ -312,6 +312,41 @@ fn prbs_advanced_by_large_bit_counts_keeps_adjacent_clocks_distinct() {
 }
 
 #[test]
+fn prbs_collapsed_corners_do_not_visit_every_logical_bit() {
+    let at = 2.0_f64.powi(140);
+    let make = |delay, rise, fall| {
+        Prbs::new(
+            [0.0, 1.0],
+            timing(delay, 1.0, rise, fall),
+            &[2, 5],
+            3,
+            Jitter::default(),
+        )
+        .unwrap()
+    };
+    // Every representable bit index lands on the same start and end clock.
+    let collapsed = make(at, 0.25, 0.125);
+    let clocks = collapsed.edges_between(at, at).take(4).collect::<Vec<_>>();
+    assert!(!clocks.is_empty() && clocks.len() <= 3);
+    assert!(clocks.iter().all(|&clock| clock == at));
+    assert_eq!(
+        collapsed.value_and_slope(at, false),
+        (collapsed.level(collapsed.bit(u64::MAX)), 0.0)
+    );
+    // A collapsed end window can also have distinct, much earlier starts.
+    let stretched = make(0.0, at, at);
+    let clocks = stretched.edges_between(at, at).take(4).collect::<Vec<_>>();
+    assert!(!clocks.is_empty() && clocks.len() <= 2);
+    assert!(clocks.iter().all(|&clock| clock == at));
+    let final_level = stretched.level(stretched.bit(u64::MAX));
+    assert_eq!(
+        stretched.value_and_slope(at, true),
+        (final_level, (final_level - 1.0) / at)
+    );
+    assert_eq!(stretched.value_and_slope(at, false), (final_level, 0.0));
+}
+
+#[test]
 fn short_overlap_does_not_search_a_large_register_for_its_period() {
     let prbs = Prbs::new(
         [0.0, 1.0],

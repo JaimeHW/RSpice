@@ -305,7 +305,7 @@ impl Prbs {
             let edge = self.edge_time(index);
             // Earlier ramps have also finished. Avoid reading another
             // bit window for the common case of a settled level.
-            if edge + longest < time {
+            if edge + longest < time || (!left && edge + longest == time) {
                 break;
             }
             let (now, before) = (bit(index), bit(index - 1));
@@ -441,7 +441,10 @@ impl Prbs {
     pub fn edges_between(&self, from: Value, stop: Value) -> impl Iterator<Item = Value> + '_ {
         let PrbsTiming { rise, fall, .. } = self.timing;
         let mut previous = 0;
-        let active = from <= stop && !self.is_constant();
+        let enabled = from <= stop && !self.is_constant();
+        let scale = from.abs().max(stop.abs()).max(rise).max(fall);
+        let compressed = enabled && scale * Value::EPSILON >= self.timing.bit_period;
+        let active = enabled && !compressed;
         [rise.max(fall), rise.min(fall), 0.0]
             .into_iter()
             .filter_map(move |duration| {
@@ -458,6 +461,45 @@ impl Prbs {
             })
             .flat_map(move |(before, last)| self.ramp_times(before, last))
             .filter(move |&edge| edge >= from && edge <= stop)
+            .chain(self.compressed_corners(from, stop, compressed))
+    }
+
+    // When many adjacent indices share a binary64 clock, seek past
+    // that whole group. Starts and the two possible ends can collapse
+    // independently, so each stream needs its own cursor.
+    fn compressed_corners(
+        &self,
+        from: Value,
+        stop: Value,
+        enabled: bool,
+    ) -> impl Iterator<Item = Value> + '_ {
+        [
+            (0.0, None),
+            (self.timing.rise, Some(true)),
+            (self.timing.fall, Some(false)),
+        ]
+        .into_iter()
+        .flat_map(move |(duration, target)| {
+            let (mut before, last) = if enabled {
+                (
+                    self.latest_corner(from, true, duration),
+                    self.latest_corner(stop, false, duration),
+                )
+            } else {
+                (0, 0)
+            };
+            std::iter::from_fn(move || {
+                if before >= last {
+                    return None;
+                }
+                let (index, _, _) = self
+                    .bit_pairs(before, last)
+                    .find(|&(_, prior, now)| prior != now && target.is_none_or(|bit| bit == now))?;
+                let clock = self.edge_time(index) + duration;
+                before = self.latest_corner(clock, false, duration).max(index);
+                Some(clock)
+            })
+        })
     }
 
     fn ramp_times(&self, mut index: u64, last: u64) -> impl Iterator<Item = Value> + '_ {

@@ -5,12 +5,39 @@ use super::{DIRECT_BITS, Prbs, PrbsTiming, Value};
 impl Prbs {
     // Walk a bounded slice after one jump, including the bit preceding
     // its first edge, even when the source started far before time zero.
-    fn bit_pairs(&self, from: u64, end: u64) -> impl Iterator<Item = (u64, bool, bool)> + '_ {
+    pub(super) fn bit_pairs(
+        &self,
+        from: u64,
+        end: u64,
+    ) -> impl Iterator<Item = (u64, bool, bool)> + '_ {
         let mut bits = self.register.bits_starting_at(from);
         let mut before = bits.next().unwrap_or(false);
         (from..end)
             .zip(bits)
             .map(move |(index, bit)| (index + 1, std::mem::replace(&mut before, bit), bit))
+    }
+
+    // For arbitrary taps finding a period can visit and store up to
+    // the square root of the register's state count. Walk a shorter
+    // window directly unless the period is already known.
+    fn repeat_stride(&self, span: u64) -> u64 {
+        let search = 1_u64 << self.register_length().div_ceil(2);
+        if span > DIRECT_BITS && (span >= search || self.memo.period.get().is_some()) {
+            self.sequence_period()
+        } else {
+            u64::MAX
+        }
+    }
+
+    fn transitions(&self, first: u64, end: u64, rising: bool) -> u64 {
+        if first >= end {
+            return 0;
+        }
+        let stride = self.repeat_stride(end - first);
+        self.bit_pairs(first, first + (end - first).min(stride))
+            .filter(|&(_, before, bit)| bit != before && bit == rising)
+            .map(|(k, _, _)| 1 + (end - k) / stride)
+            .sum()
     }
 
     // With equal edge durations the sum of ramps is the moving average
@@ -68,16 +95,8 @@ impl Prbs {
         }
         // Only ideal edges repeat on a uniform time grid. Jitter requires
         // the individual clocks of all contributing transitions.
-        // For arbitrary taps finding a period can visit and store up to
-        // the square root of the register's state count. Walk a shorter
-        // window directly unless the period is already known.
-        let span = latest.saturating_sub(first);
-        let search = 1_u64 << self.register_length().div_ceil(2);
-        let period = if self.ideal
-            && span > DIRECT_BITS
-            && (span >= search || self.memo.period.get().is_some())
-        {
-            self.sequence_period()
+        let period = if self.ideal {
+            self.repeat_stride(latest.saturating_sub(first))
         } else {
             u64::MAX
         };
@@ -136,19 +155,11 @@ impl Prbs {
         if left {
             // Both limits use the same voltage. For incoming slopes include
             // ramps ending now, and exclude those just starting.
-            let changes = |first, end, rising| {
-                if first >= end {
-                    return 0;
-                }
-                self.bit_pairs(first, end)
-                    .filter(|&(_, before, bit)| bit != before && bit == rising)
-                    .count() as u64
-            };
             for (up, duration) in [(false, fall), (true, rise)] {
                 let previous = self.latest_corner(time, true, duration);
                 let done = if up == rising { first } else { split };
-                counts[usize::from(up)] += changes(previous, done, up);
-                counts[usize::from(up)] -= changes(incoming, latest, up);
+                counts[usize::from(up)] += self.transitions(previous, done, up);
+                counts[usize::from(up)] -= self.transitions(incoming, latest, up);
             }
         }
         let signed = if rising { -correction } else { correction };
