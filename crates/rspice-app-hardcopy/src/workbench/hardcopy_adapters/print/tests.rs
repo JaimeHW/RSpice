@@ -539,9 +539,9 @@ struct FakeSpoolBackend {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl NativeSpoolBackend for FakeSpoolBackend {
-    fn start_job(&mut self) -> Result<String, HardcopyPrintError> {
+    fn start_job(&mut self) -> Result<(), HardcopyPrintError> {
         self.state.borrow_mut().events.push("start-job");
-        Ok("job-17".to_owned())
+        Ok(())
     }
 
     fn start_page(&mut self) -> Result<(), HardcopyPrintError> {
@@ -570,9 +570,9 @@ impl NativeSpoolBackend for FakeSpoolBackend {
         Ok(())
     }
 
-    fn finish_job(&mut self) -> Result<(), HardcopyPrintError> {
+    fn finish_job(&mut self) -> Result<Option<String>, HardcopyPrintError> {
         self.state.borrow_mut().events.push("finish");
-        Ok(())
+        Ok(Some("job-17".to_owned()))
     }
 
     fn abort_job(&mut self) -> Result<(), HardcopyPrintError> {
@@ -810,8 +810,8 @@ fn publication_preflight_rejects_plan_dpi_mismatch() {
 /// A CUPS job is the plan's pages as one PDF, handed to `lp` with the
 /// queue's own paper and tray keywords, the sides, the copies and collation;
 /// the receipt carries the request id `lp` reports, and the job's file is
-/// gone once `lp` has it. A queue that refuses the job fails it and leaves
-/// nothing behind either.
+/// gone once `lp` has it. A job `lp` took without naming it is accepted too.
+/// A queue that refuses the job fails it and leaves nothing behind either.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
 fn cups_spool_hands_lp_one_pdf_and_reports_its_request_id() {
@@ -850,7 +850,7 @@ fn cups_spool_hands_lp_one_pdf_and_reports_its_request_id() {
     assert!(
         matches!(
             &outcome,
-            HardcopyOutcome::SpoolAccepted { job_id, pages_accepted: 1, .. }
+            HardcopyOutcome::SpoolAccepted { job_id: Some(job_id), pages_accepted: 1, .. }
                 if job_id == "engineering-printer-04-17"
         ),
         "{outcome:?}"
@@ -886,6 +886,27 @@ fn cups_spool_hands_lp_one_pdf_and_reports_its_request_id() {
         .collect::<Vec<_>>();
     assert_eq!(media_box, [0.0, 0.0, 792.0, 612.0]);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+
+    let unnamed = cups::spool_with(
+        &plan,
+        &pages,
+        &capabilities,
+        &HardcopyCancellationToken::default(),
+        &folder,
+        &|_| Ok(String::new()),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            &unnamed,
+            HardcopyOutcome::SpoolAccepted {
+                job_id: None,
+                pages_accepted: 1,
+                ..
+            }
+        ),
+        "{unnamed:?}"
+    );
 
     let refused = cups::spool_with(
         &plan,

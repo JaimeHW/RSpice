@@ -1416,19 +1416,16 @@ fn desktop_io_error(operation: &'static str, error: std::io::Error) -> HardcopyP
 }
 
 trait NativeSpoolBackend {
-    fn start_job(&mut self) -> Result<String, HardcopyPrintError>;
+    fn start_job(&mut self) -> Result<(), HardcopyPrintError>;
     fn start_page(&mut self) -> Result<(), HardcopyPrintError>;
     /// Send the next rows of the page, giving their pixels up.
     fn write_rows(&mut self, rows: PrinterRows) -> Result<(), HardcopyPrintError>;
     fn end_page(&mut self) -> Result<(), HardcopyPrintError>;
-    fn finish_job(&mut self) -> Result<(), HardcopyPrintError>;
+    /// Hand the whole job over. Once this succeeds the job is the spooler's
+    /// and will print, so an id that could not be read is no failure: it is
+    /// answered as `None`.
+    fn finish_job(&mut self) -> Result<Option<String>, HardcopyPrintError>;
     fn abort_job(&mut self) -> Result<(), HardcopyPrintError>;
-    /// The id the spooler gave the job as it accepted it, where that is
-    /// known only once the job is finished (CUPS names it as `lp` returns);
-    /// `None` keeps the id `start_job` returned.
-    fn accepted_job_id(&mut self) -> Option<String> {
-        None
-    }
 }
 
 fn abort_after_error<B: NativeSpoolBackend>(
@@ -1497,7 +1494,7 @@ fn spool_transaction<B: NativeSpoolBackend>(
             reason: Some("Cancelled before the native spool job was opened".to_owned()),
         });
     }
-    let job_id = backend
+    backend
         .start_job()
         .map_err(|error| HardcopySpoolFailure::new(error, 0))?;
     let mut digest = Sha256::new();
@@ -1529,13 +1526,15 @@ fn spool_transaction<B: NativeSpoolBackend>(
             reason: Some("Cancelled before the native spool job was committed".to_owned()),
         });
     }
-    if let Err(error) = backend.finish_job() {
-        return Err(HardcopySpoolFailure::new(
-            abort_after_error(backend, error),
-            pages_completed,
-        ));
-    }
-    let job_id = backend.accepted_job_id().unwrap_or(job_id);
+    let job_id = match backend.finish_job() {
+        Ok(job_id) => job_id,
+        Err(error) => {
+            return Err(HardcopySpoolFailure::new(
+                abort_after_error(backend, error),
+                pages_completed,
+            ));
+        }
+    };
     Ok(HardcopyOutcome::SpoolAccepted {
         device_id: device_id.to_owned(),
         job_id,

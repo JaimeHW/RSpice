@@ -1053,7 +1053,7 @@ fn native_spool_acceptance_is_truthful_and_device_bound() {
         &plan,
         HardcopyOutcome::SpoolAccepted {
             device_id: "engineering-printer-04".to_owned(),
-            job_id: "spool-job-813".to_owned(),
+            job_id: Some("spool-job-813".to_owned()),
             pages_accepted: pages,
             source_artifact_digest: digest(0x81),
         },
@@ -1062,14 +1062,14 @@ fn native_spool_acceptance_is_truthful_and_device_bound() {
     .unwrap();
     assert!(matches!(
         receipt.outcome(),
-        HardcopyOutcome::SpoolAccepted { job_id, .. } if job_id == "spool-job-813"
+        HardcopyOutcome::SpoolAccepted { job_id: Some(job_id), .. } if job_id == "spool-job-813"
     ));
     assert!(matches!(
         HardcopyReceipt::record(
             &plan,
             HardcopyOutcome::SpoolAccepted {
                 device_id: "different-printer".to_owned(),
-                job_id: "spool-job-814".to_owned(),
+                job_id: Some("spool-job-814".to_owned()),
                 pages_accepted: pages,
                 source_artifact_digest: digest(0x82),
             },

@@ -983,7 +983,8 @@ struct WindowsGdiSpoolBackend {
     offset_x: i32,
     offset_y: i32,
     pixels_per_metre: i32,
-    job_started: bool,
+    /// The number of the job in progress.
+    job: Option<i32>,
 }
 
 impl WindowsGdiSpoolBackend {
@@ -1028,14 +1029,14 @@ impl WindowsGdiSpoolBackend {
             offset_x: offset_x as i32,
             offset_y: offset_y as i32,
             pixels_per_metre: dpi_to_pixels_per_metre(job.resolution_dpi),
-            job_started: false,
+            job: None,
         })
     }
 }
 
 impl Drop for WindowsGdiSpoolBackend {
     fn drop(&mut self) {
-        if self.job_started {
+        if self.job.is_some() {
             // SAFETY: `self.hdc` is live and owned by this guard; AbortDoc
             // is the required best-effort rollback for an open job.
             unsafe { AbortDoc(self.hdc) };
@@ -1049,7 +1050,7 @@ impl Drop for WindowsGdiSpoolBackend {
 }
 
 impl NativeSpoolBackend for WindowsGdiSpoolBackend {
-    fn start_job(&mut self) -> Result<String, HardcopyPrintError> {
+    fn start_job(&mut self) -> Result<(), HardcopyPrintError> {
         let info = DOCINFOW {
             cbSize: size_of::<DOCINFOW>() as i32,
             lpszDocName: self.title.as_ptr(),
@@ -1063,8 +1064,8 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
         if id <= 0 {
             return Err(last_windows_error("StartDocW"));
         }
-        self.job_started = true;
-        Ok(id.to_string())
+        self.job = Some(id);
+        Ok(())
     }
 
     fn start_page(&mut self) -> Result<(), HardcopyPrintError> {
@@ -1145,25 +1146,24 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
         }
     }
 
-    fn finish_job(&mut self) -> Result<(), HardcopyPrintError> {
+    fn finish_job(&mut self) -> Result<Option<String>, HardcopyPrintError> {
         // SAFETY: `self.hdc` owns a started document with no active page;
         // the result is checked before clearing the ownership state.
         if unsafe { EndDoc(self.hdc) } <= 0 {
             Err(last_windows_error("EndDoc"))
         } else {
-            self.job_started = false;
-            Ok(())
+            Ok(self.job.take().map(|id| id.to_string()))
         }
     }
 
     fn abort_job(&mut self) -> Result<(), HardcopyPrintError> {
-        if self.job_started {
+        if self.job.is_some() {
             // SAFETY: `self.hdc` owns the started document; AbortDoc is
-            // called at most once here because success clears the flag.
+            // called at most once here because success forgets the job.
             if unsafe { AbortDoc(self.hdc) } <= 0 {
                 return Err(last_windows_error("AbortDoc"));
             }
-            self.job_started = false;
+            self.job = None;
         }
         Ok(())
     }

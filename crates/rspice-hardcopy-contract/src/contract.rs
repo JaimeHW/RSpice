@@ -1829,7 +1829,8 @@ pub enum HardcopyOutcome {
     /// claim that paper was produced or the device completed the job.
     SpoolAccepted {
         device_id: String,
-        job_id: String,
+        /// `None` when the spooler named no job it accepted.
+        job_id: Option<String>,
         pages_accepted: u32,
         source_artifact_digest: ContentDigest,
     },
@@ -1895,7 +1896,9 @@ impl HardcopyOutcome {
                     return Err(HardcopyError::OutcomeRenderTargetMismatch);
                 }
                 validate_text("spool device identity", device_id, MAX_TEXT_BYTES)?;
-                validate_text("spool job identity", job_id, MAX_TEXT_BYTES)?;
+                if let Some(job_id) = job_id {
+                    validate_text("spool job identity", job_id, MAX_TEXT_BYTES)?;
+                }
                 if device_id != printer_id {
                     return Err(HardcopyError::SpoolDeviceMismatch);
                 }

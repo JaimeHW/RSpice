@@ -11,6 +11,11 @@
 //! queue writes it. A queue without one states no printable area, and the
 //! whole sheet stands for it.
 //!
+//! The tools write their sentences in the language of the desktop, and macOS
+//! takes that language from the user's settings whatever the environment says,
+//! so nothing here reads the words: a job and the default queue are found by
+//! the queue's own name.
+//!
 //! Reading the tools' output and writing the PDF are plain functions, tested
 //! on every host against captured output; running the tools is the macOS and
 //! Linux backend's alone.
@@ -88,23 +93,24 @@ pub(super) fn parse_destinations(output: &str) -> Vec<String> {
         .collect()
 }
 
-/// The system default queue `lpstat -d` names, if any:
+/// The system default queue `lpstat -d` names after its colon, if any:
 /// `system default destination: Office`.
 pub(super) fn parse_default_destination(output: &str) -> Option<String> {
     output.lines().find_map(|line| {
-        let (_, name) = line.split_once("destination:")?;
+        let (_, name) = line.split_once([':', '：'])?;
         let name = name.trim();
         (!name.is_empty()).then(|| name.to_owned())
     })
 }
 
-/// The request id `lp` reports for the job it accepted:
-/// `request id is Office-42 (1 file(s))`.
-pub(super) fn parse_request_id(output: &str) -> Option<String> {
-    output.lines().find_map(|line| {
-        let rest = line.trim().strip_prefix("request id is ")?;
-        let id = rest.split_whitespace().next()?;
-        (!id.is_empty()).then(|| id.to_owned())
+/// The request id `lp` reports for the job `queue` accepted, which is the
+/// queue's name and a number: `request id is Office-42 (1 file(s))`.
+pub(super) fn parse_request_id(output: &str, queue: &str) -> Option<String> {
+    let name = format!("{queue}-");
+    output.match_indices(&name).find_map(|(start, _)| {
+        let number = &output[start + name.len()..];
+        let digits = number.bytes().take_while(u8::is_ascii_digit).count();
+        (digits > 0).then(|| output[start..start + name.len() + digits].to_owned())
     })
 }
 
@@ -646,12 +652,11 @@ struct CupsSpool<'a> {
     folder: &'a std::path::Path,
     submit: Submit<'a>,
     pdf: RasterPdf,
-    request_id: Option<String>,
 }
 
 impl NativeSpoolBackend for CupsSpool<'_> {
-    fn start_job(&mut self) -> Result<String, HardcopyPrintError> {
-        Ok(String::new())
+    fn start_job(&mut self) -> Result<(), HardcopyPrintError> {
+        Ok(())
     }
 
     fn start_page(&mut self) -> Result<(), HardcopyPrintError> {
@@ -668,7 +673,7 @@ impl NativeSpoolBackend for CupsSpool<'_> {
         Ok(())
     }
 
-    fn finish_job(&mut self) -> Result<(), HardcopyPrintError> {
+    fn finish_job(&mut self) -> Result<Option<String>, HardcopyPrintError> {
         let io = |operation| {
             move |error: std::io::Error| HardcopyPrintError::Cups {
                 operation,
@@ -696,17 +701,12 @@ impl NativeSpoolBackend for CupsSpool<'_> {
             });
         // CUPS holds its own copy of a file it accepted.
         let _ = std::fs::remove_dir_all(&directory);
-        self.request_id = parse_request_id(&submitted?);
-        Ok(())
+        Ok(parse_request_id(&submitted?, self.queue))
     }
 
     fn abort_job(&mut self) -> Result<(), HardcopyPrintError> {
         self.pdf = RasterPdf::default();
         Ok(())
-    }
-
-    fn accepted_job_id(&mut self) -> Option<String> {
-        self.request_id.take()
     }
 }
 
@@ -757,7 +757,6 @@ pub(super) fn spool_with(
         folder,
         submit,
         pdf: RasterPdf::default(),
-        request_id: None,
     };
     spool_transaction(&mut backend, pages, printer_id, cancellation)
 }
@@ -1018,13 +1017,41 @@ ColorModel/Output Mode: Gray *RGB\n";
             None
         );
         assert_eq!(
-            parse_request_id("request id is Office-42 (1 file(s))\n").as_deref(),
+            parse_request_id("request id is Office-42 (1 file(s))\n", "Office").as_deref(),
             Some("Office-42")
         );
         assert_eq!(
-            parse_request_id("lp: Error - no default destination\n"),
+            parse_request_id("lp: Error - no default destination\n", "Office"),
             None
         );
+    }
+
+    /// A desktop in another language names the job and the default queue in
+    /// that language's sentence.
+    #[test]
+    fn a_job_and_the_default_queue_are_read_in_any_language() {
+        for said in [
+            "Anfrage-ID ist Büro-2-42 (1 Datei(en))\n",
+            "リクエスト ID は Büro-2-42 です (1 個のファイル)\n",
+            "请求 ID 为Büro-2-42（1 个文件）\n",
+        ] {
+            assert_eq!(
+                parse_request_id(said, "Büro-2").as_deref(),
+                Some("Büro-2-42"),
+                "{said}"
+            );
+        }
+        for said in [
+            "Standardziel des Systems: Office\n",
+            "destination système par défaut : Office\n",
+            "系统默认目标：Office\n",
+        ] {
+            assert_eq!(
+                parse_default_destination(said).as_deref(),
+                Some("Office"),
+                "{said}"
+            );
+        }
     }
 
     /// The page is the selected paper at the job's resolution, turned to the
