@@ -1,10 +1,11 @@
 //! Retained QPNOISE integrals and contributor rankings alongside the plots.
-use crate::noise_contrib::{ContributorLine, contributor_table};
+use crate::noise_contrib::{ContributorLine, Contributors, contributor_table};
 use crate::presentation::{frequency_readout, panel_note};
 use rspice_results::engine_evidence::{
     QpnoiseAnalysisResult, QpnoiseIntegrationMethod, QpnoiseObservation, QpnoiseUnavailable,
     QpnoiseValue, QpxfQuantity,
 };
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::fmt_column_reading;
 use rspice_ui_kit::widgets::measurement_table;
@@ -34,11 +35,11 @@ fn value(v: QpnoiseValue, unit: &str, digits: usize) -> String {
 
 /// Every source the run ranked, in its order, each with its rms at the
 /// output and its share; a source the run holds no rms for says why.
-fn ranked_lines<'a>(
-    names: &[&'a str],
+fn ranked_lines(
+    names: &[String],
     ranking: impl IntoIterator<Item = (usize, f64)>,
     rms: Option<&[QpnoiseValue]>,
-) -> Vec<ContributorLine<'a>> {
+) -> Vec<ContributorLine> {
     ranking
         .into_iter()
         .enumerate()
@@ -46,8 +47,8 @@ fn ranked_lines<'a>(
             let value = rms.and_then(|rms| rms.get(source));
             Some(ContributorLine {
                 rank: rank + 1,
-                device: names.get(source)?,
-                mechanism: "",
+                device: names.get(source)?.clone(),
+                mechanism: String::new(),
                 figure: match value {
                     Some(QpnoiseValue::Finite(value)) => Some(*value),
                     _ => None,
@@ -70,7 +71,7 @@ fn ranked_lines<'a>(
 /// schematic; `locate` says why a device cannot be shown there.
 pub fn summary(
     ui: &mut egui::Ui,
-    response: &QpnoiseAnalysisResult,
+    (response, result): (&QpnoiseAnalysisResult, ResultIdentity),
     quantity_policy: &QuantityPresentationPolicy,
     digits: usize,
     locate: &dyn Fn(&str) -> Option<String>,
@@ -145,26 +146,31 @@ pub fn summary(
         // noise source in the circuit is not a contributor list; the
         // "ranking unavailable" line below says so instead.
         if let Some(ranking) = &spectrum.ranking {
-            let contributors = response.contributors();
-            let names: Vec<&str> = contributors
-                .iter()
-                .map(|contributor| contributor.name.as_str())
-                .collect();
-            let lines = ranked_lines(
-                &names,
-                ranking
-                    .iter()
-                    .map(|rank| (rank.contributor_index, rank.percentage)),
-                spectrum
-                    .integrated
-                    .as_ref()
-                    .map(|integral| integral.contributor_rms.as_slice()),
-            );
+            let lines = || {
+                let names: Vec<String> = response
+                    .contributors()
+                    .into_iter()
+                    .map(|contributor| contributor.name)
+                    .collect();
+                ranked_lines(
+                    &names,
+                    ranking
+                        .iter()
+                        .map(|rank| (rank.contributor_index, rank.percentage)),
+                    spectrum
+                        .integrated
+                        .as_ref()
+                        .map(|integral| integral.contributor_rms.as_slice()),
+                )
+            };
             shown = shown.or(contributor_table(
                 ui,
-                &format!("qpnoise-contributors-{index}"),
-                &lines,
-                ("RMS", unit),
+                &Contributors {
+                    result,
+                    salt: &format!("qpnoise-contributors-{index}"),
+                    figure: ("RMS", unit),
+                    lines: &lines,
+                },
                 digits,
                 None,
                 locate,
@@ -188,7 +194,6 @@ mod tests {
     #[test]
     fn every_source_the_run_ranks_is_listed_in_its_order() {
         let names: Vec<String> = (0..25).map(|index| format!("R{index}")).collect();
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut rms: Vec<QpnoiseValue> = (0..25)
             .map(|index| QpnoiseValue::Finite(1.0e-6 * f64::from(index + 1)))
             .collect();
@@ -197,11 +202,11 @@ mod tests {
 
         let lines = ranked_lines(&names, ranking, Some(&rms));
         assert_eq!(lines.len(), 25);
-        assert_eq!((lines[0].rank, lines[0].device), (1, "R24"));
+        assert_eq!((lines[0].rank, lines[0].device.as_str()), (1, "R24"));
         assert_eq!(lines[0].figure, Some(1.0e-6 * 25.0));
-        assert_eq!((lines[24].rank, lines[24].device), (25, "R0"));
+        assert_eq!((lines[24].rank, lines[24].device.as_str()), (25, "R0"));
         let refused = &lines[21];
-        assert_eq!((refused.device, refused.figure), ("R3", None));
+        assert_eq!((refused.device.as_str(), refused.figure), ("R3", None));
         assert_eq!(refused.figure_absent, Some("zero input transfer"));
     }
 }

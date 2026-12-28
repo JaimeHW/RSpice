@@ -2,6 +2,7 @@
 
 use egui::Ui;
 use rspice_results::noise::NoiseSummary;
+use rspice_results::result_presentation::ResultIdentity;
 pub use rspice_results::visualization_document::PinnedContributor;
 use rspice_ui_kit::panels::{section_header, section_header_words};
 use rspice_ui_kit::plot::fmt_column_reading;
@@ -10,8 +11,8 @@ use rspice_vocabulary::quantity::QuantityPresentationPolicy;
 
 mod figure;
 mod table;
-pub(crate) use table::contributor_table;
 pub use table::{ContributorLine, ContributorResponse};
+pub(crate) use table::{Contributors, contributor_table};
 
 /// Contributor evidence bound by the host to the displayed noise spectrum.
 pub enum ContributorEvidence<'a> {
@@ -19,6 +20,8 @@ pub enum ContributorEvidence<'a> {
     Retained {
         summary: &'a NoiseSummary,
         label: &'a str,
+        /// Whose contributors they are.
+        result: ResultIdentity,
     },
     /// A spectrum is displayed, but its analysis retained no contributor summary.
     NotRetained,
@@ -40,8 +43,10 @@ pub fn right_panel(
     locate: &dyn Fn(&str) -> Option<String>,
 ) -> ContributorResponse {
     let frequency = |hertz| crate::presentation::frequency_readout(quantity_policy, hertz, digits);
-    let summary = match evidence {
-        ContributorEvidence::Retained { summary, .. } => summary,
+    let (summary, result) = match evidence {
+        ContributorEvidence::Retained {
+            summary, result, ..
+        } => (summary, result),
         _ => {
             section_header(ui, "Contributors", None);
             crate::presentation::panel_note(
@@ -148,24 +153,29 @@ pub fn right_panel(
         return ContributorResponse::default();
     }
     section_header_words(ui, "Contributors", Some("band-integrated"));
-    let lines: Vec<ContributorLine<'_>> = summary
-        .rows
-        .iter()
-        .enumerate()
-        .map(|(index, row)| ContributorLine {
-            rank: index + 1,
-            device: &row.device,
-            mechanism: &row.mechanism,
-            figure: Some(row.power),
-            figure_absent: None,
-            share_pct: Some(row.share_pct),
-        })
-        .collect();
+    let lines = || {
+        summary
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(index, row)| ContributorLine {
+                rank: index + 1,
+                device: row.device.clone(),
+                mechanism: row.mechanism.clone(),
+                figure: Some(row.power),
+                figure_absent: None,
+                share_pct: Some(row.share_pct),
+            })
+            .collect()
+    };
     contributor_table(
         ui,
-        "noise-contributors",
-        &lines,
-        ("Power", summary.power_unit()),
+        &Contributors {
+            result,
+            salt: "noise-contributors",
+            figure: ("Power", summary.power_unit()),
+            lines: &lines,
+        },
         digits,
         Some(pinned),
         locate,

@@ -1,36 +1,63 @@
 //! Every ranked contributor in a table the reader sorts, selects and pins.
 
-use crate::fft::view::columns::Fitting;
+use crate::fft::view::columns::{Fitting, WidestCells, widest_cells};
 use crate::presentation::{table_row_menu, with_table_state};
+use std::sync::Arc;
+
 use egui::Ui;
+use rspice_results::result_presentation::ResultIdentity;
 use rspice_results::visualization_document::PinnedContributor;
 use rspice_ui_kit::widgets::table::{Align, Cell, Column, DataTable, Group, RowKey, SortKey};
 
 /// One source a run ranked: its place in the run's ranking, its
 /// band-integrated figure and its share of the total.
-pub struct ContributorLine<'a> {
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContributorLine {
     /// 1 for the source the run ranks first.
     pub rank: usize,
-    pub device: &'a str,
+    pub device: String,
     /// Empty when the run ranks the source without naming its mechanism.
-    pub mechanism: &'a str,
+    pub mechanism: String,
     pub figure: Option<f64>,
     /// Why the run holds no figure for the source, when it says.
-    pub figure_absent: Option<&'a str>,
+    pub figure_absent: Option<&'static str>,
     pub share_pct: Option<f64>,
 }
 
-impl ContributorLine<'_> {
+impl ContributorLine {
     fn is(&self, pin: &PinnedContributor) -> bool {
         self.device == pin.device && self.mechanism == pin.mechanism
     }
 
     fn pin(&self) -> PinnedContributor {
         PinnedContributor {
-            device: self.device.to_owned(),
-            mechanism: self.mechanism.to_owned(),
+            device: self.device.clone(),
+            mechanism: self.mechanism.clone(),
         }
     }
+}
+
+/// The contributors a table lists: whose they are, and what tells one table
+/// of a result from another.
+pub(crate) struct Contributors<'a> {
+    pub result: ResultIdentity,
+    /// The table's own name on its sheet.
+    pub salt: &'a str,
+    /// The figure column's head and the unit it reads in.
+    pub figure: (&'a str, &'a str),
+    /// Every source the run ranks, in its order; asked for only when the
+    /// table lists a result, digits or pins it has not listed yet.
+    pub lines: &'a dyn Fn() -> Vec<ContributorLine>,
+}
+
+/// The lines as the table lists them, pinned ones first, kept while the
+/// result, the digits and the pins hold.
+struct Listing {
+    lines: Vec<ContributorLine>,
+    /// How many lead as pinned.
+    leading: usize,
+    /// The selection follows its contributor when a pin moves its row.
+    keys: Vec<RowKey>,
 }
 
 /// What the reader asked of the contributor table this frame.
@@ -47,7 +74,7 @@ pub struct ContributorResponse {
 /// pinned contributors first, first pinned first, then the rest in the
 /// run's order. Every line is listed once. Returns how many lead as pinned.
 pub(super) fn listed_order(
-    lines: &[ContributorLine<'_>],
+    lines: &[ContributorLine],
     pinned: &[PinnedContributor],
 ) -> (Vec<usize>, usize) {
     let mut order: Vec<usize> = pinned
@@ -71,92 +98,108 @@ pub(super) fn listed_order(
 /// device cannot be shown on the schematic, which greys the menu's item.
 pub(crate) fn contributor_table(
     ui: &mut Ui,
-    salt: &str,
-    lines: &[ContributorLine<'_>],
-    figure: (&str, &str),
+    source: &Contributors<'_>,
     digits: usize,
     mut pinned: Option<&mut Vec<PinnedContributor>>,
     locate: &dyn Fn(&str) -> Option<String>,
 ) -> ContributorResponse {
-    let (order, leading) = listed_order(lines, pinned.as_deref().map_or(&[], Vec::as_slice));
-    let groups = if leading > 0 {
-        vec![Group::new("Pinned", 0), Group::new("Contributors", leading)]
+    let salt = source.salt;
+    let (head, unit) = source.figure;
+    let revision = source
+        .result
+        .part((salt, head, unit, digits, pinned.as_deref()))
+        .value();
+    let listing_id = ui.id().with(("rspice.results.noise.listing", salt));
+    let listing = match ui.data(|data| data.get_temp::<(u64, Arc<Listing>)>(listing_id)) {
+        Some((held, listing)) if held == revision => listing,
+        _ => {
+            let lines = (source.lines)();
+            let (order, leading) =
+                listed_order(&lines, pinned.as_deref().map_or(&[], Vec::as_slice));
+            let lines: Vec<ContributorLine> = order
+                .into_iter()
+                .map(|index| lines[index].clone())
+                .collect();
+            let listing = Arc::new(Listing {
+                keys: lines
+                    .iter()
+                    .map(|line| RowKey::Text(format!("{}\u{1f}{}", line.device, line.mechanism)))
+                    .collect(),
+                lines,
+                leading,
+            });
+            ui.data_mut(|data| data.insert_temp(listing_id, (revision, Arc::clone(&listing))));
+            listing
+        }
+    };
+    let lines = &listing.lines;
+    let groups = if listing.leading > 0 {
+        vec![
+            Group::new("Pinned", 0),
+            Group::new("Contributors", listing.leading),
+        ]
     } else {
         Vec::new()
     };
-    // The selection follows its contributor when a pin moves its row.
-    let keys: Vec<RowKey> = order
-        .iter()
-        .map(|&index| {
-            let line = &lines[index];
-            RowKey::Text(format!("{}\u{1f}{}", line.device, line.mechanism))
-        })
-        .collect();
-    let (head, unit) = figure;
     let number = |value: Option<f64>, unit: &str| {
         value.map_or_else(Cell::absent, |value| {
             Cell::number(crate::phase_noise::plain(value, unit, digits))
                 .sort_by(SortKey::Number(value))
         })
     };
-    let rows: Vec<Vec<Cell>> = order
-        .iter()
-        .map(|&index| {
-            let line = &lines[index];
-            let mut figure = number(line.figure, unit);
-            if let (None, Some(why)) = (line.figure, line.figure_absent) {
-                figure = figure.hint(why);
-            }
-            vec![
-                Cell::number(line.rank.to_string()).sort_by(SortKey::Number(line.rank as f64)),
-                Cell::text(line.device).sort_by(SortKey::Text(line.device.to_owned())),
-                if line.mechanism.is_empty() {
-                    Cell::empty()
-                } else {
-                    Cell::text(line.mechanism).sort_by(SortKey::Text(line.mechanism.to_owned()))
-                },
-                figure,
-                line.share_pct.map_or_else(Cell::absent, |share| {
-                    Cell::number(crate::presentation::fixed_places(
-                        share,
-                        crate::presentation::SHARE_PLACES,
-                    ))
-                    .sort_by(SortKey::Number(share))
-                }),
-            ]
-        })
-        .collect();
-    let columns = contributor_columns(ui, format!("{head} ({unit})"), &rows);
-    let revision = {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::hash::DefaultHasher::new();
-        (salt, digits, &keys, leading).hash(&mut hasher);
-        for line in lines {
-            line.figure.map(f64::to_bits).hash(&mut hasher);
-            line.share_pct.map(f64::to_bits).hash(&mut hasher);
+    let row_cells = |row: usize| -> Vec<Cell> {
+        let line = &lines[row];
+        let mut figure = number(line.figure, unit);
+        if let (None, Some(why)) = (line.figure, line.figure_absent) {
+            figure = figure.hint(why);
         }
-        hasher.finish()
+        vec![
+            Cell::number(line.rank.to_string()).sort_by(SortKey::Number(line.rank as f64)),
+            Cell::text(line.device.as_str()).sort_by(SortKey::Text(line.device.clone())),
+            if line.mechanism.is_empty() {
+                Cell::empty()
+            } else {
+                Cell::text(line.mechanism.as_str()).sort_by(SortKey::Text(line.mechanism.clone()))
+            },
+            figure,
+            line.share_pct.map_or_else(Cell::absent, |share| {
+                Cell::number(crate::presentation::fixed_places(
+                    share,
+                    crate::presentation::SHARE_PLACES,
+                ))
+                .sort_by(SortKey::Number(share))
+            }),
+        ]
     };
+    let widest = widest_cells(
+        ui,
+        salt,
+        revision,
+        &NAMED.map(|named| !named),
+        lines.len(),
+        row_cells,
+    );
+    let columns = contributor_columns(ui, format!("{head} ({unit})"), &widest);
     let id = format!("rspice.results.noise.{salt}");
     let response = with_table_state(ui, salt, |ui, state| {
-        DataTable::new(&id, &columns, order.len())
+        DataTable::new(&id, &columns, lines.len())
             .state(state)
-            .keys(&keys)
+            .keys(&listing.keys)
             .freeze(2)
             .groups(&groups)
             .revision(revision)
-            .show(ui, |row| rows[row].clone())
+            .show(ui, row_cells)
     });
     let mut changed = false;
     let mut shown = response
         .activate
-        .and_then(|row| order.get(row))
-        .map(|&index| lines[index].device.to_owned());
+        .and_then(|row| lines.get(row))
+        .map(|line| line.device.clone());
     table_row_menu(ui, salt, response.context_menu, |ui, row| {
-        let Some(line) = order.get(row).map(|&index| &lines[index]) else {
+        let Some(line) = lines.get(row) else {
             return;
         };
-        let refusal = locate(line.device);
+        let refusal = locate(&line.device);
         let show = ui.add_enabled(refusal.is_none(), egui::Button::new("Show on schematic"));
         match refusal {
             Some(refusal) => {
@@ -164,7 +207,7 @@ pub(crate) fn contributor_table(
                 let _ = show.menu_row_reason(refusal);
             }
             None if show.clicked() => {
-                shown = Some(line.device.to_owned());
+                shown = Some(line.device.clone());
                 ui.close();
             }
             None => {}
@@ -203,31 +246,30 @@ pub(crate) fn contributor_table(
     }
 }
 
+/// Which of the table's columns hold names, which are not set in mono.
+const NAMED: [bool; 5] = [false, true, true, false, false];
+
 /// The contributor table's columns: the rank and the two figures as wide as
 /// their heads and widest values, and the device and mechanism, which share
 /// what the figures leave, as wide as their longest names when the pane
 /// allows. In a narrower pane a long name elides, never a figure.
-fn contributor_columns(ui: &Ui, figure_head: String, rows: &[Vec<Cell>]) -> [Column; 5] {
+fn contributor_columns(ui: &Ui, figure_head: String, widest: &WidestCells) -> [Column; 5] {
     let heads = ["#", "Device", "Noise", figure_head.as_str(), "Share (%)"];
-    let named = [false, true, true, false, false];
     let fitting: Vec<Fitting> = heads
         .iter()
-        .zip(named)
-        .enumerate()
-        .map(|(column, (head, name))| Fitting {
+        .zip(NAMED)
+        .zip(widest.iter())
+        .map(|((head, name), cells)| Fitting {
             head: (*head).to_owned(),
             tooltip: None,
             align: if name { Align::Left } else { Align::Right },
-            cells: rows
-                .iter()
-                .map(|row| (row[column].text.clone(), !name))
-                .collect(),
+            cells: cells.clone(),
         })
         .collect();
     let widths = crate::presentation::details_column_widths(
         ui,
         &[&fitting],
-        &named,
+        &NAMED,
         crate::presentation::details_table_room(ui),
     );
     [
@@ -258,8 +300,8 @@ mod tests {
             .enumerate()
             .map(|(index, device)| ContributorLine {
                 rank: index + 1,
-                device,
-                mechanism: "thermal",
+                device: device.clone(),
+                mechanism: "thermal".to_owned(),
                 figure: Some(1.0 / (index + 1) as f64),
                 figure_absent: None,
                 share_pct: None,
@@ -292,14 +334,25 @@ mod tests {
     fn a_double_click_on_a_contributor_asks_for_its_device_on_the_schematic() {
         let ctx = egui::Context::default();
         rspice_ui_kit::Theme::default().apply(&ctx);
-        let lines = [(1, "R1"), (2, "M1")].map(|(rank, device)| ContributorLine {
-            rank,
-            device,
-            mechanism: "thermal",
-            figure: Some(1e-12),
-            figure_absent: None,
-            share_pct: Some(50.0),
-        });
+        let made = std::cell::Cell::new(0);
+        let source = Contributors {
+            result: ResultIdentity::fixture(),
+            salt: "test",
+            figure: ("Power", "V2"),
+            lines: &|| {
+                made.set(made.get() + 1);
+                [(1, "R1"), (2, "M1")]
+                    .map(|(rank, device)| ContributorLine {
+                        rank,
+                        device: device.to_owned(),
+                        mechanism: "thermal".to_owned(),
+                        figure: Some(1e-12),
+                        figure_absent: None,
+                        share_pct: Some(50.0),
+                    })
+                    .to_vec()
+            },
+        };
         let frame = |events: Vec<egui::Event>| {
             let input = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -311,8 +364,7 @@ mod tests {
             };
             let mut response = ContributorResponse::default();
             let (_, geometry) = rspice_ui_kit::probe::pass(&ctx, input, |ui| {
-                response =
-                    contributor_table(ui, "test", &lines, ("Power", "V2"), 4, None, &|_| None);
+                response = contributor_table(ui, &source, 4, None, &|_| None);
             });
             (response, geometry)
         };
@@ -336,5 +388,6 @@ mod tests {
         ]);
         assert_eq!(response.shown.as_deref(), Some("M1"));
         assert!(!response.pins_changed);
+        assert_eq!(made.get(), 1, "one list for as long as the result holds");
     }
 }

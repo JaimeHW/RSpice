@@ -7,6 +7,7 @@ use crate::state::SimulationState;
 use crate::workbench::documents::result_document::test_host::ResultsTestHost;
 use crate::workbench::documents::result_document::{ResultViewer, ResultsParts, ResultsReads};
 use egui::Ui;
+use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results_ui::noise_contrib as view;
 
 mod csv;
@@ -16,14 +17,20 @@ fn selected_evidence(
     simulation: &SimulationState,
     index: Option<usize>,
 ) -> view::ContributorEvidence<'_> {
-    let analysis = index.and_then(|index| simulation.active_run()?.analyses.get(index));
-    let Some(analysis) = analysis else {
+    let Some((run, analysis)) = index.and_then(|index| {
+        let run = simulation.active_run()?;
+        Some((run, run.analyses.get(index)?))
+    }) else {
         return view::ContributorEvidence::Unavailable;
     };
     match &analysis.noise_summary {
         Some(summary) => view::ContributorEvidence::Retained {
             summary,
             label: &analysis.label,
+            result: ResultIdentity::new(
+                AnalysisPresentationKey::new(run.dataset_id, analysis),
+                simulation.view.data_version,
+            ),
         },
         None => view::ContributorEvidence::NotRetained,
     }
@@ -225,7 +232,7 @@ mod tests {
         assert!(state.model.simulation.select_run(0));
         assert!(state.model.simulation.select_analysis(1));
 
-        let view::ContributorEvidence::Retained { summary, label } = selected_evidence(
+        let view::ContributorEvidence::Retained { summary, label, .. } = selected_evidence(
             &state.model.simulation,
             bode::selected_noise_analysis_index(state.results_reads()),
         ) else {
