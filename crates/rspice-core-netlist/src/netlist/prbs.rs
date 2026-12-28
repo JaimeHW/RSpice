@@ -190,7 +190,12 @@ impl Prbs {
     #[must_use]
     #[inline]
     pub fn ideal_edge_time(&self, index: u64) -> Value {
-        let period = self.timing.bit_period;
+        let origin = self.memo.clock_origin;
+        let (period, index) = if index >= origin {
+            (self.timing.bit_period, index - origin)
+        } else {
+            (-self.timing.bit_period, origin - index)
+        };
         let at = index as Value;
         let time = period.mul_add(at, self.timing.delay);
         if index <= 1 << 53 {
@@ -242,7 +247,12 @@ impl Prbs {
         } else {
             time - self.jitter.periodic_at(time)
         };
-        let mut index = ((warped - self.timing.delay) / self.timing.bit_period) as u64;
+        let estimate = (warped - self.timing.delay) / self.timing.bit_period;
+        let mut index = if self.memo.clock_origin == 0 {
+            estimate as u64
+        } else {
+            (estimate + self.memo.clock_origin as Value) as u64
+        };
         if index > 0 && !reached(index) {
             index -= 1;
             if !reached(index) {
@@ -275,6 +285,9 @@ impl Prbs {
     /// Value and slope at `time`; `left` asks for the limit from the left.
     #[must_use]
     pub fn value_and_slope(&self, time: Value, left: bool) -> (Value, Value) {
+        if self.needs_replay(time) {
+            return self.replay().value_and_slope(time, left);
+        }
         let latest = self.latest_edge(time, left);
         if latest == 0 {
             return (self.level(self.bit(0)), 0.0);
@@ -425,6 +438,54 @@ impl Prbs {
         }
     }
 
+    // Reserve room on the clock for both the active ramps and the run.
+    // Only an ideal clock can discard whole periods of bit history.
+    #[inline]
+    fn needs_replay(&self, time: Value) -> bool {
+        let period = self.timing.bit_period;
+        self.timing.delay < 0.0
+            && self.ideal
+            && time >= 0.0
+            && -self.timing.delay > period * (1_u64 << 63) as Value
+            && self.timing.rise.max(self.timing.fall) < period * (1_u64 << 62) as Value
+    }
+
+    #[cold]
+    fn replay(&self) -> Self {
+        let period = self.timing.bit_period;
+        let count = self.sequence_period();
+        // Divide the advance by one bit period exactly, keeping only the
+        // phase within the sequence. Scaling by powers of two bounds this
+        // by the binary64 exponent range, even if the quotient overflows.
+        let mut remainder = -self.timing.delay;
+        let mut power = period;
+        while power <= remainder * 0.5 {
+            power *= 2.0;
+        }
+        let mut phase = 0_u64;
+        loop {
+            phase *= 2;
+            if remainder >= power {
+                remainder -= power;
+                phase += 1;
+            }
+            phase %= count;
+            if power == period {
+                break;
+            }
+            power *= 0.5;
+        }
+        // Keep enough prior bits to include any unfinished ramps. Store
+        // their integer offset separately so it cannot round away the
+        // fractional part of the clock near time zero.
+        let keep = (self.timing.rise.max(self.timing.fall) / period).ceil() as u64 + 1;
+        let mut local = self.clone();
+        let _ = local.memo.period.set(count);
+        local.memo.clock_origin = keep + (phase + count - keep % count) % count;
+        local.timing.delay = -remainder;
+        local
+    }
+
     /// Both corners of every ramp starting by `stop`, in edge order.
     pub fn edges_until(&self, stop: Value) -> impl Iterator<Item = Value> + '_ {
         let last = if self.is_constant() {
@@ -444,7 +505,8 @@ impl Prbs {
         let mut previous = 0;
         let enabled = from <= stop && !self.is_constant();
         let scale = from.abs().max(stop.abs()).max(rise).max(fall);
-        let compressed = enabled && scale * Value::EPSILON >= self.timing.bit_period;
+        let compressed = enabled
+            && (self.needs_replay(from) || scale * Value::EPSILON >= self.timing.bit_period);
         let active = enabled && !compressed;
         [rise.max(fall), rise.min(fall), 0.0]
             .into_iter()
@@ -481,10 +543,12 @@ impl Prbs {
         ]
         .into_iter()
         .flat_map(move |(duration, target)| {
+            let replay = (enabled && self.needs_replay(from)).then(|| Box::new(self.replay()));
+            let source = replay.as_deref().unwrap_or(self);
             let (mut before, last) = if enabled {
                 (
-                    self.latest_corner(from, true, duration),
-                    self.latest_corner(stop, false, duration),
+                    source.latest_corner(from, true, duration),
+                    source.latest_corner(stop, false, duration),
                 )
             } else {
                 (0, 0)
@@ -493,11 +557,12 @@ impl Prbs {
                 if before >= last {
                     return None;
                 }
-                let (index, _, _) = self
+                let source = replay.as_deref().unwrap_or(self);
+                let (index, _, _) = source
                     .bit_pairs(before, last)
                     .find(|&(_, prior, now)| prior != now && target.is_none_or(|bit| bit == now))?;
-                let clock = self.edge_time(index) + duration;
-                before = self.latest_corner(clock, false, duration).max(index);
+                let clock = source.edge_time(index) + duration;
+                before = source.latest_corner(clock, false, duration).max(index);
                 Some(clock)
             })
         })

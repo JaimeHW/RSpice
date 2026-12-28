@@ -348,11 +348,17 @@ impl Words {
 pub(super) struct Memo {
     words: Mutex<Option<Words>>,
     pub(super) period: OnceLock<u64>,
+    /// Bit starting at the reduced delay on a temporary replay. Authored
+    /// sources always start with bit zero.
+    pub(super) clock_origin: u64,
 }
 
 impl Clone for Memo {
     fn clone(&self) -> Self {
-        Self::default()
+        Self {
+            clock_origin: self.clock_origin,
+            ..Self::default()
+        }
     }
 }
 

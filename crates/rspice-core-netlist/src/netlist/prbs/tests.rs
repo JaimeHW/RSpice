@@ -308,7 +308,50 @@ fn prbs_advanced_by_large_bit_counts_keeps_adjacent_clocks_distinct() {
         }
         let beyond = make(-2.0_f64.powi(64) * period);
         assert_eq!(beyond.edge_time(u64::MAX), -period);
+        // 2^64 = 16 mod 31. This sequence falls from bit 15 to bit 16.
+        assert!(reference.bit(15) && !reference.bit(16));
+        assert_eq!(beyond.value_and_slope(0.0, true), (1.0, 0.0));
+        assert_eq!(beyond.value_and_slope(0.0, false), (1.0, -8.0 / period));
     }
+}
+
+#[test]
+fn prbs_beyond_the_counter_preserves_fractional_clock_phase() {
+    let period = 1e-20;
+    let source = Prbs::new(
+        [0.0, 1.0],
+        timing(-1.0, period, period / 4.0, period / 8.0),
+        &[2, 5],
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    // In binary64 one second contains 100000000000000005484 whole
+    // bit periods, or 22 bits modulo 31, plus a fractional bit.
+    let remainder = 1.0 % period;
+    let mut expected = Vec::new();
+    for i in 1_u32..=31 {
+        let index = 22 + u64::from(i);
+        let before = source.bit(index - 1);
+        let now = source.bit(index);
+        if before != now {
+            let at = period.mul_add(Value::from(i), -remainder);
+            let duration = if now { period / 4.0 } else { period / 8.0 };
+            let slope = (source.level(now) - source.level(before)) / duration;
+            expected.extend([at, at + duration]);
+            assert_eq!(
+                source.value_and_slope(at, false),
+                (source.level(before), slope)
+            );
+            assert_eq!(
+                source.value_and_slope(at + duration, true),
+                (source.level(now), slope)
+            );
+        }
+    }
+    let mut clocks = source.edges_between(0.0, 31.0 * period).collect::<Vec<_>>();
+    clocks.sort_by(Value::total_cmp);
+    assert_eq!(clocks, expected);
 }
 
 #[test]
