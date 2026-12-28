@@ -691,15 +691,13 @@ fn part_of_run(instrument: &Instrument<'_>) -> Option<String> {
     if span.start <= run.start && span.stop >= run.stop {
         return None;
     }
-    let digits = tick_digits(span.stop - span.start);
     Some(if span.start <= 0.0 {
-        format!("first {}", axis_label(span.stop, "s", digits))
-    } else {
         format!(
-            "{} to {}",
-            axis_label(span.start, "s", digits),
-            axis_label(span.stop, "s", digits)
+            "first {}",
+            axis_label(span.stop, "s", tick_digits(span.stop))
         )
+    } else {
+        interval_label(span.start, span.stop, "s")
     })
 }
 
@@ -735,7 +733,7 @@ impl RowPlan {
                 anchor: None,
             };
         };
-        let flat = readouts.span() <= f64::EPSILON * readouts.maximum.abs().max(1.0);
+        let flat = flat_trace(readouts);
         if flat {
             let level = readouts.maximum;
             let label = axis_label(level, strip.unit, tick_digits(level.abs()));
@@ -754,6 +752,11 @@ impl RowPlan {
         );
         let anchor = axis.offset_anchor().map(str::to_owned);
         let mut labels: Vec<(f64, String)> = axis.ticks.into_iter().rev().collect();
+        if labels.is_empty() {
+            for level in [readouts.maximum, readouts.minimum] {
+                labels.push((level, rspice_results::number_format::tick_label(level)));
+            }
+        }
         // The unit rides on the top label, as it does on every framed plot's
         // Y axis; an anchor at the column's head carries it instead.
         if anchor.is_none()
@@ -879,11 +882,22 @@ impl Placement {
     /// spaced.
     fn point(&self, time: f64, value: f64) -> egui::Pos2 {
         let (start, stop) = self.window;
-        let along = ((time - start) / (stop - start).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        let along = if stop > start {
+            ((time - start) / (stop - start)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         let up = if self.flat {
             0.5
         } else {
-            ((value - self.readouts.minimum) / self.readouts.span().max(1e-30)) as f32
+            let span = self.readouts.span();
+            let low = self.readouts.minimum;
+            if span.is_finite() {
+                ((value - low) / span) as f32
+            } else {
+                // Two finite rails can be more than f64::MAX apart.
+                ((value * 0.5 - low * 0.5) / (self.readouts.maximum * 0.5 - low * 0.5)) as f32
+            }
         };
         pos2(
             egui::lerp(self.band.left()..=self.band.right(), along as f32),
@@ -965,19 +979,31 @@ fn paint_time_axis(ui: &Ui, rect: Rect, frame: Rect, span: PreviewWindow, captio
 /// parameter string: a row that parsed `V2=` itself would disagree with the
 /// mini beside it the moment the engine substituted a field.
 pub(crate) fn level_span_label(readouts: WaveformReadouts, unit: &str) -> String {
-    let digits = tick_digits(if readouts.span() > 0.0 {
-        readouts.span()
+    if flat_trace(readouts) {
+        axis_label(readouts.maximum, unit, tick_digits(readouts.maximum.abs()))
     } else {
-        readouts.maximum.abs()
-    });
-    if readouts.span() <= f64::EPSILON * readouts.maximum.abs().max(1.0) {
-        return axis_label(readouts.maximum, unit, digits);
+        interval_label(readouts.minimum, readouts.maximum, unit)
     }
-    format!(
-        "{} to {}",
-        axis_label(readouts.minimum, unit, digits),
-        axis_label(readouts.maximum, unit, digits)
-    )
+}
+
+// Resolve the displayed span in each endpoint's own SI prefix. A window
+// measured in picoseconds can have both endpoints several nanoseconds in.
+fn interval_label(low: f64, high: f64, unit: &str) -> String {
+    let span = high - low;
+    let digits = tick_digits(span);
+    let label = |value: f64| {
+        if value.abs() <= span {
+            axis_label(value, unit, digits)
+        } else {
+            let label = rspice_results::number_format::tick_label_with_step(value, span / 1000.0);
+            tick_with_unit(&label, unit)
+        }
+    };
+    format!("{} to {}", label(low), label(high))
+}
+
+fn flat_trace(readouts: WaveformReadouts) -> bool {
+    readouts.span() <= f64::EPSILON * readouts.maximum.abs().max(readouts.minimum.abs())
 }
 
 /// One axis tick, through the product's engineering formatter.
@@ -1048,7 +1074,7 @@ pub(crate) fn paint_mini(
                 band: plot,
                 window: extent(trace),
                 readouts,
-                flat: readouts.span() <= f64::EPSILON * readouts.maximum.abs().max(1.0),
+                flat: flat_trace(readouts),
             };
             paint_trace(painter, trace, &placement, ink, 1.0);
         }
@@ -1429,5 +1455,32 @@ mod tests {
         let sine =
             WaveformReadouts::of(&[(0.0, -3e-3), (1.0, 3e-3), (2.0, -3e-3)]).expect("readouts");
         assert_eq!(level_span_label(sine, "V"), "−3 mV to 3 mV");
+    }
+
+    #[test]
+    fn narrow_windows_keep_the_endpoint_precision_of_the_axis() {
+        assert_eq!(
+            interval_label(5.998e-9, 6.016e-9, "s"),
+            "5.998 ns to 6.016 ns"
+        );
+        assert_eq!(interval_label(998e-12, 1.016e-9, "s"), "998 ps to 1.016 ns");
+        assert_eq!(interval_label(5.0, 5.000001, "V"), "5 V to 5.000001 V");
+    }
+
+    #[test]
+    fn finite_rails_fill_the_band_even_at_extreme_scales() {
+        for (low, high) in [(0.0, 1e-18), (0.0, 1e-40), (-f64::MAX, f64::MAX)] {
+            let readouts = WaveformReadouts::spanning(low, high).unwrap();
+            assert!(!flat_trace(readouts));
+            let band = Rect::from_min_max(pos2(0., 0.), pos2(1., 100.));
+            let placement = Placement {
+                band,
+                window: (0., 1.),
+                readouts,
+                flat: false,
+            };
+            assert_eq!(placement.point(0., low).y, band.bottom());
+            assert_eq!(placement.point(1., high).y, band.top());
+        }
     }
 }
