@@ -1,7 +1,7 @@
 //! Authentication and materialization of immutable model-source snapshots.
 
 mod named_sources;
-pub use named_sources::{PartNamedSources, named_model_sources, symbol_model_library};
+pub use named_sources::{PartNamedSources, named_model_sources};
 
 mod catalog_sealing;
 pub use catalog_sealing::{seal_catalog_execution_sources, seal_plan_execution_sources};

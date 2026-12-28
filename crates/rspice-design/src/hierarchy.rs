@@ -2021,6 +2021,15 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
             }
             return Ok(());
         }
+        // A symbol made from a model file names that file: the run finds the
+        // definition among the project's model files, wherever they are now,
+        // and says so when it is not there.
+        if cell.views.values().any(|view| {
+            view.metadata
+                .contains_key(rspice_model_library::symbol::MODEL_BOUND_SYMBOL_METADATA_KEY)
+        }) {
+            return Ok(());
+        }
         // Projects are portable metadata: a binding authored on Windows must
         // still read as an absolute identity on macOS and Linux, and vice
         // versa. Judge the syntax, not the host that happens to be running.

@@ -13,16 +13,28 @@ pub enum SymbolDefinitionError {
     InvalidIdentity(&'static str),
     DuplicatePin(String),
     DuplicatePinOrder(usize),
-    NonContiguousPinOrder { expected: usize, observed: usize },
+    NonContiguousPinOrder {
+        expected: usize,
+        observed: usize,
+    },
     InvalidPin(String),
     SourcePinMismatch(String),
+    /// The model file is named by neither a whole path nor the name of a
+    /// file the project keeps.
+    SourceFile(String),
     InvalidNetlist(String),
     InvalidForm(String),
     Serialization(String),
     Import(String),
     ReadOnlyLibrary(String),
-    LibraryIdentityMismatch { expected: String, actual: String },
-    NonMonotonicRevision { current: u64, proposed: u64 },
+    LibraryIdentityMismatch {
+        expected: String,
+        actual: String,
+    },
+    NonMonotonicRevision {
+        current: u64,
+        proposed: u64,
+    },
     StaleTarget(String),
 }
 
@@ -45,6 +57,11 @@ impl fmt::Display for SymbolDefinitionError {
                 "pin order must be contiguous: expected {expected}, observed {observed}"
             ),
             Self::InvalidPin(message) => write!(formatter, "invalid symbol pin: {message}"),
+            Self::SourceFile(path) => write!(
+                formatter,
+                "the model file \u{201c}{path}\u{201d} is neither a whole path nor a file the \
+                 project keeps; add the file on the Models page and choose the subcircuit again"
+            ),
             Self::SourcePinMismatch(message) => {
                 write!(formatter, "source pin contract mismatch: {message}")
             }
@@ -157,9 +174,7 @@ pub(super) fn validate_source(
     // source identities: by the path syntax of any desktop host RSpice
     // supports, not only the one doing the loading.
     if source_path.trim().is_empty() || !crate::is_portable_absolute_path(Path::new(source_path)) {
-        return Err(SymbolDefinitionError::SourcePinMismatch(
-            "model source path must be absolute".to_owned(),
-        ));
+        return Err(SymbolDefinitionError::SourceFile(source_path.to_owned()));
     }
     if model.implementation_view == SymbolImplementationView::VerilogA
         && model

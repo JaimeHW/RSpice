@@ -553,7 +553,7 @@ impl HandedFiles {
             bundle_hasher.update(bytes);
         }
         let bundle_digest = ContentDigest::from_bytes(bundle_hasher.finalize().into());
-        let base = format!("/rspice-browser/model-sources/{bundle_digest}");
+        let base = format!("{}{bundle_digest}", crate::library::KEPT_FILES);
         // The identity is composed with forward slashes rather than joined as
         // a host path. Nothing ever opens these — they name authenticated
         // bytes the project already carries — so a host separator inside one

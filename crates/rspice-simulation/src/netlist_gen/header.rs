@@ -54,6 +54,7 @@ impl<'a> NetlistGenerator<'a> {
         let mut includes =
             std::collections::BTreeMap::<String, (Option<String>, Option<String>)>::new();
         let mut generic_includes = std::collections::BTreeSet::<String>::new();
+        let mut made_from = std::collections::BTreeMap::<(String, String), Option<String>>::new();
 
         for component in &self.schematic.components {
             let binding = match self.effective_library_binding(component) {
@@ -76,6 +77,31 @@ impl<'a> NetlistGenerator<'a> {
                 .is_some_and(|hierarchy| hierarchy.placed_from_a_model_file(&binding))
             {
                 continue;
+            }
+            // Neither does one whose symbol was made from a model file the
+            // project has. Without that file only a file on this computer
+            // can still be read.
+            let made_from = made_from
+                .entry((binding.library.clone(), binding.cell.clone()))
+                .or_insert_with(|| self.hierarchy?.symbol_model_library(&binding));
+            if let Some(made_from) = made_from {
+                if self.source_data.model_files.is_some_and(|files| {
+                    files
+                        .libraries()
+                        .any(|file| file.name.eq_ignore_ascii_case(made_from))
+                }) {
+                    continue;
+                }
+                if rspice_model_library::is_kept_source_path(source_path)
+                    || rspice_model_library::is_foreign_platform_absolute_path(source_path)
+                {
+                    let refusal = format!(
+                        "its symbol was made from the model file \u{201c}{made_from}\u{201d}, \
+                         which the project does not have. Add the file on the Models page."
+                    );
+                    self.refuse(component, refusal);
+                    continue;
+                }
             }
 
             let key = source_path.to_string_lossy().to_string();

@@ -292,6 +292,31 @@ impl ModelLibrary {
                 Some(&lib_section.name),
             );
         }
+        // The reader writes a path with this computer's separators. A file
+        // the project keeps goes by one name on every computer, so each
+        // definition names its file as the library lists it.
+        let Self {
+            source_closure,
+            top_level_models,
+            section_models,
+            subcircuits,
+            ..
+        } = self;
+        for path in top_level_models
+            .values_mut()
+            .chain(section_models.values_mut().flat_map(HashMap::values_mut))
+            .map(|model| &mut model.file_path)
+            .chain(
+                subcircuits
+                    .values_mut()
+                    .map(|subcircuit| &mut subcircuit.file_path),
+            )
+            .flatten()
+        {
+            if let Some(listed) = source_closure.iter().find(|file| file.path == *path) {
+                path.clone_from(&listed.path);
+            }
+        }
         self.refresh_effective_model_projection();
     }
 

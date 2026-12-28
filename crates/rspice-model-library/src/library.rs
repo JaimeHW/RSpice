@@ -234,11 +234,24 @@ pub fn is_portable_absolute_path(path: &Path) -> bool {
                 == 2)
 }
 
+/// Where a model file the project keeps a copy of is listed: a name, the same
+/// on every computer, and no place on a disk.
+pub(crate) const KEPT_FILES: &str = "/rspice-browser/model-sources/";
+
+/// Whether `path` names a model file the project keeps a copy of. Its text is
+/// in the project, so no disk is asked for it.
+#[must_use]
+pub fn is_kept_source_path(path: &Path) -> bool {
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .starts_with(KEPT_FILES)
+}
+
 /// Whether an otherwise-valid absolute identity belongs to another host path
 /// syntax and therefore must never be probed by this process.
-#[cfg(not(target_arch = "wasm32"))]
+#[must_use]
 pub fn is_foreign_platform_absolute_path(path: &Path) -> bool {
-    is_portable_absolute_path(path) && !path.is_absolute()
+    is_portable_absolute_path(path) && !path.is_absolute() && !is_kept_source_path(path)
 }
 
 /// Find the first pinned source that cannot be reached by following captured

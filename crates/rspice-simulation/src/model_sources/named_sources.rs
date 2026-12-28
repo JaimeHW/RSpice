@@ -3,6 +3,7 @@
 
 use crate::preparation::{PreparationError, PreparationStage};
 use rspice_design::library::LibraryCatalog;
+use rspice_design::model_bound_symbol::symbol_model_library;
 use rspice_model_library::NamedModelSources;
 use rspice_model_library::lookup::DefinitionKind;
 
@@ -165,37 +166,6 @@ pub fn named_model_sources(
         cards,
         parts,
     })
-}
-
-/// The library a model-bound symbol was made from, as its symbol records
-/// it, or why the symbol cannot be read.
-pub fn symbol_model_library(
-    libraries: &LibraryCatalog,
-    binding: &rspice_design::schematic::component::LibraryCellInstance,
-) -> Result<Option<String>, String> {
-    let Some(cell) = libraries
-        .get_library(&binding.library)
-        .and_then(|library| library.get_cell(&binding.cell))
-    else {
-        return Ok(None);
-    };
-    let preferred = cell.get_view(&binding.view).into_iter();
-    let remaining = cell
-        .views_sorted()
-        .into_iter()
-        .filter(|candidate| !candidate.name.eq_ignore_ascii_case(&binding.view));
-    for candidate in preferred.chain(remaining) {
-        let definition = rspice_design::model_bound_symbol::load_model_bound_symbol(candidate)
-            .map_err(|error| error.to_string())?;
-        if let Some(definition) = definition {
-            return Ok(definition
-                .netlist
-                .model
-                .as_ref()
-                .map(|model| model.library.clone()));
-        }
-    }
-    Ok(None)
 }
 
 fn component_value_is_model_name(

@@ -357,6 +357,32 @@ pub fn load_model_bound_symbol(
     ModelBoundSymbolDefinition::from_json_bytes(encoded.as_bytes(), &view.name).map(Some)
 }
 
+/// The model file the symbol `binding` places was made from, by the name the
+/// project lists it under, or why the symbol cannot be read. `None` for a
+/// cell whose symbol was made from none.
+pub fn symbol_model_library(
+    libraries: &crate::library::LibraryCatalog,
+    binding: &crate::schematic::component::LibraryCellInstance,
+) -> Result<Option<String>, SymbolDefinitionError> {
+    let Some(cell) = libraries
+        .get_library(&binding.library)
+        .and_then(|library| library.get_cell(&binding.cell))
+    else {
+        return Ok(None);
+    };
+    let preferred = cell.get_view(&binding.view).into_iter();
+    let remaining = cell
+        .views_sorted()
+        .into_iter()
+        .filter(|candidate| !candidate.name.eq_ignore_ascii_case(&binding.view));
+    for candidate in preferred.chain(remaining) {
+        if let Some(definition) = load_model_bound_symbol(candidate)? {
+            return Ok(definition.netlist.model.map(|model| model.library));
+        }
+    }
+    Ok(None)
+}
+
 /// Store `definition` on `view`, drawing the symbol its contract describes.
 ///
 /// A drawing the view already holds is its author's and is kept when the

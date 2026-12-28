@@ -97,7 +97,7 @@ impl Model {
         if binding.netlist_template.is_none() || binding.is_executable_builtin() {
             return None;
         }
-        rspice_simulation::model_sources::symbol_model_library(
+        rspice_design::model_bound_symbol::symbol_model_library(
             self.library_manager.catalog(),
             binding,
         )

@@ -245,6 +245,16 @@ impl<'a> HierarchySource<'a> {
             .is_some_and(|libraries| super::placed_from_a_model_file(libraries, binding))
     }
 
+    /// The model file the symbol `binding` places was made from, by the name
+    /// the project lists it under, when the symbol was made from one and can
+    /// be read.
+    #[must_use]
+    pub fn symbol_model_library(&self, binding: &LibraryCellInstance) -> Option<String> {
+        crate::model_bound_symbol::symbol_model_library(self.libraries?, binding)
+            .ok()
+            .flatten()
+    }
+
     /// A frozen plan is authoritative even when it rejected an occurrence.
     /// `None` permits placed-binding inspection only when there is no plan.
     pub fn materialized_binding(

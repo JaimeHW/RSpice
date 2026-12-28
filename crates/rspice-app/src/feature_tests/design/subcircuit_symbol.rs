@@ -13,7 +13,8 @@ use crate::workbench::RSpiceApp;
 use rspice_app_design::workbench::app::dialogs::subcircuit_symbol::{CREATE, OPEN, PLACE, TITLE};
 use rspice_app_design::workbench::design::commands::DesignCommand;
 use rspice_app_state::state::model_library::{
-    DeviceModel, ModelLibrary, ModelLibraryManager, ModelSubcircuitInterface, ModelType,
+    DeviceModel, ModelFileChoice, ModelLibrary, ModelLibraryManager, ModelSubcircuitInterface,
+    ModelType,
 };
 use rspice_app_state::state::{
     CellViewRef, ComponentType, LibraryCellInstance, NetLabel, Point, SymbolGraphicTemplate,
@@ -213,6 +214,58 @@ fn a_symbol_for_a_subcircuit_places_a_part_whose_deck_keeps_the_subcircuits_orde
         line.starts_with("X1 N_inp N_inn N_out N_vcc N_vee OPA_CORE"),
         "{line}"
     );
+}
+
+/// A symbol for a subcircuit is made and placed whether the project holds a
+/// copy of its file or links it, and the run reads the file once, where the
+/// test reads the project's model files: a file the test leaves out defines
+/// nothing.
+#[test]
+fn a_symbol_for_a_subcircuit_reads_its_file_among_the_projects_model_files() {
+    for copied in [true, false] {
+        let mut replay = vendor_project();
+        let files = &mut replay.app.state.model.model_library_manager;
+        files.remove_library("vendor_analog");
+        let file = if copied {
+            let text = std::fs::read(vendor_file()).expect("the vendor file");
+            files.load_library_bytes("vendor_copy.lib", text, None)
+        } else {
+            files.load_library_file(vendor_file(), None)
+        }
+        .expect("the file reads");
+        replay.app.state.models.selected_model = Some("OPA_CORE".to_owned());
+        replay
+            .app
+            .execute_command_key(DesignCommand::SymbolForSubcircuit.key());
+        replay.frames(Vec::new());
+        replay.click(PLACE, Role::Button);
+        assert!(
+            !replay.app.state.design.subcircuit_symbol.open,
+            "{:?}",
+            replay.app.state.design.subcircuit_symbol.validation_error
+        );
+        let line = place_wired(&mut replay);
+        assert!(
+            line.starts_with("X1 N_inp N_inn N_out N_vcc N_vee OPA_CORE"),
+            "{line}"
+        );
+        for (read, definitions) in [(true, 1), (false, 0)] {
+            let model = &mut replay.app.state.model;
+            model.sim_setup.model_file_choices = vec![ModelFileChoice {
+                enabled: read,
+                ..ModelFileChoice::unchosen(&file)
+            }];
+            let deck = rspice_app_runs::simulation::controller::SimulationController::prepare_design_netlist_for_export(model)
+                .map(|exported| exported.netlist)
+                .expect("the drawing netlists");
+            let defined = deck
+                .lines()
+                .filter(|line| line.to_ascii_uppercase().starts_with(".SUBCKT OPA_CORE"))
+                .count();
+            assert_eq!(defined, definitions, "copied: {copied}\n{deck}");
+            assert!(!deck.contains(".include"), "{deck}");
+        }
+    }
 }
 
 /// A vendor amplifier whose nodes are numbered places as it is: the pins

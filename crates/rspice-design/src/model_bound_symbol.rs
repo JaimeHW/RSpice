@@ -19,6 +19,7 @@ use definition::serialize_cell;
 pub use definition::{
     load_model_bound_symbol, materialize_symbol_document, model_bound_binding_id,
     prepare_symbol_construction, restamp_model_bound_identity, store_model_bound_symbol,
+    symbol_model_library,
 };
 pub use import::with_ltspice_drawing;
 
