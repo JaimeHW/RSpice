@@ -23,7 +23,7 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::HardcopyParts;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::{
     SourceReads, prepare_retained_hardcopy_resolution,
 };
-use rspice_hardcopy::sources::ResolvedHardcopyDocument;
+use rspice_hardcopy::sources::{HardcopySemanticDocument, ResolvedHardcopyDocument, SemanticPlot};
 use rspice_hardcopy_contract::HardcopyScope;
 use rspice_hardcopy_contract::sources::HardcopySourceError;
 
@@ -59,4 +59,17 @@ pub(crate) fn hardcopy_parts(app: &mut RSpiceApp) -> HardcopyParts<'_> {
         parameter_labels: app.state.design.schematic_visibility.parameter_labels,
         export_io: app.export_workflow_io.as_ref(),
     }
+}
+
+/// The plot a printed sheet opens with: the page itself, or the first page of
+/// a sheet whose tables follow its plot.
+pub(crate) fn opening_plot(resolved: &ResolvedHardcopyDocument) -> &SemanticPlot {
+    let page = match resolved.semantic_document() {
+        HardcopySemanticDocument::Aggregate(pages) => &pages.children[0].document,
+        page => page,
+    };
+    let HardcopySemanticDocument::Plot(plot) = page else {
+        panic!("the sheet opens with a plot")
+    };
+    plot
 }

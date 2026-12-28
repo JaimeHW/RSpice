@@ -45,9 +45,7 @@ fn noise_quick_view_exports_retained_psd_as_amplitude_density_without_summary() 
         RetainedHardcopySourceAvailability::Available
     );
     let resolved = resolve_quick_view(&state).unwrap();
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected semantic noise plot")
-    };
+    let plot = opening_plot(&resolved);
     assert_eq!(plot.viewer, ResultViewer::NoiseContrib);
     assert_eq!(plot.traces.len(), 2);
     let samples = plot.traces[0]
@@ -81,9 +79,7 @@ fn zero_noise_density_remains_available_in_results_and_hardcopy() {
             assert!(ordinary_noise_spectrum_is_renderable(&analysis, |_| {}));
             let state = quick_view_state(analysis, ResultViewer::NoiseContrib);
             let resolved = resolve_quick_view(&state).unwrap();
-            let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-                panic!("expected noise amplitude-density plot");
-            };
+            let plot = opening_plot(&resolved);
             assert_eq!(plot.traces.len(), 1);
             // The trace is named as the sheet names it; its unit stands at
             // the head of the ordinate.
@@ -118,9 +114,7 @@ fn hbnoise_quick_view_exports_retained_psd_as_amplitude_density() {
     let state = quick_view_state(analysis, ResultViewer::NoiseContrib);
     let resolved =
         resolve_quick_view(&state).expect("HBNOISE density exports through the noise instrument");
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected semantic HBNOISE plot");
-    };
+    let plot = opening_plot(&resolved);
     assert_eq!(plot.viewer, ResultViewer::NoiseContrib);
     assert_eq!(plot.traces.len(), 1);
     let samples = plot.traces[0]
@@ -141,9 +135,7 @@ fn hbnoise_spot_spectrum_exports_the_exact_single_sample() {
         ]);
     let state = quick_view_state(analysis, ResultViewer::NoiseContrib);
     let resolved = resolve_quick_view(&state).unwrap();
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected spectrum")
-    };
+    let plot = opening_plot(&resolved);
     assert_eq!(plot.traces.len(), 1);
     assert_eq!(
         plot.traces[0].source_samples,
@@ -187,9 +179,7 @@ fn a_noise_page_holds_both_references_on_axes_of_their_own() {
     let state = quick_view_state(analysis, ResultViewer::NoiseContrib);
 
     let resolved = resolve_quick_view(&state).unwrap();
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected semantic noise plot")
-    };
+    let plot = opening_plot(&resolved);
     let labels: Vec<_> = plot.traces.iter().map(|trace| &trace.label).collect();
     assert_eq!(labels, ["onoise density", "inoise density"]);
     for (trace, unit, expected) in [(0, "nV/√Hz", 20.0), (1, "nA/√Hz", 2.0)] {
@@ -225,9 +215,7 @@ fn noise_quick_view_falls_back_to_the_first_renderable_noise_analysis() {
         RetainedHardcopySourceAvailability::Available
     );
     let resolved = resolve_quick_view(&state).unwrap();
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected semantic noise plot")
-    };
+    let plot = opening_plot(&resolved);
     assert_eq!(plot.traces[0].label, "onoise density");
     assert!(
         ordinate_reads_in(plot, "nV/√Hz"),
@@ -874,9 +862,7 @@ fn a_failed_noise_solve_is_neither_offered_nor_printed() {
         RetainedHardcopySourceAvailability::Available
     );
     let page = resolve_quick_view(&state).expect("the spectrum that converged prints");
-    let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
-        panic!("one strip is one page")
-    };
+    let plot = opening_plot(&page);
     assert_eq!(plot.traces[0].source_samples.len(), 2);
 }
 

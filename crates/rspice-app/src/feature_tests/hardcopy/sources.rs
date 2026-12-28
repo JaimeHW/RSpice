@@ -4,7 +4,9 @@
 mod app_resolution;
 mod quick_view;
 
-use crate::feature_tests::hardcopy::{resolve_retained_hardcopy_source, source_reads};
+use crate::feature_tests::hardcopy::{
+    opening_plot, resolve_retained_hardcopy_source, source_reads,
+};
 use crate::feature_tests::results::sheet_print::printed_tables;
 use crate::workbench::AppState;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::RetainedHardcopySourceAvailability;
@@ -603,16 +605,17 @@ fn qpnoise_result_noise_figure_export_preserves_signed_output_frequencies() {
     let expected = result.waveforms.len() - 2;
     let state = quick_view_state(result, ResultViewer::NoiseContrib);
     let resolved = resolve_quick_view(&state).unwrap();
-    // Seven units, each on a pane of its own, take two pages.
+    // Seven units, each on a pane of its own, take two pages, and the totals
+    // follow them.
     let HardcopySemanticDocument::Aggregate(pages) = resolved.semantic_document() else {
-        panic!("expected the pages of a noise spectrum");
+        panic!("the panes and the totals are pages of their own")
     };
     let plots: Vec<_> = pages
         .children
         .iter()
-        .map(|page| match page.document.as_ref() {
-            HardcopySemanticDocument::Plot(plot) => plot,
-            other => panic!("expected a noise spectrum figure: {other:?}"),
+        .filter_map(|page| match page.document.as_ref() {
+            HardcopySemanticDocument::Plot(plot) => Some(plot),
+            _ => None,
         })
         .collect();
     assert!(
