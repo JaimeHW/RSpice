@@ -1535,12 +1535,11 @@ fn interpolate_oneshot_pulse_width(table: &OneShotTableData, control: Value) -> 
 }
 
 fn interpolate_oneshot_segment(left: OneShotPoint, right: OneShotPoint, control: Value) -> Value {
-    let span = right.control - left.control;
-    if span.abs() <= Value::EPSILON {
-        return left.pulse_width;
-    }
-    let alpha = (control - left.control) / span;
-    left.pulse_width + alpha * (right.pulse_width - left.pulse_width)
+    super::interpolate_segment(
+        (left.control, left.pulse_width),
+        (right.control, right.pulse_width),
+        control,
+    )
 }
 
 fn oneshot_levels(ctx: &CmContext) -> CmResult<(Value, Value)> {
@@ -1639,19 +1638,19 @@ fn oneshot_predicted_trigger_time(
     positive_edge: bool,
 ) -> Option<Value> {
     let dt = ctx.time - ctx.time_prev;
-    let slope = clock - old_clock;
-    if !(dt.is_finite() && dt > 0.0 && slope.is_finite()) {
+    if !(dt.is_finite() && dt > 0.0 && clock.is_finite() && old_clock.is_finite()) {
         return None;
     }
     let approaching = if positive_edge {
-        clock <= trigger && slope > 0.0
+        clock <= trigger && clock > old_clock
     } else {
-        clock >= trigger && slope < 0.0
+        clock >= trigger && clock < old_clock
     };
     if !approaching {
         return None;
     }
-    let crossing = ctx.time + (trigger - clock) * dt / slope;
+    let crossing =
+        super::interpolate_segment((clock, ctx.time), (old_clock, ctx.time_prev), trigger);
     (crossing.is_finite() && crossing > ctx.time).then_some(crossing)
 }
 
@@ -1661,17 +1660,14 @@ fn oneshot_trigger_crossing_time(
     clock: Value,
     trigger: Value,
 ) -> Value {
-    let delta = clock - old_clock;
-    if !delta.is_finite() || delta.abs() <= Value::EPSILON {
-        return ctx.time;
-    }
-    let fraction = ((trigger - old_clock) / delta).clamp(0.0, 1.0);
-    let crossing = ctx.time_prev + fraction * (ctx.time - ctx.time_prev);
-    if crossing.is_finite() {
-        crossing.clamp(ctx.time_prev.min(ctx.time), ctx.time_prev.max(ctx.time))
-    } else {
-        ctx.time
-    }
+    crate::xspice::threshold_crossing::threshold_crossing_time(
+        ctx.time,
+        ctx.time_prev,
+        ctx.time - ctx.time_prev,
+        old_clock,
+        clock,
+        trigger,
+    )
 }
 
 impl CodeModel for AnalogOneShot {
@@ -2870,6 +2866,26 @@ mod tests {
             "changed oneshot table parameters must refresh the parsed table"
         );
         assert!((interpolate_oneshot_pulse_width(&updated, 0.5) - 3.0e-9).abs() < 1.0e-21);
+    }
+
+    #[test]
+    fn oneshot_resolves_small_controls_and_dates_the_trigger_inside_the_step() {
+        let table = oneshot_table_data(vec![oneshot_point(0.0, 1.0), oneshot_point(1e-18, 3.0)]);
+        assert_eq!(interpolate_oneshot_pulse_width(&table, 5e-19), 2.0);
+        assert_eq!(interpolate_oneshot_pulse_width(&table, 1e-18), 3.0);
+
+        let mut ctx = CmContext::new();
+        ctx.time_prev = 1.0;
+        ctx.time = 3.0;
+        for amplitude in [1e-18, 1e308] {
+            for (from, to) in [(-amplitude, amplitude), (amplitude, -amplitude)] {
+                assert_eq!(oneshot_trigger_crossing_time(&ctx, from, to, 0.0), 2.0);
+                assert_eq!(
+                    oneshot_predicted_trigger_time(&ctx, from, to, 1.5 * to, to > from),
+                    Some(3.5)
+                );
+            }
+        }
     }
 
     #[test]

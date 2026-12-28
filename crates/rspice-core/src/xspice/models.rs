@@ -116,6 +116,8 @@
 //!
 //! - **print_param_types** - ngspice example parameter-channel model
 
+use crate::Value;
+
 // Analog behavioral blocks
 mod analog;
 
@@ -174,6 +176,42 @@ mod debug;
 
 // Digital primitives
 mod digital;
+
+/// Interpolate or extrapolate a line through two finite table entries.
+/// Only identical controls are a zero-width segment. At a knot use the
+/// stored value directly, even when the other endpoint is much larger.
+fn interpolate_segment((x0, y0): (Value, Value), (x1, y1): (Value, Value), x: Value) -> Value {
+    if x == x0 || x0 == x1 {
+        return y0;
+    }
+    if x == x1 || y0 == y1 {
+        return y1;
+    }
+    let fraction = (x - x0) / (x1 - x0);
+    let value = y0 + fraction * (y1 - y0);
+    if fraction.is_normal() && fraction != 1.0 && value.is_finite() {
+        return value;
+    }
+
+    // A difference can overflow, or a fraction underflow or round to
+    // one, while the answer is representable. Work from the nearer knot
+    // and keep the exponents through the product and division.
+    use crate::numerics::scaled_product::ScaledProduct;
+    let difference = |a, b: Value| {
+        ScaledProduct::ONE
+            .multiply(a)
+            .add_scaled(ScaledProduct::ONE.multiply(-b))
+    };
+    let (near, base) = if (x - x0).abs() <= (x - x1).abs() {
+        (x0, y0)
+    } else {
+        (x1, y1)
+    };
+    difference(x, near)
+        .multiply_scaled(difference(y1, y0))
+        .divide(difference(x1, x0))
+        .plus(base)
+}
 
 /// The models whose instances are always built as native elements.
 pub(super) fn declarations() -> Vec<super::CodeModelDeclaration> {

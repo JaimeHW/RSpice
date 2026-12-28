@@ -423,11 +423,21 @@ fn interpolate_table(table: &ControlTableData, control: Value) -> Value {
     let right_control = points[right].control;
     let left_value = points[left].value;
     let right_value = points[right].value;
-    let span = right_control - left_control;
-    if span.abs() <= Value::EPSILON {
-        return left_value;
+    // Keep the oscillator's slope-first arithmetic on ordinary intervals.
+    // A valid control spacing can be smaller than machine epsilon, or so
+    // small that the slope itself is not representable.
+    let slope = (right_value - left_value) / (right_control - left_control);
+    if slope.is_normal() && control != right_control {
+        let value = left_value + (control - left_control) * slope;
+        if value.is_finite() {
+            return value;
+        }
     }
-    left_value + (control - left_control) * ((right_value - left_value) / span)
+    super::super::interpolate_segment(
+        (left_control, left_value),
+        (right_control, right_value),
+        control,
+    )
 }
 
 fn d_osc_period_from_table(table: &ControlTableData, control: Value) -> Value {
@@ -1087,6 +1097,25 @@ mod tests {
         assert!(pwm.take_pending_events().is_empty());
         assert!(pwm.take_requested_breakpoints().is_empty());
         assert!(pwm.take_requested_landings().is_empty());
+    }
+
+    #[test]
+    fn digital_control_points_resolve_tiny_and_overflowing_intervals() {
+        for (low, mid, high) in [
+            (0.0, 5e-19, 1e-18),
+            (0.0, f64::from_bits(4), f64::from_bits(8)),
+            (-1e308, 0.0, 1e308),
+        ] {
+            let mut ctx = CmContext::new();
+            ctx.set_real_vector_param("cntl_array", vec![low, high]);
+            ctx.set_real_vector_param("freq_array", vec![1e6, 3e6]);
+            ctx.set_real_vector_param("dc_array", vec![0.25, 0.75]);
+            for (control, freq, duty) in [(low, 1e6, 0.25), (mid, 2e6, 0.5), (high, 3e6, 0.75)] {
+                ctx.set_input_analog("cntl_in", control);
+                assert!((d_osc_period(&mut ctx).unwrap() * freq - 1.0).abs() < 1e-14);
+                assert_eq!(d_pwm_duty_cycle(&mut ctx).unwrap(), duty);
+            }
+        }
     }
 
     #[test]

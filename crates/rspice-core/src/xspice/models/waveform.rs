@@ -383,12 +383,11 @@ fn interpolate_frequency(table: &FrequencyTableData, control: Value) -> Value {
 }
 
 fn linear_interpolate(left: ControlPoint, right: ControlPoint, control: Value) -> Value {
-    let span = right.control - left.control;
-    if span.abs() <= Value::EPSILON {
-        return left.frequency;
-    }
-    let alpha = (control - left.control) / span;
-    left.frequency + alpha * (right.frequency - left.frequency)
+    super::interpolate_segment(
+        (left.control, left.frequency),
+        (right.control, right.frequency),
+        control,
+    )
 }
 
 fn output_levels(ctx: &CmContext) -> CmResult<(Value, Value)> {
@@ -1201,6 +1200,35 @@ mod tests {
         assert_eq!(triangle.state(PHASE_STATE), 0.0);
         assert_eq!(triangle.state(TRIANGLE_TIME1_STATE), -1.0);
         assert!(triangle.take_requested_breakpoints().is_empty());
+    }
+
+    #[test]
+    fn close_frequency_controls_preserve_extrapolation_and_exact_knots() {
+        let step = 2.0_f64.powi(-65);
+        let table = frequency_table_data(vec![
+            ControlPoint {
+                control: 0.0,
+                frequency: 3.0,
+            },
+            ControlPoint {
+                control: step,
+                frequency: 1.0,
+            },
+        ]);
+        assert_eq!(interpolate_frequency(&table, step / 2.0), 2.0);
+        assert_eq!(interpolate_frequency(&table, step), 1.0);
+        assert_eq!(interpolate_frequency(&table, 2.0 * step), -1.0);
+        let wide = frequency_table_data(vec![
+            ControlPoint {
+                control: 0.0,
+                frequency: 1e30,
+            },
+            ControlPoint {
+                control: 1.0,
+                frequency: 1.0,
+            },
+        ]);
+        assert_eq!(interpolate_frequency(&wide, 1.0), 1.0);
     }
 
     #[test]

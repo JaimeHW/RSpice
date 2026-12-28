@@ -603,24 +603,22 @@ fn xfer_gain_linear_scan(points: &[XferPoint], frequency: Value) -> Complex64 {
         let lower = &pair[0];
         let upper = &pair[1];
         if frequency <= upper.frequency {
-            let span = upper.frequency - lower.frequency;
-            if span.abs() <= Value::EPSILON {
-                return upper.gain;
-            }
-            let factor = (frequency - lower.frequency) / span;
-            return lower.gain + (upper.gain - lower.gain) * factor;
+            return xfer_interpolated_gain(lower, upper, frequency);
         }
     }
     last.gain
 }
 
 fn xfer_interpolated_gain(lower: &XferPoint, upper: &XferPoint, frequency: Value) -> Complex64 {
-    let span = upper.frequency - lower.frequency;
-    if span.abs() <= Value::EPSILON {
+    if lower.frequency == upper.frequency {
         return upper.gain;
     }
-    let factor = (frequency - lower.frequency) / span;
-    lower.gain + (upper.gain - lower.gain) * factor
+    let component =
+        |a, b| super::interpolate_segment((lower.frequency, a), (upper.frequency, b), frequency);
+    Complex64::new(
+        component(lower.gain.re, upper.gain.re),
+        component(lower.gain.im, upper.gain.im),
+    )
 }
 
 fn xfer_interval_contains(points: &[XferPoint], upper_index: usize, frequency: Value) -> bool {
@@ -1377,6 +1375,27 @@ mod tests {
         }
 
         let _ = data_file::unregister_data_file(file);
+    }
+
+    #[test]
+    fn xfer_resolves_close_frequencies_and_large_complex_gain_changes() {
+        let lower = XferPoint {
+            frequency: 0.0,
+            gain: Complex64::new(-1e308, 3.0),
+        };
+        let upper = XferPoint {
+            frequency: 1e-18,
+            gain: Complex64::new(1e308, 1.0),
+        };
+        let mut points = vec![lower, upper.clone(), xfer_point(1.0, 2.0)];
+        for duplicate in [false, true] {
+            if duplicate {
+                points.insert(2, xfer_point(1e-18, 4.0));
+            }
+            let table = xfer_table_data(points.clone());
+            assert_eq!(xfer_gain_at(&table, 5e-19), Complex64::new(0.0, 2.0));
+            assert_eq!(xfer_gain_at(&table, 1e-18), upper.gain);
+        }
     }
 
     #[test]
