@@ -2858,11 +2858,7 @@ impl VoltageSources {
                 0.5 * rise
             };
         let second_last_value = if last_bit == b'1' { vhi } else { vlo };
-        let last_value = if first_bit == last_bit {
-            second_last_value
-        } else {
-            0.5 * (vhi - vlo)
-        };
+        let last_value = Self::pat_seam_value(vhi, vlo, first_bit, last_bit);
 
         let mut source_time = time - delay;
         let first_clock = delay + first_plateau_time;
@@ -2953,13 +2949,23 @@ impl VoltageSources {
                         if DERIVATIVE {
                             if dt == 0.0 {
                                 Value::NAN
+                            } else if !dt.is_finite() || !(point_value - value1).is_finite() {
+                                sides::segment_component::<true>(
+                                    time,
+                                    (time1, value1),
+                                    (point_time, point_value),
+                                )
                             } else {
                                 (point_value - value1) / dt
                             }
                         } else if dt == 0.0 {
                             point_value
                         } else {
-                            (point_time - time) * value1 / dt + (time - time1) * point_value / dt
+                            crate::numerics::interpolate_segment(
+                                (time1, value1),
+                                (point_time, point_value),
+                                time,
+                            )
                         }
                     } else {
                         if DERIVATIVE { 0.0 } else { point_value }
@@ -2971,6 +2977,19 @@ impl VoltageSources {
             },
         );
         (result, near_clock || !found)
+    }
+
+    fn pat_seam_value(vhi: Value, vlo: Value, first: u8, last: u8) -> Value {
+        if first == last {
+            return if first == b'1' { vhi } else { vlo };
+        }
+        // Xyce uses half the difference across the seam, even for nonzero VLO.
+        let delta = vhi - vlo;
+        if delta.is_finite() {
+            0.5 * delta
+        } else {
+            0.5 * vhi - 0.5 * vlo
+        }
     }
 
     /// Visit one pattern in local time, including the centred transitions
@@ -3002,21 +3021,11 @@ impl VoltageSources {
             return;
         }
 
+        let seam = Self::pat_seam_value(vhi, vlo, first_bit, last_bit);
+        visit(0.0, seam);
         if first_bit == b'1' {
-            let initial = if last_bit == b'0' {
-                0.5 * (vhi - vlo)
-            } else {
-                vhi
-            };
-            visit(0.0, initial);
             visit(0.5 * rise, vhi);
         } else {
-            let initial = if last_bit == b'0' {
-                vlo
-            } else {
-                0.5 * (vhi - vlo)
-            };
-            visit(0.0, initial);
             visit(0.5 * fall, vlo);
         }
 
@@ -3039,25 +3048,10 @@ impl VoltageSources {
         let pattern_duration = bit_count as Value * sample;
         if last_bit == b'1' {
             visit(pattern_duration - 0.5 * fall, vhi);
-            visit(
-                pattern_duration,
-                if first_bit == last_bit {
-                    vhi
-                } else {
-                    0.5 * (vhi - vlo)
-                },
-            );
         } else {
             visit(pattern_duration - 0.5 * rise, vlo);
-            visit(
-                pattern_duration,
-                if first_bit == last_bit {
-                    vlo
-                } else {
-                    0.5 * (vhi - vlo)
-                },
-            );
         }
+        visit(pattern_duration, seam);
     }
 
     /// First PAT cycle that may touch the transient and the start of the
@@ -5377,6 +5371,27 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn published_pat_keeps_large_finite_plateaus_slopes_and_seams() {
+        for (data, sign) in [("B10", 1.0), ("B01", -1.0)] {
+            let value = |hi, lo, time| {
+                VoltageSources::pat_time_component::<false>(
+                    hi, lo, 0.0, 4.0, 4.0, 10.0, data, -1, time,
+                )
+            };
+            assert_eq!(value(1e308, -1e308, 4.0), sign * 1e308);
+            assert_eq!(value(1e308, -1e308, 10.0), 0.0);
+            assert_eq!(
+                VoltageSources::pat_time_component::<true>(
+                    1e308, -1e308, 0.0, 4.0, 4.0, 10.0, data, -1, 10.0,
+                ),
+                -sign * 5e307
+            );
+            assert_eq!(value(1e308, -1e308, 20.0), 1e308);
+            assert_eq!(value(7.0, 3.0, 20.0), 2.0);
         }
     }
 
