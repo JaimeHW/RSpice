@@ -94,8 +94,9 @@ impl SimulationPlanPayload {
 
     /// Take the analyses `gone` answers for, which the test no longer has,
     /// out of everything in it that names one, and return what named them.
-    /// An output left with no chosen analysis stays in the test and is not
-    /// saved: it never widens to every analysis. A specification is left to
+    /// An output left with no chosen analysis stays in the test, and no run
+    /// saves it until one is chosen: it never widens to every analysis, and it
+    /// keeps its Save as the reader set it. A specification is left to
     /// find its value in whichever analysis gives it, and a tolerance, which
     /// is about one signal of the analysis, goes with it.
     pub fn forget_analyses(&mut self, gone: impl Fn(AnalysisInstanceId) -> bool) -> AnalysisNamers {
@@ -109,9 +110,6 @@ impl SimulationPlanPayload {
             analyses.retain(|analysis| !gone(*analysis));
             if analyses.len() == chosen {
                 continue;
-            }
-            if analyses.is_empty() {
-                output.save = false;
             }
             if let Ok(next) = output.revision.next() {
                 output.revision = next;
@@ -309,7 +307,7 @@ mod tests {
                     SavedOutputCompatibility::Chosen {
                         analyses: Vec::new()
                     },
-                    false
+                    true
                 ),
                 (SavedOutputCompatibility::only(kept), true),
                 (SavedOutputCompatibility::AllCompatibleAnalyses, true),

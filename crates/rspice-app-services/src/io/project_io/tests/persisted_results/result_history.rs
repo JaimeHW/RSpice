@@ -1453,7 +1453,7 @@ fn an_analysis_a_test_does_not_have_is_dropped_and_named_when_the_file_opens() {
             analyses: Vec::new()
         }
     );
-    assert!(!outputs[1].save);
+    assert!(outputs[1].save);
     let said = loaded.file.load_repair_warning.as_deref();
     assert!(
         said.is_some_and(|said| said.contains("2 outputs (both and alone) named an analysis")),

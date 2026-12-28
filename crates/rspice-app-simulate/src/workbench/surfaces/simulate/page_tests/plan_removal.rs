@@ -131,7 +131,7 @@ fn a_removal_costing_only_retained_runs_still_stages_and_commits() {
 
 /// The outputs, specifications and tolerances that name an analysis let go
 /// of it in the step that removes it, and one Undo brings all of it back. An
-/// output chosen for it alone stays, unsaved: it never widens to the others.
+/// output chosen for it alone stays with none: it never widens to the others.
 /// The removal is reviewed first, naming the output.
 #[test]
 fn a_removed_analysis_is_named_by_nothing_and_one_undo_brings_it_all_back() {
@@ -188,7 +188,10 @@ fn a_removed_analysis_is_named_by_nothing_and_one_undo_brings_it_all_back() {
             analyses: Vec::new()
         }
     );
-    assert!(!left[0].save);
+    assert!(
+        left[0].save,
+        "saved again once an analysis is chosen for it"
+    );
     assert!(
         harness
             .model
