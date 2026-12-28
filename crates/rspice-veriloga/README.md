@@ -131,7 +131,7 @@ the serialization or browser contracts. CI checks this snapshot against
 the compiler sources.
 
 RSpice 0.1.0 uses
-[canonical IR 237](src/canonical_ir/metadata.rs) and
+[canonical IR 238](src/canonical_ir/metadata.rs) and
 [browser JIT ABI 28, emitter 94](src/wasm_jit/mod.rs). For a particular run, record the
 target, build features and [reported backend](../rspice-core/tests/veriloga/execution_backends.rs).
 
@@ -769,11 +769,22 @@ mode used for each group.
   Two-state `bit` and explicit `input var` ports are also supported.
 * [Integral nettypes](../rspice-core/src/xspice/verilog/tests/packages.rs)
   such as `nettype logic signed [7:0] sample_t;` take a single whole-net
-  driver. Undriven four-state values start at X. Two-state values start at
-  zero and convert X and Z bits to zero. Aliases share the original type.
-  Ports of two user-defined nets must name the same type. Use a matching
-  ordinary input or output for a one-way copy. Integral resolution functions,
-  strengths and direct mixed-signal links for these nets are unsupported.
+  driver unless a resolution function is supplied. Four-state elements
+  default to X. Two-state elements default to zero and convert X and Z
+  bits to zero before resolution. Aliases share the original type. Ports
+  of two user-defined nets must name the same type. Use a matching
+  ordinary input or output for a one-way copy. Strengths and direct
+  mixed-signal links for integral nettypes are unsupported.
+* Use `nettype word_t bus_t with merge;` for multiple drivers. Declare
+  `function automatic word_t merge(input word_t d[]);` in the module
+  or a package. For example, a bitwise OR can use
+  `merge = 0; foreach (d[i]) merge = merge | d[i];` before `endfunction`.
+  The function runs even for zero drivers. Use `d.size()` to distinguish
+  an empty array from an explicit zero. Flat integral types must match
+  in state domain, signedness and fixed bounds. Keep the function free
+  of side effects and independent of the design's state. Resolution has
+  a per-call limit of 262,144 basic blocks plus 128 per driver, capped at
+  16,777,216. Exceeding it ends the run with an error.
 * An omitted ANSI input with a constant default gets its value after
   parameter specialization. An explicit `.name()` leaves it disconnected.
   A matching declaration in `.*` takes precedence over the default.
