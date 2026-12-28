@@ -61,6 +61,11 @@ mod time_control;
 mod variational;
 pub(in crate::engine) use mesh::PssIntegrationMesh;
 
+/// How far a `ddt()` lags its operand in shooting, in time steps. The error is
+/// `DERIVATIVE_LAG * w * h` at a frequency `w`, beside the `(w * h)^2 / 12` of
+/// the trapezoidal rule.
+const DERIVATIVE_LAG: Value = 2e-3;
+
 type AutonomousNewtonStep = (Vec<Value>, Value, Vec<Vec<Value>>);
 
 /// The largest step a Newton update may move a generated model's node by.
@@ -2674,6 +2679,33 @@ impl Engine {
         Ok(())
     }
 
+    /// Put a load across each winding whose voltage is a `ddt()`.
+    ///
+    /// The operand's current is all that such a winding carries, so where the
+    /// circuit does not answer the voltage, no current is free, no equation
+    /// gives the voltage at the start of the period, and the trapezoidal rule
+    /// carries an error there through every step with its sign turned. The
+    /// load lets the voltage lag its operand by `DERIVATIVE_LAG` of a step and
+    /// settles that error.
+    fn load_derivative_windings(circuit: &mut CircuitData, step: Value) {
+        for index in 0..circuit.inductors.len() {
+            let name = &circuit.inductors.names[index];
+            let Some((owner, ordinal)) = name
+                .rsplit_once(".__LDDT")
+                .map(|(owner, ordinal)| (owner.to_owned(), ordinal.to_owned()))
+            else {
+                continue;
+            };
+            circuit.resistors.add_device_series(
+                &owner,
+                format!("{owner}.__RDDT{ordinal}"),
+                circuit.inductors.node_pos[index],
+                circuit.inductors.node_neg[index],
+                circuit.inductors.inductances[index] / (DERIVATIVE_LAG * step),
+            );
+        }
+    }
+
     /// Native shooting, on `built` when the caller has already built the
     /// circuit from `netlist` with this engine.
     fn run_pss_with_state_and_frozen_sources_abort(
@@ -2695,6 +2727,10 @@ impl Engine {
             Some(circuit) => circuit,
             None => self.build_time_domain_circuit_with_abort(netlist, abort)?,
         };
+        Self::load_derivative_windings(
+            &mut circuit,
+            config.period() / config.points_per_period as Value,
+        );
         let source_basis = crate::circuit::SourceTimeBasis {
             tstep: config.period() / config.points_per_period as Value,
             tstop: config.period(),
@@ -3234,6 +3270,13 @@ impl Engine {
         circuit.phases.clear_gaps();
         circuit.kept_charges.clear_gaps();
         shooting_state.set_least_scales(circuit.phases.scales());
+        // The current of a loaded `ddt()` winding differs from its operand by
+        // what the lag leaves for the voltage, and that part is what has to
+        // meet the tolerance.
+        shooting_state.set_fineness(circuit.derivative_windings().map(|coordinate| {
+            let lag = DERIVATIVE_LAG / config.points_per_period as Value;
+            (coordinate, std::f64::consts::TAU * lag)
+        }));
         let mut detected_period = shooting_state.period;
         let mut iteration = 0;
         // A previously materialized Jacobian remains useful as a right

@@ -1054,6 +1054,17 @@ impl PssCircuit {
         self.basis.charge_branches.len() + self.basis.currents.representatives.len()
     }
 
+    /// The coordinates that are the current of a winding a `ddt()` is taken on.
+    pub(super) fn derivative_windings(&self) -> impl Iterator<Item = usize> + '_ {
+        let first = self.basis.charge_branches.len();
+        let windings = self.basis.currents.representatives.iter().enumerate();
+        windings
+            .filter(|&(_, &winding)| {
+                crate::netlist::ddt_operand_source(&self.inductors.names[winding]).is_some()
+            })
+            .map(move |(index, _)| first + index)
+    }
+
     /// Where the period map's variational recurrence starts and what it
     /// reads, when every shooting coordinate is the voltage of a capacitor
     /// or a generated model's node and the spanning forest alone fixes the

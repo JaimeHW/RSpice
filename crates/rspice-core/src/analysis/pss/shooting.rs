@@ -28,6 +28,9 @@ impl From<OrdinarySpectrumError> for FloquetSpectrumError {
     }
 }
 
+/// How closely a period's steps can carry a coordinate, as a part of it.
+const PERIOD_ROUNDING: Value = 256.0 * Value::EPSILON;
+
 /// State of the shooting Newton solver
 #[derive(Debug, Clone)]
 pub struct ShootingState {
@@ -48,6 +51,9 @@ pub struct ShootingState {
 
     /// The least size each coordinate's relative tolerance is taken of
     least_scale: Vec<Value>,
+
+    /// The part of the tolerances each coordinate has to meet.
+    fineness: Vec<Value>,
 }
 
 impl ShootingState {
@@ -61,6 +67,7 @@ impl ShootingState {
             period,
             n_states: n,
             least_scale: vec![0.0; n],
+            fineness: vec![1.0; n],
         }
     }
 
@@ -70,6 +77,22 @@ impl ShootingState {
         for (coordinate, scale) in scales {
             self.least_scale[coordinate] = scale;
         }
+    }
+
+    /// Hold each named coordinate to the part of the tolerances given with it.
+    pub(crate) fn set_fineness(&mut self, parts: impl Iterator<Item = (usize, Value)>) {
+        for (coordinate, part) in parts {
+            self.fineness[coordinate] = part;
+        }
+    }
+
+    /// The relative and absolute tolerance of a coordinate held to `part` of
+    /// them, the relative one no closer than a period's rounding.
+    fn tolerances(tolerance: Value, abstol: Value, part: Value) -> (Value, Value) {
+        if part == 1.0 {
+            return (tolerance, abstol);
+        }
+        ((tolerance * part).max(PERIOD_ROUNDING), abstol * part)
     }
 
     /// Get dimension of state vector
@@ -215,14 +238,16 @@ impl ShootingNewtonSolver {
                 .x0
                 .iter()
                 .zip(&state.residual)
-                .zip(&state.least_scale)
-                .all(|((&initial, &residual), &least)| {
+                .zip(state.least_scale.iter().zip(&state.fineness))
+                .all(|((&initial, &residual), (&least, &part))| {
+                    let (tolerance, abstol) =
+                        ShootingState::tolerances(self.tolerance, self.abstol, part);
                     let initial = initial.abs().max(least);
                     // Normalize before division, as in the diagnostic L2 ratio,
                     // preserving the single-coordinate contract at extreme scales.
                     let scale = initial.max(residual.abs());
-                    residual.abs() < self.abstol
-                        || (residual / scale).abs() / (initial / scale).abs() < self.tolerance
+                    residual.abs() < abstol
+                        || (residual / scale).abs() / (initial / scale).abs() < tolerance
                 });
         self.iteration += 1;
 
@@ -241,12 +266,17 @@ impl ShootingNewtonSolver {
         correction: &[Value],
     ) -> bool {
         correction.len() == state.n_states
-            && state.x0.iter().zip(correction).zip(&state.least_scale).all(
-                |((&initial, &error), &least)| {
+            && state
+                .x0
+                .iter()
+                .zip(correction)
+                .zip(state.least_scale.iter().zip(&state.fineness))
+                .all(|((&initial, &error), (&least, &part))| {
+                    let (tolerance, abstol) =
+                        ShootingState::tolerances(self.tolerance, self.abstol, part);
                     error.is_finite()
-                        && error.abs() <= self.tolerance * initial.abs().max(least) + self.abstol
-                },
-            )
+                        && error.abs() <= tolerance * initial.abs().max(least) + abstol
+                })
     }
 
     /// Extract a complete Floquet spectrum and retain its canonical residual
