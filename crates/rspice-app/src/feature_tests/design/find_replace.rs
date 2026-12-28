@@ -197,11 +197,11 @@ fn replace_is_refused_beside_its_button_before_it_is_pressed() {
         refusal(&state, true).as_deref(),
         Some("Finish or cancel the edit in progress first.")
     );
-    ask(&mut state, "1k", "1M");
-    let ambiguous = refusal(&state, false).expect("mega or milli");
+    ask(&mut state, "1k", "1kk");
+    let unread = refusal(&state, false).expect("no number");
     assert!(
-        ambiguous.starts_with("R1: ") && ambiguous.contains("1Meg"),
-        "{ambiguous}"
+        unread.starts_with("R1: ") && unread.contains("1kk"),
+        "{unread}"
     );
 }
 

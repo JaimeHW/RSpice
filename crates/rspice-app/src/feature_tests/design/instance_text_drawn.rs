@@ -240,7 +240,7 @@ fn a_value_typed_on_the_canvas_is_stored_as_the_number_it_means() {
 
     let before = part(&fixture);
     double_click(&mut fixture, InstanceText::Value);
-    fixture.frame(vec![Event::Text("10M".to_owned())], true);
+    fixture.frame(vec![Event::Text("10kk".to_owned())], true);
     fixture.frame(vec![key(egui::Key::Enter)], true);
     assert_eq!(part(&fixture), before, "a value it refuses changes nothing");
     assert!(

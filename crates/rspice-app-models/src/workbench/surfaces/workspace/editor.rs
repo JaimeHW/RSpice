@@ -10,6 +10,7 @@ use std::sync::Arc;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{FontId, Rect, Ui, UiBuilder, pos2, vec2};
 use rspice_model_library::DatasheetCurve;
+use rspice_vocabulary::property::{deck_number_spelling, shown_number_spelling};
 
 use crate::state::TextSnapshot;
 use crate::state::model_library::LibraryPartKind;
@@ -1020,7 +1021,7 @@ fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], sub
         && let Some(row) = named(&open.parameter)
     {
         let text = edit.text.to_string();
-        let changed = set_parameter(&text, &rows[row], open.typed.trim());
+        let changed = set_parameter(&text, &rows[row], &deck_number_spelling(&open.typed));
         if changed != text {
             edit.replace_text(changed);
         }
@@ -1032,7 +1033,7 @@ fn parameters_page(ui: &mut Ui, edit: &mut ModelEdit, rows: &[ParameterRow], sub
         let written = parameter
             .written
             .as_ref()
-            .map_or_else(String::new, |written| written.text.clone());
+            .map_or_else(String::new, |written| shown_number_spelling(&written.text));
         edit.editing = Some(OpenValue {
             parameter: parameter.name.clone(),
             typed: written.clone(),

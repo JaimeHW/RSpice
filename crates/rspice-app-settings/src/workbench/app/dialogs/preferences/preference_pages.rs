@@ -541,8 +541,8 @@ fn units(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
         "Engineering suffixes",
         "How values typed into property and analysis fields are read. Netlists always follow SPICE.",
         &[
-            "Strict · 10Meg, 10m; M only before a unit",
-            "SPICE · not case-sensitive, 10M = 10m",
+            "10M is mega, 10m is milli",
+            "As SPICE · 10M and 10m are both milli",
         ],
     );
     choice_row(

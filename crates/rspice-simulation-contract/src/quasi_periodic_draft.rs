@@ -13,9 +13,9 @@ pub use qpsp::{QpspSidebandSelection, QuasiPeriodicSParameterDraft};
 pub use qpxf::{QpxfSidebandSelection, QpxfSourceSelection, QuasiPeriodicTransferDraft};
 
 use crate::analysis_spec::{AnalysisSpec, HbToneSpec, QpssControls};
-use crate::drafts::parse::{parse_positive, parse_positive_frequency, parse_positive_usize};
+use crate::drafts::parse::{parse_positive, parse_positive_usize};
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
-use crate::spice_value::{parse_frequency_checked, parse_spice_value_checked};
+use crate::spice_value::parse_spice_value_checked;
 use rspice_core::analysis::quasi_periodic::{
     QuasiPeriodicLinearConfig, QuasiPeriodicLinearMethod, QuasiPeriodicSampling,
 };
@@ -84,7 +84,7 @@ impl Default for QpssDraft {
 
 /// A frequency of a quasi-periodic form, which can be negative.
 fn frequency(text: &str, field: &str) -> Result<f64, String> {
-    parse_frequency_checked(text).map_err(|error| format!("invalid {field}: {error}"))
+    parse_spice_value_checked(text).map_err(|error| format!("invalid {field}: {error}"))
 }
 
 fn counts(value: &str, label: &str) -> Result<Vec<usize>, String> {
@@ -109,7 +109,7 @@ impl QpssDraft {
             self.tones
                 .split(',')
                 .map(str::trim)
-                .map(|value| parse_positive_frequency(value, "QPSS tone"))
+                .map(|value| parse_positive(value, "QPSS tone"))
                 .collect::<Result<Vec<_>, _>>(),
         );
         let harmonics = refused.read(

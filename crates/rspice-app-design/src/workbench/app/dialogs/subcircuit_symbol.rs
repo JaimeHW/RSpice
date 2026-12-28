@@ -357,7 +357,7 @@ fn parameter_field(
         (
             PropertyType::Number,
             SymbolParameterDefault::Number {
-                engineering: trimmed.to_owned(),
+                engineering: rspice_vocabulary::property::shown_number_spelling(trimmed),
                 unit: None,
             },
         )

@@ -67,15 +67,27 @@ fn a_value_is_stored_as_the_number_it_was_read_as() {
 #[test]
 fn a_value_the_simulator_would_misread_is_refused() {
     let resistor = part(ComponentType::Resistor, "1k", "");
-    let bare = typed(&resistor, "r", "1M").expect_err("milli or mega");
-    assert!(bare.contains("1Meg") && bare.contains("1m"), "{bare}");
     for text in ["10kk", "1k+", "4,7", "10kF"] {
         let refused = typed(&resistor, "r", text);
         assert!(refused.is_err(), "{text}: {refused:?}");
     }
-    // Text a file brought in is no edit, and stays as it is.
-    let imported = part(ComponentType::Resistor, "1M", "");
-    assert_eq!(typed(&imported, "r", "1M"), Ok(imported.clone()));
+}
+
+/// A typed `M` is stored as the `Meg` the simulator reads as mega, and the
+/// `1M` of a file, a thousandth, is shown as `1m`, which is then no edit.
+#[test]
+fn a_typed_m_is_mega_and_the_m_of_a_file_is_shown_as_milli() {
+    let resistor = part(ComponentType::Resistor, "1k", "");
+    for text in ["1M", "1 M", "1MΩ", "1Meg"] {
+        assert_eq!(typed(&resistor, "r", text).expect(text).value, "1Meg");
+    }
+    assert_eq!(typed(&resistor, "r", "1m").expect("milli").value, "1m");
+    let mut imported = part(ComponentType::Resistor, "1M", "tc1=2M");
+    assert_eq!(field_text(&imported, "r"), "1m");
+    assert_eq!(field_text(&imported, "tc1"), "2m");
+    show_numbers(&mut imported);
+    assert_eq!((&*imported.value, &*imported.params), ("1m", "tc1=2m"));
+    assert_eq!(typed(&imported, "r", "1m"), Ok(imported.clone()));
 }
 
 /// A resistor may go without a value once a model gives it one, unless a

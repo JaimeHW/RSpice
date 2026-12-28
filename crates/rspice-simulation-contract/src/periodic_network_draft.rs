@@ -1,8 +1,6 @@
 //! Shared PSP/HBSP authoring, including frequency-converting noise references.
 use crate::drafts::FrequencySweepDraft;
-use crate::drafts::parse::{
-    parse_nonnegative, parse_positive, parse_positive_frequency, parse_positive_usize,
-};
+use crate::drafts::parse::{parse_nonnegative, parse_positive, parse_positive_usize};
 use crate::field_refusal::{FieldRefusal, Refusals};
 use serde::{Deserialize, Serialize};
 
@@ -214,12 +212,9 @@ pub fn periodic_network_refusals(draft: &PeriodicNetworkDraft) -> Vec<FieldRefus
     let points = crate::field_refusal::sweep_point_label(draft.sweep.sweep);
     let start = refused.read(
         "Start",
-        parse_positive_frequency(&draft.sweep.start, "start frequency"),
+        parse_positive(&draft.sweep.start, "start frequency"),
     );
-    let stop = refused.read(
-        "Stop",
-        parse_positive_frequency(&draft.sweep.stop, "stop frequency"),
-    );
+    let stop = refused.read("Stop", parse_positive(&draft.sweep.stop, "stop frequency"));
     if refused.reads(&["Start", "Stop"]) && stop < start {
         refused.refuse("Stop", "stop frequency must be at least start frequency");
     }

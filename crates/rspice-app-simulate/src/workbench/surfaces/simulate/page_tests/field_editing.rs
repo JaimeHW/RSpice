@@ -40,6 +40,7 @@ fn a_number_the_deck_cannot_read_is_written_without_rounding() {
         ("1575.42 MHz", hertz, "1.57542G"),
         ("2.45678 GHz", hertz, "2.45678G"),
         ("13.56789 MHz", hertz, "13.56789Meg"),
+        ("100M", hertz, "100Meg"),
         ("0.5 Hz", hertz, "0.5"),
         ("0.000001 kHz", hertz, "0.001"),
         ("300 K", celsius, "26.85"),
@@ -61,15 +62,10 @@ fn a_number_the_deck_cannot_read_is_written_without_rounding() {
     assert_eq!(comma, Ok(Some("2.45678G".to_owned())));
 }
 
-/// Text that could mean two frequencies, or no number, is refused with what
-/// to write, and so is a bare time where the preference asks for units.
+/// Text that is no number is refused with what to write, and so is a bare
+/// time where the preference asks for units.
 #[test]
 fn text_that_does_not_read_is_refused_with_what_to_write() {
-    let hertz = StatedUnit::of("Hz");
-    assert_eq!(
-        read("100M", hertz),
-        Err("100M: write 100 MHz or 0.1 Hz".to_owned())
-    );
     assert!(read("banana", StatedUnit::of("s")).is_err());
     assert!(read("-300", StatedUnit::of("\u{b0}C")).is_err());
     let strict = QuantityPresentationPolicy {

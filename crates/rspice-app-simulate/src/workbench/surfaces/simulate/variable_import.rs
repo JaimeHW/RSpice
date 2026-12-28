@@ -13,6 +13,7 @@
 //! variables.
 
 use rspice_formats::csv_sheet::{CsvSheet, CsvSheetError, decode_csv_sheet};
+use rspice_vocabulary::property::deck_number_spelling;
 
 use egui::Ui;
 
@@ -1027,7 +1028,7 @@ fn draft_from_row(
         enumerated("scope", cell(SCOPE), &SCOPE_CHOICES, Some(0)).map_err(unknown_option)? == 1;
     let draft = DesignVariableDraft {
         name: name.to_owned(),
-        expression: expression.to_owned(),
+        expression: deck_number_spelling(expression),
         quantity: enumerated(
             "quantity",
             cell(QUANTITY),
@@ -1036,12 +1037,14 @@ fn draft_from_row(
         )
         .map_err(unknown_option)?,
         description: cell(DESCRIPTION).to_owned(),
-        allowed_range: allowed_range(cell(MINIMUM), cell(MAXIMUM)).map_err(|detail| {
-            VariableImportRefusal::Bounds {
-                line: 0,
-                subject: name.to_owned(),
-                detail,
-            }
+        allowed_range: allowed_range(
+            &deck_number_spelling(cell(MINIMUM)),
+            &deck_number_spelling(cell(MAXIMUM)),
+        )
+        .map_err(|detail| VariableImportRefusal::Bounds {
+            line: 0,
+            subject: name.to_owned(),
+            detail,
         })?,
         tunable: enumerated("tunable", cell(TUNABLE), &TUNABLE_CHOICES, Some(0))
             .map_err(unknown_option)?

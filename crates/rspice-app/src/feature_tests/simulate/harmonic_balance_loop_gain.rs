@@ -101,33 +101,17 @@ fn the_loop_gains_stop_commits_when_the_field_lets_go() {
     assert_eq!(planned_stop(&replay.app, id), "10Meg");
 }
 
-/// A frequency typed with its unit is the frequency of the plan, to its last
-/// digit. `100M` is refused at its field with both ways to write it, and the
-/// next field is not committed over it.
+/// A frequency typed with its unit, or as a bare number of megahertz, is the
+/// frequency of the plan, to its last digit.
 #[test]
-fn a_typed_frequency_is_the_planned_one_and_a_bare_mega_is_refused() {
+fn a_typed_frequency_is_the_planned_one() {
     let (mut replay, id) = loop_gain_page();
-    type_into(&mut replay, "Stop", "1575.42 MHz");
-    replay.key(Key::Tab, Modifiers::NONE);
-    replay.frames(Vec::new());
-    assert_eq!(planned_stop(&replay.app, id), "1.57542G");
-
-    type_into(&mut replay, "Stop", "100M");
-    replay.key(Key::Tab, Modifiers::NONE);
-    replay.frames(Vec::new());
-    assert_eq!(planned_stop(&replay.app, id), "1.57542G");
-    let (field, _) = field_and_focus(&mut replay, "Stop");
-    assert_eq!(field.value, "100M");
-    assert!(
-        field.description.contains("write 100 MHz or 0.1 Hz"),
-        "{:?}",
-        field.description
-    );
-
-    type_into(&mut replay, "Stop", "100Meg");
-    replay.key(Key::Tab, Modifiers::NONE);
-    replay.frames(Vec::new());
-    assert_eq!(planned_stop(&replay.app, id), "100Meg");
+    for (typed, planned) in [("1575.42 MHz", "1.57542G"), ("100M", "100Meg")] {
+        type_into(&mut replay, "Stop", typed);
+        replay.key(Key::Tab, Modifiers::NONE);
+        replay.frames(Vec::new());
+        assert_eq!(planned_stop(&replay.app, id), planned, "{typed}");
+    }
 }
 
 /// `10q` names no suffix, so Run commits nothing and starts nothing: the

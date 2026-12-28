@@ -176,7 +176,7 @@ impl VariableSweep {
         if text.is_empty() {
             return Err("type the frequency it runs at".to_owned());
         }
-        let frequency = crate::spice_value::parse_frequency_checked(text)
+        let frequency = crate::spice_value::parse_spice_value_checked(text)
             .map_err(|error| format!("frequency: {error}"))?;
         if frequency < 0.0 || (positive && frequency == 0.0) {
             return Err(if positive {

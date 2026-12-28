@@ -15,6 +15,7 @@ use rspice_simulation_contract::options::{
     RunConnectParameter, RunConnectRules, RunConnectStatement, RunConnectSupply, format_si_value,
     parse_si_value,
 };
+use rspice_vocabulary::property::deck_number_spelling;
 
 /// The shipped set a new run block starts from unless another is selected.
 pub const DEFAULT_BASE: &str = "rspice_builtin";
@@ -466,7 +467,7 @@ fn set_parameter(statement: &mut RunConnectStatement, name: &str, value: f64) {
 /// before the suffix, as a cell shows it (`100 p`).
 fn parse_number(text: &str) -> Result<f64, String> {
     let joined: String = text.split_whitespace().collect();
-    parse_si_value(&joined).map_err(|_| format!("'{text}' is not a number"))
+    parse_si_value(&deck_number_spelling(&joined)).map_err(|_| format!("'{text}' is not a number"))
 }
 
 fn parse_volts(text: &str) -> Result<f64, String> {

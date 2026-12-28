@@ -58,8 +58,8 @@ impl<'a> StatedUnit<'a> {
     }
 
     /// What `text` says, in this unit, in a field that is written into a
-    /// netlist. A frequency typed as a bare `10M` is refused with the two
-    /// spellings it could mean, because the simulator takes that M as milli.
+    /// netlist: `10M` is ten million, as it is typed everywhere else, unless
+    /// the reader chose SPICE's spelling.
     pub fn read(
         self,
         text: &str,
@@ -210,10 +210,10 @@ mod tests {
         assert_eq!(understood("9", StatedUnit::difference_in("°F")), Ok(9.0));
     }
 
-    /// A value that goes into a netlist keeps the simulator's reading of the
-    /// M, so the ambiguous spelling is refused there.
+    /// A typed M is mega with and without the field's unit after it, and a
+    /// unit the simulator would read as a scale is refused.
     #[test]
-    fn a_field_written_into_a_netlist_refuses_a_bare_mega() {
+    fn a_field_written_into_a_netlist_reads_a_typed_mega() {
         let read = |text| {
             StatedUnit::of("Hz")
                 .read(text, Default::default(), Default::default())
@@ -230,9 +230,9 @@ mod tests {
         assert_eq!(read_in("10 uF", "F"), Ok(10e-6));
         assert_eq!(read_in("2m", "m"), Ok(2e-3));
         assert_eq!(read_in("0.4 T", "T"), Ok(0.4));
-        assert!(read_in("10MΩ", "Ω").is_err(), "the simulator reads milli");
+        assert_eq!(read_in("10MΩ", "Ω"), Ok(10e6));
         assert!(read_in("10F", "F").is_err(), "the simulator reads femto");
-        assert_eq!(read("10M"), Err("10M: write 10 MHz or 0.01 Hz".to_owned()));
+        assert_eq!(read("10M"), Ok(10e6));
     }
 
     #[test]

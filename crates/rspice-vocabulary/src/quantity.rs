@@ -17,7 +17,7 @@ pub use elapsed::format_elapsed;
 pub use engineering::{
     EngineeringPrecision, exact_engineering_value, format_engineering_display,
     format_engineering_display_with, format_engineering_value, format_engineering_value_with,
-    parse_engineering_value,
+    parse_engineering_value, parse_typed_value,
 };
 pub use parse::{QuantityInputError, QuantityInputKind, UiNumberLocale, parse_ui_quantity};
 pub use preferences::{

@@ -1807,8 +1807,7 @@ fn field_finding(name: &str, refusal: &FieldRefusal) -> (Option<String>, String)
             SpiceValueError::Empty => format!("{name} {field} is empty"),
             SpiceValueError::NotANumber(_)
             | SpiceValueError::UnknownUnit { .. }
-            | SpiceValueError::TooLarge
-            | SpiceValueError::AmbiguousScale(_) => format!("{name} {field} does not read"),
+            | SpiceValueError::TooLarge => format!("{name} {field} does not read"),
         };
         let change = if field.contains("frequency") {
             "Write a number with a unit, like 10k"

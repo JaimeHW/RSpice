@@ -1,8 +1,9 @@
 //! Parsing a typed quantity.
 //!
 //! Accepts SPICE suffixes, engineering prefixes, and plain exponents,
-//! resolved against the field's expected kind so an ambiguous suffix
-//! (`M` for milli against `MEG`) is read the way SPICE reads it.
+//! resolved against the field's expected kind. A typed `M` is mega, as every
+//! editor's fields read it, unless the reader chose SPICE's spelling, where it
+//! is milli and mega is `Meg`.
 
 use std::fmt;
 
@@ -75,21 +76,15 @@ pub fn parse_ui_quantity(
 
     let typed = source.as_str();
     let si = match kind {
-        // A bare M is a megohm to most readers and a milliohm to SPICE.
-        QuantityInputKind::EngineeringScalar
-            if suffix == "M"
-                && policy.engineering_suffixes == EngineeringSuffixPolicy::StrictRspice =>
-        {
-            return Err(QuantityInputError::AmbiguousScale {
-                typed: typed.to_owned(),
-                mega: format!("{number}Meg"),
-                milli: format!("{number}m"),
-            });
-        }
         QuantityInputKind::EngineeringScalar => scaled_decimal(
             number,
             value,
-            parse_prefix(typed, suffix, "", policy.engineering_suffixes)?,
+            parse_prefix(
+                typed,
+                mega_spelled_out(suffix, policy.engineering_suffixes),
+                "",
+                policy.engineering_suffixes,
+            )?,
         ),
         QuantityInputKind::Time => {
             parse_time_or_frequency(typed, number, value, suffix, "s", policy)?
@@ -213,39 +208,38 @@ fn parse_time_or_frequency(
             parse_prefix(typed, prefix, unit, policy.engineering_suffixes)?,
         ));
     }
-    match bare_scale(number, value, suffix, unit) {
-        Some(read) if infer => read,
+    let suffix_read = match unit {
+        "Hz" => mega_spelled_out(suffix, policy.engineering_suffixes),
+        _ => suffix,
+    };
+    match bare_scale(number, value, suffix_read) {
+        Some(read) if infer => Ok(read),
         _ => Err(QuantityInputError::unit(typed, suffix, takes)),
     }
 }
 
-/// The scale a suffix typed without the field's unit names, the way a SPICE
-/// deck writes a time: `49n`, `2.5p`, `10meg`, `1m`.
+/// A bare `M` as the engine spells the mega it means, unless the reader chose
+/// SPICE's spelling.
+fn mega_spelled_out(suffix: &str, policy: EngineeringSuffixPolicy) -> &str {
+    if suffix == "M" && policy == EngineeringSuffixPolicy::StrictRspice {
+        "Meg"
+    } else {
+        suffix
+    }
+}
+
+/// What a number whose suffix is typed without the field's unit comes to, the
+/// way a SPICE deck writes a time: `49n`, `2.5p`, `10meg`, `1m`.
 ///
 /// Read as the engine reads the same text, case folded, so a value typed here
-/// and the same characters in a deck are one number. The exception is `M`/`m`
-/// in a frequency: SPICE reads both as milli while every other tool reads
-/// `10M` as ten megahertz, and a millihertz source is rare enough that either
-/// guess would be wrong for someone. In a time `m` is only ever milli. `None`
-/// when the suffix is no scale at all.
-fn bare_scale(
-    number: &str,
-    value: f64,
-    suffix: &str,
-    unit: &str,
-) -> Option<Result<f64, QuantityInputError>> {
+/// and the same characters in a deck are one number. In a time `M` is milli,
+/// since no one means a megasecond. `None` when the suffix is no scale at all.
+fn bare_scale(number: &str, value: f64, suffix: &str) -> Option<f64> {
     let multiplier = match suffix.to_ascii_lowercase().as_str() {
         "f" => 1e-15,
         "p" => 1e-12,
         "n" => 1e-9,
         "u" | "\u{b5}" | "\u{3bc}" => 1e-6,
-        "m" if unit == "Hz" => {
-            return Some(Err(QuantityInputError::AmbiguousScale {
-                typed: format!("{number}{suffix}"),
-                mega: format!("{number} M{unit}"),
-                milli: format!("{} {unit}", scaled_decimal(number, value, 1e-3)),
-            }));
-        }
         "m" => 1e-3,
         "k" => 1e3,
         "meg" => 1e6,
@@ -253,7 +247,7 @@ fn bare_scale(
         "t" => 1e12,
         _ => return None,
     };
-    Some(Ok(scaled_decimal(number, value, multiplier)))
+    Some(scaled_decimal(number, value, multiplier))
 }
 
 /// `suffix` without the field's `unit` at its end. SPICE spelling folds case,
@@ -307,8 +301,7 @@ fn parse_prefix(
                 "" => 1.0,
                 "T" => 1e12,
                 "G" => 1e9,
-                // M is unambiguous when an explicit SI unit follows; a bare
-                // mega multiplier uses the documented `Meg` spelling.
+                // A bare M arrives here spelled `Meg`.
                 "M" if !unit.is_empty() => 1e6,
                 "Meg" => 1e6,
                 "k" => 1e3,
@@ -482,14 +475,6 @@ pub enum QuantityInputError {
     /// Strict spelling refuses a prefix and unit the engine reads as another
     /// value (`mHz` is megahertz to SPICE).
     SpiceReadsDifferently(String),
-    /// A frequency typed with a bare `M` or `m`, or a value with a bare `M`,
-    /// which SPICE reads as milli and everything else as mega. Carries both
-    /// spellings it could mean.
-    AmbiguousScale {
-        typed: String,
-        mega: String,
-        milli: String,
-    },
     AmbiguousDecimalSeparator,
     UnsupportedDecimalSeparator(char),
     BelowAbsoluteZero,
@@ -515,9 +500,6 @@ impl fmt::Display for QuantityInputError {
                     f,
                     "SPICE reads {spelling} as another value; use an exponent"
                 )
-            }
-            Self::AmbiguousScale { typed, mega, milli } => {
-                write!(f, "{typed}: write {mega} or {milli}")
             }
             Self::AmbiguousDecimalSeparator => f.write_str("ambiguous decimal separator"),
             Self::UnsupportedDecimalSeparator(separator) => {
@@ -661,19 +643,12 @@ mod tests {
                 "{text} needs its unit when units are required"
             );
         }
-        for (text, hertz) in [("10k", 10e3), ("10meg", 10e6), ("10MEG", 10e6), ("2G", 2e9)] {
+        for (text, hertz) in [("10k", 10e3), ("10meg", 10e6), ("10M", 10e6), ("2G", 2e9)] {
             assert_eq!(
                 parse(text, QuantityInputKind::Frequency, infer),
                 Ok(hertz),
                 "{text}"
             );
-        }
-        for (text, said) in [
-            ("10M", "10M: write 10 MHz or 0.01 Hz"),
-            ("10m", "10m: write 10 MHz or 0.01 Hz"),
-        ] {
-            let refused = parse(text, QuantityInputKind::Frequency, infer).unwrap_err();
-            assert_eq!(refused.to_string(), said);
         }
         for text in ["49x", "1mil", "1a"] {
             assert!(
@@ -736,12 +711,6 @@ mod tests {
                 "90: an angle takes ° or rad",
             ),
             (
-                "10M",
-                QuantityInputKind::EngineeringScalar,
-                infer,
-                "10M: write 10Meg or 10m",
-            ),
-            (
                 "10q",
                 QuantityInputKind::EngineeringScalar,
                 infer,
@@ -755,7 +724,7 @@ mod tests {
     }
 
     #[test]
-    fn strict_ui_engineering_scalars_disambiguate_meg_m_and_mil() {
+    fn typed_scalars_tell_mega_milli_and_mil_apart() {
         let policy = QuantityPresentationPolicy::default();
         let parse = |text| {
             parse_ui_quantity(
@@ -768,10 +737,7 @@ mod tests {
         assert_eq!(parse("10Meg").unwrap(), 10e6);
         assert_eq!(parse("10m").unwrap(), 10e-3);
         assert_eq!(parse("10mil").unwrap(), 254e-6);
-        assert_eq!(
-            parse("10M").unwrap_err().to_string(),
-            "10M: write 10Meg or 10m"
-        );
+        assert_eq!(parse("10M").unwrap(), 10e6);
     }
 
     #[test]
@@ -828,6 +794,31 @@ mod tests {
             .unwrap(),
             1e6
         );
+    }
+
+    /// A bare `M` typed in a field is mega and `m` milli, in a frequency as in
+    /// a value; a time has no mega, and SPICE's spelling, where the reader
+    /// chose it, reads both as milli.
+    #[test]
+    fn a_typed_m_is_mega_and_a_small_m_milli() {
+        let read = |text, kind, suffixes| {
+            let policy = QuantityPresentationPolicy {
+                engineering_suffixes: suffixes,
+                ..QuantityPresentationPolicy::default()
+            };
+            parse_ui_quantity(text, kind, policy, UiNumberLocale::default())
+        };
+        let ours = EngineeringSuffixPolicy::StrictRspice;
+        let spice = EngineeringSuffixPolicy::ClassicSpiceCompatibility;
+        for kind in [
+            QuantityInputKind::EngineeringScalar,
+            QuantityInputKind::Frequency,
+        ] {
+            assert_eq!(read("10M", kind, ours), Ok(1e7), "{kind:?}");
+            assert_eq!(read("10m", kind, ours), Ok(1e-2), "{kind:?}");
+            assert_eq!(read("10M", kind, spice), Ok(1e-2), "{kind:?}");
+        }
+        assert_eq!(read("10M", QuantityInputKind::Time, ours), Ok(1e-2));
     }
 
     /// SPICE spelling is the engine's: `MHz` is megahertz whatever its case,

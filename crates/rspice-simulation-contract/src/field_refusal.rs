@@ -5,7 +5,7 @@
 //! form puts each refusal under the field of that label, and only a refusal
 //! about the settings together, which names no field, stands at the top.
 
-use crate::spice_value::{SpiceValueError, parse_frequency_checked, parse_spice_value_checked};
+use crate::spice_value::{SpiceValueError, parse_spice_value_checked};
 
 /// Why an analysis's settings cannot run: the sentence, and the field that
 /// holds what is wrong, by the label its form shows. `None` for a refusal
@@ -114,7 +114,7 @@ impl Refusals {
         name: &'static str,
         text: &str,
     ) -> Option<f64> {
-        self.keep_unread(field, name, parse_frequency_checked(text))
+        self.keep_unread(field, name, parse_spice_value_checked(text))
     }
 
     fn keep_unread(

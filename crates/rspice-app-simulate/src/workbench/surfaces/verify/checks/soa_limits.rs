@@ -117,8 +117,10 @@ pub(super) fn editor(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>, request: Opt
         let _ = crate::ui::widgets::problem_line(ui, crate::ui::widgets::Problem::Failure, refusal);
     }
     ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let policy = cx.model.preferences.quantity_presentation_policy();
+    drafts::note_spelling(ui, policy);
     band(ui, &mut working);
-    rules(ui, &mut working, request);
+    rules(ui, &mut working, request, policy);
 
     // What is typed stays here until its field lets go, to another field of
     // the limits too: each is committed as it is left.
@@ -312,7 +314,12 @@ fn check_control(ui: &mut Ui, label: &str, value: &mut bool, enabled: bool) -> R
 }
 
 /// The rules table, and the selected scoped rule's terms under it.
-fn rules(ui: &mut Ui, limits: &mut Option<SoaDialogState>, request: Option<BarRequest>) {
+fn rules(
+    ui: &mut Ui,
+    limits: &mut Option<SoaDialogState>,
+    request: Option<BarRequest>,
+    policy: crate::quantity::QuantityPresentationPolicy,
+) {
     let enabled = limits.is_some();
     let mut idle = starting_limits();
     let setup = limits.as_mut().unwrap_or(&mut idle);
@@ -444,7 +451,7 @@ fn rules(ui: &mut Ui, limits: &mut Option<SoaDialogState>, request: Option<BarRe
             if let Some(cell) = open.take()
                 && cell.text.trim() != cell.seed.trim()
             {
-                apply_cell(setup, &cell);
+                apply_cell(setup, &cell, policy);
             }
         }
         Some(EditOutcome::Cancel) => open = None,
@@ -639,8 +646,16 @@ fn cell_text(setup: &SoaDialogState, row: usize, column: usize) -> String {
 }
 
 /// Write a committed cell back into the limits.
-fn apply_cell(setup: &mut SoaDialogState, cell: &OpenCell) {
-    let text = cell.text.trim().to_owned();
+fn apply_cell(
+    setup: &mut SoaDialogState,
+    cell: &OpenCell,
+    policy: crate::quantity::QuantityPresentationPolicy,
+) {
+    let text = if cell.column == LIMIT {
+        policy.deck_spelling(&cell.text)
+    } else {
+        cell.text.trim().to_owned()
+    };
     let field = match (cell.column, cell.row.checked_sub(DEFAULTS.len())) {
         (LIMIT, None) => match cell.row {
             0 => &mut setup.max_vgs,
@@ -860,7 +875,13 @@ fn term_row<R>(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
 fn text_term(ui: &mut Ui, label: &str, value: &mut String, unit: Option<&str>, hover: &str) {
     term_row(ui, label, |ui| {
         let _ = drafts::text_field(ui, label, |ui| {
-            mono_input_with_unit(ui, label, value, ui.available_width(), unit)
+            let width = ui.available_width();
+            match unit {
+                Some(_) => drafts::value_text(ui, value, |ui, text| {
+                    mono_input_with_unit(ui, label, text, width, unit)
+                }),
+                None => mono_input_with_unit(ui, label, value, width, None),
+            }
         })
         .on_hover_text(hover);
     });

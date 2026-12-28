@@ -1,6 +1,6 @@
 //! Core persisted simulator setup drafts.
 
-use super::parse::{parse_nonnegative, parse_positive_frequency};
+use super::parse::{parse_nonnegative, parse_positive};
 use crate::field_refusal::{FieldRefusal, Refusals};
 
 /// `.tran` draft. SI suffixes allowed; "auto" max step defers to the
@@ -80,14 +80,14 @@ impl TranSetup {
         refused.read("Seed", self.noise.parsed_seed());
         let fmax = refused.read(
             "Max frequency",
-            parse_positive_frequency(&self.noise.fmax, "maximum noise frequency"),
+            parse_positive(&self.noise.fmax, "maximum noise frequency"),
         );
         // An empty floor is the engine's `1/tstop`, not a missing value;
         // an authored one has to sit inside the band the ceiling opens.
         if !self.noise.fmin.trim().is_empty() {
             let fmin = refused.read(
                 "Min frequency",
-                parse_positive_frequency(&self.noise.fmin, "minimum noise frequency"),
+                parse_positive(&self.noise.fmin, "minimum noise frequency"),
             );
             if refused.reads(&["Max frequency", "Min frequency"]) && fmin >= fmax {
                 refused.refuse(

@@ -11,6 +11,7 @@
 use egui::{Id, Response, Stroke, Ui};
 
 use crate::product::AnalysisInstanceId;
+use crate::quantity::QuantityPresentationPolicy;
 use crate::simulation::plan::{AnalysisDraft, NumericOverrideOption};
 use crate::state::SimulationPage;
 use crate::ui::tokens::Tokens;
@@ -225,6 +226,61 @@ pub(crate) fn text_field(
     response
 }
 
+/// Where a form keeps how its reader writes numbers, and the text of the
+/// field being typed in.
+fn typed_slot() -> Id {
+    Id::new("rspice.simulate.typed-value")
+}
+
+/// What is being typed in one value field, whose draft already holds it as
+/// the deck spells it.
+#[derive(Clone)]
+struct TypedValue {
+    field: Id,
+    text: String,
+}
+
+/// Note how the reader writes numbers, for the value fields drawn after it.
+pub(crate) fn note_spelling(ui: &Ui, policy: QuantityPresentationPolicy) {
+    ui.data_mut(|data| data.insert_temp(typed_slot(), policy));
+}
+
+/// Draw a field for a value over `value`, the text the deck is generated
+/// from. The field shows what is typed, `10M`, for as long as it has the
+/// keyboard, while `value` always holds what the deck is to read, `10Meg`: a
+/// run started with the field still open reads the same number.
+pub(crate) fn value_text(
+    ui: &mut Ui,
+    value: &mut String,
+    draw: impl FnOnce(&mut Ui, &mut String) -> Response,
+) -> Response {
+    let field = ui.next_auto_id();
+    let policy = ui
+        .data(|data| data.get_temp::<QuantityPresentationPolicy>(typed_slot()))
+        .unwrap_or_default();
+    let mut text = ui
+        .data(|data| data.get_temp::<TypedValue>(typed_slot()))
+        .filter(|typed| typed.field == field && policy.deck_spelling(&typed.text) == value.trim())
+        .map_or_else(|| value.clone(), |typed| typed.text);
+    let shown = text.clone();
+    let response = draw(ui, &mut text);
+    if text != shown {
+        let spelled = policy.deck_spelling(&text);
+        // Blanks at the ends stay, as the deck reads past them.
+        *value = if spelled == text.trim() {
+            text.clone()
+        } else {
+            spelled
+        };
+    }
+    if response.has_focus() {
+        ui.data_mut(|data| data.insert_temp(typed_slot(), TypedValue { field, text }));
+    } else if response.lost_focus() {
+        ui.data_mut(|data| data.remove::<TypedValue>(typed_slot()));
+    }
+    response
+}
+
 /// Where a form keeps, while a field of it holds text it did not commit, the
 /// fields whose text does not read and why.
 fn readings_slot() -> Id {
@@ -252,9 +308,14 @@ pub(super) fn unread_field(ui: &Ui, field: Id) -> Option<String> {
         .map(|(_, reason)| reason.clone())
 }
 
-/// Before a form draws: tell `open`'s field what to do this frame, and
-/// forget which field had the keyboard last frame.
-pub(super) fn begin_form(ui: &Ui, open: Option<&mut OpenDraft>) {
+/// Before a form draws: tell `open`'s field what to do this frame, forget
+/// which field had the keyboard last frame, and note how the reader writes
+/// numbers.
+pub(super) fn begin_form(
+    ui: &Ui,
+    open: Option<&mut OpenDraft>,
+    policy: QuantityPresentationPolicy,
+) {
     if open.is_none() {
         // Every field shows what the test holds.
         ui.data_mut(|data| data.remove::<Vec<(Id, String)>>(readings_slot()));
@@ -264,6 +325,7 @@ pub(super) fn begin_form(ui: &Ui, open: Option<&mut OpenDraft>) {
         refocus: std::mem::take(&mut open.refocus),
         refusal: open.refusal.clone(),
     });
+    note_spelling(ui, policy);
     ui.data_mut(|data| {
         data.insert_temp(cue_slot(), cue);
         data.remove::<OpenField>(mark_slot());
@@ -535,11 +597,16 @@ pub(super) fn commit_option(
     let Some(draft) = committed_draft(cx.model, instance) else {
         return Ok(());
     };
+    let text = cx
+        .model
+        .preferences
+        .quantity_presentation_policy()
+        .deck_spelling(text);
     let edit = super::analysis_form::options::offered(cx.model, &draft, instance)
         .iter()
         .flat_map(|section| &section.rows)
         .find(|row| row.option == option)
-        .and_then(|row| advanced_options::well_edit(row, text));
+        .and_then(|row| advanced_options::well_edit(row, &text));
     match edit {
         Some(edit) => commit_option_edit(cx, instance, &edit),
         None => Ok(()),

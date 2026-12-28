@@ -316,13 +316,13 @@ fn each_part_reads_the_new_value_as_its_own_field_does() {
     assert_eq!(values(&state), ["4.7k", "4.7k"]);
 
     open_ticking_all(&mut state);
-    state.design.selection_bulk_edit.new_value = "1M".to_owned();
+    state.design.selection_bulk_edit.new_value = "10kk".to_owned();
     for row in plan_of(&state).1.rows {
         assert!(
             matches!(
                 &row,
                 RowChange::Refused(Reading::Held(value), why)
-                    if value == "4.7k" && why.contains("1Meg")
+                    if value == "4.7k" && why.contains("10kk")
             ),
             "{row:?}"
         );

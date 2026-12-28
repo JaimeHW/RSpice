@@ -1546,10 +1546,18 @@ fn close_cell(
     plan_id: SimulationPlanId,
     cell: OpenCell,
 ) -> Result<(), String> {
+    let text = match cell.col {
+        Col::Value | Col::Min | Col::Max => cx
+            .model
+            .preferences
+            .quantity_presentation_policy()
+            .deck_spelling(&cell.text),
+        _ => cell.text.clone(),
+    };
     let applied = match cell.row {
-        Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &cell.text),
-        Row::Awaiting(at) => apply_awaiting(cx, plan_id, at, &cell.text),
-        Row::New => apply_new(cx, plan_id, cell.col, &cell.text),
+        Row::Stored(id) => apply_cell(cx, plan_id, id, cell.col, &text),
+        Row::Awaiting(at) => apply_awaiting(cx, plan_id, at, &text),
+        Row::New => apply_new(cx, plan_id, cell.col, &text),
     };
     match applied {
         Ok(()) => {

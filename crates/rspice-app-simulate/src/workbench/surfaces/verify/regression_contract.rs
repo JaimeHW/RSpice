@@ -825,7 +825,7 @@ pub(super) fn parse_regression_window(
         .or_else(|| trimmed.split_once(".."))
         .ok_or_else(|| "comparison window must be 'start … end' or 'full domain'".to_owned())?;
     let parse = |value: &str| {
-        crate::simulation::dialog::options::parse_si_value(value.trim())
+        crate::quantity::parse_typed_value(value.trim())
             .map_err(|error| format!("invalid comparison-window bound: {error}"))
     };
     let window = crate::state::RegressionComparisonWindow {
@@ -877,7 +877,7 @@ pub(super) fn parse_tolerance_rule(
         return Ok(None);
     }
     let nonnegative = |text: &str, label: &str| {
-        let value = crate::simulation::dialog::options::parse_si_value(text.trim())
+        let value = crate::quantity::parse_typed_value(text.trim())
             .map_err(|error| format!("the {label} is not a value: {error}"))?;
         if !value.is_finite() || value < 0.0 {
             Err(format!("the {label} must be a finite value of at least 0"))

@@ -3,7 +3,7 @@
 use super::{HbConfig, HbSolverType, HbToneConfig};
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::{format_freq, parse_si_value};
-use crate::spice_value::parse_frequency_checked;
+use crate::spice_value::parse_spice_value_checked;
 
 /// Dialog state with string buffers for SI-prefix input
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -169,7 +169,7 @@ impl HbDialogState {
         let mut refused = Refusals::default();
         let fundamental = refused.read(
             "Fundamental",
-            parse_frequency_checked(&self.fundamental)
+            parse_spice_value_checked(&self.fundamental)
                 .map_err(|e| format!("Invalid fundamental frequency: {}", e)),
         );
 
@@ -286,7 +286,7 @@ impl HbDialogState {
 
             // A further tone's rows repeat the fundamental's labels, so its
             // refusal names the tone and stands for the settings together.
-            let tone_values = parse_frequency_checked(&tone.frequency)
+            let tone_values = parse_spice_value_checked(&tone.frequency)
                 .map_err(|e| format!("Invalid tone {} frequency: {}", idx + 2, e))
                 .and_then(|freq| {
                     tone.harmonics

@@ -5,6 +5,7 @@ use rspice_core_netlist::netlist::expr::{
     Expr, ExprError, ParamContext, UnaryOpKind, evaluate, parse_expression,
 };
 use rspice_core_netlist::netlist::lexer::parse_spice_value_complete;
+use rspice_vocabulary::property::deck_number_spelling;
 use rspice_vocabulary::quantity::{
     QuantityInputError, QuantityInputKind, QuantityPresentationPolicy, StatedUnit, UiNumberLocale,
     exact_engineering_value,
@@ -35,15 +36,8 @@ pub fn read_number_source(
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) -> Result<NumberSource, String> {
-    // User input follows the declaration's language. Saved parameters and
-    // the expression evaluator always use SPICE spellings.
-    let normalized;
-    let text = if def.verilog_numbers {
-        normalized = rspice_vocabulary::property::deck_number_spelling(text);
-        normalized.trim()
-    } else {
-        text.trim()
-    };
+    let typed = typed_spelling(def, text, policy);
+    let text = typed.trim();
     if text.is_empty() {
         return if def.required {
             Err(format!("{} is required.", def.display_name))
@@ -59,10 +53,7 @@ pub fn read_number_source(
         }
         // The simulator would take the text for another number than the
         // reader means, so it is no formula either.
-        Err(
-            error @ (QuantityInputError::AmbiguousScale { .. }
-            | QuantityInputError::SpiceReadsDifferently(_)),
-        ) => return Err(error.to_string()),
+        Err(error @ QuantityInputError::SpiceReadsDifferently(_)) => return Err(error.to_string()),
         Err(error) => error,
     };
     read_formula(def, text, &refused.to_string()).or_else(|error| {
@@ -72,6 +63,21 @@ pub fn read_number_source(
         def.validate(&PropertyValue::number(value))?;
         Ok(NumberSource::Quantity(value))
     })
+}
+
+/// What is typed in `def` in the simulator's spelling, which stored text and
+/// formulas are read in: a bare `M` is mega in a field, and always where the
+/// field holds a Verilog-A module's number.
+fn typed_spelling(
+    def: &PropertyDefinition,
+    text: &str,
+    policy: QuantityPresentationPolicy,
+) -> String {
+    if def.verilog_numbers {
+        deck_number_spelling(text)
+    } else {
+        policy.deck_spelling(text)
+    }
 }
 
 /// `text` as a formula. `not_a_quantity` is why it is no number of the
@@ -168,8 +174,9 @@ fn is_literal(expression: &Expr) -> bool {
 ///
 /// A number stays as it was typed where the simulator reads the same value
 /// from that text: a pulse width typed `49n` stays `49n`. `49 ns`, `3,3` and
-/// `300 K` are stored as the numbers they mean. A formula stays as typed, in
-/// braces unless it is one parameter's name.
+/// `300 K` are stored as the numbers they mean, and a typed `10M` as `10Meg`
+/// unless the simulator is to read it. A formula stays as typed, in braces
+/// unless it is one parameter's name.
 pub fn stored_number_text(def: &PropertyDefinition, typed: &str, source: &NumberSource) -> String {
     let value = match source {
         NumberSource::Empty => return String::new(),
@@ -190,13 +197,14 @@ pub fn stored_number_text(def: &PropertyDefinition, typed: &str, source: &Number
         parse_spice_value_complete(text)
             .is_ok_and(|read| (read - value).abs() <= 1e-12 * value.abs())
     };
-    let typed = if def.verilog_numbers {
-        rspice_vocabulary::property::deck_number_spelling(typed)
+    let respelled = deck_number_spelling(typed);
+    let typed = if means_it(&respelled) {
+        return respelled;
     } else {
-        typed.trim().to_owned()
+        typed.trim()
     };
-    if means_it(&typed) {
-        return typed;
+    if means_it(typed) {
+        return typed.to_owned();
     }
     // The same characters without what the simulator has no reading for.
     let plain: String = typed
@@ -362,9 +370,13 @@ mod tests {
         let read = |def: &PropertyDefinition, text: &str| {
             parse_number_source(def, text, Default::default(), Default::default()).unwrap()
         };
-        assert_eq!(read(&spice, "{10M}"), PropertyValue::number(0.01));
-        let bare = parse_number_source(&spice, "10M", Default::default(), Default::default());
-        assert!(bare.is_err_and(|refusal| refusal.contains("10Meg")));
+        // Typed in a field, a bare M is mega; in stored text it is milli.
+        for (typed, stored) in [("10M", "10Meg"), ("{10M}", "{10Meg}"), ("10m", "10m")] {
+            let source =
+                read_number_source(&spice, typed, Default::default(), Default::default()).unwrap();
+            assert_eq!(stored_number_text(&spice, typed, &source), stored);
+            assert_eq!(read(&spice, typed), read(&spice, stored));
+        }
         assert_eq!(
             parse_stored_source(&spice, "10M"),
             Ok(PropertyValue::number(0.01))
@@ -476,7 +488,12 @@ mod tests {
                         let Ok(read) = parse_ui_quantity(&text, kind, policy, locale) else {
                             continue;
                         };
-                        let engine = 2.0 * spice_suffix_scale(&suffix).0;
+                        // A field stores a typed bare M as `Meg`.
+                        let stored = match suffixes {
+                            EngineeringSuffixPolicy::StrictRspice => deck_number_spelling(&text),
+                            EngineeringSuffixPolicy::ClassicSpiceCompatibility => text.clone(),
+                        };
+                        let engine = 2.0 * spice_suffix_scale(&stored[1..]).0;
                         assert_eq!(read, engine, "{text} as {kind:?} under {suffixes:?}");
                     }
                 }

@@ -495,6 +495,20 @@ fn close(cx: &mut Cx<'_, SimulateFeature>, cell: OpenCell, onward: bool) -> Resu
     outcome
 }
 
+/// What was typed into `cell`: an expression as the simulator spells its
+/// numbers, unless it is a card, which already is.
+fn typed_text(cx: &Cx<'_, SimulateFeature>, cell: &OpenCell) -> String {
+    let typed = cell.text.trim();
+    if cell.col == Col::Expression && !typed.starts_with('.') {
+        cx.model
+            .preferences
+            .quantity_presentation_policy()
+            .deck_spelling(typed)
+    } else {
+        typed.to_owned()
+    }
+}
+
 /// The new row's name, then its expression: the row is an output once its
 /// expression is typed, named by its expression where no name was given.
 /// The name opens the expression after it when `onward`.
@@ -503,7 +517,7 @@ fn apply_new(
     cell: &OpenCell,
     onward: bool,
 ) -> Result<(), String> {
-    let text = cell.text.trim().to_owned();
+    let text = typed_text(cx, cell);
     let Some(plan_id) = plan_id(cx.model) else {
         return Err("Add an analysis first: outputs belong to its test.".to_owned());
     };
@@ -573,7 +587,7 @@ fn apply_cell(
     let Some(current) = output(cx.model, id).cloned() else {
         return Err("The output is no longer in this test.".to_owned());
     };
-    let text = cell.text.trim().to_owned();
+    let text = typed_text(cx, cell);
     match cell.col {
         Col::Name => {
             if text == current.name {

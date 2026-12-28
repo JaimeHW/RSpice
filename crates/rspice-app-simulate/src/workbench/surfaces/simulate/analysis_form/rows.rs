@@ -2,6 +2,7 @@
 //! quantity, choice and switch rows, section bands, notes and action lines.
 
 use super::*;
+use crate::workbench::surfaces::simulate::drafts;
 use rspice_ui_kit::widgets::control_height;
 
 const XF_ENABLED_CHOICES: &[&str] = &["Enabled", "Disabled"];
@@ -96,13 +97,8 @@ pub(in crate::workbench::surfaces::simulate) fn field_cell<R>(
         row.on_hover_text(helper);
     }
     // What the form refuses in this field, on the line right under it.
-    if let Some(reason) =
-        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, label)
-    {
-        refusal_line(
-            ui,
-            &crate::workbench::surfaces::simulate::drafts::under_field(label, &reason),
-        );
+    if let Some(reason) = drafts::take_field_refusal(ui, label) {
+        refusal_line(ui, &drafts::under_field(label, &reason));
     }
     inner.expect("the row drew its control")
 }
@@ -161,17 +157,12 @@ pub(in crate::workbench::surfaces::simulate) fn refusal_under(
     label: &str,
     control: &Response,
 ) {
-    if crate::workbench::surfaces::simulate::drafts::take_focus(ui, label) {
+    if drafts::take_focus(ui, label) {
         control.request_focus();
         control.scroll_to_me(Some(Align::Center));
     }
-    if let Some(reason) =
-        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, label)
-    {
-        refusal_line(
-            ui,
-            &crate::workbench::surfaces::simulate::drafts::under_field(label, &reason),
-        );
+    if let Some(reason) = drafts::take_field_refusal(ui, label) {
+        refusal_line(ui, &drafts::under_field(label, &reason));
     }
 }
 
@@ -273,13 +264,8 @@ pub(super) fn full_width_field<R>(
     }
     let inner = add_control(&mut cell);
     // What the form refuses in this field, on the line right under it.
-    if let Some(reason) =
-        crate::workbench::surfaces::simulate::drafts::take_field_refusal(ui, label)
-    {
-        refusal_line(
-            ui,
-            &crate::workbench::surfaces::simulate::drafts::under_field(label, &reason),
-        );
+    if let Some(reason) = drafts::take_field_refusal(ui, label) {
+        refusal_line(ui, &drafts::under_field(label, &reason));
     }
     ui.add_space(TALL_FIELD_GAP);
     inner
@@ -289,16 +275,18 @@ pub(super) fn full_width_field<R>(
 /// typed while it has the keyboard and commits when it lets go. It is the
 /// control height of the row it stands in, a field tall in a form's row.
 pub(super) fn mono_input(ui: &mut Ui, label: &str, value: &mut String, width: f32) -> Response {
-    crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
-        let response = ui.add_sized(
-            vec2(width, control_height(ui)),
-            egui::TextEdit::singleline(value)
-                .font(theme::field_mono())
-                .vertical_align(Align::Center)
-                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
-        );
-        crate::ui::widgets::name_control(ui, &response, label);
-        response
+    drafts::text_field(ui, label, |ui| {
+        drafts::value_text(ui, value, |ui, text| {
+            let response = ui.add_sized(
+                vec2(width, control_height(ui)),
+                egui::TextEdit::singleline(text)
+                    .font(theme::field_mono())
+                    .vertical_align(Align::Center)
+                    .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0)),
+            );
+            crate::ui::widgets::name_control(ui, &response, label);
+            response
+        })
     })
 }
 
@@ -557,21 +545,23 @@ pub(super) fn placeholder_input(
     placeholder: &str,
 ) -> Response {
     let t = Tokens::get(ui.ctx());
-    crate::workbench::surfaces::simulate::drafts::text_field(ui, label, |ui| {
-        let response = ui.add_sized(
-            vec2(width, control_height(ui)),
-            egui::TextEdit::singleline(value)
-                .font(theme::field_mono())
-                .vertical_align(Align::Center)
-                .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0))
-                .hint_text(
-                    egui::RichText::new(placeholder)
-                        .font(theme::field_mono())
-                        .color(t.color.text_faint),
-                ),
-        );
-        crate::ui::widgets::name_control(ui, &response, label);
-        response
+    drafts::text_field(ui, label, |ui| {
+        drafts::value_text(ui, value, |ui, text| {
+            let response = ui.add_sized(
+                vec2(width, control_height(ui)),
+                egui::TextEdit::singleline(text)
+                    .font(theme::field_mono())
+                    .vertical_align(Align::Center)
+                    .margin(egui::Margin::symmetric(tokens::FIELD_TEXT_INSET as i8, 0))
+                    .hint_text(
+                        egui::RichText::new(placeholder)
+                            .font(theme::field_mono())
+                            .color(t.color.text_faint),
+                    ),
+            );
+            crate::ui::widgets::name_control(ui, &response, label);
+            response
+        })
     })
 }
 
@@ -685,7 +675,7 @@ pub(super) fn normalize_quantity_on_focus_loss(
         Ok(None) => None,
         Err(reason) => Some(reason),
     };
-    crate::workbench::surfaces::simulate::drafts::note_reading(response, refusal);
+    drafts::note_reading(response, refusal);
 }
 
 /// What a quantity field in `unit` is to hold in place of the typed `text`,

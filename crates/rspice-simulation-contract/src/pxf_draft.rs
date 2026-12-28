@@ -44,7 +44,7 @@ use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::periodic_carrier::PeriodicCarrier;
 
 use crate::options::format_freq;
-use crate::spice_value::parse_frequency_checked;
+use crate::spice_value::parse_spice_value_checked;
 // The two tolerance wells whose emptiness means "the plan's policy" are read
 // the `.PAC` form's way rather than restated here: the two cards carry the
 // identical pair at the identical defaults, and a second reading of "empty" is
@@ -326,12 +326,12 @@ impl PxfDialogState {
         let mut refused = Refusals::default();
         let start = refused.read(
             "Start",
-            parse_frequency_checked(&self.start_freq)
+            parse_spice_value_checked(&self.start_freq)
                 .map_err(|e| format!("Invalid start frequency: {}", e)),
         );
         let stop = refused.read(
             "Stop",
-            parse_frequency_checked(&self.stop_freq)
+            parse_spice_value_checked(&self.stop_freq)
                 .map_err(|e| format!("Invalid stop frequency: {}", e)),
         );
         let points: u32 = refused.read(

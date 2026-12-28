@@ -206,9 +206,44 @@ fn settle(part: &mut Component) -> Result<(), String> {
     redrawn_pins::conform(part)
 }
 
-/// The text `part` stores for `field`, a name of its sheet: empty where it
-/// holds none and the default applies.
+/// The text `part` holds for `field`, a name of its sheet, as the field shows
+/// it: empty where it holds none and the default applies.
 pub fn field_text(part: &Component, field: &str) -> String {
+    let stored = held_text(part, field);
+    shown_number(&stored).unwrap_or(stored)
+}
+
+/// Each number `part` stores, spelled as a field shows it, for a part read
+/// from a netlist or another tool's drawing: its `1M` is a thousandth, which
+/// the drawing would letter as a million.
+pub fn show_numbers(part: &mut Component) {
+    if let Some(shown) = shown_number(&part.value) {
+        part.value = shown;
+    }
+    if !part.params.contains('M') {
+        return;
+    }
+    for (name, stored) in parse_params_string(&part.params) {
+        if let Some(shown) = shown_number(&stored)
+            && let Ok(params) = set_parameter_value(&part.params, &name, &shown)
+        {
+            part.params = params;
+        }
+    }
+}
+
+/// `stored` as a field shows it, where it is a number or a formula that is
+/// shown in another spelling.
+fn shown_number(stored: &str) -> Option<String> {
+    if !stored.contains('M') {
+        return None;
+    }
+    let number = stored.trim_start().starts_with('{') || parse_spice_value_complete(stored).is_ok();
+    let shown = rspice_vocabulary::property::shown_number_spelling(stored);
+    (number && shown != stored).then_some(shown)
+}
+
+fn held_text(part: &Component, field: &str) -> String {
     if field == "name" {
         part.name.clone()
     } else if field == get_primary_property_name(part.kind) {

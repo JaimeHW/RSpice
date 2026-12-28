@@ -6,7 +6,7 @@
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::fourier_output::{fourier_card_output, split_fourier_output};
 use crate::options::{format_freq, parse_si_value};
-use crate::spice_value::parse_frequency_checked;
+use crate::spice_value::parse_spice_value_checked;
 
 /// Fourier analysis configuration
 #[derive(Debug, Clone)]
@@ -223,7 +223,7 @@ impl FourierDialogState {
         let mut refused = Refusals::default();
         let fund = refused.read(
             "Fundamental",
-            parse_frequency_checked(&self.fundamental).map_err(|e| format!("Bad freq: {}", e)),
+            parse_spice_value_checked(&self.fundamental).map_err(|e| format!("Bad freq: {}", e)),
         );
         let harm: u32 = refused.read(
             "Harmonics",

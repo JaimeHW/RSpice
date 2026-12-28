@@ -27,6 +27,7 @@ use rspice_simulation_contract::drafts::{TranSetup, TranWaveFile};
 use rspice_simulation_contract::options::{IntegrationMethod, SimulationOptions, format_si_value};
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
 use rspice_simulation_contract::spice_value::parse_spice_value_checked;
+use rspice_vocabulary::property::shown_number_spelling;
 
 /// What a drawing's directives become.
 #[derive(Debug, Default)]
@@ -262,7 +263,10 @@ fn sweep(card: &ForeignCard, document: &SchematicDocument) -> Result<RunSetDimen
 }
 
 fn axis(kind: RunSetDimensionKind, name: &str, values: &[&str]) -> RunSetDimension {
-    let mut dimension = RunSetDimension::new(String::new(), kind, values);
+    let values = values.iter().map(|value| shown_number_spelling(value));
+    let values = values.collect::<Vec<_>>();
+    let values = values.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut dimension = RunSetDimension::new(String::new(), kind, &values);
     match kind {
         RunSetDimensionKind::Parameter => {
             dimension.name = name.to_owned();
@@ -565,7 +569,7 @@ fn parameters(plan: &mut ForeignPlan, card: ForeignCard, computed: &HashSet<Stri
                 written.eq_ignore_ascii_case(&name) && was.eq_ignore_ascii_case(&value)
             });
             if !repeated {
-                plan.variables.push((name, value));
+                plan.variables.push((name, shown_number_spelling(&value)));
             }
         } else {
             on_sheet.push((name, value));

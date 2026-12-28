@@ -21,6 +21,7 @@ use rspice_simulation_contract::run_set::{
     self, RunSetAction, RunSetComposition, RunSetCompositionMode, RunSetCorner,
     RunSetDimensionKind, RunSetState,
 };
+use rspice_vocabulary::property::deck_number_spelling;
 
 use crate::io::file_exchange::{self, FileKind};
 use crate::workbench::framework::feature::Cx;
@@ -459,7 +460,7 @@ pub(super) fn import_sheet(
                 }
                 edit.apply(RunSetAction::SetValues {
                     id: id.clone(),
-                    text: values_from_words(&axis.values),
+                    text: values_from_words(&deck_number_spelling(&axis.values)),
                 })
                 .map_err(refused)?;
                 if !axis.on {
@@ -488,7 +489,7 @@ pub(super) fn import_sheet(
                     edit.apply(RunSetAction::SetCornerValue {
                         id: corner.clone(),
                         dimension_id: id.clone(),
-                        text: value.to_owned(),
+                        text: deck_number_spelling(value),
                     })
                     .map_err(refused(axis.line))?;
                 }

@@ -30,7 +30,7 @@ const PANEL_PAD: f32 = 6.0;
 /// why it says none.
 fn number_typed(text: &str) -> Result<f64, String> {
     let text = text.trim();
-    rspice_vocabulary::quantity::engineering::parse_engineering_value(text)
+    rspice_vocabulary::quantity::parse_typed_value(text)
         .ok()
         .filter(|value| value.is_finite())
         .ok_or_else(|| format!("\u{201c}{text}\u{201d} is not a number."))

@@ -169,30 +169,59 @@ pub fn list_elements(text: &str) -> Option<Vec<String>> {
     (!elements.is_empty()).then_some(elements)
 }
 
-/// A number read as Verilog-A writes it, spelled as a deck must: a bare `M` is
-/// mega in a module's source and milli in a deck.
+/// What someone typed, spelled as a deck must: a bare `M` is mega to the one
+/// who types it, in a field and in a module's source, and milli in a deck.
+/// The same holds for each number inside a formula. A name (`gain1M`,
+/// `2N7002M`), a unit (`10MHz`), an existing `Meg` and the node of a probe
+/// (`V(1M)`) stay as they are.
 #[must_use]
 pub fn deck_number_spelling(text: &str) -> String {
+    respell_bare_mega(text, "Meg")
+}
+
+/// A number of a deck as a field shows it: a bare `M`, milli in a deck, reads
+/// as mega to everyone else, so it is shown as `m`.
+#[must_use]
+pub fn shown_number_spelling(text: &str) -> String {
+    respell_bare_mega(text, "m")
+}
+
+/// `text` with each number's bare `M` written `scale`.
+fn respell_bare_mega(text: &str, scale: &str) -> String {
     let text = text.trim();
-    // Apply the same rule to literals inside a parameter expression. Keep
-    // identifiers (including gain1M), unit names and existing Meg intact.
     let mut spelled = String::with_capacity(text.len());
     let mut token_start = 0;
+    // How many brackets deep the probe the walk is inside stands.
+    let mut probe = 0_usize;
     for (index, ch) in text.char_indices() {
-        spelled.push(ch);
         let token = &text[token_start..index];
-        if ch == 'M'
-            && token.starts_with(|c: char| c.is_ascii_digit() || c == '.')
-            && token.ends_with(|c: char| c.is_ascii_digit() || c == '.')
-            && !text[index + 1..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-        {
-            spelled.push_str("eg");
+        let bare_mega = ch == 'M'
+            && probe == 0
+            && token.parse::<f64>().is_ok()
+            && !text[index + 1..].starts_with(|c: char| c.is_alphanumeric() || c == '_');
+        if bare_mega {
+            spelled.push_str(scale);
+        } else {
+            spelled.push(ch);
+        }
+        match ch {
+            '(' if probe > 0 || is_probe(token) => probe += 1,
+            ')' => probe = probe.saturating_sub(1),
+            _ => {}
         }
         if !ch.is_alphanumeric() && !matches!(ch, '.' | '_' | '$') {
             token_start = index + ch.len_utf8();
         }
     }
     spelled
+}
+
+/// Whether `name` before a bracket reads a node or a device, so what the
+/// bracket holds is a name: `V(out)`, `I(V1)`, `vdb(out)`.
+fn is_probe(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let part = name.strip_prefix(['v', 'i']);
+    part.is_some_and(|part| matches!(part, "" | "m" | "db" | "p" | "r" | "i"))
 }
 
 /// Normalize the accepted Verilog array spellings for a SPICE instance.
@@ -858,11 +887,19 @@ mod tests {
             ("10m", "10m"),
             ("10Meg", "10Meg"),
             ("VM", "VM"),
+            ("2N7002M", "2N7002M"),
+            ("1e-3M", "1e-3Meg"),
             ("{gain1M * 10M + 2m}", "{gain1M * 10Meg + 2m}"),
             ("0,25M", "0,25Meg"),
             ("1e5", "1e5"),
+            ("10MHz", "10MHz"),
+            ("V(1M) * 2M", "V(1M) * 2Meg"),
+            ("max(1M, 2)", "max(1Meg, 2)"),
         ] {
             assert_eq!(deck_number_spelling(typed), spelled);
+        }
+        for (stored, shown) in [("1M", "1m"), ("1Meg", "1Meg"), ("{10M*g}", "{10m*g}")] {
+            assert_eq!(shown_number_spelling(stored), shown);
         }
     }
     use crate::quantity::format_engineering_display;

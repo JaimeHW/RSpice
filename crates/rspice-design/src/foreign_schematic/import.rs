@@ -3190,6 +3190,9 @@ impl<'a> Builder<'a> {
     fn finish(mut self) -> ForeignImport {
         rebuild_connections_from_terminals(&mut self.document, &self.terminals);
         bind_instances_to_sources(&mut self.document, self.library, &self.cells);
+        for part in &mut self.document.components {
+            crate::properties::field_edit::show_numbers(part);
+        }
         let mut defined = defined_model_names(&foreign_directive_cards(&self.directives));
         // A library a symbol carries is what that symbol runs, ahead of any
         // card of the same name in the installed library.

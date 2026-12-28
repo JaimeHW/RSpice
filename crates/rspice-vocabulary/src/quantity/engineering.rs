@@ -20,6 +20,19 @@ const WORD_SCALE_FACTORS: &[(&str, f64)] = &[
     ("femto", 1e-15),
 ];
 
+/// [`parse_engineering_value`] for a number typed into a field that keeps the
+/// number and not the text: a bare `M` is mega there, as every editor reads it.
+pub fn parse_typed_value(input: &str) -> Result<f64, String> {
+    let typed = input.trim();
+    let mega = typed
+        .strip_suffix('M')
+        .filter(|number| number.trim_end().parse::<f64>().is_ok());
+    match mega {
+        Some(number) => parse_engineering_value(&format!("{}Meg", number.trim_end())),
+        None => parse_engineering_value(typed),
+    }
+}
+
 /// Parse an engineering notation value (e.g., "1k", "10u", "3.3meg", "1ns").
 ///
 /// The rule, in order:
@@ -44,6 +57,8 @@ const WORD_SCALE_FACTORS: &[(&str, f64)] = &[
 ///   scale factor in front of it (`1pF`) to read as a capacitance.
 ///
 /// Returns the numeric value or an error message.
+///
+/// [`parse_typed_value`] reads what someone types into a field.
 pub fn parse_engineering_value(input: &str) -> Result<f64, String> {
     let trimmed = input.trim();
 

@@ -9,8 +9,7 @@ use crate::analysis_draft::AnalysisDraft;
 use crate::analysis_kind::AnalysisKind;
 use crate::config::NoiseSweepType;
 use crate::options::format_si_value;
-use crate::spice_value::{SpiceValueError, parse_frequency_checked, parse_spice_value_checked};
-use rspice_vocabulary::quantity::StatedUnit;
+use crate::spice_value::parse_spice_value_checked;
 
 /// The draft for one analysis card, and the card's words the draft has no
 /// field for.
@@ -34,17 +33,10 @@ fn number(word: &str) -> Result<f64, String> {
     parse_spice_value_checked(word).map_err(|_| format!("`{word}` is not a number"))
 }
 
-/// The frequency `word` of a card as a test holds it. `1m` on a card is a
-/// millihertz in every SPICE. A test refuses a bare `m`, which someone typing
-/// may mean as mega, and so it holds the same frequency written out: `0.001`.
-fn frequency(word: &str) -> String {
-    match (
-        parse_frequency_checked(word),
-        parse_spice_value_checked(word),
-    ) {
-        (Err(SpiceValueError::AmbiguousScale(_)), Ok(hertz)) => StatedUnit::of("Hz").stored(hertz),
-        _ => word.to_owned(),
-    }
+/// The number `word` of a card as a test's field holds it: `10M` on a card is
+/// ten thousandths, which a field spells `10m`.
+fn held(word: &str) -> String {
+    rspice_vocabulary::property::shown_number_spelling(word)
 }
 
 /// `.tran tstep tstop [tstart [tmax]] [uic]`, or `.tran tstop` alone.
@@ -69,11 +61,11 @@ fn transient(words: &[&str]) -> Result<(AnalysisDraft, Vec<String>), String> {
     let stop_time = number(stop)?;
     let mut draft = AnalysisDraft::for_kind(AnalysisKind::Transient);
     if let AnalysisDraft::Transient(tran) = &mut draft {
-        tran.stop = stop.to_owned();
-        tran.step = step.map_or_else(|| format_si_value(stop_time / 1000.0), str::to_owned);
-        tran.start = start.unwrap_or("0").to_owned();
+        tran.stop = held(stop);
+        tran.step = step.map_or_else(|| format_si_value(stop_time / 1000.0), held);
+        tran.start = held(start.unwrap_or("0"));
         if let Some(max_step) = max_step {
-            tran.max_step = max_step.to_owned();
+            tran.max_step = held(max_step);
         }
         tran.uic = uic;
     }
@@ -83,6 +75,7 @@ fn transient(words: &[&str]) -> Result<(AnalysisDraft, Vec<String>), String> {
 /// The draft for an `.op`, `.ac`, `.dc`, `.noise` or `.tf` card, from the
 /// words after its keyword. Their words read the same in every SPICE.
 pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisDraft, String> {
+    let words = &words.iter().map(|word| held(word)).collect::<Vec<_>>()[..];
     let draft = match keyword {
         ".op" => AnalysisDraft::for_kind(AnalysisKind::OperatingPoint),
         ".ac" => {
@@ -93,8 +86,8 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
             if let AnalysisDraft::Ac(ac) = &mut draft {
                 ac.sweep = sweep_index(mode)?;
                 ac.points = points.clone();
-                ac.fstart = frequency(start);
-                ac.fstop = frequency(stop);
+                ac.fstart = start.clone();
+                ac.fstop = stop.clone();
             }
             draft
         }
@@ -146,8 +139,8 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
                     _ => NoiseSweepType::Linear,
                 };
                 noise.points = points.clone();
-                noise.fstart = frequency(start);
-                noise.fstop = frequency(stop);
+                noise.fstart = start.clone();
+                noise.fstop = stop.clone();
             }
             draft
         }
@@ -166,8 +159,8 @@ pub fn analysis_words_draft(keyword: &str, words: &[String]) -> Result<AnalysisD
                     xf.swept = true;
                     xf.band.sweep = sweep_index(mode)?;
                     xf.band.points = points.clone();
-                    xf.band.fstart = frequency(start);
-                    xf.band.fstop = frequency(stop);
+                    xf.band.fstart = start.clone();
+                    xf.band.fstop = stop.clone();
                 }
                 _ => {
                     return Err(

@@ -21,7 +21,7 @@ use rspice_simulation_contract::save_blocks::{
     BlockAt, SaveBlockKeep, SaveBlockRule, SaveBlockTarget, rule_for, rule_in_force,
 };
 use rspice_vocabulary::quantity::engineering::{
-    EngineeringPrecision, format_engineering_display_with, parse_engineering_value,
+    EngineeringPrecision, format_engineering_display_with, parse_typed_value,
 };
 
 use crate::ui::theme::{self, FontWeight};
@@ -1610,21 +1610,19 @@ fn tolerance_row(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option
         );
         if let Some(typed) = typed_field(ui, "save.absolute", "Absolute tolerance", &absolute, 52.0)
         {
-            *choice = Some(
-                match parse_engineering_value(&typed.replace('\u{b5}', "u")) {
-                    Ok(absolute) if above_zero(absolute) => SaveChoice::Tolerance {
-                        relative: policy.relative_tolerance,
-                        absolute,
-                    },
-                    Ok(_) => refused(ui, "save.absolute", &typed, TOLERANCE_ABOVE_ZERO),
-                    Err(_) => refused(
-                        ui,
-                        "save.absolute",
-                        &typed,
-                        "Type the absolute tolerance as a number, such as 1u.",
-                    ),
+            *choice = Some(match parse_typed_value(&typed.replace('\u{b5}', "u")) {
+                Ok(absolute) if above_zero(absolute) => SaveChoice::Tolerance {
+                    relative: policy.relative_tolerance,
+                    absolute,
                 },
-            );
+                Ok(_) => refused(ui, "save.absolute", &typed, TOLERANCE_ABOVE_ZERO),
+                Err(_) => refused(
+                    ui,
+                    "save.absolute",
+                    &typed,
+                    "Type the absolute tolerance as a number, such as 1u.",
+                ),
+            });
         }
         hint(ui, "absolute, in each signal\u{2019}s unit");
     });
@@ -1643,7 +1641,7 @@ fn interval_row(ui: &mut Ui, policy: &SimulationSavePolicy, choice: &mut Option<
             .unwrap_or_default();
         if let Some(typed) = typed_field(ui, "save.interval", "Interval in seconds", &shown, 72.0) {
             *choice = Some(
-                match parse_engineering_value(typed.trim_end_matches('s').trim()) {
+                match parse_typed_value(typed.trim_end_matches('s').trim()) {
                     Ok(interval) if above_zero(interval) => SaveChoice::Interval(interval),
                     Ok(_) => refused(
                         ui,

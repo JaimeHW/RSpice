@@ -23,7 +23,7 @@ use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::periodic_carrier::PeriodicCarrier;
 
 use crate::options::format_freq;
-use crate::spice_value::parse_frequency_checked;
+use crate::spice_value::parse_spice_value_checked;
 pub mod sampling;
 use rspice_core::analysis::pnoise::PeriodicNoiseSampling;
 use sampling::SamplingDraft;
@@ -438,13 +438,13 @@ impl PnoiseDialogState {
         let mut refused = Refusals::default();
         let start = refused.read(
             "Start",
-            parse_frequency_checked(&self.start_freq)
+            parse_spice_value_checked(&self.start_freq)
                 .map_err(|e| format!("Invalid start frequency: {}", e)),
         );
 
         let stop = refused.read(
             "Stop",
-            parse_frequency_checked(&self.stop_freq)
+            parse_spice_value_checked(&self.stop_freq)
                 .map_err(|e| format!("Invalid stop frequency: {}", e)),
         );
 

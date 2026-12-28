@@ -317,6 +317,19 @@ pub struct QuantityPresentationPolicy {
     pub decimal_separator_input: DecimalSeparatorInput,
 }
 
+impl QuantityPresentationPolicy {
+    /// What is typed in a field, in the spelling a deck and every stored
+    /// value are read in: a bare `M` is mega in a field, `Meg` in a deck.
+    /// Under SPICE's spelling the text already says what a deck reads.
+    #[must_use]
+    pub fn deck_spelling(&self, typed: &str) -> String {
+        match self.engineering_suffixes {
+            EngineeringSuffixPolicy::StrictRspice => crate::property::deck_number_spelling(typed),
+            EngineeringSuffixPolicy::ClassicSpiceCompatibility => typed.trim().to_owned(),
+        }
+    }
+}
+
 impl Default for QuantityPresentationPolicy {
     fn default() -> Self {
         UnitsPreferences::default().presentation_policy()

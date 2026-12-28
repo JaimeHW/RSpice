@@ -284,7 +284,7 @@ fn typed_window(
     window: PreviewWindow,
 ) -> Option<(f64, f64)> {
     let read = |text: &str| {
-        crate::quantity::parse_engineering_value(text.trim())
+        crate::quantity::parse_typed_value(text)
             .ok()
             .filter(|value| value.is_finite())
     };

@@ -4,7 +4,7 @@ use crate::config::FrequencySweep;
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use crate::options::{format_freq, parse_si_value};
 use crate::sp_config::{SpConfig, SpPortConfig};
-use crate::spice_value::parse_frequency_checked;
+use crate::spice_value::parse_spice_value_checked;
 use std::collections::HashMap;
 
 /// Borrowed schematic port fields needed to validate an S-parameter run.
@@ -312,12 +312,12 @@ impl SpDialogState {
         let mut refused = Refusals::default();
         let start = refused.read(
             "Start",
-            parse_frequency_checked(&self.start_freq)
+            parse_spice_value_checked(&self.start_freq)
                 .map_err(|e| format!("Invalid start frequency: {}", e)),
         );
         let stop = refused.read(
             "Stop",
-            parse_frequency_checked(&self.stop_freq)
+            parse_spice_value_checked(&self.stop_freq)
                 .map_err(|e| format!("Invalid stop frequency: {}", e)),
         );
         let points: u32 = refused.read(

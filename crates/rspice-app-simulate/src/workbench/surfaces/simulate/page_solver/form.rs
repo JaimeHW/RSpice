@@ -543,7 +543,11 @@ pub(crate) fn commit_field(
 ) -> Result<bool, String> {
     let committed = cx.model.sim_setup.options.clone();
     let mut draft = OptionsDialogState::from_options(&committed);
-    text.trim().clone_into(field.text_mut(&mut draft));
+    *field.text_mut(&mut draft) = cx
+        .model
+        .preferences
+        .quantity_presentation_policy()
+        .deck_spelling(text);
     let outcome = match draft
         .to_options()
         .ok()

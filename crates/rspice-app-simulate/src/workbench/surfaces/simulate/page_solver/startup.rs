@@ -871,7 +871,14 @@ fn close_cell(
     nets: Nets<'_>,
     variables: &[DesignVariable],
 ) -> bool {
-    let text = cell.text.trim().to_owned();
+    let text = match cell.col {
+        Col::Value => cx
+            .model
+            .preferences
+            .quantity_presentation_policy()
+            .deck_spelling(&cell.text),
+        Col::Node => cell.text.trim().to_owned(),
+    };
     let mut rows = rows_of(kind, &cx.model.sim_setup.options).to_vec();
     let names = cx.model.design_names();
     let grid = &mut cx.state.options.grids[slot(kind)];

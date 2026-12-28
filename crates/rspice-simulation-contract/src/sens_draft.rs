@@ -237,7 +237,7 @@ impl SensDialogState {
         let freq = if sens_type == SensType::Ac {
             refused.read(
                 "Start",
-                crate::spice_value::parse_frequency_checked(&self.ac_freq)
+                crate::spice_value::parse_spice_value_checked(&self.ac_freq)
                     .map_err(|err| format!("Invalid AC frequency: {}", err)),
             )
         } else {
@@ -253,7 +253,7 @@ impl SensDialogState {
         let sweep = if sens_type == SensType::Ac && !self.ac_stop.trim().is_empty() {
             let stop_frequency = refused.read(
                 "Stop",
-                crate::spice_value::parse_frequency_checked(&self.ac_stop)
+                crate::spice_value::parse_spice_value_checked(&self.ac_stop)
                     .map_err(|err| format!("Invalid stop frequency: {err}")),
             );
             let points = refused.read(

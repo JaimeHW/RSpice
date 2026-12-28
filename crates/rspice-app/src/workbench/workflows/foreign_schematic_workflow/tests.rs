@@ -394,10 +394,10 @@ fn a_parameter_written_twice_is_one_variable_and_two_values_stay_in_order() {
 }
 
 /// A drawing's `1m` is a millihertz, and its sweep starts there with nothing
-/// to put right. A test refuses a bare `1m` that someone typed.
+/// to put right.
 #[test]
 fn a_sweep_that_starts_below_a_hertz_is_imported_at_that_frequency() {
-    use rspice_simulation_contract::spice_value::parse_frequency_checked;
+    use rspice_simulation_contract::spice_value::parse_spice_value_checked;
     let plan = plan_cards(vec![
         card(ForeignCardRole::Analysis, ".ac dec 10 1m 100"),
         card(
@@ -417,7 +417,7 @@ fn a_sweep_that_starts_below_a_hertz_is_imported_at_that_frequency() {
             AnalysisDraft::TransferFunction(xf) => (&xf.band.fstart, &xf.band.fstop),
             other => panic!("{}: {other:?}", card.text),
         };
-        sweeps.push([start, stop].map(|text| parse_frequency_checked(text)));
+        sweeps.push([start, stop].map(|text| parse_spice_value_checked(text)));
     }
     assert_eq!(
         sweeps,
@@ -433,7 +433,7 @@ fn a_sweep_that_starts_below_a_hertz_is_imported_at_that_frequency() {
 /// `10MHz` as 0.01 Hz in either case, `10x` as 10 Hz and `10MegHz` as 10 MHz.
 #[test]
 fn an_imported_card_keeps_the_frequency_its_own_program_reads() {
-    use rspice_simulation_contract::spice_value::parse_frequency_checked;
+    use rspice_simulation_contract::spice_value::parse_spice_value_checked;
     for (written, hertz) in [
         ("10MHz", 0.01),
         ("10mHz", 0.01),
@@ -450,7 +450,11 @@ fn an_imported_card_keeps_the_frequency_its_own_program_reads() {
         let Some((_, AnalysisDraft::Ac(ac))) = plan.analyses.first() else {
             panic!("{written}: {:?}", plan.kept);
         };
-        assert_eq!(parse_frequency_checked(&ac.fstart), Ok(hertz), "{written}");
+        assert_eq!(
+            parse_spice_value_checked(&ac.fstart),
+            Ok(hertz),
+            "{written}"
+        );
     }
 }
 
