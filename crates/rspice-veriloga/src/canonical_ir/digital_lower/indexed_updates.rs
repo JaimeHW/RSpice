@@ -112,10 +112,10 @@ impl ProcessLowerer<'_> {
         Self::visit_selectors(target, &mut |index| self.capture_coordinate(block, index));
     }
 
-    /// For an inout, retain live index terms even when flattening has
+    /// For output and inout, retain live index terms even when flattening has
     /// merged them with an update, as in a[i][j++]. Keep conditional and
     /// short-circuit operands together so unchosen calls remain unexecuted.
-    pub(super) fn capture_inout_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
+    pub(super) fn capture_output_selectors(&mut self, block: BlockId, target: &mut DigitalLValue) {
         Self::visit_selectors(target, &mut |index| {
             let mut pending = vec![index];
             while let Some(expr) = pending.pop() {

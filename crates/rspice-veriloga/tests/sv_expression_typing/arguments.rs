@@ -365,6 +365,41 @@ fn inout_runs_an_index_call_once_but_plain_indices_read_again_on_return() {
 }
 
 #[test]
+fn output_only_selectors_match_for_functions_and_tasks() {
+    for call in ["result=set_func", "set_task"] {
+        let src = format!(
+            r#"module m;
+            int i, probes;
+            bit [1:0][3:0] plain, called, stepped;
+            logic [3:0] count;
+            logic result;
+            function automatic int pick();
+                probes=probes+1;
+                return i;
+            endfunction
+            function automatic logic set_func(output logic [3:0] x);
+                i=1; x=3; return 1;
+            endfunction
+            task automatic set_task(output logic [3:0] x);
+                i=1; x=3;
+            endtask
+            initial begin
+                probes=0; i=0; plain=8'h12; {call}(plain[i]);
+                i=0; called=8'h12; {call}(called[pick()]);
+                i=0; stepped=8'h12; {call}(stepped[i++]);
+                count=probes+i;
+            end
+        endmodule"#
+        );
+        assert_eq!(
+            execute(&src, ["plain", "called", "stepped", "count"]),
+            ["00110010", "00010011", "00010011", "0010"],
+            "{call}"
+        );
+    }
+}
+
+#[test]
 fn function_targets_capture_each_index_once_before_the_call() {
     let src = r#"module m;
         int i,probes;

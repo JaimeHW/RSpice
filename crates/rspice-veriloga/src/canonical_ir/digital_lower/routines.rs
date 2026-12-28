@@ -1043,17 +1043,27 @@ impl ProcessLowerer<'_> {
 
     /// Ordinary selectors are resolved again on copy-out. A call or
     /// update in an index must run only once, even if a task suspends.
-    fn inout_argument(
+    fn output_argument(
         &mut self,
         block: BlockId,
+        direction: PortDirection,
         shape: RoutineShape,
         argument: &Expression,
         target: &mut DigitalLValue,
-    ) -> ValueId {
-        if !indexed_updates::selector_may_have_effects(argument) {
-            return self.routine_argument(block, shape, argument);
+    ) -> Option<ValueId> {
+        let capture = !matches!(
+            target,
+            DigitalLValue::Identifier { .. } | DigitalLValue::PartSelect { .. }
+        ) && indexed_updates::selector_may_have_effects(argument);
+        if capture {
+            self.capture_output_selectors(block, target);
         }
-        self.capture_inout_selectors(block, target);
+        if direction != PortDirection::Inout {
+            return None;
+        }
+        if !capture {
+            return Some(self.routine_argument(block, shape, argument));
+        }
         // Retain two-state element conversion before formal conversion.
         let mut read = target.read_expression();
         if let Expression::Digital(DigitalExpr::IntegralCast(cast)) = argument
@@ -1065,7 +1075,7 @@ impl ProcessLowerer<'_> {
                 ..*cast
             }));
         }
-        self.routine_argument(block, shape, &read)
+        Some(self.routine_argument(block, shape, &read))
     }
 
     /// A user function call (section 10.4.3), typed by the function's result.
@@ -1118,11 +1128,7 @@ impl ProcessLowerer<'_> {
             if outputs.is_empty() {
                 self.scopes.push(Vec::new());
             }
-            if *direction == PortDirection::Inout {
-                args.push(self.inout_argument(block, *shape, argument, &mut target));
-            } else {
-                self.capture_selectors(block, &mut target);
-            }
+            args.extend(self.output_argument(block, *direction, *shape, argument, &mut target));
             outputs.push((*shape, target));
         }
         let returned = self.builder.push(
@@ -1191,9 +1197,7 @@ impl ProcessLowerer<'_> {
             if outputs.is_empty() {
                 self.scopes.push(Vec::new());
             }
-            if *direction == PortDirection::Inout {
-                args.push(self.inout_argument(block, *shape, argument, &mut target));
-            }
+            args.extend(self.output_argument(block, *direction, *shape, argument, &mut target));
             outputs.push((*shape, target));
         }
         let ret = self.suspend(
