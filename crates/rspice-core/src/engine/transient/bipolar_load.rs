@@ -110,6 +110,17 @@ impl BipolarPlace {
         }
     }
 
+    /// The node that two or all three of the collector, the base and the emitter
+    /// share, if they do.
+    fn shared_node(&self) -> Option<NodeId> {
+        let [collector, base, emitter, _] = self.nodes;
+        if collector == base || collector == emitter {
+            Some(collector)
+        } else {
+            (base == emitter).then_some(base)
+        }
+    }
+
     /// Have the rows of the nodes sum this transistor's currents, the first of
     /// which is number `first`.
     pub(super) fn add_terms(&self, row_terms: &mut [Vec<u32>], first: usize) {
@@ -126,6 +137,12 @@ impl BipolarPlace {
     /// Have the values of `matrix` take this transistor's slopes, the first of
     /// which is number `first`: those with their sign turned where `negated`
     /// says. None where the matrix has no place for one.
+    ///
+    /// The slopes between terminals that share a node cancel there, but each is
+    /// a rounded sum, and what is left of a junction's 1e21 S would swamp the
+    /// circuit's own conductance. The other slopes give that node's row and
+    /// column instead: the currents add up to nothing, and depend on nothing but
+    /// differences of voltages.
     pub(super) fn add_entries(
         &self,
         matrix: &StaticMatrix,
@@ -139,11 +156,22 @@ impl BipolarPlace {
             }
             Some(())
         };
+        let shared = self.shared_node();
         for (row, &row_node) in self.nodes.iter().enumerate() {
             for (column, &column_node) in self.nodes.iter().enumerate() {
-                if self.conducts(row, column) {
-                    let slope = first + TERMINALS * row + column;
-                    add(row_node, column_node, slope as u32)?;
+                if !self.conducts(row, column) {
+                    continue;
+                }
+                let slope = (first + TERMINALS * row + column) as u32;
+                let Some(shared) = shared else {
+                    add(row_node, column_node, slope)?;
+                    continue;
+                };
+                if row_node != shared && column_node != shared {
+                    add(row_node, column_node, slope)?;
+                    add(shared, shared, slope)?;
+                    add(row_node, shared, slope | negated)?;
+                    add(shared, column_node, slope | negated)?;
                 }
             }
         }
