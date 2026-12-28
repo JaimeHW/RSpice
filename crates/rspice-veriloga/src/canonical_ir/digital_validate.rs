@@ -457,9 +457,16 @@ impl CanonicalDigitalPlan {
             {
                 return Err(error("input variable has incompatible digital storage"));
             }
-            if signal.kind.is_two_state() && (!signal.procedurally_assignable || signal.event) {
+            if signal.nettype && (signal.procedurally_assignable || signal.event) {
+                return Err(error(
+                    "a user-defined net cannot use variable or event storage",
+                ));
+            }
+            if signal.kind.is_two_state()
+                && ((!signal.procedurally_assignable && !signal.nettype) || signal.event)
+            {
                 return Err(error(format!(
-                    "two-state signal '{}' requires variable storage",
+                    "two-state signal '{}' requires variable storage or a user-defined net",
                     signal.name
                 )));
             }
@@ -518,6 +525,7 @@ impl CanonicalDigitalPlan {
                     return Err(error("digital bit alias names an unknown signal"));
                 };
                 if signal.kind.is_real()
+                    || signal.nettype
                     || signal.procedurally_assignable
                     || endpoint.bit >= signal.width
                 {
@@ -743,9 +751,9 @@ impl CanonicalDigitalPlan {
                 || self
                     .process(driver.process)
                     .is_none_or(|p| p.kind != DigitalProcessKind::ContinuousAssign)
-                || (signal.kind.is_real() && driver.target.select != DigitalWriteSelect::Whole)
-                || (signal.kind == DigitalSignalKind::Real(DigitalRealResolution::Single)
-                    && *count != 0)
+                || ((signal.kind.is_real() || signal.nettype)
+                    && driver.target.select != DigitalWriteSelect::Whole)
+                || (signal.requires_single_driver() && *count != 0)
             {
                 return Err(error(
                     "digital driver has inconsistent target, index, process, or resolution",

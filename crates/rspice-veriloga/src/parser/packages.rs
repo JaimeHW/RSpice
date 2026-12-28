@@ -142,11 +142,8 @@ impl Parser<'_> {
         Ok(items)
     }
 
-    /// `nettype data_type name [with [package::]f] ;` or `nettype
-    /// nettype_name name ;` (section 6.6.7). Of the data types, `real` is
-    /// read; struct and integral data are refused by name. Only the first
-    /// form takes a `with` clause: an alias carries the resolution function
-    /// of the nettype it names.
+    /// The name in `nettype T n;` can name either a data type or another
+    /// nettype. Only the latter inherits the original resolution function.
     pub(super) fn parse_nettype_declaration(&mut self) -> Result<NettypeDecl, ParseError> {
         let start = self.current_span();
         self.advance(); // `nettype`
@@ -175,28 +172,19 @@ impl Parser<'_> {
                         .into(),
                 )));
             }
-            TokenKind::Integer
-            | TokenKind::Reg
-            | TokenKind::Wire
-            | TokenKind::Signed
-            | TokenKind::Unsigned
-            | TokenKind::LBracket => {
-                return Err(self.integral_nettype_refusal(&text));
-            }
-            TokenKind::AmsDigital if text == "time" => {
-                return Err(self.integral_nettype_refusal(&text));
-            }
-            TokenKind::SvReserved
-                if matches!(
-                    text.as_str(),
-                    "logic" | "bit" | "byte" | "shortint" | "int" | "longint" | "enum"
-                ) =>
+            _ if self.sv_integral().is_some()
+                || self.check(TokenKind::Reg)
+                || self.check(TokenKind::Integer)
+                || self.digital_keyword_is("time") =>
             {
-                return Err(self.integral_nettype_refusal(&text));
+                let SvTypeSpec::Integral(ty) = self.parse_named_data_type()? else {
+                    unreachable!("built-in integral type")
+                };
+                NettypeData::Integral(ty)
             }
             _ => {
                 return Err(ParseError::expected(
-                    "a nettype's data type: `real`, or the name of another nettype (IEEE \
+                    "a nettype's data type or the name of another nettype (IEEE \
                      1800-2017 section 6.6.7)",
                     self.current().describe(),
                     self.current_span(),
@@ -206,19 +194,7 @@ impl Parser<'_> {
         let name: SmolStr = self.expect_identifier("nettype name")?.into();
         let mut resolution = None;
         if self.check(TokenKind::SvReserved) && self.current().text.as_deref() == Some("with") {
-            let with = self.current_span();
             self.advance();
-            if matches!(data, NettypeData::Alias(_)) {
-                return Err(ParseError::new(
-                    ParseErrorKind::SvRefused(format!(
-                        "`nettype ... {name} with ...`: an alias of another nettype takes no \
-                         resolution function of its own, which is why syntax 6-1 writes `with` \
-                         only on the form that names a data type; an alias resolves the way the \
-                         nettype it names does (IEEE 1800-2017 section 6.6.7)"
-                    )),
-                    with,
-                ));
-            }
             resolution = Some(self.parse_type_ref()?);
         }
         self.expect(TokenKind::Semicolon)?;
@@ -228,18 +204,6 @@ impl Parser<'_> {
             resolution,
             span: start.extend(self.previous_span()),
         })
-    }
-
-    fn integral_nettype_refusal(&self, text: &str) -> ParseError {
-        let written = if text.is_empty() {
-            self.current().kind.spelling().to_owned()
-        } else {
-            format!("`{text}`")
-        };
-        self.error(ParseErrorKind::SvRefused(format!(
-            "a nettype of integral data ({written}): nettypes of integral data are not supported; \
-             this compiler reads `nettype real` (IEEE 1800-2017 section 6.6.7)"
-        )))
     }
 
     /// `name`, `p::name` or `$unit::name`.
@@ -340,7 +304,7 @@ impl Parser<'_> {
         let nettype = self.parse_type_ref()?;
         let items = self.parse_digital_decl_items()?;
         Ok(DigitalNetDecl {
-            kind: DigitalNetKind::Nettype { resolution: None },
+            kind: DigitalNetKind::UNBOUND_NETTYPE,
             signedness: Signedness::Unsigned,
             range: None,
             items,

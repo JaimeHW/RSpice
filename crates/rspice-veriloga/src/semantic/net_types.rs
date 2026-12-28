@@ -154,7 +154,11 @@ pub(super) fn resolve(
             let DigitalSignalClass::Net(kind) = signal.class else {
                 continue;
             };
-            if signal.element_alias.is_some()
+            // A user-defined port is matched by declaration in bind_ports.
+            // Never promote an ordinary wire to the other endpoint's type or
+            // compare two module-local indices into different resolver tables.
+            if kind.user_declaration().is_some()
+                || signal.element_alias.is_some()
                 || inherited
                     .get(&index)
                     .and_then(|values| values.get(&signal.name))

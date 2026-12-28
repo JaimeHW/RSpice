@@ -10,6 +10,7 @@ mod real_buses;
 struct DigitalShape {
     declared: Span,
     net: Option<std::mem::Discriminant<crate::ast::DigitalNetKind>>,
+    user_declaration: Option<u32>,
     signed: bool,
     two_state: bool,
     event: bool,
@@ -27,6 +28,7 @@ pub(crate) struct ConnectionScope {
     physical: HashSet<SmolStr>,
     digital: HashMap<SmolStr, DigitalShape>,
     has_unpacked: bool,
+    has_user_nets: bool,
     constants: DigitalConstants,
     time_scale: crate::time_scale::ModuleTimeScale,
 }
@@ -34,16 +36,20 @@ pub(crate) struct ConnectionScope {
 impl ConnectionScope {
     pub fn new(source: &Module, analyzed: &AnalyzedModule) -> Self {
         let mut has_unpacked = false;
+        let mut has_user_nets = false;
         let digital: HashMap<_, _> = analyzed
             .digital
             .signals
             .iter()
             .map(|signal| {
                 has_unpacked |= signal.unpacked.is_some();
+                let user_declaration = signal.class.user_declaration();
+                has_user_nets |= user_declaration.is_some();
                 (
                     signal.name.clone(),
                     DigitalShape {
                         declared: signal.span,
+                        user_declaration,
                         net: match signal.class {
                             DigitalSignalClass::Net(kind) => Some(std::mem::discriminant(&kind)),
                             DigitalSignalClass::Variable(_) => None,
@@ -77,9 +83,61 @@ impl ConnectionScope {
             physical,
             digital,
             has_unpacked,
+            has_user_nets,
             constants: DigitalConstants::from_module(source),
             time_scale: source.time_scale,
         }
+    }
+
+    /// IEEE 1800-2017 23.3.3. Only two nets of the same user-defined type
+    /// merge. A single such endpoint needs a directional assignment.
+    pub(in crate::semantic) fn user_net_copy(
+        &self,
+        name: &SmolStr,
+        formal: &AnalyzedDigitalSignal,
+        direction: PortDirection,
+        span: Span,
+    ) -> CompileResult<bool> {
+        let inner = formal.class.user_declaration();
+        if inner.is_none() && !self.has_user_nets {
+            return Ok(false);
+        }
+        let actual = self.digital.get(name);
+        let outer = actual.and_then(|signal| signal.user_declaration);
+        if inner.is_none() && outer.is_none() {
+            return Ok(false);
+        }
+        let fail = |reason| {
+            error(
+                format!(
+                    "user-defined net connection `{}` to `{name}` {reason} (IEEE 1800-2017 section 23.3.3)",
+                    formal.name
+                ),
+                span,
+            )
+        };
+        if inner.is_some() && outer.is_some() && inner != outer {
+            return Err(fail("requires the same nettype declaration or an alias"));
+        }
+        let Some(actual) = actual else {
+            return Err(fail("requires an explicitly typed signal"));
+        };
+        if formal.unpacked.is_some() || !actual.dimensions.is_empty() {
+            return Err(fail("does not support unpacked arrays of nets"));
+        }
+        if actual.event
+            || actual.real != formal.class.is_real()
+            || actual.width != formal.width
+            || (!actual.real
+                && (actual.signed != formal.signedness.is_signed()
+                    || actual.two_state != formal.class.is_two_state()))
+        {
+            return Err(fail("requires matching data types"));
+        }
+        if inner != outer && direction == PortDirection::Inout {
+            return Err(fail("requires the same nettype on both sides of an inout"));
+        }
+        Ok(inner != outer)
     }
 
     /// Whether `name` is a continuous node, node vector or node array here.

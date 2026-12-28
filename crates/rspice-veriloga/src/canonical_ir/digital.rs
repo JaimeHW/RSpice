@@ -634,10 +634,8 @@ pub struct DigitalSignal {
     /// existed still decodes as the four-state design it was.
     #[serde(default, skip_serializing_if = "is_four_state")]
     pub kind: DigitalSignalKind,
-    /// A net of a user-defined nettype of `real` data (IEEE 1800-2017 section
-    /// 6.6.7). Such a nettype has no resolution function here, so the net
-    /// takes one driver and is never folded, whatever a VAMS `wreal`
-    /// declared beside it would do. Its kind is a single-resolution real.
+    /// A user-defined net (IEEE 1800-2017 section 6.6.7). Its declared data
+    /// type determines the initial value. Only whole-net drivers are legal.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nettype: bool,
     /// Declared width in bits. A scalar is one, and a real net is zero — it has
@@ -678,6 +676,14 @@ pub struct DigitalSignal {
 }
 
 impl DigitalSignal {
+    pub(crate) fn requires_single_driver(&self) -> bool {
+        !self.procedurally_assignable
+            && match self.kind {
+                DigitalSignalKind::Real(resolution) => resolution == DigitalRealResolution::Single,
+                _ => self.nettype,
+            }
+    }
+
     /// A timing condition the parser represented by a synthetic driver.
     pub fn is_timing_condition_expression(&self) -> bool {
         self.synthetic

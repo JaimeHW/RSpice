@@ -387,6 +387,12 @@ pub fn link_digital_plans(
             let layout = &layouts[owner];
             let &(slot, direction) = layout.port_names.get(port_name.as_str()).ok_or_else(|| error(format!(
                 "digital net '{}' names unknown discrete port '{instance_name}.{port_name}'", net.name)))?;
+            if slots[slot].nettype && !slots[slot].kind.is_real() {
+                return Err(error(format!(
+                    "digital link `{}` cannot merge user-defined net `{}` across compilation units. Use an ordinary port with an explicit assignment",
+                    net.name, slots[slot].name
+                )));
+            }
             if endpoints
                 .insert((owner, slot), direction)
                 .is_some_and(|previous| previous != direction)

@@ -1,4 +1,4 @@
-//! SystemVerilog packages and imports (IEEE 1800-2017 clause 26) and real
+//! SystemVerilog packages and imports (IEEE 1800-2017 clause 26) and
 //! nettypes (section 6.6.7), end to end.
 //!
 //! The visibility cases print what Icarus Verilog 13.0 printed for the same
@@ -174,6 +174,175 @@ fn an_importer_may_precede_its_package() {
     ];
     let report = run_digital_testbench(&sources, &HdlTestbenchOptions::default()).expect("it runs");
     assert_eq!(stdout(&report), "early L=3.000000\n");
+}
+
+#[test]
+fn integral_nettypes_use_data_defaults_and_coerce_every_contribution() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  localparam W=4;
+  typedef bit [W-1:0] bits_t;
+  nettype bits_t sample;
+  nettype logic signed [W-1:0] sensed;
+endpackage
+module top;
+  localparam W=1;
+  nettype pk::sample alias_t;
+  nettype byte octet;
+  alias_t none, two;
+  import pk::sensed;
+  sensed open, four;
+  wire [3:0] ordinary;
+  octet narrow;
+  logic [3:0] d;
+  assign two = d;
+  assign four = d;
+  assign narrow = four;
+  initial begin
+    d=4'b1xz1;
+    #1 $display("%b %b %b %b %b %b",none,open,ordinary,two,four,narrow);
+    d=4'bz0x0;
+    #1 $display("%b %b %b",two,four,narrow);
+    d=4'b1110;
+    #1 $display("%b %b %0d",two,four,narrow);
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(
+        trace,
+        "0000 xxxx zzzz 1001 1xz1 11111001\n0000 z0x0 00000000\n1110 1110 -2\n"
+    );
+}
+
+#[test]
+fn a_nettype_alias_merges_while_an_ordinary_port_copies_the_value() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  nettype logic [3:0] value_t;
+  nettype value_t alias_t;
+endpackage
+module leaf import pk::*; (input value_t x, output alias_t y);
+  assign y=x;
+endmodule
+module top;
+  wire [3:0] open;
+  import pk::*;
+  value_t value;
+  leaf u(.x(open),.y(value));
+  initial #1 $display("%b %b",open,value);
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "zzzz zzzz\n");
+}
+
+#[test]
+fn a_delayed_driver_changes_under_a_force_and_release_exposes_the_latest_value() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+module top;
+  nettype logic [1:0] lane;
+  lane q;
+  logic [1:0] d;
+  assign #2 q=d;
+  initial begin
+    d=2'b01;
+    #1 $display("%b",q);
+    #2 $display("%b",q);
+    force q=2'b10;
+    d=2'b1z;
+    #3 $display("%b",q);
+    release q;
+    #1 $display("%b",q);
+  end
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "xx\n01\n10\n1z\n");
+}
+
+#[test]
+fn a_collapsed_real_alias_does_not_use_the_childs_local_resolver_index() {
+    let trace = both_orders(
+        r#"`begin_keywords "1800-2017"
+package pk;
+  function automatic real add(input real d[]);
+    add=1.0;
+    foreach (d[i]) add=add+d[i];
+  endfunction
+  function automatic real other(input real d[]);
+    other=99.0;
+  endfunction
+  nettype real voltage with add;
+  nettype real dummy with other;
+endpackage
+module leaf import pk::*; (output voltage n);
+  nettype dummy unrelated;
+  assign n=1.25;
+endmodule
+module top;
+  nettype pk::voltage alias_t;
+  alias_t v;
+  leaf a(v);
+  leaf b(v);
+  initial #1 $display("%f",v);
+endmodule
+`end_keywords
+"#,
+    );
+    assert_eq!(trace, "3.500000\n");
+}
+
+#[test]
+fn integral_net_drivers_and_port_identity_are_checked_before_execution() {
+    for (decl, reason) in [
+        (
+            "nettype bit [3:0] t; t n; assign n[0]=1;",
+            "whole user-defined net",
+        ),
+        (
+            "nettype bit [3:0] t; t n; assign n=0; assign n=1;",
+            "takes one driver",
+        ),
+        (
+            "nettype logic [3:0] t; t n; leaf u(n);",
+            "same nettype declaration",
+        ),
+        (
+            "nettype bit [2:0] t; t n; assign #(1,2) n=1;",
+            "at most one delay",
+        ),
+        (
+            "nettype logic t; t n; pullup p(n);",
+            "ordinary continuous driver",
+        ),
+        (
+            "nettype later_t t; typedef bit later_t; t n;",
+            "declared before use",
+        ),
+        ("wire [2:0] n; leaf u(n);", "matching data types"),
+        ("bit [3:0] n; leaf u(n);", "matching data types"),
+        ("wire [3:0] n; through u(n);", "both sides of an inout"),
+        (
+            "nettype real r; r n; real_leaf u(n);",
+            "same nettype declaration",
+        ),
+    ] {
+        let detail = refused(&format!(
+            "package types; nettype logic [3:0] value_t; nettype real voltage; endpackage\n\
+            module leaf import types::*; (input value_t d); endmodule\n\
+            module through import types::*; (inout value_t d); endmodule\n\
+            module real_leaf import types::*; (input voltage d); endmodule\n\
+            module top; {decl} endmodule\n"
+        ));
+        assert!(detail.contains(reason), "{decl}: {detail}");
+    }
 }
 
 /// A real nettype net (section 6.6.7) carries what its one driver drives,

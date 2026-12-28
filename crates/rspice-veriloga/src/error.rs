@@ -334,7 +334,7 @@ pub enum ParseErrorKind {
 
     /// A SystemVerilog construct of the subset's own words that this
     /// compiler does not read yet, refused by what it is: a package variable,
-    /// `export`, a resolution function, a nettype of struct or integral data.
+    /// `export` or a declaration of an unsupported nettype data type.
     #[error("{0}")]
     SvRefused(String),
 
@@ -440,7 +440,7 @@ pub enum SemanticErrorKind {
     #[error("{0}")]
     SvPackage(String),
 
-    /// A SystemVerilog net type name that names no real nettype (IEEE
+    /// A SystemVerilog net type name that names no visible nettype (IEEE
     /// 1800-2017 section 6.6.7).
     #[error("{0}")]
     SvNettype(String),

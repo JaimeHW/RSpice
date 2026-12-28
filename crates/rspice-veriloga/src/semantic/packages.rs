@@ -7,8 +7,8 @@
 //! something section 26 says about file order.
 //!
 //! What binding leaves behind:
-//! - a nettype-typed net is checked to name a nettype of `real` data, through
-//!   any aliases, and stays [`DigitalNetKind::Nettype`];
+//! - a user-defined net retains its declaration, value type and optional
+//!   resolution function through aliases as [`DigitalNetKind::Nettype`];
 //! - a package or compilation-unit parameter a module uses, plainly or as
 //!   `p::name`, becomes one of the module's local parameters: under the name
 //!   it is used by, with its expression rewritten into names that say which
@@ -26,12 +26,14 @@
 
 pub(crate) mod aggregates;
 mod functions;
+mod nettypes;
 mod typedefs;
 pub(crate) mod type_parameters;
 
 use crate::ast::*;
 use crate::error::{SemanticError, SemanticErrorKind};
 use crate::source::Span;
+use nettypes::BoundNettype;
 use smol_str::SmolStr;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -390,39 +392,6 @@ impl Unit {
         Ok(labels)
     }
 
-    /// Follow `nettype`'s aliases, declared in `scope`, to its data, and
-    /// return the resolution function of whichever nettype of the chain
-    /// carries one: an alias resolves the way the nettype it names does.
-    fn nettype_data(
-        &self,
-        scope: Scope<'_>,
-        nettype: &NettypeDecl,
-        depth: usize,
-    ) -> Result<Option<NettypeResolver>, SemanticError> {
-        if let Some(resolver) = self.nettype_resolver(scope, nettype)? {
-            return Ok(Some(resolver));
-        }
-        let NettypeData::Alias(target) = &nettype.data else {
-            return Ok(None);
-        };
-        if depth > MAX_ALIAS_DEPTH {
-            return Err(nettype_error(
-                format!("nettype `{}` is an alias of itself", nettype.name),
-                nettype.span,
-            ));
-        }
-        let (scope, declared) = match &target.package {
-            Some(package) => self.scoped(package, &target.name, target.span)?,
-            None => self
-                .lookup(scope, &target.name, target.span)?
-                .ok_or_else(|| unknown_nettype(target, None))?,
-        };
-        match declared {
-            Declared::Nettype(found) => self.nettype_data(scope, found, depth + 1),
-            other => Err(not_a_nettype(target, other)),
-        }
-    }
-
     /// Bind and check the `with` clause of `nettype`, declared in `scope`
     /// (section 6.6.7).
     fn nettype_resolver(
@@ -586,34 +555,27 @@ impl Unit {
         // Every nettype the module declares is checked, used or not; a
         // nettype's `with` clause is as much its declaration as its data is.
         let mut resolvers = Resolvers::default();
-        for nettype in &module.nettypes {
-            match &nettype.data {
-                NettypeData::Alias(target) => {
-                    resolvers.add(context.nettype(target, 0)?);
-                }
-                NettypeData::Real => {
-                    resolvers.add(context.module_resolver(nettype)?);
-                }
-            }
-        }
         let mut parameters = Parameters::new(self);
         let types = context.bind_types(&mut parameters, &scoped)?;
+        let types_in_scope = types.as_deref();
         let mut net_resolutions = BTreeMap::new();
+        for nettype in &module.nettypes {
+            let def = context.definition(nettype, types_in_scope, 0)?;
+            let bound = def.bind(&mut parameters, &mut resolvers)?;
+            net_resolutions.insert(nettype.name.clone(), bound);
+        }
         for net in &module.digital_nets {
-            if !matches!(net.kind, DigitalNetKind::Nettype { .. }) {
-                continue;
-            }
             let Some(target) = &net.nettype else { continue };
             let written: SmolStr = target.written().into();
-            if types
-                .as_ref()
-                .is_some_and(|types| types.aliases.contains_key(&written))
-                || net_resolutions.contains_key(&written)
-            {
+            if types_in_scope.is_some_and(|types| types.aliases.contains_key(&written)) {
                 continue;
             }
-            if let Some(resolver) = resolvers.add(context.nettype(target, 0)?) {
-                net_resolutions.insert(written, resolver);
+            context.check_order(target)?;
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                net_resolutions.entry(written)
+            {
+                let def = context.nettype(target, types_in_scope, 0)?;
+                entry.insert(def.bind(&mut parameters, &mut resolvers)?);
             }
         }
 
@@ -650,12 +612,8 @@ struct BoundModule {
     parameters: Vec<ParameterDecl>,
     /// Its nettypes' resolution functions, in first-named order.
     resolvers: Vec<NettypeResolver>,
-    /// The resolution function of each nettype a net of the module names,
-    /// by the nettype as the net wrote it and the function's index in
-    /// `resolvers`. Keyed by the nettype rather than by the net, because
-    /// every net of one nettype resolves the one way, and because the
-    /// generate template's net list is the module's as written.
-    net_resolutions: BTreeMap<SmolStr, u32>,
+    /// Type, declaring identity and optional local resolution function slot.
+    net_resolutions: BTreeMap<SmolStr, BoundNettype>,
 }
 
 impl BoundModule {
@@ -670,15 +628,25 @@ impl BoundModule {
             module.sv_types = Some(types.clone());
         }
         for net in &mut module.digital_nets {
-            if !matches!(net.kind, DigitalNetKind::Nettype { .. }) {
-                continue;
+            if let Some(target) = &net.nettype
+                && let Some(bound) = self.net_resolutions.get(target.written().as_str())
+            {
+                net.kind = bound.kind;
+                if let Some(data) = &bound.packed {
+                    net.range = data.range.clone();
+                    net.signedness = data.signedness;
+                }
             }
-            let resolution = net
-                .nettype
-                .as_ref()
-                .and_then(|target| self.net_resolutions.get(target.written().as_str()))
-                .copied();
-            net.kind = DigitalNetKind::Nettype { resolution };
+        }
+        for port in &mut module.port_declarations {
+            if let Some(target) = &port.nettype
+                && let Some(bound) = self.net_resolutions.get(target.written().as_str())
+                && let Some(data) = &bound.packed
+            {
+                port.net_type = Some(PortNetType::Wire(bound.kind));
+                port.range = data.range.clone();
+                port.signedness = data.signedness;
+            }
         }
         Ok(())
     }
@@ -728,61 +696,6 @@ struct ModuleScope<'a, 'u> {
 }
 
 impl ModuleScope<'_, '_> {
-    /// Check that `target`, written in the module, names a nettype of real
-    /// data, and return the resolution function its nets resolve through.
-    fn nettype(
-        &self,
-        target: &TypeRef,
-        depth: usize,
-    ) -> Result<Option<NettypeResolver>, SemanticError> {
-        if depth > MAX_ALIAS_DEPTH {
-            return Err(nettype_error(
-                format!("nettype `{}` is an alias of itself", target.name),
-                target.span,
-            ));
-        }
-        if let Some(package) = &target.package {
-            return match self.unit.scoped(package, &target.name, target.span)? {
-                (scope, Declared::Nettype(found)) => self.unit.nettype_data(scope, found, 0),
-                (_, other) => Err(not_a_nettype(target, other)),
-            };
-        }
-        if let Some(found) = self.nettypes.get(target.name.as_str()) {
-            if found.span.start > target.span.start {
-                return Err(nettype_error(
-                    format!(
-                        "nettype `{}` is used before its declaration in module `{}`",
-                        target.name, self.module.name
-                    ),
-                    target.span,
-                ));
-            }
-            if let Some(resolver) = self.module_resolver(found)? {
-                return Ok(Some(resolver));
-            }
-            return match &found.data {
-                NettypeData::Real => Ok(None),
-                NettypeData::Alias(next) => self.nettype(next, depth + 1),
-            };
-        }
-        if self.declared.contains_key(target.name.as_str()) {
-            return Err(nettype_error(
-                format!(
-                    "`{}` is declared in module `{}` and is not a nettype, so it cannot type a \
-                     net (IEEE 1800-2017 section 6.6.7)",
-                    target.written(),
-                    self.module.name
-                ),
-                target.span,
-            ));
-        }
-        match self.bound.get(target.name.as_str()) {
-            Some(&(scope, Declared::Nettype(found))) => self.unit.nettype_data(scope, found, 0),
-            Some(&(_, other)) => Err(not_a_nettype(target, other)),
-            None => Err(unknown_nettype(target, Some(&self.module.name))),
-        }
-    }
-
     /// Bind the `with` clause of a nettype the module declares itself. The
     /// function may be one of the module's own, or one a package it reads
     /// declares.

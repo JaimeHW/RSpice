@@ -163,7 +163,7 @@ pub struct ImportDecl {
     pub span: Span,
 }
 
-/// `nettype real n;`, `nettype other n;` or `nettype real n with f;` (IEEE
+/// A user-defined net type or an alias of one (IEEE
 /// 1800-2017 section 6.6.7).
 #[derive(Debug, Clone)]
 pub struct NettypeDecl {
@@ -205,9 +205,10 @@ impl NettypeResolver {
 /// What a nettype declaration says its nets carry.
 #[derive(Debug, Clone)]
 pub enum NettypeData {
-    /// `real`, with no resolution function: a net of it takes one driver.
     Real,
-    /// The name of another nettype, which this one is an alias of.
+    /// A packed data type with its as-written bounds.
+    Integral(Box<SvPackedType>),
+    /// A type name. Binding distinguishes an alias from a typedef naming new data.
     Alias(TypeRef),
 }
 
@@ -3160,11 +3161,11 @@ pub enum DigitalNetKind {
     /// section 6.6.7): `rnet y;` after `nettype real rnet;`. The nettype it
     /// names is the declaration's [`DigitalNetDecl::nettype`].
     ///
-    /// A kind of its own and never a `wreal`: it carries a real like one,
-    /// but `.options wreal_resolution` reads `wreal` and not this, and how
-    /// such a net resolves is the nettype's own `with` clause rather than a
-    /// net-type keyword.
+    /// The type is bound before elaboration. An alias keeps the position of
+    /// the original declaration in the expanded compilation unit.
     Nettype {
+        declaration: u32,
+        integral: Option<SvIntegralType>,
         /// The nettype's resolution function, as an index into the module's
         /// [`Module::resolution_functions`]; filled in by the package pass,
         /// which binds the `with` clause and follows the nettype's aliases.
@@ -3174,6 +3175,19 @@ pub enum DigitalNetKind {
 }
 
 impl DigitalNetKind {
+    pub(crate) const UNBOUND_NETTYPE: Self = Self::Nettype {
+        declaration: u32::MAX,
+        integral: None,
+        resolution: None,
+    };
+
+    pub(crate) const fn user_declaration(self) -> Option<u32> {
+        match self {
+            Self::Nettype { declaration, .. } => Some(declaration),
+            _ => None,
+        }
+    }
+
     /// Default type of an implicit net. A charge storage net with no
     /// declaration has the ordinary medium charge strength and no decay.
     pub(crate) fn implicit_type(keyword: &str) -> Option<Self> {
@@ -3220,7 +3234,7 @@ impl DigitalNetKind {
 
     /// Whether the net carries a real value rather than four-state bits.
     pub const fn is_real(self) -> bool {
-        matches!(self, Self::Wreal(_) | Self::Nettype { .. })
+        matches!(self, Self::Wreal(_) | Self::Nettype { integral: None, .. })
     }
 
     /// How the net combines its drivers, for a real net.
@@ -3233,7 +3247,11 @@ impl DigitalNetKind {
             Self::Wreal(resolution) => Some(resolution),
             // One driver, as section 6.6.7 gives a nettype with no
             // resolution function.
-            Self::Nettype { resolution: None } => Some(WrealResolution::Single),
+            Self::Nettype {
+                integral: None,
+                resolution: None,
+                ..
+            } => Some(WrealResolution::Single),
             _ => None,
         }
     }
@@ -3242,7 +3260,7 @@ impl DigitalNetKind {
     /// module's [`Module::resolution_functions`].
     pub const fn nettype_resolution(self) -> Option<u32> {
         match self {
-            Self::Nettype { resolution } => resolution,
+            Self::Nettype { resolution, .. } => resolution,
             _ => None,
         }
     }

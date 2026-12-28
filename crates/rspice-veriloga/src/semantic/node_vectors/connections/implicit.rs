@@ -4,7 +4,7 @@ use super::*;
 use crate::ast::{DigitalNetKind, InstanceArray};
 
 pub(super) fn two_state(signal: &AnalyzedDigitalSignal) -> bool {
-    matches!(signal.class, DigitalSignalClass::Variable(kind) if kind.is_two_state())
+    signal.class.is_two_state()
 }
 
 pub(super) fn resolve(
@@ -81,6 +81,8 @@ pub(super) fn resolve(
             // A collapsed net retains a single resolution policy. A user nettype
             // or charge-storage policy cannot be compared by keyword alone.
             if let (DigitalSignalClass::Net(kind), Some(actual_kind)) = (formal.class, signal.net)
+                && kind.user_declaration().is_none()
+                && signal.user_declaration.is_none()
                 && (std::mem::discriminant(&kind) != actual_kind
                     || kind.is_real()
                     || matches!(kind, DigitalNetKind::Trireg { .. }))

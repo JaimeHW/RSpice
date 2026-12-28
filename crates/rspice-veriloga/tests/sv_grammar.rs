@@ -1,6 +1,6 @@
 //! The SystemVerilog front end: the keyword set a file's name or
 //! `` `begin_keywords `` selects (IEEE 1800-2017 section 22.14), packages and
-//! imports (clause 26), and real nettypes (section 6.6.7).
+//! imports (clause 26), and user-defined nettypes (section 6.6.7).
 
 use rspice_veriloga::ast::SourceLanguage::{SystemVerilog, Verilog2005};
 use rspice_veriloga::canonical_ir::digital::DigitalRealResolution;
@@ -544,9 +544,30 @@ fn nettype_nets_and_ports_compile() {
     files.compiles(&["plain.sv", "pk.sv"], "plain");
 }
 
-/// What the subset does not read yet is refused by name: struct and
-/// integral nettype data, package variables and `export`; and every other
-/// SystemVerilog word with one refusal that names it.
+#[test]
+fn integral_nettypes_accept_packed_ranges_atoms_and_named_data() {
+    let files = Sources::new();
+    files.write(
+        "types.sv",
+        "package p;
+           localparam W=5;
+           typedef bit [W-1:0] bits_t;
+           nettype bits_t vec;
+           nettype logic signed [W-1:0] signed_vec;
+         endpackage
+         module m(input p::vec d, output p::signed_vec q);
+           nettype int unsigned word;
+           nettype p::signed_vec copy_t;
+           word a;
+           copy_t b;
+           assign a=d;
+           assign b=a;
+           assign q=b;
+         endmodule\n",
+    );
+    files.compiles(&["types.sv"], "m");
+}
+
 #[test]
 fn constructs_outside_the_subset_are_refused_by_name() {
     let files = Sources::new();
@@ -562,12 +583,6 @@ fn constructs_outside_the_subset_are_refused_by_name() {
         structured.message.contains("struct data"),
         "{}",
         structured.message
-    );
-    let integral = refusal("logic.sv", "module m;\n  nettype logic l;\nendmodule\n");
-    assert!(
-        integral.message.contains("integral data"),
-        "{}",
-        integral.message
     );
     let variable = refusal(
         "variable.sv",

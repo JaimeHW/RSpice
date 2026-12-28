@@ -430,6 +430,23 @@ impl DigitalSignalClass {
         matches!(self, Self::Variable(_))
     }
 
+    pub const fn is_two_state(self) -> bool {
+        match self {
+            Self::Net(DigitalNetKind::Nettype {
+                integral: Some(ty), ..
+            }) => ty.is_two_state(),
+            Self::Net(_) => false,
+            Self::Variable(kind) => kind.is_two_state(),
+        }
+    }
+
+    pub(crate) const fn user_declaration(self) -> Option<u32> {
+        match self {
+            Self::Net(kind) => kind.user_declaration(),
+            Self::Variable(_) => None,
+        }
+    }
+
     /// Whether the name carries a real value rather than four-state bits.
     ///
     /// Two spellings reach it, and they differ by IEEE 1364-2005 section 6.2's

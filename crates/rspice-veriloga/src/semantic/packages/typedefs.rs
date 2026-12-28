@@ -154,7 +154,14 @@ impl<'u> Parameters<'u> {
         alias: &'u SvTypedef,
     ) -> Result<SvPackedType, SemanticError> {
         let (scope, ty) = self.unit.type_source(scope, alias)?;
-        let mut data = ty.clone();
+        self.import_packed(scope, ty.clone())
+    }
+
+    pub(super) fn import_packed(
+        &mut self,
+        scope: Scope<'u>,
+        mut data: SvPackedType,
+    ) -> Result<SvPackedType, SemanticError> {
         self.bind_fields(scope, &mut data, 0)?;
         if let Some(range) = &mut data.range {
             for expr in [&mut range.msb, &mut range.lsb] {

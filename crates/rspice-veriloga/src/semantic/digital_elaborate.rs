@@ -964,6 +964,26 @@ impl DigitalElaborator<'_> {
                 }
                 _ => None,
             };
+            if declared.class.user_declaration().is_some() {
+                if let Some(identifier) = hoist.filter(|_| declared.width != 0) {
+                    return Err(semantic_error(
+                        SemanticErrorKind::UnsupportedFeature(
+                            "an integral nettype requires an ordinary digital port at a continuous boundary".into(),
+                        ),
+                        identifier.span,
+                    ));
+                }
+                if let Some(ConnectionForm::Select { span, .. } | ConnectionForm::Concat(_, span)) =
+                    &form
+                {
+                    return Err(semantic_error(
+                        SemanticErrorKind::UnsupportedFeature(
+                            "a user-defined net port requires a whole signal connection".into(),
+                        ),
+                        *span,
+                    ));
+                }
+            }
             if let Some(identifier) = hoist {
                 if port.coerced_from_input {
                     return Err(coerced_boundary_error(
@@ -1171,6 +1191,12 @@ impl DigitalElaborator<'_> {
                         &port.name,
                         span,
                     )?;
+                    let copy_user_net = parent_scope.connections.user_net_copy(
+                        &identifier.name,
+                        declared,
+                        port.direction,
+                        span,
+                    )?;
                     let converts = outer.width != declared.width;
                     let timed = self.sdf
                         && declared.width != 0
@@ -1236,7 +1262,10 @@ impl DigitalElaborator<'_> {
                             &mut port_drivers,
                             &mut bit_aliases,
                         )?
-                    } else if is_variable || (outer.is_variable && variable_destination) {
+                    } else if copy_user_net
+                        || is_variable
+                        || (outer.is_variable && variable_destination)
+                    {
                         let (dest, source) = if port.direction == PortDirection::Input {
                             (&own, &outer.elaborated)
                         } else {

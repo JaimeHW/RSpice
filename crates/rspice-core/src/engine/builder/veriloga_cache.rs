@@ -641,7 +641,8 @@ use super::*;
 // Version 230 refreshes packed records, line remaps and ordered unit cache entries.
 // Version 231 rebuilds guarded integrators and subnormal quotient derivatives.
 // Version 234 refreshes variable drivers, packed layouts and specialized port bindings.
-pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 234;
+// Version 235 distinguishes user-defined net bindings and directional port copies.
+pub(super) const VERILOGA_CACHE_RECORD_VERSION: u32 = 235;
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]
 pub(super) const VERILOGA_CACHE_NATIVE_EXTENSION: &str = "native";
 #[cfg(all(feature = "veriloga", not(target_arch = "wasm32")))]

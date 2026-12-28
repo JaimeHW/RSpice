@@ -20,7 +20,7 @@ impl Parser<'_> {
         let items = self.parse_digital_decl_items()?;
         // Defer the choice of storage exactly as for a named typedef.
         module.digital_nets.push(DigitalNetDecl {
-            kind: DigitalNetKind::Nettype { resolution: None },
+            kind: DigitalNetKind::UNBOUND_NETTYPE,
             signedness: Signedness::Unsigned,
             range: None,
             nettype: Some(TypeRef {

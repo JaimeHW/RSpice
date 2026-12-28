@@ -30,7 +30,15 @@ pub(super) fn requires_assignment(
     // Keep direct bindings and already-supported constant selections intact.
     // General expressions need their parent's full value/array/time context.
     match actual {
+        // bind_ports checks the original data types and inserts a copy
+        // only when one side has a user-defined type. A temporary sized
+        // like the formal would hide mismatches and lose driver identity.
         Expression::Identifier(identifier) => !signal(&identifier.name).is_some_and(|signal| {
+            if signal.class.user_declaration().is_some()
+                || formal.class.user_declaration().is_some()
+            {
+                return true;
+            }
             signal.unpacked.is_none()
                 && signal.width == formal.width
                 && signal.range == formal.range

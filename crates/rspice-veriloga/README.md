@@ -148,7 +148,7 @@ target, build features and [reported backend](../rspice-core/tests/veriloga/exec
 | Analog branches | A [switch](#switch-branches-and-loops) can open or impose a zero voltage. A runtime loop may sum several fixed branches. | [Device stamps](tests/branch_matrix.rs), [circuit solutions](../rspice-core/tests/veriloga/branch_sources.rs) |
 | Mixed events | An analog block can sample [selected and computed digital expressions](#mixed-event-controls). | [Bit edges and retries](../rspice-core/tests/veriloga/analog_event_subscriptions.rs), [hierarchy and indexing](../rspice-core/tests/veriloga/analog_change_events.rs) |
 | Digital timing | The IEEE 1364-2005 subset includes conditional and edge-sensitive `specify` paths and pulse limits. [SDF annotation](#sdf-annotation) can change delays and timing checks. | [Paths](../rspice-core/src/xspice/verilog/tests/specify.rs), [SDF](../rspice-core/src/xspice/verilog/tests/sdf.rs) |
-| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports, real nettypes and four-state `logic` declarations. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
+| SystemVerilog | `.sv` selects the IEEE 1800-2017 subset with packages, imports, real and integral nettypes and four-state `logic` declarations. Use Verilog-AMS for analog blocks, disciplines and `wreal`. | [Syntax and refusals](tests/sv_grammar.rs), [execution](../rspice-core/src/xspice/verilog/tests/packages.rs) |
 | Real nets | Plain `wreal` permits one driver by default. `wrealsum`, `wrealavg`, `wrealmin` and `wrealmax` combine numeric drivers. [Four-state real nets](#four-state-real-nets) can carry X and Z. | [Numeric](tests/digital_process_execution.rs), [four-state](../rspice-core/src/xspice/verilog/tests/wreal4state.rs) |
 | Electrical boundaries | Basic and [detail discipline resolution](#discipline-resolution) support merged and split boundaries. | [Resolution](src/connect/tests.rs), [supplies](../rspice-core/tests/veriloga/boundary_supply_derivation.rs) |
 | Bias and transient | `.op` settles the coupled circuit at time zero. `.dc` carries discrete state between points unless `RESTART=YES`. `.tran` advances events. | [DC latch](../rspice-core/tests/veriloga/mixed_dc_sweep_state.rs), [bus run](../rspice-cli/tests/veriloga_diagnostics.rs) |
@@ -767,7 +767,13 @@ mode used for each group.
   or `output wire logic` for continuous drivers. The supported declarations
   work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
   Two-state `bit` and explicit `input var` ports are also supported.
-  Integral user-defined nettypes remain outside this subset.
+* [Integral nettypes](../rspice-core/src/xspice/verilog/tests/packages.rs)
+  such as `nettype logic signed [7:0] sample_t;` take a single whole-net
+  driver. Undriven four-state values start at X. Two-state values start at
+  zero and convert X and Z bits to zero. Aliases share the original type.
+  Ports of two user-defined nets must name the same type. Use a matching
+  ordinary input or output for a one-way copy. Integral resolution functions,
+  strengths and direct mixed-signal links for these nets are unsupported.
 * An omitted ANSI input with a constant default gets its value after
   parameter specialization. An explicit `.name()` leaves it disconnected.
   A matching declaration in `.*` takes precedence over the default.

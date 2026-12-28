@@ -1757,7 +1757,7 @@ fn lower_with_analog_variables(
         );
         driver_updates.push(super::digital::DigitalDriverUpdate { port, counter });
     }
-    diagnostics.extend(reject_overdriven_real_nets(&signals, &drivers));
+    diagnostics.extend(check_net_drivers(&signals, &drivers));
     // IEEE 1364-2005 section 4.6.2: a `uwire` admits one driver per bit, so
     // two drivers of different bits are legal.
     for uwire in uwires {
@@ -2017,50 +2017,57 @@ fn lower_with_analog_variables(
     })
 }
 
-/// Refuse a plain `wreal`, or a net of a real nettype, that more than one
-/// driver drives.
-///
-/// Verilog-AMS LRM 2.4 section 6.5.3: "There can be a maximum of one driver of
-/// a real-valued net." Section 3.7 gives no resolution function to combine two
-/// with — the LRM has none — so a second driver is a refusal and not a
-/// resolution problem, and refusing it here is the same kind of check as
-/// refusing a driver on an `input` port: a property of the declarations, fixed
-/// before anything runs.
-///
-/// Which is why this is *not* the store's job, and does not contradict the
-/// split that keeps IEEE 1364-2005 table 4-1 in the kernel. The store owns
-/// what value a net takes from the drivers it legally has; this owns whether
-/// the net may have them. A net declared `wrealsum`, `wrealavg`, `wrealmin` or
-/// `wrealmax` says it may, and is not checked here at all — its fold is the
-/// store's, exactly as a `wire`'s is. So does a net of a nettype that names a
-/// resolution function (IEEE 1800-2017 section 6.6.7): the function says how
-/// its drivers combine, so having several is what the declaration asked for.
-/// Only a nettype *without* one is refused here, and the refusal says which
-/// clause would admit them.
-fn reject_overdriven_real_nets(
+/// Driver indices are dense per target. Only an invalid design needs the
+/// second pass that groups source spans for diagnostics.
+fn check_net_drivers(
     signals: &[DigitalSignal],
     drivers: &[DigitalDriver],
 ) -> Vec<DigitalLoweringDiagnostic> {
     let mut diagnostics = Vec::new();
-    for signal in signals {
-        if signal.kind != DigitalSignalKind::Real(DigitalRealResolution::Single) {
-            continue;
+    let mut invalid = std::collections::BTreeMap::<_, Vec<&DigitalDriver>>::new();
+    for driver in drivers {
+        let signal = &signals[usize::from(driver.id.signal)];
+        if signal.nettype && driver.target.select != DigitalWriteSelect::Whole {
+            diagnostics.push(DigitalLoweringDiagnostic::refusal_with_kind(
+                DigitalRefusalKind::InvalidContribution,
+                format!(
+                    "a continuous driver must assign the whole user-defined net `{}` \
+                     (IEEE 1800-2017 section 10.3)",
+                    signal.name
+                ),
+                driver.span,
+            ));
         }
-        // A real *variable* is not a net and has no drivers to count: section
-        // 6.2 keeps a continuous assignment off it, and the analyzer already
-        // refuses one by name. Skipping it here keeps this check about what it
-        // says it is about — how many drivers a net may have.
-        if signal.procedurally_assignable {
-            continue;
+        if driver.id.index != 0 && signal.requires_single_driver() {
+            invalid.entry(signal.id).or_default();
         }
-        let on_this_net: Vec<&DigitalDriver> = drivers
-            .iter()
-            .filter(|driver| driver.id.signal == signal.id)
-            .collect();
-        let Some(second) = on_this_net.get(1) else {
-            continue;
-        };
+    }
+    if invalid.is_empty() {
+        return diagnostics;
+    }
+    for driver in drivers {
+        if let Some(group) = invalid.get_mut(&driver.id.signal) {
+            group.push(driver);
+        }
+    }
+    for (id, on_this_net) in invalid {
+        let signal = &signals[usize::from(id)];
         let count = on_this_net.len();
+        let second = on_this_net[1];
+        if !signal.kind.is_real() {
+            for driver in on_this_net {
+                diagnostics.push(DigitalLoweringDiagnostic::refusal_with_kind(
+                    DigitalRefusalKind::InvalidContribution,
+                    format!(
+                        "`{}` has {count} drivers. An integral nettype without a resolution \
+                         function takes one driver (IEEE 1800-2017 section 6.6.7)",
+                        signal.name
+                    ),
+                    driver.span,
+                ));
+            }
+            continue;
+        }
         // A real nettype (IEEE 1800-2017 section 6.6.7) declared without a
         // resolution function admits one driver, and `wreal_resolution` does
         // not reach it, so the refusal names each driver where it stands and
@@ -2617,6 +2624,7 @@ fn lower_continuous_assign(
         let value = lowerer.assigned_value(entry, &assignment.assignment.value, context);
         (value, None)
     };
+    let first_driver = drivers.len();
     lowerer.drive(
         entry,
         &assignment.assignment.target,
@@ -2624,24 +2632,37 @@ fn lower_continuous_assign(
         id,
         drivers,
     );
+    let drivers = &drivers[first_driver..];
+    if assignment.assignment.gate.is_some()
+        || assignment.assignment.strength.is_some()
+        || assignment
+            .assignment
+            .delay
+            .as_ref()
+            .is_some_and(|d| d.values.len() > 1)
+    {
+        for driver in drivers {
+            if lowerer.signals[usize::from(driver.id.signal)].nettype {
+                lowerer.error(
+                    "a user-defined net supports an ordinary continuous driver with at most \
+                     one delay and no drive strength",
+                    assignment.assignment.span,
+                );
+            }
+        }
+    }
     if let Some(strength) = assignment.assignment.strength {
-        strengths
-            .drivers
-            .extend(
-                drivers
-                    .iter()
-                    .filter(|driver| driver.process == id)
-                    .map(|driver| super::digital::DigitalDriverStrength {
-                        driver: driver.id,
-                        strength,
-                    }),
-            );
+        strengths.drivers.extend(drivers.iter().map(|driver| {
+            super::digital::DigitalDriverStrength {
+                driver: driver.id,
+                strength,
+            }
+        }));
     }
     if let Some(delay) = delay {
         delays.delays.extend(
             drivers
                 .iter()
-                .filter(|driver| driver.process == id)
                 .map(|driver| super::digital::DigitalDriverDelay {
                     driver: driver.id,
                     delay,
@@ -2667,18 +2688,15 @@ fn lower_continuous_assign(
                 data.span(),
             );
         }
-        strengths
-            .gates
-            .extend(
-                drivers
-                    .iter()
-                    .filter(|driver| driver.process == id)
-                    .map(|driver| super::digital::DigitalGatedDriver {
-                        driver: driver.id,
-                        kind,
-                        source: source.clone(),
-                    }),
-            );
+        strengths.gates.extend(
+            drivers
+                .iter()
+                .map(|driver| super::digital::DigitalGatedDriver {
+                    driver: driver.id,
+                    kind,
+                    source: source.clone(),
+                }),
+        );
     }
 
     let mut reads = BTreeSet::new();
@@ -2944,9 +2962,7 @@ fn lower_signal(
         id,
         name,
         kind: match (signal.class.is_real(), signal.class.wreal_resolution()) {
-            (false, _) if matches!(signal.class, crate::semantic::DigitalSignalClass::Variable(ty) if ty.is_two_state()) => {
-                DigitalSignalKind::TwoState
-            }
+            (false, _) if signal.class.is_two_state() => DigitalSignalKind::TwoState,
             (false, _) => DigitalSignalKind::FourState,
             // A nettype net with a resolution function answers `None` to
             // `wreal_resolution`, because no net-type keyword names what it

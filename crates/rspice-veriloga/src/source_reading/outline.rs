@@ -246,7 +246,7 @@ const fn port_net_type(net_type: crate::ast::PortNetType) -> &'static str {
         PortNetType::Real => "real",
         // A port names its nettype by the keyword alone; how that nettype's
         // nets resolve is the declaration's business, not a port's.
-        PortNetType::Nettype => crate::ast::DigitalNetKind::Nettype { resolution: None }.keyword(),
+        PortNetType::Nettype => "nettype",
     }
 }
 

@@ -903,7 +903,7 @@ impl DigitalSignalStore {
                 signal.width,
                 if signal.kind.is_two_state() {
                     FourStateBit::Zero
-                } else if signal.procedurally_assignable {
+                } else if signal.procedurally_assignable || signal.nettype {
                     FourStateBit::Unknown
                 } else {
                     FourStateBit::HighImpedance
@@ -1903,7 +1903,10 @@ impl DigitalSignalStore {
             return;
         }
         self.note_ambiguous_charge(signal);
-        let resolved = self.resolve(signal);
+        let mut resolved = self.resolve(signal);
+        if self.kinds[usize::from(signal)].is_two_state() {
+            resolved.coerce_two_state();
+        }
         if self.hold_net(signal, &resolved) {
             return;
         }
