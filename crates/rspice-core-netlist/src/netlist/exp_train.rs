@@ -74,7 +74,7 @@ impl std::fmt::Debug for ExpTrain {
 }
 
 /// A pulse at row j, column i has offset j * spacing + i * period.
-/// LTspice adds the pulses, so its two independent axes are interchangeable.
+/// Each train's last pulse starts strictly before the next train.
 #[derive(Clone, Copy)]
 struct PulseGrid {
     spacing: Value,
@@ -92,21 +92,10 @@ impl PulseGrid {
         if time < td {
             return None;
         }
-        let last = latest_index(time, td, self.spacing, false).min(self.rows - 1);
-        let mut recent = td;
-        for row in (0..=last).rev() {
-            if td + self.offset(row, self.columns - 1) <= recent {
-                break;
-            }
-            let offset = row as Value * self.spacing;
-            let column =
-                latest_offset_index(time, td, offset, self.period, false).min(self.columns - 1);
-            recent = recent.max(td + self.offset(row, column));
-            if time == recent {
-                break;
-            }
-        }
-        Some(recent)
+        let row = latest_index(time, td, self.spacing, false).min(self.rows - 1);
+        let column = latest_offset_index(time, td, self.offset(row, 0), self.period, false)
+            .min(self.columns - 1);
+        Some(td + self.offset(row, column))
     }
 }
 
@@ -130,7 +119,7 @@ impl ExpTrain {
             tau2,
             period,
             pulses,
-            burst: burst.filter(|burst| *burst > 0.0),
+            burst,
             dialect,
             pulse_shift: 0.0,
             burst_shift: 0.0,
@@ -173,7 +162,14 @@ impl ExpTrain {
     }
 
     fn settle_ltspice(&mut self) {
-        if self.period <= 0.0 || self.pulses == Some(0) {
+        // LTspice 26.1.1 plays only the first pulse if the next train
+        // would begin at or before this one's final pulse. An explicit
+        // zero burst is different from a count with no burst argument.
+        let invalid_burst = self.burst.is_some_and(|burst| {
+            self.pulses
+                .is_none_or(|n| burst <= n.saturating_sub(1) as Value * self.period)
+        });
+        if self.period <= 0.0 || self.pulses == Some(0) || invalid_burst {
             self.period = 0.0;
             self.pulses = Some(1);
             self.burst = None;
@@ -181,6 +177,7 @@ impl ExpTrain {
     }
 
     fn settle_qspice(&mut self) -> Result<(), String> {
+        self.burst = self.burst.filter(|burst| *burst > 0.0);
         if self.tau1 <= 0.0 || self.tau2 <= 0.0 {
             return Err("EXP: a repeating pulse needs positive TAU1 and TAU2".to_owned());
         }
@@ -431,21 +428,9 @@ impl ExpTrain {
         }
     }
 
-    fn grid(&self, transpose: bool) -> PulseGrid {
+    fn grid(&self) -> PulseGrid {
         let spacing = self.burst.unwrap_or(0.0);
         let count = self.pulses.unwrap_or(u64::MAX);
-        if transpose
-            && self.dialect == ExpTrainDialect::Ltspice
-            && spacing > 0.0
-            && spacing < self.period
-        {
-            return PulseGrid {
-                spacing: self.period,
-                rows: count,
-                period: spacing,
-                columns: u64::MAX,
-            };
-        }
         PulseGrid {
             spacing,
             rows: if spacing > 0.0 { u64::MAX } else { 1 },
@@ -455,7 +440,7 @@ impl ExpTrain {
     }
 
     // Keep ordinary short tails on the direct path. Widely separated absolute
-    // onsets, long time constants and overlapping bursts can keep many pulses
+    // onsets and long time constants can keep many pulses
     // in flight even before the first requested sample.
     fn long_ltspice_history(&self, time: Value) -> bool {
         const DIRECT: Value = 128.0;
@@ -468,8 +453,7 @@ impl ExpTrain {
             + SETTLED_TIME_CONSTANTS * self.tau1.max(self.tau2).max(0.0);
         let active = age.min(span);
         if let Some(burst) = self.burst {
-            return (count * self.period > burst && age > DIRECT * burst)
-                || (1.0 + active / burst) * count.min(1.0 + active / self.period) > DIRECT;
+            return (1.0 + active / burst) * count.min(1.0 + active / self.period) > DIRECT;
         }
         count > DIRECT && active > DIRECT * self.period
     }
@@ -478,7 +462,7 @@ impl ExpTrain {
     /// need separate treatment. Each rectangle's decay separates into two
     /// geometric sums, one over pulses and one over bursts.
     fn summed_ltspice_shape(&self, time: Value, left: bool) -> (Value, Value) {
-        let grid = self.grid(true);
+        let grid = self.grid();
         let tail = grid.offset(0, grid.columns - 1);
         let onsets = [self.td1, self.td2].map(|td| {
             let end = |offset| {
@@ -622,10 +606,7 @@ impl ExpTrain {
         let latest_train = self
             .burst
             .map_or(0, |burst| latest_index(time, first, burst, false));
-        let trains_are_disjoint = self
-            .pulses
-            .is_some_and(|pulses| pulses as Value * self.period <= spacing);
-        'trains: for train in (0..=latest_train).rev() {
+        for train in (0..=latest_train).rev() {
             let train_start = train as Value * spacing;
             let mut latest = latest_offset_index(time, first, train_start, self.period, false);
             if let Some(pulses) = self.pulses {
@@ -634,10 +615,7 @@ impl ExpTrain {
             for index in (0..=latest).rev() {
                 let start = train_start + index as Value * self.period;
                 if done(start) {
-                    if index == latest && trains_are_disjoint {
-                        break 'trains;
-                    }
-                    break;
+                    return;
                 }
             }
         }
@@ -666,7 +644,7 @@ impl ExpTrain {
             }
             ExpTrainDialect::Ltspice => {
                 if self.long_ltspice_history(time) {
-                    let grid = self.grid(true);
+                    let grid = self.grid();
                     return [self.td1, self.td2].map(|td| grid.latest(time, td));
                 }
                 let mut recent: [Option<Value>; 2] = [None; 2];
@@ -690,8 +668,7 @@ impl ExpTrain {
     }
 
     /// Lower bound for budgeting clocks before iterating a large schedule.
-    /// Count either the burst starts or one pulse sequence, never both:
-    /// trains can overlap and their starts can coincide.
+    /// Count either the burst starts or one pulse sequence, never both.
     #[doc(hidden)]
     pub fn complete_cycles_between(&self, from: Value, stop: Value) -> Value {
         if self.period <= 0.0 || stop <= from {
@@ -723,10 +700,7 @@ impl ExpTrain {
     pub fn edges_between(&self, from: Value, stop: Value) -> impl Iterator<Item = Value> + '_ {
         let advanced = self.advanced_playback(from);
         let active = advanced.as_ref().unwrap_or(self);
-        // Preserve pulse order for edges_until. An active window can
-        // instead visit the shorter axis first when bursts overlap.
-        let grid = active.grid(from > self.first_edge());
-        let transposed = grid.period != active.period;
+        let grid = active.grid();
         let (origins, tail) = if active.dialect == ExpTrainDialect::Ltspice {
             (
                 [active.td1.max(active.td2), active.td1.min(active.td2)],
@@ -746,13 +720,7 @@ impl ExpTrain {
                     from,
                     stop,
                 )
-                .map(move |index| {
-                    if transposed {
-                        (index, train)
-                    } else {
-                        (train, index)
-                    }
-                })
+                .map(move |index| (train, index))
             })
             .flat_map(move |(train, index)| {
                 advanced
@@ -996,33 +964,37 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_ltspice_bursts_sum_the_two_periodic_sources() {
-        let period = 2.0_f64.powi(40);
-        let make = |delay, period, count, burst| {
-            ExpTrain::new(
-                ExpTrainDialect::Ltspice,
-                [0.0, 1.0],
-                [delay, 0.25, delay + 0.125, 0.25, period],
-                count,
-                burst,
-            )
-            .unwrap()
-        };
-        let pair = make(-2.0 * period, period, Some(2), Some(1.0));
-        let single = make(-64.0, 1.0, None, None);
-        assert_eq!(
-            pair.edges_between(0.0, 0.5).collect::<Vec<_>>(),
-            [0.0, 0.125, 0.0, 0.125]
-        );
-        for t in [0.0, 0.125, 0.25, 1.0] {
-            assert_eq!(pair.recent_edges(t), single.recent_edges(t));
-            for left in [true, false] {
-                let (v, s) = single.value_and_slope(t, left);
-                let (w, d) = pair.value_and_slope(t, left);
-                assert!((w - 2.0 * v).abs() < 1e-12);
-                assert!((d - 2.0 * s).abs() < 1e-12);
+    fn ltspice_burst_must_start_after_the_last_counted_onset() {
+        let timing = [0.1, 0.2, 0.8, 0.7, 5.0];
+        let ordinary = ltspice(timing, Some(2), None);
+        assert_eq!(ordinary.edges_until(12.0 * US).count(), 4);
+        let single = ltspice(timing, Some(1), None);
+        for (n, spacing) in [
+            (2, -1.0),
+            (2, 0.0),
+            (2, 3.0),
+            (2, 5.0),
+            (3, 10.0),
+            (u64::MAX, 1.0),
+        ] {
+            let train = ltspice(timing, Some(n), Some(spacing));
+            assert_eq!(
+                train.edges_until(1e9).take(3).collect::<Vec<_>>(),
+                [train.td1, train.td2]
+            );
+            for t in [0.375, 5.375, 10.375, 15.375] {
+                let t = t * US;
+                assert_eq!(
+                    train.value_and_slope(t, false),
+                    single.value_and_slope(t, false)
+                );
+                assert_eq!(train.recent_edges(t), single.recent_edges(t));
             }
         }
+        // A one-pulse train can repeat more quickly than its unused period.
+        let rapid = ltspice(timing, Some(1), Some(2.0));
+        assert_eq!(rapid.edges_until(6.0 * US).count(), 6);
+        assert!((rapid.value_and_slope(3.375 * US, false).0 - 0.46336).abs() < 1e-5);
     }
 
     #[test]
