@@ -3190,7 +3190,9 @@ impl VoltageSources {
             // Recover the scheduled value and outgoing slope at ordinary
             // knots as well as at vertical steps.
             if (delay != 0.0 || offset != 0.0)
-                && !(DERIVATIVE && clock == first_clock)
+                // A distinct ramp may project onto the first clock. Skip it
+                // without changing the authored first-knot jump rule below.
+                && (!(DERIVATIVE && clock == first_clock) || (v1 == points[0].1 && clock == t2 + delay))
                 && (clock <= (t1 + delay) + offset
                     || clock >= (t2 + delay) + offset
                     || (!DERIVATIVE && crate::numerics::near_segment_knot(t1, t2, time)))
@@ -5355,6 +5357,28 @@ mod tests {
                         time
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn projected_first_knots_use_the_next_distinct_segment() {
+        let delay = 2_f64.powi(52);
+        for sorted in [false, true] {
+            for end in [0.0, 2.0] {
+                let points = [(0., 0.), (0.25, 1.), (0.4, end), (1., 3.)];
+                assert_eq!(
+                    VoltageSources::pwl_time_component::<false>(
+                        &points, delay, delay, None, sorted, false
+                    ),
+                    0.0
+                );
+                assert_eq!(
+                    VoltageSources::pwl_time_component::<true>(
+                        &points, delay, delay, None, sorted, false
+                    ),
+                    (3.0 - end) / 0.6
+                );
             }
         }
     }
