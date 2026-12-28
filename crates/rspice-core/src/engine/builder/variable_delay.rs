@@ -243,12 +243,9 @@ impl CodeModel for VariableDelay {
         let present = later_time == time;
         let (value, partial_input, partial_delay) = if later_time > earlier_time {
             let weight = ((target - earlier_time) / (later_time - earlier_time)).clamp(0.0, 1.0);
-            let slope = (later - earlier) / (later_time - earlier_time);
-            (
-                earlier + weight * (later - earlier),
-                if present { weight } else { 0.0 },
-                -slope,
-            )
+            let (value, partial) =
+                CmContext::delay_segment(earlier, later, weight, later_time - earlier_time, 1.0);
+            (value, if present { weight } else { 0.0 }, partial)
         } else {
             (later, if present { 1.0 } else { 0.0 }, 0.0)
         };

@@ -3341,6 +3341,42 @@ impl CmContext {
         false
     }
 
+    /// Interpolate one delay segment and differentiate with respect to the
+    /// delay control. A variable delay in seconds has control slope one.
+    pub(crate) fn delay_segment(
+        left: Value,
+        right: Value,
+        weight: Value,
+        duration: Value,
+        control_slope: Value,
+    ) -> (Value, Value) {
+        let delta = right - left;
+        let value = if weight == 1.0 {
+            right
+        } else if delta.is_finite() {
+            left + weight * delta
+        } else {
+            (1.0 - weight) * left + weight * right
+        };
+        let numerator = -control_slope * delta;
+        let partial = if control_slope == 0.0 || delta == 0.0 {
+            0.0
+        } else if numerator.is_normal() {
+            numerator / duration
+        } else {
+            // Opposite finite samples or a wide control range can overflow
+            // the numerator even when the time-normalized slope is finite.
+            use crate::numerics::scaled_product::ScaledProduct;
+            ScaledProduct::ONE
+                .multiply(left)
+                .add_scaled(ScaledProduct::ONE.multiply(-right))
+                .multiply(control_slope)
+                .without_factor(duration)
+                .value()
+        };
+        (value, partial)
+    }
+
     /// Scalar samples immediately before and at or after the requested time.
     pub(super) fn delay_bracket(&self, key: &str, time: Value) -> [Option<(Value, Value)>; 2] {
         let Some(history) = self.transient_histories.get(key) else {

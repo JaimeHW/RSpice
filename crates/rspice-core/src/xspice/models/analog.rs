@@ -832,9 +832,9 @@ impl Delay {
         };
         let (end, right) = later.unwrap_or((ctx.time, input));
         let fraction = (target - start) / (end - start);
-        let output = left + fraction * (right - left);
+        let (output, control) =
+            CmContext::delay_segment(left, right, fraction, end - start, self.control_slope);
         let present = if end == ctx.time { fraction } else { 0.0 };
-        let control = -self.control_slope * (right - left) / (end - start);
         Ok((output, present, control))
     }
 }
@@ -3170,6 +3170,27 @@ mod tests {
         let fd_in = (probe(3.0 + h, 0.25).0 - probe(3.0 - h, 0.25).0) / (2.0 * h);
         let fd_control = (probe(3.0, 0.25 + h).0 - probe(3.0, 0.25 - h).0) / (2.0 * h);
         assert!((di - fd_in).abs() < 1e-9 && (dc - fd_control).abs() < 1e-9);
+    }
+
+    #[test]
+    fn delay_does_not_overflow_when_only_the_sample_difference_is_out_of_range() {
+        for (control, expected) in [(0.5, -1e308), (1.0, 0.0)] {
+            let mut ctx = CmContext::new();
+            ctx.analysis = crate::xspice::AnalysisType::Transient;
+            ctx.set_param("has_delay_cnt", 1.0);
+            ctx.set_param("delmax", 1.0);
+            ctx.mark_param_provided("delmax");
+            ctx.set_input_analog("cntrl", control);
+            ctx.init_output("out", PortType::Voltage);
+            AnalogDelayLine.init(&mut ctx).unwrap();
+            ctx.set_input_analog("in", -1e308);
+            AnalogDelayLine.evaluate(&mut ctx).unwrap();
+            ctx.time = 2.0;
+            ctx.set_input_analog("in", 1e308);
+            AnalogDelayLine.evaluate(&mut ctx).unwrap();
+            assert!((ctx.output("out") / 1e308 - (1.0 - control)).abs() < 1e-15);
+            assert_eq!(ctx.state(DELAY_CONTROL_PARTIAL), expected);
+        }
     }
 
     #[test]
