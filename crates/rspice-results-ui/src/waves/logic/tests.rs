@@ -566,7 +566,10 @@ fn lane_frame(
 ) -> LaneStackResponse {
     let mut response = None;
     let input = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 60.0))),
+        screen_rect: Some(Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(400.0, stack_height(rows).max(60.0)),
+        )),
         events,
         ..Default::default()
     };
@@ -640,6 +643,75 @@ fn a_lane_names_its_net_as_the_host_shows_it() {
     assert!(painted.iter().any(|text| text == "Q"), "{painted:?}");
     assert!(!painted.iter().any(|text| text == "q"), "{painted:?}");
     assert_eq!(lane_signal(&rows[0], None).as_deref(), Some("D(q)"));
+}
+
+#[test]
+fn lane_clicks_place_time_between_edges_without_stealing_gutter_or_drag_gestures() {
+    use egui::{Event, Modifiers, PointerButton, pos2};
+    let lanes = fixture_lanes();
+    let rows = [
+        LaneRow::Logic {
+            lane: lanes.logic("q").unwrap(),
+            color: Color32::WHITE,
+        },
+        LaneRow::Bus {
+            lane: lanes.bus("b").unwrap(),
+            radix: BusRadix::Hex,
+            names: &[],
+            expanded: true,
+            members: vec![lanes.logic("b[3]").unwrap()],
+            color: Color32::WHITE,
+        },
+    ];
+    let gesture = |at, end, button| {
+        let ctx = egui::Context::default();
+        rspice_ui_kit::Theme::default().apply(&ctx);
+        let press = |pos, pressed| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let frame = |events| lane_frame(&ctx, &rows, None, events);
+        frame(vec![Event::PointerMoved(at)]);
+        frame(vec![press(at, true)]);
+        if at != end {
+            frame(vec![Event::PointerMoved(end)]);
+        }
+        frame(vec![press(end, false)])
+    };
+    let click = |at| gesture(at, at, PointerButton::Primary);
+    let bus = LOGIC_ROW_HEIGHT + 6.0;
+    // The plot runs from x=64 to 386. One quarter through lies between
+    // changes and well away from the logic-level stroke.
+    for (y, row, net) in [
+        (9.0, 0, "D(q)"),
+        (bus, 1, "D(b)"),
+        (bus + BUS_ROW_HEIGHT, 1, "D(b[3])"),
+    ] {
+        let response = click(pos2(144.5, y));
+        assert_eq!(response.clicked_time, Some(25.0 * NS));
+        assert_eq!(response.select, Some((row, false)));
+        assert_eq!(
+            response.probe,
+            Some(LaneProbe::SelectNet {
+                signal: net.to_owned()
+            })
+        );
+    }
+    let name = click(pos2(24.0, 9.0));
+    assert_eq!(name.select, Some((0, false)));
+    assert_eq!(name.clicked_time, None);
+    let chevron = click(pos2(8.0, bus));
+    assert_eq!(chevron.toggle_expanded, Some(1));
+    assert_eq!(chevron.clicked_time, None);
+    assert_eq!(click(pos2(390.0, bus)).clicked_time, None);
+    let at = pos2(150.0, bus);
+    assert_eq!(gesture(at, at, PointerButton::Secondary).clicked_time, None);
+    assert_eq!(
+        gesture(at, pos2(240.0, bus), PointerButton::Primary).clicked_time,
+        None
+    );
 }
 
 #[test]

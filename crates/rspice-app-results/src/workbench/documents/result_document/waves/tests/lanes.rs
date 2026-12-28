@@ -429,6 +429,18 @@ fn cursor_table(ui: &mut Ui, state: &mut ResultsParts<'_>) {
     cursors_page(ui, state);
 }
 
+fn click_lane(ctx: &egui::Context, state: &mut ResultsTestHost, at: egui::Pos2) {
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::default(),
+    };
+    frame(ctx, state, vec![egui::Event::PointerMoved(at)]);
+    frame(ctx, state, vec![button(true)]);
+    frame(ctx, state, vec![button(false)]);
+}
+
 /// Selecting a lane selects its net and the arrow keys then step the
 /// cursor from edge to edge of it, landing on the committed event time
 /// exactly, not on a sample of the analog grid near it.
@@ -442,18 +454,12 @@ fn the_edge_step_lands_on_the_next_edge_exactly() {
     frame(&ctx, &mut state, Vec::new());
     let lines = verticals(&frame(&ctx, &mut state, Vec::new()));
     let lanes = cursor_lines(&lines, Tokens::get(&ctx).color.canvas_cursor_a)[0];
-    // On SAMP's row, clear of its edges and of the cursor.
+    // Use the painted line as a landmark, then place A by clicking blank
+    // space on SAMP's row, clear of its edges.
+    state.results.results.session.clear_cursors();
     let row = lane_row(lanes, row_of("D(SAMP)"));
     let at = egui::pos2(lanes.x + 3.0, (row.0 + row.1) * 0.5);
-    let button = |pressed| egui::Event::PointerButton {
-        pos: at,
-        button: egui::PointerButton::Primary,
-        pressed,
-        modifiers: egui::Modifiers::default(),
-    };
-    frame(&ctx, &mut state, vec![egui::Event::PointerMoved(at)]);
-    frame(&ctx, &mut state, vec![button(true)]);
-    frame(&ctx, &mut state, vec![button(false)]);
+    click_lane(&ctx, &mut state, at);
     let session = &state.results.results.session;
     assert_eq!(
         session
@@ -464,6 +470,8 @@ fn the_edge_step_lands_on_the_next_edge_exactly() {
         "selecting the lane selects its net"
     );
     let from = session.cursors.a.expect("cursor A is placed");
+    assert_eq!(session.cursors.b, None);
+    assert!(from > samp[1].0 * 0.5);
     let next = samp
         .iter()
         .map(|(time, _)| *time)
@@ -485,6 +493,33 @@ fn the_edge_step_lands_on_the_next_edge_exactly() {
         Some(next),
         "the step lands on SAMP's next committed edge"
     );
+}
+
+#[test]
+fn clicking_a_bus_places_b_and_respects_a_full_pair_and_a_disarmed_tool() {
+    use rspice_ui_kit::plot::CursorId;
+    let (mut state, _) = sar_strip(BusRadix::Hex, false);
+    let ctx = theme_context();
+    let a = 0.6e-6;
+    place_cursors(&mut state, Some(a), None);
+    frame(&ctx, &mut state, Vec::new());
+    let lines = verticals(&frame(&ctx, &mut state, Vec::new()));
+    let lanes = cursor_lines(&lines, Tokens::get(&ctx).color.canvas_cursor_a)[0];
+    let at = egui::pos2(FRAME.x * 0.6, lanes.bottom - 5.0);
+    click_lane(&ctx, &mut state, at);
+    let pair = state.results.results.session.cursors;
+    assert_eq!(pair.a, Some(a));
+    assert!(pair.b.is_some());
+    assert_eq!(state.results.results.session.stepping_cursor, CursorId::B);
+    let lines = verticals(&frame(&ctx, &mut state, Vec::new()));
+    let b = cursor_lines(&lines, Tokens::get(&ctx).color.canvas_cursor_b)[0];
+    assert!((b.x - at.x).abs() <= 0.5, "B is under the pointer");
+    click_lane(&ctx, &mut state, egui::pos2(FRAME.x * 0.8, b.bottom - 5.0));
+    assert_eq!(state.results.results.session.cursors, pair);
+    state.results.results.session.toggle_cursor_tool();
+    // The tool clears the pair. A later click should select with no placement.
+    click_lane(&ctx, &mut state, at);
+    assert!(!state.results.results.session.cursors.any());
 }
 
 /// One frame of the active project result document.
