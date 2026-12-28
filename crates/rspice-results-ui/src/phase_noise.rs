@@ -148,6 +148,37 @@ fn spots_field(
     typed
 }
 
+/// The band on `sweep` once the reader typed one edge of `band`, the lower
+/// one or the higher: an empty field is the sweep's own edge.
+///
+/// # Errors
+/// Why that is no band to integrate, in a sentence for the reader.
+fn band_with_edge(
+    typed: Option<f64>,
+    low_edge: bool,
+    band: (f64, f64),
+    sweep: (f64, f64),
+    unit: &FieldUnit,
+) -> Result<(f64, f64), String> {
+    let edge_or = |of_sweep: f64| typed.map_or(of_sweep, |typed| unit.as_printed(typed, of_sweep));
+    let (low, high) = if low_edge {
+        (edge_or(sweep.0), band.1)
+    } else {
+        (band.0, edge_or(sweep.1))
+    };
+    if low < sweep.0 || high > sweep.1 {
+        Err(format!(
+            "The band has to lie in the sweep, {} to {}.",
+            unit.print(sweep.0),
+            unit.print(sweep.1)
+        ))
+    } else if low >= high {
+        Err("The band has to start below its end.".to_owned())
+    } else {
+        Ok((low, high))
+    }
+}
+
 /// The two edges of the band integrated on `sweep`, which empties to an
 /// edge of the sweep. The band when the reader changed it.
 fn band_fields(
@@ -178,33 +209,14 @@ fn band_fields(
                 "Highest offset integrated into phase error and jitter",
             )
         };
-        let with = |typed: Option<f64>| {
-            if low_edge {
-                (typed.unwrap_or(sweep.0), band.1)
-            } else {
-                (band.0, typed.unwrap_or(sweep.1))
-            }
-        };
+        let with = |typed| band_with_edge(typed, low_edge, band, sweep, unit);
         let output = QuantityField::new(egui::Id::new(id), label, Some(edge), unit, EDGE_WIDTH)
             .may_be_empty(means)
-            .show(ui, |typed| {
-                let (low, high) = with(typed);
-                if low < sweep.0 || high > sweep.1 {
-                    Err(format!(
-                        "The band has to lie in the sweep, {} to {}.",
-                        unit.print(sweep.0),
-                        unit.print(sweep.1)
-                    ))
-                } else if low >= high {
-                    Err("The band has to start below its end.".to_owned())
-                } else {
-                    Ok(())
-                }
-            });
+            .show(ui, |typed| with(typed).map(|_| ()));
         let field = output.response.clone();
-        if let Some(typed) = refused.note(output) {
+        if let Some(Ok(typed)) = refused.note(output).map(with) {
             // The whole sweep is what an unset band integrates.
-            changed = Some(Some(with(typed)).filter(|band| *band != sweep));
+            changed = Some(Some(typed).filter(|band| *band != sweep));
         }
         field.on_hover_text(hover);
     }
@@ -778,6 +790,28 @@ fn band_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A sweep's last offset is computed and printed to six digits. Typed as
+    /// it is printed, it is the end of the sweep and not an offset past it.
+    #[test]
+    fn an_edge_typed_as_the_sweep_prints_it_is_the_sweeps_edge() {
+        let unit = FieldUnit::new("Hz");
+        let sweep = (1.0e3, 12_345_678.901_234_5);
+        let printed = unit.print(sweep.1);
+        assert_eq!(printed, "12.3457 MHz");
+        let typed = unit.read(&printed).unwrap();
+        assert!(typed > sweep.1, "the digits round past the end");
+        let band = (2.0e3, 1.0e6);
+        assert_eq!(
+            band_with_edge(Some(typed), false, band, sweep, &unit),
+            Ok((band.0, sweep.1))
+        );
+        let refusal = band_with_edge(Some(12.4e6), false, band, sweep, &unit).unwrap_err();
+        assert_eq!(
+            refusal,
+            "The band has to lie in the sweep, 1 kHz to 12.3457 MHz."
+        );
+    }
 
     /// A sweep opens with a spot at each decade strictly inside it.
     #[test]

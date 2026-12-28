@@ -59,6 +59,18 @@ impl FieldUnit {
         fmt_si_significant(value, &self.symbol, digits)
     }
 
+    /// The stored value that `typed` stands for beside `limit`, a value the
+    /// sheet prints: `limit` itself where the two print alike. A limit that
+    /// was computed is printed to six digits, and a reader who types what
+    /// the sheet says means the limit, not the number its digits round to.
+    pub fn as_printed(&self, typed: f64, limit: f64) -> f64 {
+        if self.print(typed) == self.print(limit) {
+            limit
+        } else {
+            typed
+        }
+    }
+
     /// The stored `values` as a field that holds several shows them: each
     /// with its prefix alone, `10k, 100k, 1M`, the unit left to what stands
     /// beside the field.
