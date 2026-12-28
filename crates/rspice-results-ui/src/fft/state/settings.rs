@@ -1,6 +1,6 @@
 //! The sheet's settings as a result view keeps them, and taking them in.
 
-use super::super::data::{SpectrumMeasurement, SpectrumNormalization};
+use super::super::data::SpectrumNormalization;
 use super::super::pipeline::Resampling;
 use super::super::window::{KaiserBeta, WindowFunction};
 use super::*;
@@ -71,10 +71,7 @@ impl FftState {
         self.source_choice = settings.source.clone();
         self.kaiser_beta = KaiserBeta::new(settings.kaiser_beta).unwrap_or_default();
         self.window = settings.window.with_beta(self.kaiser_beta);
-        self.normalization = match settings.amplitude {
-            SpectrumAmplitude::Peak => SpectrumNormalization::Peak,
-            SpectrumAmplitude::Rms => SpectrumNormalization::Rms,
-        };
+        self.normalization = settings.normalization();
         match settings.record {
             Some((start, stop)) => {
                 self.time_window_auto = false;
@@ -135,16 +132,6 @@ impl FftState {
             self.clear();
         }
         SettingsChange::Recomputed
-    }
-
-    /// What the figures are measured over, as the reader set it.
-    pub(super) fn measurement(&self) -> SpectrumMeasurement {
-        SpectrumMeasurement {
-            harmonics: self.num_harmonics,
-            signal_bins: self.signal_bins,
-            fundamental: self.fundamental,
-            band: self.band,
-        }
     }
 }
 

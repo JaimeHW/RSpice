@@ -290,6 +290,64 @@ fn fft_quick_view_ignores_stale_cache_and_global_data_version() {
     );
 }
 
+/// The page holds the bins of the spectrum its sheet draws, whatever the
+/// sheet is set to.
+#[test]
+fn a_printed_spectrum_holds_the_bins_its_sheet_draws() {
+    use rspice_results::fft::pipeline::prepare_fft_input_from_columns;
+    use rspice_results::fft::settings::{
+        SpectrumResampling, SpectrumSampling, SpectrumScale, SpectrumSettings, SpectrumWindow,
+    };
+    let time = (0..=3000)
+        .map(|sample| f64::from(sample) * 1.0e-6)
+        .collect::<Vec<_>>();
+    let values = time
+        .iter()
+        .map(|t| (std::f64::consts::TAU * 12.0e3 * t).sin().powi(3))
+        .collect::<Vec<_>>();
+    let trace = RetainedTrace::new("V(out)", time, values, "#00ffff");
+    let analysis = AnalysisResult::new(7, AnalysisType::Transient, "Transient")
+        .with_waveforms(vec![trace.clone()]);
+    let mut state = quick_view_state(analysis, ResultViewer::Fft);
+    let fft = &mut state.results.analysis.fft_state;
+    fft.adopt_settings(&SpectrumSettings {
+        window: SpectrumWindow::Blackman,
+        record: Some((0.4e-3, 2.8e-3)),
+        sampling: SpectrumSampling::Rate(1.6e6),
+        resampling: SpectrumResampling::SampleAndHold,
+        padding: 4,
+        averages: 3,
+        scale: SpectrumScale::Magnitude,
+        log_frequency: true,
+        ..SpectrumSettings::default()
+    });
+    let input = prepare_fft_input_from_columns(
+        ("V(out)", "V"),
+        &trace.x,
+        &trace.y,
+        fft.input_options_for_waveform(),
+    )
+    .unwrap();
+    fft.load_prepared_input(input).unwrap();
+    let bins = fft
+        .data
+        .as_ref()
+        .unwrap()
+        .points
+        .iter()
+        .map(|bin| (bin.frequency.to_bits(), bin.magnitude.to_bits()))
+        .collect::<std::collections::HashSet<_>>();
+
+    let page = resolve_quick_view(&state).unwrap();
+    let HardcopySemanticDocument::Plot(plot) = page.semantic_document() else {
+        panic!("expected a spectrum")
+    };
+    assert_eq!(plot.traces.len(), 1);
+    let printed = &plot.traces[0].source_samples;
+    assert!(printed.len() > 100, "{}", printed.len());
+    assert!(printed.iter().all(|bin| bins.contains(bin)));
+}
+
 #[test]
 fn fft_quick_view_reports_unqualified_retained_evidence_as_invalid() {
     let mut time = (0..16).map(|index| index as f64).collect::<Vec<_>>();

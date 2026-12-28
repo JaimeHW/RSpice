@@ -129,9 +129,9 @@ fn pane_plot(
         &abscissa,
         |unit| {
             if log_units.iter().any(|log| log == unit) {
-                AxisScale::Logarithmic
+                AxisScale::Logarithmic.into()
             } else {
-                AxisScale::Linear
+                AxisScale::Linear.into()
             }
         },
     )?;

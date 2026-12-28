@@ -10,7 +10,8 @@ use egui::Ui;
 use super::FftState;
 use crate::presentation::{PlotView, frequency_readout, with_table_state};
 use crate::waves::ReadoutPolicy;
-use rspice_results::fft::settings::SpectrumScale;
+use rspice_results::fft::settings::{SpectrumScale, SpectrumSettings};
+use rspice_results::fft::sheet::{NO_FREQUENCY_SPAN, noise_bandwidth};
 use rspice_ui_kit::panels::section_header;
 use rspice_ui_kit::plot::fmt_column_reading;
 use rspice_ui_kit::plot::{self, Axis, PlotSpec, Trace, XScale, sample_at};
@@ -73,61 +74,28 @@ pub struct FftModel {
     pub harmonics: Vec<(usize, f64, f64)>,
 }
 
-/// One bin's level in `scale`: dB of the unit, the magnitude itself, or the
-/// power spectral density in dB of the unit per root hertz, an rms density
-/// whatever the amplitude convention, over the window's noise bandwidth.
-fn scaled_level(
-    magnitude: f64,
-    scale: SpectrumScale,
-    normalization: crate::fft::data::SpectrumNormalization,
-    resolution_bandwidth: Option<f64>,
-) -> f64 {
-    match scale {
-        SpectrumScale::Magnitude => magnitude,
-        SpectrumScale::Db => 20.0 * magnitude.log10(),
-        SpectrumScale::Psd => {
-            let rms = match normalization {
-                crate::fft::data::SpectrumNormalization::Peak => {
-                    magnitude * std::f64::consts::FRAC_1_SQRT_2
-                }
-                crate::fft::data::SpectrumNormalization::Rms => magnitude,
-            };
-            resolution_bandwidth.map_or(f64::NAN, |bandwidth| {
-                20.0 * rms.log10() - 10.0 * bandwidth.log10()
-            })
-        }
-    }
-}
-
 impl FftModel {
     /// The unit the levels are drawn in.
     #[must_use]
     pub fn level_unit(&self) -> &str {
-        ordinate_unit(&self.source_unit, self.normalization, self.scale)
+        self.scale.unit(&self.source_unit, self.normalization)
     }
 
-    /// The frequencies the sheet opens on: to about eleven harmonics when a
-    /// fundamental is known, and on a logarithmic axis from the first bin
-    /// above DC. `None` when the transform has no positive bin.
+    /// The frequencies the sheet opens on, as [`SpectrumSettings::fitted_span`]
+    /// fits them.
     #[must_use]
     pub fn opening_span(&self, logarithmic: bool) -> Option<(f64, f64)> {
-        let data_max = *self.frequency.last()?;
-        let end = match self.fundamental {
-            Some((f0, _)) if f0 > 0.0 && !logarithmic => (f0 * 11.0).min(data_max),
-            _ => data_max,
-        };
-        let first_bin = self.frequency.get(1).copied().unwrap_or(end / 2.0);
-        (end > 0.0).then_some((if logarithmic { first_bin } else { 0.0 }, end))
+        SpectrumSettings::fitted_span(
+            logarithmic,
+            &self.frequency,
+            self.fundamental.map(|(f0, _)| f0),
+        )
     }
 
     /// The levels the sheet opens on, for the least and greatest in view.
     #[must_use]
-    pub fn opening_levels(&self, (lo, hi): (f64, f64)) -> (f64, f64) {
-        // A magnitude stands on zero; a level takes the plot's fit headroom.
-        match self.scale {
-            SpectrumScale::Magnitude => (0.0, plot::padded_fit((0.0, hi)).1),
-            SpectrumScale::Db | SpectrumScale::Psd => plot::padded_fit((lo.max(-200.0), hi)),
-        }
+    pub fn opening_levels(&self, levels: (f64, f64)) -> (f64, f64) {
+        self.scale.fitted_levels(levels)
     }
 
     /// The tag on the fundamental, then one on each harmonic, at its
@@ -164,7 +132,7 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
     if data.points.is_empty() {
         return None;
     }
-    let bandwidth = resolution_bandwidth(data);
+    let bandwidth = noise_bandwidth(data);
     // Display arrays cached on the spectrum revision and scale: a recompute
     // (window, size, source) replaces the entry rather than growing a map,
     // and a reused allocation can never serve stale arrays.
@@ -179,7 +147,7 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
             level: data
                 .points
                 .iter()
-                .map(|p| scaled_level(p.magnitude, scale, data.normalization, bandwidth))
+                .map(|p| scale.level(p.magnitude, data.normalization, bandwidth))
                 .collect(),
             phase: data.points.iter().map(|p| p.phase.to_degrees()).collect(),
             y_extremes: None,
@@ -203,10 +171,7 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
     };
     let fundamental = fundamental_db.map(|(f0, db0)| {
         let magnitude = 10.0_f64.powf(db0 / 20.0);
-        (
-            f0,
-            scaled_level(magnitude, scale, data.normalization, bandwidth),
-        )
+        (f0, scale.level(magnitude, data.normalization, bandwidth))
     });
 
     Some(FftModel {
@@ -231,32 +196,6 @@ pub fn build_model(fft: &FftState, series: &mut Option<FftSeries>) -> Option<Fft
     })
 }
 
-/// The unit the ordinate is drawn in, for `scale`, of a source in `unit`.
-fn ordinate_unit(
-    unit: &str,
-    normalization: crate::fft::data::SpectrumNormalization,
-    scale: SpectrumScale,
-) -> &str {
-    match (scale, unit) {
-        (SpectrumScale::Db, _) => normalization.level_unit(unit),
-        (SpectrumScale::Magnitude, unit) => unit,
-        (SpectrumScale::Psd, "V") => "dBV/√Hz",
-        (SpectrumScale::Psd, "A") => "dB re 1 A/√Hz",
-        (SpectrumScale::Psd, _) => "dB/√Hz",
-    }
-}
-
-/// The abscissa has no positive extent, so there is no spectrum to rule.
-///
-/// Both refusals used to print "Degenerate spectrum", which named the fault
-/// twice and told the reader nothing about which of the two they had. They
-/// have different causes and different remedies.
-const NO_FREQUENCY_SPAN: &str = "No frequency span — the transform produced no positive bin";
-/// No level in view is a number, so there is no ordinate to rule.
-const NO_FINITE_LEVEL: &str = "No level to plot — the spectrum in this band is undefined";
-/// Every bin in view is exactly zero: the record itself is a flat zero.
-const ZERO_SIGNAL: &str = "The signal is zero — its spectrum has no level to plot";
-
 /// The record the transform read, as the Spectrum table states it.
 ///
 /// `fft_size` is the length of the transform, not the count of points on
@@ -264,11 +203,6 @@ const ZERO_SIGNAL: &str = "The signal is zero — its spectrum has no level to p
 /// a plotted spectrum invited exactly the reading it is not.
 fn record_length(fft_size: usize) -> String {
     format!("{fft_size} samples")
-}
-
-fn resolution_bandwidth(data: &crate::fft::data::FftData) -> Option<f64> {
-    let bandwidth = data.resolution_bandwidth();
-    (bandwidth.is_finite() && bandwidth > 0.0).then_some(bandwidth)
 }
 
 // ---------------------------------------------------------------------------
@@ -344,18 +278,16 @@ pub fn show(
         },
         None => None,
     };
-    // A magnitude of zero is finite, so a silent record drawn as magnitudes
-    // has extremes; it has no level to plot all the same.
-    let extremes = extremes.filter(|&(_, hi)| model.scale != SpectrumScale::Magnitude || hi > 0.0);
-    let Some((lo, hi)) = extremes else {
-        let end = model.frequency.partition_point(|&f| f <= x1).max(1);
-        let silent = model.level[..end.min(model.level.len())]
-            .iter()
-            .all(|level| *level == f64::NEG_INFINITY || *level == 0.0);
-        well_hint(ui, if silent { ZERO_SIGNAL } else { NO_FINITE_LEVEL });
-        return out;
+    let end = model.frequency.partition_point(|&f| f <= x1).max(1);
+    let in_view = &model.level[..end.min(model.level.len())];
+    let levels = match model.scale.drawable(extremes, in_view) {
+        Ok(levels) => levels,
+        Err(reason) => {
+            well_hint(ui, reason);
+            return out;
+        }
     };
-    let (y_lo, y_hi) = view.y.unwrap_or_else(|| model.opening_levels((lo, hi)));
+    let (y_lo, y_hi) = view.y.unwrap_or_else(|| model.opening_levels(levels));
     let y = Axis::linear_with(y_lo, y_hi, level_unit, 7);
 
     let (frequency_scale, frequency_offset, frequency_unit) =
@@ -921,6 +853,7 @@ mod tests {
     use super::*;
     use crate::fft::WindowFunction;
     use crate::fft::data::{FftData, SpectrumNormalization};
+    use rspice_results::fft::sheet::{NO_FINITE_LEVEL, ZERO_SIGNAL};
     use rspice_ui_kit::raster::HeadlessContext as _;
 
     #[test]
@@ -933,7 +866,7 @@ mod tests {
             SpectrumNormalization::Rms,
         )
         .expect("finite qualified rectangular FFT fixture");
-        assert!((resolution_bandwidth(&data).unwrap() - 100.0).abs() < 1.0e-12);
+        assert!((noise_bandwidth(&data).unwrap() - 100.0).abs() < 1.0e-12);
     }
 
     /// The resolution bandwidth a windowed spectrum reports is the bin width
@@ -966,7 +899,7 @@ mod tests {
         let enbw_bins =
             (a[0] * a[0] + 0.5 * a[1..].iter().map(|c| c * c).sum::<f64>()) / (a[0] * a[0]);
 
-        let bandwidth = resolution_bandwidth(&data).unwrap();
+        let bandwidth = noise_bandwidth(&data).unwrap();
         let expected = enbw_bins * data.frequency_resolution();
         assert!(
             (bandwidth / expected - 1.0).abs() < 5.0e-3,
@@ -1288,22 +1221,16 @@ mod tests {
     /// 20·log10(1/√2) − 20 dBV/√Hz.
     #[test]
     fn a_density_reads_the_rms_level_over_the_noise_bandwidth() {
-        let peak = scaled_level(
-            1.0,
-            SpectrumScale::Psd,
-            SpectrumNormalization::Peak,
-            Some(100.0),
-        );
-        let rms = scaled_level(
+        let peak = SpectrumScale::Psd.level(1.0, SpectrumNormalization::Peak, Some(100.0));
+        let rms = SpectrumScale::Psd.level(
             std::f64::consts::FRAC_1_SQRT_2,
-            SpectrumScale::Psd,
             SpectrumNormalization::Rms,
             Some(100.0),
         );
         assert!((peak + 23.010_299_956_639_81).abs() < 1.0e-12, "{peak}");
         assert!((rms - peak).abs() < 1.0e-12);
         assert_eq!(
-            ordinate_unit("V", SpectrumNormalization::Peak, SpectrumScale::Psd),
+            SpectrumScale::Psd.unit("V", SpectrumNormalization::Peak),
             "dBV/√Hz"
         );
     }

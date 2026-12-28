@@ -2,28 +2,35 @@
 
 use super::*;
 use rspice_results::eye_fold::{EyeFold, EyeTimebase};
-use rspice_results::fft::pipeline::{FftInputOptions, FftTimeWindow};
-use rspice_results::fft::{
-    InputFidelity,
-    data::SpectrumNormalization,
-    window::{KaiserBeta, WindowFunction},
-};
+use rspice_results::fft::InputFidelity;
+use rspice_results::fft::settings::SpectrumSettings;
 use rspice_results::histogram::HistogramDisplayMode;
 use rspice_results::smith::{DEFAULT_REFERENCE_OHM, ResponseReading, SmithGrid};
 use serde::{Deserialize, Serialize};
 
-/// FFT controls read at capture time, without viewer caches or runtime state.
-#[derive(Debug, Clone)]
-pub struct QuickFftSettings {
-    pub selected_source: Option<String>,
-    pub normalization: SpectrumNormalization,
-    pub window: WindowFunction,
-    pub input_fidelity: InputFidelity,
-    pub time_window_auto: bool,
-    pub time_window_start: f64,
-    pub time_window_end: f64,
-    pub sample_count_auto: bool,
-    pub sample_count: usize,
+/// The spectrum as its sheet has it: how it is taken from the record and
+/// drawn, and the part of it the reader zoomed to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QuickSpectrum {
+    /// The sheet's settings, their source the signal it transforms.
+    pub settings: SpectrumSettings,
+    pub fidelity: InputFidelity,
+    pub window: RetainedQuickViewport,
+}
+
+impl QuickSpectrum {
+    fn validate(&self) -> Result<(), HardcopySourceError> {
+        validate_optional_label(
+            "spectrum source",
+            self.settings.source.as_deref(),
+            DISPLAY_NAME_LIMIT,
+        )?;
+        self.window.validate()?;
+        self.settings
+            .validate()
+            .map_err(HardcopySourceError::InvalidPreparedWorkerSnapshot)
+    }
 }
 
 /// The Smith sheet as the reader set it: the grid it rules, how a response
@@ -129,26 +136,6 @@ pub struct QuickHistogramSettings {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-enum PreparedFftNormalization {
-    Peak,
-    Rms,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-enum PreparedFftWindow {
-    Rectangular,
-    Hanning,
-    Hamming,
-    Blackman,
-    BlackmanHarris,
-    FlatTop,
-    Kaiser,
-    Gaussian,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
 enum PreparedHistogramMode {
     Count,
     Pdf,
@@ -174,13 +161,9 @@ pub struct ResultsQuickViewPresentation {
     /// The part of the eye the reader had zoomed to.
     #[serde(default)]
     pub(super) eye_window: RetainedQuickViewport,
-    pub(super) fft_selected_source: Option<String>,
-    fft_normalization: PreparedFftNormalization,
-    fft_window: PreparedFftWindow,
-    /// The Kaiser window's β, as the sheet set it; absent for every other
-    /// window.
+    /// The spectrum as its sheet has it.
     #[serde(default)]
-    fft_kaiser_beta: Option<f64>,
+    pub(super) spectrum: QuickSpectrum,
     /// The response the Bode card measures, as the reader chose it.
     #[serde(default)]
     pub(super) bode_signal: Option<String>,
@@ -190,12 +173,6 @@ pub struct ResultsQuickViewPresentation {
     /// The sheet's tables and card figures, in its words.
     #[serde(default)]
     pub(super) sheet: QuickSheetReading,
-    pub(super) fft_input_fidelity: InputFidelity,
-    pub(super) fft_time_window_auto: bool,
-    pub(super) fft_time_window_start: f64,
-    pub(super) fft_time_window_end: f64,
-    pub(super) fft_sample_count_auto: bool,
-    pub(super) fft_sample_count: usize,
     #[serde(default)]
     pub(super) histogram_x: Option<(f64, f64)>,
     #[serde(default)]
@@ -215,47 +192,17 @@ impl ResultsQuickViewPresentation {
     pub fn try_new(
         viewer: ResultViewer,
         overlay: RetainedQuickViewOverlays,
-        fft: QuickFftSettings,
         histogram: QuickHistogramSettings,
     ) -> Result<Self, HardcopySourceError> {
-        validate_optional_label(
-            "prepared FFT source",
-            fft.selected_source.as_deref(),
-            DISPLAY_NAME_LIMIT,
-        )?;
         let captured = Self {
             viewer,
             overlay,
             eye: EyeFold::default(),
             eye_window: RetainedQuickViewport::default(),
-            fft_selected_source: fft.selected_source,
-            fft_normalization: match fft.normalization {
-                SpectrumNormalization::Peak => PreparedFftNormalization::Peak,
-                SpectrumNormalization::Rms => PreparedFftNormalization::Rms,
-            },
-            fft_window: match fft.window {
-                WindowFunction::Rectangular => PreparedFftWindow::Rectangular,
-                WindowFunction::Hanning => PreparedFftWindow::Hanning,
-                WindowFunction::Hamming => PreparedFftWindow::Hamming,
-                WindowFunction::Blackman => PreparedFftWindow::Blackman,
-                WindowFunction::BlackmanHarris => PreparedFftWindow::BlackmanHarris,
-                WindowFunction::FlatTop => PreparedFftWindow::FlatTop,
-                WindowFunction::Kaiser(_) => PreparedFftWindow::Kaiser,
-                WindowFunction::Gaussian => PreparedFftWindow::Gaussian,
-            },
-            fft_kaiser_beta: match fft.window {
-                WindowFunction::Kaiser(beta) => Some(beta.get()),
-                _ => None,
-            },
+            spectrum: QuickSpectrum::default(),
             bode_signal: None,
             smith: QuickSmithSettings::default(),
             sheet: QuickSheetReading::default(),
-            fft_input_fidelity: fft.input_fidelity,
-            fft_time_window_auto: fft.time_window_auto,
-            fft_time_window_start: fft.time_window_start,
-            fft_time_window_end: fft.time_window_end,
-            fft_sample_count_auto: fft.sample_count_auto,
-            fft_sample_count: fft.sample_count,
             histogram_x: histogram.x,
             histogram_y: histogram.y,
             histogram_selected: histogram.selected,
@@ -289,11 +236,7 @@ impl ResultsQuickViewPresentation {
                 ));
             }
         }
-        validate_optional_label(
-            "prepared FFT source",
-            self.fft_selected_source.as_deref(),
-            DISPLAY_NAME_LIMIT,
-        )?;
+        self.spectrum.validate()?;
         validate_optional_label(
             "Bode response",
             self.bode_signal.as_deref(),
@@ -304,8 +247,6 @@ impl ResultsQuickViewPresentation {
         validate_eye(&self.eye)?;
         self.eye_window.validate()?;
         for (field, value) in [
-            ("FFT time-window start", self.fft_time_window_start),
-            ("FFT time-window end", self.fft_time_window_end),
             ("histogram custom minimum", self.histogram_custom_min),
             ("histogram custom maximum", self.histogram_custom_max),
         ] {
@@ -315,27 +256,9 @@ impl ResultsQuickViewPresentation {
                 )));
             }
         }
-        if self
-            .fft_kaiser_beta
-            .is_some_and(|beta| KaiserBeta::new(beta).is_none())
-        {
-            return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                "Kaiser window \u{3b2} is out of range".to_owned(),
-            ));
-        }
-        if self.fft_sample_count == 0 {
-            return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                "FFT sample count is zero".to_owned(),
-            ));
-        }
         if self.histogram_bin_count == 0 {
             return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
                 "histogram bin count is zero".to_owned(),
-            ));
-        }
-        if !self.fft_time_window_auto && self.fft_time_window_start >= self.fft_time_window_end {
-            return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
-                "manual FFT time window is empty or reversed".to_owned(),
             ));
         }
         if self.histogram_custom_range && self.histogram_custom_min >= self.histogram_custom_max {
@@ -355,6 +278,13 @@ impl ResultsQuickViewPresentation {
     pub fn with_bode_signal(mut self, signal: Option<String>) -> Result<Self, HardcopySourceError> {
         validate_optional_label("Bode response", signal.as_deref(), DISPLAY_NAME_LIMIT)?;
         self.bode_signal = signal;
+        Ok(self)
+    }
+
+    /// Print the spectrum the sheet draws.
+    pub fn with_spectrum(mut self, spectrum: QuickSpectrum) -> Result<Self, HardcopySourceError> {
+        spectrum.validate()?;
+        self.spectrum = spectrum;
         Ok(self)
     }
 
@@ -389,28 +319,6 @@ impl ResultsQuickViewPresentation {
         Ok(self)
     }
 
-    pub(super) fn fft_normalization(&self) -> SpectrumNormalization {
-        match self.fft_normalization {
-            PreparedFftNormalization::Peak => SpectrumNormalization::Peak,
-            PreparedFftNormalization::Rms => SpectrumNormalization::Rms,
-        }
-    }
-    pub(super) fn fft_window(&self) -> WindowFunction {
-        match self.fft_window {
-            PreparedFftWindow::Rectangular => WindowFunction::Rectangular,
-            PreparedFftWindow::Hanning => WindowFunction::Hanning,
-            PreparedFftWindow::Hamming => WindowFunction::Hamming,
-            PreparedFftWindow::Blackman => WindowFunction::Blackman,
-            PreparedFftWindow::BlackmanHarris => WindowFunction::BlackmanHarris,
-            PreparedFftWindow::FlatTop => WindowFunction::FlatTop,
-            PreparedFftWindow::Kaiser => WindowFunction::Kaiser(
-                self.fft_kaiser_beta
-                    .and_then(KaiserBeta::new)
-                    .unwrap_or(KaiserBeta::DEFAULT),
-            ),
-            PreparedFftWindow::Gaussian => WindowFunction::Gaussian,
-        }
-    }
     pub(super) fn histogram_mode(&self) -> HistogramDisplayMode {
         match self.histogram_mode {
             PreparedHistogramMode::Count => HistogramDisplayMode::Count,
@@ -418,26 +326,6 @@ impl ResultsQuickViewPresentation {
             PreparedHistogramMode::Cdf => HistogramDisplayMode::Cdf,
             PreparedHistogramMode::Percent => HistogramDisplayMode::Percent,
         }
-    }
-
-    pub(super) fn fft_input_options(&self) -> FftInputOptions {
-        let policy = self.fft_input_fidelity.input_policy();
-        let time_window = if self.fft_time_window_auto {
-            None
-        } else {
-            Some(FftTimeWindow::new(
-                self.fft_time_window_start,
-                self.fft_time_window_end,
-            ))
-        };
-        let target_samples = if self.fft_sample_count_auto {
-            None
-        } else {
-            Some(self.fft_sample_count)
-        };
-        FftInputOptions::with_policy(policy)
-            .with_time_window(time_window)
-            .with_target_samples(target_samples)
     }
 }
 
@@ -487,17 +375,6 @@ mod tests {
             let prepared = ResultsQuickViewPresentation::try_new(
                 ResultViewer::Hist,
                 RetainedQuickViewOverlays::default(),
-                QuickFftSettings {
-                    selected_source: None,
-                    normalization: SpectrumNormalization::Peak,
-                    window: WindowFunction::Hanning,
-                    input_fidelity: InputFidelity::Reference,
-                    time_window_auto: true,
-                    time_window_start: 0.0,
-                    time_window_end: 1.0,
-                    sample_count_auto: true,
-                    sample_count: 4096,
-                },
                 QuickHistogramSettings {
                     x: Some((1e-15, 2e-15)),
                     y: Some((0.0, 100.0)),

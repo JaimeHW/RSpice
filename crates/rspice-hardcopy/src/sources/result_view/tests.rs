@@ -1,5 +1,6 @@
 use super::*;
 use rspice_results::eye_fold::{EyeClockSignal, EyeFold, EyeTimebase};
+use rspice_results::fft::settings::{SpectrumAmplitude, SpectrumSampling, SpectrumWindow};
 use rspice_results::run::SimulationRunLifecycle;
 
 #[test]
@@ -31,11 +32,7 @@ fn quick_view_binding_requires_one_successful_terminal_analysis_and_valid_contro
     // Schema 8 controls written before the service extraction. Optional overlay
     // and histogram viewport/measurement fields retain their original defaults.
     let legacy = r#"{
-        "viewer": "Waves", "fft_selected_source": null,
-        "fft_normalization": "peak", "fft_window": "hanning",
-        "fft_input_fidelity": "reference", "fft_time_window_auto": true,
-        "fft_time_window_start": 0.0, "fft_time_window_end": 1.0,
-        "fft_sample_count_auto": true, "fft_sample_count": 4096,
+        "viewer": "Waves",
         "histogram_selected": 0, "histogram_bin_count": 20,
         "histogram_custom_range": false, "histogram_custom_min": 0.0,
         "histogram_custom_max": 1.0, "histogram_mode": "count"
@@ -278,17 +275,6 @@ fn a_printed_spectrum_keeps_and_states_the_sheets_window() {
     let presentation = ResultsQuickViewPresentation::try_new(
         ResultViewer::Fft,
         RetainedQuickViewOverlays::default(),
-        QuickFftSettings {
-            selected_source: Some("V(out)".to_owned()),
-            normalization: rspice_results::fft::data::SpectrumNormalization::Peak,
-            window: WindowFunction::Kaiser(KaiserBeta::new(12.0).unwrap()),
-            input_fidelity: rspice_results::fft::InputFidelity::Reference,
-            time_window_auto: true,
-            time_window_start: 0.0,
-            time_window_end: 1.0,
-            sample_count_auto: true,
-            sample_count: 4096,
-        },
         QuickHistogramSettings {
             x: None,
             y: None,
@@ -301,11 +287,23 @@ fn a_printed_spectrum_keeps_and_states_the_sheets_window() {
             mode: rspice_results::histogram::HistogramDisplayMode::Count,
         },
     )
+    .and_then(|presentation| {
+        presentation.with_spectrum(QuickSpectrum {
+            settings: SpectrumSettings {
+                source: Some("V(out)".to_owned()),
+                window: SpectrumWindow::Kaiser,
+                kaiser_beta: 12.0,
+                amplitude: SpectrumAmplitude::Peak,
+                ..SpectrumSettings::default()
+            },
+            ..QuickSpectrum::default()
+        })
+    })
     .unwrap();
     let restored: ResultsQuickViewPresentation =
         serde_json::from_slice(&serde_json::to_vec(&presentation).unwrap()).unwrap();
     assert_eq!(
-        restored.fft_window(),
+        restored.spectrum.settings.window_function(),
         WindowFunction::Kaiser(KaiserBeta::new(12.0).unwrap())
     );
     let source = RetainedQuickViewSource::try_new(&run, 1, |_| true).unwrap();
@@ -366,11 +364,7 @@ fn a_printed_bode_key_names_each_trace_as_the_sheet() {
     let source = RetainedQuickViewSource::try_new(&run, 2, |_| true).unwrap();
     let presentation: ResultsQuickViewPresentation = serde_json::from_str(
         r#"{
-        "viewer": "Bode", "fft_selected_source": null,
-        "fft_normalization": "peak", "fft_window": "hanning",
-        "fft_input_fidelity": "reference", "fft_time_window_auto": true,
-        "fft_time_window_start": 0.0, "fft_time_window_end": 1.0,
-        "fft_sample_count_auto": true, "fft_sample_count": 4096,
+        "viewer": "Bode",
         "histogram_selected": 0, "histogram_bin_count": 20,
         "histogram_custom_range": false, "histogram_custom_min": 0.0,
         "histogram_custom_max": 1.0, "histogram_mode": "count"
@@ -622,11 +616,7 @@ fn a_long_printed_table_prints_a_page_to_a_sheet() {
     let source = RetainedQuickViewSource::try_new(&run, 2, |_| true).unwrap();
     let presentation: ResultsQuickViewPresentation = serde_json::from_str(
         r#"{
-        "viewer": "Table", "fft_selected_source": null,
-        "fft_normalization": "peak", "fft_window": "hanning",
-        "fft_input_fidelity": "reference", "fft_time_window_auto": true,
-        "fft_time_window_start": 0.0, "fft_time_window_end": 1.0,
-        "fft_sample_count_auto": true, "fft_sample_count": 4096,
+        "viewer": "Table",
         "histogram_selected": 0, "histogram_bin_count": 20,
         "histogram_custom_range": false, "histogram_custom_min": 0.0,
         "histogram_custom_max": 1.0, "histogram_mode": "count"
@@ -753,11 +743,7 @@ fn printed_eye(fold: EyeFold) -> Result<SemanticPlot, HardcopySourceError> {
     let run = data_and_clock();
     let presentation: ResultsQuickViewPresentation = serde_json::from_str(
         r#"{
-        "viewer": "Eye", "fft_selected_source": null,
-        "fft_normalization": "peak", "fft_window": "hanning",
-        "fft_input_fidelity": "reference", "fft_time_window_auto": true,
-        "fft_time_window_start": 0.0, "fft_time_window_end": 1.0,
-        "fft_sample_count_auto": true, "fft_sample_count": 4096,
+        "viewer": "Eye",
         "histogram_selected": 0, "histogram_bin_count": 20,
         "histogram_custom_range": false, "histogram_custom_min": 0.0,
         "histogram_custom_max": 1.0, "histogram_mode": "count"
@@ -832,4 +818,112 @@ fn a_printed_eye_that_does_not_fold_says_why() {
             if reason == "The clock signal V(strobe) is not in this result"),
         "{refusal}"
     );
+}
+
+/// A 1 V sine at 16 384 Hz over 4096 samples 2\u{207b}\u{b2}\u{2070} s apart, cut into two records of
+/// 2048, each a whole number of its periods and each padded to twice its
+/// length. Its power is 0.5 V\u{b2} in one bin of 512 Hz, so its density stands
+/// 10 log(0.5/512) = \u{2212}30.10 dB over 1 V/\u{221a}Hz, and the bins are 256 Hz apart
+/// from the first above DC to half the sample rate. Without a density, a
+/// logarithmic axis or a zoom, the page runs to eleven times the sine's
+/// frequency, and zoomed it holds the zoom.
+#[test]
+fn a_printed_spectrum_is_taken_and_drawn_by_its_sheets_settings() {
+    let step = 2.0_f64.powi(-20);
+    let time = (0..=4096)
+        .map(|sample| f64::from(sample) * step)
+        .collect::<Vec<_>>();
+    let values = time
+        .iter()
+        .map(|t| (std::f64::consts::TAU * 16_384.0 * t).sin())
+        .collect::<Vec<_>>();
+    let run = completed(
+        AnalysisResult::new(1, AnalysisType::Transient, "Transient", 0.0)
+            .with_waveforms(vec![RetainedWaveform::new("V(out)", time, values)]),
+    );
+    let source = RetainedQuickViewSource::try_new(&run, 1, |_| true).unwrap();
+    let printed = |settings: SpectrumSettings, window: RetainedQuickViewport| {
+        let presentation: ResultsQuickViewPresentation = serde_json::from_str(
+            r#"{
+            "viewer": "Fft",
+            "histogram_selected": 0, "histogram_bin_count": 20,
+            "histogram_custom_range": false, "histogram_custom_min": 0.0,
+            "histogram_custom_max": 1.0, "histogram_mode": "count"
+        }"#,
+        )
+        .unwrap();
+        let presentation = presentation
+            .with_spectrum(QuickSpectrum {
+                settings,
+                window,
+                ..QuickSpectrum::default()
+            })
+            .unwrap();
+        quick_fft_plot(&presentation, &source).unwrap()
+    };
+    let samples = |plot: &SemanticPlot, trace: usize| {
+        plot.traces[trace]
+            .source_samples
+            .iter()
+            .map(|(x, y)| (f64::from_bits(*x), f64::from_bits(*y)))
+            .collect::<Vec<_>>()
+    };
+    let whole = SpectrumSettings {
+        window: SpectrumWindow::Rectangular,
+        sampling: SpectrumSampling::Count(4096),
+        ..SpectrumSettings::default()
+    };
+
+    let density = printed(
+        SpectrumSettings {
+            averages: 2,
+            padding: 2,
+            scale: SpectrumScale::Psd,
+            log_frequency: true,
+            phase: true,
+            ..whole.clone()
+        },
+        RetainedQuickViewport::default(),
+    );
+    let level = samples(&density, 0);
+    let (at, peak) = level
+        .iter()
+        .copied()
+        .fold((0.0, f64::NEG_INFINITY), |best, point| {
+            if point.1 > best.1 { point } else { best }
+        });
+    assert_eq!(at, 16_384.0);
+    assert!((peak + 30.103).abs() < 0.01, "{peak}");
+    assert_eq!(level[0].0, 256.0);
+    assert_eq!(level.last().unwrap().0, 524_288.0);
+    let labels = density.traces.iter().map(|trace| trace.label.as_str());
+    assert_eq!(labels.collect::<Vec<_>>(), ["V(out)", "phase(V(out))"]);
+    let states = |plot: &SemanticPlot, text: &str| {
+        let captions = plot.captions.iter().map(|caption| &caption.text);
+        let ticks = plot.axis_ticks.iter().map(|tick| &tick.label);
+        captions.chain(ticks).any(|stated| stated.contains(text))
+    };
+    assert!(states(&density, "dBV/\u{221a}Hz"));
+    assert!(states(&density, "2 averages \u{b7} padding \u{d7}2"));
+
+    // How far across the frame the tone's peak stands.
+    let peak_stands = |plot: &SemanticPlot| {
+        let points = plot.traces[0].paths.iter().flatten();
+        let peak = points.min_by_key(|point| point.y_um).unwrap();
+        (peak.x_um - PLOT_INSET_UM) as f64 / PlotArea::PAGE.plot_width as f64
+    };
+    // Eleven times the tone's frequency fit the width until it is zoomed.
+    let plain = printed(whole.clone(), RetainedQuickViewport::default());
+    let at = peak_stands(&plain);
+    assert!((at - 1.0 / 11.0).abs() < 1.0e-4, "{at}");
+    let zoomed = printed(
+        whole,
+        RetainedQuickViewport {
+            x: Some((10_000.0, 20_000.0)),
+            y: Some((-60.0, 0.0)),
+        },
+    );
+    let at = peak_stands(&zoomed);
+    assert!((at - 0.6384).abs() < 1.0e-4, "{at}");
+    assert!(!states(&zoomed, "\u{2212}80"));
 }

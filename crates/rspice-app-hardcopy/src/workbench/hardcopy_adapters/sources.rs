@@ -31,6 +31,7 @@ use crate::state::{
 
 use crate::workbench::SurfaceId;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
+use rspice_results::fft::settings::SpectrumSettings;
 use rspice_results::fft::source::named_signal;
 use rspice_results::renderability::{
     analysis_supports_viewer, bode_analysis_is_renderable, harmonic_spectrum_is_renderable,
@@ -122,17 +123,6 @@ fn capture_results_quick_view_presentation(
     ResultsQuickViewPresentation::try_new(
         reads.results.result_viewer(),
         overlay,
-        QuickFftSettings {
-            selected_source: fft.selected_source.clone(),
-            normalization: fft.normalization,
-            window: fft.window,
-            input_fidelity: fft.input_fidelity,
-            time_window_auto: fft.time_window_auto,
-            time_window_start: fft.time_window_start,
-            time_window_end: fft.time_window_end,
-            sample_count_auto: fft.sample_count_auto,
-            sample_count: fft.sample_count,
-        },
         QuickHistogramSettings {
             x: view.x,
             y: view.y,
@@ -146,6 +136,14 @@ fn capture_results_quick_view_presentation(
         },
     )?
     .with_bode_signal(bode_signal)?
+    .with_spectrum(QuickSpectrum {
+        settings: SpectrumSettings {
+            source: reads.results.viewer_reading(reads.model).fft_source,
+            ..fft.settings()
+        },
+        fidelity: fft.input_fidelity,
+        window: sheet_window(reads.results, ResultViewer::Fft),
+    })?
     .with_eye(
         shown_eye_fold(reads.model, reads.results),
         sheet_window(reads.results, ResultViewer::Eye),

@@ -2,10 +2,10 @@
 
 use std::sync::Arc;
 
-use super::super::data::{FftData, SpectrumAnalysis, SpectrumTransform};
+use super::super::data::{FftData, SpectrumAnalysis};
 use super::super::pipeline::{
-    FftInputError, FftInputOptions, FftInputPolicy, FftTimeWindow, MAX_REFERENCE_RESAMPLE_POINTS,
-    MIN_FFT_SAMPLES, PreparedFftInput,
+    FftInputError, FftInputOptions, MAX_REFERENCE_RESAMPLE_POINTS, MIN_FFT_SAMPLES,
+    PreparedFftInput,
 };
 use super::*;
 impl FftState {
@@ -108,7 +108,7 @@ impl FftState {
         if self.source_cache.is_some() {
             return self.recompute_from_source();
         }
-        let measurement = self.measurement();
+        let measurement = self.settings().measurement();
         let Some(data) = self.data.as_mut() else {
             return Ok(());
         };
@@ -133,38 +133,9 @@ impl FftState {
         }
     }
 
-    /// Active FFT input pipeline policy.
-    pub fn input_policy(&self) -> FftInputPolicy {
-        self.input_fidelity.input_policy()
-    }
-
-    /// Build pipeline input options for a source timeline.
+    /// How the record is read off its signal, by the settings.
     pub fn input_options_for_waveform(&self) -> FftInputOptions {
-        self.input_options_for_bounds(None)
-    }
-
-    /// Build pipeline input options from source bounds.
-    pub fn input_options_for_bounds(&self, _source_bounds: Option<(f64, f64)>) -> FftInputOptions {
-        let time_window = if self.time_window_auto {
-            None
-        } else {
-            Some(FftTimeWindow::new(
-                self.time_window_start,
-                self.time_window_end,
-            ))
-        };
-
-        let (target_samples, target_rate) = match (self.sample_count_auto, self.sample_rate) {
-            (true, _) => (None, None),
-            (false, Some(rate)) => (None, Some(rate)),
-            (false, None) => (Some(self.sample_count), None),
-        };
-
-        FftInputOptions::with_policy(self.input_policy())
-            .with_time_window(time_window)
-            .with_target_samples(target_samples)
-            .with_target_rate(target_rate)
-            .with_resampling(self.resampling)
+        self.settings().input_options(self.input_fidelity)
     }
 
     /// Keep the UI `N` control value synchronized with the effective FFT input.
@@ -193,39 +164,9 @@ impl FftState {
         let Some(source) = self.source_cache.as_ref() else {
             return Ok(());
         };
-        let transform = SpectrumTransform {
-            window: self.window,
-            normalization: self.normalization,
-            padding: self.padding.max(1) as usize,
-            averages: self.averages.max(1) as usize,
-        };
-        let measurement = self.measurement();
-        // Padding only draws the spectrum on a finer grid: between the
-        // record's own bins a coherent tone's window sidelobes show, which
-        // are not noise. The figures are measured on the record's own grid.
-        let measured = |data: &FftData| -> Result<SpectrumAnalysis, FftFailure> {
-            if transform.padding == 1 {
-                return SpectrumAnalysis::measure(data, &measurement).map_err(FftFailure::from);
-            }
-            let record = FftData::from_record(
-                &source.name,
-                &source.samples,
-                source.sample_rate,
-                &SpectrumTransform {
-                    padding: 1,
-                    ..transform
-                },
-            )?;
-            SpectrumAnalysis::measure(&record, &measurement).map_err(FftFailure::from)
-        };
-        let result = FftData::from_record(
-            &source.name,
-            &source.samples,
-            source.sample_rate,
-            &transform,
-        )
-        .map_err(FftFailure::from)
-        .and_then(|data| measured(&data).map(|analysis| (data, analysis)));
+        let result = self
+            .settings()
+            .spectrum(&source.name, &source.samples, source.sample_rate);
         match result {
             Ok((data, analysis)) => {
                 self.data = Some(data);
@@ -280,7 +221,7 @@ impl FftState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fft::data::SpectrumNormalization;
+    use crate::fft::data::{FftBuildError, SpectrumAnalysisError, SpectrumNormalization};
 
     #[test]
     fn normalization_change_recomputes_spectrum_metrics_and_revision() {

@@ -5,8 +5,11 @@
 //! a window, a framebuffer, or a transient viewer cache, so the same dataset
 //! under the same presentation always resolves the same page.
 
+use super::quick_plot::{StripOrdinate, quick_plot_in};
 use super::*;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
+use rspice_results::fft::settings::{SpectrumScale, SpectrumSettings};
+use rspice_results::fft::sheet::{NO_FREQUENCY_SPAN, noise_bandwidth};
 use rspice_results::noise_spectrum::{
     RetainedNoiseReference, retained_noise_contributor, retained_noise_reference,
     retained_noise_waveform_is_renderable,
@@ -26,7 +29,7 @@ mod plane;
 mod presentation;
 use plane::{quick_nyquist_plot, quick_polar_plot, quick_smith_plot};
 pub use presentation::{
-    QuickFftSettings, QuickHistogramSettings, QuickSheetReading, QuickSmithSettings,
+    QuickHistogramSettings, QuickSheetReading, QuickSmithSettings, QuickSpectrum,
     ResultsQuickViewPresentation,
 };
 
@@ -815,15 +818,18 @@ fn quick_phase_noise_plot<W: AsRef<RetainedWaveform>>(
     )
 }
 
+/// The spectrum as its sheet takes it from the record and draws it.
 fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
     presentation: &ResultsQuickViewPresentation,
     active: &RetainedQuickViewSource<'_, W>,
 ) -> Result<SemanticPlot, HardcopySourceError> {
-    let waveform = selected_retained_waveform(
-        active,
-        presentation.fft_selected_source.as_deref(),
-        "FFT source waveform",
-    )?;
+    let QuickSpectrum {
+        settings,
+        fidelity,
+        window,
+    } = &presentation.spectrum;
+    let waveform =
+        selected_retained_waveform(active, settings.source.as_deref(), "FFT source waveform")?;
     let unit = rspice_results::calculator::retained::operand_unit(&waveform.name, Some(waveform))
         .unwrap_or_default();
     // Read as the spectrum sheet reads it: the record validated a block at
@@ -833,56 +839,125 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
         (&waveform.name, &unit),
         &waveform.x,
         &waveform.y,
-        presentation.fft_input_options(),
+        settings.input_options(*fidelity),
     )
     .map_err(|error| {
         HardcopySourceError::InvalidVisualizationSource(format!(
             "FFT input preparation failed: {error}"
         ))
     })?;
-    let data = rspice_results::fft::data::FftData::from_time_domain_with_normalization(
-        &waveform.name,
-        &input.samples,
-        input.sample_rate,
-        presentation.fft_window(),
-        presentation.fft_normalization(),
+    let (data, analysis) = settings
+        .spectrum(&waveform.name, &input.samples, input.sample_rate)
+        .map_err(|error| {
+            HardcopySourceError::InvalidVisualizationSource(format!(
+                "FFT spectrum construction failed: {error}"
+            ))
+        })?;
+    let refused = |reason: &str| HardcopySourceError::InvalidVisualizationSource(reason.to_owned());
+    let bandwidth = noise_bandwidth(&data);
+    let frequency = data
+        .points
+        .iter()
+        .map(|point| point.frequency)
+        .collect::<Vec<_>>();
+    let level = data
+        .points
+        .iter()
+        .map(|point| {
+            settings
+                .scale
+                .level(point.magnitude, data.normalization, bandwidth)
+        })
+        .collect::<Vec<_>>();
+    let fitted = SpectrumSettings::fitted_span(
+        settings.log_frequency,
+        &frequency,
+        analysis.fundamental_frequency,
     )
-    .map_err(|error| {
-        HardcopySourceError::InvalidVisualizationSource(format!(
-            "FFT spectrum construction failed: {error}"
-        ))
-    })?;
-    // The spectrum sheet is a decibel instrument: it plots `magnitude_db`
-    // against a reference-aware level unit, and the harmonic table beside it
-    // is in dBc. The page took the linear magnitude instead, so a printed
-    // spectrum showed one peak and a flat floor where the sheet showed a
-    // noise floor sixty decibels down and every harmonic in it.
-    let mut plot = quick_plot_from_scaled_series(
-        ResultViewer::Fft,
-        "Results",
-        0,
-        vec![QuickResultSeries {
-            identity: format!(
-                "{}:{}:{}:{}:fft-db:{}",
-                active.dataset_id, active.run_id, active.analysis.id, waveform.name, data.fft_size
-            ),
-            label: data.name.clone(),
-            unit: presentation
-                .fft_normalization()
-                .level_unit(&unit)
-                .to_owned(),
+    .ok_or_else(|| refused(NO_FREQUENCY_SPAN))?;
+    let in_view = &level[..frequency.partition_point(|at| *at <= fitted.1)];
+    let levels = settings
+        .scale
+        .drawable(
+            rspice_results::measurements::finite_extremes(in_view),
+            in_view,
+        )
+        .map_err(refused)?;
+    let identity = |quantity: &str| {
+        format!(
+            "{}:{}:{}:{}:{quantity}:{}",
+            active.dataset_id, active.run_id, active.analysis.id, waveform.name, data.fft_size
+        )
+    };
+    let mut series = vec![QuickResultSeries {
+        identity: identity("fft-db"),
+        label: data.name.clone(),
+        unit: settings.scale.unit(&unit, data.normalization).to_owned(),
+        // A bin of nothing at all has no level: the line breaks at it.
+        points: frequency
+            .iter()
+            .zip(&level)
+            .map(|(&at, &level)| (at, if level.is_finite() { level } else { f64::NAN }))
+            .collect(),
+    }];
+    if settings.phase {
+        series.push(QuickResultSeries {
+            identity: identity("fft-phase"),
+            label: format!("phase({})", data.name),
+            unit: "\u{b0}".to_owned(),
             points: data
                 .points
                 .iter()
-                .map(|point| (point.frequency, point.magnitude_db()))
+                .map(|point| (point.frequency, point.phase.to_degrees()))
                 .collect(),
-        }],
-        None,
-        &QuickAbscissa::new("Frequency", "Hz", AxisScale::Linear),
-        AxisScale::Decibels,
+        });
+    }
+    let level_axis = StripOrdinate {
+        scale: match settings.scale {
+            SpectrumScale::Magnitude => AxisScale::Linear,
+            SpectrumScale::Db | SpectrumScale::Psd => AxisScale::Decibels,
+        },
+        range: Some(
+            window
+                .y
+                .unwrap_or_else(|| settings.scale.fitted_levels(levels)),
+        ),
+    };
+    let phase_axis = StripOrdinate {
+        scale: AxisScale::Linear,
+        range: Some((-180.0, 180.0)),
+    };
+    let (from, to) = window.x.unwrap_or(fitted);
+    let shown = RetainedQuickViewport {
+        x: Some((from.max(fitted.0), to)),
+        y: None,
+    };
+    let mut plot = quick_plot_in(
+        PlotArea::PAGE,
+        ResultViewer::Fft,
+        "Results",
+        0,
+        series,
+        Some(&sheet_window(shown)?),
+        &QuickAbscissa::new(
+            "Frequency",
+            "Hz",
+            if settings.log_frequency {
+                AxisScale::Logarithmic
+            } else {
+                AxisScale::Linear
+            },
+        ),
+        |unit| {
+            if unit == "\u{b0}" {
+                phase_axis
+            } else {
+                level_axis
+            }
+        },
     )?;
     plot.captions.push(SemanticPlotCaption {
-        text: spectrum_settings(presentation, &data),
+        text: spectrum_settings(settings, &data),
         position: SemanticPoint::new(PLOT_WIDTH_UM - PLOT_INSET_UM, PLOT_INSET_UM - 1_200),
         anchor: SemanticCaptionAnchor::End,
     });
@@ -891,20 +966,21 @@ fn quick_fft_plot<W: AsRef<RetainedWaveform>>(
 
 /// The settings a spectrum was taken with, as the sheet states them: its
 /// window, with a Kaiser window's \u{3b2}, its normalisation, the record the
-/// transform read and the resolution bandwidth that leaves.
+/// transform read, the resolution bandwidth that leaves, and the records
+/// averaged and the zeros appended, where there are any.
 fn spectrum_settings(
-    presentation: &ResultsQuickViewPresentation,
+    settings: &SpectrumSettings,
     data: &rspice_results::fft::data::FftData,
 ) -> String {
     use rspice_results::fft::window::WindowFunction;
     use rspice_results::number_format::fmt_si_significant;
-    let window = match presentation.fft_window() {
+    let window = match settings.window_function() {
         WindowFunction::Kaiser(beta) => {
             format!("Kaiser \u{3b2} {}", fmt_si_significant(beta.get(), "", 4))
         }
         window => window.display_name().to_owned(),
     };
-    let normalization = match presentation.fft_normalization() {
+    let normalization = match data.normalization {
         rspice_results::fft::data::SpectrumNormalization::Peak => "peak",
         rspice_results::fft::data::SpectrumNormalization::Rms => "RMS",
     };
@@ -918,6 +994,12 @@ fn spectrum_settings(
             " \u{b7} RBW {}",
             fmt_si_significant(bandwidth, "Hz", 4)
         ));
+    }
+    if settings.averages > 1 {
+        text.push_str(&format!(" \u{b7} {} averages", settings.averages));
+    }
+    if settings.padding > 1 {
+        text.push_str(&format!(" \u{b7} padding \u{d7}{}", settings.padding));
     }
     text
 }

@@ -103,11 +103,7 @@ fn million_point_run() -> SimulationRun {
 fn waves() -> ResultsQuickViewPresentation {
     serde_json::from_str(
         r#"{
-        "viewer": "Waves", "fft_selected_source": null,
-        "fft_normalization": "peak", "fft_window": "hanning",
-        "fft_input_fidelity": "reference", "fft_time_window_auto": true,
-        "fft_time_window_start": 0.0, "fft_time_window_end": 1.0,
-        "fft_sample_count_auto": true, "fft_sample_count": 4096,
+        "viewer": "Waves",
         "histogram_selected": 0, "histogram_bin_count": 20,
         "histogram_custom_range": false, "histogram_custom_min": 0.0,
         "histogram_custom_max": 1.0, "histogram_mode": "count"

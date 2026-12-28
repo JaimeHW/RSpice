@@ -358,7 +358,7 @@ impl RetainedQuickViewOverlay {
 
 /// `range`, pinned in source units, in the axis's projected space, or `data`
 /// when nothing was pinned or the pin has no position on the axis.
-fn pinned(scale: AxisScale, range: Option<(f64, f64)>, data: (f64, f64)) -> (f64, f64) {
+pub(super) fn pinned(scale: AxisScale, range: Option<(f64, f64)>, data: (f64, f64)) -> (f64, f64) {
     range
         .and_then(|(low, high)| Some((project(scale, low)?, project(scale, high)?)))
         .filter(|(low, high)| low < high)

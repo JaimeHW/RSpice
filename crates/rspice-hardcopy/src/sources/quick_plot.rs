@@ -15,7 +15,7 @@ pub use overlay::{
     RetainedQuickNoteAnchor, RetainedQuickViewOverlay, RetainedQuickViewOverlays,
     RetainedQuickViewport,
 };
-use overlay::{placed_notes, resolved_overlay_geometry};
+use overlay::{pinned, placed_notes, resolved_overlay_geometry};
 pub use strips::QuickAbscissa;
 use strips::{StripRect, strip_rects};
 
@@ -110,12 +110,26 @@ pub fn quick_plot_from_scaled_series(
         series,
         overlay,
         abscissa,
-        |_| y_scale,
+        |_| y_scale.into(),
     )
 }
 
+/// How the strip of one unit maps its ordinate, and the range it is shown
+/// over, in that unit, where its sheet fixes one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct StripOrdinate {
+    pub scale: AxisScale,
+    pub range: Option<(f64, f64)>,
+}
+
+impl From<AxisScale> for StripOrdinate {
+    fn from(scale: AxisScale) -> Self {
+        Self { scale, range: None }
+    }
+}
+
 /// The same plot, its frames standing in `area`: a page of their own, or
-/// the box a report gives a figure. `y_scale` says how the strip of each
+/// the box a report gives a figure. `ordinate` says how the strip of each
 /// unit maps its ordinate, as a sheet keeps a scale for each unit pane.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn quick_plot_in(
@@ -126,7 +140,7 @@ pub(crate) fn quick_plot_in(
     series: Vec<QuickResultSeries>,
     overlay: Option<&RetainedQuickViewOverlay>,
     abscissa: &QuickAbscissa,
-    y_scale: impl Fn(&str) -> AxisScale,
+    ordinate: impl Fn(&str) -> StripOrdinate,
 ) -> Result<SemanticPlot, HardcopySourceError> {
     let x_scale = abscissa.scale;
     if series.is_empty() {
@@ -164,7 +178,8 @@ pub(crate) fn quick_plot_in(
                 })
         })
         .collect::<Vec<_>>();
-    let scales = units.iter().map(|unit| y_scale(unit)).collect::<Vec<_>>();
+    let ordinates = units.iter().map(|unit| ordinate(unit)).collect::<Vec<_>>();
+    let scales = ordinates.iter().map(|own| own.scale).collect::<Vec<_>>();
     // A logarithmic axis has no position for a non-positive value, so those
     // samples are dropped rather than clamped — exactly as the sheet drops
     // them. A series that is entirely non-positive on a log axis has nothing
@@ -234,7 +249,9 @@ pub(crate) fn quick_plot_in(
             // so no curve runs along the frame and both ends of the axis
             // are ruled and named, as on the sheet.
             let fitted = rspice_results::plot_axis::padded_fit(data);
+            let own = ordinates[strip].range;
             let (y_minimum, y_maximum) = match overlay {
+                _ if own.is_some() => pinned(scales[strip], own, fitted),
                 _ if lattices[strip] => fitted,
                 Some(overlay) if units.len() == 1 => overlay.framed_y(scales[0], fitted),
                 _ => fitted,

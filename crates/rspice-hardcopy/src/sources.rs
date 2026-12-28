@@ -45,7 +45,7 @@ pub use result_documents::{resolve_results_quick_view_stack, results_stack_ident
 pub(crate) use result_summary::layout as result_summary_layout;
 pub use result_summary::semantic_result_summary;
 pub use result_view::{
-    QuickFftSettings, QuickHistogramSettings, QuickSheetReading, QuickSmithSettings,
+    QuickHistogramSettings, QuickSheetReading, QuickSmithSettings, QuickSpectrum,
     ResultsQuickViewPresentation, RetainedQuickViewSource, resolve_results_quick_view_parts,
     results_quick_view_identity,
 };

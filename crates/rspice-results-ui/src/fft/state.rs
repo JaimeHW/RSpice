@@ -2,40 +2,19 @@
 //!
 //! Viewer state for FFT/spectrum display.
 
-use super::data::{
-    FftBuildError, FftData, SpectrumAnalysis, SpectrumAnalysisError, SpectrumNormalization,
-};
-use super::pipeline::{FftInputError, Resampling};
+use super::data::{FftData, SpectrumAnalysis, SpectrumNormalization};
+use super::pipeline::Resampling;
 use super::window::{KaiserBeta, WindowFunction};
 use rspice_results::fft::settings::{SpectrumBand, SpectrumScale};
 use std::sync::Arc;
-use thiserror::Error;
 
 mod data_ops;
 mod settings;
 mod view;
 
 pub use rspice_results::fft::InputFidelity;
+pub use rspice_results::fft::sheet::FftFailure;
 const DEFAULT_MANUAL_SAMPLE_COUNT: usize = 4096;
-
-/// Typed failure from either FFT input preparation or spectrum construction.
-#[derive(Debug, Clone, PartialEq, Error)]
-pub enum FftFailure {
-    /// Raw transient evidence could not be prepared without alteration.
-    #[error("{0}")]
-    Input(#[from] FftInputError),
-    /// A prepared uniform record could not be transformed safely.
-    #[error("{0}")]
-    Build(#[from] FftBuildError),
-    /// A transformed record could not produce a complete trustworthy metric
-    /// transaction.
-    #[error("{0}")]
-    Analysis(#[from] SpectrumAnalysisError),
-    /// The asynchronous preparation worker stopped without returning either
-    /// prepared input or a typed input failure.
-    #[error("FFT preparation worker stopped before returning a result")]
-    WorkerDisconnected,
-}
 
 #[derive(Debug, Clone)]
 pub struct FftSourceCache {
