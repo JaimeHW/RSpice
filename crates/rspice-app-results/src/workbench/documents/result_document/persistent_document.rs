@@ -9,7 +9,7 @@
 
 use egui::{Align, Layout, Ui, vec2};
 use rspice_results_ui::chrome::persistent::{self, tracking_banner, unavailable_surface};
-use rspice_results_ui::session::XyStrip;
+use rspice_results_ui::session::{DrawnPanes, XyStrip};
 
 use crate::product::{AnalysisInstanceId, ResultDocumentId};
 use crate::results::viewer_catalog::{ViewerReleaseClass, viewer_document};
@@ -236,6 +236,12 @@ pub fn show(
                 .find(|page| page.page.id == selected_page_id)
         })
         .unwrap_or(page);
+
+    let panes: Vec<PaneId> = page.panes.iter().map(|pane| pane.id).collect();
+    state
+        .results
+        .session
+        .drop_drafts_off_page(document_id, &panes);
 
     // What the cursors and markers read is the dock's Cursors page, as in
     // quick Results; panes reserve no instrument chrome of their own.
@@ -1014,7 +1020,11 @@ pub fn project_pane_presentation(
             note: super::marker_note(&marker.label, &trace.label),
         });
     }
-    state.results.session.project_document_markers(markers);
+    let drawn = DrawnPanes::One(pane.document_id, pane.id);
+    state
+        .results
+        .session
+        .project_document_markers(drawn, markers);
     let traces: Vec<_> = pane.traces.iter().collect();
     let notes = pane
         .annotations
@@ -1028,7 +1038,7 @@ pub fn project_pane_presentation(
             )
         })
         .collect();
-    state.results.session.project_document_notes(notes);
+    state.results.session.project_document_notes(drawn, notes);
     Ok(())
 }
 

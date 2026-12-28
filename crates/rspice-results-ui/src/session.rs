@@ -228,6 +228,24 @@ pub enum NoteAnchor {
     Data { unit: String, x: f64, y: f64 },
 }
 
+/// The panes whose markers or notes a projection holds.
+#[derive(Debug, Clone, Copy)]
+pub enum DrawnPanes {
+    /// Every pane there is to draw.
+    All,
+    /// One pane of a page that draws its panes one after another.
+    One(ResultDocumentId, PaneId),
+}
+
+impl DrawnPanes {
+    fn holds(self, document: ResultDocumentId, pane: PaneId) -> bool {
+        match self {
+            Self::All => true,
+            Self::One(shown, drawn) => (shown, drawn) == (document, pane),
+        }
+    }
+}
+
 /// A note being written where it stands; one being added has no `note` yet.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NoteDraft {
@@ -1488,32 +1506,54 @@ impl ResultViewerState {
         self.marker_tool = MarkerTool(!self.marker_tool.is_armed());
     }
 
-    /// Replace the overlay with the markers of the view being drawn.
-    pub fn project_document_markers(&mut self, markers: Vec<DocumentMarker>) {
+    /// Replace the overlay with the markers of the view being drawn, those
+    /// of the panes `drawn` speaks for. A draft of one of them that has
+    /// vanished has nothing to apply to and is dropped.
+    pub fn project_document_markers(&mut self, drawn: DrawnPanes, markers: Vec<DocumentMarker>) {
         self.document_markers = markers;
-        if let Some(draft) = &self.marker_edit
-            && let MarkerSelector { marker_id, .. } = draft.selector
-            && !self
-                .document_markers
-                .iter()
-                .any(|marker| marker.retained_id == marker_id)
+        if let Some(MarkerSelector {
+            document_id,
+            pane_id,
+            marker_id,
+        }) = self.marker_edit.as_ref().map(|draft| draft.selector)
+            && drawn.holds(document_id, pane_id)
+            && !self.document_markers.iter().any(|marker| {
+                (marker.document_id, marker.pane_id, marker.retained_id)
+                    == (document_id, pane_id, marker_id)
+            })
         {
-            // The marker vanished under the dialog: the draft has nothing to
-            // apply to and must not linger.
             self.marker_edit = None;
         }
     }
 
-    /// Replace the notes drawn with those of the view being drawn.
-    pub fn project_document_notes(&mut self, notes: Vec<DocumentNote>) {
+    /// Replace the notes drawn with those of the view being drawn, those of
+    /// the panes `drawn` speaks for, dropping the draft of one that has
+    /// vanished.
+    pub fn project_document_notes(&mut self, drawn: DrawnPanes, notes: Vec<DocumentNote>) {
         self.document_notes = notes;
         if let Some(note) = self.note_draft.as_ref().and_then(|draft| draft.note)
+            && drawn.holds(note.document_id, note.pane_id)
             && !self
                 .document_notes
                 .iter()
                 .any(|kept| kept.selector() == note)
         {
-            // The note vanished under the field: nothing is left to write to.
+            self.note_draft = None;
+        }
+    }
+
+    /// Drop the draft of a marker or a note whose pane is none of `panes`,
+    /// those the page of `document` being drawn has: the page draws them one
+    /// after another, and none of them speaks for a pane that is gone.
+    pub fn drop_drafts_off_page(&mut self, document: ResultDocumentId, panes: &[PaneId]) {
+        let off =
+            |(held, pane): (ResultDocumentId, PaneId)| held != document || !panes.contains(&pane);
+        let marker = self.marker_edit.as_ref().map(|draft| draft.selector);
+        if marker.is_some_and(|marker| off((marker.document_id, marker.pane_id))) {
+            self.marker_edit = None;
+        }
+        let note = self.note_draft.as_ref().and_then(|draft| draft.note);
+        if note.is_some_and(|note| off((note.document_id, note.pane_id))) {
             self.note_draft = None;
         }
     }

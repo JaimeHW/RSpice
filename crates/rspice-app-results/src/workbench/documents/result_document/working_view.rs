@@ -20,7 +20,7 @@
 use std::collections::{HashMap, HashSet};
 
 use rspice_results::counterpart::{NoCounterpart, counterpart, counterparts};
-use rspice_results_ui::session::{DocumentXyPlot, PersistentPaneContext, XyStrip};
+use rspice_results_ui::session::{DocumentXyPlot, DrawnPanes, PersistentPaneContext, XyStrip};
 use rspice_results_ui::waves::lanes::EventLaneLayout;
 
 use crate::product::{DatasetBinding, DatasetId, ResultDocumentId};
@@ -1238,7 +1238,10 @@ pub(crate) fn release(state: &mut ResultsParts<'_>) {
     capture(state);
     settle(state);
     if state.results.working_view.take().is_some() {
-        state.results.session.project_document_markers(Vec::new());
+        state
+            .results
+            .session
+            .project_document_markers(DrawnPanes::All, Vec::new());
     }
     state.results.session.working_view_panes.clear();
 }
@@ -2326,8 +2329,8 @@ fn project(state: &mut ResultsParts<'_>, view: ResultDocumentId, dataset: Datase
         sheets.clear();
     }
     let session = &mut state.results.session;
-    session.project_document_markers(anchored);
-    session.project_document_notes(notes);
+    session.project_document_markers(DrawnPanes::All, anchored);
+    session.project_document_notes(DrawnPanes::All, notes);
     session.working_view_panes = panes
         .iter()
         .map(|&(_, analysis, pane_id)| PersistentPaneContext {

@@ -928,6 +928,44 @@ fn the_marker_dialog_applies_to_the_view_it_opened_on() {
     );
 }
 
+/// A page of two panes keeps the marker dialog and the note field open on
+/// what one of them holds while it draws the other, until the pane they
+/// stand on is gone.
+#[test]
+fn a_marker_and_a_note_stay_open_for_editing_on_a_page_of_two_panes() {
+    let (mut app, document_id) = transient_fixture_with_layout(
+        rspice_results::document_creation::ResultDocumentLayout::TwoLinkedPanes,
+    );
+    let frame = |app: &mut RSpiceApp| {
+        drive_frame(|ui| {
+            super::with_surface_parts(app, |state, run_controller| {
+                show(ui, state, run_controller, document_id)
+            })
+        });
+    };
+    frame(&mut app);
+    let (analysis, anchor) = active_analysis_anchor(&mut app.state);
+    let marker = rspice_app_results::workbench::documents::result_document::place_marker(
+        &mut app.state.results_parts(),
+        placement(analysis, &anchor, "V(out)", 0.5),
+    )
+    .expect("the document keeps the marker");
+    rspice_results_ui::waves::marker_dialog::open(&mut app.state.results.results.session, marker);
+    for _ in 0..3 {
+        frame(&mut app);
+        let edited = &app.state.results.results.session.marker_edit;
+        assert_eq!(edited.as_ref().map(|draft| draft.selector), Some(marker));
+    }
+
+    rspice_app_results::workbench::documents::result_document::document_edit::remove_pane(
+        &mut app.state.results_parts(),
+        document_id,
+        marker.pane_id,
+    );
+    frame(&mut app);
+    assert!(app.state.results.results.session.marker_edit.is_none());
+}
+
 /// Removing a row removes it from the view that keeps it, and only that
 /// view changes.
 #[test]
