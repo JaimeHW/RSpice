@@ -193,10 +193,23 @@ pub(crate) enum Seed {
     /// Measure physical directions at a different exponent, with all
     /// operator outputs still held at zero.
     Physical(f64),
+    /// Check independent charge slopes at a second exponent while
+    /// returning each slope at its ordinary scale.
+    CheckCharges,
     /// Scaled zero-run inputs of one transfer class, zero elsewhere.
     Class(Box<[f64]>),
     /// The cut evaluated `index`-th returns `value`; every other returns zero.
     Call { index: usize, value: f64 },
+}
+
+impl Seed {
+    pub(crate) fn physical_scale(&self) -> Option<f64> {
+        match *self {
+            Self::Physical(value) => Some(value),
+            Self::CheckCharges => Some(SmallSignalDynamics::WIDE),
+            _ => None,
+        }
+    }
 }
 
 /// The record of one run of the compiled model with its operator actions cut.
@@ -441,6 +454,7 @@ impl SmallSignalTape {
         match self.seed {
             Seed::Readback if matches!(cut, Cut::Delay { .. }) => input,
             Seed::Readback | Seed::Zero | Seed::Isolated | Seed::Physical(_) => 0.0,
+            Seed::CheckCharges => input * (1. / SmallSignalDynamics::WIDE),
             Seed::Class(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
             Seed::Call {
                 index: seeded,
@@ -1271,6 +1285,40 @@ impl SmallSignalDynamics {
     // never compounds, even for deeply nested operators.
     const WIDE: f64 = f64::from_bits((1023 + 1016) << 52);
 
+    /// A bank of independent charges needs both a range check on the
+    /// physical slopes and a measurement of the output weights. Do both
+    /// in one replay when all the slopes have the same sign. Require every
+    /// input to scale exactly. Any lost bits, overflow or cancellation
+    /// sends the row through the independent measurements below.
+    fn checked_charges(
+        base: &Run,
+        run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
+    ) -> Result<Option<Vec<f64>>, VmError> {
+        if !base.tape.parallel_charges
+            || !matches!(base.probe_origin, ProbeOrigin::Zero)
+            || !base.scalable_inputs.as_ref().is_some_and(Vec::is_empty)
+            || base.entries.iter().any(|&v| v != 0.)
+        {
+            return Ok(None);
+        }
+        let cuts = &base.tape.cuts;
+        let negative = cuts[0].1.is_sign_negative();
+        if cuts
+            .iter()
+            .any(|&(_, x)| !x.is_normal() || x.is_sign_negative() != negative)
+        {
+            return Ok(None);
+        }
+        let Some(probe) = Self::probe(run, base, Seed::CheckCharges)? else {
+            return Ok(None);
+        };
+        let exact = cuts
+            .iter()
+            .zip(&probe.tape.cuts)
+            .all(|(&(site, x), &(other, y))| site == other && y == x * Self::WIDE);
+        Ok(exact.then_some(probe.entries))
+    }
+
     /// Extract the direct coefficient of s. A nested ddt cannot feed a
     /// second ddt here, so this does not include an s^2 term.
     pub(crate) fn reactive(
@@ -1287,6 +1335,9 @@ impl SmallSignalDynamics {
             .any(|(cut, _)| matches!(cut, Cut::Derivative(_)))
         {
             return Ok(Vec::new());
+        }
+        if let Some(charges) = Self::checked_charges(base, &mut run)? {
+            return Ok(Self::deltas(None, &charges, 1.).collect());
         }
         let mut inputs = Self::recover_inputs(base, &mut run)?;
         if base.tape.has_products || !inputs.is_empty() {
@@ -1421,6 +1472,17 @@ impl SmallSignalDynamics {
         let cuts = &base.tape.cuts;
         if cuts.is_empty() {
             return Ok(Self(Dynamics::Static));
+        }
+        if let Some(charges) = Self::checked_charges(base, &mut run)? {
+            return Ok(Self(Dynamics::Flat {
+                classes: vec![FlatClass {
+                    transfer: transfer(cuts[0].0)?,
+                    reached: true,
+                }],
+                entries: Self::deltas(None, &charges, 1.)
+                    .map(|(entry, value)| (entry, 0, value))
+                    .collect(),
+            }));
         }
         let mut classes: Vec<Cut> = Vec::new();
         for &(cut, _) in cuts {

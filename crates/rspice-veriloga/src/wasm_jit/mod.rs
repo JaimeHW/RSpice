@@ -4625,17 +4625,14 @@ endmodule
             h.write_f64(FusedKernelHarness::VOLTAGES as usize, bias);
             h.store.data_mut().context_mut().analysis_type = 1;
             let mut replay = Replay::default();
-            let mut run = |seed| {
+            let mut run = |seed: Seed| {
                 let isolate = !matches!(seed, Seed::Zero);
                 h.write_f64(
                     FusedKernelHarness::VARIABLES as usize + 8 * probe,
                     f64::from(isolate),
                 );
                 if let Some(slot) = low {
-                    let scale = match &seed {
-                        Seed::Physical(value) => *value,
-                        _ => 0.,
-                    };
+                    let scale = seed.physical_scale().unwrap_or(0.);
                     h.write_f64(FusedKernelHarness::VARIABLES as usize + 8 * slot, scale);
                 }
                 h.store.data_mut().context_mut().small_signal_tape = Some(replay.begin(seed));

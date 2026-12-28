@@ -9465,14 +9465,14 @@ impl VerilogADevice {
 
         let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
-        let mut run = |device: &mut Self, seed, isolate: bool| -> Result<Run, VmError> {
+        let mut run = |device: &mut Self, seed: Seed, isolate: bool| -> Result<Run, VmError> {
             device.context.variables.clone_from(&variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
             if let Some(slot) = probe_slot {
                 device.context.variables[slot] = f64::from(isolate);
             }
-            if let (Some(slot), Seed::Physical(scale)) = (low_slot, &seed) {
-                device.context.variables[slot] = *scale;
+            if let (Some(slot), Some(scale)) = (low_slot, seed.physical_scale()) {
+                device.context.variables[slot] = scale;
             }
             let zero = matches!(seed, Seed::Zero);
             device.context.small_signal_tape = Some(replay.begin(seed));

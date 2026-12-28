@@ -1197,6 +1197,45 @@ fn batched_charge_probes_distinguish_polarities_aliases_and_nested_calls() {
 }
 
 #[test]
+fn parallel_charge_range_check_recovers_hidden_rounding_before_combining_entries() {
+    for (factors, expected) in [
+        ("a=0.5, b=2.0, k=1e-70", 6e-70),
+        ("a=1e-160, b=1e-160, k=1e250", 6e-70),
+    ] {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            &format!("parameter real {factors};"),
+            "I(p)<+ddt(k*(a*(b*V(q))))+ddt(2e-70*V(q))+ddt(3e-70*V(q));",
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.begin_analysis(1);
+        let bias = [0., 0.];
+        let model = device.try_small_signal_model(&bias).unwrap();
+        let mut c = 0.;
+        let mut y = 0.;
+        device
+            .try_stamp_reactive(&bias, |i, j, v| {
+                if (i, j) == (0, 1) {
+                    c += v
+                }
+            })
+            .unwrap();
+        model
+            .stamp(1e70 / TAU, |i, j, _, im| {
+                if (i, j) == (0, 1) {
+                    y += im
+                }
+            })
+            .unwrap();
+        assert!((c / expected - 1.).abs() < 5e-13, "{factors} C={c:e}");
+        assert!(
+            (y / (expected * 1e70) - 1.).abs() < 5e-13,
+            "{factors} Y={y:e}"
+        );
+    }
+}
+
+#[test]
 fn nested_transfers_keep_range_and_cancellation_to_the_final_entry() {
     for (expression, f, re, im) in [
         ("1e-200*ddt(1e200*ddt(V(a)))", 1e80, -TAU * TAU * 1e160, 0.),
