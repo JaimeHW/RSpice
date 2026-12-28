@@ -349,6 +349,39 @@ fn decoded_two_state_conversion_rejects_mismatched_widths_and_domains() {
 }
 
 #[test]
+fn real_casts_convert_after_sizing_the_operand_and_keep_wide_values() {
+    let mut h = fixture(
+        "logic [128:0] wide;
+         logic signed [7:0] s;
+         logic [7:0] u;
+         real a,b,c,d,e,f,g,r;
+         initial begin
+             a=real'(wide); b=real'(s); c=realtime'(u);
+             d=real'(8'hff+8'd1);
+             e=real'(3)/2; f=real'(3/2);
+             g=realtime'(4.25); r=real'(32'hffffffff);
+         end",
+    );
+    h.set("wide", &format!("1{}", "0".repeat(128)));
+    h.set("s", "11111011");
+    h.set("u", "10x1001z");
+    expect_finished(h.run());
+    for (name, value) in [
+        ("a", 2.0f64.powi(128)),
+        ("b", -5.0),
+        ("c", 146.0),
+        ("d", 0.0),
+        ("e", 1.5),
+        ("f", 1.0),
+        ("g", 4.25),
+        ("r", 4294967295.0),
+    ] {
+        assert_eq!(h.get_real(name), value, "{name}");
+    }
+    assert_eq!(h.get("u"), "10x1001z");
+}
+
+#[test]
 fn integral_casts_only_keep_known_ones_and_leave_the_source_intact() {
     let mut h = fixture(
         "logic [128:0] src, original;

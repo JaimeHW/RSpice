@@ -4836,9 +4836,30 @@ impl<'a> Parser<'a> {
     }
 
     /// Parse primary expression
+    fn parse_cast_operand(&mut self, start: Span) -> Result<(Box<Expression>, Span), ParseError> {
+        self.expect(TokenKind::CastQuote)?;
+        self.expect(TokenKind::LParen)?;
+        let operand = Box::new(self.parse_expression()?);
+        let end = self.expect(TokenKind::RParen)?.span;
+        Ok((operand, start.extend(end)))
+    }
+
     fn parse_primary(&mut self) -> Result<Expression, ParseError> {
         use IntegralCastTarget as Target;
         let start = self.current_span();
+        // A real cast converts the self-determined value of its operand.
+        // In particular, it does not narrow wide integers through $itor.
+        if self.peek_is(TokenKind::CastQuote)
+            && (self.check(TokenKind::Real) || self.digital_keyword_is("realtime"))
+        {
+            self.advance();
+            let (operand, span) = self.parse_cast_operand(start)?;
+            return Ok(Expression::Unary(UnaryExpr {
+                op: UnaryOp::ToReal,
+                operand,
+                span,
+            }));
+        }
         let qualifier = self
             .tokens
             .get(self.pos + 1)
@@ -4884,16 +4905,13 @@ impl<'a> Parser<'a> {
             }
             (Target::Width(Box::new(atom)), None)
         };
-        self.expect(TokenKind::CastQuote)?;
-        self.expect(TokenKind::LParen)?;
-        let operand = Box::new(self.parse_expression()?);
-        let end = self.expect(TokenKind::RParen)?.span;
+        let (operand, span) = self.parse_cast_operand(start)?;
         Ok(Expression::Digital(DigitalExpr::IntegralCast(
             IntegralCastExpr {
                 target,
                 signing,
                 operand,
-                span: start.extend(end),
+                span,
             },
         )))
     }

@@ -315,8 +315,14 @@ fn invalid_casts_fail_before_a_process_can_run() {
         "int signed unsigned'(1)",
         "byte'(1, 2)",
         "bit'()",
+        "real'()",
+        "realtime'(1, 2)",
+        "real signed'(1)",
+        "realtime unsigned'(1)",
+        "real'(arr)",
     ] {
-        let source = format!("module m; integer runtime_size, r; initial r={expr}; endmodule");
+        let source =
+            format!("module m; integer runtime_size, r; real arr[2]; initial r={expr}; endmodule");
         let compiler = VerilogACompiler::default();
         assert!(
             compiler
@@ -456,6 +462,22 @@ fn named_casts_resolve_before_size_casts_without_evaluating_a_type() {
             "100000000"
         ]
     );
+}
+
+#[test]
+fn real_casts_in_constants_apply_the_same_width_and_sign_as_live_values() {
+    let source = "module m;
+    localparam real U = real'(32'hffffffff);
+    localparam real S = real'(8'shff);
+    localparam real WRAP = real'(8'hff + 8'd1);
+    localparam real WIDE = realtime'(96'h10_0000_0001);
+    localparam real R = real'(3)/2;
+    localparam real TIE = real'(65'd9007199254740995);
+    logic [5:0] ok;
+    initial ok={U==4294967295.0,S==-1.0,WRAP==0.0,WIDE==68719476737.0,R==1.5,
+                TIE==9007199254740996.0};
+endmodule";
+    assert_eq!(execute(source, ["ok"]), ["111111"]);
 }
 
 #[test]
