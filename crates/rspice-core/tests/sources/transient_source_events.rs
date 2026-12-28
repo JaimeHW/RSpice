@@ -566,8 +566,12 @@ fn exp_train_schedules_budget_only_active_cycles() {
     let ordinary = clocks(-128. * width, "", stop).unwrap();
     assert_eq!(ordinary.len(), 9);
     assert_eq!(clocks(-3600., "", stop).unwrap(), ordinary);
-    let error = clocks(0., "", 1e10).unwrap_err();
-    assert!(error.to_string().contains("result_values"), "{error}");
+    // An explicit zero count repeats forever under QSPICE timing too.
+    assert_eq!(clocks(-3600., "0", stop).unwrap(), ordinary);
+    for count in ["", "0"] {
+        let error = clocks(0., count, 1e10).unwrap_err();
+        assert!(error.to_string().contains("result_values"), "{error}");
+    }
 
     // Although the nominal period spans the entire run, the short gap
     // before the next train can generate hundreds of billions of onsets.

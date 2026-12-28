@@ -559,26 +559,36 @@ impl ExpTrain {
         self.gap_after(row, column, gap)
     }
 
-    // Budget the partial interval containing the lower bound and the next
-    // full interval. No later interval can contain more short-gap clocks.
+    // Only the first and last nominal intervals may be partial. Count
+    // complete intervals between them without visiting rows or pulses.
     fn gap_cycles_between(&self, from: Value, stop: Value) -> Value {
         let Some(gap) = self.short_gap() else {
             return 0.0;
         };
         let grid = self.grid();
-        let (mut row, mut column) = grid.position(from, 0.0, false);
-        let mut cycles = 0.0_f64;
-        for _ in 0..2 {
-            if column >= grid.columns - 1 {
-                row = row.saturating_add(1);
-                column = 0;
-            }
-            if let Some(extra) = self.gap_after(row, column, gap) {
-                cycles = cycles.max(extra.complete_cycles(from, stop, self.first_edge()));
-            }
-            column += 1;
+        let (first_row, first_col) = grid.position(from, 0.0, false);
+        let (last_row, last_col) = grid.position(stop, 0.0, false);
+        let partial = |row, column| {
+            self.gap_after(row, column, gap).map_or(0.0, |extra| {
+                extra.complete_cycles(from, stop, self.first_edge()).floor()
+            })
+        };
+        if first_row == last_row && first_col == last_col {
+            return partial(first_row, first_col);
         }
-        cycles
+        let intervals = if first_row == last_row {
+            last_col.saturating_sub(first_col + 1) as Value
+        } else {
+            let per_row = grid.columns - 1;
+            let middle = last_row.saturating_sub(first_row + 1);
+            per_row.saturating_sub(first_col + 1) as Value
+                + middle as Value * per_row as Value
+                + last_col as Value
+        };
+        let per_interval = ((self.period - self.first_edge()) / gap - 1.0)
+            .max(0.0)
+            .floor();
+        partial(first_row, first_col) + intervals * per_interval + partial(last_row, last_col)
     }
 
     // Keep ordinary short tails on the direct path. Widely separated absolute
@@ -1290,6 +1300,10 @@ mod tests {
         let train = make(1.0, Some(2), Some(1.0 + gap));
         let reference = make(gap, None, None);
         assert_eq!(train.complete_cycles_between(0.0, 1.0), 1.0 / gap - 1.0);
+        let multiple = make(1.0, Some(4), Some(3.125));
+        // Four trains with three short intervals and seven extra starts each.
+        assert_eq!(multiple.complete_cycles_between(0.0, 12.5), 84.0);
+        assert_eq!(multiple.complete_cycles_between(0.375, 7.125), 46.0);
         let from = 0.75;
         let until = from + 2.0 * gap;
         let clocks = |tr: &ExpTrain| {
