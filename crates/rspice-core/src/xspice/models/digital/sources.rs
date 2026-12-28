@@ -645,17 +645,22 @@ pub(super) fn d_source_row_indices(
     (next.checked_sub(1), (next < rows.len()).then_some(next))
 }
 
-/// One early analog landing can cover several future stimulus changes.
-/// Include the value in force now and every newly reached future edge,
-/// stopping at the previously emitted row or the beginning of the file.
+/// The step may land early or cross several changes at once, especially
+/// just after a checkpoint. On a forward step every unseen change since
+/// the last accepted point is due. On startup and rewind only the value in
+/// force now and the future edges in the landing window are needed.
 pub(super) fn due_stimulus_edges(
-    now: Value,
+    ctx: &CmContext,
     emitted: i64,
     last: usize,
     at: impl Fn(usize) -> Value,
 ) -> std::ops::RangeInclusive<usize> {
+    let forward = emitted != D_SOURCE_NO_ROW && emitted < last as i64;
     let mut first = last;
-    while first > 0 && (first - 1) as i64 != emitted && at(first) > now {
+    while first > 0
+        && (first - 1) as i64 != emitted
+        && (at(first) > ctx.time || (forward && at(first - 1) > ctx.time_prev))
+    {
         first -= 1;
     }
     first..=last
@@ -677,7 +682,7 @@ pub(super) fn d_source_play_rows(
 
     if let Some(idx) = active_idx {
         if emitted_row != idx as i64 {
-            for edge in due_stimulus_edges(ctx.time, emitted_row, idx, |i| rows.rows[i].time) {
+            for edge in due_stimulus_edges(ctx, emitted_row, idx, |i| rows.rows[i].time) {
                 // A rollbackable probe must still see the trial row.
                 if edge as i64 != scheduled_row
                     || ctx.evaluation_phase() == EvaluationPhase::RollbackableProbe
@@ -2671,6 +2676,12 @@ mod tests {
         DigitalSource.init(&mut ctx).unwrap();
         assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), Some(0));
         assert_eq!(ctx.take_pending_events().len(), 2);
+        let mut late = ctx.clone();
+        late.time = 15.0;
+        assert_eq!(d_source_play_rows(&mut late, &rows, 1).unwrap(), None);
+        let events = late.take_pending_events();
+        let times: Vec<_> = events.iter().map(|event| late.time + event.delay).collect();
+        assert_eq!(times, [11.0, 12.0, 13.0, 14.0]);
         ctx.time = 10.0;
         assert_eq!(d_source_play_rows(&mut ctx, &rows, 1).unwrap(), Some(3));
         let events = ctx.take_pending_events();

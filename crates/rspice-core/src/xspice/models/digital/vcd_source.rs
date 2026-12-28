@@ -627,12 +627,17 @@ impl CodeModel for DigitalVcdSource {
                     }
                     Some(index) if driven != index as i64 => {
                         let at = |edge: usize| f64::from_bits(times[edge] as u64);
-                        for edge in super::sources::due_stimulus_edges(now, driven, index, at) {
+                        for edge in super::sources::due_stimulus_edges(ctx, driven, index, at) {
                             if edge as i64 == queued {
                                 continue;
                             }
-                            let delay = if at(edge) > now {
-                                delay_landing_on(now, at(edge)).unwrap_or(0.0)
+                            // The scheduler also accepts signed delays from
+                            // transitions crossed inside the current step.
+                            let crossed = driven != NOTHING
+                                && driven < index as i64
+                                && at(edge) > ctx.time_prev;
+                            let delay = if at(edge) > now || crossed {
+                                delay_landing_on(now, at(edge)).unwrap_or(at(edge) - now)
                             } else {
                                 0.0
                             };
@@ -887,6 +892,16 @@ mod tests {
         DigitalVcdSource.evaluate(&mut ctx).unwrap();
         assert_eq!(ctx.take_pending_events().len(), 2);
         assert_eq!(ctx.take_pending_real_events().len(), 1);
+        let mut late = ctx.clone();
+        late.time = 15.0;
+        DigitalVcdSource.evaluate(&mut late).unwrap();
+        let digital = late.take_pending_events();
+        let real = late.take_pending_real_events();
+        assert_eq!((digital.len(), real.len()), (4, 4));
+        for (index, delay) in [-4.0, -3.0, -2.0, -1.0].into_iter().enumerate() {
+            assert_eq!(digital[index].delay, delay);
+            assert_eq!(real[index].delay, delay);
+        }
         ctx.time = 10.0;
         DigitalVcdSource.evaluate(&mut ctx).unwrap();
         let digital = ctx.take_pending_events();

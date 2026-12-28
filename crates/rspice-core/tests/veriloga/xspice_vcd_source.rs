@@ -326,7 +326,13 @@ fn a_stop_inside_a_dense_burst_keeps_later_edges_for_resume() {
     let whole = engine.run_tran(&netlist, end, step).unwrap();
     let expected = events(&whole, "clk");
     assert_eq!(expected.len(), 6);
-    for stop in [start - 3e-15, start, start + 6e-15] {
+    // With a wider step the first resumed point also crosses several edges.
+    for (stop, step) in [
+        (start - 3e-15, step),
+        (start, step),
+        (start + 6e-15, step),
+        (start, 1e-3),
+    ] {
         let (prior, checkpoint) = engine
             .run_tran_checkpointed_with_abort(&netlist, stop, step, &rspice_core::NoAbort)
             .unwrap();
