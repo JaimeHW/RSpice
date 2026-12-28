@@ -15,6 +15,8 @@ pub struct HostCheckpointLimits {
     pub scheduler: SchedulerCheckpointLimits,
     pub digital: DigitalCheckpointLimits,
     pub max_processes: usize,
+    /// Total deferred assignments, pending drive edges, charge decay
+    /// bits and SDF requests, including updates sharing one wakeup.
     pub max_updates: usize,
 }
 impl Default for HostCheckpointLimits {
@@ -382,13 +384,24 @@ impl DigitalHost {
         }
         check_size(
             self.slots.len(),
-            self.delayed_updates.values().map(Vec::len).chain([
-                self.event_updates.len(),
-                self.expression_updates.len(),
-                self.annotations
-                    .as_ref()
-                    .map_or(0, |state| state.requests.len()),
-            ]),
+            self.delayed_updates
+                .values()
+                .map(Vec::len)
+                .chain(
+                    self.pending
+                        .iter()
+                        .flat_map(delays::PendingDrives::update_counts),
+                )
+                .chain([
+                    self.event_updates.len(),
+                    self.expression_updates.len(),
+                    self.charge
+                        .as_ref()
+                        .map_or(0, charge::ChargeTimers::decay_count),
+                    self.annotations
+                        .as_ref()
+                        .map_or(0, |state| state.requests.len()),
+                ]),
             limits,
         )?;
         let scheduler = self
@@ -560,6 +573,33 @@ impl DigitalHost {
             (None, false) => &[],
             _ => return Err("host SDF section or version differs".into()),
         };
+        check_size(
+            if image.version == 1 {
+                image.slots.len()
+            } else {
+                image.threads.len()
+            },
+            image
+                .delayed
+                .iter()
+                .map(|(_, updates)| updates.len())
+                .chain(
+                    image
+                        .strength
+                        .iter()
+                        .flat_map(|section| section.decays.iter().map(|(_, bits)| bits.len())),
+                )
+                .chain([
+                    image.events.len(),
+                    image.expressions.len(),
+                    image
+                        .pending_drives
+                        .as_ref()
+                        .map_or(0, |section| section.updates.len()),
+                    annotations.len(),
+                ]),
+            limits,
+        )?;
         let threads: Vec<ThreadImage> = match image.version {
             1 => {
                 if !image.threads.is_empty() || image.effects.is_some() {
@@ -580,19 +620,6 @@ impl DigitalHost {
                 image.threads.clone()
             }
         };
-        check_size(
-            threads.len(),
-            image
-                .delayed
-                .iter()
-                .map(|(_, updates)| updates.len())
-                .chain([
-                    image.events.len(),
-                    image.expressions.len(),
-                    annotations.len(),
-                ]),
-            limits,
-        )?;
         let processes = self.plan.processes.len();
         if threads.len() < processes {
             return Err("host process dimensions differ".into());
@@ -1676,6 +1703,49 @@ endmodule
         assert_eq!(image(&restored), image(&original));
     }
 
+    #[test]
+    fn checkpoint_limit_counts_individual_updates_across_shared_wakeups() {
+        let mut original = host(
+            "`timescale 1ns/1ns
+             module del;
+               reg d, en, q;
+               trireg #(0,0,5) a, b;
+               bufif1 (a, d, en), (b, d, en);
+               wire y;
+               wire #6 z;
+               assign #6 y = d;
+               assign z = d;
+               initial begin d = 1; en = 1; q <= #6 d; #1 en = 0; end
+             endmodule",
+        );
+        original.start().unwrap();
+        original.advance_to(2).unwrap();
+        // At tick six, two decays, two drive edges and one NBA are due.
+        let exact = HostCheckpointLimits {
+            max_updates: 5,
+            ..Default::default()
+        };
+        let short = HostCheckpointLimits {
+            max_updates: 4,
+            ..exact
+        };
+        let saved = transport(&original.checkpoint(exact).unwrap());
+        assert!(original.checkpoint(short).is_err());
+        assert!(original.restored_checkpoint(&saved, short).is_err());
+        let mut restored = original.restored_checkpoint(&saved, exact).unwrap();
+        assert_eq!(image(&restored), saved);
+        restored.advance_to(6).unwrap();
+        let values = ["a", "b", "y", "z", "q"]
+            .map(|name| restored.read(signal(&restored, name)).unwrap().spelling());
+        assert_eq!(values, ["x", "x", "1", "1", "1"]);
+        restored
+            .checkpoint(HostCheckpointLimits {
+                max_updates: 0,
+                ..exact
+            })
+            .unwrap();
+    }
+
     /// IEEE 1364-2005 section 7.14.2: an image taken while two `trireg`s
     /// decay carries their decays in its `strength` section, and the restored
     /// host decays each at the tick the original does. An image whose
@@ -2201,6 +2271,12 @@ endmodule"#;
             .map(|update| update["due"].as_u64().unwrap())
             .collect();
         assert_eq!(dues, [19, 21]);
+        let one = HostCheckpointLimits {
+            max_updates: 1,
+            ..Default::default()
+        };
+        assert!(original.checkpoint(one).is_err());
+        assert!(original.restored_checkpoint(&saved, one).is_err());
         let mut restored = host(PULSE);
         restored
             .restore_checkpoint(&saved, HostCheckpointLimits::default())

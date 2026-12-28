@@ -45,6 +45,10 @@ impl ChargeTimers {
         self.due.first_key_value().map(|(tick, _)| *tick)
     }
 
+    pub(super) fn decay_count(&self) -> usize {
+        self.bits.len()
+    }
+
     fn insert(&mut self, due: u64, bit: (DigitalSignalId, u32)) {
         self.cancel(bit);
         self.due.entry(due).or_default().insert(bit);

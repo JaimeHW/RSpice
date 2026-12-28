@@ -100,6 +100,12 @@ impl PendingDrives {
         self.due.first_key_value().map(|(tick, _)| *tick)
     }
 
+    /// Each owner has at most one update per tick. A path may have
+    /// several pending edges, all sharing one scheduler wakeup.
+    pub(super) fn update_counts(&self) -> impl Iterator<Item = usize> + '_ {
+        self.due.values().map(BTreeSet::len)
+    }
+
     /// The owner's last pending update.
     fn last(&self, owner: PendingOwner) -> Option<&(u64, FourStateValue)> {
         self.slots.get(&owner).and_then(|queue| queue.last())
