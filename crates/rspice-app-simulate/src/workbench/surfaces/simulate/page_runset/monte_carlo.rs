@@ -20,7 +20,8 @@ use rspice_simulation_contract::run_set::{
 use rspice_vocabulary::quantity::StatedUnit;
 
 use rspice_ui_kit::panels::{
-    panel_body, property_row_control, property_row_number_input, section_header,
+    panel_body, property_row_control, property_row_control_columns, property_row_number_input,
+    section_header,
 };
 
 use crate::ui::widgets::table::{
@@ -33,6 +34,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::framework::feature::Cx;
 use crate::workbench::simulate::{SimulateFeature, record_plan_refusal};
 
+use super::super::page_kit::{Tone, note_line};
 use super::super::{page_kit, page_variables};
 use super::commit_one;
 use super::optimization::{fitted_columns, muted_runs};
@@ -353,6 +355,21 @@ fn sampling(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     }
     if let Some(on) = switch_row(ui, "Retain trials for resume", setup.retain_trials) {
         edit(cx, MonteCarloEdit::SetRetainTrials(on));
+    }
+    if setup.retain_trials && setup.method != SamplingMethod::Random {
+        let sentence = format!(
+            "{} sampling spreads the trials over their number, so a run of another number of \
+             trials draws and solves every trial again.",
+            setup.method.label()
+        );
+        // Under the switch it is about, in the value column.
+        let row = ui.available_rect_before_wrap();
+        let (_, column) = property_row_control_columns(ui, row.width());
+        let under = row.with_min_x(row.left() + column);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(under), |ui| {
+            note_line(ui, &sentence, Tone::Dim)
+        });
+        ui.add_space(crate::ui::tokens::FORM_ROW_GAP);
     }
     if setup.retain_trials
         && property_row_control(ui, "Kept trials", |ui| {
