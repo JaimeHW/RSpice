@@ -108,28 +108,39 @@ fn resistor_sensitivity_uses_the_active_ac_field() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn resistor_sensitivity_counts_parallel_copies_of_the_series_resistor() {
-    // The series side is (1000 + 500) / 3 ohms.
-    let deck =
-        Netlist::parse("Copies\nV1 a 0 1 AC 1\nR1 a out 1k Rser=500 M=3\nR2 out 0 500\n.end")
-            .unwrap();
+fn resistor_sensitivity_counts_copies_of_the_whole_device() {
     let engine = Engine::default();
-    let output = AcSensitivityOutput::Voltage {
-        positive: engine
-            .build_circuit(&deck)
-            .unwrap()
-            .get_node_by_name("out")
-            .unwrap(),
-        negative: None,
-    };
-    let fields = ["R1_M".into(), "RR1#SER".into()];
-    let dc = engine
-        .run_sensitivity_dc_complete_with_abort(&deck, output.clone(), &fields, &NoAbort)
+    // Vout = Rload / (Rload + (Rser + R1 || Rpar) / M).
+    let child = "X1 a out cell M=2\n.subckt cell a b\nR1 a b 1k M=3 Rser=500 Rpar=2k\n.ends";
+    for (device, load, field, expected) in [
+        ("R1 a out 1k Rser=500 M=3", "500", "R1_M", 1. / 12.),
+        ("R1 a out 1k Rser=500 M=3", "500", "RR1#SER", -1. / 6000.),
+        ("R1 a out 1k Rser=500 M=-3", "1k", "R1_M", 2. / 3.),
+        ("R1 a out 1m Rser=0.5m M=3", "1e12", "R1_M", 1. / 6e15),
+        (child, "500", "X1.R1_M", 0.0336),
+        (child, "500", "X1.RR1#SER", -1.728e-4),
+        (child, "500", "X1.RR1#PAR", -1.92e-5),
+        (child, "500", "X1.RR1#SER_M", 0.),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Copies\nV1 a 0 1 AC 1\n{device}\nR2 out 0 {load}\n.end"
+        ))
         .unwrap();
-    let ac = engine
-        .run_sensitivity_ac_complete(&deck, output, &[1e3], &fields)
-        .unwrap();
-    for (field, expected) in [("R1_M", 1. / 12.), ("RR1#SER", -1. / 6000.)] {
+        let output = AcSensitivityOutput::Voltage {
+            positive: engine
+                .build_circuit(&deck)
+                .unwrap()
+                .get_node_by_name("out")
+                .unwrap(),
+            negative: None,
+        };
+        let fields = [field.into()];
+        let dc = engine
+            .run_sensitivity_dc_complete_with_abort(&deck, output.clone(), &fields, &NoAbort)
+            .unwrap();
+        let ac = engine
+            .run_sensitivity_ac_complete(&deck, output, &[1e3], &fields)
+            .unwrap();
         close(dc.get(field).unwrap().absolute.into(), expected.into());
         close(ac.get(field).unwrap().absolute[0], expected.into());
     }

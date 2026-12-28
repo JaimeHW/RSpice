@@ -5,7 +5,7 @@
 use super::*;
 use crate::expr::Derivative;
 use crate::netlist::expr::ComplexDirection;
-use crate::netlist::{Element, ElementParameterDirection};
+use crate::netlist::{Element, ElementParameterDirection, ElementProvenance};
 
 /// One qualified linear response: the output phasors at every requested
 /// frequency, and their derivative with respect to the swept parameter.
@@ -19,7 +19,12 @@ pub(super) struct LinearBatch {
 
 enum Direction<'a> {
     Parameter(&'a crate::netlist::ParameterDirectionCapture, &'a str),
-    Device(&'a Element, &'a str, ElementParameterDirection),
+    Device {
+        element: &'a Element,
+        name: &'a str,
+        direction: ElementParameterDirection,
+        copies: Option<(&'a [Element], Value)>,
+    },
 }
 
 /// A literal resistor whose complete stamp is R * SCALE / M. Keep model,
@@ -89,6 +94,93 @@ impl LiteralResistor {
             direction,
         })
     }
+}
+
+// The parser emits up to four passive helpers (Lser, Rser, Rpar, Cpar)
+// immediately before their owner. Require the explicit provenance too.
+// A manually reordered deck keeps the general construction replay.
+const MAX_HELPERS: usize = 4;
+
+fn generated_for(element: &Element, name: &str) -> bool {
+    matches!(&element.provenance, ElementProvenance::GeneratedPassiveHelper { owner, .. }
+        if owner.eq_ignore_ascii_case(name))
+}
+
+fn helper_owner(elements: &[Element], index: usize) -> Option<&Element> {
+    let ElementProvenance::GeneratedPassiveHelper { owner, .. } = &elements[index].provenance
+    else {
+        return None;
+    };
+    let parent = elements[index + 1..]
+        .iter()
+        .take(MAX_HELPERS)
+        .find(|candidate| !generated_for(candidate, owner))?;
+    (parent.name.eq_ignore_ascii_case(owner)
+        && !matches!(
+            parent.provenance,
+            ElementProvenance::GeneratedPassiveHelper { .. }
+        ))
+    .then_some(parent)
+}
+
+fn resistor_multiplier(element: &Element) -> Option<Value> {
+    let ElementKind::Resistor {
+        instance_params, ..
+    } = &element.kind
+    else {
+        return None;
+    };
+    LiteralResistor::fields(instance_params)?.multiplier
+}
+
+/// The builder copies the final owner M to each parasitic, overwriting
+/// any flat helper M inherited from an X line. None denotes the owner's
+/// M direction, Some the helper's own field.
+fn copied_direction(
+    element: &Element,
+    multiplier: Value,
+    field: Option<&str>,
+) -> Option<ElementParameterDirection> {
+    let (raw, capacitive, params) = match &element.kind {
+        ElementKind::Resistor {
+            value,
+            instance_params,
+            ..
+        }
+        | ElementKind::Inductor {
+            value,
+            instance_params,
+            ..
+        } => (*value, false, instance_params),
+        ElementKind::Capacitor {
+            value,
+            instance_params,
+            ..
+        } => (*value, true, instance_params),
+        _ => return None,
+    };
+    if params
+        .iter()
+        .any(|(key, _)| !key.eq_ignore_ascii_case("M") && !key.eq_ignore_ascii_case("MULT"))
+    {
+        return None;
+    }
+    let value = if capacitive {
+        raw * multiplier
+    } else {
+        raw / multiplier
+    };
+    if !value.is_finite() || (raw != 0. && value == 0.) {
+        return None;
+    }
+    let direction = match field {
+        None if capacitive => Derivative::from(raw),
+        None => -Derivative::from(value) / multiplier,
+        Some("M" | "MULT") => Derivative::from(0.),
+        Some(_) if capacitive => Derivative::from(multiplier),
+        Some(_) => Derivative::from(1.) / multiplier,
+    };
+    Some(ElementParameterDirection::Passive { value, direction })
 }
 
 fn weighted(forcing: ComplexDirection, weight: Complex64) -> ComplexDirection {
@@ -645,25 +737,50 @@ impl Engine {
             .filter_map(|(row, target)| {
                 let index = Self::linear_device_index(target)?;
                 let element = &netlist.elements[index];
-                let direction = match &element.kind {
-                    ElementKind::Resistor {
-                        value,
-                        instance_params,
-                        ..
-                    } => LiteralResistor::fields(instance_params)?.direction(
-                        netlist,
-                        *value,
-                        frequencies.is_some(),
-                        &target.parameter,
-                    )?,
-                    _ => ElementParameterDirection::Passive {
-                        value: target.nominal_value,
-                        direction: Derivative::from(1.),
-                    },
+                let mut copies = None;
+                let direction = if let Some(m) =
+                    helper_owner(&netlist.elements, index).and_then(resistor_multiplier)
+                {
+                    copied_direction(element, m, Some(&target.parameter))?
+                } else {
+                    if matches!(target.parameter.as_str(), "M" | "MULT") {
+                        let before = &netlist.elements[..index];
+                        let count = before
+                            .iter()
+                            .rev()
+                            .take(MAX_HELPERS)
+                            .take_while(|helper| generated_for(helper, &element.name))
+                            .count();
+                        if count != 0 {
+                            copies =
+                                Some((&before[index - count..], resistor_multiplier(element)?));
+                        }
+                    }
+                    match &element.kind {
+                        ElementKind::Resistor {
+                            value,
+                            instance_params,
+                            ..
+                        } => LiteralResistor::fields(instance_params)?.direction(
+                            netlist,
+                            *value,
+                            frequencies.is_some(),
+                            &target.parameter,
+                        )?,
+                        _ => ElementParameterDirection::Passive {
+                            value: target.nominal_value,
+                            direction: Derivative::from(1.),
+                        },
+                    }
                 };
                 Some((
                     row,
-                    Direction::Device(element, &target.vector_name, direction),
+                    Direction::Device {
+                        element,
+                        name: &target.vector_name,
+                        direction,
+                        copies,
+                    },
                 ))
             })
             .collect::<Vec<_>>();
@@ -726,25 +843,20 @@ impl Engine {
         {
             return false;
         }
-        // Builder copies the final owner M to its generated parasitics.
-        // The flat fields alone then describe neither d/dM nor the helper's
-        // own direction. Keep unmultiplied helper decks on the linear path.
-        let mut copies = false;
-        let mut helpers = false;
-        netlist.elements.iter().all(|element| {
-            helpers |= matches!(
-                element.provenance,
-                crate::netlist::ElementProvenance::GeneratedPassiveHelper { .. }
-            );
-            if let ElementKind::Resistor {
-                instance_params, ..
-            } = &element.kind
-            {
-                copies |= instance_params.iter().any(|(key, _)| {
-                    key.eq_ignore_ascii_case("M") || key.eq_ignore_ascii_case("MULT")
-                });
+        netlist.elements.iter().enumerate().all(|(index, element)| {
+            if !linear_element(&element.kind, ac, false) {
+                return false;
             }
-            !(copies && helpers) && linear_element(&element.kind, ac, false)
+            if !matches!(
+                element.provenance,
+                ElementProvenance::GeneratedPassiveHelper { .. }
+            ) {
+                return true;
+            }
+            helper_owner(&netlist.elements, index).is_some_and(|parent| {
+                resistor_multiplier(parent)
+                    .is_none_or(|m| copied_direction(element, m, None).is_some())
+            })
         })
     }
 
@@ -874,21 +986,36 @@ impl Engine {
                         }
                         *name
                     }
-                    Direction::Device(element, name, direction) => {
+                    Direction::Device {
+                        element,
+                        name,
+                        direction,
+                        copies,
+                    } => {
                         // One primitive touches at most two rows. Contract
                         // those terms as they are emitted, without allocating
                         // or scanning a separate matrix-sized forcing vector.
-                        add_element_direction(
-                            |row, forcing| {
-                                derivative = derivative + weighted(forcing, adjoint[row])
-                            },
-                            &prepared.circuit,
-                            &meters,
-                            element,
-                            *direction,
-                            &solution,
-                            frequencies.map(|_| frequency),
-                        )?;
+                        let mut contribute = |element: &Element, direction| {
+                            add_element_direction(
+                                |row, forcing| {
+                                    derivative = derivative + weighted(forcing, adjoint[row])
+                                },
+                                &prepared.circuit,
+                                &meters,
+                                element,
+                                direction,
+                                &solution,
+                                frequencies.map(|_| frequency),
+                            )
+                        };
+                        contribute(element, *direction)?;
+                        if let Some((helpers, multiplier)) = copies {
+                            for helper in *helpers {
+                                let direction = copied_direction(helper, *multiplier, None)
+                                    .expect("validated helper and owner multiplier");
+                                contribute(helper, direction)?;
+                            }
+                        }
                         *name
                     }
                 };
