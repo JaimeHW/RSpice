@@ -681,6 +681,40 @@ mod tests {
     }
 
     #[test]
+    fn d_fdiv_counts_and_wraps_at_the_integer_limit() {
+        let model = DigitalFrequencyDivider;
+        // The largest exactly representable count below 2^63, and a
+        // finite parameter rounded and saturated to i64::MAX.
+        for factor in [(i64::MAX as f64).next_down(), 1e20] {
+            for high_cycles in [1.0, 1e20] {
+                let mut ctx = CmContext::new();
+                ctx.set_param("div_factor", factor);
+                ctx.set_param("high_cycles", high_cycles);
+                ctx.set_input_digital("freq_in", DigitalValue::zero());
+                model.init(&mut ctx).unwrap();
+                model.evaluate(&mut ctx).unwrap();
+                let limit = factor as i64;
+                for (before, count, output) in [
+                    (0, 1, 1),
+                    (1, 2, i64::from(high_cycles > 1.0)),
+                    (limit - 1, limit, i64::from(high_cycles > 1.0)),
+                    (limit, 1, 1),
+                ] {
+                    ctx.time += 1.0;
+                    ctx.set_input_digital("freq_in", DigitalValue::zero());
+                    model.evaluate(&mut ctx).unwrap();
+                    ctx.set_int_state(FDIV_COUNT, before);
+                    ctx.time += 1.0;
+                    ctx.set_input_digital("freq_in", DigitalValue::one());
+                    model.evaluate(&mut ctx).unwrap();
+                    assert_eq!(ctx.int_state(FDIV_COUNT), count);
+                    assert_eq!(ctx.int_state(FDIV_OUTPUT), output);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn latch_metadata_matches_ngspice46_interfaces() {
         assert_scalar_digital_ports(
             &DLatch,
@@ -1082,12 +1116,18 @@ impl CodeModel for DigitalFrequencyDivider {
         let mut delay = None;
 
         if input != previous_input && input == 1 {
-            count += 1;
-            if count == div_factor + 1 || count == 1 {
-                count = 1;
+            // Either limit can be i64::MAX. Compare before incrementing
+            // so neither the count nor an end-of-cycle sentinel overflows.
+            let previous = count;
+            count = if previous >= div_factor {
+                1
+            } else {
+                previous + 1
+            };
+            if count == 1 {
                 next_output = 1;
                 delay = Some(official_sequential_delay(ctx, "rise_delay")?);
-            } else if count == high_cycles + 1 {
+            } else if previous == high_cycles {
                 next_output = 0;
                 delay = Some(official_sequential_delay(ctx, "fall_delay")?);
             }
