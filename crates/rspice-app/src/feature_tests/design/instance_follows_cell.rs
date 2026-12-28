@@ -813,6 +813,7 @@ fn a_compiled_bus_and_its_placed_symbols_survive_reload_and_guard_port_removal()
         schematic.add_net_label(pin(&before[1], name).1, name.to_owned());
     }
     user.settle();
+    crate::feature_tests::desktop_review::capture(&mut user.app, "vector-link");
     let cards = |user: &User| ["X1", "X2"].map(|name| deck_line(user, name).expect("export"));
     let deck = cards(&user);
     for line in &deck {
