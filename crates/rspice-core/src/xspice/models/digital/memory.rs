@@ -755,6 +755,8 @@ fn d_ram_intel_hex_bytes(
             .map(|start| {
                 digits
                     .get(start..start + 2)
+                    // Unsigned integer parsing also accepts a leading '+'.
+                    .filter(|pair| !pair.starts_with('+'))
                     .and_then(|pair| u8::from_str_radix(pair, 16).ok())
             })
             .collect::<Option<Vec<u8>>>()
@@ -1646,6 +1648,12 @@ mod tests {
             Err("line 1: sets byte 4 of a memory of 4 bytes".to_string())
         );
         assert_eq!(d_ram_intel_hex_bytes(":00000100FF\n", 4, 0), Ok(vec![]));
+        for record in [":+1000000A55A", ":01000000+AF5"] {
+            assert_eq!(
+                d_ram_intel_hex_bytes(record, 1, 8),
+                Err("line 1: a record is pairs of hexadecimal digits".to_string())
+            );
+        }
     }
 
     #[test]
