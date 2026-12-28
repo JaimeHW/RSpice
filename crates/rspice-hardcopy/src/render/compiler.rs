@@ -413,10 +413,7 @@ impl<'a> SemanticSceneCompiler<'a> {
         let bus_stroke = self.mapped_stroke(
             PrintObjectKind::Layer,
             "layer:schematic-buses",
-            print_stroke(
-                schematic_marks::WIRE_INK,
-                drawing_metrics::BUS_STRAND_WIDTH_WORLD,
-            )?,
+            print_stroke(schematic_marks::WIRE_INK, drawing_metrics::BUS_WIDTH_WORLD)?,
         );
         let tap_stroke = self.mapped_stroke(
             PrintObjectKind::Layer,
@@ -453,8 +450,14 @@ impl<'a> SemanticSceneCompiler<'a> {
                 });
             }
         }
-        for bus in &schematic.buses {
-            self.schematic_bus(bus, bus_stroke)?;
+        if !schematic.buses.is_empty() {
+            let mut ends = rspice_design::schematic::bus_route::BusPinEnds::default();
+            for part in &schematic.components {
+                ends.include(&part.component, part.resolved_symbol.as_ref());
+            }
+            for bus in &schematic.buses {
+                self.schematic_bus(bus, bus_stroke, component_stroke.width, &ends)?;
+            }
         }
         for tap in &schematic.bus_taps {
             self.schematic_bus_tap(tap, tap_stroke)?;

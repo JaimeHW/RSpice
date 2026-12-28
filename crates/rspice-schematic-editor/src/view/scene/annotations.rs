@@ -16,10 +16,9 @@ use super::super::{
 };
 use egui::{Painter, Pos2, Rect, Vec2};
 use rspice_design::schematic::{
-    bus_route::BUS_STRAND_OFFSET_WORLD,
     component::Component,
     design_note::{DesignNote, DesignNoteKind},
-    drawing_metrics::{BUS_STRAND_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, WIRE_WIDTH_WORLD},
+    drawing_metrics::{BUS_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, WIRE_WIDTH_WORLD},
     label_layout::{self, LayoutRect},
     net_label::NetLabel,
     probe::SchematicProbe,
@@ -88,9 +87,9 @@ const WIDE_REACH_HEIGHTS: f32 = 6.0;
 /// net label's box reaches down to the wire a leader ends on.
 pub(super) const LEADER_TEXT_INSET_WU: f32 = 1.0;
 /// How far a wire and a bus reach either side of their centrelines, in
-/// world units: a bus draws a strand either side of its centreline.
+/// world units.
 const WIRE_REACH_WU: f32 = WIRE_WIDTH_WORLD * 0.5;
-const BUS_REACH_WU: f32 = BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD * 0.5;
+const BUS_REACH_WU: f32 = BUS_WIDTH_WORLD * 0.5;
 /// How far a probe's dot and stem reach either side of the stem, in world
 /// units: the dot's radius.
 const PROBE_DOT_REACH_WU: f32 = 2.5;

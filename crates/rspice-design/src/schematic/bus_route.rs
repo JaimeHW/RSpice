@@ -6,14 +6,13 @@
 //! remains defined only by the durable `bus_point` and `connection_point`
 //! endpoints.
 //!
-//! A bus draws as three parallel strands; the drawings that set them as
-//! paths (the SVG and the page) offset its centreline here.
+//! A bus has one wide path with a short taper where a pin meets its end.
 
-use super::bus::{BusTap, BusTapOrientation};
+use super::bus::{Bus, BusTap, BusTapOrientation, declared_vector};
+use super::component::Component;
+use super::component_type::ComponentType;
+use crate::symbol::SymbolDocument;
 use rspice_design_model::Point;
-
-/// Centre-to-centre spacing of a bus's strands, in world units.
-pub const BUS_STRAND_OFFSET_WORLD: f32 = 4.0;
 
 const TAP_LEAD: i32 = 10;
 const BREAKOUT_OFFSET: i32 = 4;
@@ -112,48 +111,119 @@ fn push_unique(points: &mut Vec<Point>, point: Point) {
     }
 }
 
-/// A polyline moved `offset` along its left normal, each inner vertex on
-/// the miter of its two segments (the miter capped at four times the
-/// offset), so a bus's outer strands stay parallel through its corners.
-pub fn offset_polyline(points: &[(f64, f64)], offset: f64) -> Vec<(f64, f64)> {
-    if points.len() < 2 || offset == 0.0 {
-        return points.to_vec();
-    }
-    let normal = |start: (f64, f64), end: (f64, f64)| {
-        let (dx, dy) = (end.0 - start.0, end.1 - start.1);
-        let length = (dx * dx + dy * dy).sqrt().max(f64::EPSILON);
-        (-dy / length, dx / length)
-    };
-    points
-        .iter()
-        .enumerate()
-        .map(|(index, &point)| {
-            let vector = if index == 0 {
-                normal(points[0], points[1])
-            } else if index + 1 == points.len() {
-                normal(points[index - 1], points[index])
-            } else {
-                let previous = normal(points[index - 1], points[index]);
-                let next = normal(points[index], points[index + 1]);
-                let sum = (previous.0 + next.0, previous.1 + next.1);
-                let length = (sum.0 * sum.0 + sum.1 * sum.1).sqrt();
-                if length <= f64::EPSILON {
-                    next
+/// The vector pins visible on one sheet, indexed once for all its buses.
+/// A bend or a join between segments keeps the full stroke width.
+#[derive(Debug, Default)]
+pub struct BusPinEnds {
+    instances: crate::fast_hash::FastSet<(Point, usize)>,
+    ports: crate::fast_hash::FastMap<Point, super::bus::BusDeclaration>,
+}
+
+impl BusPinEnds {
+    pub fn include(&mut self, part: &Component, symbol: Option<&SymbolDocument>) {
+        if part.kind == ComponentType::Port {
+            if let Some(port) = part.port_spec()
+                && let Some(vector) = declared_vector(&port.name)
+                && let Some((_, point)) = part.terminal_positions().first()
+            {
+                self.ports.insert(*point, vector);
+            }
+            return;
+        }
+        if part.kind != ComponentType::CellInstance {
+            return;
+        }
+        let order = part
+            .library_cell
+            .as_ref()
+            .map_or(&[][..], |binding| binding.terminal_order.as_slice());
+        let symbol = part
+            .source_symbol()
+            .map(|symbol| symbol.document())
+            .or(symbol);
+        if let Some(symbol) = symbol {
+            for (index, pin) in symbol.pins.iter().enumerate() {
+                let Some(at) = pin.position else { continue };
+                let name = if order.len() == symbol.pins.len() {
+                    &order[index]
                 } else {
-                    let miter = (sum.0 / length, sum.1 / length);
-                    let denominator = (miter.0 * next.0 + miter.1 * next.1).abs().max(0.25);
-                    (miter.0 / denominator, miter.1 / denominator)
+                    &pin.name
+                };
+                if name.contains(':')
+                    && let Some(vector) = declared_vector(name)
+                {
+                    let point = part.pos + part.transform_point(at - symbol.origin);
+                    self.instances.insert((point, vector.width()));
                 }
-            };
-            (point.0 + vector.0 * offset, point.1 + vector.1 * offset)
+            }
+        } else if order.iter().any(|name| name.contains(':')) {
+            for (name, (_, point)) in order.iter().zip(part.terminal_positions()) {
+                if let Some(vector) = declared_vector(name) {
+                    self.instances.insert((point, vector.width()));
+                }
+            }
+        }
+    }
+
+    pub fn meets(&self, bus: &Bus, point: Point) -> bool {
+        bus.declaration.as_ref().is_some_and(|declaration| {
+            self.instances.contains(&(point, declaration.width()))
+                || self.ports.get(&point) == Some(declaration)
         })
-        .collect()
+    }
+}
+
+/// Coordinates are in the caller's units (screen points or micrometres).
+/// Keep the heel on the first straight run and leave a full-width span
+/// between two tapers, even on a very short connection.
+pub struct BusTaper {
+    pub heel: (f64, f64),
+    pub corners: [(f64, f64); 4],
+}
+
+pub fn pin_taper(
+    tip: (f64, f64),
+    next: (f64, f64),
+    width: f64,
+    pin_width: f64,
+    units_per_world: f64,
+) -> Option<BusTaper> {
+    let (dx, dy) = (next.0 - tip.0, next.1 - tip.1);
+    let length = dx.hypot(dy);
+    if length <= f64::EPSILON || width <= pin_width || units_per_world <= 0.0 {
+        return None;
+    }
+    let reach = (10.0 * units_per_world).min(length * 0.4);
+    let (x, y) = (dx / length, dy / length);
+    let heel = (tip.0 + x * reach, tip.1 + y * reach);
+    let edge = |at: (f64, f64), span: f64| (at.0 - y * span / 2.0, at.1 + x * span / 2.0);
+    Some(BusTaper {
+        heel,
+        corners: [
+            edge(tip, -pin_width),
+            edge(heel, -width),
+            edge(heel, width),
+            edge(tip, pin_width),
+        ],
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schematic::bus::{Bus, BusDeclaration, BusSlice};
+
+    #[test]
+    fn bus_tapers_match_both_weights_and_leave_room_for_bends() {
+        for next in [(5.0, 0.0), (0.0, -5.0), (-3.0, 4.0)] {
+            let taper = pin_taper((0.0, 0.0), next, 3.5, 1.0, 1.0).unwrap();
+            let [a, b, c, d] = taper.corners;
+            assert!(((a.0 - d.0).hypot(a.1 - d.1) - 1.0).abs() < 1e-9);
+            assert!(((b.0 - c.0).hypot(b.1 - c.1) - 3.5).abs() < 1e-9);
+            assert!((taper.heel.0.hypot(taper.heel.1) - 2.0).abs() < 1e-9);
+        }
+        assert!(pin_taper((0.0, 0.0), (0.0, 0.0), 3.5, 1.0, 1.0).is_none());
+    }
 
     fn tap(orientation: BusTapOrientation, connection: Point) -> BusTap {
         let bus = Bus::segment(

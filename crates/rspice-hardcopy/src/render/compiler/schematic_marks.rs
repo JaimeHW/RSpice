@@ -1,6 +1,6 @@
 //! Drawing a printed schematic's connectivity the way the canvas draws it.
 //!
-//! A bus is three strands with its declaration beside it, and a tap takes
+//! A bus is one bold line with its declaration beside it, and a tap takes
 //! the canvas's angled breakout with its bit slice at its end, so nets a bus
 //! joins read as joined on paper. A net label carries its attachment mark,
 //! an off-sheet connector its direction tab, and a port its direction
@@ -34,15 +34,16 @@ pub(super) fn width_um(world: f32) -> Length {
 }
 
 impl SemanticSceneCompiler<'_> {
-    /// A bus's three strands, 4 wu apart and mitred through its corners,
-    /// and its declaration beside its last point.
+    /// A single bus path with pin tapers in the mapped conductor ink.
     pub(super) fn schematic_bus(
         &mut self,
         bus: &Bus,
-        strand: StrokeStyle,
+        stroke: StrokeStyle,
+        pin_width: Length,
+        ends: &bus_route::BusPinEnds,
     ) -> Result<(), HardcopyRenderError> {
         if bus.points.len() >= 2 {
-            let centreline = bus
+            let mut centreline = bus
                 .points
                 .iter()
                 .map(|point| {
@@ -52,19 +53,52 @@ impl SemanticSceneCompiler<'_> {
                     )
                 })
                 .collect::<Vec<_>>();
-            let offset = f64::from(bus_route::BUS_STRAND_OFFSET_WORLD) * SCHEMATIC_UNIT_UM as f64;
-            for offset in [-offset, 0.0, offset] {
-                let points = bus_route::offset_polyline(&centreline, offset)
-                    .into_iter()
-                    .map(|(x, y)| self.signed_micrometre_point(x.round() as i64, y.round() as i64))
-                    .collect::<Result<_, _>>()?;
-                self.primitives.push(ScenePrimitive::Polyline {
-                    points,
-                    closed: false,
-                    stroke: strand,
-                    fill: None,
-                });
+            let last = centreline.len() - 1;
+            let runs = [(0, centreline[1]), (last, centreline[last - 1])];
+            let unit = SCHEMATIC_UNIT_UM as f64;
+            for (end, next) in runs {
+                if ends.meets(bus, bus.points[end])
+                    && let Some(taper) = bus_route::pin_taper(
+                        centreline[end],
+                        next,
+                        stroke.width.micrometres() as f64,
+                        pin_width.micrometres() as f64,
+                        unit,
+                    )
+                {
+                    centreline[end] = taper.heel;
+                    let points = taper
+                        .corners
+                        .into_iter()
+                        .map(|(x, y)| {
+                            self.signed_micrometre_point(x.round() as i64, y.round() as i64)
+                        })
+                        .collect::<Result<_, _>>()?;
+                    self.primitives.push(ScenePrimitive::Polyline {
+                        points,
+                        closed: true,
+                        // A polygon needs a stroke. Its fill defines the
+                        // whole silhouette, so use the smallest outline.
+                        stroke: StrokeStyle::try_new(
+                            stroke.color,
+                            Length::from_micrometres(1),
+                            StrokePattern::Solid,
+                            None,
+                        )?,
+                        fill: Some(SceneFill::solid(stroke.color)),
+                    });
+                }
             }
+            let points = centreline
+                .into_iter()
+                .map(|(x, y)| self.signed_micrometre_point(x.round() as i64, y.round() as i64))
+                .collect::<Result<_, _>>()?;
+            self.primitives.push(ScenePrimitive::Polyline {
+                points,
+                closed: false,
+                stroke,
+                fill: None,
+            });
         }
         if let Some(declaration) = bus_declaration_text(bus) {
             self.schematic_text(&declaration)?;

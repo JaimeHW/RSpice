@@ -72,7 +72,7 @@ pub(super) fn draw_interaction_previews(
         symbol_context,
         symbol_library,
     );
-    draw_bus_preview(painter, response, state, viewport);
+    draw_bus_preview(painter, response, state, viewport, symbol_context);
     draw_wire_preview(painter, response, state, viewport, symbol_context);
     let view = preview_view(state.model);
     preview::draw_bus_tap_preview(painter, response, &view, viewport);
@@ -267,7 +267,13 @@ fn draw_stretch_selection_preview(
         }
     };
 
-    preview::draw_stretch_diff(painter, viewport, &diff);
+    preview::draw_stretch_diff(
+        painter,
+        viewport,
+        &diff,
+        &preview_view(state.model),
+        symbol_context,
+    );
 
     let (valid, detail) = typed.unwrap_or_else(|| {
         let detail = state
@@ -313,7 +319,13 @@ fn draw_wire_segment_drag_preview(
         return;
     };
     match stretch_preview_diff(state, symbol_context, delta, target, policy) {
-        Ok(Some(diff)) => preview::draw_stretch_diff(painter, viewport, &diff),
+        Ok(Some(diff)) => preview::draw_stretch_diff(
+            painter,
+            viewport,
+            &diff,
+            &preview_view(state.model),
+            symbol_context,
+        ),
         Ok(None) => {}
         Err(error) => preview::draw_transform_feedback(painter, response, false, error),
     }
@@ -600,6 +612,7 @@ fn draw_bus_preview(
     response: &Response,
     state: &mut CanvasParts<'_>,
     viewport: &Viewport,
+    symbol_context: &SchematicSymbolContext,
 ) {
     if state.schematic_edit_read_only()
         || state.model.schematic.session.editor.tool != Tool::Bus
@@ -618,7 +631,12 @@ fn draw_bus_preview(
             .update_preview(position);
     }
 
-    preview::draw_bus_preview(painter, &preview_view(state.model), viewport);
+    preview::draw_bus_preview(
+        painter,
+        &preview_view(state.model),
+        viewport,
+        symbol_context,
+    );
 }
 
 fn draw_wire_preview(

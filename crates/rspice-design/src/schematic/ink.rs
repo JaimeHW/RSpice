@@ -10,14 +10,14 @@
 use rspice_design_model::Point;
 
 use super::bus::{Bus, BusTap};
-use super::bus_route::{BUS_STRAND_OFFSET_WORLD, bus_tap_route_points};
+use super::bus_route::bus_tap_route_points;
 use super::component::Component;
 use super::component_display::SchematicParameterLabelVisibility;
 use super::component_type::ComponentType;
 use super::design_note::{DESIGN_NOTE_TEXT_OFFSET_WORLD, DesignNote};
 use super::documentation_shape::{DocumentationShape, DocumentationShapeGeometry, arc_parameters};
 use super::drawing_metrics::{
-    BUS_STRAND_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, NO_CONNECT_HALF_WORLD, OPEN_PIN_SIDE_WORLD,
+    BUS_WIDTH_WORLD, JUNCTION_RADIUS_WORLD, NO_CONNECT_HALF_WORLD, OPEN_PIN_SIDE_WORLD,
     SYMBOL_WIDTH_WORLD,
 };
 use super::label_layout::{
@@ -669,7 +669,7 @@ pub(super) fn wire_ink(points: &[Point]) -> Vec<Ink> {
 
 /// Reserve the full bus band and the declaration alongside its route.
 pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
-    let half = BUS_STRAND_OFFSET_WORLD + BUS_STRAND_WIDTH_WORLD / 2.0;
+    let half = BUS_WIDTH_WORLD / 2.0;
     let mut ink = Vec::new();
     for run in bus.points.windows(2) {
         let (start, end) = (world(run[0]), world(run[1]));
@@ -679,16 +679,16 @@ pub(super) fn bus_ink(bus: &Bus) -> Vec<Ink> {
         }
         let length = (end.x - start.x).hypot(end.y - start.y);
         if length > 0.0 {
-            // Across the run, out to a strand's far edge.
+            // Sample the band at its axis and outside edges.
             let across = (
                 (start.y - end.y) / length * half,
                 (end.x - start.x) / length * half,
             );
             ink.extend([-1.0, 0.0, 1.0].map(|side| {
-                let strand = |at: LayoutPoint| {
+                let edge = |at: LayoutPoint| {
                     LayoutPoint::new(at.x + across.0 * side, at.y + across.1 * side)
                 };
-                Ink::Stroke(strand(start), strand(end))
+                Ink::Stroke(edge(start), edge(end))
             }));
         }
     }

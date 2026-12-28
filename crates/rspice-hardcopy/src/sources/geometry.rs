@@ -184,16 +184,13 @@ pub fn schematic_bounds(
             }
         }
     }
-    // A bus's outer strands stand off its centreline, and its declaration
-    // and every tap's slice stand beside it.
-    let strand_reach = (bus_route::BUS_STRAND_OFFSET_WORLD
-        + drawing_metrics::BUS_STRAND_WIDTH_WORLD * 0.5)
-        .ceil() as i64;
+    // Include the stroke on either side of the centreline.
+    let bus_reach = (drawing_metrics::BUS_WIDTH_WORLD * 0.5).ceil() as i64;
     for bus in &schematic.buses {
         for point in &bus.points {
             let (x, y) = (i64::from(point.x), i64::from(point.y));
-            bounds.include_i64(x - strand_reach, y - strand_reach);
-            bounds.include_i64(x + strand_reach, y + strand_reach);
+            bounds.include_i64(x - bus_reach, y - bus_reach);
+            bounds.include_i64(x + bus_reach, y + bus_reach);
         }
         if let Some(text) = super::bus_declaration_text(bus) {
             bounds.include_layout_rect(text.bounds());

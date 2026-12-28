@@ -1286,11 +1286,11 @@ fn a_printed_bus_reads_as_the_canvas_draws_it() {
     let sheet = review_sheet();
     let compiled = compile(&sheet);
 
-    // Three 1.2-wu strands, 4 wu apart, along the bus.
-    let mut strands = polylines_at(&compiled, 300);
-    strands.sort();
-    let strand = |y: f64| vec![compiled.at(120.0, y), compiled.at(400.0, y)];
-    assert_eq!(strands, [strand(156.0), strand(160.0), strand(164.0)]);
+    // Neither end touches a pin. The entire route is one 3.5-wu stroke.
+    assert_eq!(
+        polylines_at(&compiled, 875),
+        [vec![compiled.at(120.0, 160.0), compiled.at(400.0, 160.0)]]
+    );
 
     // Centred 8 wu above the bus, clear of the terminals at either end.
     let (x, y) = compiled.at(260.0, 152.0 - 11.7 + 9.225);
@@ -1317,6 +1317,57 @@ fn a_printed_bus_reads_as_the_canvas_draws_it() {
         );
         assert_eq!(compiled.text(bit), (x, y, TextAnchor::Start, 2_250));
     }
+}
+
+#[test]
+fn a_printed_bus_tapers_only_at_a_matching_pin_and_keeps_its_bend() {
+    let mut page = sheet(vec![part(
+        1,
+        ComponentType::CellInstance,
+        (0, 0),
+        "X1",
+        "logic",
+    )]);
+    let tip = SchematicPoint::new(-40, 0);
+    page.components[0]
+        .resolved_symbol
+        .as_mut()
+        .unwrap()
+        .pins
+        .push(
+            SymbolPin::new("data[0:7]", PortDirection::In, Some(tip))
+                .with_side(SymbolPinSide::Left)
+                .with_length(10),
+        );
+    page.buses.push(
+        Bus::new(
+            2,
+            vec![
+                tip,
+                SchematicPoint::new(-120, 0),
+                SchematicPoint::new(-120, 80),
+            ],
+            Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+        )
+        .unwrap(),
+    );
+    let printed = compile(&page);
+    assert_eq!(
+        polylines_at(&printed, 875),
+        [vec![
+            printed.at(-50.0, 0.0),
+            printed.at(-120.0, 0.0),
+            printed.at(-120.0, 80.0)
+        ]]
+    );
+    let ends = polylines_at(&printed, 1);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0][0], printed.at(-40.0, 0.5));
+    assert_eq!(ends[0][3], printed.at(-40.0, -0.5));
+    page.buses[0].declaration = Some(BusDeclaration::parse("RX[3:0]").unwrap());
+    let rejected = compile(&page);
+    assert!(polylines_at(&rejected, 1).is_empty());
+    assert_eq!(polylines_at(&rejected, 875)[0][0], rejected.at(-40.0, 0.0));
 }
 
 /// Every straight line drawn at `width`, as scene-micrometre endpoints.
@@ -1553,9 +1604,9 @@ fn a_printed_sheet_draws_in_the_export_inks_and_weights() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    // D1: wires 1.1 wu, bus strands 1.2, taps 2.0, all in the wire ink;
+    // D1: wires 1.1 wu, buses 3.5, taps 2.0, all in the wire ink;
     // symbols 1.0 wu in the symbol ink.
-    for (width, ink, count) in [(275, wire, 2), (300, wire, 3), (500, wire, 2)] {
+    for (width, ink, count) in [(275, wire, 2), (875, wire, 1), (500, wire, 2)] {
         let drawn = strokes
             .iter()
             .filter(|stroke| stroke.0 == width)

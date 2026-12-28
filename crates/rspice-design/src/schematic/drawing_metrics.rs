@@ -7,8 +7,8 @@
 
 /// A wire's stroke.
 pub const WIRE_WIDTH_WORLD: f32 = 1.1;
-/// One of a bus's three strands.
-pub const BUS_STRAND_WIDTH_WORLD: f32 = 1.2;
+/// A vector bus between its pin tapers.
+pub const BUS_WIDTH_WORLD: f32 = 3.5;
 /// A bus tap's stroke.
 pub const BUS_TAP_WIDTH_WORLD: f32 = 2.0;
 /// A symbol's body and pin leads.

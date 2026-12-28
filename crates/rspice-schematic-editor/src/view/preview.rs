@@ -293,7 +293,12 @@ pub fn draw_junction_preview(
     }
 }
 
-pub fn draw_bus_preview(painter: &Painter, view: &PreviewView<'_>, viewport: &Viewport) {
+pub fn draw_bus_preview(
+    painter: &Painter,
+    view: &PreviewView<'_>,
+    viewport: &Viewport,
+    symbols: &SchematicSymbolContext,
+) {
     if !view.can_edit || view.editor.tool != Tool::Bus || !view.editor.bus_drawing.active {
         return;
     }
@@ -316,7 +321,8 @@ pub fn draw_bus_preview(painter: &Painter, view: &PreviewView<'_>, viewport: &Vi
         points,
         declaration: view.editor.bus_drawing.declaration.clone(),
     };
-    draw_bus(painter, viewport, &bus, true, &palette);
+    let ends = super::drawing::bus_pin_ends(view.design, symbols, &[]);
+    draw_bus(painter, viewport, &bus, true, &palette, &ends);
 }
 
 pub fn draw_bus_tap_preview(

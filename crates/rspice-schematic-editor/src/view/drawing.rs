@@ -11,6 +11,7 @@ use egui::{Painter, Pos2, Rect, Stroke, Vec2};
 use rspice_design::resolved_symbol::ResolvedSymbolSource;
 use rspice_design::schematic::{
     bus::{Bus, BusTap},
+    bus_route::{BusPinEnds, pin_taper},
     component::Component,
     component_display::SchematicParameterLabelVisibility,
     component_type::ComponentType,
@@ -385,15 +386,58 @@ fn folds_back(a: Point, b: Point, c: Point) -> bool {
     ux * vy == uy * vx && ux * vx + uy * vy < 0
 }
 
-/// Draw a typed multi-conductor bus. Buses deliberately use the same
-/// conductor color as scalar nets, with the mockup's three parallel strokes
-/// so type remains legible in monochrome exports and color-vision variants.
+/// The active sheet's pin ends with any preview placements substituted.
+/// Build the index once for the pass, only on sheets drawing a bus.
+pub(crate) fn bus_pin_ends(
+    view: super::design_view::DesignView<'_>,
+    symbols: &SchematicSymbolContext,
+    changed: &[Component],
+) -> std::sync::Arc<BusPinEnds> {
+    let collect = || {
+        let mut ends = BusPinEnds::default();
+        let replaced = changed
+            .iter()
+            .map(|part| part.id)
+            .collect::<rspice_design::fast_hash::FastSet<_>>();
+        for part in view
+            .document
+            .components
+            .iter()
+            .filter(|part| view.object_is_visible(part.id) && !replaced.contains(&part.id))
+            .chain(changed)
+        {
+            if matches!(part.kind, ComponentType::CellInstance | ComponentType::Port) {
+                ends.include(
+                    part,
+                    symbols
+                        .resolved_symbol(part)
+                        .map(|symbol| symbol.document()),
+                );
+            }
+        }
+        ends
+    };
+    if changed.is_empty()
+        && let Some(cache) = view.canvas_cache
+    {
+        let scope = view
+            .sheet_catalog
+            .map(|catalog| (catalog.active_sheet_id(), catalog.revision()));
+        cache.bus_pin_ends(scope, symbols.revision(), collect)
+    } else {
+        std::sync::Arc::new(collect())
+    }
+}
+
+/// A single continuous path owns every bend. Only the straight run at a
+/// connected end changes weight, down to the width of the adjoining lead.
 pub fn draw_bus(
     painter: &Painter,
     viewport: &Viewport,
     bus: &Bus,
     selected: bool,
     palette: &Palette,
+    ends: &BusPinEnds,
 ) {
     let color = if selected {
         palette.canvas_select
@@ -402,28 +446,36 @@ pub fn draw_bus(
     };
     let ppp = painter.pixels_per_point();
     let emphasis = Emphasis::raised_if(selected);
-    let centerline: Vec<Pos2> = bus
+    let width = lod::stroke_pt(StrokeRole::Bus, viewport.zoom, ppp, emphasis);
+    let pin_width = lod::stroke_pt(StrokeRole::Symbol, viewport.zoom, ppp, emphasis);
+    let mut centerline: Vec<Pos2> = bus
         .points
         .iter()
         .map(|point| viewport.schematic_to_screen(*point))
         .collect();
-    if lod::bus_collapses(viewport.zoom, ppp) {
-        // The strands would merge into a smear: one stroke says "bus".
-        painter.add(egui::Shape::line(
-            centerline,
-            Stroke::new(
-                lod::stroke_pt(StrokeRole::BusCollapsed, viewport.zoom, ppp, emphasis),
-                color,
-            ),
-        ));
-    } else {
-        let width = lod::stroke_pt(StrokeRole::BusStrand, viewport.zoom, ppp, emphasis);
-        for offset in [-lod::BUS_STRAND_OFFSET_WU, 0.0, lod::BUS_STRAND_OFFSET_WU] {
-            painter.add(egui::Shape::line(
-                offset_polyline(&centerline, offset * viewport.zoom),
-                Stroke::new(width, color),
-            ));
+    if centerline.len() >= 2 {
+        let last = centerline.len() - 1;
+        let screen = |(x, y): (f64, f64)| Pos2::new(x as f32, y as f32);
+        let xy = |p: Pos2| (f64::from(p.x), f64::from(p.y));
+        for (end, next) in [(0, 1), (last, last - 1)] {
+            if ends.meets(bus, bus.points[end])
+                && let Some(taper) = pin_taper(
+                    xy(centerline[end]),
+                    xy(viewport.schematic_to_screen(bus.points[next])),
+                    width.into(),
+                    pin_width.into(),
+                    viewport.zoom.into(),
+                )
+            {
+                centerline[end] = screen(taper.heel);
+                painter.add(egui::Shape::convex_polygon(
+                    taper.corners.map(screen).to_vec(),
+                    color,
+                    Stroke::NONE,
+                ));
+            }
         }
+        painter.add(egui::Shape::line(centerline, Stroke::new(width, color)));
     }
 
     if let (Some(declaration), Some(placed)) = (
@@ -892,38 +944,6 @@ pub fn nearest_wire_screen_hit(
                 .total_cmp(&right.distance_sq)
                 .then_with(|| left.authored_index.cmp(&right.authored_index))
         })
-}
-
-fn offset_polyline(points: &[Pos2], offset: f32) -> Vec<Pos2> {
-    if points.len() < 2 || offset == 0.0 {
-        return points.to_vec();
-    }
-    let normal = |start: Pos2, end: Pos2| {
-        let direction = end - start;
-        let length = direction.length().max(f32::EPSILON);
-        Vec2::new(-direction.y / length, direction.x / length)
-    };
-    let mut result = Vec::with_capacity(points.len());
-    for (index, point) in points.iter().copied().enumerate() {
-        let shifted = if index == 0 {
-            point + normal(points[0], points[1]) * offset
-        } else if index + 1 == points.len() {
-            point + normal(points[index - 1], points[index]) * offset
-        } else {
-            let previous = normal(points[index - 1], points[index]);
-            let next = normal(points[index], points[index + 1]);
-            let sum = previous + next;
-            if sum.length_sq() <= f32::EPSILON {
-                point + next * offset
-            } else {
-                let miter = sum.normalized();
-                let scale = offset / miter.dot(next).abs().max(0.25);
-                point + miter * scale
-            }
-        };
-        result.push(shifted);
-    }
-    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1857,25 +1877,9 @@ pub fn draw_no_connect_marks(
     }
 }
 
-/// The drawn width of a bus as one band, in points: its outer strands'
-/// span, or its collapsed stroke.
+/// The drawn width of the bus for hover and hit feedback.
 pub fn bus_band_width_pt(zoom: f32, pixels_per_point: f32) -> f32 {
-    if lod::bus_collapses(zoom, pixels_per_point) {
-        lod::stroke_pt(
-            StrokeRole::BusCollapsed,
-            zoom,
-            pixels_per_point,
-            Emphasis::Plain,
-        )
-    } else {
-        2.0 * lod::BUS_STRAND_OFFSET_WU * zoom
-            + lod::stroke_pt(
-                StrokeRole::BusStrand,
-                zoom,
-                pixels_per_point,
-                Emphasis::Plain,
-            )
-    }
+    lod::stroke_pt(StrokeRole::Bus, zoom, pixels_per_point, Emphasis::Plain)
 }
 
 /// The drawn width of a bus tap, in points.
@@ -2158,6 +2162,53 @@ mod tests {
             ),
             Point::origin()
         );
+    }
+
+    #[test]
+    fn bus_stroke_is_one_solid_band_between_vector_pin_tapers() {
+        use rspice_design::schematic::component::LibraryCellInstance;
+        let mut binding = LibraryCellInstance::new("work", "sink", "verilog");
+        binding.bind_interface(&[PortSpec {
+            name: "rx[7:0]".into(),
+            direction: PortDirection::In,
+        }]);
+        let part = Component::new(1, ComponentType::CellInstance, Point::origin())
+            .with_library_cell(binding);
+        let mut ends = BusPinEnds::default();
+        ends.include(&part, None);
+        let tip = part.terminal_positions()[0].1;
+        let bus = Bus::segment(
+            2,
+            tip,
+            tip + Point::new(-80, 0),
+            Some(BusDeclaration::parse("RX[7:0]").unwrap()),
+        )
+        .unwrap();
+        assert!(ends.meets(&bus, tip));
+        for (zoom, selected) in [(1.0, false), (2.5, true)] {
+            let size = Vec2::new(300.0, 130.0);
+            let viewport = Viewport {
+                offset: Pos2::new(250.0 - tip.x as f32 * zoom, 80.0 - tip.y as f32 * zoom),
+                zoom,
+                bounds: Rect::from_min_size(Pos2::ZERO, size),
+            };
+            let canvas = rspice_ui_kit::raster::render(size, |ui, _| {
+                let palette = rspice_ui_kit::tokens::Tokens::get(ui.ctx()).color;
+                draw_bus(ui.painter(), &viewport, &bus, selected, &palette, &ends);
+            });
+            let rows = |x| {
+                (74..86)
+                    .filter(|&y| canvas.pixel(x, y) != Some(canvas.background()))
+                    .collect::<Vec<_>>()
+            };
+            let body = rows(211);
+            let neck = rows(248);
+            assert!(
+                body.len() > neck.len() && !neck.is_empty(),
+                "body {body:?}, neck {neck:?}"
+            );
+            assert!(body.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        }
     }
 
     #[test]

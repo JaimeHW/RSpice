@@ -194,6 +194,7 @@ pub fn draw_content(
         _ => false,
     });
 
+    let bus_ends = std::cell::OnceCell::new();
     for bus in &view.design.document.buses {
         if !view.design.object_is_visible(bus.id) {
             continue;
@@ -203,7 +204,9 @@ pub fn draw_content(
         }
         let selected = view.editor.selection.has_bus(bus.id)
             || band_wires.is_some_and(|band| band.takes_polyline(&bus.points));
-        draw_bus(painter, viewport, bus, selected, palette);
+        let ends =
+            bus_ends.get_or_init(|| super::drawing::bus_pin_ends(view.design, symbol_context, &[]));
+        draw_bus(painter, viewport, bus, selected, palette, ends);
     }
 
     // Wires of one style that meet end to end are painted as one path, so the
