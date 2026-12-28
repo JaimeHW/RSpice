@@ -29,7 +29,7 @@ use egui::epaint::TessellationOptions;
 use egui::{Color32, Pos2, Rect, Shape, Stroke, pos2};
 use rspice_results::waveform::WaveformValues;
 
-use super::decimate::{self, DecimationCache, Envelope, EnvelopeKey, Kept, TraceView};
+use super::decimate::{self, DecimationCache, Envelope, EnvelopeKey, Kept, StoredRead, TraceView};
 use super::render::{
     MarkerSlots, TraceMarkerShape, column_dashes, finite_runs, held_steps, run_is_a_point,
     runs_forward, trace_marker_positions, trace_marker_shapes,
@@ -305,6 +305,8 @@ pub(super) struct Built {
     /// Every envelope is the view's own, not a coarser one drawn while it is
     /// read.
     complete: bool,
+    /// Why a curve of it could not be read.
+    unread: Option<String>,
     /// The envelopes it reads, for the frame's cache to keep.
     kept: Kept,
     curves: usize,
@@ -333,8 +335,19 @@ impl Drawing {
 struct Picture {
     key: u64,
     complete: bool,
+    unread: Option<Arc<str>>,
     geometry: Geometry,
     content: Content,
+}
+
+impl Picture {
+    /// What a plot showing it says of its curves.
+    fn painted(&self) -> Painted {
+        Painted {
+            updating: false,
+            unread: self.unread.clone(),
+        }
+    }
 }
 
 enum Content {
@@ -425,9 +438,17 @@ pub fn drawing_off_frame(ctx: &egui::Context) -> bool {
         .is_ok_and(|plots| plots.values().any(|pictures| pictures.pending.is_some()))
 }
 
+/// What a plot shows of its curves.
+#[derive(Debug, Default)]
+pub(super) struct Painted {
+    /// An older picture stands while a new one is drawn.
+    pub updating: bool,
+    /// Why a curve could not be read, where one could not and is missing.
+    pub unread: Option<Arc<str>>,
+}
+
 /// Draw `spec`'s curves into `painter`, from the picture the plot keeps when
-/// nothing they show has changed. Says whether the plot shows an older
-/// picture while a new one is drawn.
+/// nothing they show has changed.
 ///
 /// Curves the spec makes on demand ([`PlotSpec::curves`]) are known by the
 /// key they come with and made only for a new picture: a frame that shows the
@@ -440,7 +461,7 @@ pub(super) fn draw(
     painter: &egui::Painter,
     geometry: Geometry,
     color_safe: bool,
-) -> bool {
+) -> Painted {
     let Some(curves) = &spec.curves else {
         let looks = looks_of(&spec.traces, color_safe, &geometry);
         // A curve with no identity cannot be known unchanged, so a plot of one
@@ -450,7 +471,10 @@ pub(super) fn draw(
             if let Drawing::Shapes(shapes) = built.drawing {
                 painter.extend(shapes);
             }
-            return false;
+            return Painted {
+                updating: false,
+                unread: built.unread.map(Into::into),
+            };
         }
         let key = picture_key(&spec.traces, &looks, &geometry, cache.identity());
         return show_picture((ctx, id, key), cache, painter, geometry, || {
@@ -487,7 +511,10 @@ pub(super) fn draw(
         if let Drawing::Shapes(shapes) = built.drawing {
             painter.extend(shapes);
         }
-        return false;
+        return Painted {
+            updating: false,
+            unread: built.unread.map(Into::into),
+        };
     }
     drawing
 }
@@ -542,18 +569,21 @@ enum Wanted<'s, 'a: 's> {
 /// Paint the picture `key` of the plot `id`: the one shown when it is that
 /// picture, else the one shown meanwhile while it is drawn from `curves`,
 /// which are asked for only then. `curves` answers `None` for curves that
-/// cannot be drawn as a picture. Says whether the plot shows an older
-/// picture while a new one is drawn.
+/// cannot be drawn as a picture.
 fn show_picture<'s, 'a: 's>(
     (ctx, id, key): (&egui::Context, egui::Id, u64),
     cache: &mut DecimationCache,
     painter: &egui::Painter,
     geometry: Geometry,
     curves: impl FnOnce() -> Option<Wanted<'s, 'a>>,
-) -> bool {
+) -> Painted {
+    let updating = || Painted {
+        updating: true,
+        unread: None,
+    };
     let store = store(ctx);
     let Ok(mut plots) = store.lock() else {
-        return false;
+        return Painted::default();
     };
     let frame = ctx.cumulative_frame_nr();
     // A plot no frame drew since the last lets its pictures go.
@@ -568,7 +598,7 @@ fn show_picture<'s, 'a: 's>(
         && shown.complete
     {
         paint(shown, painter, &geometry);
-        return false;
+        return shown.painted();
     }
     if pictures
         .pending
@@ -578,10 +608,10 @@ fn show_picture<'s, 'a: 's>(
         if let Some(shown) = &pictures.shown {
             paint(shown, painter, &geometry);
         }
-        return true;
+        return updating();
     }
     let (listing, looks) = match curves() {
-        None => return false,
+        None => return Painted::default(),
         Some(Wanted::Made(listing, looks)) => (listing, looks),
         Some(Wanted::OffFrame(make, color_safe)) => {
             let job = Job {
@@ -597,7 +627,7 @@ fn show_picture<'s, 'a: 's>(
                 keep_budget: cache.capacity(),
             };
             ask_off_frame((ctx, key), pictures, job, painter);
-            return true;
+            return updating();
         }
     };
     let traces = listing.traces();
@@ -649,8 +679,9 @@ fn show_picture<'s, 'a: 's>(
         );
         let picture = take(ctx, key, geometry, built, cache);
         paint(&picture, painter, &geometry);
+        let painted = picture.painted();
         pictures.shown = Some(picture);
-        return false;
+        return painted;
     }
     let curves: Vec<Curve> = traces
         .iter()
@@ -673,7 +704,7 @@ fn show_picture<'s, 'a: 's>(
         keep_budget: cache.capacity(),
     };
     ask_off_frame((ctx, key), pictures, job, painter);
-    true
+    updating()
 }
 
 /// Ask for the picture `key` to be drawn off the frame by `job`, and paint
@@ -856,6 +887,7 @@ fn build_on_frame(
 ) -> Built {
     let mut shapes = Vec::new();
     let mut complete = true;
+    let mut unread = None;
     let mut curves = 0;
     let mut points = 0usize;
     for (index, (trace, look)) in traces.iter().zip(looks).enumerate() {
@@ -867,14 +899,17 @@ fn build_on_frame(
         let envelope = match (held.map(|(_, envelope)| envelope), trace.stored) {
             (Some(envelope), _) => Some(envelope),
             (None, Some(stored)) => {
-                let (envelope, done) = cache.stored_series_read(
+                let (envelope, read) = cache.stored_series(
                     trace.cache_key.map(u64::from),
                     stored,
                     view,
                     trace.parametric,
                     trace.shape,
                 );
-                complete &= done;
+                complete &= read != StoredRead::Reading;
+                if let StoredRead::Refused(reason) = read {
+                    unread.get_or_insert(reason);
+                }
                 Some(envelope.into())
             }
             (None, None) => trace.cache_key.map(u64::from).map(|key| {
@@ -910,6 +945,7 @@ fn build_on_frame(
     Built {
         drawing,
         complete,
+        unread,
         kept: Kept::default(),
         curves: 0,
     }
@@ -937,6 +973,7 @@ fn take(
     Picture {
         key,
         complete: built.complete,
+        unread: built.unread.map(Into::into),
         geometry,
         content,
     }
@@ -1039,6 +1076,7 @@ fn build_off_frame(mut job: Job, cancel: &AtomicBool) -> Option<Built> {
     for part in parts {
         let part = part?;
         built.complete &= part.complete;
+        built.unread = built.unread.or(part.unread);
         built.kept.extend(part.kept);
         built.curves += part.curves;
         match (&mut built.drawing, part.drawing) {
@@ -1053,6 +1091,7 @@ fn build_off_frame(mut job: Job, cancel: &AtomicBool) -> Option<Built> {
             Drawn::Pixels(canvas) => Drawing::of(&canvas),
         },
         complete: built.complete,
+        unread: built.unread,
         kept: built.kept,
         curves: built.curves,
     })
@@ -1062,6 +1101,7 @@ fn build_off_frame(mut job: Job, cancel: &AtomicBool) -> Option<Built> {
 struct Run {
     drawing: Drawn,
     complete: bool,
+    unread: Option<String>,
     kept: Kept,
     curves: usize,
 }
@@ -1085,13 +1125,14 @@ fn draw_run(
     let mut shapes = Vec::new();
     let mut kept = Kept::default();
     let mut complete = true;
+    let mut unread = None;
     for curve in curves {
         if cancel.load(Ordering::Relaxed) {
             return None;
         }
         let view = geometry.view(curve.look.y);
-        let (envelope, done, envelope_key) = match &curve.source {
-            Source::Held { envelope, key } => (envelope.clone(), true, *key),
+        let (envelope, envelope_key) = match &curve.source {
+            Source::Held { envelope, key } => (envelope.clone(), *key),
             Source::Memory {
                 key,
                 x,
@@ -1101,10 +1142,9 @@ fn draw_run(
             } => match (x.in_memory(), y.in_memory()) {
                 (Some(xs), Some(ys)) => (
                     decimate::reduce(xs, ys, view, *parametric, shape.as_ref()).into(),
-                    true,
                     Some(EnvelopeKey::series(*key, view, *parametric, shape.as_ref())),
                 ),
-                _ => (Envelope::Own(Arc::from([])), true, None),
+                _ => (Envelope::Own(Arc::from([])), None),
             },
             Source::Stored {
                 key,
@@ -1114,20 +1154,24 @@ fn draw_run(
                 shape,
             } => {
                 let shape = shape.as_ref();
-                let (envelope, done) = decimate::stored_envelope_waiting(
+                let (envelope, read) = decimate::stored_envelope_waiting(
                     StoredSamples { x, y },
                     view,
                     *parametric,
                     shape,
                 );
-                (
-                    envelope.into(),
-                    done,
-                    done.then(|| EnvelopeKey::stored(*key, view, *parametric, shape)),
-                )
+                let kept = (read == StoredRead::Read)
+                    .then(|| EnvelopeKey::stored(*key, view, *parametric, shape));
+                match read {
+                    StoredRead::Read => {}
+                    StoredRead::Reading => complete = false,
+                    StoredRead::Refused(reason) => {
+                        unread.get_or_insert(reason);
+                    }
+                }
+                (envelope.into(), kept)
             }
         };
-        complete &= done;
         if let Some(envelope_key) = envelope_key {
             // The frame's cache keeps what fits its budget, the first
             // envelopes drawn; the rest are not held on to. Each is counted
@@ -1158,6 +1202,7 @@ fn draw_run(
             None => Drawn::Shapes(shapes),
         },
         complete,
+        unread,
         kept,
         curves: curves.len(),
     })

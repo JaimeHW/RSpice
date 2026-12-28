@@ -134,8 +134,7 @@ impl Cache {
     /// The refusal of a read of `bytes` bytes, more than the budget holds.
     fn too_large(&self, bytes: u64) -> ReadValue {
         ReadValue::Failed(format!(
-            "the read needs {bytes} bytes, more than the {} the loaded results may hold: \
-             read a tile or a narrower range",
+            "the read needs {bytes} bytes, more than the {} the loaded results may hold",
             self.budget
         ))
     }

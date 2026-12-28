@@ -695,6 +695,10 @@ pub struct PlotSpec<'a> {
     /// What the Y axis adds after its unit caption, "log" on a logarithmic
     /// pane's ("V · log"), so its scale reads without a control saying so.
     pub y_caption_note: Option<&'static str>,
+    /// Why something the caller draws under the curves, a family's band, is
+    /// missing samples that could not be read. The plot says it, as it says
+    /// it of a curve of its own.
+    pub unread: Option<std::sync::Arc<str>>,
     /// Whether a trackpad pinch zooms both axes about the pointer, as on a
     /// chart read on its own grid (Smith, Nyquist, pole-zero, scatter),
     /// rather than X alone, as on a waveform read against time.
@@ -753,6 +757,7 @@ impl<'a> PlotSpec<'a> {
             frame: true,
             y_without_unit: None,
             y_caption_note: None,
+            unread: None,
             pinch_zooms_both_axes: false,
             x_bounds: None,
             significant_digits: 4,

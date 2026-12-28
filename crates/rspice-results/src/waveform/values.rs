@@ -796,7 +796,7 @@ impl WaveformValues {
             let budget = WHOLE_READ_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
             return Err(stored.failed(format!(
                 "its {} samples ({bytes} bytes) are more than the {budget} bytes the loaded \
-                 results may hold: read it by window",
+                 results may hold",
                 self.len()
             )));
         }

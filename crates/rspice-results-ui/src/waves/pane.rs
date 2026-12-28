@@ -1275,6 +1275,7 @@ pub fn show_plot<'a>(
             .filter(|position| {
                 plot_rect.contains(*position) && ui.rect_contains_pointer(plot_rect)
             });
+        let mut unread = None;
         let mut band = |members: &[(usize, &StripTrace)]| {
             let identity = stable_hash(
                 &members
@@ -1283,6 +1284,7 @@ pub fn show_plot<'a>(
                     .collect::<Vec<_>>(),
             );
             if let Some(held) = cache.held_band(identity, view) {
+                unread = unread.take().or_else(|| cache.band_unread(identity, view));
                 return held;
             }
             // A stored member is folded from its tile of the view, never read.
@@ -1302,7 +1304,9 @@ pub fn show_plot<'a>(
                     }
                 })
                 .collect();
-            cache.band(identity, &members, view)
+            let band = cache.band(identity, &members, view);
+            unread = unread.take().or_else(|| cache.band_unread(identity, view));
+            band
         };
         let mut bands = Vec::with_capacity(families.len() + enveloped.len());
         for family in &families {
@@ -1415,6 +1419,7 @@ pub fn show_plot<'a>(
                     .map(|(index, _)| *index),
             );
         }
+        spec.unread = unread;
         let (band_scale, band_range) = (spec.y_scale, (spec.y.min, spec.y.max));
         spec.underlay = Some(Box::new(move |painter, mapper| {
             paint_family_bands(painter, mapper.rect, &bands, band_scale, band_range);

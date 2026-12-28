@@ -116,6 +116,71 @@ fn images(shapes: &[egui::epaint::ClippedShape]) -> usize {
     images
 }
 
+/// A stored sweep whose samples cannot be read leaves its plot saying why
+/// it is missing, on every frame that shows the plot.
+#[test]
+fn a_plot_says_why_a_curve_is_missing() {
+    struct Lost;
+    impl rspice_results::waveform::ColumnSource for Lost {
+        fn name(&self) -> &str {
+            "V(out)"
+        }
+        fn store(&self) -> String {
+            "run.rsr".to_owned()
+        }
+        fn rows(&self) -> u64 {
+            4
+        }
+        fn read(&self, _first: u64, _out: &mut [f64]) -> Result<(), String> {
+            Err("the disk is gone".to_owned())
+        }
+    }
+    let lost = WaveformValues::stored(
+        Arc::new(Lost),
+        rspice_results::waveform::StoredWindow {
+            first: 0,
+            rows: 4,
+            lead: rspice_results::waveform::WindowLead::None,
+        },
+    )
+    .expect("the window fits the column");
+    let shape = SweepShape::of(&[3.0, 2.0, 1.0, 0.0]);
+    let (ctx, mut cache) = (context(), DecimationCache::default());
+    for _ in 0..2 {
+        cache.ensure_version(1);
+        let output = ctx.run_headless(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(600.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let mut spec = PlotSpec::new(
+                    Axis::linear(0.0, 3.0, "s"),
+                    XScale::Linear,
+                    Axis::linear(-1.0, 1.0, "V"),
+                );
+                spec.traces.push(
+                    Trace::stored(&lost, &lost, COLOR)
+                        .cache_key(rspice_results::result_presentation::ResultPart::fixture(1))
+                        .shape(&shape),
+                );
+                super::super::render::show(ui, &spec, &mut cache, None, None);
+            },
+        );
+        let mut said = String::new();
+        for clipped in &output.shapes {
+            visit(&clipped.shape, &mut |shape| {
+                if let Shape::Text(text) = shape
+                    && text.galley.text().starts_with("A curve could not be read")
+                {
+                    said = text.galley.text().to_owned();
+                }
+            });
+        }
+        assert!(said.ends_with("the disk is gone."), "{said:?}");
+    }
+}
+
 fn says_updating(shapes: &[egui::epaint::ClippedShape]) -> bool {
     let mut says = false;
     for clipped in shapes {
@@ -304,6 +369,7 @@ fn nothing_drawn() -> Built {
     Built {
         drawing: Drawing::Shapes(Vec::new()),
         complete: true,
+        unread: None,
         kept: Kept::default(),
         curves: 0,
     }

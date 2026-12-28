@@ -1007,6 +1007,36 @@ fn paint_updating(ui: &mut Ui, plot_rect: Rect, t: &Tokens) {
     );
 }
 
+/// The plot's word that a curve is missing because its samples could not be
+/// read, and why, in the corner [`paint_updating`] uses.
+fn paint_unread(ui: &mut Ui, plot_rect: Rect, reason: &str, t: &Tokens) {
+    const PAD: f32 = 4.0;
+    let words = ui.painter().layout(
+        format!("A curve could not be read: {reason}."),
+        theme::sans(crate::tokens::FS_1, FontWeight::Regular),
+        t.color.warn,
+        (plot_rect.width() - 4.0 * PAD).clamp(0.0, UNREAD_WIDTH),
+    );
+    let size = words.size() + vec2(2.0 * PAD, 2.0 * PAD);
+    let rect = Rect::from_min_size(
+        pos2(plot_rect.right() - size.x - PAD, plot_rect.top() + PAD),
+        size,
+    );
+    ui.painter().rect(
+        rect,
+        3.0,
+        t.color.canvas_bg,
+        Stroke::new(1.0, t.color.border),
+        egui::StrokeKind::Inside,
+    );
+    ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(PAD)))
+        .add(egui::Label::new(words).selectable(false));
+}
+
+/// The width the plot's word about an unread curve wraps at: a line one
+/// reads at once.
+const UNREAD_WIDTH: f32 = 420.0;
+
 /// A framed plot runs to its rect's right edge unless it is told to keep a
 /// gutter there (an axis standing beside it); the X row holds its last value
 /// inside the plot rather than keeping room for half of it.
@@ -1678,7 +1708,7 @@ pub fn show(
     // ---- traces, clipped to the plot area itself. A curve that starts on
     // the left edge would otherwise stroke half its pen past the axis line,
     // into the tick gutter.
-    let updating = {
+    let painted = {
         let clipped = ui.painter_at(plot_rect);
         // One column per device pixel, so a dense trace strokes every pixel at
         // any scaling.
@@ -1707,8 +1737,10 @@ pub fn show(
     if let Some(overlay) = &spec.overlay {
         overlay(&ui.painter_at(plot_rect), &mapper);
     }
-    if updating {
+    if painted.updating {
         paint_updating(ui, plot_rect, &t);
+    } else if let Some(reason) = painted.unread.as_ref().or(spec.unread.as_ref()) {
+        paint_unread(ui, plot_rect, reason, &t);
     }
 
     // ---- axis units
