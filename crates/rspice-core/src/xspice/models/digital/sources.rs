@@ -926,6 +926,8 @@ struct DStateTable {
     transitions: Vec<DStateTransition>,
     input_width: usize,
     output_width: usize,
+    /// Largest value count checked while parsing and indexing this table.
+    required_values: usize,
     output_values: Vec<DigitalValue>,
     state_ranges: HashMap<i64, DStateRange>,
     packed_match_index: Option<DStatePackedMatchIndex>,
@@ -936,28 +938,6 @@ impl DStateTable {
         let start = index.checked_mul(self.output_width)?;
         let end = start.checked_add(self.output_width)?;
         self.output_values.get(start..end)
-    }
-
-    fn retained_value_count(&self) -> usize {
-        let wide_inputs = self
-            .transitions
-            .iter()
-            .filter_map(|transition| transition.wide_inputs.as_ref())
-            .map(Vec::len)
-            .fold(0usize, usize::saturating_add);
-        let packed_entries = self.packed_match_index.as_ref().map_or(0, |index| {
-            index
-                .state_entries
-                .values()
-                .map(|entries| entries.len())
-                .fold(index.missing_state_entries.len(), usize::saturating_add)
-        });
-        self.transitions
-            .len()
-            .saturating_add(self.output_values.len())
-            .saturating_add(self.state_ranges.len())
-            .saturating_add(wide_inputs)
-            .saturating_add(packed_entries)
     }
 
     fn retained_bytes(&self) -> usize {
@@ -1277,31 +1257,23 @@ fn d_state_build_packed_match_index(
     transitions: &[DStateTransition],
     state_ranges: &HashMap<i64, DStateRange>,
     input_width: usize,
-    base_retained_values: usize,
-    value_limit: usize,
+    charge: &mut impl FnMut(usize) -> CmResult<()>,
 ) -> CmResult<Option<DStatePackedMatchIndex>> {
     let Some(entry_len) = d_state_packed_entries_len(input_width) else {
         return Ok(None);
     };
-    let mut retained_values = base_retained_values;
     let mut state_entries = HashMap::new();
     for (&state, range) in state_ranges {
         let DStateRange::Contiguous { start, end } = *range else {
             continue;
         };
+        charge(entry_len)?;
         state_entries.try_reserve(1).map_err(|error| {
             d_state_file_error(
                 state_file,
                 format!("unable to reserve packed state index entry: {error}"),
             )
         })?;
-        retained_values = retained_values.saturating_add(entry_len);
-        crate::resource::ResourceLimitError::ensure(
-            crate::resource::ResourceKind::ExternalDataValues,
-            retained_values,
-            value_limit,
-        )
-        .map_err(|error| d_state_file_error(state_file, error.to_string()))?;
         let mut entries = Vec::new();
         entries.try_reserve_exact(entry_len).map_err(|error| {
             d_state_file_error(
@@ -1319,13 +1291,7 @@ fn d_state_build_packed_match_index(
         state_entries.insert(state, entries.into_boxed_slice());
     }
 
-    retained_values = retained_values.saturating_add(entry_len);
-    crate::resource::ResourceLimitError::ensure(
-        crate::resource::ResourceKind::ExternalDataValues,
-        retained_values,
-        value_limit,
-    )
-    .map_err(|error| d_state_file_error(state_file, error.to_string()))?;
+    charge(entry_len)?;
     let mut missing_state_entries = Vec::new();
     missing_state_entries
         .try_reserve_exact(entry_len)
@@ -1531,12 +1497,20 @@ fn parse_d_state_contents_limited(
     let parse_shape = d_state_parse_shape(state_file, input_width, output_width)?;
     let mut tokens = Vec::new();
     let maximum_row_values = parse_shape.header_len.max(parse_shape.continuation_len);
-    crate::resource::ResourceLimitError::ensure(
-        crate::resource::ResourceKind::ExternalDataValues,
-        maximum_row_values,
-        value_limit,
-    )
-    .map_err(|error| d_state_file_error(state_file, error.to_string()))?;
+    // A cached table must pass the same checks as a fresh parse, including
+    // row tokens and input patterns that later fit into a single mask.
+    let mut required_values = 0usize;
+    let mut check = |requested| {
+        required_values = required_values.max(requested);
+        crate::resource::ResourceLimitError::ensure(
+            crate::resource::ResourceKind::ExternalDataValues,
+            requested,
+            value_limit,
+        )
+        .map_err(|error| d_state_file_error(state_file, error.to_string()))
+    };
+    let mut retained_values = 0usize;
+    check(maximum_row_values)?;
     d_state_reserve_tokens(
         state_file,
         input_width,
@@ -1560,18 +1534,15 @@ fn parse_d_state_contents_limited(
                 )
             },
         )?;
-        let requested_values = transitions
-            .len()
+        retained_values = retained_values
             .saturating_add(1)
-            .saturating_add(output_values.len())
-            .saturating_add(output_width)
-            .saturating_add(input_width);
-        crate::resource::ResourceLimitError::ensure(
-            crate::resource::ResourceKind::ExternalDataValues,
-            requested_values,
-            value_limit,
-        )
-        .map_err(|error| d_state_file_error(state_file, error.to_string()))?;
+            .saturating_add(output_width);
+        let with_inputs = retained_values.saturating_add(input_width);
+        check(with_inputs)?;
+        // A wide row retains its input vector when the next row is read.
+        if input_width > 64 {
+            retained_values = with_inputs;
+        }
         let (state, input_start, next_idx) = if tokens.len() == parse_shape.header_len {
             let state = parse_d_state_i64(state_file, line_no, tokens[0])?;
             d_state_reserve_row_outputs(state_file, line_no, output_width, &mut output_values)?;
@@ -1654,31 +1625,17 @@ fn parse_d_state_contents_limited(
         return Err(d_state_file_error(state_file, "contains no state rows"));
     }
 
-    let state_ranges = d_state_range_index(state_file, &transitions)?;
-    let retained_values = transitions
-        .len()
-        .saturating_add(output_values.len())
-        .saturating_add(
-            transitions
-                .iter()
-                .filter_map(|transition| transition.wide_inputs.as_ref())
-                .map(Vec::len)
-                .fold(0usize, usize::saturating_add),
-        )
-        .saturating_add(state_ranges.len());
-    crate::resource::ResourceLimitError::ensure(
-        crate::resource::ResourceKind::ExternalDataValues,
-        retained_values,
-        value_limit,
-    )
-    .map_err(|error| d_state_file_error(state_file, error.to_string()))?;
+    let mut charge_index = |count| {
+        retained_values = retained_values.saturating_add(count);
+        check(retained_values)
+    };
+    let state_ranges = d_state_range_index(state_file, &transitions, &mut charge_index)?;
     let packed_match_index = d_state_build_packed_match_index(
         state_file,
         &transitions,
         &state_ranges,
         input_width,
-        retained_values,
-        value_limit,
+        &mut charge_index,
     )?;
 
     Ok(DStateTable {
@@ -1686,6 +1643,7 @@ fn parse_d_state_contents_limited(
         packed_match_index,
         input_width,
         output_width,
+        required_values,
         output_values,
         transitions,
     })
@@ -1694,11 +1652,13 @@ fn parse_d_state_contents_limited(
 fn d_state_range_index(
     state_file: &str,
     transitions: &[DStateTransition],
+    charge: &mut impl FnMut(usize) -> CmResult<()>,
 ) -> CmResult<HashMap<i64, DStateRange>> {
     let mut ranges = HashMap::new();
 
     for (idx, row) in transitions.iter().enumerate() {
         if !ranges.contains_key(&row.state) {
+            charge(1)?;
             ranges.try_reserve(1).map_err(|error| {
                 d_state_file_error(
                     state_file,
@@ -1778,10 +1738,9 @@ fn load_d_state_table_limited(
             }
         });
         if let Some(table) = cached {
-            let retained_values = table.retained_value_count();
             if let Err(error) = crate::resource::ResourceLimitError::ensure(
                 crate::resource::ResourceKind::ExternalDataValues,
-                retained_values,
+                table.required_values,
                 resource_limits.max_external_data_values,
             ) {
                 return (
@@ -2556,6 +2515,45 @@ mod tests {
         assert_eq!(second.row_outputs(0), Some(&[DigitalValue::one()][..]));
 
         unregister_test_data_file(state_file);
+    }
+
+    #[test]
+    fn d_state_cached_and_fresh_loads_enforce_the_same_value_limits() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://d_state/row-budgets";
+        for (width, rows, required) in [
+            (1, 1, 7),    // state ranges and packed index
+            (13, 1, 17),  // token buffer
+            (13, 3, 19),  // transient row inputs
+            (64, 1, 68),  // last width stored in masks
+            (65, 1, 69),  // first width stored as a vector
+            (65, 2, 135), // both input vectors plus one state range
+        ] {
+            let contents = format!("0 0s {}-> 0\n", "1 ".repeat(width)).repeat(rows);
+            data_file::register_data_file(file, contents).unwrap();
+            let load = |limit| {
+                let limits = crate::resource::ResourceLimits::default()
+                    .with(|limits| limits.max_external_data_values = limit);
+                load_d_state_table_limited(file, width, 1, limits).1
+            };
+            let cold = load(required - 1).unwrap_err().to_string();
+            assert!(cold.contains("external_data_values"), "{cold}");
+            let table = load(required).unwrap().unwrap();
+            assert_eq!(table.required_values, required);
+            assert_eq!(load(required - 1).unwrap_err().to_string(), cold);
+            assert!(Arc::ptr_eq(&load(required).unwrap().unwrap(), &table));
+            unregister_test_data_file(file);
+        }
+    }
+
+    #[test]
+    fn d_state_checks_prior_wide_inputs_before_allocating_another_row() {
+        let row = format!("0 0s {}-> 0\n", "1 ".repeat(65));
+        let contents = format!("{row}{row}malformed\n");
+        let error = parse_d_state_contents_limited("wide", 65, 1, &contents, 100)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("requested 134, limit 100"), "{error}");
     }
 
     #[test]
