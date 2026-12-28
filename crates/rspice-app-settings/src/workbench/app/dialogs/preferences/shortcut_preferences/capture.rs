@@ -151,7 +151,7 @@ pub fn process_key_capture(ctx: &Context, editor: &mut ShortcutEditorState, regi
             return;
         }
         if key == Key::Backspace && no_modifiers && editor.capture_strokes.is_empty() {
-            clear_capture(editor, target, registry);
+            clear_capture(editor, target, platform, registry);
             return;
         }
         let Some(stroke) = ShortcutStroke::of_press(key, modifiers) else {
@@ -209,6 +209,7 @@ pub(super) fn finish_capture(
         editor.draft.as_ref().expect("editor draft"),
         target.command,
         target.slot,
+        platform,
         registry,
     );
     platforms.retain(|platform| sequence.reaches(*platform));
@@ -235,12 +236,14 @@ pub(super) fn finish_capture(
 pub(super) fn clear_capture(
     editor: &mut ShortcutEditorState,
     target: ShortcutCaptureTarget,
+    platform: CommandPlatform,
     registry: &Registry,
 ) {
     let platforms = binding_platforms(
         editor.draft.as_ref().expect("editor draft"),
         target.command,
         target.slot,
+        platform,
         registry,
     );
     match editor.draft.as_mut().expect("editor draft").set_binding(
@@ -270,30 +273,39 @@ pub(super) fn modifiers_are_empty(modifiers: Modifiers) -> bool {
         && !modifiers.command
 }
 
+/// The platforms whose key a reader on `here` changes in `slot`: `here` and
+/// those that share its binding. Where the slot has no key here, those it has
+/// none on; but on a desktop the alternate of a key the browser keeps is the
+/// browser's, and stays so.
 pub fn binding_platforms(
     profile: &ShortcutPreferences,
     command: CommandKey,
     slot: ShortcutBindingSlot,
+    here: CommandPlatform,
     registry: &Registry,
 ) -> Vec<CommandPlatform> {
-    if let Some(binding) = profile
-        .resolved_bindings(registry, command)
-        .into_iter()
-        .find(|binding| binding.slot() == slot)
-    {
+    let mut bindings = profile.resolved_bindings(registry, command);
+    bindings.retain(|binding| binding.slot() == slot);
+    if let Some(binding) = bindings.iter().find(|binding| binding.supports(here)) {
         return binding.platforms().to_vec();
     }
-    match slot {
-        ShortcutBindingSlot::Primary
-            if registry.primary_is_reserved_on(command, CommandPlatform::Browser) =>
-        {
-            vec![CommandPlatform::Desktop]
-        }
-        ShortcutBindingSlot::Primary => CommandPlatform::ALL.to_vec(),
-        ShortcutBindingSlot::Alternate => vec![
+    let reserved = registry.primary_is_reserved_on(command, CommandPlatform::Browser);
+    let mut platforms = match slot {
+        ShortcutBindingSlot::Primary if reserved => vec![CommandPlatform::Desktop],
+        ShortcutBindingSlot::Alternate if reserved => vec![
             CommandPlatform::Browser,
             CommandPlatform::Tablet,
             CommandPlatform::Phone,
         ],
+        ShortcutBindingSlot::Primary | ShortcutBindingSlot::Alternate => {
+            CommandPlatform::ALL.to_vec()
+        }
+    };
+    if !platforms.contains(&here)
+        && let Some(binding) = bindings.first()
+    {
+        return binding.platforms().to_vec();
     }
+    platforms.retain(|platform| !bindings.iter().any(|binding| binding.supports(*platform)));
+    platforms
 }

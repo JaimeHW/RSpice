@@ -31,6 +31,7 @@ fn capture_platforms_preserve_defaults_and_protected_alternates() {
             &profile,
             ids::SAVE,
             ShortcutBindingSlot::Alternate,
+            CommandPlatform::Desktop,
             command_registry(),
         ),
         vec![
@@ -200,46 +201,60 @@ fn the_keys_of_copy_cut_and_paste_can_be_recorded() {
 }
 
 /// A key the browser keeps for itself is recorded for the other platforms,
-/// and the browser keeps the key it had.
+/// and the browser keeps the key it had. From then on the slot holds two
+/// keys, and recording or clearing one on the desktop changes the desktop's.
 #[test]
 fn a_recorded_key_the_browser_keeps_leaves_the_browsers_key_as_it_was() {
     let ctx = Context::default();
     ctx.set_os(egui::os::OperatingSystem::Windows);
     let mut editor = ShortcutEditorState::default();
     editor.open(&ShortcutPreferences::default());
-    editor.recording = Some(ShortcutCaptureTarget {
-        command: ids::COMMAND_PALETTE,
-        slot: ShortcutBindingSlot::Primary,
-    });
-    let press = |key, modifiers| egui::Event::Key {
-        key,
-        physical_key: Some(key),
-        pressed: true,
-        repeat: false,
-        modifiers,
-    };
     let ctrl = Modifiers {
         ctrl: true,
         ..Modifiers::COMMAND
     };
-    let _ = ctx.run_headless(
-        egui::RawInput {
-            events: vec![press(Key::T, ctrl), press(Key::Enter, Modifiers::NONE)],
-            ..egui::RawInput::default()
-        },
-        |ctx| process_key_capture(ctx, &mut editor, command_registry()),
-    );
+    let enter = (Key::Enter, Modifiers::NONE);
+    for (presses, desktop) in [
+        (vec![(Key::T, ctrl), enter], "Ctrl+T"),
+        (vec![(Key::U, ctrl), enter], "Ctrl+U"),
+        (vec![(Key::Backspace, Modifiers::NONE)], ""),
+        (vec![(Key::U, ctrl), enter], "Ctrl+U"),
+    ] {
+        editor.recording = Some(ShortcutCaptureTarget {
+            command: ids::COMMAND_PALETTE,
+            slot: ShortcutBindingSlot::Primary,
+        });
+        let events = presses
+            .into_iter()
+            .flat_map(|(key, modifiers)| {
+                [true, false].map(|pressed| egui::Event::Key {
+                    key,
+                    physical_key: Some(key),
+                    pressed,
+                    repeat: false,
+                    modifiers,
+                })
+            })
+            .collect();
+        let _ = ctx.run_headless(
+            egui::RawInput {
+                events,
+                ..egui::RawInput::default()
+            },
+            |ctx| process_key_capture(ctx, &mut editor, command_registry()),
+        );
 
-    let label = |platform| {
-        editor.draft.as_ref().unwrap().resolved_label(
-            &CommandRegistry,
-            ids::COMMAND_PALETTE,
-            platform,
-            egui::os::OperatingSystem::Windows,
-        )
-    };
-    assert_eq!(label(CommandPlatform::Desktop), "Ctrl+T");
-    assert_eq!(label(CommandPlatform::Browser), "Ctrl+K");
+        let label = |platform| {
+            editor.draft.as_ref().unwrap().resolved_label(
+                &CommandRegistry,
+                ids::COMMAND_PALETTE,
+                platform,
+                egui::os::OperatingSystem::Windows,
+            )
+        };
+        assert_eq!(label(CommandPlatform::Desktop), desktop);
+        assert_eq!(label(CommandPlatform::Browser), "Ctrl+K", "{desktop:?}");
+    }
 }
 
 #[test]
