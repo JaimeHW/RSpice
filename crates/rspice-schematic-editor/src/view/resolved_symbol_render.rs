@@ -2164,18 +2164,31 @@ mod tests {
                     .with_rotation(rotation)
                     .with_mirror_h(mirror_h)
                     .with_mirror_v(mirror_v);
-                let canvas = rspice_ui_kit::raster::render(egui::vec2(320.0, 320.0), |ui, _| {
-                    draw_symbol_pins(
-                        ui.painter(),
-                        origin,
-                        scale,
-                        &component,
-                        &symbol,
-                        Stroke::new(1.2, Color32::WHITE),
-                        true,
-                        &PinLeads::NONE,
-                    );
-                });
+                let theme = if mirror_h {
+                    rspice_ui_kit::Theme {
+                        mode: rspice_ui_kit::Mode::Light,
+                        canvas_theme: rspice_ui_kit::EngineeringCanvasTheme::Light,
+                        ..Default::default()
+                    }
+                } else {
+                    Default::default()
+                };
+                let canvas = rspice_ui_kit::raster::render_themed(
+                    theme,
+                    egui::vec2(320.0, 320.0),
+                    |ui, _| {
+                        draw_symbol_pins(
+                            ui.painter(),
+                            origin,
+                            scale,
+                            &component,
+                            &symbol,
+                            Stroke::new(1.2, theme.tokens().color.text),
+                            true,
+                            &PinLeads::NONE,
+                        );
+                    },
+                );
                 let screen = |point| to_screen(origin, scale, &component, point);
                 let body = egui::Rect::from_two_pos(screen(min), screen(max));
                 let mut names = Vec::new();
@@ -2202,6 +2215,51 @@ mod tests {
                     names.push(bounds);
                 }
                 assert_eq!(names.len(), 5);
+            }
+        }
+    }
+
+    #[test]
+    fn vector_pin_columns_fit_at_fractional_zoom_and_display_scales() {
+        use PortDirection::{In, Out};
+        let symbol = ResolvedCellSymbol::from_generated(&[
+            port("operand_a[15:0]", In),
+            port("operand_b[15:0]", In),
+            port("operation[3:0]", In),
+            port("carry_in", In),
+            port("result[15:0]", Out),
+            port("carry_out", Out),
+            port("overflow", Out),
+        ]);
+        let (min, max) = symbol.document().drawn_body_bounds().unwrap();
+        let component = Component::new(1, ComponentType::CellInstance, Point::origin());
+        let origin = pos2(230.25, 150.5);
+        for scale in [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 4.0] {
+            let screen = |p| to_screen(origin, scale, &component, p);
+            let body = egui::Rect::from_two_pos(screen(min), screen(max));
+            for ppp in [1.0, 1.25, 1.5, 2.0] {
+                let mut names = Vec::new();
+                for pin in symbol.connectable_pins() {
+                    let Some(label) =
+                        pin_name_lettering(ppp, origin, scale, &component, &symbol, pin)
+                    else {
+                        assert!(scale < 1.0, "pin hidden at {scale}x on {ppp}x display");
+                        continue;
+                    };
+                    let bounds = label.rect();
+                    assert!(
+                        body.contains_rect(bounds),
+                        "{} outside at {scale}x/{ppp}",
+                        pin.name
+                    );
+                    assert!(
+                        names.iter().all(|r| !bounds.intersects(*r)),
+                        "{} overlaps at {scale}x/{ppp}",
+                        pin.name
+                    );
+                    names.push(bounds);
+                }
+                assert!(names.is_empty() || names.len() == 7);
             }
         }
     }
