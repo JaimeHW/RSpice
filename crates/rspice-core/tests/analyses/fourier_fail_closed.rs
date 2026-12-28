@@ -945,6 +945,54 @@ fn whole_and_windowed(
     (whole, windowed)
 }
 
+/// All 65 knots survive the shift by one second exactly. The 200
+/// resampled ordinates can be finer than one tick of that clock.
+#[test]
+fn shifting_the_record_does_not_move_the_fourier_grid_or_change_thd() {
+    let values: Vec<_> = (0..=64)
+        .map(|i| {
+            let phase = PI * i as f64 / 32.;
+            phase.sin() + 0.1 * (3. * phase).sin()
+        })
+        .collect();
+    for period in [2_f64.powi(-40), 2_f64.powi(-46)] {
+        for method in [FourierMethod::LinearGrid, FourierMethod::SplineGrid] {
+            let analysis =
+                FourierAnalysis::new(FourierConfig::new(1. / period).with_method(method));
+            let at = |origin: f64, with_impulse: bool| {
+                let time: Vec<_> = (0..=64).map(|i| origin + period * i as f64 / 64.).collect();
+                if !with_impulse {
+                    return analysis.analyze(&time, &values).unwrap();
+                }
+                let trace = rspice_core::VoltageImpulseTrace {
+                    node_name: "n".into(),
+                    complete: true,
+                    points: vec![rspice_core::VoltageImpulsePoint {
+                        time: origin + period / 4.,
+                        volt_seconds: 0.1 * period,
+                    }],
+                    derivatives: vec![],
+                };
+                analysis
+                    .analyze_impulses_with_abort(
+                        &time,
+                        &values,
+                        &[(rspice_core::ImpulseTraceRef::Voltage(&trace), 1.)],
+                        &NoAbort,
+                    )
+                    .unwrap()
+            };
+            let reference = at(0., false);
+            assert!((reference.thd.unwrap() - 10.).abs() < 0.1);
+            assert_eq!(at(1., false), reference, "{method:?} period {period:e}");
+            // The physical window opens a quarter turn into an absolute cycle.
+            let shifted = at(1. + period / 4., true);
+            assert!((shifted.dc_component - 0.1).abs() < 1e-12);
+            assert_eq!(shifted, at(0., true));
+        }
+    }
+}
+
 /// A store holds a run in chunks and `.FOUR` reads it in two passes: one over every row gathers
 /// what the transform reads of the whole record (its first and last time and whether every
 /// sample is finite and increasing), and the rows around the window follow. The spectrum, and

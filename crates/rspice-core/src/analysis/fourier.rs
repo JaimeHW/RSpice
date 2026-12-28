@@ -611,8 +611,7 @@ impl FourierAnalysis {
                     abort,
                 )?;
                 FourierQuadrature::new(&grid.0, &grid.1, duration, abort)?
-                    .with_rule(QuadratureRule::Uniform)
-                    .ending_at(window_time[window_time.len() - 1])
+                    .on_uniform_grid(t_start, t_stop)
             }
         };
         for n in 0..=self.config.num_harmonics {
@@ -769,7 +768,9 @@ pub(crate) struct FourierQuadrature<'a> {
     duration: Value,
     scale: Value,
     rule: QuadratureRule,
-    /// The window's end; an impulse at it is counted, one after it is not.
+    /// Impulses use the physical window (start, end], even when the
+    /// resampling grid uses local offsets too fine for the absolute clock.
+    start: Value,
     end: Value,
     /// Each knot's correction in seconds, beside its trapezoid share, under
     /// [`QuadratureRule::SmoothCubics`].
@@ -825,6 +826,7 @@ impl<'a> FourierQuadrature<'a> {
             // between exactly canceling large samples.
             scale: scale.min(1.0),
             rule: QuadratureRule::Trapezoid,
+            start: time[0],
             end: time[time.len() - 1],
             corrections: Vec::new(),
         })
@@ -964,8 +966,9 @@ impl<'a> FourierQuadrature<'a> {
         self
     }
 
-    /// A grid's last sample lies a step short of the window's end.
-    fn ending_at(mut self, end: Value) -> Self {
+    fn on_uniform_grid(mut self, start: Value, end: Value) -> Self {
+        self.rule = QuadratureRule::Uniform;
+        self.start = start;
         self.end = end;
         self
     }
@@ -997,7 +1000,7 @@ impl<'a> FourierQuadrature<'a> {
                 if index.is_multiple_of(256) && abort.is_aborted() {
                     return Err(FourierError::Aborted);
                 }
-                if point.time <= self.time[0] || point.time > self.end {
+                if point.time <= self.start || point.time > self.end {
                     continue;
                 }
                 let rate = crate::numerics::scaled_exp_product(
@@ -1017,7 +1020,7 @@ impl<'a> FourierQuadrature<'a> {
                 if index.is_multiple_of(256) && abort.is_aborted() {
                     return Err(FourierError::Aborted);
                 }
-                if point.time <= self.time[0] || point.time > self.end {
+                if point.time <= self.start || point.time > self.end {
                     continue;
                 }
                 let rate = point
@@ -1034,7 +1037,7 @@ impl<'a> FourierQuadrature<'a> {
         let mut cosine_correction = 0.0;
         let mut sine_integral = 0.0;
         let mut sine_correction = 0.0;
-        let phase = |time: Value| trapezoid_phase(time, self.time[0], self.duration, cycles);
+        let impulse_phase = |time: Value| trapezoid_phase(time, self.start, self.duration, cycles);
         // The interpolant's DC term is the trapezoidal one; its harmonics are
         // integrated step by step.
         let samples = if self.rule == QuadratureRule::Interpolant && harmonic != 0 {
@@ -1057,7 +1060,9 @@ impl<'a> FourierQuadrature<'a> {
             let (cosine, sine) = if harmonic == 0 {
                 (1.0, 0.0)
             } else {
-                let (sine, cosine) = phase(self.time[index]).sin_cos();
+                let (sine, cosine) =
+                    trapezoid_phase(self.time[index], self.time[0], self.duration, cycles)
+                        .sin_cos();
                 (cosine, sine)
             };
             // Accumulate each knot's contribution separately. Averaging a
@@ -1077,7 +1082,7 @@ impl<'a> FourierQuadrature<'a> {
                 if index.is_multiple_of(256) && abort.is_aborted() {
                     return Err(FourierError::Aborted);
                 }
-                if point.time <= self.time[0] || point.time > self.end {
+                if point.time <= self.start || point.time > self.end {
                     continue;
                 }
                 let sample = crate::numerics::scaled_exp_product(
@@ -1088,7 +1093,7 @@ impl<'a> FourierQuadrature<'a> {
                 let (cosine, sine) = if harmonic == 0 {
                     (1.0, 0.0)
                 } else {
-                    let (sine, cosine) = phase(point.time).sin_cos();
+                    let (sine, cosine) = impulse_phase(point.time).sin_cos();
                     (cosine, sine)
                 };
                 compensated_add(
@@ -1105,13 +1110,13 @@ impl<'a> FourierQuadrature<'a> {
                     if index.is_multiple_of(256) && abort.is_aborted() {
                         return Err(FourierError::Aborted);
                     }
-                    if point.time <= self.time[0] || point.time > self.end {
+                    if point.time <= self.start || point.time > self.end {
                         continue;
                     }
                     let sample = point
                         .periodic_rate(frequency, term.weight, self.duration, scale)
                         .map_err(|detail| FourierError::CurrentObservation { detail })?;
-                    let (sine, cosine) = phase(point.time).sin_cos();
+                    let (sine, cosine) = impulse_phase(point.time).sin_cos();
                     // (-1)^n times the n-th derivative of the real Fourier
                     // basis. Integer quarter turns preserve exact axis zeros.
                     let (cosine, sine) = match point.order % 4 {
@@ -1478,7 +1483,9 @@ fn uniform_grid(
     grid_time
         .try_reserve_exact(points)
         .map_err(|_| FourierError::WindowCapacity { samples: points })?;
-    grid_time.extend((0..points).map(|index| start + index as Value * step));
+    // Return offsets. Adding a small pitch to a late start can round
+    // successive grid points to the same instant and bias the phase.
+    grid_time.extend((0..points).map(|index| index as Value * step));
     let spline = match method {
         FourierMethod::SplineGrid => {
             let first = time
@@ -1510,12 +1517,12 @@ fn uniform_grid(
         if index.is_multiple_of(256) && abort.is_aborted() {
             return Err(FourierError::Aborted);
         }
-        while segment + 2 < window_time.len() && window_time[segment + 1] <= at {
+        while segment + 2 < window_time.len() && window_time[segment + 1] - start <= at {
             segment += 1;
         }
         let (t0, t1) = (window_time[segment], window_time[segment + 1]);
         let (v0, v1) = (window_values[segment], window_values[segment + 1]);
-        grid_values.push(v0 + (v1 - v0) * ((at - t0) / (t1 - t0)));
+        grid_values.push(v0 + (v1 - v0) * ((at - (t0 - start)) / (t1 - t0)));
     }
     Ok((grid_time, grid_values))
 }
@@ -1559,18 +1566,17 @@ pub(crate) fn natural_spline_grid(
     }
 
     let mut grid = Vec::with_capacity(grid_size);
-    let mut grid_time = start;
     // Successive grid points never move backwards. Locate the knots in
     // one forward walk even when a period has millions of accepted rows.
-    if grid_time < time[0] || step < 0.0 {
+    if start < time[0] || step < 0.0 {
         return None;
     }
     let mut j = 0;
     for i in 0..grid_size {
-        if i > 0 {
-            grid_time += step;
-        }
-        while j + 1 < n && time[j + 1] <= grid_time {
+        // The nth ordinate and its DFT phase must describe the same
+        // instant. A running absolute clock accumulates rounding drift.
+        let elapsed = i as Value * step;
+        while j + 1 < n && time[j + 1] - start <= elapsed {
             j += 1;
         }
         grid.push(if j == n - 1 {
@@ -1580,7 +1586,7 @@ pub(crate) fn natural_spline_grid(
             let b = z[j] / 2.0;
             let c =
                 -(h[j] / 6.0) * z[j + 1] - (h[j] / 3.0) * z[j] + (values[j + 1] - values[j]) / h[j];
-            let offset = grid_time - time[j];
+            let offset = elapsed - (time[j] - start);
             values[j] + offset * (c + offset * (b + offset * a))
         });
     }
