@@ -284,7 +284,12 @@ impl Engine {
                 abort,
             )
         }
-        .map_err(numerical_error)?;
+        .map_err(|error| match error {
+            QuasiPeriodicError::LinearSolve(crate::solver::SolverError::SingularMatrix) => engine
+                .open_charge_refusal(&circuit, abort)
+                .unwrap_or_else(|| numerical_error(error)),
+            other => numerical_error(other),
+        })?;
         check_abort(abort)?;
         if producer != state::Producer::capture(netlist, &engine.config, &config)? {
             return Err(invalid("semantic producer inputs changed during the solve"));
@@ -297,6 +302,20 @@ impl Engine {
             integral_names,
             solution,
         )
+    }
+
+    /// Which charge leaves the equations of `circuit` singular, if one does.
+    fn open_charge_refusal(
+        &self,
+        circuit: &CircuitData,
+        abort: &dyn AbortSignal,
+    ) -> Option<SimulationError> {
+        let open = self.open_charges_of(circuit, (1.0, 1), &[(0.0, Vec::new())], &[], abort)?;
+        let name = open.names.first()?;
+        Some(invalid(format!(
+            "nothing in the circuit settles {name}, and a quasi-periodic analysis does not know \
+             what value it starts from. Give it a DC path, for example a large resistor to ground."
+        )))
     }
 
     fn qpss_circuit_solver(
