@@ -109,17 +109,15 @@ impl FileSourceCacheKey {
 
 #[derive(Debug, Clone)]
 struct FileSourceRowsResource {
-    file: String,
+    file: data_file::FileInputSignature,
     width: usize,
-    virtual_stamp: Option<data_file::DataFileStamp>,
     fields: Arc<Vec<RawFileSourceField>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 struct FileSourceTransformedRowsSignature {
-    file: String,
+    file: data_file::FileInputSignature,
     width: usize,
-    virtual_stamp: Option<data_file::DataFileStamp>,
     timeoffset: Value,
     timescale: Value,
     timerelative: bool,
@@ -578,67 +576,33 @@ fn load_filesource_limited(
 
 fn filesource_resource_fields(
     ctx: &CmContext,
-    file: &str,
     width: usize,
-) -> Option<(
-    Arc<Vec<RawFileSourceField>>,
-    Option<data_file::DataFileStamp>,
-)> {
+) -> Option<Arc<FileSourceRowsResource>> {
     let resource = ctx.resource::<FileSourceRowsResource>(FILESOURCE_ROWS_RESOURCE)?;
+    let file = ctx.string_param("file").unwrap_or("filesource.txt");
     let virtual_stamp = data_file::virtual_data_file_stamp(file);
-    (resource.file == file && resource.width == width && resource.virtual_stamp == virtual_stamp)
-        .then(|| (Arc::clone(&resource.fields), resource.virtual_stamp))
+    (resource.width == width
+        && resource.file == data_file::FileInputSignature::new(ctx, virtual_stamp))
+    .then_some(resource)
 }
 
-fn load_filesource_for_context(
-    ctx: &mut CmContext,
-    file: &str,
-    width: usize,
-) -> CmResult<(
-    Arc<Vec<RawFileSourceField>>,
-    Option<data_file::DataFileStamp>,
-)> {
-    if let Some(fields) = filesource_resource_fields(ctx, file, width) {
-        return Ok(fields);
-    }
-
+fn read_filesource_fields(ctx: &CmContext, width: usize) -> CmResult<Arc<FileSourceRowsResource>> {
+    let file = ctx.string_param("file").unwrap_or("filesource.txt");
     let (fields, virtual_stamp) = load_filesource_limited(file, width, ctx.resource_limits())?;
-    ctx.set_resource(
-        FILESOURCE_ROWS_RESOURCE,
-        Arc::new(FileSourceRowsResource {
-            file: file.to_string(),
-            width,
-            virtual_stamp,
-            fields: Arc::clone(&fields),
-        }),
-    );
-    Ok((fields, virtual_stamp))
-}
-
-fn load_filesource_from_context(
-    ctx: &CmContext,
-    file: &str,
-    width: usize,
-) -> CmResult<(
-    Arc<Vec<RawFileSourceField>>,
-    Option<data_file::DataFileStamp>,
-)> {
-    filesource_resource_fields(ctx, file, width).map_or_else(
-        || load_filesource_limited(file, width, ctx.resource_limits()),
-        Ok,
-    )
+    Ok(Arc::new(FileSourceRowsResource {
+        file: data_file::FileInputSignature::new(ctx, virtual_stamp),
+        width,
+        fields,
+    }))
 }
 
 fn transformed_rows_signature(
     ctx: &CmContext,
-    file: &str,
-    width: usize,
-    virtual_stamp: Option<data_file::DataFileStamp>,
+    source: &FileSourceRowsResource,
 ) -> CmResult<FileSourceTransformedRowsSignature> {
     Ok(FileSourceTransformedRowsSignature {
-        file: file.to_string(),
-        width,
-        virtual_stamp,
+        file: source.file,
+        width: source.width,
         timeoffset: ctx.param("timeoffset"),
         timescale: ctx.param("timescale"),
         timerelative: bool_param(ctx, "timerelative")?,
@@ -647,38 +611,26 @@ fn transformed_rows_signature(
     })
 }
 
-fn transformed_rows_signature_matches(
-    ctx: &CmContext,
-    signature: &FileSourceTransformedRowsSignature,
-    file: &str,
-    width: usize,
-    virtual_stamp: Option<data_file::DataFileStamp>,
-) -> CmResult<bool> {
-    Ok(signature.file == file
-        && signature.width == width
-        && signature.virtual_stamp == virtual_stamp
-        && signature.timeoffset == ctx.param("timeoffset")
-        && signature.timescale == ctx.param("timescale")
-        && signature.timerelative == bool_param(ctx, "timerelative")?
-        && ctx.real_vector_param_revision("amploffset") == signature.amploffset_revision
-        && ctx.real_vector_param_revision("amplscale") == signature.amplscale_revision)
-}
-
 fn transformed_rows_for_context(
     ctx: &mut CmContext,
-    file: &str,
     width: usize,
 ) -> CmResult<Arc<FileSourceRowsData>> {
-    let (raw_fields, virtual_stamp) = load_filesource_for_context(ctx, file, width)?;
+    let source = if let Some(cached) = filesource_resource_fields(ctx, width) {
+        cached
+    } else {
+        let source = read_filesource_fields(ctx, width)?;
+        ctx.set_resource(FILESOURCE_ROWS_RESOURCE, Arc::clone(&source));
+        source
+    };
+    let signature = transformed_rows_signature(ctx, &source)?;
     if let Some(resource) =
         ctx.resource::<FileSourceTransformedRowsResource>(FILESOURCE_TRANSFORMED_ROWS_RESOURCE)
-        && transformed_rows_signature_matches(ctx, &resource.signature, file, width, virtual_stamp)?
+        && resource.signature == signature
     {
         return resource.rows.clone();
     }
 
-    let signature = transformed_rows_signature(ctx, file, width, virtual_stamp)?;
-    let rows = transform_rows(ctx, &raw_fields, width).map(Arc::new);
+    let rows = transform_rows(ctx, &source.fields, width).map(Arc::new);
     ctx.set_resource(
         FILESOURCE_TRANSFORMED_ROWS_RESOURCE,
         Arc::new(FileSourceTransformedRowsResource {
@@ -691,18 +643,18 @@ fn transformed_rows_for_context(
 
 fn transformed_rows_from_context(
     ctx: &CmContext,
-    file: &str,
     width: usize,
 ) -> CmResult<Arc<FileSourceRowsData>> {
-    let (raw_fields, virtual_stamp) = load_filesource_from_context(ctx, file, width)?;
+    let source = filesource_resource_fields(ctx, width)
+        .map_or_else(|| read_filesource_fields(ctx, width), Ok)?;
     if let Some(resource) =
         ctx.resource::<FileSourceTransformedRowsResource>(FILESOURCE_TRANSFORMED_ROWS_RESOURCE)
-        && transformed_rows_signature_matches(ctx, &resource.signature, file, width, virtual_stamp)?
+        && resource.signature == transformed_rows_signature(ctx, &source)?
     {
         return resource.rows.clone();
     }
 
-    transform_rows(ctx, &raw_fields, width).map(Arc::new)
+    transform_rows(ctx, &source.fields, width).map(Arc::new)
 }
 
 /// Where the row transforms read their parameters: the context of a running
@@ -1128,11 +1080,7 @@ impl CodeModel for FileSource {
 
     fn init(&self, ctx: &mut CmContext) -> CmResult<()> {
         let width = ctx.port_width("out");
-        let file = ctx
-            .string_param("file")
-            .unwrap_or("filesource.txt")
-            .to_string();
-        let rows = transformed_rows_for_context(ctx, &file, width)?;
+        let rows = transformed_rows_for_context(ctx, width)?;
         bool_param(ctx, "amplstep")?;
         ctx.allocate_int_states(1);
         ctx.set_int_state(FILESOURCE_ROW_CURSOR_STATE, 0);
@@ -1146,11 +1094,7 @@ impl CodeModel for FileSource {
         }
 
         let width = ctx.port_width("out");
-        let file = ctx
-            .string_param("file")
-            .unwrap_or("filesource.txt")
-            .to_string();
-        let rows = transformed_rows_for_context(ctx, &file, width)?;
+        let rows = transformed_rows_for_context(ctx, width)?;
         let step_mode = bool_param(ctx, "amplstep")?;
         evaluate_rows_into_output(ctx, &rows, step_mode)
     }
@@ -1165,8 +1109,7 @@ impl CodeModel for FileSource {
 
     fn transient_breakpoints(&self, ctx: &CmContext) -> CmResult<Vec<Value>> {
         let width = ctx.port_width("out");
-        let file = ctx.string_param("file").unwrap_or("filesource.txt");
-        let rows = transformed_rows_from_context(ctx, file, width)?;
+        let rows = transformed_rows_from_context(ctx, width)?;
         Ok(rows.transient_breakpoints.clone())
     }
 }
@@ -1286,6 +1229,37 @@ mod tests {
                 .contains("external_data_bytes limit exceeded")
         );
         data_file::unregister_data_file(file).expect("unregister filesource data");
+    }
+
+    #[test]
+    fn filesource_revalidates_cached_rows_for_breakpoints_and_evaluation() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://filesource/revalidate";
+        let contents = "0 1\n1 2\n";
+        data_file::register_data_file(file, contents).unwrap();
+        let mut ctx = filesource_context(file);
+        FileSource.init(&mut ctx).unwrap();
+        let first = transformed_rows_for_context(&mut ctx, 1).unwrap();
+        for (bytes, values, message) in [
+            (contents.len() - 1, 4, "external_data_bytes"),
+            (contents.len(), 3, "external_data_values"),
+        ] {
+            let mut trial = ctx.clone();
+            trial.set_resource_limits(ctx.resource_limits().with(|limits| {
+                limits.max_external_data_bytes = bytes;
+                limits.max_external_data_values = values;
+            }));
+            let error = FileSource.transient_breakpoints(&trial).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            let error = FileSourceAlias.evaluate(&mut trial).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+        }
+
+        assert_eq!(FileSource.transient_breakpoints(&ctx).unwrap(), [0.0, 1.0]);
+        ctx.set_string_param("file", file);
+        let reloaded = transformed_rows_for_context(&mut ctx, 1).unwrap();
+        assert!(!Arc::ptr_eq(&first, &reloaded));
+        data_file::unregister_data_file(file).unwrap();
     }
 
     #[test]
@@ -1588,23 +1562,22 @@ mod tests {
         ctx.set_real_vector_param("amploffset", vec![0.0]);
         ctx.set_real_vector_param("amplscale", vec![1.0]);
 
-        let first = transformed_rows_for_context(&mut ctx, file, 1).expect("transform rows");
-        let second =
-            transformed_rows_for_context(&mut ctx, file, 1).expect("reuse transformed rows");
+        let first = transformed_rows_for_context(&mut ctx, 1).expect("transform rows");
+        let second = transformed_rows_for_context(&mut ctx, 1).expect("reuse transformed rows");
         assert!(Arc::ptr_eq(&first, &second));
 
         ctx.set_real_vector_param("unrelated", vec![4.0, 5.0]);
         let after_unrelated =
-            transformed_rows_for_context(&mut ctx, file, 1).expect("reuse after unrelated vector");
+            transformed_rows_for_context(&mut ctx, 1).expect("reuse after unrelated vector");
         assert!(Arc::ptr_eq(&first, &after_unrelated));
 
         ctx.set_param("timeoffset", 5.0);
-        let shifted = transformed_rows_for_context(&mut ctx, file, 1).expect("reload shifted rows");
+        let shifted = transformed_rows_for_context(&mut ctx, 1).expect("reload shifted rows");
         assert!(!Arc::ptr_eq(&first, &shifted));
         assert_eq!(shifted[0].time, 5.0);
 
         ctx.set_real_vector_param("amplscale", vec![10.0]);
-        let scaled = transformed_rows_for_context(&mut ctx, file, 1).expect("reload scaled rows");
+        let scaled = transformed_rows_for_context(&mut ctx, 1).expect("reload scaled rows");
         assert!(!Arc::ptr_eq(&shifted, &scaled));
         assert_eq!(scaled.row_values(0), &[10.0]);
 
