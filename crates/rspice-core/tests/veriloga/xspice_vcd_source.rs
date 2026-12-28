@@ -406,6 +406,49 @@ fn a_stop_inside_a_dense_burst_keeps_later_edges_for_resume() {
     }
 }
 
+/// At this stop the 10 fs breakpoint merge combines several edges, and
+/// each remaining corner restarts the integrator close to its 1 fs floor.
+#[test]
+fn a_finite_schedule_of_dense_source_corners_is_progress() {
+    let scratch = Scratch::new("dense-corners");
+    let mut file =
+        String::from("$timescale 1fs $end\n$var wire 1 ! clk $end\n$enddefinitions $end\n");
+    let mut expected = Vec::new();
+    for index in 0..=96 {
+        let tick = 3 * index;
+        file.push_str(&format!("#{tick}\n{}!\n", index % 2));
+        let value = if index % 2 == 0 {
+            DigitalValue::zero()
+        } else {
+            DigitalValue::one()
+        };
+        expected.push((100e-6 + f64::from(tick) * 1e-15, value));
+    }
+    scratch.write("burst.vcd", &file);
+    let deck = scratch.deck(
+        "* Dense corners\na1 [clk] vs\n\
+         .model vs d_vcd (file=\"burst.vcd\" signals=\"clk\" toffset=0.0001)\n.end\n",
+    );
+    let engine = Engine::default();
+    let (stop, end, step) = (expected[77].0, expected[96].0, 1e-3);
+    let whole = engine.run_tran(&deck, end, step).unwrap();
+    assert_eq!(events(&whole, "clk")[1..], expected);
+    let (prefix, image) = engine
+        .run_tran_checkpointed_with_abort(&deck, stop, step, &rspice_core::NoAbort)
+        .unwrap();
+    assert_eq!(events(&prefix, "clk")[1..], expected[..=77]);
+    let (tail, _) = engine
+        .run_tran_resume_with_abort(
+            &deck,
+            &image.into_checkpoint().unwrap(),
+            end,
+            step,
+            &rspice_core::NoAbort,
+        )
+        .unwrap();
+    assert_eq!(events(&tail, "clk")[1..], expected[78..]);
+}
+
 /// A resumed step can cross this 1 ns burst and end much later. At that
 /// clock, adding a signed delay cannot reconstruct each change's low bits.
 #[test]

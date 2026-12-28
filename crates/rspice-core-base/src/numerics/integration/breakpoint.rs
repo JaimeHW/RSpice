@@ -1546,6 +1546,19 @@ impl BreakpointManager {
             .unwrap_or(MIN_STEP_AFTER_BREAKPOINT)
     }
 
+    /// Whether the current accepted clock landed exactly on a permanent
+    /// breakpoint the manager has passed. A proposed or runtime-only stop
+    /// cannot establish progress through the sorted schedule.
+    #[doc(hidden)]
+    pub fn solved_permanent_at(&self, time: Value) -> bool {
+        let Some((&last, earlier)) = self.breakpoints[..self.current_index].split_last() else {
+            return false;
+        };
+        // With strict merging two permanent stops exactly one tolerance
+        // apart can coexist, and pass_through retires both at the first.
+        last == time || (last > time && earlier.last() == Some(&time))
+    }
+
     /// Restart integration after a device-refined discontinuity that is not
     /// part of this manager's schedule.
     ///
@@ -2529,6 +2542,26 @@ mod breakpoint_manager_tests {
         assert_eq!(breakpoints.snap_to_breakpoint(9.0), 9.0);
         assert!(!breakpoints.at_breakpoint(12.0));
         assert_eq!(breakpoints.snap_to_breakpoint(12.0), 12.0);
+    }
+
+    #[test]
+    fn only_solved_permanent_clocks_establish_schedule_progress() {
+        let mut manager = BreakpointManager::new_with_tolerance(1.0);
+        manager.add(10.0);
+        manager.add(11.0);
+        manager.replace_runtime_breakpoints([5.0]);
+        assert_eq!(manager.limit_step(0.0, 8.0), (5.0, true));
+        manager.mark_breakpoint_solved(5.0);
+        assert!(!manager.solved_permanent_at(5.0));
+        assert_eq!(manager.limit_step(5.0, 8.0), (5.0, true));
+        // Reject the clipped proposal and retry from the same clock.
+        assert!(!manager.solved_permanent_at(10.0));
+        assert_eq!(manager.limit_step(5.0, 5.0), (5.0, true));
+        manager.mark_breakpoint_solved(10.0);
+        assert!(manager.solved_permanent_at(10.0));
+        assert!(!manager.solved_permanent_at(10.0_f64.next_up()));
+        manager.reset();
+        assert!(!manager.solved_permanent_at(10.0));
     }
 
     #[test]

@@ -8896,8 +8896,14 @@ impl Engine {
                 // `sub_minimum_activation_check!` below whenever the clock
                 // failed to move past the floor at it, so that every point one
                 // guard stands aside from the other picks up.
-                let livelock_candidate =
-                    locked_grid.is_none() && $dt <= livelock_dt_ceiling && !schedule.paced;
+                // A solved source corner also ends a controller stall. Dense
+                // file stimuli can force a succession of short restarts
+                // even in a circuit with no analog devices. Only an exact
+                // permanent landing counts, never a nearby runtime request.
+                let livelock_candidate = locked_grid.is_none()
+                    && $dt <= livelock_dt_ceiling
+                    && !schedule.paced
+                    && !breakpoints.solved_permanent_at(t);
                 // Honouring an explicit maximum or a model's own bound is
                 // progress, even at the integration floor: a width the deck
                 // asked for is not a trapped controller, and neither count may
