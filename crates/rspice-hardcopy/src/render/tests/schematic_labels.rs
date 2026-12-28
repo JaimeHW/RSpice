@@ -1473,7 +1473,16 @@ fn a_printed_port_shows_which_way_its_signal_goes() {
         let mark = [place(segment.start), place(segment.end)];
         assert!(marks.contains(&mark), "{mark:?} in {marks:?}");
     }
-    assert_eq!(marks.len(), 6, "three strokes for each port");
+    // The two width slashes on DATA use the same 250 µm pen as the arrows.
+    for x in [140.0, 380.0] {
+        let slash = [compiled.at(x - 3.0, 165.0), compiled.at(x + 3.0, 155.0)];
+        assert!(marks.contains(&slash), "{slash:?} in {marks:?}");
+    }
+    assert_eq!(
+        marks.len(),
+        8,
+        "two three-stroke arrows and both bus width marks"
+    );
 }
 
 /// A ground imported from another tool prints that tool's triangle, where and
