@@ -198,6 +198,72 @@ impl PwlWaveform {
         })
     }
 
+    // When the entire first repeat is in the past, locate the seam at
+    // or just before zero once, then map *all* knots relative to that seam.
+    // Adding a long advance to each knot independently and undoing it a
+    // cycle at a time can move a peak by a large fraction of its width.
+    fn playback_clock(
+        &self,
+        repeat_from: Option<Value>,
+        source_delay: Value,
+        time: Value,
+    ) -> (impl Fn(Value) -> Value + Copy, Option<(Value, Value)>) {
+        let last = self.times[self.times.len() - 1];
+        let repeat = crate::numerics::pwl_repeat_geometry(self.times[0], last, repeat_from)
+            .map(|(start, period)| (start, period * self.time_scale));
+        let absolute = move |raw: Value| (raw * self.time_scale + self.time_offset) + source_delay;
+        let anchor = repeat.and_then(|(start, period)| {
+            let end = absolute(last);
+            if !period.is_finite() || period <= 0.0 || end > -period || time < -period {
+                return None;
+            }
+            // Keep a represented whole-period offset on its seam while
+            // multiplication can distinguish neighbouring fractions. At
+            // large cycle counts even an interior knot can round to that
+            // product. Reduce each authored term before combining them.
+            let reduce = |value: Value| {
+                if value.abs() < period {
+                    return value;
+                }
+                let cycles = value / period;
+                if cycles.abs() < 0.125 / Value::EPSILON && period * cycles.round() == value {
+                    0.0
+                } else {
+                    value % period
+                }
+            };
+            let phase =
+                -reduce(self.time_offset) - reduce(start * self.time_scale) - reduce(source_delay);
+            let prior = -phase.rem_euclid(period);
+            Some(if time < prior { prior - period } else { prior })
+        });
+        let physical = move |raw: Value| match anchor {
+            Some(end) => (raw - last) * self.time_scale + end,
+            None => absolute(raw),
+        };
+        (physical, repeat)
+    }
+
+    /// Physical clocks for the same repeated playback used for source values.
+    #[doc(hidden)]
+    pub fn event_clocks(
+        &self,
+        repeat_from: Option<Value>,
+        source_delay: Value,
+        retain_flat_knots: bool,
+    ) -> (impl Iterator<Item = Value> + '_, Option<(Value, Value)>) {
+        let (physical, repeat) = self.playback_clock(repeat_from, source_delay, 0.0);
+        let times = crate::numerics::pwl_event_points(
+            self.times.iter().copied().zip(self.values.iter().copied()),
+            retain_flat_knots,
+        )
+        .map(move |(time, _)| physical(time));
+        (
+            times,
+            repeat.map(|(start, period)| (physical(start), period)),
+        )
+    }
+
     /// Regular slope on a physical event side, excluding any impulse at a
     /// repeat seam. Select by forward event clocks; inverse time scaling can
     /// move an exact knot to the wrong segment after rounding.
@@ -226,11 +292,8 @@ impl PwlWaveform {
         }
         let forward = self.time_scale > 0.0;
         let raw_right = right == forward;
-        let physical = |raw: Value| (raw * self.time_scale + self.time_offset) + source_delay;
-        let last = self.times[self.times.len() - 1];
-        let end_clock = physical(last);
-        let repeat = crate::numerics::pwl_repeat_geometry(self.times[0], last, repeat_from)
-            .map(|(start, period)| (start, period * self.time_scale));
+        let (physical, repeat) = self.playback_clock(repeat_from, source_delay, time);
+        let end_clock = physical(self.times[self.times.len() - 1]);
         let mut cycle = 0.0;
         if let Some((_, period)) = repeat.filter(|(_, p)| p.is_finite() && *p != 0.0) {
             let center = ((time - end_clock) / period).round() + 1.0;
@@ -312,13 +375,10 @@ impl PwlWaveform {
             return self.time_component::<DERIVATIVE>(time - source_delay);
         }
         let last = self.times[self.times.len() - 1];
-        if let Some((start, period)) =
-            crate::numerics::pwl_repeat_geometry(self.times[0], last, repeat_from)
-            && let Some(phase) = crate::numerics::pwl_repeat_displacement(
-                time,
-                (last * self.time_scale + self.time_offset) + source_delay,
-                period * self.time_scale,
-            )
+        let (physical, repeat) = self.playback_clock(repeat_from, source_delay, time);
+        if let Some((start, period)) = repeat
+            && let Some(phase) =
+                crate::numerics::pwl_repeat_displacement(time, physical(last), period)
         {
             // Evaluate directly in raw table time. Adding the offset back
             // before interpolating would round away the recovered phase.
@@ -509,6 +569,18 @@ impl PwlWaveform {
             .iter()
             .copied()
             .map(|t| t * self.time_scale + self.time_offset)
+    }
+
+    /// Scaled authored points before the time offset. Structural checks
+    /// need the unrounded intervals and their actual knot values.
+    #[doc(hidden)]
+    pub fn unshifted_points(&self) -> impl Iterator<Item = (Value, Value)> + '_ {
+        self.times.iter().zip(&self.values).map(|(&time, &value)| {
+            (
+                time * self.time_scale,
+                value * self.value_scale + self.value_offset,
+            )
+        })
     }
 
     #[doc(hidden)]
@@ -926,6 +998,24 @@ mod tests {
                     assert!((advanced.value_at_repeating(time, Some(0.0)) - limit).abs() < 1e-14);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn advancing_by_an_extra_fraction_of_a_period_keeps_the_residual_phase() {
+        let unit = 2.0_f64.powi(-34);
+        let shifted = PwlWaveform::new(vec![(0., 0.), (1., 1.), (2., 0.)])
+            .unwrap()
+            .with_scaling(5. * unit, 1., (-1_310_720.0_f64).next_down(), 0.);
+        // One ULP of the offset advances playback by 4/5 of a ramp.
+        for (delay, peak) in [(0., unit), (unit, 2. * unit)] {
+            let (mut clocks, repeat) = shifted.event_clocks(Some(0.), delay, true);
+            let (_, period) = repeat.unwrap();
+            assert_eq!(clocks.nth(1).unwrap() + period, peak);
+            assert_eq!(
+                shifted.published_at_repeating::<false>(peak, Some(0.), delay),
+                1.
+            );
         }
     }
 

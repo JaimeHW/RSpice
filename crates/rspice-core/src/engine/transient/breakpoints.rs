@@ -799,24 +799,28 @@ impl Engine {
                         "physical source events require the circuit-owned PWL snapshot for '{path}'"
                     )));
                 }
+                let mut schedule = |wf: &crate::device::pwl_file::PwlWaveform| {
+                    let (times, repeat) = wf.event_clocks(
+                        *repeat_from,
+                        *delay,
+                        matches!(
+                            context.geometry,
+                            SourceBreakpointGeometry::Authored
+                                | SourceBreakpointGeometry::ExactPhysicalEvents
+                        ),
+                    );
+                    Self::add_repeating_pwl_breakpoints(
+                        breakpoints,
+                        times,
+                        repeat,
+                        tstop,
+                        abort,
+                        max_points,
+                        exact,
+                    )
+                };
                 match pwl_waveform.file {
-                    Some(wf) => {
-                        Self::add_repeating_pwl_breakpoints(
-                            breakpoints,
-                            wf.scaled_event_knot_times(matches!(
-                                context.geometry,
-                                SourceBreakpointGeometry::Authored
-                                    | SourceBreakpointGeometry::ExactPhysicalEvents
-                            ))
-                            .map(|time| time + *delay),
-                            wf.physical_repeat_geometry(*repeat_from)
-                                .map(|(start, period)| (start + *delay, period)),
-                            tstop,
-                            abort,
-                            max_points,
-                            exact,
-                        )?;
-                    }
+                    Some(wf) => schedule(wf)?,
                     None => match crate::device::pwl_file::load_pwl_file_with_limits(
                         path,
                         *wav_channel,
@@ -829,21 +833,7 @@ impl Engine {
                                 *time_offset,
                                 *value_offset,
                             );
-                            Self::add_repeating_pwl_breakpoints(
-                                breakpoints,
-                                wf.scaled_event_knot_times(matches!(
-                                    context.geometry,
-                                    SourceBreakpointGeometry::Authored
-                                        | SourceBreakpointGeometry::ExactPhysicalEvents
-                                ))
-                                .map(|time| time + *delay),
-                                wf.physical_repeat_geometry(*repeat_from)
-                                    .map(|(start, period)| (start + *delay, period)),
-                                tstop,
-                                abort,
-                                max_points,
-                                exact,
-                            )?;
+                            schedule(&wf)?;
                         }
                         Err(err) => {
                             log::warn!(

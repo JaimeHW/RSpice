@@ -208,6 +208,9 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
         (2.0_f64.powi(-28), -1.),
         (3e-9, -0.75),
         (2.0_f64.powi(-39), -3600.),
+        // At 2^51 periods, adding this offset to the peak rounds
+        // its physical clock to 4/5 of the requested interval.
+        (5.0 * 2.0_f64.powi(-34), -1_310_720.),
     ] {
         let stop = 8.5 * scale;
         let step = scale / 2.;
