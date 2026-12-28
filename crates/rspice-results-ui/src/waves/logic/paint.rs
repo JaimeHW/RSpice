@@ -22,6 +22,8 @@ use rspice_ui_kit::tokens::{self, Tokens};
 
 /// Space between a lane's levels and its row edges, in points.
 const LEVEL_INSET: f32 = 3.0;
+/// Keep sparse traces centered without drawing screen-height edges.
+const MAX_SWING: f32 = 64.0;
 /// The run of a bus segment's pointed ends, in points.
 const BUS_SLANT: f32 = 3.0;
 /// Clearance a bus label keeps from its segment's pointed ends.
@@ -74,7 +76,8 @@ impl LaneLevels {
     pub fn of(rect: Rect) -> Self {
         let inset = LEVEL_INSET
             .max(rect.height() * 0.16)
-            .min(rect.height() * 0.25);
+            .min(rect.height() * 0.25)
+            .max((rect.height() - MAX_SWING) * 0.5);
         Self {
             high: rect.top() + inset,
             low: rect.bottom() - inset,

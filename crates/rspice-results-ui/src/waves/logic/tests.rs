@@ -17,7 +17,10 @@ fn digital_row_fit_uses_spare_height_without_hiding_traces_or_squeezing_analog_p
     let wanted = 7.0 * LOGIC_ROW_HEIGHT + BUS_ROW_HEIGHT;
     let fit = LaneSpacing::Fit;
     assert_eq!(fit.scale(wanted, wanted * 2.0, true), 2.0);
-    assert_eq!(fit.scale(wanted, wanted * 5.0, true), 3.0);
+    assert_eq!(fit.scale(wanted, wanted * 5.0, true), 5.0);
+    let levels = LaneLevels::of(Rect::from_min_size(pos2(0., 0.), vec2(200., 600.)));
+    assert_eq!(levels.mid(), 300.0);
+    assert_eq!(levels.low - levels.high, 64.0);
     assert_eq!(fit.scale(wanted, wanted / 2.0, true), 1.0);
     assert_eq!(fit.scale(wanted, wanted * 2.0, false), 1.0);
     assert_eq!(LaneSpacing::Tall.scale(wanted, wanted * 1.5, true), 1.5);

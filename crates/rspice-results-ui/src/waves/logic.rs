@@ -37,7 +37,7 @@ use rspice_ui_kit::theme::{self, FontWeight};
 use rspice_ui_kit::tokens::{self, Tokens};
 
 /// Vertical spacing shared by the viewer's digital strips. Fit never makes a
-/// row smaller than the compact hit target or a sparse trace taller than 54 pt.
+/// row smaller than the compact hit target. Only digital-only strips grow to fill.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LaneSpacing {
     #[default]
@@ -53,7 +53,7 @@ impl LaneSpacing {
             return 1.0;
         }
         let limit = match self {
-            Self::Fit if digital_only => 3.0,
+            Self::Fit if digital_only => return cap / wanted,
             Self::Fit | Self::Compact => 1.0,
             Self::Comfortable => 1.75,
             Self::Tall => 2.5,
@@ -449,6 +449,11 @@ pub fn show_spaced_lanes(
             pos2(rect.left(), top),
             vec2(rect.width(), row.height() * scale),
         );
+        // Skip planning traces outside the vertical viewport, including their readouts.
+        if !ui.is_rect_visible(row_rect) {
+            top = row_rect.bottom();
+            continue;
+        }
         if input.selected.contains(&index) {
             ui.painter()
                 .rect_filled(row_rect, 0.0, tokens.color.accent_dim);
@@ -548,6 +553,10 @@ pub fn show_spaced_lanes(
                             rect.x_range(),
                             member_top..=member_top + LOGIC_ROW_HEIGHT * scale,
                         );
+                        member_top = member_rect.bottom();
+                        if !ui.is_rect_visible(member_rect) {
+                            continue;
+                        }
                         let shown = (input.display_name)(member.name());
                         elided.extend(
                             paint_gutter(
@@ -564,7 +573,6 @@ pub fn show_spaced_lanes(
                         let member_lane =
                             Rect::from_x_y_ranges(map.left..=map.right, member_rect.y_range());
                         paint_logic_lane(&lane_painter, member_lane, member, &map, &style);
-                        member_top += LOGIC_ROW_HEIGHT * scale;
                     }
                 }
             }

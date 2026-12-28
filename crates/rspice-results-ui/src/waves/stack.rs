@@ -2402,7 +2402,13 @@ fn event_lane_band(
         .session()
         .lane_spacing
         .scale(wanted, cap, pane_count == 0);
-    let height = (height * row_scale).min(cap);
+    // In Results keep the time ruler at the bottom even for fixed row heights.
+    // A fitted dock may also need space for its overflow link.
+    let height = if pane_count == 0 && !fitted {
+        cap
+    } else {
+        (height * row_scale).min(cap)
+    };
     let frame = EventLaneFrame {
         row_scale,
         rows,
