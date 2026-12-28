@@ -305,7 +305,13 @@ fn expression_capacitor_time_law_drives_downstream_integral() {
         .find(|row| row.node_name.eq_ignore_ascii_case("observed"))
         .unwrap()
         .coefficients;
-    assert!((observed[0].re - 1.).abs() < 1e-6, "{:?}", observed);
+    // The capacitor starts at the operating point of the drive, and what that
+    // charge gives the resistor on its way out stays in the integral.
+    let omega = TAU * 1e3;
+    let (resistance, capacitance) = (1e3, 1.2e-7);
+    let start = resistance * capacitance * omega;
+    let mean = 1. + omega * resistance * capacitance * start;
+    assert!((observed[0].re - mean).abs() < 1e-6, "{:?}", observed);
     assert!((observed[1] + 1.).norm() < 1e-6, "{:?}", observed);
 }
 

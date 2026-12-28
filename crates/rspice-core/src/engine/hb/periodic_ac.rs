@@ -389,22 +389,34 @@ impl Engine {
         }
         if solve_operating_point {
             if has_nonlinear {
-                solver
-                    .solve_newton_with_abort(&mut state, abort)
-                    .map_err(|e| match e {
-                        crate::analysis::HbError::Aborted => SimulationError::Aborted,
-                        e @ crate::analysis::HbError::SwitchesToggle { .. } => {
-                            super::hb_kernel_error(e)
-                        }
-                        _ => SimulationError::Circuit(format!(
-                            "PAC operating-point solve failed: {e}"
-                        )),
-                    })?;
+                self.hb_solve_from_start(
+                    (netlist, &hb_config),
+                    &mut solver,
+                    None,
+                    &node_names,
+                    abort,
+                    |solver| solver.solve_newton_with_abort(&mut state, abort),
+                )?
+                .map_err(|e| match e {
+                    crate::analysis::HbError::Aborted => SimulationError::Aborted,
+                    e @ crate::analysis::HbError::SwitchesToggle { .. } => {
+                        super::hb_kernel_error(e)
+                    }
+                    _ => SimulationError::Circuit(format!("PAC operating-point solve failed: {e}")),
+                })?;
             } else {
                 if abort.is_aborted() {
                     return Err(SimulationError::Aborted);
                 }
-                solver.solve_linear(&mut state).map_err(|e| {
+                self.hb_solve_from_start(
+                    (netlist, &hb_config),
+                    &mut solver,
+                    None,
+                    &node_names,
+                    abort,
+                    |solver| solver.solve_linear(&mut state),
+                )?
+                .map_err(|e| {
                     SimulationError::Circuit(format!("PAC operating-point solve failed: {e}"))
                 })?;
             }

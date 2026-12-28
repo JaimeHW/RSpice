@@ -121,7 +121,7 @@ impl HbSolver {
         !self.behavioral_phases.is_empty()
     }
 
-    fn wrapped_phases(&self) -> Vec<WrappedPhase> {
+    pub(super) fn wrapped_phases(&self) -> Vec<WrappedPhase> {
         let behavioral = self.behavioral_phases.iter().map(|ports| WrappedPhase {
             input: ports.input,
             output: ports.output,

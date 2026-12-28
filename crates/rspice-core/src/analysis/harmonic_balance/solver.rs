@@ -20,6 +20,7 @@ mod devices;
 mod envelope;
 #[cfg(feature = "veriloga-builtins-base")]
 mod generated_veriloga;
+mod held_charges;
 mod integrals;
 mod krylov;
 mod linear;
@@ -44,13 +45,13 @@ mod wrapped_phases;
     allow(dead_code)
 )]
 pub(crate) enum HbOperatorTransfer {
-    /// `idt`: `1/(jω)`, its DC output fixed by its initial condition.
+    /// An `idt` the model does not evaluate, its DC output zero, or one that
+    /// takes its initial condition for its mean: `1/(jω)`.
     Integral,
-    /// An integral whose start fixes nothing over an orbit, which has none:
-    /// an `idtmod` phase, or an `idt` whose initial condition depends on the
-    /// circuit's unknowns. `1/(jω)`, its DC row holding its input's mean at
-    /// zero, or at the rate of a phase's whole turns; the rest of the
-    /// circuit sets the output's DC term.
+    /// An `idt` or an `idtmod` phase: `1/(jω)`, its DC row holding its
+    /// input's mean at zero, or at the rate of a phase's whole turns. The
+    /// rest of the circuit sets the output's DC term, or the value the
+    /// integral starts from does where nothing answers it.
     MeanFreeIntegral,
     /// A rational `laplace_*` filter: `H(jω)`.
     #[cfg(feature = "veriloga")]
@@ -66,6 +67,7 @@ pub(crate) enum HbOperatorTransfer {
 use generated_veriloga::HbGeneratedDevice;
 #[cfg(feature = "veriloga-builtins-base")]
 pub(crate) use generated_veriloga::generated_site_row_name;
+pub(crate) use held_charges::OpenChargeReport;
 pub(crate) use native_bjt::bjt_transport_name;
 #[cfg(feature = "veriloga")]
 use veriloga::HbVerilogADevice;
@@ -282,7 +284,7 @@ impl std::fmt::Display for HbError {
 
 impl HbError {
     /// Only numerical convergence failures may enter the HB continuation ladder.
-    fn is_convergence_failure(&self) -> bool {
+    pub(crate) fn is_convergence_failure(&self) -> bool {
         matches!(
             self,
             Self::ConvergenceFailed { .. }
@@ -1238,6 +1240,12 @@ pub struct HbSolver {
     prescribed_integrals: Vec<Option<integrals::prescribed::PrescribedIntegral>>,
     periodic_integral_budget: Option<usize>,
     quasi_prescribed_integrals: Option<quasi_periodic::prescribed::QuasiPrescribedIntegrals>,
+    /// The charges that keep the value they start from, each beside the
+    /// balance that leaves it open.
+    held_charges: Vec<held_charges::HeldCharge>,
+    /// Where a transient of the circuit starts, for the charges it keeps.
+    start_solution: Option<Vec<Value>>,
+    start_is_missing: bool,
     /// Sorted zero-based temperature/current state nodes. Electrical voltage
     /// limiting and shunt homotopy do not apply to these physical coordinates.
     non_electrical_nodes: Vec<usize>,

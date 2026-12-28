@@ -625,6 +625,27 @@ impl Engine {
         result
     }
 
+    /// The nodes and branches a transient of `circuit` starts from.
+    pub(in crate::engine) fn transient_start(
+        &self,
+        netlist: &Netlist,
+        circuit: &mut crate::circuit::CircuitData,
+        matrix: &mut crate::solver::StaticMatrix,
+        abort: &dyn AbortSignal,
+    ) -> Result<Vec<Value>, SimulationError> {
+        let (mut solution, _, contract) =
+            self.solve_transient_initial_solution(netlist, circuit, matrix, abort)?;
+        let held =
+            Self::initial_condition_rows(&self.collect_initial_condition_hints(netlist, circuit));
+        self.settle_transient_charge(circuit, matrix, &mut solution, &held, contract, abort)?;
+        if let Some(contract) = contract {
+            self.ensure_solved_transient_operating_point_paths_to_ground(
+                circuit, matrix, &solution, 0.0, contract,
+            )?;
+        }
+        Ok(solution)
+    }
+
     fn solve_transient_bias(
         &self,
         netlist: &Netlist,

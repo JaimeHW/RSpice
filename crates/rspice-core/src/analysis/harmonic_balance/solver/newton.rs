@@ -113,6 +113,8 @@ struct ExactHbOperator<'a> {
     mna_static_entries: &'a [(usize, usize, Value)],
     mna_inductance_entries: &'a [(usize, usize, Value)],
     periodic_networks: &'a [ExactPeriodicNetwork],
+    /// See [`HbSolver::held_charge_entries`].
+    held_charges: &'a [(usize, usize, usize, Complex64)],
 }
 
 impl ExactHbOperator<'_> {
@@ -354,6 +356,13 @@ impl ExactHbOperator<'_> {
     fn visit_linear_entries(&self, visitor: &mut dyn FnMut(usize, usize, Value)) {
         let n = self.num_nodes;
         let h = self.num_components;
+        for &(row, column, harmonic, value) in self.held_charges {
+            let row = self.re_idx(row, 0);
+            Self::emit_entry(visitor, row, self.re_idx(column, harmonic), value.re);
+            if harmonic > 0 {
+                Self::emit_entry(visitor, row, self.im_idx(column, harmonic), -value.im);
+            }
+        }
         for k in 0..h {
             let omega_k = (k as Value) * self.omega0;
             let jw = Complex64::new(0.0, omega_k);
@@ -1216,9 +1225,7 @@ impl HbSolver {
             return Err(HbError::Aborted);
         }
         state.converged = false;
-        let iteration_start = state.total_iterations;
-        let tol = self.config.tolerance;
-        let abstol = self.config.abstol;
+        self.held_charges.clear();
 
         // For linear circuits, use direct solve
         if !self.has_nonlinear_devices() {
@@ -1229,13 +1236,6 @@ impl HbSolver {
         state.try_prepare_mna_branches(self.exact_mna_branches().len(), self.num_harmonics)?;
         self.bind_integral_tolerances(state);
         let needed_inputs = self.refresh_driven_integrals(abort)?;
-
-        // GMIN is a continuation aid, never part of the authored circuit.
-        // Commercial SPICE implementations may walk a shunted homotopy, but
-        // the result is accepted only after Newton converges on the physical
-        // zero-GMIN equations.
-        let target_gmin = 0.0;
-        let homotopy_floor = 1.0e-12;
 
         if dc_seed_policy == HbDcSeedPolicy::Enabled {
             // Step 0: Solve DC operating point first. This is the historical
@@ -1280,6 +1280,49 @@ impl HbSolver {
         // Each `idtmod` phase keeps the whole turns its start shows.
         self.fix_wrapped_turns(state)?;
 
+        let seed = (state.x.clone(), state.mna_branch_currents.clone());
+        let mut open = self.hold_open_charges(state, abort)?;
+        let mut solved = self.solve_newton_ladder(state, abort);
+        if !self.held_charges.is_empty()
+            && matches!(&solved, Err(error) if error.is_convergence_failure())
+        {
+            // The start can leave a charge open that the orbit settles.
+            self.release_held_charges(&mut open);
+            (state.x, state.mna_branch_currents) = seed;
+            solved = self.solve_newton_ladder(state, abort);
+        }
+        let mut direct = solved?;
+        for pass in 1.. {
+            if direct && !open.unsettled && self.held_charges.is_empty() {
+                break;
+            }
+            if self.held_charges_fit(state, pass, abort)? {
+                break;
+            }
+            state.converged = false;
+            direct = self.solve_newton_ladder(state, abort)?;
+        }
+        state.converged = true;
+        Ok(())
+    }
+
+    /// Solve the held system from `state`: by Newton alone, which is the
+    /// answer `true`, or by continuation.
+    fn solve_newton_ladder(
+        &mut self,
+        state: &mut HbSolverState,
+        abort: &dyn AbortSignal,
+    ) -> Result<bool, HbError> {
+        let iteration_start = state.total_iterations;
+        let tol = self.config.tolerance;
+        let abstol = self.config.abstol;
+        // GMIN is a continuation aid, never part of the authored circuit.
+        // Commercial SPICE implementations may walk a shunted homotopy, but
+        // the result is accepted only after Newton converges on the physical
+        // zero-GMIN equations.
+        let target_gmin = 0.0;
+        let homotopy_floor = 1.0e-12;
+
         // Step 1: Try direct Newton first
         if self.newton_inner_loop(
             state,
@@ -1292,8 +1335,7 @@ impl HbSolver {
             },
             abort,
         )? {
-            state.converged = true;
-            return Ok(());
+            return Ok(true);
         }
 
         // Step 2: If direct Newton fails, try with progressively larger GMIN
@@ -1358,16 +1400,14 @@ impl HbSolver {
                     },
                     abort,
                 )? {
-                    state.converged = true;
-                    return Ok(());
+                    return Ok(false);
                 }
             }
         }
 
         // Step 3: Retry from certified lower source strengths.
         if self.solve_source_stepping(state, abort)? {
-            state.converged = true;
-            return Ok(());
+            return Ok(false);
         }
 
         // Step 4: Conductance continuation using the pseudo-transient timestep
@@ -1418,8 +1458,7 @@ impl HbSolver {
                 abort,
             )?
         {
-            state.converged = true;
-            return Ok(());
+            return Ok(false);
         }
 
         Err(HbError::ConvergenceFailed {
@@ -1673,7 +1712,7 @@ impl HbSolver {
     ///
     /// Residual = I_source - Y*V - gmin*V - I_nonlinear
     /// (KCL: sum of currents INTO node = 0)
-    fn compute_full_residual_with_gmin(
+    pub(super) fn compute_full_residual_with_gmin(
         &mut self,
         state: &mut HbSolverState,
         gmin: Value,
@@ -1716,6 +1755,7 @@ impl HbSolver {
         if self.has_nonlinear_devices() {
             self.add_nonlinear_residual(state)?;
         }
+        self.add_held_charge_residual(state, source_scale)?;
         if !state.residual_norm.is_finite()
             || state
                 .residual_scale
@@ -1912,6 +1952,9 @@ impl HbSolver {
                     jac[idx][idx] -= gmin;
                 }
             }
+        }
+        for (row, column, harmonic, value) in self.held_charge_entries(state)? {
+            jac[row * h][column * h + harmonic] += value;
         }
 
         Ok(jac)
@@ -2763,7 +2806,9 @@ impl HbSolver {
             // GMRES correction sets the preference again.
             let mut direct_matrix = self.exact_direct_matrix.take();
             let direct_preferred = std::mem::take(&mut self.exact_direct_preferred);
+            let held_charges = self.held_charge_entries(state)?;
             let operator = ExactHbOperator {
+                held_charges: &held_charges,
                 non_electrical_nodes: &self.non_electrical_nodes,
                 num_nodes: n,
                 num_components: h,
@@ -3328,6 +3373,7 @@ mod exact_matrix_free_tests {
         c_spectra: &'a [PeriodicSpectrum],
     ) -> ExactHbOperator<'a> {
         ExactHbOperator {
+            held_charges: &[],
             non_electrical_nodes: &[],
             num_nodes: 2,
             num_components: 3,

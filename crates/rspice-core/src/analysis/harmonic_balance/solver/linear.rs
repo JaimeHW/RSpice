@@ -25,11 +25,10 @@ impl ExactPeriodicNetwork {
     }
 
     /// The entries the DC operating point that seeds the periodic solve
-    /// stamps: the direct entries at DC, except that an `idt` whose initial
-    /// condition depends on the circuit's unknowns takes the DC row LRM 2.4
-    /// section 4.5.4 gives it, its output held at that condition (its
-    /// sampler stamps the condition), not the periodic row that holds its
-    /// input's mean at zero. That periodic row can have roots the operating
+    /// stamps: the direct entries at DC, except that an `idt` takes the DC row
+    /// LRM 2.4 section 4.5.4 gives it, its output held at its initial
+    /// condition (its sampler stamps the condition), not the periodic row
+    /// that holds its input's mean at zero. That row can have roots the operating
     /// point never reaches: PSP 103's non-quasi-static charges solve it at a
     /// positive channel charge, which a transient from the operating point
     /// never takes.
@@ -466,7 +465,7 @@ fn complex_exprel(z: Complex64) -> Complex64 {
 
 /// The transfer `T(jω)` of an operator with memory, or its divided difference
 /// `(T(j(ω + δ)) - T(jω)) / (jδ)`; `None` where it couples nothing, which is
-/// an `idt` at DC, whose output its initial condition fixes instead.
+/// an `idt` at DC, whose row its device's sampler fills instead.
 fn operator_coefficient(
     transfer: &super::HbOperatorTransfer,
     omega: Value,
@@ -617,6 +616,9 @@ impl HbSolver {
             prescribed_integrals: Vec::new(),
             periodic_integral_budget: None,
             quasi_prescribed_integrals: None,
+            held_charges: Vec::new(),
+            start_solution: None,
+            start_is_missing: false,
             non_electrical_nodes: Vec::new(),
             nonlinear_device_names: Vec::new(),
             nonlinear_noise_temperatures: Vec::new(),
@@ -669,6 +671,9 @@ impl HbSolver {
             prescribed_integrals: Vec::new(),
             periodic_integral_budget: None,
             quasi_prescribed_integrals: None,
+            held_charges: Vec::new(),
+            start_solution: None,
+            start_is_missing: false,
             non_electrical_nodes: Vec::new(),
             nonlinear_device_names: Vec::new(),
             nonlinear_noise_temperatures: Vec::new(),
@@ -739,7 +744,7 @@ impl HbSolver {
     /// - Y(i,j) -= G
     /// - Y(j,i) -= G
     ///
-    /// Ground is represented by a node index >= num_nodes (effectively ignored).
+    /// Ground is represented by a node index >= num_nodes, which is not stamped.
     #[cfg(test)]
     pub fn add_resistor(&mut self, node_i: usize, node_j: usize, r: Value) {
         if r.abs() < 1e-30 {
@@ -747,12 +752,15 @@ impl HbSolver {
         }
         let g = 1.0 / r;
 
-        // Full MNA stamp
-        self.add_conductance(node_i, node_i, g);
-        if node_j < self.num_nodes {
-            self.add_conductance(node_j, node_j, g);
-            self.add_conductance(node_i, node_j, -g);
-            self.add_conductance(node_j, node_i, -g);
+        for (row, column, value) in [
+            (node_i, node_i, g),
+            (node_j, node_j, g),
+            (node_i, node_j, -g),
+            (node_j, node_i, -g),
+        ] {
+            if row < self.num_nodes && column < self.num_nodes {
+                self.add_conductance(row, column, value);
+            }
         }
     }
 
@@ -2145,9 +2153,10 @@ impl HbSolver {
     ///
     /// Builds Y = G + jωC + 1/(jωL) and augments with MNA branch equations for
     /// ideal voltage sources when present.
-    pub fn solve_linear(&self, state: &mut HbSolverState) -> Result<(), HbError> {
+    pub fn solve_linear(&mut self, state: &mut HbSolverState) -> Result<(), HbError> {
         self.validate_configuration()?;
         self.validate_linear_storage(state)?;
+        self.hold_linear_charges()?;
         let exact_mna = !self.periodic_mna_branches.is_empty();
         if exact_mna {
             self.validate_exact_large_signal_mna()?;
@@ -2168,8 +2177,9 @@ impl HbSolver {
 
         let mut branch_currents = vec![vec![Complex64::new(0.0, 0.0); h]; m];
 
-        // For each harmonic, solve an independent linear system.
-        for k in 0..h {
+        // For each harmonic, solve an independent linear system. A held charge
+        // counts the harmonics into its value, so DC comes last.
+        for k in (1..h).chain(std::iter::once(0)) {
             let omega_k = (k as f64) * omega0;
             let mut y_matrix = vec![vec![Complex64::new(0.0, 0.0); total_unknowns]; total_unknowns];
             let mut rhs = vec![Complex64::new(0.0, 0.0); total_unknowns];
@@ -2283,6 +2293,10 @@ impl HbSolver {
                     }
                     rhs[row] = Self::voltage_source_value_at_harmonic(branch, k);
                 }
+            }
+
+            if k == 0 {
+                self.stamp_held_charges(&state.x, &branch_currents, &mut y_matrix, &mut rhs)?;
             }
 
             let solution = self.solve_complex_linear_system(&y_matrix, &rhs)?;

@@ -51,6 +51,7 @@ mod quasi_periodic;
 #[cfg(test)]
 mod retained_auth_tests;
 mod stamping;
+mod start;
 use stamping::BehavioralBasis;
 mod state;
 mod stb;
@@ -2702,8 +2703,16 @@ impl Engine {
         }
 
         if has_supported_nonlinear {
-            let mut solved =
-                solver.solve_newton_with_abort_seed_policy(&mut state, abort, dc_seed_policy);
+            let mut solved = self.hb_solve_from_start(
+                (netlist, &config),
+                &mut solver,
+                dc_seed,
+                &node_names,
+                abort,
+                |solver| {
+                    solver.solve_newton_with_abort_seed_policy(&mut state, abort, dc_seed_policy)
+                },
+            )?;
             // At the declared DC bias an idt's initial condition is binding.
             // The periodic drive can have a different mean, leaving the new
             // integrand constraint singular at that bias. Only after the
@@ -2739,11 +2748,20 @@ impl Engine {
                 // failure intact. Never publish a transient as an HB answer.
                 if let Ok(TransientAssistedSeed::Seeded) = seed {
                     initial_state_strategy = HbInitialStateStrategy::TransientAssisted;
-                    solved = solver.solve_newton_with_abort_seed_policy(
-                        &mut state,
+                    solved = self.hb_solve_from_start(
+                        (netlist, &config),
+                        &mut solver,
+                        dc_seed,
+                        &node_names,
                         abort,
-                        HbDcSeedPolicy::Disabled,
-                    );
+                        |solver| {
+                            solver.solve_newton_with_abort_seed_policy(
+                                &mut state,
+                                abort,
+                                HbDcSeedPolicy::Disabled,
+                            )
+                        },
+                    )?;
                 }
             }
             // A held switch the solution (or the last iterate of a failed
@@ -2789,26 +2807,32 @@ impl Engine {
                 return Err(SimulationError::Aborted);
             }
             // Solve linear HB system
-            solver
-                .solve_linear(&mut state)
-                .map_err(|error| match error {
-                    crate::analysis::HbError::ConvergenceFailed {
-                        iterations,
-                        residual,
-                    } => HbError::ConvergenceFailed {
-                        iterations,
-                        residual,
-                    }
-                    .into(),
-                    crate::analysis::HbError::SingularMatrix => circuit
-                        .translated_transfer_on(
-                            (0..=config.num_harmonics)
-                                .map(|harmonic| harmonic as f64 * config.fundamental_freq),
-                            "harmonic-balance",
-                        )
-                        .map_or_else(|| HbError::SingularMatrix.into(), SimulationError::Circuit),
-                    other => hb_kernel_failure("HB linear solve failed", other),
-                })?;
+            self.hb_solve_from_start(
+                (netlist, &config),
+                &mut solver,
+                dc_seed,
+                &node_names,
+                abort,
+                |solver| solver.solve_linear(&mut state),
+            )?
+            .map_err(|error| match error {
+                crate::analysis::HbError::ConvergenceFailed {
+                    iterations,
+                    residual,
+                } => HbError::ConvergenceFailed {
+                    iterations,
+                    residual,
+                }
+                .into(),
+                crate::analysis::HbError::SingularMatrix => circuit
+                    .translated_transfer_on(
+                        (0..=config.num_harmonics)
+                            .map(|harmonic| harmonic as f64 * config.fundamental_freq),
+                        "harmonic-balance",
+                    )
+                    .map_or_else(|| HbError::SingularMatrix.into(), SimulationError::Circuit),
+                other => hb_kernel_failure("HB linear solve failed", other),
+            })?;
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }

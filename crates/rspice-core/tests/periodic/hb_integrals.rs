@@ -252,9 +252,12 @@ fn hb_filtered_integrals_preserve_network_phase_current_and_response() {
     let hb = engine
         .run_hb(&netlist, HbConfig::new(rate).with_harmonics(2))
         .unwrap();
-    for (name, ac) in [
-        ("out", Complex64::new(0.0, 1.0)),
-        ("current", Complex64::new(-1.0, 0.0)),
+    // From rest, the integral of V(filtered) is that of the input less R times
+    // the charge and the flux, which have no mean: ω∫sin ωt has the mean one.
+    // The integral of the current is the capacitor's charge.
+    for (name, mean, ac) in [
+        ("out", 1.0, Complex64::new(0.0, 1.0)),
+        ("current", 0.0, Complex64::new(-1.0, 0.0)),
     ] {
         let row = hb
             .result
@@ -262,7 +265,7 @@ fn hb_filtered_integrals_preserve_network_phase_current_and_response() {
             .iter()
             .find(|r| r.node_name.eq_ignore_ascii_case(name))
             .unwrap();
-        close(row.coefficients[0], Complex64::new(-ac.re, 0.0));
+        close(row.coefficients[0], Complex64::new(mean, 0.0));
         close(row.coefficients[1], ac);
         let config = PacConfig::new()
             .with_fundamental(rate)

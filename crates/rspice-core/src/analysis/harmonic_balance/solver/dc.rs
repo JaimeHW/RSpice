@@ -24,11 +24,10 @@ impl HbSolver {
     ///
     /// Returns the DC node voltages if successful.
     ///
-    /// The seed is the circuit's DC operating point, so an `idt` whose
-    /// initial condition depends on the circuit's unknowns holds its output
-    /// at that condition here, as LRM 2.4 section 4.5.4 has it in DC, and
-    /// takes its periodic reading, its input's mean held at zero, only in the
-    /// periodic solve that starts from this seed.
+    /// The seed is the circuit's DC operating point, so an `idt` holds its
+    /// output at its initial condition here, as LRM 2.4 section 4.5.4 has it
+    /// in DC, and takes its periodic reading, its input's mean held at zero,
+    /// only in the periodic solve that starts from this seed.
     pub fn solve_dc_operating_point_with_abort(
         &mut self,
         state: &mut HbSolverState,
@@ -42,7 +41,7 @@ impl HbSolver {
 
     /// Have every sampler stamp the DC operating point's integral rows, or
     /// the periodic solve's.
-    fn set_operating_point_integrals(&mut self, operating_point: bool) {
+    pub(super) fn set_operating_point_integrals(&mut self, operating_point: bool) {
         self.set_behavioral_operating_point(operating_point);
         #[cfg(feature = "veriloga")]
         for device in &mut self.veriloga_nonlinear_devices {
