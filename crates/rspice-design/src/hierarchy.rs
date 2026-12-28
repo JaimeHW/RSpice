@@ -1119,19 +1119,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
                 current_platform.label()
             ));
         }
-        if status.is_resolved()
-            && self.configured_platform_declared(instance_path, ConfigurationPlatform::Browser)
-            && master
-                .as_ref()
-                .and_then(|value| value.materialized_binding.as_ref())
-                .and_then(|binding| binding.source_path.as_ref())
-                .is_some_and(|path| !is_project_virtual_source_path(path))
-        {
-            status = HierarchyBindingStatus::Unresolved;
-            diagnostic = Some(format!(
-                "binding at {instance_path} declares Browser eligibility, but its filesystem-backed source is unavailable in this browser session"
-            ));
-        }
         let project_veriloga = if status.is_resolved()
             && master
                 .as_ref()
@@ -1789,15 +1776,6 @@ impl<'a, D: HierarchyDocuments, F: HierarchySourceFiles> HierarchyResolver<'a, D
     ) -> bool {
         self.configured_override(instance_path)
             .is_none_or(|scoped| scoped.eligible_platforms.contains(&platform))
-    }
-
-    fn configured_platform_declared(
-        &self,
-        instance_path: &InstancePath,
-        platform: ConfigurationPlatform,
-    ) -> bool {
-        self.configured_override(instance_path)
-            .is_some_and(|scoped| scoped.eligible_platforms.contains(&platform))
     }
 
     /// The override governing one instance, selected from the canonicalized

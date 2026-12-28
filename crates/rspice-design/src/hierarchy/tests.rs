@@ -444,6 +444,68 @@ fn row<'r>(resolution: &'r HierarchyResolution, path: &str) -> &'r ResolvedHiera
         .unwrap_or_else(|| panic!("a row for {path}: {:#?}", resolution.bindings))
 }
 
+/// Files this computer reads.
+struct ReadableFiles;
+
+impl HierarchySourceFiles for ReadableFiles {
+    fn source_paths_match(&self, left: &Path, right: &Path) -> bool {
+        left == right
+    }
+    fn validate_source_file(
+        &self,
+        _path: &Path,
+        _view: ViewType,
+        _binding: &LibraryCellInstance,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// One instance bound to a view kept in a file runs from the file, on the
+/// platforms a new binding lists: whether the browser could read it is for
+/// the browser to say.
+#[test]
+fn an_instance_bound_to_a_view_in_a_file_runs_on_the_desktop() {
+    let (documents, mut libraries) = bound_design();
+    let file = if cfg!(windows) {
+        "C:/models/amp.cir"
+    } else {
+        "/models/amp.cir"
+    };
+    let mut view = View::new("spice", ViewType::Spice).with_path(file.into());
+    view.metadata
+        .insert("netlist.ports".to_owned(), "[\"in\",\"out\"]".to_owned());
+    libraries
+        .library_mut_for_test("work")
+        .and_then(|library| library.cells.get_mut("amp"))
+        .expect("the bound cell")
+        .add_view(view);
+    let mut definition = bound_configuration(&["schematic"], &[]);
+    definition.overrides = vec![instance_binding("/X1", &["spice"], None)];
+    let mut catalog = ConfigurationSetCatalog::default();
+    let configuration = catalog
+        .create(definition)
+        .expect("the configuration validates");
+    let resolution = resolve_hierarchy(
+        HierarchyContext {
+            documents: &documents,
+            libraries: &libraries,
+            project_id: ProjectId::new(),
+            project_sources: &ProjectSourceRegistry::default(),
+            source_files: &ReadableFiles,
+        },
+        CellViewRef::new("work", "top", "schematic"),
+        catalog.find(configuration),
+    )
+    .0;
+    let bound = row(&resolution, "/X1");
+    assert_eq!(
+        (bound.status, bound.diagnostic.as_deref()),
+        (HierarchyBindingStatus::Resolved, None)
+    );
+    assert_eq!(bound.reference.view, "spice");
+}
+
 /// The configuration the precedence tests share: `amp` is bound to `fast`,
 /// `X2` and `X4` are bound by instance, and `buf` has only the global list.
 fn layered_configuration() -> ConfigurationSetDefinition {

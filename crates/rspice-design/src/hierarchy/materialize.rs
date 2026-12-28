@@ -3,11 +3,6 @@
 use super::*;
 use crate::schematic::interface_repair::{same_terminal_contract, stale_instance_refusal};
 
-pub(super) fn is_project_virtual_source_path(path: &Path) -> bool {
-    path.to_str()
-        .is_some_and(|value| value.starts_with("__rspice_project__/"))
-}
-
 pub(super) fn materialize_schematic_binding(
     instance: &str,
     placed: &LibraryCellInstance,
