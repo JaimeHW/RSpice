@@ -523,6 +523,9 @@ pub fn undefined_model(model: &Model, component: &Component) -> Option<String> {
 /// The model file that holds what `component` runs, and the card or
 /// subcircuit it is there, when one does.
 pub fn catalog_model_location(model: &Model, component: &Component) -> Option<(String, String)> {
+    if model.defined_on_a_sheet(component) {
+        return None;
+    }
     if let Some(binding) = component.library_cell.as_ref()
         && let Some(library) = model.model_library_manager.get_library(&binding.library)
     {

@@ -840,6 +840,12 @@ fn revision(model: &Model, listed: u64) -> u64 {
     // placed from a model file, and what its symbol was made from.
     model.library_manager.content_stamp().hash(&mut hasher);
     drawings_read(model).key.hash(&mut hasher);
+    // The top drawing, whose directives define models for every other.
+    model
+        .workspace
+        .content
+        .simulation_root_reference()
+        .hash(&mut hasher);
     hasher.finish()
 }
 
@@ -902,6 +908,7 @@ impl DrawingRead {
                 (&binding.module_name, &binding.model_card).hash(&mut key);
             }
         }
+        super::model::definitions_on_sheet(drawing.document).hash(&mut key);
         let older = components
             .iter()
             .filter_map(|component| {
@@ -945,6 +952,17 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
     let mut named: BTreeMap<String, String> = BTreeMap::new();
     // The file each cell placed came from, read once for each cell.
     let mut symbols: BTreeMap<[&str; 3], Option<String>> = BTreeMap::new();
+    // What the directives of each drawing define. A part that names no file
+    // runs what its own sheet defines, or the top one, and uses no file's.
+    let on_sheets = drawings
+        .iter()
+        .map(|drawing| super::model::definitions_on_sheet(drawing.document))
+        .collect::<Vec<_>>();
+    let top = model.workspace.content.simulation_root_reference();
+    let on_top = drawings
+        .iter()
+        .position(|drawing| drawing.cell_view == top)
+        .map(|place| &on_sheets[place]);
     for (drawn_in, component) in users::components(&drawings) {
         let Some(definition) = component.named_definition() else {
             continue;
@@ -959,6 +977,10 @@ fn catalog_of(model: &Model, listing: &Listing, held: Option<&Catalog>) -> Catal
         });
         if let Some(library) = library {
             named.entry(upper.clone()).or_insert(library);
+        } else if on_sheets[drawn_in.place].contains(&upper)
+            || on_top.is_some_and(|defined| defined.contains(&upper))
+        {
+            continue;
         }
         used.entry(upper.clone())
             .or_default()
@@ -2527,6 +2549,28 @@ e1 out vss in vss 1
             ],
             "with the file gone, a run finds neither"
         );
+
+        // A directive on the sheet defines the transistor's model, so no
+        // file is missing it. One inside a subcircuit defines it for that
+        // alone, and the buffer names the file it was placed from.
+        let mut define = |text: &str| {
+            let note = crate::state::DesignNote::new(
+                90,
+                rspice_design_model::Point::default(),
+                crate::state::DesignNoteKind::SpiceDirective,
+                text,
+            )
+            .expect("a directive");
+            model.schematic.document_mut_for_test().design_notes = vec![note];
+            undefined(&model)
+        };
+        let buffer = ("buffer".to_owned(), vec!["X1".to_owned()]);
+        assert_eq!(
+            define(".subckt Buffer a b c d e\n.model nfet_01v8 nmos\n.ends"),
+            [buffer.clone(), transistor.clone()]
+        );
+        assert_eq!(define(".model nfet_01v8 nmos\n+ level=1"), [buffer]);
+        model.schematic.document_mut_for_test().design_notes.clear();
 
         let mut cells = crate::state::Library::new("kit");
         cells.add_cell(crate::state::Cell::new("buffer"));

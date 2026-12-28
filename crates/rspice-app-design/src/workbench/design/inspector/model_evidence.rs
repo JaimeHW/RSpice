@@ -146,6 +146,11 @@ fn nport_evidence(component: &Component) -> ComponentModelEvidence {
 }
 
 pub fn component_model_evidence(model: &Model, component: &Component) -> ComponentModelEvidence {
+    if let Some(definition) = component.named_definition()
+        && model.defined_on_a_sheet(component)
+    {
+        return ComponentModelEvidence::resolved(definition.name);
+    }
     if let Some(binding) = component.library_cell.as_ref() {
         if binding.is_builtin_converter() {
             return match rspice_design::schematic::converter_catalog::validate_converter_binding(

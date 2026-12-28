@@ -10,6 +10,7 @@ use std::sync::Arc;
 use rspice_design::drc::PinOrderChange;
 use rspice_design::schematic::component::{Component, LibraryCellInstance};
 use rspice_design::schematic::component_type::ComponentType;
+use rspice_design::schematic::document::SchematicDocument;
 use rspice_model_library::lookup::{DefinitionKind, Lookup, ModelLookup, ModelSource};
 use rspice_vocabulary::product::ModelSections;
 
@@ -130,6 +131,37 @@ impl Model {
             kind,
             lookup,
         })
+    }
+
+    /// Whether a SPICE directive on the open drawing, or on the project's top
+    /// drawing, defines what `component`, a part of the open drawing, names.
+    /// A run reads it there before it looks in any model file, unless the
+    /// part names a file.
+    #[must_use]
+    pub fn defined_on_a_sheet(&self, component: &Component) -> bool {
+        let Some(definition) = component.named_definition() else {
+            return false;
+        };
+        let name = definition.name.to_ascii_uppercase();
+        self.model_file_named_by(component).is_none()
+            && (definitions_on_sheet(self.schematic.document()).contains(&name)
+                || self
+                    .top_drawing()
+                    .is_some_and(|top| definitions_on_sheet(top).contains(&name)))
+    }
+
+    /// The project's top drawing, whose SPICE directives serve every drawing
+    /// under it.
+    fn top_drawing(&self) -> Option<&SchematicDocument> {
+        let content = &self.workspace.content;
+        let top = content.simulation_root_reference();
+        if content.active_view == top {
+            return Some(self.schematic.document());
+        }
+        content
+            .schematic_buffers
+            .get(&top.key())
+            .map(|schematic| schematic.document())
     }
 
     /// Whether `component` is a built-in transistor whose model is a
@@ -259,6 +291,33 @@ impl Model {
             .into_iter()
             .next()
     }
+}
+
+/// The models and subcircuits the SPICE directives on `document` define, in
+/// upper case. What a subcircuit defines inside itself is its own.
+#[must_use]
+pub fn definitions_on_sheet(document: &SchematicDocument) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for note in &document.design_notes {
+        if note.kind != crate::state::DesignNoteKind::SpiceDirective {
+            continue;
+        }
+        let mut inside = 0_usize;
+        for (_, keyword, card) in rspice_simulation::netlist_gen::directive_cards(&note.text) {
+            if matches!(keyword.as_str(), ".model" | ".subckt")
+                && inside == 0
+                && let Some(name) = card.split_whitespace().nth(1)
+            {
+                names.insert(name.to_ascii_uppercase());
+            }
+            match keyword.as_str() {
+                ".subckt" => inside += 1,
+                ".ends" => inside = inside.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    names
 }
 
 /// The model file a part's own `model_library` names.

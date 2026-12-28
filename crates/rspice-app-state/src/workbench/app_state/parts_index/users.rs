@@ -31,7 +31,7 @@ pub struct DrawnIn {
     /// by their own names.
     pub called: Option<String>,
     /// Its place among the drawings: the one in the editor first.
-    place: usize,
+    pub(super) place: usize,
 }
 
 impl PartUser {
