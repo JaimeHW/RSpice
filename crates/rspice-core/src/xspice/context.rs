@@ -411,6 +411,15 @@ fn context_allocation_error(
     ))
 }
 
+/// Reserve before overwriting a reused buffer. Vec takes the additional
+/// length relative to its current length, even after a previous shrink.
+pub(super) fn try_reserve_to_len<T>(
+    values: &mut Vec<T>,
+    len: usize,
+) -> Result<(), std::collections::TryReserveError> {
+    values.try_reserve_exact(len.saturating_sub(values.len()))
+}
+
 fn refill_vec_from_fn<T, F>(
     context: &str,
     values: &mut Vec<T>,
@@ -420,25 +429,16 @@ fn refill_vec_from_fn<T, F>(
 where
     F: FnMut(usize) -> T,
 {
-    if values.len() > value_count {
-        values.truncate(value_count);
-    }
-
+    try_reserve_to_len(values, value_count)
+        .map_err(|err| context_allocation_error(context, value_count, err))?;
+    values.truncate(value_count);
     let existing_len = values.len();
     for (index, value) in values.iter_mut().enumerate() {
         *value = value_at(index);
     }
 
-    if existing_len < value_count {
-        if values.capacity() < value_count {
-            let additional = value_count - values.capacity();
-            values
-                .try_reserve_exact(additional)
-                .map_err(|err| context_allocation_error(context, value_count, err))?;
-        }
-        for index in existing_len..value_count {
-            values.push(value_at(index));
-        }
+    for index in existing_len..value_count {
+        values.push(value_at(index));
     }
     Ok(())
 }
@@ -471,12 +471,8 @@ fn resize_analog_vector_values(
     values: &mut Vec<AnalogValue>,
     width: usize,
 ) -> CmResult<()> {
-    if values.capacity() < width {
-        let additional = width - values.capacity();
-        values
-            .try_reserve_exact(additional)
-            .map_err(|err| context_allocation_error(context, width, err))?;
-    }
+    try_reserve_to_len(values, width)
+        .map_err(|err| context_allocation_error(context, width, err))?;
     values.resize(width, AnalogValue::default());
     Ok(())
 }
@@ -2340,12 +2336,9 @@ impl CmContext {
 
         match self.outputs.get_mut(name) {
             Some(OutputValue::DigitalVector(existing)) => {
-                if existing.capacity() < value_count {
-                    let additional = value_count - existing.capacity();
-                    existing.try_reserve_exact(additional).map_err(|err| {
-                        context_allocation_error("digital vector output values", value_count, err)
-                    })?;
-                }
+                try_reserve_to_len(existing, value_count).map_err(|err| {
+                    context_allocation_error("digital vector output values", value_count, err)
+                })?;
                 existing.clear();
                 existing.extend_from_slice(&output_values);
             }
@@ -3812,6 +3805,21 @@ mod tests {
         assert_eq!(ctx.output_vector("out"), vec![1.5, 3.0]);
         assert_eq!(ctx.output_vector_prev("out"), vec![1.0, 2.0]);
         assert_eq!(ctx.partial_vector("out"), vec![0.0, 4.0]);
+    }
+
+    #[test]
+    fn vector_refill_reserves_the_full_target_before_overwriting_a_shorter_vector() {
+        let mut values = vec![42_usize; 8];
+        values.truncate(2);
+        let target = values.capacity() + 1;
+        try_reserve_to_len(&mut values, target).unwrap();
+        assert!(values.capacity() >= target);
+        assert_eq!(values, [42, 42]);
+        let error = refill_vec_from_fn("input", &mut values, usize::MAX, |i| i).unwrap_err();
+        assert!(error.to_string().contains("unable to reserve"));
+        assert_eq!(values, [42, 42]);
+        refill_vec_from_fn("input", &mut values, target, |i| i).unwrap();
+        assert_eq!(values, (0..target).collect::<Vec<_>>());
     }
 
     #[test]

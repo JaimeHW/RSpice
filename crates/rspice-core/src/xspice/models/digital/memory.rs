@@ -227,14 +227,11 @@ fn d_ram_fill_vector_state_codes(
     width: usize,
     codes: &mut Vec<i64>,
 ) -> CmResult<()> {
-    if codes.capacity() < width {
-        let additional = width - codes.capacity();
-        codes.try_reserve_exact(additional).map_err(|err| {
-            d_ram_error(format!(
-                "unable to reserve {width} {name} input state code(s): {err}"
-            ))
-        })?;
-    }
+    crate::xspice::context::try_reserve_to_len(codes, width).map_err(|err| {
+        d_ram_error(format!(
+            "unable to reserve {width} {name} input state code(s): {err}"
+        ))
+    })?;
 
     let values = ctx.input_digital_vector_values(name).unwrap_or(&[]);
     codes.clear();
@@ -324,14 +321,11 @@ fn d_ram_fill_state_snapshot(
     state: &mut Vec<i64>,
 ) -> CmResult<()> {
     let len = d_ram_state_len(shape);
-    if state.capacity() < len {
-        let additional = len - state.capacity();
-        state.try_reserve_exact(additional).map_err(|err| {
-            d_ram_error(format!(
-                "unable to reserve {len} scratch state entries: {err}"
-            ))
-        })?;
-    }
+    crate::xspice::context::try_reserve_to_len(state, len).map_err(|err| {
+        d_ram_error(format!(
+            "unable to reserve {len} scratch state entries: {err}"
+        ))
+    })?;
     state.resize(len, 0);
     for (index, slot) in state.iter_mut().enumerate() {
         *slot = ctx.int_state(index);

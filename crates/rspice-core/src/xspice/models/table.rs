@@ -567,14 +567,11 @@ fn table_eval_error(message: impl Into<String>) -> CmError {
 }
 
 fn resize_table_scratch(context: &str, values: &mut Vec<Value>, len: usize) -> CmResult<()> {
-    if values.capacity() < len {
-        let additional = len - values.capacity();
-        values.try_reserve_exact(additional).map_err(|err| {
-            table_eval_error(format!(
-                "{context}: unable to reserve {len} value(s): {err}"
-            ))
-        })?;
-    }
+    crate::xspice::context::try_reserve_to_len(values, len).map_err(|err| {
+        table_eval_error(format!(
+            "{context}: unable to reserve {len} value(s): {err}"
+        ))
+    })?;
     values.resize(len, 0.0);
     Ok(())
 }
