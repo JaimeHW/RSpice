@@ -1403,11 +1403,11 @@ fn a_printed_port_shows_which_way_its_signal_goes() {
     let compiled = compile(&sheet);
     let marks = lines_at(&compiled, 250);
 
-    // P1, an input, upright at (0, 120): the arrow points into the body.
+    // P1, an input, upright at (0, 120): the arrow points at the wire.
     let p1 = [
-        [compiled.at(-1.5, 120.0), compiled.at(5.0, 120.0)],
-        [compiled.at(5.0, 120.0), compiled.at(2.0, 117.5)],
-        [compiled.at(5.0, 120.0), compiled.at(2.0, 122.5)],
+        [compiled.at(5.0, 120.0), compiled.at(-1.5, 120.0)],
+        [compiled.at(-1.5, 120.0), compiled.at(1.5, 117.5)],
+        [compiled.at(-1.5, 120.0), compiled.at(1.5, 122.5)],
     ];
     for mark in &p1 {
         assert!(marks.contains(mark), "{mark:?} in {marks:?}");

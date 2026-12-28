@@ -28,15 +28,17 @@ const fn segment(x1: f32, y1: f32, x2: f32, y2: f32) -> OverlaySegment {
     }
 }
 
+// The port's terminal is at its left: an input's arrow points at the wire its
+// signal goes into, an output's away from the wire its signal leaves.
 const IN: &[OverlaySegment] = &[
-    segment(-1.5, 0.0, 5.0, 0.0),
-    segment(5.0, 0.0, 2.0, -2.5),
-    segment(5.0, 0.0, 2.0, 2.5),
-];
-const OUT: &[OverlaySegment] = &[
     segment(5.0, 0.0, -1.5, 0.0),
     segment(-1.5, 0.0, 1.5, -2.5),
     segment(-1.5, 0.0, 1.5, 2.5),
+];
+const OUT: &[OverlaySegment] = &[
+    segment(-1.5, 0.0, 5.0, 0.0),
+    segment(5.0, 0.0, 2.0, -2.5),
+    segment(5.0, 0.0, 2.0, 2.5),
 ];
 const IN_OUT: &[OverlaySegment] = &[
     segment(-1.5, 0.0, 5.0, 0.0),
