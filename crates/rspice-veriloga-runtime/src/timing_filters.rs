@@ -336,7 +336,7 @@ impl TransitionFilter {
             state.input = input;
             if start_time == state.time {
                 state.pending = None;
-                input_coefficient = Self::apply_transition(&mut state, event)?;
+                input_coefficient = Self::apply_transition(&mut state, event, time)?;
             } else {
                 let pending = Arc::make_mut(state.pending.get_or_insert_with(Arc::default));
                 while pending
@@ -358,24 +358,13 @@ impl TransitionFilter {
                 refinement =
                     Self::next_corner(&state, origin).filter(|corner| time - corner > tolerance);
             }
-            Self::advance_to(&mut state, time)?;
-            // The new edge is last in the queue. An earlier ramp may have
-            // the same destination but cannot depend on this trial's input.
-            input_coefficient = if state.pending.is_some() {
-                0.0
-            } else if let Some(active) = state.active {
-                // On interruption the effective origin moves with the new
-                // target. Only the slope since the actual edge changes:
-                // y = y_at_edge + (time - edge) * (input - reference) / T.
-                let duration = if active.destination > active.origin_value {
-                    rise_time
-                } else {
-                    fall_time
-                };
-                ((time - (origin + delay)) / duration).clamp(0.0, 1.0)
+            if state.pending.is_some() {
+                // The new edge is last. Older edges can have the same
+                // destination without depending on this trial's input.
+                input_coefficient = Self::advance_to(&mut state, time)?;
             } else {
-                1.0
-            };
+                Self::advance_segment(&mut state, time);
+            }
         }
         state.time = time;
         let output = state.output;
@@ -442,10 +431,13 @@ impl TransitionFilter {
         }
     }
 
-    fn advance_to(state: &mut TransitionState, time: f64) -> Result<(), String> {
+    /// Return the gain from the last queued destination at the trial time.
+    fn advance_to(state: &mut TransitionState, time: f64) -> Result<f64, String> {
+        let mut gain = 0.;
         while let Some(queue) = &mut state.pending {
             let event = queue[0];
             if event.start_time > time {
+                gain = 0.;
                 break;
             }
             if queue.len() == 1 {
@@ -454,11 +446,11 @@ impl TransitionFilter {
                 Arc::make_mut(queue).pop_front();
             }
             Self::advance_segment(state, event.start_time);
-            Self::apply_transition(state, event)?;
+            gain = Self::apply_transition(state, event, time)?;
         }
 
         Self::advance_segment(state, time);
-        Ok(())
+        Ok(gain)
     }
 
     fn advance_segment(state: &mut TransitionState, time: f64) {
@@ -474,23 +466,30 @@ impl TransitionFilter {
     /// the original origin to establish the new slope, while reversing uses
     /// the original destination. The resulting line is shifted through the
     /// interruption point so repeated interruptions retain the required
-    /// effective origin.
+    /// effective origin. Return the local gain at the requested trial time.
     fn apply_transition(
         state: &mut TransitionState,
         event: PendingTransitionCheckpoint,
+        time: f64,
     ) -> Result<f64, String> {
         let output = state.output;
         if event.destination == output {
-            state.active = None;
+            let interrupted = state.active.take().is_some();
             state.output = event.destination;
-            return Ok(if event.rise_time == 0.0 && event.fall_time == 0.0 {
-                // With no smoothing on either side the operator is the
-                // identity even when a history cancellation happens to land
-                // exactly on the candidate input. Keeping unity here avoids
-                // a branch-dependent singular Jacobian at that base point.
+            // At an exact cancellation, a finite ramp still has zero gain
+            // at its leading corner. Infinitesimal interruptions finish
+            // immediately after it. From rest the neighboring ramps take
+            // their full width, using the slower side at a kink.
+            let width = event.rise_time.max(event.fall_time);
+            return Ok(if width == 0.0 {
+                1.0
+            } else if time == event.start_time {
+                0.0
+            } else if interrupted {
                 1.0
             } else {
-                0.0
+                let end = event.start_time + width;
+                ((time - event.start_time) / (end - event.start_time)).min(1.0)
             });
         }
 
@@ -555,7 +554,22 @@ impl TransitionFilter {
             end_time,
         });
         state.output = output;
-        Ok(0.0)
+        Ok(if time == event.start_time {
+            0.0
+        } else if time >= end_time {
+            1.0
+        } else {
+            // From rest the endpoints are fixed. Use the same clock
+            // interval as output_at, even on a ramp only a few ticks wide.
+            // On interruption the origin moves with the destination:
+            // only the slope since this edge changes, by 1 / T.
+            let width = if reference == output {
+                end_time - event.start_time
+            } else {
+                transition_time
+            };
+            (time - event.start_time) / width
+        })
     }
 
     /// Record the final operating-point Newton candidate. It becomes the
@@ -689,7 +703,7 @@ impl TransitionFilter {
                 return Self::visible_corner(&projected, Some(event), time);
             }
             Self::advance_segment(&mut projected, event.start_time);
-            Self::apply_transition(&mut projected, *event).ok()?;
+            Self::apply_transition(&mut projected, *event, event.start_time).ok()?;
         }
         Self::visible_corner(&projected, None, time)
     }
@@ -1600,6 +1614,55 @@ mod tests {
                 .unwrap();
             assert_eq!(trial.output, f64::min((time - 1.0) * 0.5, 2.0));
             assert_eq!(trial.input_coefficient, gain, "time {time}");
+        }
+    }
+
+    #[test]
+    fn dated_gain_uses_the_ramps_representable_width() {
+        for (start, delay, width) in [
+            (1.0, 0.0, 1.5 * f64::EPSILON),
+            (1.0, 0.25, 1e-12),
+            (1.0, 0.0, 1e-9),
+        ] {
+            let mut filter = seeded_transition(0.);
+            filter.set_input_step_origin(Some(start));
+            let time = start + delay + width * 0.5;
+            for input in [-1., 1.] {
+                let trial = filter
+                    .eval_with_input_coefficient(input, time, delay, width, width)
+                    .unwrap();
+                assert_eq!(trial.input_coefficient, trial.output / input);
+                assert_eq!(
+                    filter.eval_derivative(input, 2., time, delay, width, width, 2),
+                    Ok(2. * trial.input_coefficient)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dated_gain_at_an_exact_cancellation_matches_neighboring_trials() {
+        let mut ramp = seeded_transition(0.);
+        ramp.eval(1., 0., 0., 1., 1.).unwrap();
+        ramp.commit();
+        let mut held = seeded_transition(0.);
+        held.eval(1., 0.125, 1., 1., 1.).unwrap();
+        held.commit();
+        // The delayed target meets the rising output exactly at its leading
+        // corner. In the other case it cancels a later edge while still flat.
+        for (mut filter, input, delay, gain) in [(ramp, 0.5, 0.25, 0.), (held, 0., 0., 0.25)] {
+            filter.set_input_step_origin(Some(0.25));
+            let eval = |filter: &mut TransitionFilter, x| {
+                filter
+                    .eval_with_input_coefficient(x, 0.5, delay, 1., 1.)
+                    .unwrap()
+            };
+            let step = 1. / 65536.;
+            let slope = (eval(&mut filter, input + step).output
+                - eval(&mut filter, input - step).output)
+                / (2. * step);
+            assert_eq!(slope, gain);
+            assert_eq!(eval(&mut filter, input).input_coefficient, gain);
         }
     }
 
