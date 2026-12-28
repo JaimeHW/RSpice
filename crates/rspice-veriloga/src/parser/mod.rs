@@ -262,7 +262,7 @@ impl<'a> Parser<'a> {
             });
         while !self.at_end() {
             let kind = self.current().kind;
-            if kind == TokenKind::Endmodule {
+            if kind == TokenKind::Endmodule || self.sv_word("endinterface") {
                 return Ok(());
             }
             if kind == TokenKind::Semicolon && depth == 0 {

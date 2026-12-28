@@ -14,6 +14,34 @@ use std::sync::atomic::{AtomicU64, Ordering};
 static NONCE: AtomicU64 = AtomicU64::new(0);
 
 #[test]
+fn dynamic_storage_and_interface_features_get_specific_refusals() {
+    let files = Sources::new();
+    for dimension in ["[]", "[$]", "[$:8]"] {
+        files.write(
+            "storage.sv",
+            &format!("module m; logic a{dimension}; endmodule"),
+        );
+        let error = files.refusal(&["storage.sv"], "m");
+        assert_eq!(error.code, "VA-PARSE-SV-UNSUPPORTED");
+        assert!(error.message.contains("dynamic arrays and queues"));
+    }
+    files.write(
+        "links.sv",
+        "interface c; clocking cb; endclocking endinterface
+        module m; virtual interface c link; endmodule",
+    );
+    let errors = files.refusals_with(&compiler(), &["links.sv"], "m");
+    for word in ["clocking", "virtual"] {
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.code == "VA-PARSE-SV-OUTSIDE-SUBSET" && e.message.contains(word)),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn typed_parameter_specializations_rebuild_widths_values_and_plan_identity() {
     use rspice_veriloga::{ScalarParameterValue, canonical_ir::digital::DigitalInitialValue};
     let files = Sources::new();

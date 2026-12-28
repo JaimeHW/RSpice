@@ -402,6 +402,13 @@ impl Parser<'_> {
         let mut axes = Vec::new();
         while self.match_token(TokenKind::LBracket) {
             let opening = self.previous_span();
+            if self.language == SourceLanguage::SystemVerilog
+                && (self.check(TokenKind::RBracket) || self.current().text.as_deref() == Some("$"))
+            {
+                return Err(self.error(ParseErrorKind::SvRefused(
+                    "dynamic arrays and queues require dynamic storage. Use a fixed unpacked dimension".into(),
+                )));
+            }
             let first = self.parse_expression()?;
             let by_size =
                 self.language == SourceLanguage::SystemVerilog && self.check(TokenKind::RBracket);
