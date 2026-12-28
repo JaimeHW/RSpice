@@ -997,7 +997,7 @@ impl SemanticAnalyzer {
         let ordinary = source
             .items
             .iter()
-            .filter(|item| matches!(item, Item::Module(_)))
+            .filter(|item| matches!(item, Item::Module(module) if !module.is_interface))
             .count();
         let hierarchical = source.items.iter().any(|item| match item {
             Item::Module(module) | Item::ConnectModule(module) => {
@@ -1039,7 +1039,7 @@ impl SemanticAnalyzer {
             .items
             .iter()
             .filter_map(|item| match item {
-                Item::Module(module) => Some(module.name.as_str()),
+                Item::Module(module) if !module.is_interface => Some(module.name.as_str()),
                 _ => None,
             })
             .collect();

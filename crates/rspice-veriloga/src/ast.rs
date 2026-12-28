@@ -602,6 +602,9 @@ pub struct Module {
     pub nettypes: Vec<NettypeDecl>,
     pub typedefs: Vec<SvTypedef>,
     pub(crate) type_parameters: Vec<SvTypeParameter>,
+    /// A concrete interface has the same parameter and storage hierarchy
+    /// as a module, but cannot be selected as a simulation root.
+    pub(crate) is_interface: bool,
     /// The bound declarations before a type parameter changes ports,
     /// storage, aliases or member access. Shared by all instances.
     pub(crate) type_template: Option<std::sync::Arc<Module>>,
@@ -826,6 +829,7 @@ impl Module {
             nettypes: Vec::new(),
             typedefs: Vec::new(),
             type_parameters: Vec::new(),
+            is_interface: false,
             type_template: None,
             sv_types: None,
             resolution_functions: Vec::new(),

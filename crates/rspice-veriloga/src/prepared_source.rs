@@ -235,7 +235,7 @@ pub(crate) fn unit_layout(
             continue;
         };
         // A configuration's copy is no module the file declares.
-        if module.is_binding_copy() {
+        if module.is_binding_copy() || module.is_interface {
             continue;
         }
         let Some(index) = file_at(module.span.start) else {
@@ -379,7 +379,9 @@ impl PreparedRuntimeSource {
             .items
             .iter()
             .filter_map(|item| match item {
-                crate::ast::Item::Module(module) if !module.is_binding_copy() => {
+                crate::ast::Item::Module(module)
+                    if !module.is_interface && !module.is_binding_copy() =>
+                {
                     Some(module.name.as_str())
                 }
                 _ => None,
@@ -441,7 +443,7 @@ impl PreparedRuntimeSource {
             .items
             .iter()
             .filter_map(|item| match item {
-                crate::ast::Item::Module(module) => Some(module.name.as_str()),
+                crate::ast::Item::Module(module) if !module.is_interface => Some(module.name.as_str()),
                 _ => None,
             })
     }

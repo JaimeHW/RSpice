@@ -171,7 +171,7 @@ pub(crate) fn require_root_defaults(
     selected: Option<&str>,
 ) -> Result<(), SemanticError> {
     let mut modules = source.items.iter().filter_map(|item| match item {
-        Item::Module(module) => Some(module),
+        Item::Module(module) if !module.is_interface || selected.is_some() => Some(module),
         _ => None,
     });
     let root = match selected {
@@ -184,6 +184,14 @@ pub(crate) fn require_root_defaults(
             first
         }
     };
+    if let Some(module) = root
+        && module.is_interface
+    {
+        return Err(invalid(
+            format!("interface `{}` requires a containing module", module.name),
+            module.span,
+        ));
+    }
     if let Some(module) = root
         && let Some(ty) = module.type_parameters.iter().find(|p| p.required)
     {

@@ -465,7 +465,9 @@ impl TestbenchUnit<'_> {
             let ast::Item::Module(module) = item else {
                 continue;
             };
-            declared.push(module.name.to_string());
+            if !module.is_interface {
+                declared.push(module.name.to_string());
+            }
             let generated = module
                 .generates
                 .iter()
@@ -2254,7 +2256,7 @@ impl VerilogACompiler {
                 .items
                 .iter()
                 .filter_map(|item| match item {
-                    ast::Item::Module(declared) => Some(declared),
+                    ast::Item::Module(declared) if !declared.is_interface => Some(declared),
                     _ => None,
                 })
                 .collect();
@@ -2445,7 +2447,7 @@ impl VerilogACompiler {
             .items
             .iter()
             .filter_map(|item| match item {
-                ast::Item::Module(module) => Some(module.name.as_str()),
+                ast::Item::Module(module) if !module.is_interface => Some(module.name.as_str()),
                 _ => None,
             })
             .collect();

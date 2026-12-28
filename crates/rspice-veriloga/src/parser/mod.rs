@@ -445,7 +445,10 @@ impl<'a> Parser<'a> {
                         .into_iter()
                         .map(|parameter| Item::UnitItem(UnitItem::Parameter(Box::new(parameter)))),
                 );
-            } else if self.check(TokenKind::Module) || self.check(TokenKind::Macromodule) {
+            } else if self.check(TokenKind::Module)
+                || self.check(TokenKind::Macromodule)
+                || self.sv_word("interface")
+            {
                 let mut module = self.parse_module(unit_time.precision)?;
                 let mut combined_attributes = attributes;
                 combined_attributes.append(&mut module.attributes);
@@ -938,10 +941,17 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parse a module definition
+    fn sv_word(&self, word: &str) -> bool {
+        self.language == SourceLanguage::SystemVerilog
+            && self.check(TokenKind::SvReserved)
+            && self.current().text.as_deref() == Some(word)
+    }
+
+    /// Parse a module or a concrete interface definition.
     fn parse_module(&mut self, compilation_precision: Option<i8>) -> Result<Module, ParseError> {
         let start = self.current_span();
-        self.advance(); // consume 'module' or 'macromodule'
+        let interface = self.sv_word("interface");
+        self.advance();
 
         let name = self.expect_identifier("module name")?;
         // Process identity is per module, so the counter restarts here.
@@ -950,6 +960,7 @@ impl<'a> Parser<'a> {
         self.escaped_cell_names.clear();
         self.reference_symbols.clear();
         let mut module = Module::new(name, start);
+        module.is_interface = interface;
         module.time_scale = self.directive_time_scale.unwrap_or(self.time_scale);
         module.compilation_precision = compilation_precision;
         module.unconnected_drive = self.unconnected_drive;
@@ -982,12 +993,25 @@ impl<'a> Parser<'a> {
         self.pos = self.pos.max(declarations.after_prefix);
 
         // Module body
-        while !self.check(TokenKind::Endmodule) {
+        loop {
+            if (interface && self.sv_word("endinterface"))
+                || (!interface && self.check(TokenKind::Endmodule))
+            {
+                break;
+            }
             if self.at_end() {
                 return Err(ParseError::new(
                     ParseErrorKind::Unclosed {
-                        construct: format!("module '{}'", module.name),
-                        terminator: "'endmodule'",
+                        construct: if interface {
+                            format!("interface '{}'", module.name)
+                        } else {
+                            format!("module '{}'", module.name)
+                        },
+                        terminator: if interface {
+                            "'endinterface'"
+                        } else {
+                            "'endmodule'"
+                        },
                         found: self.current().describe(),
                     },
                     start,
@@ -1004,7 +1028,17 @@ impl<'a> Parser<'a> {
             }
         }
 
-        self.expect(TokenKind::Endmodule)?;
+        self.advance();
+        if interface && self.match_token(TokenKind::Colon) {
+            let label = self.expect_identifier("interface end label")?;
+            if label != module.name.as_str() {
+                return Err(ParseError::expected(
+                    format!("interface name `{}`", module.name),
+                    label,
+                    self.previous_span(),
+                ));
+            }
+        }
         self.time_scale = inherited;
         module.span = start.extend(self.previous_span());
         // IEEE 1364-2005 section 12.2: with a parameter port list, a

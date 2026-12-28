@@ -39,7 +39,7 @@ impl PreparedVirtualSource {
             let crate::ast::Item::Module(module) = item else {
                 return None;
             };
-            if module.name != name {
+            if module.is_interface || module.name != name {
                 return None;
             }
             let (path, _) = self

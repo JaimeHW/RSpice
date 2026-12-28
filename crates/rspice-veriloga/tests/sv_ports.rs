@@ -2,6 +2,8 @@
 //! object kind are independent, including through hierarchical connections.
 #[path = "sv_ports/arrays.rs"]
 mod arrays;
+#[path = "sv_ports/interfaces.rs"]
+mod interfaces;
 #[path = "sv_ports/type_parameters.rs"]
 mod type_parameters;
 use rspice_veriloga::{
