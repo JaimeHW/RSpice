@@ -57,7 +57,9 @@ def canonical_projects(browser):
             const files = {};
             for await (const [name, handle] of directory.entries()) {
                 if (handle.kind === 'file' && name.endsWith('.rspiceproj')) {
-                    files[name] = await (await handle.getFile()).text();
+                    // A new file is there, empty, until its first save is written.
+                    const text = await (await handle.getFile()).text();
+                    if (text) files[name] = text;
                 }
             }
             return files;
