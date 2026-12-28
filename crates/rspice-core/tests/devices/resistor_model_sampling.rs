@@ -257,6 +257,47 @@ fn resistor_copies_include_series_and_parallel_parasitics() {
 }
 
 #[test]
+fn zero_ac_resistance_is_omitted_only_in_ltspice_and_qspice_profiles() {
+    let engine = Engine::default();
+    // LTspice 26.1.1 and QSPICE64 (2026-10-27) give 1/2 with AC=0
+    // and 1/4 with AC=3k. Native RSpice allows a true AC short.
+    for (options, zero_gain) in [
+        (".options rspice_dialect=ltspice", 0.5),
+        (".options rspice_dialect=qspice", 0.5),
+        (".options rspice_source=ltspice", 1.0),
+        ("", 1.0),
+    ] {
+        for (device, gain) in [
+            ("R1 a b 1k AC=0", zero_gain),
+            ("R1 a b 1k AC=3k", 0.25),
+            (
+                ".subckt arm p n\nR1 p n 2k M=2 AC={z}\n.ends\nX1 a b arm",
+                zero_gain,
+            ),
+        ] {
+            let deck = Netlist::parse(&format!(
+                "AC resistance\n{options}\n.param z=0\nV1 a 0 1 AC 1\n{device}\nR2 b 0 1k\n.end\n"
+            ))
+            .unwrap();
+            let ac = engine.run_ac(&deck, &[1e3]).unwrap();
+            let b = ac[0].node_names.iter().position(|n| n == "B").unwrap();
+            close(ac[0].voltages[b].re, gain);
+            let tf = engine
+                .run_transfer_function_with_abort(
+                    &deck,
+                    "b",
+                    None,
+                    false,
+                    "V1",
+                    &rspice_core::NoAbort,
+                )
+                .unwrap();
+            close(tf.gain, gain);
+        }
+    }
+}
+
+#[test]
 fn scalar_ac_short_preserves_bias_and_noise_with_or_without_a_reader() {
     use rspice_core::{NoAbort, constants::K_BOLTZMANN};
     for reader in ["", "B1 probe 0 V={1000*I(R1)}"] {

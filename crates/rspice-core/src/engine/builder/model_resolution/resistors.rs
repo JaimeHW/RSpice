@@ -728,6 +728,23 @@ impl<'a> ResistorEvaluation<'a> {
         resolve_resistor_parameters(self, value, value_expr)
     }
 
+    pub(in crate::engine::builder) fn small_signal_resistance(
+        &self,
+        dc_resistance: f64,
+    ) -> Result<f64, SimulationError> {
+        let params = self.context.instance_params;
+        if let Some(ac) = resistor_ac_override(self.netlist, self.element_name, params)? {
+            return Ok(ac);
+        }
+        if dc_resistance.is_nan() || dc_resistance == f64::NEG_INFINITY {
+            return Err(SimulationError::Circuit(format!(
+                "Resistor '{}' resolved to invalid small-signal resistance {}",
+                self.element_name, dc_resistance
+            )));
+        }
+        Ok(dc_resistance)
+    }
+
     pub(in crate::engine::builder) fn thermal_state(
         &self,
     ) -> Result<Option<ThermalResistorState>, SimulationError> {
@@ -1123,17 +1140,14 @@ pub(in crate::engine::builder) fn resolve_behavioral_resistor_policy(
     let evaluation = ResistorEvaluation::new(netlist, element_name, context)?;
     let scale = evaluation.effective_parameters(1.0, None)?.resistance;
     let params = evaluation.context.instance_params;
-    let ac_resistance = if instance_param(params, &["AC"]).is_some() {
-        let ac = resolve_resistor_small_signal_value(element_name, scale, params)?;
-        if !ac.is_finite() || !ac.recip().is_finite() {
-            return Err(SimulationError::Circuit(format!(
-                "Resistor '{element_name}' AC={ac} requires a finite nonzero resistance for a behavioral value"
-            )));
-        }
-        Some(ac)
-    } else {
-        None
-    };
+    let ac_resistance = resistor_ac_override(netlist, element_name, params)?;
+    if let Some(ac) = ac_resistance
+        && (!ac.is_finite() || !ac.recip().is_finite())
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Resistor '{element_name}' AC={ac} requires a finite nonzero resistance for a behavioral value"
+        )));
+    }
     Ok(ResolvedBehavioralResistorPolicy {
         ac_resistance,
         noise: evaluation.noise_policy()?,
@@ -1142,31 +1156,27 @@ pub(in crate::engine::builder) fn resolve_behavioral_resistor_policy(
     })
 }
 
-pub(in crate::engine::builder) fn resolve_resistor_small_signal_value(
+/// LTspice and QSPICE use AC=0 to select the ordinary resistance. Check
+/// the resolved card value before scaling or choosing the branch topology.
+fn resistor_ac_override(
+    netlist: &Netlist,
     element_name: &str,
-    dc_resistance: f64,
     instance_params: &[(String, f64)],
-) -> Result<f64, SimulationError> {
-    match instance_param(instance_params, &["AC"]) {
-        Some(ac_resistance) => apply_resistor_instance_scaling(
-            element_name,
-            "small-signal resistance",
-            ac_resistance,
-            instance_params,
-        ),
-        None => {
-            if dc_resistance.is_infinite() && dc_resistance.is_sign_positive() {
-                return Ok(dc_resistance);
-            }
-            if !dc_resistance.is_finite() {
-                return Err(SimulationError::Circuit(format!(
-                    "Resistor '{}' resolved to invalid small-signal resistance {}",
-                    element_name, dc_resistance
-                )));
-            }
-            Ok(dc_resistance)
-        }
+) -> Result<Option<f64>, SimulationError> {
+    use crate::netlist::SpiceInputProfile;
+    let Some(ac) = instance_param(instance_params, &["AC"]) else {
+        return Ok(None);
+    };
+    if ac == 0.
+        && matches!(
+            netlist.ast_overlay().input_profile,
+            SpiceInputProfile::Ltspice | SpiceInputProfile::Qspice
+        )
+    {
+        return Ok(None);
     }
+    apply_resistor_instance_scaling(element_name, "small-signal resistance", ac, instance_params)
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -1256,9 +1266,7 @@ mod tests {
             },
         )
         .expect("resistor resolves");
-        let ac = instance_param(instance_params, &["AC"])
-            .map(|_| resolve_resistor_small_signal_value(&element.name, dc, instance_params))
-            .transpose()
+        let ac = resistor_ac_override(netlist, &element.name, instance_params)
             .expect("resistor AC value resolves");
 
         (dc, ac)

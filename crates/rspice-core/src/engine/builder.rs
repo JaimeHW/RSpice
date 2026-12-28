@@ -5131,8 +5131,7 @@ fn add_generated_xspice_auto_bridge_resistor(
     )?;
     let resolved = evaluation.effective_parameters(*value, value_expr.as_deref())?;
     let resistance = resolved.resistance;
-    let small_signal_resistance =
-        resolve_resistor_small_signal_value(&element.name, resistance, instance_params)?;
+    let small_signal_resistance = evaluation.small_signal_resistance(resistance)?;
     let np = circuit.get_or_create_node(&element.nodes[0]);
     let nn = circuit.get_or_create_node(&element.nodes[1]);
     let zero_resistance_tol = generated
@@ -8507,11 +8506,7 @@ impl Engine {
                     }
                     let resistance = resolved.resistance;
                     let thermal_state = evaluation.thermal_state()?;
-                    let small_signal_resistance = resolve_resistor_small_signal_value(
-                        &element.name,
-                        resistance,
-                        instance_params,
-                    )?;
+                    let small_signal_resistance = evaluation.small_signal_resistance(resistance)?;
                     let np = circuit.get_or_create_node(&element.nodes[0]);
                     let nn = circuit.get_or_create_node(&element.nodes[1]);
                     let zero_resistance_tol = netlist
