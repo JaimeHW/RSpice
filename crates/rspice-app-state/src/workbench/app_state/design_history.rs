@@ -847,10 +847,12 @@ impl Model {
     /// Take, in every open drawing but the one in front, the next step that
     /// way when it carries `sequence`: what one gesture recorded there beside
     /// the step just taken, as a symbol edit's wires on the sheets placing
-    /// it, so one Undo or Redo takes all of it. Whether any was taken.
+    /// it, so one Undo or Redo takes all of it. A cell whose ports came or
+    /// went with its step gets the symbol generated from them. Whether any
+    /// was taken.
     pub fn take_joined_sheet_steps(&mut self, sequence: UndoSequence, undo: bool) -> bool {
         let active = self.workspace.content.active_schematic_reference().key();
-        let mut taken = false;
+        let mut taken = BTreeSet::new();
         self.workspace
             .for_each_schematic_editor_mut(|key, schematic| {
                 if key == active {
@@ -862,15 +864,29 @@ impl Model {
                 } else {
                     history.redo_sequence()
                 };
-                if next == Some(sequence) {
-                    taken |= if undo {
+                let stepped = next == Some(sequence)
+                    && if undo {
                         schematic.undo()
                     } else {
                         schematic.redo()
                     };
+                if stepped {
+                    taken.insert(key.to_owned());
                 }
             });
-        taken
+        for reference in taken.iter().filter_map(|key| CellViewRef::from_key(key)) {
+            // The instances' part of the step is taken here too, so only the
+            // symbol itself is left to draw.
+            let Some((ports, named)) = self.declared_ports(&reference) else {
+                continue;
+            };
+            if let Err(error) = self.redraw_generated_symbol(&reference, &ports, named) {
+                self.report_warning("Symbol not generated", error);
+            }
+        }
+        let any = !taken.is_empty();
+        self.sheets_in_step = taken;
+        any
     }
 
     /// The active schematic's next redo step in the global order as Redo

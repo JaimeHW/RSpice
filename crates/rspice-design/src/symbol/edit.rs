@@ -7,9 +7,8 @@ use crate::library::View;
 use crate::schematic::component::Component;
 use crate::schematic::document::SchematicDocument;
 use crate::schematic::history::{SchematicSnapshot, UndoSequence, next_undo_sequence};
-use crate::schematic::movement::orthogonal_route_for_corresponding_points;
-use crate::schematic::wire::Wire;
-use rspice_design_model::symbol_pin::SymbolPinSide;
+use crate::schematic::moved_pins::MovedPins;
+use crate::schematic::redrawn_pins::pins_by_name;
 use rspice_design_model::{Point, cell_view::CellViewRef, port::PortSpec};
 
 /// What an author meant by a symbol edit, beyond the geometry it produced.
@@ -147,6 +146,8 @@ pub struct SymbolParentWiring {
 pub struct SymbolParentEdit {
     /// The symbol before the edit's first change.
     pub base: SymbolDocument,
+    /// The pins the edit has renamed so far, the name in `base` first.
+    pub renames: BTreeMap<String, String>,
     pub parents: Vec<SymbolParentWiring>,
 }
 
@@ -194,6 +195,14 @@ impl SymbolHistory {
             .as_ref()
             .filter(|(owner, _)| owner == key)
             .map(|(_, edit)| edit)
+    }
+
+    /// Keep the names the held edit of `key` has given its pins, the name in
+    /// its base first.
+    pub fn set_parent_edit_renames(&mut self, key: &str, renames: &BTreeMap<String, String>) {
+        if let Some((_, edit)) = self.parent_edit.as_mut().filter(|(owner, _)| owner == key) {
+            edit.renames.clone_from(renames);
+        }
     }
 
     /// The held edit, with the key of the symbol it belongs to.
@@ -516,233 +525,54 @@ pub fn apply_symbol_instance_wiring(
     changed
 }
 
-/// [`apply_symbol_instance_wiring`] for a change made at once rather than
-/// dragged, each wire a held end moved on then laid square again by
-/// [`square_carried_wires`]. Whether anything moved.
-pub fn carry_symbol_instance_wiring(
-    schematic: &mut SchematicDocument,
+/// The pins of `component` by name where `symbol` draws them, or where the
+/// block of a cell without a symbol does; `None` when it is no instance of
+/// `reference`'s cell.
+pub fn placed_pins(
+    component: &Component,
     reference: &CellViewRef,
-    wiring: &SymbolInstanceWiring,
-    pin_remaps: &HashMap<String, (Point, Point)>,
-    symbol: &SymbolDocument,
-) -> bool {
-    let drawn = schematic.wires.clone();
-    if !apply_symbol_instance_wiring(schematic, wiring, pin_remaps) {
-        return false;
-    }
-    square_carried_wires(schematic, reference, wiring, &drawn, symbol);
-    true
-}
-
-/// Lay square again each wire whose held end a symbol change carried, with
-/// the rubber band a part drag lays a wire whose end it carried. `drawn` is
-/// the sheet's wires as they stood before the carry, and `symbol` the symbol
-/// the instances of `reference` draw now. A wire drawn off the square keeps
-/// its carried vertex as it is. Squaring never joins a net: a route that
-/// would run over a pin of the symbol, or over a pin or wire end the wire
-/// did not touch before, turns the other way, along the run it left and down
-/// at that run's far end, or else the wire is left as carried. So does a
-/// route that would leave a pin back along its own lead, over the body.
-/// Whether any wire was laid again.
-pub fn square_carried_wires(
-    schematic: &mut SchematicDocument,
-    reference: &CellViewRef,
-    wiring: &SymbolInstanceWiring,
-    drawn: &[Wire],
-    symbol: &SymbolDocument,
-) -> bool {
-    let mut held: Vec<u64> = wiring.ends.iter().map(|end| end.wire_id).collect();
-    held.sort_unstable();
-    held.dedup();
-    let pins: Vec<Point> = schematic
-        .components
-        .iter()
-        .filter(|component| is_instance_of(component, reference))
-        .flat_map(|component| {
-            symbol
-                .pins
-                .iter()
-                .filter_map(|pin| pin.position.map(|at| at - symbol.origin))
-                .map(|offset| world_terminal_point(component, offset))
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    // Each pin's tip with the way its lead runs from it into the body.
-    let leads: Vec<(Point, Point)> = schematic
-        .components
-        .iter()
-        .filter(|component| is_instance_of(component, reference))
-        .flat_map(|component| {
-            symbol
-                .pins
-                .iter()
-                .filter_map(|pin| {
-                    let inward = match pin.side {
-                        SymbolPinSide::Left => Point::new(1, 0),
-                        SymbolPinSide::Right => Point::new(-1, 0),
-                        SymbolPinSide::Top => Point::new(0, 1),
-                        SymbolPinSide::Bottom => Point::new(0, -1),
-                    };
-                    let tip = world_terminal_point(component, pin.position? - symbol.origin);
-                    Some((tip, component.transform_point(inward)))
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect();
-    let turns_back = |route: &[Point]| {
-        let leaves_inward = |end: Point, next: Point| {
-            let step = Point::new((next.x - end.x).signum(), (next.y - end.y).signum());
-            leads
-                .iter()
-                .any(|&(tip, inward)| tip == end && step == inward)
-        };
-        match route {
-            [first, second, ..] => {
-                leaves_inward(*first, *second)
-                    || leaves_inward(route[route.len() - 1], route[route.len() - 2])
-            }
-            _ => false,
-        }
-    };
-    let mut changed = false;
-    for wire_id in held {
-        let Some(original) = drawn.iter().find(|wire| wire.id == wire_id) else {
-            continue;
-        };
-        let Some(moved) = schematic
-            .wires
-            .iter()
-            .find(|wire| wire.id == wire_id)
-            .map(|wire| wire.points.clone())
-        else {
-            continue;
-        };
-        if moved == original.points || !original.is_orthogonal() {
-            continue;
-        }
-        let others: Vec<Point> = schematic
-            .components
-            .iter()
-            .filter(|component| !is_instance_of(component, reference))
-            .flat_map(|component| {
-                component
-                    .terminal_positions()
-                    .into_iter()
-                    .map(|(_, point)| point)
-            })
-            .chain(
-                schematic
-                    .wires
-                    .iter()
-                    .filter(|wire| wire.id != wire_id)
-                    .flat_map(|wire| wire.points.first().into_iter().chain(wire.points.last()))
-                    .copied(),
-            )
-            .collect();
-        let joins = |route: &[Point]| {
-            let interior = |point: &Point| {
-                route.first() != Some(point)
-                    && route.last() != Some(point)
-                    && on_polyline(route, *point)
-            };
-            pins.iter().any(interior)
-                || others
-                    .iter()
-                    .any(|point| interior(point) && !on_polyline(&original.points, *point))
-        };
-        let sound = |route: &[Point]| {
-            route.len() >= 2
-                && route
-                    .windows(2)
-                    .all(|run| run[0] != run[1] && (run[0].x == run[1].x || run[0].y == run[1].y))
-        };
-        let candidates = [
-            orthogonal_route_for_corresponding_points(schematic, wire_id, &original.points, &moved)
-                .ok(),
-            slid_route(&original.points, &moved),
-        ];
-        let fits = |route: &[Point]| sound(route) && !joins(route);
-        let Some((route, point_indices)) = candidates
-            .iter()
-            .flatten()
-            .find(|(route, _)| fits(route) && !turns_back(route))
-            .or_else(|| candidates.iter().flatten().find(|(route, _)| fits(route)))
-            .cloned()
-        else {
-            continue;
-        };
-        if let Some(wire) = schematic.wires.iter_mut().find(|wire| wire.id == wire_id) {
-            wire.points = route;
-        }
-        for connection in schematic
-            .connections
-            .iter_mut()
-            .filter(|connection| connection.wire_id == wire_id)
-        {
-            if let Some(&index) = point_indices.get(connection.point_index) {
-                connection.point_index = index;
-            }
-        }
-        changed = true;
-    }
-    changed
-}
-
-/// The wire `original` with one end moved to where `moved` has it, laid by
-/// sliding the run that end starts along with it and turning down at the
-/// run's far end; each old vertex's index in the route beside it. None when
-/// both ends or no end moved, or an inner vertex did.
-fn slid_route(original: &[Point], moved: &[Point]) -> Option<(Vec<Point>, Vec<usize>)> {
-    let last = original.len().checked_sub(1)?;
-    if last == 0 || moved.len() != original.len() || original[1..last] != moved[1..last] {
-        return None;
-    }
-    let slide = |points: &[Point], end: Point| {
-        let (old, next) = (points[0], points[1]);
-        let corner = if old.y == next.y {
-            Point::new(next.x, end.y)
-        } else {
-            Point::new(end.x, next.y)
-        };
-        let mut route = vec![end];
-        if corner != end {
-            route.push(corner);
-        }
-        let mut indices = vec![0; points.len()];
-        for (index, point) in points.iter().copied().enumerate().skip(1) {
-            if route.last() != Some(&point) {
-                route.push(point);
-            }
-            indices[index] = route.len() - 1;
-        }
-        (route, indices)
-    };
-    match (original[0] != moved[0], original[last] != moved[last]) {
-        (true, false) => Some(slide(original, moved[0])),
-        (false, true) => {
-            let reversed = original.iter().rev().copied().collect::<Vec<_>>();
-            let (mut route, indices) = slide(&reversed, moved[last]);
-            route.reverse();
-            let route_last = route.len() - 1;
-            let mut point_indices = vec![0; original.len()];
-            for (reversed_index, route_index) in indices.into_iter().enumerate() {
-                point_indices[last - reversed_index] = route_last - route_index;
-            }
-            Some((route, point_indices))
-        }
-        _ => None,
-    }
-}
-
-/// Whether `point` lies on the polyline through `points`.
-fn on_polyline(points: &[Point], point: Point) -> bool {
-    points.windows(2).any(|run| {
-        let (a, b) = (run[0], run[1]);
-        (a.x == b.x && point.x == a.x && point.y >= a.y.min(b.y) && point.y <= a.y.max(b.y))
-            || (a.y == b.y && point.y == a.y && point.x >= a.x.min(b.x) && point.x <= a.x.max(b.x))
-            || point == a
-            || point == b
+    symbol: Option<&SymbolDocument>,
+) -> Option<Vec<(String, Point)>> {
+    is_instance_of(component, reference).then(|| match symbol {
+        Some(symbol) => instance_terminal_points(component, symbol),
+        None => component.terminal_positions_resolved(None),
     })
+}
+
+/// Where the pins went of each instance of `reference`'s cell in `before`,
+/// which drew `stood`, now that it is as `now` has it and draws `drawn`. A
+/// pin is the one of the same name, or of the name `renames` gives it.
+pub fn moved_instance_pins(
+    before: &[Component],
+    now: &[Component],
+    reference: &CellViewRef,
+    stood: &SymbolDocument,
+    drawn: Option<&SymbolDocument>,
+    renames: &BTreeMap<String, String>,
+) -> MovedPins {
+    let mut moved = MovedPins::default();
+    for component in now {
+        let Some(new) = placed_pins(component, reference, drawn) else {
+            continue;
+        };
+        let Some(old) = before
+            .iter()
+            .find(|stood| stood.id == component.id)
+            .and_then(|component| placed_pins(component, reference, Some(stood)))
+        else {
+            continue;
+        };
+        let pins = pins_by_name(&old, &new, |name| {
+            let renamed = renames
+                .iter()
+                .find(|(old, _)| old.eq_ignore_ascii_case(name));
+            renamed.map_or(name, |(_, new)| new)
+        });
+        if pins.iter().any(|pin| pin.before != pin.after) {
+            moved.insert(component.id, pins);
+        }
+    }
+    moved
 }
 
 fn is_instance_of(component: &Component, reference: &CellViewRef) -> bool {

@@ -141,11 +141,7 @@ pub(crate) fn write_shared_edits(
     wb: &mut WorkbenchSession,
     edits: Vec<(Component, Component)>,
 ) -> Result<usize, String> {
-    let changed = crate::state::bulk_edit::replace_components(
-        &mut model.schematic,
-        edits,
-        "edit selected instances",
-    )?;
+    let changed = model.replace_components(edits, "edit selected instances")?;
     if changed > 0 {
         sync_active_schematic(model, wb);
     }

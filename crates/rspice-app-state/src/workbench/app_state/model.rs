@@ -29,6 +29,7 @@ mod net_change;
 mod part_definition;
 mod plan_model_files;
 mod plan_outcome;
+mod redrawn_parts;
 mod run_specifications;
 mod schematic_sync;
 mod section_clashes;
@@ -70,6 +71,7 @@ pub use part_definition::PartDefinition;
 pub(crate) use part_definition::model_library_chosen;
 pub use plan_model_files::PlanModelOrigin;
 pub use plan_outcome::AnalysisLifecycleOutcome;
+pub use redrawn_parts::UnfollowedParts;
 pub use rspice_project::UnsavedModelEdit;
 #[cfg(any(test, feature = "test-support"))]
 pub use schematic_sync::DRAWING_WRITES;
@@ -210,6 +212,11 @@ pub struct Model {
     /// under another name was renamed, and its placed terminals follow it.
     /// Runtime only: another project replacing this one forgets them.
     pub generated_symbol_ports: std::collections::BTreeMap<String, Vec<(u64, String)>>,
+    /// The drawings whose part of a step the last Undo or Redo took with
+    /// the drawing or symbol in front: the wires on their instances stand
+    /// where the symbol now has the pins, and are not carried to them again.
+    /// Runtime only.
+    pub sheets_in_step: std::collections::BTreeSet<String>,
     /// The port names each schematic beside a hand-drawn symbol had at the
     /// last sync, by cellview key, so a port change is told from the first
     /// sight of the drawing. Runtime only.

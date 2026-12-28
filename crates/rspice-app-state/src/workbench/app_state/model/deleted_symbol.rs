@@ -8,10 +8,9 @@
 //! holds the symbol, the one that took its place and the sheets.
 
 use super::Model;
-use super::schematic_sync::{SheetSteps, named_ports};
+use super::schematic_sync::SheetSteps;
 use crate::state::{CellViewRef, SymbolDocument, SymbolResolver};
 use crate::workbench::app_state::cell_usage::{drawn_symbol_view, places};
-use crate::workbench::app_state::design_history::schematic_for_reference;
 use rspice_design::symbol::generated::GENERATED_SYMBOL_VIEW;
 use std::collections::BTreeMap;
 
@@ -70,14 +69,10 @@ impl Model {
             &symbol.cell,
             crate::state::workspace::DEFAULT_SCHEMATIC_VIEW,
         );
-        let Some((ports, named)) = schematic_for_reference(self, &schematic)
-            .filter(|_| missing)
-            .map(|drawing| {
-                let document = drawing.document();
-                (document.interface_ports(), named_ports(document))
-            })
-            .filter(|(ports, _)| !ports.is_empty())
-        else {
+        if !missing {
+            return;
+        }
+        let Some((ports, named)) = self.declared_ports(&schematic) else {
             return;
         };
         if let Err(error) = self.add_generated_symbol(&schematic, &ports, named) {

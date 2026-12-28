@@ -199,7 +199,7 @@ pub mod workbench {
         pub(crate) use design_checks::{model_design_view, model_location_anchor};
         pub(crate) use design_history::publish_symbol_definition_candidate;
         pub(crate) use interaction_state::{ContextTarget, DragType};
-        pub(crate) use model::{Model, SlotFacts};
+        pub(crate) use model::{Model, SlotFacts, UnfollowedParts};
         #[cfg(test)]
         pub(crate) use sim_setup::TranSetup;
 

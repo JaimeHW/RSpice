@@ -279,6 +279,34 @@ fn a_port_added_inside_a_created_block_is_a_new_pin_of_its_instance() {
     deck_line(&user, "X1").expect("the deck is written");
 }
 
+/// Place the cell `amp` at `at` on the sheet in front and draw a wire
+/// outward from each of its pins.
+fn place_wired_amp(user: &mut User, at: Point) -> u64 {
+    let candidate = rspice_app_state::state::library_cell_placement_candidates(
+        &user.app.state.model.library_manager,
+        &user.app.state.model.workspace,
+    )
+    .into_iter()
+    .find(|candidate| candidate.cell == "amp")
+    .expect("amp is placeable");
+    let id = user
+        .app
+        .state
+        .model
+        .schematic
+        .add_library_cell_component(at, candidate.binding);
+    for (_, _, pin) in drawn_pins(user, id) {
+        let run = if pin.x < at.x { -40 } else { 40 };
+        user.app
+            .state
+            .model
+            .schematic
+            .add_wire(vec![pin, pin + Point::new(run, 0)])
+            .expect("the wire is drawn");
+    }
+    id
+}
+
 /// A new project whose top places the cell `amp`, with inputs `a` and `b` and
 /// output `y`, as `X1` and draws a wire outward from each pin: the top, the
 /// cell's schematic and the instance.
@@ -313,28 +341,7 @@ fn placed_amp() -> (User, CellViewRef, CellViewRef, u64) {
     );
     user.app.state.open_workspace_view(top.clone());
     user.settle();
-    let candidate = rspice_app_state::state::library_cell_placement_candidates(
-        &user.app.state.model.library_manager,
-        &user.app.state.model.workspace,
-    )
-    .into_iter()
-    .find(|candidate| candidate.cell == "amp")
-    .expect("amp is placeable");
-    let x1 = user
-        .app
-        .state
-        .model
-        .schematic
-        .add_library_cell_component(Point::new(200, 100), candidate.binding);
-    for (_, _, at) in drawn_pins(&user, x1) {
-        let run = if at.x < 200 { -40 } else { 40 };
-        user.app
-            .state
-            .model
-            .schematic
-            .add_wire(vec![at, at + Point::new(run, 0)])
-            .expect("the wire is drawn");
-    }
+    let x1 = place_wired_amp(&mut user, Point::new(200, 100));
     user.app.state.sync_active_schematic_to_workspace();
     user.settle();
     (user, top, amp, x1)
@@ -368,6 +375,80 @@ fn a_port_added_to_a_placed_cell_keeps_its_wires_on_their_pins() {
         user.app.state.model.schematic.undo_description(),
         Some(STEP)
     );
+}
+
+/// A cell with two wired copies gains two inputs, so its pins move by as much
+/// as they stand apart and each wire has to be led clear of the next. Every
+/// net stays what it was, and one Undo, in the cell or on the sheet, puts
+/// the sheet back as it was drawn.
+#[test]
+fn two_copies_of_a_cell_that_gains_pins_keep_their_nets() {
+    let (mut user, top, amp, x1) = placed_amp();
+    let x2 = place_wired_amp(&mut user, Point::new(200, 260));
+    let ids = [x1, x2];
+    let ends = ids.map(|id| {
+        drawn_pins(&user, id).into_iter().map(move |(name, _, at)| {
+            let run = if at.x < 200 { -40 } else { 40 };
+            (format!("{name}{id}"), at + Point::new(run, 0))
+        })
+    });
+    for (name, end) in ends.into_iter().flatten().collect::<Vec<_>>() {
+        let schematic = &mut user.app.state.model.schematic;
+        schematic.add_net_label(end, name);
+    }
+    user.app.state.sync_active_schematic_to_workspace();
+    user.settle();
+    let nets = |user: &User| {
+        ids.map(|id| {
+            let line = deck_line(user, &user.component(id).name).expect("the deck is written");
+            let words = line.split_whitespace().map(str::to_ascii_lowercase);
+            words.skip(1).take(3).collect::<Vec<_>>()
+        })
+    };
+    let drawn = |user: &User| {
+        let document = user.app.state.model.schematic.document();
+        (
+            document.components.clone(),
+            document.wires.clone(),
+            document.net_labels.clone(),
+            document.junctions.clone(),
+        )
+    };
+    let step = |user: &mut User, front: &CellViewRef, key| {
+        user.app.state.open_workspace_view(front.clone());
+        user.settle();
+        user.app.execute_command_key(key);
+        user.settle();
+        user.app.state.open_workspace_view(top.clone());
+        user.settle();
+    };
+    let (before, connected) = (drawn(&user), nets(&user));
+    assert_eq!(
+        connected[0],
+        ["a", "b", "y"].map(|pin| format!("{pin}{x1}"))
+    );
+
+    user.app.state.open_workspace_view(amp.clone());
+    user.settle();
+    declare(
+        &mut user,
+        &[("en", PortDirection::In), ("cm", PortDirection::In)],
+    );
+    user.app.state.open_workspace_view(top.clone());
+    user.settle();
+    assert_eq!(nets(&user), connected);
+    assert_square(&user);
+    let after = drawn(&user);
+    assert_ne!(after, before);
+
+    use rspice_app_workbench::workbench::framework::command_registry::ids::{REDO, UNDO};
+    step(&mut user, &amp, UNDO);
+    assert_eq!(drawn(&user), before, "undone in the cell");
+    step(&mut user, &amp, REDO);
+    assert_eq!(nets(&user), connected);
+    assert_eq!(drawn(&user), after, "redone in the cell");
+    step(&mut user, &top, UNDO);
+    assert_eq!(drawn(&user), before, "undone on the sheet");
 }
 
 /// Deleting the hand-drawn symbol the instances draw, open in front, is one

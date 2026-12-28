@@ -56,6 +56,7 @@ impl Model {
             unsaved_library_operations: Default::default(),
             symbol_in_place_layout: None,
             generated_symbol_ports: Default::default(),
+            sheets_in_step: Default::default(),
             hand_drawn_symbol_ports: Default::default(),
             model_files_on_disk: Default::default(),
             library_files: Default::default(),

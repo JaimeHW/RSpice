@@ -19,6 +19,7 @@ mod model_binding_ops;
 mod movement_ops;
 mod probe_ops;
 mod property_ops;
+mod redrawn_parts;
 mod replace_ops;
 mod sheet_topology;
 mod stretch_ops;
@@ -29,4 +30,5 @@ mod wire_management;
 mod wire_operations;
 
 pub(crate) use interface_repair_ops::master_interface_of;
+pub use redrawn_parts::{SheetMembership, SymbolChange, UnfollowedWiring};
 pub use sheet_topology::ActiveSheetTopology;

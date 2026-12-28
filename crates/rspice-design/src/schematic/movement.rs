@@ -678,10 +678,46 @@ fn follow_moved_parts(
             terminal_points_for(after),
         );
     }
+    follow_moved_pins(
+        document,
+        baseline,
+        selection,
+        &moved_pins,
+        rubber_band,
+        selected_travel,
+        terminal_points_for,
+    );
+}
+
+/// [`follow_moved_parts`] for pins that moved as `moved_pins` says, whether
+/// their parts moved or were redrawn where they stand. What was on a pin the
+/// redraw took away stays where it was, a grid step aside where another of
+/// the pins now stands there.
+pub(super) fn follow_moved_pins(
+    document: &mut SchematicDocument,
+    baseline: DragBaseline<'_>,
+    selection: MovementSelection<'_>,
+    moved_pins: &MovedPins,
+    rubber_band: DragRubberBand,
+    selected_travel: Point,
+    terminal_points_for: &mut impl FnMut(&Component) -> Vec<Point>,
+) {
     let mut carried = std::collections::HashMap::new();
     for (_, pin) in moved_pins.iter() {
         if let (Some(from), Some(to)) = (pin.before, pin.after) {
             carried.entry(from).or_insert(to);
+        }
+    }
+    let taken = moved_pins
+        .iter()
+        .filter_map(|(_, pin)| pin.after)
+        .collect::<HashSet<_>>();
+    for (_, pin) in moved_pins.iter() {
+        if let (Some(from), None) = (pin.before, pin.after)
+            && taken.contains(&from)
+            && !carried.contains_key(&from)
+        {
+            carried.insert(from, beside_a_taken_place(document, baseline, from, &taken));
         }
     }
     // A pin that stays keeps what sits on it. The parts left out of the
@@ -733,7 +769,7 @@ fn follow_moved_parts(
         document,
         baseline,
         selection,
-        &moved_pins,
+        moved_pins,
         &carried,
         rubber_band,
         terminal_points_for,
@@ -809,6 +845,39 @@ fn follow_moved_parts(
                 Attachable::BusTap(_) | Attachable::Junction(_) => true,
             }
     });
+}
+
+/// A grid step from `from`, along the wire that ended there where one did,
+/// at a place where nothing stands.
+fn beside_a_taken_place(
+    document: &SchematicDocument,
+    baseline: DragBaseline<'_>,
+    from: Point,
+    taken: &HashSet<Point>,
+) -> Point {
+    let grid = document.grid_size.max(1);
+    let along = baseline
+        .wires
+        .iter()
+        .filter_map(|wire| match wire.points.as_slice() {
+            [first, next, ..] if *first == from => Some(*next),
+            [.., next, last] if *last == from => Some(*next),
+            _ => None,
+        })
+        .map(|next| {
+            Point::new(
+                (next.x - from.x).signum() * grid,
+                (next.y - from.y).signum() * grid,
+            )
+        });
+    let around = [(-grid, 0), (grid, 0), (0, -grid), (0, grid)];
+    along
+        .chain(around.map(|(x, y)| Point::new(x, y)))
+        .map(|step| offset_point(from, step))
+        .find(|place| {
+            !taken.contains(place) && !document.net_labels.iter().any(|label| label.pos == *place)
+        })
+        .unwrap_or(from)
 }
 
 /// Put every unselected label, probe, tap and dot back where `baseline`

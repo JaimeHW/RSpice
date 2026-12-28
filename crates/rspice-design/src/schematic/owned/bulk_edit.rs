@@ -42,22 +42,20 @@ pub fn replace_components(
 }
 
 impl Schematic {
-    /// The document `edits` leave, as the candidate of a step that spans
-    /// several cell views: each expected instance replaced by its
-    /// candidate, checked as [`replace_components`] checks them. Returns the
-    /// candidate and how many instances changed.
-    pub fn replaced_components_candidate(
+    /// The parts `edits` leave: each expected instance replaced by its
+    /// candidate, checked as [`replace_components`] checks them, and how
+    /// many changed.
+    pub fn replaced_components(
         &self,
         edits: Vec<(Component, Component)>,
-    ) -> Result<(Self, usize), String> {
+    ) -> Result<(Vec<Component>, usize), String> {
         let replacements = planned_replacements(self, edits)?;
         let changed = replacements.len();
-        let mut candidate = self.clone();
+        let mut components = self.document.components.clone();
         for (index, component) in replacements {
-            candidate.document.components[index] = component;
+            components[index] = component;
         }
-        candidate.invalidate_topology();
-        Ok((candidate, changed))
+        Ok((components, changed))
     }
 }
 

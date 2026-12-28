@@ -249,8 +249,8 @@ impl Model {
         if prepared.has_pending_operation() {
             return Err(SOURCE_EDIT_GESTURE.to_owned());
         }
-        prepared.commit_local(description);
-        self.schematic.session.is_dirty = true;
+        let components = prepared.into_components();
+        self.commit_components(components, description)?;
         Ok(true)
     }
 

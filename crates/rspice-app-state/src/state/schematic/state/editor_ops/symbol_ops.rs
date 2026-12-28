@@ -1,6 +1,6 @@
 //! Symbol publication effects on placed instances and their attached conductors.
 
-use crate::state::{CellViewRef, Point, PortSpec, SchematicState, SymbolDocument, Wire};
+use crate::state::{CellViewRef, Point, PortSpec, SchematicState};
 use rspice_design::symbol::edit::SymbolInstanceWiring;
 use std::collections::{BTreeMap, HashMap};
 
@@ -15,38 +15,6 @@ impl SchematicState {
             self.session.is_dirty = true;
         }
         changed
-    }
-
-    pub fn carry_symbol_instance_wiring(
-        &mut self,
-        reference: &CellViewRef,
-        wiring: &SymbolInstanceWiring,
-        pin_remaps: &HashMap<String, (Point, Point)>,
-        symbol: &SymbolDocument,
-    ) -> bool {
-        let changed = self
-            .design
-            .carry_symbol_instance_wiring(reference, wiring, pin_remaps, symbol);
-        if changed {
-            self.session.is_dirty = true;
-        }
-        changed
-    }
-
-    pub fn square_carried_wires(
-        &mut self,
-        reference: &CellViewRef,
-        wiring: &SymbolInstanceWiring,
-        drawn: &[Wire],
-        symbol: &SymbolDocument,
-    ) -> bool {
-        let squared = self
-            .design
-            .square_carried_wires(reference, wiring, drawn, symbol);
-        if squared {
-            self.session.is_dirty = true;
-        }
-        squared
     }
 
     pub fn rename_instance_terminals(

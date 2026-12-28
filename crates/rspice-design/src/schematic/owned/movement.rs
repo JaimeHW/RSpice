@@ -1,6 +1,7 @@
 //! Geometry mutations update the live owner's topology revision.
 use super::super::component::Component;
 use super::super::document::SchematicDocument;
+use super::super::history::SchematicSnapshot;
 use super::super::kept_nets::{KeptNets, NetChange};
 use super::super::moved_pins::MovedPins;
 use super::super::movement::{
@@ -10,7 +11,7 @@ use super::super::movement::{
 use super::super::stretch::{self, StretchOrthogonalPolicy, StretchSelectionError, StretchTarget};
 use super::Schematic;
 use rspice_design_model::Point;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// A drawing before some of it moves, and what is connected to what in it.
 #[derive(Debug, Clone)]
@@ -18,6 +19,13 @@ pub struct BeforeMove {
     records: DragBaselineRecords,
     nets: KeptNets,
     placed: HashSet<u64>,
+}
+
+impl BeforeMove {
+    /// The parts with a pin on either net `change` is about.
+    pub fn parts_on(&self, change: NetChange) -> BTreeSet<u64> {
+        self.nets.parts_on(change)
+    }
 }
 
 impl Schematic {
@@ -115,12 +123,22 @@ impl Schematic {
         placed: HashSet<u64>,
         terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
     ) -> Option<BeforeMove> {
+        let before = self.history.pending_baseline()?;
+        Some(self.before_move_from(before, placed, terminal_points_for))
+    }
+    /// [`Self::before_move`] for the drawing as `before` has it, of which
+    /// only what the drawing still holds counts.
+    pub fn before_move_from(
+        &self,
+        before: &SchematicSnapshot,
+        placed: HashSet<u64>,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> BeforeMove {
         fn held<T: Clone>(before: &[T], now: &[T], id: impl Fn(&T) -> u64) -> Vec<T> {
             let now = now.iter().map(&id).collect::<HashSet<_>>();
             let held = before.iter().filter(|item| now.contains(&id(item)));
             held.cloned().collect()
         }
-        let before = self.history.pending_baseline()?;
         let now = &self.document;
         let document = SchematicDocument {
             components: held(&before.components, &now.components, |item| item.id),
@@ -131,11 +149,11 @@ impl Schematic {
             net_labels: held(&before.net_labels, &now.net_labels, |item| item.id),
             ..SchematicDocument::default()
         };
-        Some(BeforeMove {
+        BeforeMove {
             records: DragBaselineRecords::of(&document),
             nets: KeptNets::of(&document, &placed, terminal_points_for),
             placed,
-        })
+        }
     }
     /// Where the pins of `parts` went since `before`, each part having the
     /// pins it had.
@@ -161,6 +179,48 @@ impl Schematic {
             }
         }
         moved
+    }
+    /// Carry what is connected to the pins of parts redrawn where they stand
+    /// to where `moved` says the pins went, laid as a part move lays it.
+    pub fn follow_redrawn_parts(
+        &mut self,
+        before: &BeforeMove,
+        moved: &MovedPins,
+        mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) {
+        let parts = moved.parts().collect::<HashSet<_>>();
+        let none = HashSet::new();
+        movement::follow_moved_pins(
+            &mut self.document,
+            before.records.baseline(),
+            MovementSelection {
+                components: &parts,
+                wires: &none,
+                buses: &none,
+                bus_taps: &none,
+                net_labels: &none,
+                design_notes: &none,
+                documentation_shapes: &none,
+                probes: &none,
+            },
+            moved,
+            DragRubberBand::Orthogonal,
+            Point::origin(),
+            &mut terminal_points_for,
+        );
+        self.invalidate_topology();
+    }
+    /// Put the wires, dots, labels, probes and taps back as they were
+    /// `before`; the parts, and the names of the pins wires end on, stay as
+    /// they are now.
+    pub fn put_wiring_back(&mut self, before: &BeforeMove) {
+        let records = before.records.baseline();
+        self.document.wires = records.wires.to_vec();
+        self.document.junctions = records.junctions.to_vec();
+        self.document.net_labels = records.net_labels.to_vec();
+        self.document.probes = records.probes.to_vec();
+        self.document.bus_taps = records.bus_taps.to_vec();
+        self.invalidate_topology();
     }
     /// The first two nets joined or parted since `before`.
     pub fn net_change_since(

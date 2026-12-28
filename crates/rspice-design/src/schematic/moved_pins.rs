@@ -1,6 +1,6 @@
 //! Where the pins an edit moved were, and where they are.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rspice_design_model::Point;
 
@@ -39,6 +39,40 @@ impl MovedPins {
             })
             .collect(),
         );
+    }
+
+    /// These with the moved pins of `parts` taken off what they were
+    /// connected to, and set down where they are now as new ones.
+    #[must_use]
+    pub fn taken_off(&self, parts: &BTreeSet<u64>) -> Self {
+        let mut taken = self.clone();
+        for (part, pins) in &mut taken.0 {
+            if !parts.contains(part) {
+                continue;
+            }
+            let mut on = Vec::new();
+            for pin in pins.iter_mut().filter(|pin| pin.before != pin.after) {
+                on.extend(pin.after.take().map(|after| MovedPin {
+                    before: None,
+                    after: Some(after),
+                }));
+            }
+            pins.retain(|pin| pin.before.is_some());
+            pins.extend(on);
+        }
+        taken
+    }
+
+    /// These for `parts` alone.
+    #[must_use]
+    pub fn only(&self, parts: impl Fn(u64) -> bool) -> Self {
+        let kept = self.0.iter().filter(|(part, _)| parts(**part));
+        Self(kept.map(|(part, pins)| (*part, pins.clone())).collect())
+    }
+
+    /// The parts whose pins moved.
+    pub fn parts(&self) -> impl Iterator<Item = u64> + '_ {
+        self.0.keys().copied()
     }
 
     pub fn is_empty(&self) -> bool {

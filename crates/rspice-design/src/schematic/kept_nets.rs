@@ -4,7 +4,7 @@
 //! which pins share a net. [`KeptNets`] is what touched what before the edit;
 //! [`KeptNets::change`] says the first two things the edit joined or parted.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rspice_design_model::Point;
 
@@ -167,6 +167,26 @@ impl KeptNets {
             }
         }
         None
+    }
+}
+
+impl KeptNets {
+    /// The parts with a pin on either net `change`, which these nets were
+    /// compared for, is about.
+    pub fn parts_on(&self, change: NetChange) -> BTreeSet<u64> {
+        let (NetChange::Joined(a, b) | NetChange::Parted(a, b)) = change;
+        let nets = [a, b].map(|place| self.net_at.get(&place));
+        let on_it = |point: &Point| {
+            let net = self.net_at.get(point);
+            net.is_some() && nets.contains(&net)
+        };
+        self.members
+            .iter()
+            .filter_map(|(member, point)| match member {
+                Member::Pin(part, _) if on_it(point) => Some(*part),
+                _ => None,
+            })
+            .collect()
     }
 }
 

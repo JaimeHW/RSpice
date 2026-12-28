@@ -693,8 +693,7 @@ pub fn apply_model_to_instances(
         }
         model.replace_components_across_cell_views(&edits, &format!("Replace with {chosen}"))?
     } else {
-        crate::state::bulk_edit::replace_components(
-            &mut model.schematic,
+        model.replace_components(
             edits.into_iter().flat_map(|(_, pairs)| pairs).collect(),
             "choose a model for the selected instances",
         )?

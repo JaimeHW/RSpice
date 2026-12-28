@@ -73,16 +73,18 @@ impl Model {
                     .to_owned(),
             );
         }
+        let components = prepared.into_components();
         if candidate.name == expected.name || expected.kind.spice_prefix().is_empty() {
-            prepared.commit_local(description);
-            self.schematic.session.is_dirty = true;
+            self.commit_components(components, description)?;
             return Ok(true);
         }
-        let after_design = prepared.into_reference_candidate();
-        let mut after_schematic = self.schematic.clone_with_design(after_design);
-        after_schematic.session.is_dirty = true;
-        let before = self.schematic.clone();
         let key = document.key();
+        let before = self.schematic.clone();
+        let mut after_schematic = before.clone();
+        self.component_replacement(&key, before.document(), components)
+            .apply(&mut after_schematic)
+            .map_err(|change| self.net_change_refusal(&self.schematic_symbol_context(), change))?;
+        after_schematic.session.is_dirty = true;
         self.publish_component_renames(
             document,
             BTreeMap::from([(key.clone(), before)]),
@@ -197,12 +199,20 @@ impl Model {
                 .map(|(key, source)| (key.clone(), *source))
                 .ok_or_else(|| format!("{} is no longer open.", reference.display_path()))?;
             validate_reference_document(self, &key, source)?;
-            let (design, count) = source.design.replaced_components_candidate(pairs.clone())?;
+            let (components, count) = source.design.replaced_components(pairs.clone())?;
             if count == 0 {
                 continue;
             }
             changed += count;
-            let mut edited = source.with_design(design);
+            let mut edited = source.clone_editor();
+            self.component_replacement(&key, source.document(), components)
+                .apply(&mut edited)
+                .map_err(|change| {
+                    format!(
+                        "Nothing was changed. In {}: {change}",
+                        reference.display_path()
+                    )
+                })?;
             edited.session.is_dirty = true;
             before.insert(key.clone(), source.clone_editor());
             after.insert(key, edited);

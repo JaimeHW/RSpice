@@ -20,11 +20,11 @@ use std::collections::BTreeMap;
 
 use crate::diagnostics::{LogAnchor, LogSeverity, LogSource};
 use crate::state::{
-    CellViewRef, PortSpec, SYMBOL_DOCUMENT_METADATA_KEY, SchematicState, SymbolDocument,
-    SymbolEditorMetadata, SymbolInterface,
+    CellViewRef, PortSpec, SYMBOL_DOCUMENT_METADATA_KEY, SchematicState, SheetMembership,
+    SymbolChange, SymbolDocument, SymbolEditorMetadata, SymbolInterface,
 };
 use crate::ui::accessibility::counted;
-use crate::workbench::app_state::{Model, SlotFacts};
+use crate::workbench::app_state::{Model, SlotFacts, UnfollowedParts};
 use crate::workbench::state::WorkbenchSession;
 
 use super::{NavigationParts, read_only_master_message};
@@ -35,6 +35,7 @@ use crate::workbench::app_state::diagnostic_store::{
 };
 use crate::workbench::{SymbolCommitIntent, SymbolDocumentSnapshot};
 use rspice_design::symbol::publication::{EncodedSymbolEditorBundle, check_symbol_pins};
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::history::SchematicSnapshot;
@@ -618,6 +619,9 @@ fn with_symbol_parent_edit<R>(
 /// resolving over it would read its half-moved vertices as the baseline.
 fn begin_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) {
     finish_symbol_parent_edit(symbol, model);
+    // The sheets an Undo or Redo took with the symbol hold their wires where
+    // it now puts the pins.
+    let in_step = std::mem::take(&mut model.sheets_in_step);
     let Ok(base) = model.load_active_symbol_document() else {
         return;
     };
@@ -629,6 +633,7 @@ fn begin_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) {
     let mut parents: Vec<SymbolParentWiring> = content
         .schematic_buffers
         .iter()
+        .filter(|(key, _)| !in_step.contains(*key))
         .filter_map(|(key, design)| {
             parent_wiring(
                 Some(key.clone()),
@@ -647,19 +652,25 @@ fn begin_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) {
         &reference,
         &base,
     ));
-    symbol
-        .history
-        .begin_parent_edit(key, SymbolParentEdit { base, parents });
+    symbol.history.begin_parent_edit(
+        key,
+        SymbolParentEdit {
+            base,
+            renames: BTreeMap::new(),
+            parents,
+        },
+    );
 }
 
 /// Carry the held wire ends to where `document` puts their terminals.
 fn apply_symbol_parent_edit(
-    symbol: &SymbolUiState,
+    symbol: &mut SymbolUiState,
     model: &mut Model,
     document: &SymbolDocument,
     renames: &BTreeMap<String, String>,
 ) {
     let key = model.workspace.content.active_key();
+    symbol.history.set_parent_edit_renames(&key, renames);
     let Some(edit) = symbol.history.parent_edit(&key) else {
         return;
     };
@@ -734,43 +745,68 @@ pub fn finish_symbol_parent_edit(symbol: &mut SymbolUiState, model: &mut Model) 
     // The sheets' steps join the step the symbol recorded for this edit, so
     // one Undo, on the symbol or on any of the sheets, takes all of it back.
     let gesture = symbol.history.undo_sequence_from(&symbol_key, &edit.base);
-    // The edit ended: each wire it carried an end of is laid square again,
-    // as a part drag leaves it, before the step is recorded.
+    // The edit ended: what is wired to each pin it moved is laid from where
+    // it was, as a part drag leaves it, before the step is recorded.
     let reference = CellViewRef::from_key(&symbol_key);
     let drawn = reference
         .as_ref()
         .and_then(|reference| model.load_symbol_document(reference).ok());
-    let square = |schematic: &mut SchematicState, parent: &SymbolParentWiring| {
-        if let (Some(reference), Some(drawn)) = (reference.as_ref(), drawn.as_ref()) {
-            schematic.square_carried_wires(reference, &parent.wiring, &parent.before.wires, drawn);
+    let parents = edit.parents.into_iter().map(|parent| {
+        let content = &model.workspace.content;
+        let (key, document) = match &parent.buffer {
+            Some(key) => (key.clone(), content.schematic_buffers.get(key)?.document()),
+            None => (
+                content.active_schematic_reference().key(),
+                model.schematic.document(),
+            ),
+        };
+        let sheets = SheetMembership::of(content.design_management.sheet_catalog(&key));
+        let symbols = model.symbol_context_of(document);
+        Some((key, sheets, symbols, parent))
+    });
+    let parents = parents.flatten().collect::<Vec<_>>();
+    let mut unfollowed = Vec::new();
+    let mut settle = |schematic: &mut SchematicState,
+                      key: &str,
+                      sheets: &SheetMembership,
+                      symbols: &SchematicSymbolContext,
+                      before: SchematicSnapshot| {
+        if let (Some(symbol), Some(drawn)) = (reference.as_ref(), drawn.as_ref()) {
+            let change = SymbolChange {
+                symbol,
+                stood: &edit.base,
+                drawn: Some(drawn),
+                renames: &edit.renames,
+            };
+            if let Some(wiring) = schematic.follow_symbol_change(&before, change, sheets, symbols) {
+                unfollowed.push(UnfollowedParts::of(key, schematic.document(), &wiring));
+            }
         }
+        schematic.commit_undo_from(before, DESCRIPTION);
     };
     let commit = || {
-        for parent in edit.parents {
-            match parent.buffer.clone() {
+        for (key, sheets, symbols, parent) in parents {
+            match parent.buffer {
                 Some(buffer) => {
-                    let mut parent = Some(parent);
+                    let mut before = Some(parent.before);
                     model
                         .workspace
-                        .for_each_schematic_editor_mut(|key, schematic| {
-                            if key == buffer
-                                && let Some(parent) = parent.take()
-                            {
-                                square(schematic, &parent);
-                                schematic.commit_undo_from(parent.before, DESCRIPTION);
+                        .for_each_schematic_editor_mut(|open, schematic| {
+                            if let Some(before) = before.take_if(|_| open == buffer) {
+                                settle(schematic, &key, &sheets, &symbols, before);
                             }
                         });
                 }
-                None => {
-                    square(&mut model.schematic, &parent);
-                    model.schematic.commit_undo_from(parent.before, DESCRIPTION);
-                }
+                None => settle(&mut model.schematic, &key, &sheets, &symbols, parent.before),
             }
         }
     };
     match gesture {
         Some(gesture) => crate::state::join_undo_step(gesture, commit),
         None => commit(),
+    }
+    if let Some(reference) = &reference {
+        model.report_unfollowed_wiring(&reference.cell, &unfollowed);
     }
 }
 

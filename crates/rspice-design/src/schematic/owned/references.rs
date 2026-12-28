@@ -16,22 +16,9 @@ impl PreparedComponentTransaction<'_> {
     pub fn has_pending_operation(&self) -> bool {
         self.schematic.pending_operation_id().is_some()
     }
-    pub fn commit_local(self, description: &str) {
-        let state = self.schematic.name_current();
-        let before = SchematicSnapshot::capture(&self.schematic.document);
-        let parts = std::mem::replace(&mut self.schematic.document.components, self.components);
-        crate::schematic::redrawn_pins::follow_redrawn_pins(&mut self.schematic.document, &parts);
-        self.schematic.invalidate_topology();
-        self.schematic
-            .begin_named_operation_from(before, state, description);
-        self.schematic.end_operation();
-    }
-    pub fn into_reference_candidate(self) -> Schematic {
-        let mut candidate = self.schematic.clone();
-        let parts = std::mem::replace(&mut candidate.document.components, self.components);
-        crate::schematic::redrawn_pins::follow_redrawn_pins(&mut candidate.document, &parts);
-        candidate.invalidate_topology();
-        candidate
+    /// The drawing's parts with the change made.
+    pub fn into_components(self) -> Vec<Component> {
+        self.components
     }
 }
 
@@ -46,6 +33,14 @@ impl PreparedProbeReferences {
 }
 
 impl Schematic {
+    /// Make `components` the drawing's parts. What was wired to a pin this
+    /// moves is for the caller to carry; see
+    /// [`crate::schematic::redrawn_pins::redrawn_parts`].
+    pub fn put_components(&mut self, components: Vec<Component>) {
+        let before = std::mem::replace(&mut self.document.components, components);
+        crate::schematic::redrawn_pins::rename_connections(&mut self.document, &before);
+        self.invalidate_topology();
+    }
     pub fn prepare_component_transaction(
         &mut self,
         expected: &Component,

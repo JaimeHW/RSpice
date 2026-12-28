@@ -118,30 +118,49 @@ impl SchematicState {
         if self.session.read_only {
             return Ok(());
         }
+        if let Some(change) = self.bridge_and_compare(before, moved, &mut terminal_points_for) {
+            return Err(change);
+        }
+        self.tidy_moved_parts(moved, terminal_points_for, scope);
+        Ok(())
+    }
+
+    /// Give each pin of `moved` taken off a pin it touched a wire back to it,
+    /// and return the first two nets the edit joined or parted.
+    ///
+    /// A loose part set down inside a wire stands in series on it, which
+    /// parts that wire as the user means to: the nets are compared before
+    /// the pins split what they landed on.
+    pub(super) fn bridge_and_compare(
+        &mut self,
+        before: &BeforeMove,
+        moved: &MovedPins,
+        mut terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+    ) -> Option<NetChange> {
         if self
             .design
             .bridge_broken_abutments(before, moved, &mut terminal_points_for)
         {
             self.session.is_dirty = true;
         }
-        // A loose part set down inside a wire stands in series on it, which
-        // parts that wire as the user means to: the nets are compared first.
-        if !moved.is_empty()
-            && let Some(change) =
-                self.design
-                    .net_change_since(before, moved, &mut terminal_points_for)
-        {
-            return Err(change);
+        if moved.is_empty() {
+            return None;
         }
-        let parts = self.design.document().components.iter();
-        let parts = parts
-            .map(|part| part.id)
-            .filter(|part| moved.has_part(*part))
-            .collect();
-        self.split_wires_under_pins(&parts, terminal_points_for, scope);
+        self.design
+            .net_change_since(before, moved, terminal_points_for)
+    }
+
+    /// Split the wires the pins of `moved` landed inside, and tidy the
+    /// result as the junction policy says.
+    pub(super) fn tidy_moved_parts(
+        &mut self,
+        moved: &MovedPins,
+        terminal_points_for: impl FnMut(&Component) -> Vec<Point>,
+        scope: &ActiveSheetTopology,
+    ) {
+        self.split_wires_under_pins(&moved.parts().collect(), terminal_points_for, scope);
         let automatic_junctions = self.session.editor.automatic_junctions;
         self.cleanup_wire_topology_with_junction_policy(automatic_junctions, scope);
-        Ok(())
     }
 
     /// Optimize all wires by removing collinear intermediate points
