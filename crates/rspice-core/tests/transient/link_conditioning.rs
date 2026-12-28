@@ -250,6 +250,16 @@ fn a_ramp_preserves_each_link_current_as_a_winding_starts_conducting() {
     for (links, initial, probes) in [
         ("R1 rail z 10n", Some(0.), &[("R1", 1.)][..]),
         ("R1 rail z 10n", Some(1e-9), &[("R1", 1.)][..]),
+        (
+            "R1 rail a 10n\nVm a z 0",
+            Some(1e-9),
+            &[("R1", 1.), ("Vm", 1.)][..],
+        ),
+        (
+            "Vn c b 0\nVm b a 0\nR1 rail a 10n\nR2 c z 10n",
+            Some(1e-9),
+            &[("R1", 1.), ("Vm", -1.), ("Vn", -1.), ("R2", 1.)][..],
+        ),
         ("R1 z rail 1u", None, &[("R1", -1.)][..]),
         (
             "R1 rail z 10n\nR2 rail z 10n",

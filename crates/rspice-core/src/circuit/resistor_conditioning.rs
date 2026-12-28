@@ -30,6 +30,18 @@ const ONE_LINK: u16 = 512;
 const MORE_LINKS: u16 = 1024;
 const BIASED_WINDING: u16 = 2048;
 
+fn count_link(contacts: &mut [u16], p: NodeId, n: NodeId) {
+    if !contacts.is_empty() && p != n {
+        for node in [p, n] {
+            contacts[node] |= if contacts[node] & ONE_LINK == 0 {
+                ONE_LINK
+            } else {
+                MORE_LINKS
+            };
+        }
+    }
+}
+
 fn at_risk(strong: Value, weak: Value) -> bool {
     strong * (Value::EPSILON / RELATIVE_CURRENT_ERROR) > weak
 }
@@ -702,16 +714,40 @@ impl CircuitData {
         // an arbitrarily small drop even at full drive. A nonzero initial
         // current also supplies the network before the first step.
         let coils = &self.inductors;
+        let mut biased = false;
         for (i, &ic) in coils.ic.iter().enumerate() {
             let (p, n) = (coils.node_pos[i], coils.node_neg[i]);
             if p != n {
                 let kind = if ic.is_some_and(|v| v != 0.) {
+                    biased = true;
                     CURRENT_LOAD | BIASED_WINDING
                 } else {
                     PASSIVE_LOAD
                 };
                 contacts[p] |= kind;
                 contacts[n] |= kind;
+            }
+        }
+        // A zero-volt meter anywhere in a series path is another link.
+        // Otherwise either of its pins can look like a dangling load
+        // supplied by the winding's bias.
+        if biased {
+            let v = &self.voltage_sources;
+            for (i, &dc) in v.dc_values.iter().enumerate() {
+                if i.is_multiple_of(4096) && abort.is_aborted() {
+                    return Err(SimulationError::Aborted);
+                }
+                let (p, n) = (v.node_pos[i], v.node_neg[i]);
+                if p != 0
+                    && n != 0
+                    && dc == 0.
+                    && v.source_specs[i]
+                        .as_ref()
+                        .is_none_or(SourceSpec::is_constant_in_transient)
+                    && !matches!(excitation, Excitation::Dc { sweep: Some((name, _)), .. } if name.eq_ignore_ascii_case(&v.names[i]))
+                {
+                    count_link(&mut contacts, p, n);
+                }
             }
         }
         for source in &self.behavioral_sources.voltage_sources {
@@ -1254,15 +1290,7 @@ impl CircuitData {
             // At a passive leaf the entire signal may be zero. A one-ulp
             // mismatch of its rounded terminal voltages still fabricates
             // a current when the common mode is large.
-            if !contacts.is_empty() && p != n {
-                for node in [p, n] {
-                    contacts[node] |= if contacts[node] & ONE_LINK == 0 {
-                        ONE_LINK
-                    } else {
-                        MORE_LINKS
-                    };
-                }
-            }
+            count_link(&mut contacts, p, n);
             let a = root(&mut group, p);
             let b = root(&mut group, n);
             if a != 0 && b != 0 {
