@@ -6070,6 +6070,7 @@ impl StaticMatrix {
 
         const MAX_REFINEMENTS: usize = 5;
         const MIN_IMPROVEMENT_FACTOR: Value = 0.5;
+        let mut tried_selective_correction = false;
         for _ in 0..MAX_REFINEMENTS {
             for (scaled_residual, &residual) in ws
                 .rhs
@@ -6131,8 +6132,24 @@ impl StaticMatrix {
             if refined_error.acceptance_ratio
                 >= backward_error.acceptance_ratio * MIN_IMPROVEMENT_FACTOR
             {
-                backward_error = refined_error;
-                break;
+                if tried_selective_correction || miss != CertificateMiss::Refuse {
+                    backward_error = refined_error;
+                    break;
+                }
+                // Roundoff in a large, already accurate equation can swamp
+                // the correction for a weakly coupled homogeneous row. Once
+                // on a stall, omit those terms from the correction RHS only.
+                // The next certificate still checks every original equation.
+                tried_selective_correction = true;
+                for ((r, &scale), &nnz) in residual_scratch
+                    .iter_mut()
+                    .zip(residual_gross_scratch.iter())
+                    .zip(residual_row_nnz_scratch.iter())
+                {
+                    if r.abs() <= backward_error_tolerance(nnz) * scale {
+                        *r = 0.0;
+                    }
+                }
             }
             backward_error = refined_error;
         }
@@ -11734,6 +11751,42 @@ mod tests {
         assert_eq!(inf_norm.to_bits(), 1.0e300_f64.to_bits());
         assert!(l2_norm.is_finite());
         assert_eq!(l2_norm.to_bits(), 1.0e300_f64.to_bits());
+    }
+
+    #[test]
+    fn faer_refines_a_tiny_coupled_row_after_the_large_row_converges() {
+        let gain = 1.3e-23;
+        let entries = [
+            (0, 2, 1.0),
+            (0, 1, -3.1),
+            (1, 0, 1.0),
+            (1, 2, -gain),
+            (2, 0, -2e4),
+            (2, 2, 4.0),
+            (2, 1, 1.37e8),
+        ];
+        let mut matrix = StaticMatrix::from_triplets_with_options(
+            3,
+            3,
+            &entries,
+            SolverOptions {
+                real_backend: RealSolverBackend::Faer,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rhs = [0.0, 0.0, 2.1e7];
+        let x = matrix.solve(&rhs).unwrap();
+        let mut batch = Vec::new();
+        matrix
+            .solve_many_into(&[rhs, rhs].concat(), 2, &mut batch)
+            .unwrap();
+        assert_eq!(batch.len(), 6);
+        for v in std::iter::once(x.as_slice()).chain(batch.chunks_exact(3)) {
+            assert!((v[0] / (gain * v[2]) - 1.0).abs() < 1e-13);
+            assert!((v[2] / (3.1 * v[1]) - 1.0).abs() < 1e-13);
+            assert!((1.37e8 * v[1] + 4.0 * v[2] - 2.1e7).abs() < 1e-6);
+        }
     }
 
     #[test]
