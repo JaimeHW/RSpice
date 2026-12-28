@@ -7507,12 +7507,11 @@ fn solve_in_differences(
             && values[p] == -values[q]
             && !used[a]
             && !used[b]
+            && weak_return(a, b)
         {
             used[a] = true;
             used[b] = true;
-            if weak_return(a, b) {
-                pairs.push(if values[p].re > 0. { (a, b) } else { (b, a) });
-            }
+            pairs.push(if values[p].re > 0. { (a, b) } else { (b, a) });
         }
     }
     if pairs.is_empty() {
@@ -14115,15 +14114,27 @@ mod tests {
 
     #[test]
     fn floating_pair_currents_survive_a_parallel_shunt_in_both_solve_directions() {
-        for (h, r, shunt, z) in [
-            (1e18, 1e-3, 1e-9, Complex64::new(1., 0.)),
-            (1e20, 1., 1e-3, Complex64::new(1., 0.)),
-            (1e150, 1e3, 1e-3, Complex64::new(1., 0.)),
-            (1e200, 1., 1e-9, Complex64::new(0.25, -4.)),
+        for (h, r, shunt, z, branch_return) in [
+            (1e18, 1e-3, 1e-9, Complex64::new(1., 0.), false),
+            (1e20, 1., 1e-3, Complex64::new(1., 0.), false),
+            (1e150, 1e3, 1e-3, Complex64::new(1., 0.), false),
+            (1e200, 1., 1e-9, Complex64::new(0.25, -4.), false),
+            (1e150, 1e3, 1e-3, Complex64::new(1., 0.), true),
         ] {
-            let [a, b, c, d, input, output] = [3, 2, 0, 1, 4, 5];
+            // A high-impedance return branch numbered before either
+            // port must not reserve their terminals for its own pair.
+            let [a, b, c, d] = [3, 2, 0, 1];
+            let size = if branch_return { 7 } else { 6 };
+            let (input, output) = (size - 2, size - 1);
             let mut stamps = Vec::new();
-            for (p, n, branch, impedance) in [(a, b, input, r.into()), (c, d, output, z)] {
+            let mut branches = vec![(a, b, input, r.into()), (c, d, output, z)];
+            let mut shunts = vec![(a, c, 1. / h), (a, b, shunt)];
+            if branch_return {
+                branches.push((b, d, 4, h.into()));
+            } else {
+                shunts.push((b, d, 1. / h));
+            }
+            for (p, n, branch, impedance) in branches {
                 stamps.extend([
                     (p, branch, 1.0.into()),
                     (n, branch, (-1.).into()),
@@ -14132,7 +14143,7 @@ mod tests {
                     (branch, branch, -impedance),
                 ]);
             }
-            for (p, n, g) in [(a, c, 1. / h), (b, d, 1. / h), (a, b, shunt)] {
+            for (p, n, g) in shunts {
                 stamps.extend([
                     (p, p, g.into()),
                     (n, n, g.into()),
@@ -14145,7 +14156,7 @@ mod tests {
                 .iter()
                 .map(|&(i, j, _)| (i, j, 0.))
                 .collect::<Vec<_>>();
-            let pattern = StaticMatrix::from_triplets(6, 6, &entries).unwrap();
+            let pattern = StaticMatrix::from_triplets(size, size, &entries).unwrap();
             let mut matrix = ComplexMatrix::from_real_structure(&pattern);
             for (i, j, x) in stamps {
                 matrix.add(i, j, x);
@@ -14155,14 +14166,14 @@ mod tests {
             // the input parallel pair and the output impedance.
             let parallel = r / (1. + r * shunt);
             let transfer = parallel / (5. / 3. + (z + parallel) / h) / h;
-            let mut rhs = [Complex64::default(); 12];
+            let mut rhs = vec![Complex64::default(); 2 * size];
             let mut x = Vec::new();
-            for (column, sign) in rhs.chunks_exact_mut(6).zip([1., -1.]) {
+            for (column, sign) in rhs.chunks_exact_mut(size).zip([1., -1.]) {
                 column[a].re = sign;
                 column[b].re = -sign;
             }
             matrix.solve_many_into(&rhs, 2, &mut x).unwrap();
-            for (column, sign) in x.chunks_exact(6).zip([1., -1.]) {
+            for (column, sign) in x.chunks_exact(size).zip([1., -1.]) {
                 assert!(
                     ((column[output] * h) / (transfer * h) - sign).norm() < 1e-10,
                     "H={h:e}: {column:?}"
@@ -14170,9 +14181,9 @@ mod tests {
             }
             rhs.fill(Complex64::default());
             rhs[output] = z;
-            rhs[6 + output] = -z;
+            rhs[size + output] = -z;
             matrix.solve_many_transpose_into(&rhs, 2, &mut x).unwrap();
-            for (column, sign) in x.chunks_exact(6).zip([1., -1.]) {
+            for (column, sign) in x.chunks_exact(size).zip([1., -1.]) {
                 assert!(
                     ((column[input] * h * r) / (transfer * h * z) - sign).norm() < 1e-10,
                     "H={h:e}: {column:?}"
