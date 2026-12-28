@@ -650,6 +650,35 @@ impl BehavioralSources {
                 _ => Some(scale * constant_value(expr, context)?),
             }
         }
+        // A magnitude comparison with a fixed bound has up to two affine
+        // preimages. Only a real square has the same root on both sides
+        // of zero; PWR and PWRS can preserve the sign in some dialects.
+        fn magnitude<'a>(expr: &'a Expr, context: &Context<'_>) -> Option<(&'a Expr, Function)> {
+            match expr {
+                Expr::Function { func, args } => match (*func, args.as_slice()) {
+                    (Function::Abs | Function::Sqr, [input]) => Some((input, *func)),
+                    (Function::Pow | Function::Pwr, [input, exponent])
+                        if polynomial_exponent(*func, exponent, context) == Some(2.0) =>
+                    {
+                        Some((input, Function::Sqr))
+                    }
+                    _ => None,
+                },
+                Expr::Binary {
+                    op: BinaryOp::Pow,
+                    left,
+                    right,
+                } if polynomial_exponent(Function::Pow, right, context) == Some(2.0) => {
+                    Some((left, Function::Sqr))
+                }
+                Expr::Binary {
+                    op: BinaryOp::Mul,
+                    left,
+                    right,
+                } if left == right => Some((left, Function::Sqr)),
+                _ => None,
+            }
+        }
         fn visit(expr: &Expr, test: &mut impl FnMut(BinaryOp, &Expr, &Expr)) {
             match expr {
                 Expr::Binary { op, left, right } => {
@@ -688,6 +717,55 @@ impl BehavioralSources {
             let resolve = |name: &str| bindings.get(*program.node_map.get(name)?).copied();
             visit(expr, &mut |op, left, right| {
                 terms.clear();
+                for (expr, bound, reversed) in [(left, right, false), (right, left, true)] {
+                    let Some((input, func)) = magnitude(expr, &context) else {
+                        continue;
+                    };
+                    let Some(bound) = constant_value(bound, &context) else {
+                        continue;
+                    };
+                    let Some(offset) = affine(input, &context, 1.0, &resolve, &mut terms) else {
+                        return;
+                    };
+                    if terms.is_empty() || !offset.is_finite() {
+                        return;
+                    }
+                    let mut cross = |level: Value, inclusive: bool| {
+                        if level < 0.0 || (level == 0.0 && inclusive) {
+                            return;
+                        }
+                        let root = if func == Function::Sqr {
+                            level.sqrt()
+                        } else {
+                            level
+                        };
+                        // The rounded root can fall just inside or outside
+                        // the window. Test the same arithmetic as the source
+                        // before bracketing its transition. The decreasing
+                        // branch reverses which side owns equality.
+                        for (value, decreasing) in [(-root - offset, true), (root - offset, false)]
+                        {
+                            if !value.is_finite() {
+                                continue;
+                            }
+                            let x = value + offset;
+                            let actual = if func == Function::Sqr {
+                                x * x
+                            } else {
+                                x.abs()
+                            };
+                            let high = actual > level || (actual == level && inclusive);
+                            emit(&terms, value, high ^ decreasing);
+                        }
+                    };
+                    if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                        cross(bound - EXPR_ZERO_TOLERANCE, false);
+                        cross(bound + EXPR_ZERO_TOLERANCE, true);
+                    } else {
+                        cross(bound, matches!(op, BinaryOp::Lt | BinaryOp::Ge) ^ reversed);
+                    }
+                    return;
+                }
                 let Some(a) = affine(left, &context, 1.0, &resolve, &mut terms) else {
                     return;
                 };

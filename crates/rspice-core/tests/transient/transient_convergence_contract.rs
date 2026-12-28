@@ -941,6 +941,51 @@ fn check_pwl_windows(drive: &str, predicate: &str, stop: f64, starts: &[f64]) {
 }
 
 #[test]
+fn magnitude_windows_keep_both_crossings_of_the_control() {
+    // A 100 ns window is shorter than the default step ceiling. Both
+    // ends of a trial can be outside it even on a strictly linear ramp.
+    for condition in [
+        "abs(V(in)-0.501378)<50u",
+        "50u>=abs(0.501378-V(in))",
+        "(V(in)-0.501378)^2<2.5e-9",
+        "2.5e-9>=sqr(V(in)-0.501378)",
+    ] {
+        let net = Netlist::parse(&format!(
+            "* window\nVin in 0 PWL(0 0 1m 1)\nB1 0 out I=if({condition},1m,0)\n\
+             R1 out 0 1G\nC1 out 0 1n\n.tran 0 1m\n.end"
+        ))
+        .unwrap();
+        let trace = Engine::default()
+            .run_tran(&net, 1e-3, 1e-3 / 1024.)
+            .unwrap();
+        let last = trace
+            .try_voltage_waveform_named("out")
+            .unwrap()
+            .last()
+            .unwrap();
+        let expected = -1e6 * (-100e-9_f64).exp_m1() * (-498.572e-6_f64).exp();
+        assert!(
+            (last - expected).abs() < 1e-5,
+            "{condition}: {last} V, expected {expected} V"
+        );
+    }
+
+    // Only the negative control has the knot where the slope reverses.
+    for condition in [
+        "abs(V(p,n)-0.5003)<0.0002",
+        "4e-8>pow(V(p,n)-0.5003,2)",
+        "(V(p,n)-0.5003)*(V(p,n)-0.5003)<=4e-8",
+    ] {
+        check_pwl_windows(
+            "Vp p 0 PWL(0 0 1m 1)\nVn n 0 PWL(0 0 600u 0 1m .8)",
+            &format!("IF({condition},1,0)"),
+            1e-3,
+            &[500.1e-6, 699.5e-6],
+        );
+    }
+}
+
+#[test]
 fn affine_and_differential_pwl_drives_keep_short_pulses() {
     for (drive, input) in [
         ("Vp p 0 PWL(0 0 1m 1.2)\nVn n 0 PWL(0 0 1m 0.2)", "V(p,n)"),
