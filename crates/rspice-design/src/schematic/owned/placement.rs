@@ -147,6 +147,22 @@ impl Schematic {
         hidden: impl Fn(u64) -> bool,
         symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
     ) -> bool {
+        if let [id] = labels {
+            if hidden(*id) {
+                return false;
+            }
+            let Some(index) = self.document.net_labels.iter().position(|l| l.id == *id) else {
+                return false;
+            };
+            let label = &self.document.net_labels[index];
+            let (side, offset) =
+                label_side::placed_label_text(&self.document, label, hidden, symbol);
+            if (side, offset) == (label.side, label.text_offset) {
+                return false;
+            }
+            self.document.net_labels[index].text_offset = offset;
+            return self.set_net_label_sides(&[(index, side)]);
+        }
         let ground = LabelGround::of(&self.document, &hidden);
         self.apply_arranged_labels(&placed_label_sides(ground, labels, symbol))
     }

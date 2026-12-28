@@ -164,6 +164,47 @@ pub fn placed_label_side<'s>(
     side_on(&sheet, ground, label, &symbol)
 }
 
+/// Resolve a single ghost or new label. Try the usual sides first. If
+/// boxed in, look just beyond the neighbouring runs. Keep the attachment
+/// on its original wire and indicate the displacement with a leader.
+pub fn placed_label_text<'s>(
+    document: &SchematicDocument,
+    label: &NetLabel,
+    hidden: impl Fn(u64) -> bool,
+    symbol: impl Fn(&Component) -> Option<&'s ResolvedCellSymbol>,
+) -> (NetLabelSide, Option<Point>) {
+    if label.text_offset.is_some()
+        || label.kind.supply_glyph().is_some()
+        || !label.drawing.is_native()
+    {
+        return (label.side, label.text_offset);
+    }
+    let ground = LabelGround::of(document, &hidden);
+    let sheet = SheetInk::of(ground, &symbol, ink::grown(name_reach(label), 40.0));
+    let side = side_on(&sheet, ground, label, &symbol);
+    if label.kind != super::net_label::NetLabelKind::Local || sheet.is_clear(label, side) {
+        return (side, None);
+    }
+    let mut candidate = label.clone();
+    for distance in [10, 20, 30, 40] {
+        for (side, dx, dy) in [
+            (NetLabelSide::Right, distance, 0),
+            (NetLabelSide::Left, -distance, 0),
+            (NetLabelSide::BelowRight, distance, 0),
+            (NetLabelSide::BelowLeft, -distance, 0),
+            (NetLabelSide::Above, 0, -distance),
+            (NetLabelSide::Below, 0, distance),
+        ] {
+            candidate.side = side;
+            candidate.text_offset = Some(Point::new(dx, dy));
+            if sheet.is_clear(&candidate, side) {
+                return (side, candidate.text_offset);
+            }
+        }
+    }
+    (side, None)
+}
+
 /// The side each of `labels`, just put down in `ground`, letters its name
 /// on: away from the pin or wire end it stands on, or the side it has where
 /// nothing settles that, and clear of everything drawn there while any side
@@ -665,6 +706,27 @@ mod tests {
     use crate::schematic::component_type::ComponentType;
     use crate::schematic::functional_catalog::{functional_library_binding, functional_part};
     use crate::schematic::rotation::Rotation;
+
+    #[test]
+    fn a_boxed_in_name_can_stand_beyond_parallel_wires() {
+        let mut doc = SchematicDocument::default();
+        for (id, y) in [(1, -10), (2, 0), (3, 10)] {
+            doc.wires
+                .push(Wire::segment(id, Point::new(-100, y), Point::new(100, y)));
+        }
+        let mut label = NetLabel::new(4, Point::origin(), "SCLK");
+        let (side, offset) = placed_label_text(&doc, &label, |_| false, |_| None);
+        assert!(offset.is_some());
+        label.side = side;
+        label.text_offset = offset;
+        doc.net_labels.push(label.clone());
+        assert!(arranged_label_sides(LabelGround::of(&doc, &|_| false), |_| None).is_empty());
+        assert_eq!(
+            placed_label_text(&doc, &label, |_| false, |_| None),
+            (side, offset)
+        );
+        assert_eq!(label.pos, Point::origin());
+    }
 
     fn op_amp(rotation: Rotation) -> Component {
         let descriptor = functional_part("rspice.functional.opamp").expect("the shipped op-amp");
