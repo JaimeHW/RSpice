@@ -14,8 +14,8 @@ use super::*;
 
 /// What a fingerprint of retained results reads: the runs by identity, the
 /// selection, the retention limit, the imported resume inputs and the executed
-/// decks by digest. The runs' logs are their account of themselves, not
-/// result content, and are not read.
+/// decks, their texts by digest. The runs' logs are their account of
+/// themselves, not result content, and are not read.
 #[derive(Serialize)]
 pub struct ProjectResultsIdentity<'a> {
     runs: Vec<RunIdentity<'a>>,
@@ -32,7 +32,7 @@ pub struct ProjectResultsIdentity<'a> {
     active_dataset_id: Option<DatasetId>,
     active_analysis_sequence: Option<u64>,
     overlay_dataset_ids: &'a [DatasetId],
-    executed_deck_sources: Vec<ContentDigest>,
+    executed_deck_texts: Vec<ContentDigest>,
     executed_decks: &'a [ProjectExecutedDeck],
 }
 
@@ -92,13 +92,13 @@ impl ProjectSimulationResultsData {
             active_dataset_id: self.active_dataset_id,
             active_analysis_sequence: self.active_analysis_sequence,
             overlay_dataset_ids: &self.overlay_dataset_ids,
-            executed_deck_sources: self
+            executed_deck_texts: self
                 .executed_decks
-                .sources
+                .texts
                 .iter()
-                .map(ExecutedDeckSource::digest)
+                .map(rspice_results::deck_text::DeckText::digest)
                 .collect(),
-            executed_decks: &self.executed_decks.runs,
+            executed_decks: &self.executed_decks.decks,
         }
     }
 }

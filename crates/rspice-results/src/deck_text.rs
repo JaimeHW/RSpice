@@ -26,7 +26,7 @@ struct SharedText {
 
 /// What stands in a deck in place of the bytes `from..to` of the text it
 /// shares: lines added where `from` is `to`.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DeckChange {
     pub from: usize,
     pub to: usize,
@@ -63,6 +63,30 @@ impl DeckText {
     #[must_use]
     pub fn changes(&self) -> &[DeckChange] {
         &self.changes
+    }
+
+    /// The text the deck shares, as a deck that changes nothing of it.
+    #[must_use]
+    pub fn unchanged(&self) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            changes: Vec::new(),
+        }
+    }
+
+    /// The deck that makes `changes` of the text this one shares. `None`
+    /// where no deck makes them: one lies outside the text or cuts a
+    /// character, or they are out of order or lie over one another.
+    #[must_use]
+    pub fn changed(&self, changes: Vec<DeckChange>) -> Option<Self> {
+        let in_text = |change: &DeckChange| self.shared.text.get(change.from..change.to).is_some();
+        let apart = |pair: &[DeckChange]| {
+            pair[0].to <= pair[1].from && (pair[0].from, pair[0].to) != (pair[1].from, pair[1].to)
+        };
+        (changes.iter().all(in_text) && changes.windows(2).all(apart)).then(|| Self {
+            shared: Arc::clone(&self.shared),
+            changes,
+        })
     }
 
     /// What tells this deck from the others of its run.

@@ -95,9 +95,9 @@ fn round_trip(written: &ProjectSimulationResults) -> ProjectSimulationResults {
 fn a_runs_executed_decks_round_trip_and_stay_shared_between_its_points() {
     let written = crate::io::capture_simulation_results(&swept_state());
     assert_eq!(
-        written.executed_decks.sources.len(),
+        written.executed_decks.texts.len(),
         2,
-        "three points over two distinct sources are two sources on disk"
+        "three points over two distinct texts are two texts on disk"
     );
 
     let decoded = round_trip(&written);
@@ -190,7 +190,7 @@ fn a_run_the_history_no_longer_holds_writes_no_deck() {
     assert_eq!(
         written
             .executed_decks
-            .runs
+            .decks
             .iter()
             .map(|deck| deck.run_id)
             .collect::<Vec<_>>(),
@@ -198,16 +198,16 @@ fn a_run_the_history_no_longer_holds_writes_no_deck() {
         "a deck whose dataset is not in the file is not in the file either"
     );
     assert_eq!(
-        written.executed_decks.sources.len(),
+        written.executed_decks.texts.len(),
         2,
-        "and its source is not carried along unreferenced"
+        "and its text is not carried along unreferenced"
     );
 }
 
 #[test]
 fn a_persisted_deck_naming_no_retained_run_is_refused() {
     let mut written = crate::io::capture_simulation_results(&swept_state());
-    written.executed_decks.runs[0].run_id = 8;
+    written.executed_decks.decks[0].run_id = 8;
 
     let error = written
         .validate()
@@ -216,14 +216,12 @@ fn a_persisted_deck_naming_no_retained_run_is_refused() {
 }
 
 #[test]
-fn a_deck_source_no_retained_point_references_is_refused() {
+fn a_deck_text_no_retained_point_references_is_refused() {
     let mut written = crate::io::capture_simulation_results(&swept_state());
     written
         .executed_decks
-        .sources
-        .push(rspice_formats::project_results::ExecutedDeckSource::new(
-            "smuggled deck\n.end\n",
-        ));
+        .texts
+        .push("smuggled deck\n.end\n".into());
 
     let error = written
         .validate()
@@ -232,14 +230,14 @@ fn a_deck_source_no_retained_point_references_is_refused() {
 }
 
 #[test]
-fn a_point_referencing_a_source_the_file_does_not_carry_is_refused() {
+fn a_point_referencing_a_text_the_file_does_not_carry_is_refused() {
     let mut written = crate::io::capture_simulation_results(&swept_state());
-    written.executed_decks.runs[0].points[0].source = 9;
+    written.executed_decks.decks[0].points[0].text = 9;
 
     let error = written
         .validate()
-        .expect_err("a point must name a source the file carries");
-    assert!(error.contains("references source 9 of 2"), "{error}");
+        .expect_err("a point must name a text the file carries");
+    assert!(error.contains("references text 9 of 2"), "{error}");
 }
 
 #[test]
@@ -253,19 +251,16 @@ fn more_retained_decks_than_a_session_could_hold_fails_closed_on_load() {
     // Written by hand rather than by the archive, which would have evicted
     // the oldest before a fifth could be retained. This is the shape of the
     // file a tamperer produces, not one a session can.
-    written.executed_decks.sources = (1..=5)
-        .map(|sequence| {
-            rspice_formats::project_results::ExecutedDeckSource::new(format!(
-                "deck {sequence}\n.end\n"
-            ))
-        })
+    written.executed_decks.texts = (1..=5)
+        .map(|sequence| format!("deck {sequence}\n.end\n").into())
         .collect();
-    written.executed_decks.runs = (1..=5)
+    written.executed_decks.decks = (1..=5)
         .map(|sequence| ProjectExecutedDeck {
             run_id: sequence,
             points: vec![ProjectExecutedDeckPoint {
                 label: "TT 27C".to_owned(),
-                source: sequence as usize - 1,
+                text: sequence as usize - 1,
+                changes: Vec::new(),
             }],
         })
         .collect();

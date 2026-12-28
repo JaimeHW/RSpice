@@ -76,7 +76,7 @@ mod pack;
 #[cfg(any(unix, windows))]
 pub use pack::{PACK_EXTENSION, folder_to_unpack, pack_project, unpack_project};
 mod provenance;
-pub use executed_deck::{ExecutedDeckSource, ProjectExecutedDecks};
+pub use executed_deck::ProjectExecutedDecks;
 // The rows inside are named only where a file is written by hand: production
 // code builds them from the session archive and reads them back through it.
 pub use executed_deck::{ProjectExecutedDeck, ProjectExecutedDeckPoint};
@@ -1649,7 +1649,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for PersistedField<T> {
 }
 
 /// The result-history schema this build writes, and the only one it reads.
-const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 64;
+const PROJECT_SIMULATION_RESULTS_SCHEMA_VERSION: u32 = 65;
 
 fn analysis_type_key(analysis_type: AnalysisType) -> &'static str {
     match analysis_type {
