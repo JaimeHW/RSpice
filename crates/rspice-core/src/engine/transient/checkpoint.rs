@@ -87,11 +87,8 @@ use crate::device::{
 use crate::engine::{
     OutputCommitError, OutputCommitPhase, PersistenceIncompatibleError, SimulationConfig,
 };
-use crate::expr::{Expr, Function, parse_expression_strict};
-use crate::netlist::expr::prepare_behavioral_expression;
 use crate::netlist::{
-    Element, ElementKind, Netlist, ParamContext, SourceSpec, SubcircuitDef,
-    flatten_netlist_with_models,
+    ElementKind, Netlist, SourceSpec, SubcircuitDef, flatten_netlist_with_models,
 };
 use crate::numerics::integration::EdgeCompletionSchedule;
 use crate::numerics::integration::{
@@ -764,79 +761,58 @@ fn hash_source_dependencies(
     }
 }
 
-fn file_lookup_function(function: Function) -> bool {
-    matches!(
-        function,
-        Function::Table
-            | Function::TableFile
-            | Function::FastTable
-            | Function::FastTableFile
-            | Function::Cubic
-            | Function::CubicFile
-            | Function::Akima
-            | Function::AkimaFile
-            | Function::Wodicka
-            | Function::WodickaFile
-            | Function::Barycentric
-            | Function::BarycentricFile
-    )
-}
-
-fn hash_expression_dependencies(
-    hasher: &mut blake3::Hasher,
-    expression: &str,
-    params: &ParamContext,
-    source_path: Option<&std::path::Path>,
-) {
-    let Ok(prepared) = prepare_behavioral_expression(expression, params) else {
-        return;
+fn hash_element_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
+    use crate::engine::builder::data_dependencies::{
+        behavioral_data_expression, collect_behavioral_data_inputs, collect_code_model_inputs,
     };
-    let Ok(expression) = parse_expression_strict(&prepared) else {
-        return;
-    };
-    fn visit(
-        hasher: &mut blake3::Hasher,
-        expression: &Expr,
-        source_path: Option<&std::path::Path>,
-    ) {
-        match expression {
-            Expr::Function { func, args } => {
-                if file_lookup_function(*func)
-                    && let Some(Expr::StringLiteral(path)) = args.first()
-                {
-                    hash_dependency(hasher, path, source_path, false);
-                }
-                for argument in args {
-                    visit(hasher, argument, source_path);
-                }
-            }
-            Expr::Unary { operand, .. } => visit(hasher, operand, source_path),
-            Expr::Binary { left, right, .. } => {
-                visit(hasher, left, source_path);
-                visit(hasher, right, source_path);
-            }
-            _ => {}
-        }
-    }
-    visit(hasher, &expression, source_path);
-}
-
-fn hash_element_dependencies(
-    hasher: &mut blake3::Hasher,
-    elements: &[Element],
-    params: &ParamContext,
-    source_path: Option<&std::path::Path>,
-) {
-    for element in elements {
+    let registry = std::sync::OnceLock::new();
+    let mut files = Vec::new();
+    let mut tables = std::collections::BTreeSet::new();
+    for element in &netlist.elements {
         match &element.kind {
             ElementKind::VoltageSource(source) | ElementKind::CurrentSource(source) => {
-                hash_source_dependencies(hasher, source, source_path);
+                hash_source_dependencies(hasher, source, netlist.source_path.as_deref());
             }
-            ElementKind::BehavioralVoltage { expression, .. }
-            | ElementKind::BehavioralCurrent { expression, .. } => {
-                hash_expression_dependencies(hasher, expression, params, source_path);
+            ElementKind::Xspice { .. } => {
+                if let Err(error) =
+                    collect_code_model_inputs(netlist, element, &registry, &NoAbort, &mut files)
+                {
+                    hash_field(hasher, "model_input_error", error.to_string());
+                }
             }
-            _ => {}
+            kind => {
+                if let Some(expression) = behavioral_data_expression(kind)
+                    && let Err(error) = collect_behavioral_data_inputs(
+                        netlist,
+                        element,
+                        expression,
+                        &NoAbort,
+                        &mut tables,
+                    )
+                {
+                    hash_field(hasher, "table_input_error", error.to_string());
+                }
+            }
+        }
+    }
+    for path in tables {
+        hash_dependency(hasher, &path.to_string_lossy(), None, false);
+    }
+    let paths: std::collections::BTreeSet<_> = files.into_iter().map(|file| file.path).collect();
+    for path in paths {
+        // The flattened instance path already includes deck-relative resolution.
+        // Match the loader's virtual file and NGSPICE_INPUT_DIR precedence.
+        let candidates = crate::xspice::data_file_input_candidates(&path);
+        if candidates.len() > 1 {
+            hash_field(hasher, "dependency_path", &path);
+            match crate::xspice::read_data_file_to_string(&path) {
+                Ok(text) => {
+                    hasher.update(blake3::hash(text.as_bytes()).as_bytes());
+                }
+                Err(error) => hash_field(hasher, "model_input_error", error),
+            }
+        } else {
+            hash_dependency(hasher, &path, None, true);
         }
     }
 }
@@ -886,18 +862,12 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
     let source_path = netlist.source_path.as_deref();
     let mut isolated_netlist = netlist.clone();
     isolated_netlist.params = netlist.params.checkpoint_isolated_clone();
-    let flattened = flatten_netlist_with_models(&isolated_netlist).ok();
-    let elements = flattened
-        .as_ref()
-        .map_or(netlist.elements.as_slice(), |flat| flat.elements.as_slice());
-    hash_element_dependencies(hasher, elements, &isolated_netlist.params, source_path);
-    let models = netlist.models.iter().chain(
-        flattened
-            .as_ref()
-            .into_iter()
-            .flat_map(|flat| flat.scoped_models.iter()),
-    );
-    for model in models {
+    if let Ok(flattened) = flatten_netlist_with_models(&isolated_netlist) {
+        isolated_netlist.elements = flattened.elements;
+        isolated_netlist.models.extend(flattened.scoped_models);
+    }
+    hash_element_dependencies(hasher, &isolated_netlist);
+    for model in &isolated_netlist.models {
         for (name, path) in &model.string_params {
             if model_string_is_dependency(name) {
                 let dependency_source_path = if model_string_is_pem_table_dependency(name) {
@@ -13735,14 +13705,28 @@ mod tests {
         netlist
             .params
             .define_global_expression("lookup", "tablefile(\"wave.dat\")", None);
-        let first = netlist_checkpoint_identity(&netlist);
+        let mut cases = vec![netlist];
+        for body in [
+            "R1 out 0 R={1000*tablefile(\"wave.dat\")}",
+            "C1 out 0 {1n*tablefile(\"wave.dat\")}",
+            "A1 out fs file=\"wave.dat\"\n.model fs filesource (amploffset=[0] amplscale=[1])",
+        ] {
+            cases.push(
+                Netlist::parse_with_path(&format!("input identity\n{body}\n.end\n"), &root)
+                    .unwrap(),
+            );
+        }
+        let before: Vec<_> = cases.iter().map(netlist_checkpoint_identity).collect();
         std::fs::write(&table, "0 0\n1e-9 2\n").expect("replace behavioral table");
-        let second = netlist_checkpoint_identity(&netlist);
+        for (deck, before) in cases.iter().zip(before) {
+            assert_ne!(
+                before,
+                netlist_checkpoint_identity(deck),
+                "changed data for {:?}",
+                deck.elements[0].name
+            );
+        }
         std::fs::remove_dir_all(&directory).expect("remove table dependency test directory");
-        assert_ne!(
-            first, second,
-            "prepared parameter-expanded file lookups must bind file contents"
-        );
     }
 
     #[test]

@@ -158,76 +158,89 @@ impl Engine {
                     collect_behavioral_data_inputs(&isolated, &element, expression, abort, paths)?;
                 }
             }
-            let ElementKind::Xspice {
-                model,
-                params,
-                expr_params,
-                string_params,
-                string_expr_params,
-                string_vector_params,
-                string_vector_expr_params,
-                real_vector_params,
-                real_vector_expr_params,
-                ..
-            } = &element.kind
-            else {
-                continue;
-            };
-            let registry = registry.get_or_init(crate::xspice::CodeModelRegistry::with_builtins);
-            let model_type = find_model_def(&isolated, model)
-                .map_or(model.as_str(), |definition| definition.model_type.as_str());
-            let Some(code_model) = registry.get(model_type) else {
-                continue;
-            };
-            if code_model.input_data_file_parameters().is_empty() {
-                continue;
-            }
-            let resolved = resolve_xspice_model_instance(
-                &ModelResolution::new(&isolated, abort),
-                registry,
-                model,
-                XspiceInstanceParams {
-                    params,
-                    expr_params,
-                    string_params,
-                    string_expr_params,
-                    string_vector_params,
-                    string_vector_expr_params,
-                    real_vector_params,
-                    real_vector_expr_params,
-                },
-            )?;
-            for input in code_model.input_data_file_parameters() {
-                check_build_abort(abort)?;
-                let default = code_model
-                    .parameters()
-                    .iter()
-                    .find(|spec| spec.name.eq_ignore_ascii_case(input.name))
-                    .and_then(|spec| spec.string_default.as_deref());
-                let path = resolved
-                    .string_params
-                    .iter()
-                    .rev()
-                    .find(|(name, _)| name.eq_ignore_ascii_case(input.name))
-                    .map(|(_, value)| value.as_str())
-                    .filter(|value| !input.empty_uses_default || !value.trim().is_empty())
-                    .or(default);
-                if let Some(path) = path {
-                    let path = if input.trim { path.trim() } else { path };
-                    if !path.is_empty() {
-                        files.push(CodeModelDataFile {
-                            instance: element.name.clone(),
-                            parameter: Some(input.name),
-                            path: path.to_owned(),
-                            in_use: true,
-                        });
-                    }
-                }
-            }
+            collect_code_model_inputs(&isolated, &element, &registry, abort, &mut files)?;
         }
         check_build_abort(abort)?;
         Ok(files)
     }
+}
+
+/// Resolve a flattened instance once, using the same schema defaults and
+/// overrides for file reservations and transient checkpoint validation.
+pub(in crate::engine) fn collect_code_model_inputs(
+    netlist: &Netlist,
+    element: &Element,
+    registry: &OnceLock<crate::xspice::CodeModelRegistry>,
+    abort: &dyn AbortSignal,
+    files: &mut Vec<CodeModelDataFile>,
+) -> Result<(), SimulationError> {
+    let ElementKind::Xspice {
+        model,
+        params,
+        expr_params,
+        string_params,
+        string_expr_params,
+        string_vector_params,
+        string_vector_expr_params,
+        real_vector_params,
+        real_vector_expr_params,
+        ..
+    } = &element.kind
+    else {
+        return Ok(());
+    };
+    let registry = registry.get_or_init(crate::xspice::CodeModelRegistry::with_builtins);
+    let model_type = find_model_def(netlist, model)
+        .map_or(model.as_str(), |definition| definition.model_type.as_str());
+    let Some(code_model) = registry.get(model_type) else {
+        return Ok(());
+    };
+    if code_model.input_data_file_parameters().is_empty() {
+        return Ok(());
+    }
+    let resolved = resolve_xspice_model_instance(
+        &ModelResolution::new(netlist, abort),
+        registry,
+        model,
+        XspiceInstanceParams {
+            params,
+            expr_params,
+            string_params,
+            string_expr_params,
+            string_vector_params,
+            string_vector_expr_params,
+            real_vector_params,
+            real_vector_expr_params,
+        },
+    )?;
+    for input in code_model.input_data_file_parameters() {
+        check_build_abort(abort)?;
+        let default = code_model
+            .parameters()
+            .iter()
+            .find(|spec| spec.name.eq_ignore_ascii_case(input.name))
+            .and_then(|spec| spec.string_default.as_deref());
+        let path = resolved
+            .string_params
+            .iter()
+            .rev()
+            .find(|(name, _)| name.eq_ignore_ascii_case(input.name))
+            .map(|(_, value)| value.as_str())
+            .filter(|value| !input.empty_uses_default || !value.trim().is_empty())
+            .or(default);
+        if let Some(path) = path {
+            let path = if input.trim { path.trim() } else { path };
+            if !path.is_empty() {
+                files.push(CodeModelDataFile {
+                    instance: element.name.clone(),
+                    parameter: Some(input.name),
+                    path: path.to_owned(),
+                    in_use: true,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 fn collect_pem_data_inputs(
@@ -337,7 +350,7 @@ fn names_lookup(expression: &str) -> bool {
     false
 }
 
-fn behavioral_data_expression(kind: &ElementKind) -> Option<&str> {
+pub(in crate::engine) fn behavioral_data_expression(kind: &ElementKind) -> Option<&str> {
     match kind {
         ElementKind::BehavioralVoltage { expression, .. }
         | ElementKind::BehavioralCurrent { expression, .. } => Some(expression),
@@ -348,7 +361,7 @@ fn behavioral_data_expression(kind: &ElementKind) -> Option<&str> {
     }
 }
 
-fn collect_behavioral_data_inputs(
+pub(in crate::engine) fn collect_behavioral_data_inputs(
     netlist: &Netlist,
     element: &Element,
     expression: &str,

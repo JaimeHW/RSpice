@@ -97,10 +97,7 @@ pub mod models;
 /// Native files are hashed as bytes by the checkpoint layer itself.
 #[doc(hidden)]
 pub fn checkpoint_virtual_data_file_contents(path: &str) -> Option<std::sync::Arc<str>> {
-    data_file::read_to_string_with_stamp(path)
-        .ok()
-        .filter(|(_, stamp)| stamp.virtual_file)
-        .map(|(contents, _)| contents)
+    data_file::registered_contents(path)
 }
 
 /// How every converter instance elaboration inserts at an analog/event
