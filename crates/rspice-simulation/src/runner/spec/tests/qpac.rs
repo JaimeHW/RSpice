@@ -82,14 +82,11 @@ fn a_deck_qpac_without_an_output_runs_in_the_studio_at_every_sideband_it_bounds(
                    Vrf rf 0 DC 0\n\
                    B1 0 out I=1m*V(rf)*(1+V(l1))*(1+V(l2))\n\
                    R1 out 0 1k\n";
-    let queue = crate::manual_deck::build_manual_deck_queue(
-        27.0,
-        &format!(
-            "{circuit}.QPSS 1k 1.4142135623730951k HARMS=1\n\
+    let queue = crate::manual_deck::build_manual_deck_queue(&format!(
+        "{circuit}.QPSS 1k 1.4142135623730951k HARMS=1\n\
              .QPAC LIST=(10,37) SOURCE=Vrf INLATTICE=(0,0) MINLATTICE=(0,-3) MAXLATTICE=(3,0)\n\
              .end\n"
-        ),
-    )
+    ))
     .unwrap();
     let specs: Vec<_> = queue.iter().map(|queued| &queued.spec).collect();
     let queued = |kind: fn(&AnalysisSpec) -> bool| {

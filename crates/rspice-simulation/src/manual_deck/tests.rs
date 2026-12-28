@@ -3,7 +3,7 @@
 use super::*;
 
 use crate::sweeps::CornerBaseMode;
-use rspice_simulation_contract::{config::FrequencySweep, run_set::ReferencePoint};
+use rspice_simulation_contract::config::FrequencySweep;
 
 #[test]
 fn a_card_at_a_transient_state_is_refused_rather_than_queued_at_the_operating_point() {
@@ -14,13 +14,10 @@ fn a_card_at_a_transient_state_is_refused_rather_than_queued_at_the_operating_po
             "CHECKPOINT=",
         ),
     ] {
-        let errors = build_manual_deck_queue(
-            27.0,
-            &format!(
-                "state card\nV1 in 0 pulse(0 1 0 1n 1n 1 2) ac 1\nR1 in out 1k\nC1 out 0 1n\n\
+        let errors = build_manual_deck_queue(&format!(
+            "state card\nV1 in 0 pulse(0 1 0 1n 1n 1 2) ac 1\nR1 in out 1k\nC1 out 0 1n\n\
                  .tran 10n 5u\n{card}\n.end\n"
-            ),
-        )
+        ))
         .expect_err("a typed queue cannot carry a transient state");
         assert!(
             errors.iter().any(|error| error.contains(keyword)),
@@ -42,13 +39,10 @@ fn a_loop_gain_around_a_shooting_steady_state_queues_the_periodic_loop_gain() {
         ),
         (".pstb dec 10 1k 100k probe=vprobe", ".pstb ", "NYQUIST=yes"),
     ] {
-        let queue = build_manual_deck_queue(
-            27.0,
-            &format!(
-                "pumped loop\nV1 in 0 SIN(0 0.1 1Meg)\nE1 eo 0 in ctrl -2\nVprobe eo x DC 0\n\
+        let queue = build_manual_deck_queue(&format!(
+            "pumped loop\nV1 in 0 SIN(0 0.1 1Meg)\nE1 eo 0 in ctrl -2\nVprobe eo x DC 0\n\
                  R1 x ctrl 1k\nC1 ctrl 0 1n\n.pss fund=1Meg\n{card}\n.end\n"
-            ),
-        )
+        ))
         .unwrap_or_else(|errors| panic!("{card}: {errors:?}"));
         let queued = queue
             .iter()
@@ -146,7 +140,7 @@ fn a_periodic_scattering_card_queues_the_request_it_states() {
         (5, 1e-3, FrequencySweep::Decade)
     );
 
-    let errors = build_manual_deck_queue(27.0, &deck(".psp lin 2 1k 2k ports=(3)"))
+    let errors = build_manual_deck_queue(&deck(".psp lin 2 1k 2k ports=(3)"))
         .expect_err("the deck declares no port 3");
     assert!(
         errors.iter().any(|error| error.contains(
@@ -210,7 +204,7 @@ fn a_periodic_scattering_card_queues_the_request_it_states() {
              MAXSIDEBAND=2 or more",
         ),
     ] {
-        let errors = build_manual_deck_queue(27.0, &deck(card)).expect_err(card);
+        let errors = build_manual_deck_queue(&deck(card)).expect_err(card);
         assert!(
             errors.iter().any(|error| error.contains(expected)),
             "{card}: {errors:?}"
@@ -250,7 +244,6 @@ fn a_quasi_periodic_scattering_card_queues_the_request_it_states() {
 #[test]
 fn a_loop_transmission_is_refused_rather_than_reported_as_the_return_ratio() {
     let errors = build_manual_deck_queue(
-        27.0,
         "loop\nE1 eo 0 0 ctrl 2\nVprobe eo x DC 0\nR1 x ctrl 1k\nC1 ctrl 0 1n\n\
          .stb dec 10 1k 100k probe=vprobe loopgain=transmission\n.end\n",
     )
@@ -335,8 +328,7 @@ fn manual_fourier_retains_periods_and_explicit_window() {
 }
 
 fn specs_for(source: &str) -> Vec<AnalysisSpec> {
-    let reference_pvt = ReferencePoint::default();
-    build_manual_deck_queue(reference_pvt.temperature_celsius, source)
+    build_manual_deck_queue(source)
         .expect("manual deck queue")
         .into_iter()
         .map(|q| q.spec)
@@ -612,9 +604,7 @@ fn manual_deck_preserves_common_analysis_order() {
 
 #[test]
 fn manual_periodic_deck_owns_implicit_seed_and_typed_analysis_options() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "periodic\nV1 in 0 SIN(0 1 1Meg)\nR1 in out 1k\nC1 out 0 1n\n.pss fund=1Meg points=128 harms=8\n.pac dec 20 1k 100Meg input=V1 out=out maxsideband=4\n.pnoise dec 10 1 1Meg out=out\n.end\n",
         )
         .expect("manual periodic queue");
@@ -711,9 +701,7 @@ fn manual_fourier_preserves_an_explicit_harmonic_count() {
 
 #[test]
 fn manual_fourier_current_output_fails_closed_before_transient_when_unavailable() {
-    let reference_pvt = ReferencePoint::default();
     let semiconductor = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "Fourier diode current\nV1 in 0 SIN(0 1 1k)\nD1 in 0 DMOD\n.model DMOD D\n.four 1k I(D1)\n.tran 10u 5m\n.end\n",
         )
         .expect_err("an unavailable semiconductor terminal current must fail preflight");
@@ -725,7 +713,6 @@ fn manual_fourier_current_output_fails_closed_before_transient_when_unavailable(
     );
 
     let missing = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "Fourier missing current\nV1 in 0 SIN(0 1 1k)\n.four 1k I(R404)\n.tran 10u 5m\n.end\n",
     )
     .expect_err("a missing branch identity must fail preflight");
@@ -734,16 +721,13 @@ fn manual_fourier_current_output_fails_closed_before_transient_when_unavailable(
 
 #[test]
 fn manual_fourier_rejects_missing_or_ambiguous_transient_producers() {
-    let reference_pvt = ReferencePoint::default();
     let missing = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "Fourier deck\nV1 out 0 SIN(0 1 1k)\nR1 out 0 1k\n.four 1k V(out)\n.end\n",
     )
     .expect_err(".FOUR without .TRAN must fail closed");
     assert!(missing.join("; ").contains("exactly one .TRAN"));
 
     let ambiguous = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "Fourier deck\nV1 out 0 SIN(0 1 1k)\nR1 out 0 1k\n.tran 10u 1m\n.tran 20u 2m\n.four 1k V(out)\n.end\n",
         )
         .expect_err(".FOUR with multiple .TRAN producers must fail closed");
@@ -770,9 +754,7 @@ fn manual_deck_maps_hbint_order_to_exact_collocation_grid() {
 
 #[test]
 fn manual_deck_ac_data_uses_table_frequencies() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\n\
              I1 out 0 AC 1\n\
              R1 out 0 1k\n\
@@ -804,9 +786,7 @@ fn manual_deck_ac_data_uses_table_frequencies() {
 
 #[test]
 fn manual_deck_ac_data_requires_freq_column() {
-    let reference_pvt = ReferencePoint::default();
     let err = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\n\
              I1 out 0 AC 1\n\
              R1 out 0 1k\n\
@@ -871,10 +851,8 @@ fn manual_deck_sp_uses_rf_port_annotations() {
 
 #[test]
 fn temp_command_queue_fallback_reports_error_without_panicking() {
-    let reference_pvt = ReferencePoint::default();
     let netlist = Netlist::default();
     let err = command_to_queue_item(
-        reference_pvt.temperature_celsius,
         &netlist,
         &AnalysisCommand::Temp {
             temperatures: vec![25.0],
@@ -888,9 +866,7 @@ fn temp_command_queue_fallback_reports_error_without_panicking() {
 
 #[test]
 fn manual_deck_dc_and_noise_build_configs_without_dialog_state() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\nV1 in 0 0 AC 1\nR1 in out 1k\n.ac lin 5 1 5\n.noise v(out) V1 dec 10 1 1e6\n.end\n",
     )
     .expect("queue builds");
@@ -901,9 +877,7 @@ fn manual_deck_dc_and_noise_build_configs_without_dialog_state() {
 
 #[test]
 fn manual_deck_mc_and_step_are_runnable_specs() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\n.param rload=1k\nV1 in 0 1\nR1 in out {rload}\nR2 out 0 1k\n.step param rload 500 1500 500\n.mc 8 seed 7 dist uniform spread 0.05\n.end\n",
         )
         .expect("manual deck queue");
@@ -917,9 +891,7 @@ fn manual_deck_mc_and_step_are_runnable_specs() {
 
 #[test]
 fn manual_deck_tf_builds_classic_dc_transfer_spec() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\nV1 in 0 DC 1\nR1 in out 1k\nR2 out 0 1k\n.tf V(out) V1\n.end\n",
     )
     .expect("classic .tf should produce a runnable typed analysis");
@@ -944,9 +916,7 @@ fn manual_deck_tf_builds_classic_dc_transfer_spec() {
 
 #[test]
 fn manual_deck_tf_preserves_differential_voltage_probe() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\nV1 in 0 DC 1\nR1 in out 1k\nR2 out ref 1k\nR3 ref 0 1k\n.tf V(out,ref) V1\n.end\n",
     )
     .expect("differential .tf should produce a runnable typed analysis");
@@ -963,9 +933,7 @@ fn manual_deck_tf_preserves_differential_voltage_probe() {
 
 #[test]
 fn manual_deck_tf_preserves_branch_current_probe() {
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\nV1 in 0 DC 1\nR1 in mid 1k\nVMEAS mid out DC 0\nR2 out 0 1k\n.tf I(VMEAS) V1\n.end\n",
         )
         .expect("branch-current .tf should produce a runnable typed analysis");
@@ -982,9 +950,7 @@ fn manual_deck_tf_preserves_branch_current_probe() {
 
 #[test]
 fn manual_deck_rejects_multiple_step_commands() {
-    let reference_pvt = ReferencePoint::default();
     let err = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\n.param rload=1k cload=1p\nV1 out 0 1\nR1 out 0 {rload}\nC1 out 0 {cload}\n.step param rload 1k 2k 1k\n.step param cload 1p 2p 1p\n.end\n",
         )
         .expect_err("multiple step commands should be diagnosed");
@@ -997,9 +963,7 @@ fn manual_deck_rejects_multiple_step_commands() {
 
 #[test]
 fn manual_deck_rejects_multiple_monte_carlo_commands() {
-    let reference_pvt = ReferencePoint::default();
     let err = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\n.param rload=1k\nV1 out 0 1\nR1 out 0 {rload}\n.mc 4 seed 1\n.mc 5 seed 2\n.end\n",
     )
     .expect_err("multiple Monte Carlo commands should be diagnosed");
@@ -1013,9 +977,7 @@ fn manual_deck_rejects_multiple_monte_carlo_commands() {
 #[test]
 fn manual_deck_step_temp_of_a_transient_runs_one_transient_per_temperature() {
     use crate::execution_options::FamilyMember;
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 1k\n.tran 1n 10n\n.step temp list 0 25 125\n.end\n",
         )
         .expect("manual deck queue");
@@ -1035,12 +997,8 @@ fn manual_deck_step_temp_of_a_transient_runs_one_transient_per_temperature() {
 
 #[test]
 fn manual_deck_temp_list_uses_paired_op_base_analysis() {
-    let reference_pvt = ReferencePoint::default();
-    let queue = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
-        "deck\n.temp 25 125\nV1 out 0 1\n.op\n.end\n",
-    )
-    .expect("manual deck queue");
+    let queue = build_manual_deck_queue("deck\n.temp 25 125\nV1 out 0 1\n.op\n.end\n")
+        .expect("manual deck queue");
 
     assert_eq!(queue.len(), 1);
     assert!(matches!(queue[0].spec, AnalysisSpec::Parametric));
@@ -1056,9 +1014,7 @@ fn manual_deck_temp_list_uses_paired_op_base_analysis() {
 #[test]
 fn manual_deck_parameter_step_of_a_transient_runs_one_transient_per_point() {
     use crate::execution_options::FamilyMember;
-    let reference_pvt = ReferencePoint::default();
     let queue = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\n.param rload=1k\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 {rload}\n.tran 1n 10n\n.step param rload 1k 2k 1k\n.end\n",
         )
         .expect("parameter step with transient should be planned");
@@ -1077,7 +1033,6 @@ fn manual_deck_parameter_step_of_a_transient_runs_one_transient_per_point() {
 #[test]
 fn manual_deck_step_of_a_swept_analysis_runs_one_analysis_per_point() {
     use crate::execution_options::FamilyMember;
-    let reference_pvt = ReferencePoint::default();
     let deck = |cards: &str| {
         format!(
             "deck\n.param r=1k c=1n\nV1 in 0 DC 1 AC 1\nR1 in out {{r}}\nC1 out 0 {{c}}\n{cards}\n.end\n"
@@ -1097,7 +1052,7 @@ fn manual_deck_step_of_a_swept_analysis_runs_one_analysis_per_point() {
         ),
         (".step param r list 1k 2k\n.dc V1 0 1 0.5\n.temp 0 50", 4),
     ] {
-        let queue = build_manual_deck_queue(reference_pvt.temperature_celsius, &deck(cards))
+        let queue = build_manual_deck_queue(&deck(cards))
             .unwrap_or_else(|error| panic!("{cards}: {error:?}"));
         assert_eq!(queue.len(), points, "{cards}: {queue:?}");
         for (index, task) in queue.iter().enumerate() {
@@ -1122,11 +1077,8 @@ fn manual_deck_step_of_a_swept_analysis_runs_one_analysis_per_point() {
     }
 
     // A stepped operating point stays one value per point.
-    let op = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
-        &deck(".step param r list 1k 2k\n.op"),
-    )
-    .expect("stepped operating point");
+    let op = build_manual_deck_queue(&deck(".step param r list 1k 2k\n.op"))
+        .expect("stepped operating point");
     assert!(matches!(
         op[..],
         [QueuedAnalysis {
@@ -1143,10 +1095,8 @@ fn manual_deck_step_of_a_swept_analysis_runs_one_analysis_per_point() {
 
 #[test]
 fn manual_deck_step_family_refusals_name_the_card() {
-    let reference_pvt = ReferencePoint::default();
     let refused = |cards: &str| {
         build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             &format!("deck\n.param r=1k\nV1 in 0 DC 1 AC 1\nR1 in out {{r}}\nC1 out 0 1n\nM1 out in 0 0 nm\n.model nm nmos level=1\n{cards}\n.end\n"),
         )
         .expect_err("refused")
@@ -1174,10 +1124,8 @@ fn manual_deck_step_family_refusals_name_the_card() {
 fn manual_deck_monte_carlo_of_a_transient_runs_one_transient_per_trial() {
     use crate::execution_options::FamilyMember;
     use rspice_simulation_contract::analysis_spec::McVariationSource;
-    let reference_pvt = ReferencePoint::default();
     let deck = "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 {r}\n.op\n.mc 3 seed 9\n.tran 1n 10n\n.end\n";
-    let queue = build_manual_deck_queue(reference_pvt.temperature_celsius, deck)
-        .expect("Monte Carlo transient is planned");
+    let queue = build_manual_deck_queue(deck).expect("Monte Carlo transient is planned");
     // The operating point runs as it stands; the study varies the transient.
     assert!(matches!(
         queue[0].spec,
@@ -1202,7 +1150,6 @@ fn manual_deck_monte_carlo_of_a_transient_runs_one_transient_per_trial() {
 
     // Without a .tran the card keeps its operating-point study.
     let study = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
         "deck\n.param r={agauss(1k,100,1)}\nV1 out 0 1\nR1 out 0 {r}\n.mc 3 seed 9\n.end\n",
     )
     .expect("operating-point study");
@@ -1217,9 +1164,8 @@ fn manual_deck_monte_carlo_of_a_transient_runs_one_transient_per_trial() {
 
 #[test]
 fn manual_deck_transient_family_refusals_name_the_conflict() {
-    let reference_pvt = ReferencePoint::default();
     let refused = |deck: &str| {
-        build_manual_deck_queue(reference_pvt.temperature_celsius, deck)
+        build_manual_deck_queue(deck)
             .expect_err("refused")
             .join("\n")
     };
@@ -1247,9 +1193,7 @@ fn manual_deck_transient_family_refusals_name_the_conflict() {
 
 #[test]
 fn manual_temperature_sweep_retains_nested_dc_and_full_transient_forms() {
-    let reference_pvt = ReferencePoint::default();
     let nested = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\nV1 in 0 0\nV2 bias 0 0\nR1 in bias 1k\n.dc V1 0 1 0.5 V2 0 2 1\n.temp 25 125\n.end\n",
         )
         .expect("nested DC temperature sweep");
@@ -1260,7 +1204,6 @@ fn manual_temperature_sweep_retains_nested_dc_and_full_transient_forms() {
     ));
 
     let transient = build_manual_deck_queue(
-            reference_pvt.temperature_celsius,
             "deck\nV1 out 0 pulse(0 1 0 1n 1n 5n 10n)\nR1 out 0 1k\n.tran 1n 20n 2n 0.5n uic\n.temp 25 125\n.end\n",
         )
         .expect("full transient temperature sweep");
@@ -1282,12 +1225,8 @@ fn manual_temperature_sweep_retains_nested_dc_and_full_transient_forms() {
 
 #[test]
 fn manual_deck_temp_only_reports_no_runnable_analysis() {
-    let reference_pvt = ReferencePoint::default();
-    let err = build_manual_deck_queue(
-        reference_pvt.temperature_celsius,
-        "deck\n.temp 25 125\n.end\n",
-    )
-    .expect_err("temperature directive alone should not run");
+    let err = build_manual_deck_queue("deck\n.temp 25 125\n.end\n")
+        .expect_err("temperature directive alone should not run");
 
     assert_eq!(err, ["the deck has no analysis, such as .op, .ac or .tran"]);
 }
@@ -1323,9 +1262,8 @@ fn a_deck_that_ends_in_spectre_gets_its_end_card_in_spice() {
 
 #[test]
 fn manual_deck_reports_no_analysis() {
-    let reference_pvt = ReferencePoint::default();
-    let err = build_manual_deck_queue(reference_pvt.temperature_celsius, "deck\nR1 a 0 1k\n.end\n")
-        .expect_err("no analysis should fail");
+    let err =
+        build_manual_deck_queue("deck\nR1 a 0 1k\n.end\n").expect_err("no analysis should fail");
     assert_eq!(err, ["the deck has no analysis, such as .op, .ac or .tran"]);
 }
 
@@ -1541,9 +1479,7 @@ fn periodic_op_handoff_manual_deck_inserts_one_unambiguous_seed() {
                 "Manual QP\nV1 out 0 1\nR1 out 0 1k\n{card}\n{}\n.end\n",
                 if explicit { ".op" } else { "" }
             );
-            let queue =
-                build_manual_deck_queue(ReferencePoint::default().temperature_celsius, &source)
-                    .unwrap();
+            let queue = build_manual_deck_queue(&source).unwrap();
             assert_eq!(
                 queue
                     .iter()
@@ -1632,9 +1568,8 @@ fn an_hb_carrier_accepts_the_periodic_dependents_that_can_read_it() {
                 panic!("the engine binds `{card}` to the deck's .HB carrier: {error}")
             });
 
-            let tasks =
-                build_manual_deck_queue(ReferencePoint::default().temperature_celsius, &source)
-                    .unwrap_or_else(|errors| panic!("`{card}` must read: {errors:?}"));
+            let tasks = build_manual_deck_queue(&source)
+                .unwrap_or_else(|errors| panic!("`{card}` must read: {errors:?}"));
             let dependent = tasks
                 .iter()
                 .find(|task| {

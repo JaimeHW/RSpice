@@ -598,3 +598,62 @@ fn monte_carlo_resumes_a_campaign_a_reopened_project_kept() {
     assert_eq!(solved(resumed), vec![7, 8, 9, 10], "{:#?}", log_of(resumed));
     assert_saves(&state);
 }
+
+/// The temperature a note on the sheet states is that of every point: of a
+/// Monte Carlo run's nominal point, and of each value of a design variable's
+/// row. R1 is 1.58 kohm at 85 °C, over RB at 1 kohm.
+#[test]
+fn every_point_runs_at_the_temperature_the_drawing_states() {
+    use crate::state::{DesignNote, DesignNoteKind, Point};
+    use rspice_simulation_contract::run_set::{AxisTarget, RunSetDimension, RunSetDimensionKind};
+
+    let warm = || {
+        let mut state = divider_trials();
+        let document = state.model.schematic.document_mut_for_test();
+        for component in &mut document.components {
+            if component.name == "R1" {
+                "tc1=0.01".clone_into(&mut component.params);
+            }
+        }
+        document.design_notes.push(
+            DesignNote::new(
+                9_001,
+                Point::new(100, 400),
+                DesignNoteKind::SpiceDirective,
+                ".temp 85",
+            )
+            .expect("a directive the netlist takes"),
+        );
+        state.model.sim_setup.run_set.monte_carlo.trials = 1;
+        state
+    };
+    let mut trials = warm();
+    let mut swept = warm();
+    let run_set = &mut swept.model.sim_setup.run_set;
+    run_set.mode = RunMode::default();
+    let mut row = RunSetDimension::new("row-rb", RunSetDimensionKind::Parameter, &["1k", "2k"]);
+    row.target = AxisTarget::Variable {
+        name: Some("RB".to_owned()),
+    };
+    run_set.dimensions = vec![row];
+    for (state, expected) in [
+        (&mut trials, &[1.0 / 2.58][..]),
+        (&mut swept, &[1.0 / 2.58, 2.0 / 3.58][..]),
+    ] {
+        run(state);
+        let runs = &state.model.simulation.retained.runs;
+        assert_eq!(runs.len(), 1, "{}", state.model.simulation.execution.status);
+        let kept = members(&runs[0]);
+        assert!(kept.len() >= expected.len(), "{kept:?}");
+        for ((_, _, value), expected) in kept.iter().zip(expected) {
+            assert!((value - expected).abs() < 1e-6, "{kept:?}");
+        }
+        for analysis in &runs[0].analyses {
+            let point = analysis
+                .provenance()
+                .and_then(|provenance| provenance.pvt_point())
+                .expect("a point");
+            assert_eq!(point.temperature_celsius(), 85.0);
+        }
+    }
+}

@@ -66,11 +66,8 @@ fn manual(deck: &str, spec: &AnalysisSpec) -> SimulationRun {
         .to_spice();
     let source =
         rspice_simulation::netlist_preparation::splice_before_terminal_end_card(deck, &directive);
-    let queue = rspice_simulation::manual_deck::build_manual_deck_queue(
-        state.model.sim_setup.reference_pvt.temperature_celsius,
-        &source,
-    )
-    .expect("fixture directive is accepted by authored-deck preparation");
+    let queue = rspice_simulation::manual_deck::build_manual_deck_queue(&source)
+        .expect("fixture directive is accepted by authored-deck preparation");
     assert_eq!(queue.len(), 1);
     assert_eq!(
         serde_json::to_value(&queue[0].spec).unwrap(),

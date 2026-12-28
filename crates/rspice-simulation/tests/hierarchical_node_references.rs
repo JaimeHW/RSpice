@@ -54,7 +54,6 @@ fn origin() -> std::path::PathBuf {
 fn tasks() -> Vec<HeadlessTaskRequest> {
     let deck = format!("{CIRCUIT}{CARDS}.end\n");
     let queue = rspice_simulation::manual_deck::build_manual_deck_queue_with_runtimes(
-        27.0,
         &deck,
         &rspice_simulation::veriloga::PreparedVerilogARuntimeSet::default(),
         rspice_core::ResourceLimits::default(),

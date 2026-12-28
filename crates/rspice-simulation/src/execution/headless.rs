@@ -54,7 +54,6 @@ pub struct HeadlessRunInput<'a> {
     pub resolver: HeadlessSourceResolver,
     pub source_revision: ObjectRevision,
     pub tasks: Vec<HeadlessTaskRequest>,
-    pub reference_temperature_celsius: f64,
     pub veriloga_runtimes: PreparedVerilogARuntimeSet,
     /// The sealed directive for each HDL source line an included file
     /// writes, by that file's canonical path and the line's 1-based number
@@ -83,7 +82,6 @@ impl<'a> HeadlessRunInput<'a> {
             resolver: HeadlessSourceResolver::Sealed(SealedSourceBundle::default()),
             source_revision: ObjectRevision::INITIAL,
             tasks,
-            reference_temperature_celsius: 27.0,
             veriloga_runtimes: PreparedVerilogARuntimeSet::default(),
             included_hdl_lines: BTreeMap::new(),
             measurement_references: PreparedMeasurementReferences::default(),
@@ -192,13 +190,6 @@ pub fn prepare_headless_run_with_circuit(
     }
     if input.source.trim().is_empty() {
         return Err(source_error("Headless circuit source is empty"));
-    }
-    if !input.reference_temperature_celsius.is_finite()
-        || input.reference_temperature_celsius <= -273.15
-    {
-        return Err(source_error(
-            "Reference temperature must be finite and above absolute zero",
-        ));
     }
     #[cfg(not(target_arch = "wasm32"))]
     let reads_files = matches!(input.resolver, HeadlessSourceResolver::Native { .. });
@@ -375,7 +366,9 @@ pub fn prepare_headless_run_with_circuit(
             project_revision: input.source_revision.get(),
             topology_revision: 0,
             source_digest,
-            reference_temperature_celsius: input.reference_temperature_celsius,
+            reference_temperature_celsius: crate::netlist_preparation::stated_temperature_celsius(
+                &parsed,
+            ),
             run_set: None,
             tasks,
             executable_netlist: expanded,

@@ -395,6 +395,15 @@ pub fn append_project_veriloga_directive(
     *source = splice_before_terminal_end_card(source, &directive);
 }
 
+/// The one temperature of a run of `netlist`, in Celsius: the one it states,
+/// else the engine's nominal one. A test that sets a temperature of its own
+/// states it on the deck's `.OPTIONS` card, so this is the one route.
+pub(crate) fn stated_temperature_celsius(netlist: &rspice_core::Netlist) -> f64 {
+    netlist.options.temp.unwrap_or(
+        rspice_simulation_contract::run_set::ReferencePoint::default().temperature_celsius,
+    )
+}
+
 /// The engine configuration a deck states. A plan's options reach it on the
 /// deck's own `.OPTIONS` card, so this is the one route.
 pub fn build_engine_config(netlist: &rspice_core::Netlist) -> SimulationConfig {

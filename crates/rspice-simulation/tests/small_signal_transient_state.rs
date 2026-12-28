@@ -138,7 +138,6 @@ fn task_in(
 ) -> HeadlessTaskRequest {
     let deck = format!("{circuit}{card}\n.end\n");
     let mut queue = rspice_simulation::manual_deck::build_manual_deck_queue_with_runtimes(
-        27.0,
         &deck,
         &rspice_simulation::veriloga::PreparedVerilogARuntimeSet::default(),
         rspice_core::ResourceLimits::default(),

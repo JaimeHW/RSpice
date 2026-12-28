@@ -395,7 +395,7 @@ fn check_state_card<'a>(
         },
         SmallSignalStateSource::CheckpointFile(name) => CardState::Checkpoint(name.as_str()),
     };
-    let lowered = crate::manual_deck::command_to_queue_item(27.0, netlist, card)?.spec;
+    let lowered = crate::manual_deck::command_to_queue_item(netlist, card)?.spec;
     if same_request(lowered, spec) {
         Ok(state)
     } else {

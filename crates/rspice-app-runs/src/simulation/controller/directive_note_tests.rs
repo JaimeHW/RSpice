@@ -152,6 +152,50 @@ fn a_param_on_a_directive_note_sets_the_value_the_run_reads() {
     );
 }
 
+/// The top resistor is 1.58 kohm at 85 °C, for an operating point as for the
+/// transient beside it, and the run records the one temperature.
+#[test]
+fn a_temperature_on_a_directive_note_is_that_of_every_analysis() {
+    let mut state = divider(
+        "1k",
+        (ComponentType::Resistor, "1k"),
+        ".temp 85",
+        operating_point(),
+    );
+    state.model.schematic.document_mut_for_test().components[1].params = "tc1=0.01".to_owned();
+    let transient = AnalysisDraft::Transient(TranSetup {
+        stop: "1u".to_owned(),
+        step: "10n".to_owned(),
+        ..TranSetup::default()
+    });
+    let plan = state
+        .model
+        .sim_setup
+        .analysis_plan
+        .as_mut()
+        .expect("a plan");
+    let (id, _) = plan.insert(transient.kind()).expect("the transient");
+    plan.edit(id, |target| *target = transient)
+        .expect("its settings");
+    let run = run_generated_batch(state, SimulationRunLifecycle::Completed);
+    let solved = run
+        .analyses
+        .iter()
+        .map(|analysis| {
+            analysis
+                .waveforms
+                .iter()
+                .find(|wave| wave.name.eq_ignore_ascii_case("V(out)"))
+                .and_then(|wave| wave.y.sample(0))
+                .unwrap_or_else(|| panic!("no V(out) in {}", analysis.label))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(solved.len(), 2);
+    for out in &solved {
+        assert!((out - 1.0 / 2.58).abs() < 1e-6, "{solved:?}");
+    }
+}
+
 #[test]
 fn an_ic_on_a_directive_note_sets_where_the_transient_starts() {
     let transient = || {

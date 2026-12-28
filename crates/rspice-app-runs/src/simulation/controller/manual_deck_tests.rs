@@ -62,7 +62,6 @@ fn studio_hb_card_retains_solver_controls_and_automatic_grid() {
 
 #[test]
 fn manual_noise_data_preserves_authored_axis_and_executes_row_contexts() {
-    let state = RunTestHost::default();
     let source = "noise data deck\n\
 .param rload=1k\n\
 V1 in 0 AC 1\n\
@@ -75,11 +74,7 @@ Rload out 0 {rload}\n\
 + 2000 1\n\
 .ENDDATA\n\
 .end\n";
-    let queue = build_manual_deck_queue(
-        state.model.sim_setup.reference_pvt.temperature_celsius,
-        source,
-    )
-    .expect("NOISE DATA queues");
+    let queue = build_manual_deck_queue(source).expect("NOISE DATA queues");
     assert_eq!(queue.len(), 1);
     assert!(matches!(
         &queue[0].spec,
@@ -101,15 +96,11 @@ Rload out 0 {rload}\n\
 }
 
 fn specs_for(source: &str) -> Vec<AnalysisSpec> {
-    let state = RunTestHost::default();
-    build_manual_deck_queue(
-        state.model.sim_setup.reference_pvt.temperature_celsius,
-        source,
-    )
-    .expect("manual deck queue")
-    .into_iter()
-    .map(|q| q.spec)
-    .collect()
+    build_manual_deck_queue(source)
+        .expect("manual deck queue")
+        .into_iter()
+        .map(|q| q.spec)
+        .collect()
 }
 
 #[test]
@@ -257,4 +248,49 @@ fn a_bare_dcmatch_card_reads_as_the_engine_defaults() {
     assert_eq!(draft_process, *include_process);
     assert_eq!(draft_mismatch, *include_mismatch);
     assert_eq!(draft_threshold, *contribution_threshold);
+}
+
+/// A deck that states 85 °C is solved there by every analysis it asks for,
+/// its operating point included, whatever temperature the test holds: the
+/// top resistor is 1.58 kohm.
+#[test]
+fn an_operating_point_runs_at_the_temperature_its_deck_states() {
+    let run = super::test_execution::run_manual_batch(
+        "stated temperature\n\
+V1 in 0 DC 1 AC 1\n\
+R1 in out 1k tc1=0.01\n\
+R2 out 0 1k\n\
+.options temp=85\n\
+.op\n\
+.ac lin 1 1k 1k\n\
+.end\n",
+    );
+    let solved = run
+        .analyses
+        .iter()
+        .map(|analysis| {
+            let response = analysis
+                .waveforms
+                .iter()
+                .find(|wave| wave.name.to_ascii_lowercase().contains("v(out)"))
+                .and_then(|wave| wave.y.sample(0));
+            let point = analysis.dc_op.as_ref().and_then(|point| {
+                let level = |node: &&rspice_results::operating_point::OperatingPointValue| {
+                    node.name.eq_ignore_ascii_case("V(out)")
+                };
+                point
+                    .node_voltages
+                    .iter()
+                    .find(level)
+                    .map(|node| node.value)
+            });
+            point
+                .or(response)
+                .unwrap_or_else(|| panic!("no V(out) in {}", analysis.label))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(solved.len(), 2);
+    for out in &solved {
+        assert!((out - 1.0 / 2.58).abs() < 1e-6, "{solved:?}");
+    }
 }

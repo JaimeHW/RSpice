@@ -229,7 +229,7 @@ fn measured_spectrum_reloads_on_the_worker_after_removing_host_files() {
         let parsed =
             rspice_core::netlist::Netlist::parse(&format!("task\n{line}\n.end\n")).unwrap();
         let analysis =
-            crate::manual_deck::command_to_queue_item(27.0, &parsed, &parsed.analyses[0]).unwrap();
+            crate::manual_deck::command_to_queue_item(&parsed, &parsed.analyses[0]).unwrap();
         let mut input = HeadlessRunInput::new(
             &sealed.source,
             &path,

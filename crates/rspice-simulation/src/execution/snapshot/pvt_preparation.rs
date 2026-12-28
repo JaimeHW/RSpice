@@ -100,6 +100,19 @@ pub(super) fn attributed_pvt_point(
     })
 }
 
+/// Run a noise analysis at `celsius`. Its card states the temperature it runs
+/// at, which is the circuit's; any other analysis is left as it is.
+pub(super) fn set_noise_temperature(task: &mut QueuedAnalysis, celsius: f64) {
+    use rspice_simulation_contract::config::AnalysisConfig;
+    let kelvin = rspice_core::constants::celsius_to_kelvin(celsius);
+    if let Some(AnalysisConfig::Noise(config)) = task.config.as_mut() {
+        config.temperature_kelvin = kelvin;
+    }
+    if let AnalysisSpec::Noise { temperature, .. } = &mut task.spec {
+        *temperature = kelvin;
+    }
+}
+
 /// Expand every task that is declared over the run set's PVT points into one
 /// prepared task per point.
 ///
@@ -256,6 +269,10 @@ pub(super) fn expand_pvt_point_tasks(
         }
 
         let Some(base_config) = operating_point_config(&prepared.task.spec) else {
+            if matches!(prepared.task.spec, AnalysisSpec::Noise { .. }) {
+                set_noise_temperature(&mut prepared.task, reference_temperature_celsius);
+                prepared.config_digest = prepared.payload_digest();
+            }
             final_task.insert(
                 original_identity,
                 (

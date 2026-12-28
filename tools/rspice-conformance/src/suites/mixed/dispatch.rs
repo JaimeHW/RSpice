@@ -721,7 +721,6 @@ fn headless_tasks(
         .collect();
     let deck = format!("{}\n{}\n.end\n", body.join("\n"), lowered.join("\n"));
     let queue = rspice_simulation::manual_deck::build_manual_deck_queue_with_runtimes(
-        27.0,
         &deck,
         runtimes,
         rspice_core::ResourceLimits::default(),
@@ -1790,7 +1789,6 @@ mod tests {
     #[test]
     fn study_cards_match_the_study_document_lowering() {
         let queue = rspice_simulation::manual_deck::build_manual_deck_queue_with_runtimes(
-            27.0,
             "* t\n.tran 0.1u 2m\n.ac dec 10 1 10meg\n.tf v(out) vin\n.end\n",
             &rspice_simulation::veriloga::PreparedVerilogARuntimeSet::default(),
             rspice_core::ResourceLimits::default(),

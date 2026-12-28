@@ -174,7 +174,6 @@ fn headless_tasks(origin: &Path) -> VecDeque<rspice_simulation::execution::Autho
         .filter(|line| !line.trim().eq_ignore_ascii_case(".end"))
         .collect();
     let queue = build_manual_deck_queue_with_runtimes(
-        27.0,
         &format!("{}\n{card}\n.end\n", body.join("\n")),
         &sealed.runtimes,
         rspice_core::ResourceLimits::default(),

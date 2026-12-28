@@ -790,7 +790,8 @@ where
         tasks.iter().map(PreparedTask::queued_analysis),
         root_schematic.current_file(),
     )?;
-    let deck_temperature = hierarchy.parsed.options.temp;
+    let reference_temperature_celsius =
+        crate::netlist_preparation::stated_temperature_celsius(&hierarchy.parsed);
 
     let origins = if export.is_some() {
         if !measurement_references.is_empty() || !data_files.host_paths().is_empty() {
@@ -842,11 +843,7 @@ where
             project_revision: inputs.project.revision().get(),
             topology_revision: root_schematic.topology_version(),
             source_digest,
-            reference_temperature_celsius: inputs
-                .analysis
-                .sim_setup
-                .reference_pvt
-                .temperature_celsius,
+            reference_temperature_celsius,
             run_set: Some(prepared_run_set),
             tasks,
             executable_netlist: netlist,
@@ -911,7 +908,12 @@ where
         abort,
         progress,
     )
-    .map(|snapshot| (snapshot.with_facts(stated, deck_temperature), origins))
+    .map(|snapshot| {
+        (
+            snapshot.with_facts(stated, reference_temperature_celsius),
+            origins,
+        )
+    })
 }
 
 /// The configuration `projection` was elaborated under, named as `catalog`
@@ -1268,7 +1270,6 @@ fn prepare_manual_deck_reading<R, A>(
         .transpose()
         .map_err(|error| PreparationError::new(PreparationStage::SourceChecks, error))?;
     let queued_tasks = queue_manual_deck(
-        inputs.analysis.sim_setup.reference_pvt.temperature_celsius,
         &expanded,
         &hierarchy.parsed,
         &project_veriloga_runtimes,
@@ -1293,11 +1294,13 @@ fn prepare_manual_deck_reading<R, A>(
     PreparationError::check_abort(abort)?;
     let source_digest = manual_executable_source_digest(&expanded);
     let mut tasks = prepare_manual_tasks(source_digest, inputs.project.revision(), queued_tasks)?;
+    let reference_temperature_celsius =
+        crate::netlist_preparation::stated_temperature_celsius(&hierarchy.parsed);
     attach_family_members(
         &mut tasks,
         &expanded,
         &hierarchy.parsed,
-        inputs.analysis.sim_setup.reference_pvt.temperature_celsius,
+        reference_temperature_celsius,
         inputs.execution_limits(),
     )?;
     let analysis_config_digests = tasks
@@ -1319,10 +1322,8 @@ fn prepare_manual_deck_reading<R, A>(
         tasks.iter().map(PreparedTask::queued_analysis),
         origin,
     )?;
-    // What the deck its author wrote states, and the temperature its parse
-    // read, which a `.temp` card or an option may set.
+    // What the deck its author wrote states.
     let stated = super::snapshot::stated_facts(&[source]);
-    let deck_temperature = hierarchy.parsed.options.temp;
 
     PreparedRunSnapshot::new_with_hierarchy(
         SnapshotParts {
@@ -1336,11 +1337,7 @@ fn prepare_manual_deck_reading<R, A>(
             project_revision: inputs.project.revision().get(),
             topology_revision: inputs.schematic_topology_revision,
             source_digest,
-            reference_temperature_celsius: inputs
-                .analysis
-                .sim_setup
-                .reference_pvt
-                .temperature_celsius,
+            reference_temperature_celsius,
             run_set: None,
             tasks,
             executable_netlist: expanded,
@@ -1370,7 +1367,7 @@ fn prepare_manual_deck_reading<R, A>(
     .map(|snapshot| {
         let snapshot = snapshot
             .with_deck_outputs(deck_outputs)
-            .with_facts(stated, deck_temperature);
+            .with_facts(stated, reference_temperature_celsius);
         match source_lines {
             Some((lines, expansion)) => snapshot.with_source_lines(&expansion, Some(lines)),
             None => snapshot,
@@ -1400,7 +1397,6 @@ fn read_parsed_anew<T>(
 /// rather than parsed again ([`read_parsed_anew`]); a deck read anew is read
 /// under `limits`, the limits its run executes under.
 fn queue_manual_deck(
-    reference_temperature_celsius: f64,
     expanded: &str,
     parsed: &rspice_core::Netlist,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
@@ -1408,21 +1404,10 @@ fn queue_manual_deck(
     abort: &dyn rspice_core::abort_signal::AbortSignal,
 ) -> Result<Vec<QueuedAnalysis>, manual_deck::ManualDeckError> {
     read_parsed_anew(expanded, parsed, |parsed| {
-        manual_deck::build_manual_deck_queue_of_parsed(
-            reference_temperature_celsius,
-            expanded,
-            parsed,
-            runtimes,
-        )
+        manual_deck::build_manual_deck_queue_of_parsed(expanded, parsed, runtimes)
     })
     .unwrap_or_else(|| {
-        manual_deck::build_manual_deck_queue_with_abort(
-            reference_temperature_celsius,
-            expanded,
-            runtimes,
-            limits,
-            abort,
-        )
+        manual_deck::build_manual_deck_queue_with_abort(expanded, runtimes, limits, abort)
     })
 }
 

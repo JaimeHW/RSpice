@@ -10,10 +10,6 @@ use super::*;
 use rspice_results::provenance::AnalysisResultFamilyMember;
 use rspice_results::run_facts::RunFacts;
 
-/// The temperature SPICE solves at when nothing sets one: ngspice's
-/// `REFTEMP`, which the engine keeps.
-const NOMINAL_TEMPERATURE_C: f64 = 27.0;
-
 /// The design variables and options `decks` state at their top level, read
 /// in order, so a later deck's value for a name is the one that stands, as
 /// the engine reads a later card. An option set to the value the product
@@ -185,7 +181,7 @@ impl PreparedRunSnapshot {
     pub(crate) fn with_facts(
         mut self,
         mut stated: RunFacts,
-        deck_temperature: Option<f64>,
+        reference_temperature_celsius: f64,
     ) -> Self {
         // A declaration whose points were expanded assembles their family
         // and reaches no engine, so it solves at no temperature of its own.
@@ -215,8 +211,7 @@ impl PreparedRunSnapshot {
                             .map(|environment| environment.temperature_celsius)
                     })
                     .or(operating_point)
-                    .or(deck_temperature)
-                    .unwrap_or(NOMINAL_TEMPERATURE_C),
+                    .unwrap_or(reference_temperature_celsius),
             );
             if let Some(point) = &task.pvt_point {
                 stated.add_corner(point.sections(), point.supply_voltage());

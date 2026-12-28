@@ -325,16 +325,7 @@ pub(super) fn expand_global_run_set_tasks(
                 );
                 point_task.execution_environment = None;
             } else {
-                if let Some(rspice_simulation_contract::config::AnalysisConfig::Noise(config)) =
-                    point_task.task.config.as_mut()
-                {
-                    config.temperature_kelvin =
-                        rspice_core::constants::celsius_to_kelvin(point.temperature_celsius);
-                }
-                if let AnalysisSpec::Noise { temperature, .. } = &mut point_task.task.spec {
-                    *temperature =
-                        rspice_core::constants::celsius_to_kelvin(point.temperature_celsius);
-                }
+                set_noise_temperature(&mut point_task.task, point.temperature_celsius);
                 let environment = crate::runner::AnalysisExecutionEnvironment {
                     temperature_celsius: point.temperature_celsius,
                     supply_voltage: point.voltage,

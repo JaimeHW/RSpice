@@ -56,12 +56,8 @@ impl From<Vec<String>> for ManualDeckError {
 
 /// Parse authored analyses; returned tasks still require snapshot validation and authorization.
 #[cfg(any(test, feature = "test-support"))]
-pub fn build_manual_deck_queue(
-    reference_temperature_celsius: f64,
-    source: &str,
-) -> Result<Vec<QueuedAnalysis>, Vec<String>> {
+pub fn build_manual_deck_queue(source: &str) -> Result<Vec<QueuedAnalysis>, Vec<String>> {
     build_manual_deck_queue_with_runtimes(
-        reference_temperature_celsius,
         source,
         &crate::veriloga::PreparedVerilogARuntimeSet::default(),
         rspice_core::ResourceLimits::default(),
@@ -80,25 +76,17 @@ pub fn build_manual_deck_queue(
 /// The deck is read under `limits`, the limits its run executes under, so a
 /// deck the run takes is never refused here.
 pub fn build_manual_deck_queue_with_runtimes(
-    reference_temperature_celsius: f64,
     source: &str,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
     limits: rspice_core::ResourceLimits,
 ) -> Result<Vec<QueuedAnalysis>, ManualDeckError> {
-    build_manual_deck_queue_with_abort(
-        reference_temperature_celsius,
-        source,
-        runtimes,
-        limits,
-        &rspice_core::NoAbort,
-    )
+    build_manual_deck_queue_with_abort(source, runtimes, limits, &rspice_core::NoAbort)
 }
 
 /// [`build_manual_deck_queue_with_runtimes`], whose parse of the deck stops
 /// once `abort` is raised. A stopped parse is refused as one that failed;
 /// whoever raised `abort` reads no verdict from it.
 pub fn build_manual_deck_queue_with_abort(
-    reference_temperature_celsius: f64,
     source: &str,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
     limits: rspice_core::ResourceLimits,
@@ -111,21 +99,19 @@ pub fn build_manual_deck_queue_with_abort(
     };
     let parsed = Netlist::parse_with_options_and_abort(&source, options, abort)
         .map_err(|err| vec![format!("Netlist parse error: {err}")])?;
-    build_manual_deck_queue_of_parsed(reference_temperature_celsius, &source, &parsed, runtimes)
+    build_manual_deck_queue_of_parsed(&source, &parsed, runtimes)
 }
 
 /// [`build_manual_deck_queue_with_runtimes`] for a deck already parsed:
 /// `parsed` is the parse of `deck`, read here rather than parsed again. A
 /// run's preparation queues its deck from the one parse it makes of it.
 pub fn build_manual_deck_queue_of_parsed(
-    reference_temperature_celsius: f64,
     deck: &str,
     parsed: &Netlist,
     runtimes: &crate::veriloga::PreparedVerilogARuntimeSet,
 ) -> Result<Vec<QueuedAnalysis>, ManualDeckError> {
     let periodic_tasks = periodic::parse_periodic_tasks(parsed, deck, runtimes)?;
-    queue_manual_deck_analyses(reference_temperature_celsius, deck, parsed, periodic_tasks)
-        .map_err(ManualDeckError::Cards)
+    queue_manual_deck_analyses(deck, parsed, periodic_tasks).map_err(ManualDeckError::Cards)
 }
 
 /// Why a deck with nothing to run does not run: it names no analysis, or
@@ -137,7 +123,6 @@ const NO_ANALYSIS: &str = "the deck has no analysis, such as .op, .ac or .tran";
 /// `deck` is the source `parsed` was read from, with its includes expanded
 /// wherever the caller has them.
 fn queue_manual_deck_analyses(
-    reference_temperature_celsius: f64,
     deck: &str,
     parsed: &Netlist,
     periodic_tasks: Vec<QueuedAnalysis>,
@@ -159,7 +144,7 @@ fn queue_manual_deck_analyses(
     // A `.STEP` over a swept analysis is a family: one analysis per point,
     // nested `.STEP` cards included. It claims the deck's temperature and
     // parameter steps alike, so neither older plan runs beside it.
-    let step_family_plan = match build_step_family_plan(reference_temperature_celsius, parsed) {
+    let step_family_plan = match build_step_family_plan(parsed) {
         Ok(plan) => plan,
         Err(err) => return Err(vec![err]),
     };
@@ -191,7 +176,6 @@ fn queue_manual_deck_analyses(
         }
     };
     let monte_carlo_plan = match build_monte_carlo_transient_plan(
-        reference_temperature_celsius,
         parsed,
         deck,
         [&temperature_plan, &parameter_step_plan, &step_family_plan],
@@ -279,7 +263,7 @@ fn queue_manual_deck_analyses(
             }
             continue;
         }
-        match command_to_queue_item(reference_temperature_celsius, parsed, command) {
+        match command_to_queue_item(parsed, command) {
             Ok(item) => queue.push(item),
             Err(err) => errors.push(err),
         }
@@ -319,8 +303,7 @@ fn queue_manual_deck_analyses(
                 "Manual-deck {family} requires one unambiguous operating-point seed; found {op_count} .OP analyses."
             ));
         } else if op_count == 0 {
-            match command_to_queue_item(reference_temperature_celsius, parsed, &AnalysisCommand::Op)
-            {
+            match command_to_queue_item(parsed, &AnalysisCommand::Op) {
                 Ok(mut item) => {
                     item.analysis_line = format!(".op (implicit {family} seed)");
                     queue.push(item);
@@ -531,12 +514,11 @@ fn build_temperature_plan(
 /// deck keeps the family card, which is what each member is materialized
 /// from.
 fn family_items(
-    reference_temperature_celsius: f64,
     parsed: &Netlist,
     base: &AnalysisCommand,
     members: Vec<crate::deck_family::DeckFamilyMember>,
 ) -> Result<Vec<QueuedAnalysis>, String> {
-    let base = command_to_queue_item(reference_temperature_celsius, parsed, base)?;
+    let base = command_to_queue_item(parsed, base)?;
     Ok(members
         .into_iter()
         .map(|member| {
@@ -555,7 +537,6 @@ fn family_items(
 /// parameter `.STEP` already sweeps is refused, because a trial and a point
 /// cannot both be the member one transient solves.
 fn build_monte_carlo_transient_plan(
-    reference_temperature_celsius: f64,
     parsed: &Netlist,
     deck: &str,
     claimed: [&Option<PlannedQueueItem>; 3],
@@ -603,12 +584,7 @@ fn build_monte_carlo_transient_plan(
     Ok(Some(PlannedQueueItem {
         insert_index: skip_indices[0],
         skip_indices,
-        items: family_items(
-            reference_temperature_celsius,
-            parsed,
-            &analyses[*tran_index],
-            members,
-        )?,
+        items: family_items(parsed, &analyses[*tran_index], members)?,
     }))
 }
 
@@ -622,10 +598,7 @@ fn build_monte_carlo_transient_plan(
 /// `None` when the deck states no `.STEP`, or when what it steps is not a
 /// swept analysis: a stepped operating point is a value per point, which the
 /// parameter and temperature plans lower.
-fn build_step_family_plan(
-    reference_temperature_celsius: f64,
-    parsed: &Netlist,
-) -> Result<Option<PlannedQueueItem>, String> {
+fn build_step_family_plan(parsed: &Netlist) -> Result<Option<PlannedQueueItem>, String> {
     let analyses = &parsed.analyses;
     let mut skip_indices = analyses
         .iter()
@@ -680,7 +653,7 @@ fn build_step_family_plan(
     Ok(Some(PlannedQueueItem {
         insert_index: skip_indices[0],
         skip_indices,
-        items: family_items(reference_temperature_celsius, parsed, base, members)?,
+        items: family_items(parsed, base, members)?,
     }))
 }
 
@@ -1113,7 +1086,6 @@ pub(crate) const fn resolved_transient_noise_seed(
 }
 
 pub(crate) fn command_to_queue_item(
-    reference_temperature_celsius: f64,
     netlist: &Netlist,
     command: &AnalysisCommand,
 ) -> Result<QueuedAnalysis, String> {
@@ -1399,15 +1371,13 @@ pub(crate) fn command_to_queue_item(
         // `.PSTB` is `.STB FROM=PSS` under Spectre's name: the same request,
         // its card written back as `.PSTB`.
         AnalysisCommand::Pstb(card) => {
-            command_to_queue_item(reference_temperature_celsius, netlist, &card.as_stb()).map(
-                |mut item| {
-                    item.analysis_line = item
-                        .analysis_line
-                        .replacen(".stb ", ".pstb ", 1)
-                        .replace(" FROM=PSS", "");
-                    item
-                },
-            )
+            command_to_queue_item(netlist, &card.as_stb()).map(|mut item| {
+                item.analysis_line = item
+                    .analysis_line
+                    .replacen(".stb ", ".pstb ", 1)
+                    .replace(" FROM=PSS", "");
+                item
+            })
         }
         AnalysisCommand::Disto {
             variation,
@@ -1488,11 +1458,8 @@ pub(crate) fn command_to_queue_item(
             stop_freq,
         } => {
             let reference_node = reference_node.clone().unwrap_or_else(|| "0".to_string());
-            let temperature = netlist
-                .options
-                .temp
-                .unwrap_or(reference_temperature_celsius)
-                + 273.15;
+            let temperature =
+                crate::netlist_preparation::stated_temperature_celsius(netlist) + 273.15;
             let sweep = match variation {
                 FreqVariation::Dec => NoiseSweepType::Decade,
                 FreqVariation::Oct => NoiseSweepType::Octave,
@@ -1554,11 +1521,8 @@ pub(crate) fn command_to_queue_item(
                 .collect::<Vec<_>>();
             let start_freq = frequencies.first().copied().unwrap_or_default();
             let stop_freq = frequencies.last().copied().unwrap_or_default();
-            let temperature = netlist
-                .options
-                .temp
-                .unwrap_or(reference_temperature_celsius)
-                + 273.15;
+            let temperature =
+                crate::netlist_preparation::stated_temperature_celsius(netlist) + 273.15;
             let config = NoiseAnalysisConfig {
                 output_node: output_node.clone(),
                 reference_node: reference_node.clone(),

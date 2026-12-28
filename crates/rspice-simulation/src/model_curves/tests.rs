@@ -92,7 +92,7 @@ fn bench(deck: &str) -> RunResult {
 }
 
 fn bench_outcome(deck: &str) -> Result<RunResult, crate::error::SimulationError> {
-    let queue = crate::manual_deck::build_manual_deck_queue(25.0, deck)
+    let queue = crate::manual_deck::build_manual_deck_queue(deck)
         .unwrap_or_else(|errors| panic!("the bench deck is refused: {errors:?}\n{deck}"));
     let config = queue
         .into_iter()

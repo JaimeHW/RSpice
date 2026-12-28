@@ -415,7 +415,7 @@ fn refuses_an_fft_card_that_does_not_describe_the_typed_transform() {
 #[test]
 fn explicit_graph_preserves_the_existing_manual_queue_identity_and_payload() {
     let source = "Graph parity\nV1 in 0 1\nR1 in out 1k\nR2 out 0 1k\n.op\n.tran .01 1\n.end\n";
-    let queue = crate::manual_deck::build_manual_deck_queue(27.0, source).unwrap();
+    let queue = crate::manual_deck::build_manual_deck_queue(source).unwrap();
     let manual = super::super::task_preparation::prepare_manual_tasks(
         crate::sealed_source::manual_executable_source_digest(source),
         ObjectRevision::INITIAL,

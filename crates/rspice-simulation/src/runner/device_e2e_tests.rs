@@ -1656,7 +1656,7 @@ fn a_swept_transfer_function_draws_one_curve_per_source() {
     let deck = format!(
         "swept xf\nVIN in 0 DC 1\nR1 in out 1k\nC1 out 0 1u\nIX 0 out DC 0\n{card}\n.end\n"
     );
-    let queue = crate::manual_deck::build_manual_deck_queue(27.0, &deck)
+    let queue = crate::manual_deck::build_manual_deck_queue(&deck)
         .expect("the card reads back from the deck");
     let [read_back] = queue.as_slice() else {
         panic!("one analysis: {}", queue.len());
@@ -1841,7 +1841,7 @@ fn a_differential_probe_request_reads_back_from_its_card() {
     let deck = format!(
         "pair\nVDLOOP1_P a b 0\nVDLOOP1_N c d 0\nR1 b c 1k\nR2 d a 1k\nR3 a 0 1k\n{card}\n.end\n"
     );
-    let queue = crate::manual_deck::build_manual_deck_queue(27.0, &deck)
+    let queue = crate::manual_deck::build_manual_deck_queue(&deck)
         .expect("the card reads back from the deck");
     let [read_back] = queue.as_slice() else {
         panic!("one analysis: {}", queue.len());

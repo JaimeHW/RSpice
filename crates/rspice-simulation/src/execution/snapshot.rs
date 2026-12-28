@@ -69,7 +69,7 @@ use participation::{expand_global_run_set_tasks, run_set_point_task_label};
 use pvt_preparation::{
     attributed_pvt_point, expand_pvt_point_tasks, materialize_spec_run_environment_source,
     operating_point_config, operating_point_spec, point_is_nominal, prepare_pvt_point_source,
-    temperature_point, validate_retained_operating_point_contract,
+    set_noise_temperature, temperature_point, validate_retained_operating_point_contract,
 };
 pub use run_receipt::result_source_domain;
 

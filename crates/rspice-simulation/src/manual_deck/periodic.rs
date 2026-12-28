@@ -1407,7 +1407,7 @@ endmodule
 
         // First without them: installing is what makes the key resolve, and
         // it lasts for the session.
-        let errors = crate::manual_deck::build_manual_deck_queue(27.0, &deck)
+        let errors = crate::manual_deck::build_manual_deck_queue(&deck)
             .expect_err("without its runtime the deck's circuit does not elaborate");
         assert!(
             errors
@@ -1417,7 +1417,6 @@ endmodule
         );
 
         let tasks = crate::manual_deck::build_manual_deck_queue_with_runtimes(
-            27.0,
             &deck,
             &runtimes,
             rspice_core::ResourceLimits::default(),
@@ -1435,7 +1434,6 @@ endmodule
         // With only DC bias the linked HDL clock itself drives shooting.
         let clocked = deck.replace("SIN(0 1 1Meg)", "DC 1");
         let tasks = crate::manual_deck::build_manual_deck_queue_with_runtimes(
-            27.0,
             &clocked,
             &runtimes,
             rspice_core::ResourceLimits::default(),
