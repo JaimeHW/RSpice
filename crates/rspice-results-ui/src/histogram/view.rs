@@ -214,9 +214,13 @@ fn percent(value: f64, digits: usize) -> String {
 /// denominator is the trials the population holds, and a Monte Carlo that
 /// requested a hundred and completed ninety reports a yield over ninety.
 fn yield_label(count: YieldCount, digits: usize) -> String {
-    count
-        .percent()
-        .map_or_else(|| "\u{2014}".to_owned(), |share| percent(share, digits))
+    count.percent().map_or_else(
+        || "\u{2014}".to_owned(),
+        |share| {
+            let share = rspice_results::number_format::yield_to_digits(share, digits);
+            percent(share, digits)
+        },
+    )
 }
 
 /// The yield's 95 % Wilson interval, which says how far the figure can be

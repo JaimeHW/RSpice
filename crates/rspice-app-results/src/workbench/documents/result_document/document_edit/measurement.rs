@@ -25,6 +25,7 @@
 //! What either reads is read again whenever it is shown, never kept.
 
 use rspice_results::family_measurements::{self, FamilyMeasurement};
+use rspice_results::number_format::yield_to_digits;
 use rspice_results::visualization_document::{
     FamilyMeasure, FamilyMeasurementSummary, FamilyStatistic, MeasurementWindow,
 };
@@ -681,6 +682,7 @@ fn family_of(run: &SimulationRun, analysis: &AnalysisResult) -> Option<String> {
         Some(AnalysisResultFamilyMetadata::MonteCarlo { .. }) => "Monte Carlo trials",
         Some(AnalysisResultFamilyMetadata::Parametric { .. }) => "sweep points",
         Some(AnalysisResultFamilyMetadata::Corner { .. }) => "corners",
+        _ if run.analyses.iter().any(|solved| solved.trial().is_some()) => "Monte Carlo trials",
         _ => "solved points",
     };
     Some(format!("{members} {noun}, each measured on its own"))
@@ -861,7 +863,7 @@ fn judged_line(
     let share = if share.fract() == 0.0 {
         format!("{share:.0} %")
     } else {
-        format!("{share:.1} %")
+        format!("{:.1} %", yield_to_digits(share, 3))
     };
     let mut line = format!("{} of {} pass ({share})", judged.passed, judged.total);
     if !judged.failing.is_empty() {
@@ -886,7 +888,7 @@ fn kept_line(summary: &FamilyMeasurementSummary, format: impl Fn(f64) -> String)
         || "\u{2014}".to_owned(),
         |value| match summary.statistic {
             FamilyStatistic::Yield if value.fract() == 0.0 => format!("{value:.0} %"),
-            FamilyStatistic::Yield => format!("{value:.1} %"),
+            FamilyStatistic::Yield => format!("{:.1} %", yield_to_digits(value, 3)),
             _ => format(value),
         },
     );

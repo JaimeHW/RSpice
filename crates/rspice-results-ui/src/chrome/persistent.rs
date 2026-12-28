@@ -373,11 +373,12 @@ fn family_text(family: &FamilyMeasurementSummary, significant_digits: usize) -> 
     parts.join(" \u{b7} ")
 }
 
-/// A share in percent, to one decimal unless it is whole.
+/// A yield in percent, to one decimal unless it is whole.
 fn percent(share: f64) -> String {
     if share.fract() == 0.0 {
         format!("{share:.0} %")
     } else {
+        let share = rspice_results::number_format::yield_to_digits(share, 3);
         format!("{share:.1} %")
     }
 }

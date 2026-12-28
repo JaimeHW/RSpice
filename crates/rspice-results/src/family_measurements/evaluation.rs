@@ -19,9 +19,10 @@
 //! - an in-analysis Monte Carlo family retains each trial's drawn variables and
 //!   `.MEAS` results, so a member is those named numbers.
 //!
-//! A member whose expression has no finite value keeps the reason. It is not
-//! dropped from the count a yield is judged over: a member the measurement
-//! could not take is not a member that met the specification.
+//! A member whose expression has no finite value keeps the reason, and so does
+//! a point whose simulation failed. Neither is dropped from the count a yield
+//! is judged over: a member the measurement could not take is not a member
+//! that met the specification.
 
 use crate::analysis_result::AnalysisResult;
 use crate::calculator::ast::CalculatorExpr;
@@ -44,6 +45,8 @@ pub enum MemberSource<'a, W> {
     Row { waveforms: &'a [W], row: usize },
     /// Named numbers: a Monte Carlo trial's drawn variables and measurements.
     Scalars(Vec<(String, f64)>),
+    /// None: its simulation failed, for the reason held.
+    Failed(String),
 }
 
 /// One member of a family, named the way a verdict names it.
@@ -209,6 +212,7 @@ fn evaluate_member<W: AsRef<RetainedWaveform>>(
                 .and_then(|context| evaluator::evaluate(expression, &context))
         }
         MemberSource::Scalars(values) => evaluator::evaluate(expression, &NamedValues(values)),
+        MemberSource::Failed(reason) => return Err(reason.clone()),
     };
     finite_scalar(
         value
@@ -267,8 +271,10 @@ impl EvaluationContext for NamedValues<'_> {
 /// `siblings` are the other analyses of the same run. An analysis whose run
 /// solved several points of the one authored analysis (each with its own
 /// execution identity) is a member of that expanded family, and so is each of
-/// its siblings; an analysis that retains a sweep, corner or Monte Carlo
-/// family in itself is that family. A lone analysis is not a family of one.
+/// its siblings, solved or failed; an analysis that retains a sweep, corner or
+/// Monte Carlo family in itself is that family. The nominal point a Monte
+/// Carlo run solves beside its trials drew nothing, so it is none of them. A
+/// lone analysis is not a family of one.
 pub fn family_members<'a, W: AsRef<RetainedWaveform>>(
     analysis: &'a AnalysisResult<W>,
     siblings: impl IntoIterator<Item = &'a AnalysisResult<W>>,
@@ -277,16 +283,19 @@ pub fn family_members<'a, W: AsRef<RetainedWaveform>>(
         return Some(members);
     }
     let authored = analysis.provenance()?.authored_source_instance_id();
-    let expanded: Vec<&AnalysisResult<W>> = siblings
+    let mut expanded: Vec<&AnalysisResult<W>> = siblings
         .into_iter()
         .filter(|sibling| {
-            sibling.success
+            !sibling.is_live_partial()
                 && sibling.analysis_type == analysis.analysis_type
                 && sibling
                     .provenance()
                     .is_some_and(|provenance| provenance.authored_source_instance_id() == authored)
         })
         .collect();
+    if expanded.iter().any(|member| member.trial().is_some()) {
+        expanded.retain(|member| member.trial().is_some());
+    }
     (expanded.len() >= 2).then(|| {
         expanded
             .into_iter()
@@ -300,7 +309,14 @@ pub fn family_members<'a, W: AsRef<RetainedWaveform>>(
                     .filter(|provenance| provenance.family_member().is_none())
                     .and_then(|provenance| provenance.pvt_point())
                     .map_or_else(|| member.label.clone(), |point| point.label()),
-                source: MemberSource::Waveforms(&member.waveforms),
+                source: if member.success {
+                    MemberSource::Waveforms(&member.waveforms)
+                } else {
+                    MemberSource::Failed(member.error_message.as_ref().map_or_else(
+                        || "The simulation failed.".to_owned(),
+                        |error| format!("The simulation failed: {error}"),
+                    ))
+                },
             })
             .collect()
     })

@@ -1604,7 +1604,8 @@ fn cell(sheet: &Sheet, row: &Row, col: Col, (open, wash): (bool, egui::Color32))
             .and_then(|statistics| statistics.yield_count)
             .map_or_else(Cell::absent, |count| {
                 let percent = count.percent();
-                let cell = Cell::runs(number_runs(format!("{percent:.1} %")))
+                let shown = rspice_results::number_format::yield_to_digits(percent, 3);
+                let cell = Cell::runs(number_runs(format!("{shown:.1} %")))
                     .sort_by(SortKey::Number(percent));
                 match count.interval {
                     Some((low, high)) => cell.hint(format!(

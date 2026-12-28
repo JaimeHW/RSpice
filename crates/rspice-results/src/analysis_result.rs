@@ -468,6 +468,13 @@ impl<W: AsRef<RetainedWaveform>> AnalysisResult<W> {
         self.provenance.as_ref()
     }
 
+    /// The Monte Carlo trial this result was solved as, of a run that solves
+    /// each on its own.
+    #[must_use]
+    pub fn trial(&self) -> Option<crate::provenance::AnalysisResultTrial> {
+        self.provenance()?.pvt_point()?.trial()
+    }
+
     /// The Monte Carlo trial or `.STEP` point this result is: the one its
     /// producing task solved, or the run an imported source states.
     #[must_use]

@@ -308,7 +308,10 @@ pub(crate) fn joint_holds(count: &YieldCount, gate: &MonteCarloSpecificationGate
 
 /// A yield to the places a reader needs: `92.5`.
 pub(crate) fn yield_figure(count: &YieldCount) -> String {
-    format!("{:.1}", count.percent())
+    format!(
+        "{:.1}",
+        rspice_results::number_format::yield_to_digits(count.percent(), 3)
+    )
 }
 
 /// A band's facts about its trials: its point's coordinates, then its joint

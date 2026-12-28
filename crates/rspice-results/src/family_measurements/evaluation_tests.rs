@@ -197,6 +197,57 @@ fn a_member_the_measurement_cannot_take_keeps_its_reason_and_fails_the_yield() {
     );
 }
 
+/// Two points of ten that did not converge are two points that do not meet
+/// the limits, not eight points of eight that do.
+#[test]
+fn a_point_that_failed_to_simulate_is_a_member_without_a_value() {
+    let mut family = expanded(&[(0.0, 2.0); 10]);
+    for (failed, error) in [(3, Some("no convergence")), (7, None)] {
+        family[failed].success = false;
+        family[failed].waveforms.clear();
+        family[failed].error_message = error.map(str::to_owned);
+    }
+    let measured = measure(&family, "avg(V(out))");
+    assert_eq!(
+        measured.members[3].value,
+        Err("The simulation failed: no convergence".to_owned())
+    );
+    assert_eq!(
+        measured.members[7].value,
+        Err("The simulation failed.".to_owned())
+    );
+    let statistics = measured.statistics().expect("eight values");
+    assert_eq!((statistics.count, statistics.unmeasured), (8, 2));
+    close(statistics.mean, 1.0);
+    let window = measured
+        .yield_against(Some(0.0), Some(2.0))
+        .expect("a yield");
+    assert_eq!((window.passed, window.total), (8, 10));
+    assert_eq!(window.failing, vec![3, 7]);
+}
+
+/// The nominal point a Monte Carlo run solves first drew nothing: the mean
+/// and spread are those of the trials.
+#[test]
+fn the_nominal_point_is_no_trial_of_a_monte_carlo_family() {
+    let mut family = expanded(&[(0.0, 100.0), (0.0, 2.0), (0.0, 4.0), (0.0, 6.0)]);
+    for (number, analysis) in family.iter_mut().enumerate().skip(1) {
+        let provenance = analysis.provenance.take().expect("attributed");
+        let point = provenance
+            .pvt_point()
+            .cloned()
+            .expect("solved at a point")
+            .with_trial(Some(crate::provenance::AnalysisResultTrial {
+                number: number as u64,
+                seed: 7,
+            }));
+        analysis.provenance = Some(provenance.with_pvt_point(Some(point)));
+    }
+    let measured = measure(&family, "avg(V(out))");
+    assert_eq!(measured.values(), [1.0, 2.0, 3.0]);
+    close(measured.statistics().expect("three trials").mean, 2.0);
+}
+
 #[test]
 fn a_trace_is_not_a_member_value() {
     let family = expanded(&[(0.0, 2.0), (1.0, 3.0)]);

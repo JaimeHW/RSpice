@@ -607,7 +607,10 @@ fn accessible_detail(columns: &[Column]) -> String {
     for column in columns {
         let yield_percent = column.yield_percent().map_or_else(
             || "no yield".to_owned(),
-            |value| format!("{value:.1} % yield"),
+            |value| {
+                let value = rspice_results::number_format::yield_to_digits(value, 3);
+                format!("{value:.1} % yield")
+            },
         );
         detail.push_str(&format!(
             "{}: median {:.4}, {yield_percent}. ",
@@ -1080,7 +1083,11 @@ fn statistics_rows(
         .count();
     let yield_row = column.yield_percent().map_or_else(
         || "No requirement bounds this column".to_owned(),
-        |percent| fmt_column_reading(percent, "%", significant_digits),
+        |percent| {
+            let percent =
+                rspice_results::number_format::yield_to_digits(percent, significant_digits);
+            fmt_column_reading(percent, "%", significant_digits)
+        },
     );
     // The yield's 95 % Wilson interval: how far the figure can be trusted
     // at this many trials.

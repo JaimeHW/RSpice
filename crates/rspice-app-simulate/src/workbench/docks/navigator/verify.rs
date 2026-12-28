@@ -14,6 +14,7 @@ use egui::Ui;
 
 use crate::product::RunId;
 use rspice_results::number_format::grouped_count;
+use rspice_results::number_format::yield_to_digits;
 use rspice_results::specification_verdict::SpecificationVerdictStatus;
 use rspice_results::verification::{CellStatus, CheckCounts, Checks, JointYield, Sheet};
 
@@ -497,7 +498,7 @@ fn monte_carlo_flow(
     let problem = failing.then_some(FlowMark::Problem(Problem::Failure));
     match sheet.joint_yield {
         Some(JointYield::Counted { passing, total, .. }) if total > 0 => {
-            let share = passing as f64 / total as f64 * 100.0;
+            let share = yield_to_digits(passing as f64 / total as f64 * 100.0, 3);
             let planned = planned_trials(sheet);
             let trials = if planned > total {
                 format!("{} of {}", grouped_count(total), grouped_count(planned))

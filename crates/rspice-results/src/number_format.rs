@@ -1093,6 +1093,18 @@ pub fn grouped_count(value: usize) -> String {
     grouped
 }
 
+/// The yield `percent` as a figure of `significant_digits` digits states it:
+/// one that anything fails is never rounded up to a full 100 %.
+#[must_use]
+pub fn yield_to_digits(percent: f64, significant_digits: usize) -> f64 {
+    if percent < 100.0 {
+        let digits = i32::try_from(significant_digits).unwrap_or(i32::MAX);
+        percent.min(100.0 - 10.0_f64.powi(2 - digits))
+    } else {
+        percent
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1617,6 +1629,16 @@ mod tests {
         assert_eq!(fmt_register_change(0.5702, "", 4), "+0.5702");
         assert_eq!(fmt_register_change(-2.663e-9, "", 4), "\u{2212}2.663 n");
         assert_eq!(fmt_register_change(0.0, "", 4), "0");
+    }
+
+    /// One trial in three thousand that fails is not a yield of 100.0 %.
+    #[test]
+    fn a_yield_that_a_trial_fails_never_reads_full() {
+        let read = |percent: f64| format!("{:.1}", yield_to_digits(percent, 3));
+        assert_eq!(read(100.0 * 2_999.0 / 3_000.0), "99.9");
+        assert_eq!(read(99.95), "99.9");
+        assert_eq!(read(92.34), "92.3");
+        assert_eq!(read(100.0), "100.0");
     }
 
     /// A statistic far below its samples' spread is their rounding, read as
