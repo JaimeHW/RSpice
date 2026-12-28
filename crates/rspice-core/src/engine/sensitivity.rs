@@ -13,7 +13,8 @@ use dc_tangents::{
     ObjectiveTangents, ResidualProbeCache, UnknownLayout,
 };
 pub use design_gradient::{
-    DesignParameterTangent, DesignParameterTangents, DesignTangentMethod, OperatingPointDirection,
+    DesignParameterTangent, DesignParameterTangents, DesignTangentMethod, DesignVoltageTangents,
+    OperatingPointDirection,
 };
 
 use super::core::DcOpStartup;

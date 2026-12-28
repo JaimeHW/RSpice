@@ -15,7 +15,7 @@ struct Lead {
 
 /// Differences lost when the two DC node voltages round to a common
 /// level. Record only changed pairs, once at the accepted operating point.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct DcVoltageDrops(HashMap<(usize, usize), Value>);
 
 impl DcVoltageDrops {

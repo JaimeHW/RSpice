@@ -970,14 +970,14 @@ impl Engine {
     /// response a finite difference measures.
     /// The observer can read each direction against that exact Jacobian
     /// before the circuit's operating-point state is restored.
-    pub(in crate::engine) fn dc_operating_point_tangents(
+    pub(in crate::engine) fn dc_operating_point_tangents<T>(
         &self,
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
         solution: &[Value],
         directions: &[Vec<Value>],
-        mut observe: impl FnMut(usize, &StaticMatrix, &[Value]),
-    ) -> Result<Vec<Vec<Value>>, SimulationError> {
+        mut observe: impl FnMut(usize, &StaticMatrix, Vec<Value>) -> T,
+    ) -> Result<Vec<T>, SimulationError> {
         let size = circuit.matrix_size();
         if solution.len() != size
             || solution.iter().any(|value| !value.is_finite())
@@ -1020,8 +1020,7 @@ impl Engine {
                             "operating-point tangent is not finite".to_owned(),
                         ));
                     }
-                    observe(index, probe, &tangent);
-                    Ok(tangent)
+                    Ok(observe(index, probe, tangent))
                 })
                 .collect::<Result<Vec<_>, SimulationError>>()
         });

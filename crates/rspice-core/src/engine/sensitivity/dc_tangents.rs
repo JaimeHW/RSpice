@@ -485,7 +485,7 @@ impl DcSensitivityDeck {
                 &directions,
                 |index, probe, tangent| {
                     if !differential {
-                        return;
+                        return tangent;
                     }
                     for (objective, output) in outputs.iter().enumerate() {
                         if let AcSensitivityOutput::Voltage {
@@ -496,13 +496,14 @@ impl DcSensitivityDeck {
                                 probe,
                                 branches.clone(),
                                 [*positive, *negative],
-                                tangent,
+                                &tangent,
                                 &directions[index],
                             )
                         {
                             recovered.insert((index, objective), drop);
                         }
                     }
+                    tangent
                 },
             )?
         };

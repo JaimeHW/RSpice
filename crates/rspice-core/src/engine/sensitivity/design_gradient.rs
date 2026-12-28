@@ -53,15 +53,15 @@ pub struct OperatingPointDirection {
 }
 
 #[derive(Debug, Clone)]
-enum TangentShape {
-    Exact(OperatingPointDirection),
+enum TangentShape<T> {
+    Exact(T),
     /// `J(x*)^-1 (r(p + h) - r(p))` and `J(x*)^-1 (r(p) - r(p - h))`, not
     /// divided by `h`. A side is `None` when its deck could not be
     /// assembled at `x*`; `flat` marks a side whose residual equals the
     /// nominal one bit for bit.
     Residual {
         step: Value,
-        sides: [Option<OperatingPointDirection>; 2],
+        sides: [Option<T>; 2],
         flat: [bool; 2],
     },
 }
@@ -69,7 +69,7 @@ enum TangentShape {
 /// One design parameter's operating-point tangent.
 #[derive(Debug, Clone)]
 pub struct DesignParameterTangent {
-    shape: TangentShape,
+    shape: TangentShape<OperatingPointDirection>,
 }
 
 impl DesignParameterTangent {
@@ -95,8 +95,18 @@ impl DesignParameterTangent {
         nominal: Value,
         observe: impl Fn(&OperatingPointDirection) -> Option<Value>,
     ) -> Result<Value, &'static str> {
+        self.shape.derivative(nominal, observe)
+    }
+}
+
+impl<T> TangentShape<T> {
+    fn derivative(
+        &self,
+        nominal: Value,
+        observe: impl Fn(&T) -> Option<Value>,
+    ) -> Result<Value, &'static str> {
         let unobservable = "the observable is not part of the operating point";
-        let value = match &self.shape {
+        let value = match self {
             TangentShape::Exact(direction) => observe(direction).ok_or(unobservable)?,
             TangentShape::Residual {
                 step,
@@ -140,16 +150,6 @@ pub struct DesignParameterTangents {
     pub tangents: Result<Vec<Result<DesignParameterTangent, String>>, String>,
 }
 
-/// A tangent in the solver's complete layout, before publication.
-enum SolvedTangent {
-    Exact(Vec<Value>),
-    Residual {
-        step: Value,
-        sides: [Option<Vec<Value>>; 2],
-        flat: [bool; 2],
-    },
-}
-
 /// Where a parameter's excitations sit in the batch solved together.
 enum PendingTangent {
     Exact(usize),
@@ -161,9 +161,125 @@ enum PendingTangent {
 }
 
 /// Every parameter's tangent, or why the deck gives none.
-type SolvedTangents = Result<Vec<Result<SolvedTangent, String>>, String>;
+type SolvedTangents<T> = Result<Vec<Result<TangentShape<T>, String>>, String>;
+
+/// A solved operating point and the response of one named voltage to design
+/// parameters. Each direction was read with its own Jacobian and excitation.
+#[derive(Debug)]
+pub struct DesignVoltageTangents {
+    operating_point: SimulationResult,
+    drops: crate::circuit::DcVoltageDrops,
+    nodes: Option<[usize; 2]>,
+    tangents: SolvedTangents<Value>,
+}
+
+impl DesignVoltageTangents {
+    /// The public layout for resolving and validating the two terminal names.
+    pub fn operating_point(&self) -> &SimulationResult {
+        &self.operating_point
+    }
+
+    /// Signed voltage on this pair, including differences smaller than the
+    /// spacing of the two individual node voltages.
+    pub fn voltage_difference(&self, [p, n]: [usize; 2]) -> Option<Value> {
+        let a = self.operating_point.try_voltage(p)?;
+        let b = self.operating_point.try_voltage(n)?;
+        Some(self.drops.get(p, n).unwrap_or(a - b))
+    }
+
+    /// Derivatives of the requested voltage in parameter order. A deck can
+    /// refuse the entire vector or an individual parameter can lack a slope.
+    pub fn into_derivatives(self, nodes: [usize; 2]) -> Result<Vec<Result<Value, String>>, String> {
+        let nominal = self
+            .voltage_difference(nodes)
+            .ok_or("unavailable voltage")?;
+        let tangents = self.tangents?;
+        if !tangents.is_empty() && self.nodes != Some(nodes) {
+            return Err("the requested voltage does not match the tangent terminals".into());
+        }
+        Ok(tangents
+            .into_iter()
+            .map(|row| {
+                row?.derivative(nominal, |&v| Some(v))
+                    .map_err(str::to_owned)
+            })
+            .collect())
+    }
+}
 
 impl Engine {
+    /// Solve for one differential voltage and its derivatives with respect
+    /// to the root parameters. Pass no parameters to evaluate just the bias.
+    /// The public node coordinates and raw tangent API remain independent.
+    pub fn run_dc_voltage_with_design_tangents_with_abort(
+        &self,
+        netlist: &Netlist,
+        terminals: [&str; 2],
+        parameters: &[(String, Value)],
+        abort: &dyn AbortSignal,
+    ) -> Result<DesignVoltageTangents, SimulationError> {
+        let mut nodes = None;
+        let mut tangents = Err("the voltage terminals are not available".to_owned());
+        let state = if parameters.is_empty() {
+            tangents = Ok(Vec::new());
+            self.run_dc_op_state_with_startup_and_abort(
+                netlist,
+                DcOpStartup::Automatic { use_hints: true },
+                abort,
+            )?
+        } else {
+            self.run_dc_op_with_linearization_and_abort(
+                netlist,
+                &mut |engine, circuit, matrix, point| {
+                    let [Some(p), Some(n)] = terminals.map(|name| {
+                        let name = name.trim();
+                        if netlist.ground_policy().is_ground(name) {
+                            Some(0)
+                        } else {
+                            circuit.get_node_by_name(name)
+                        }
+                    }) else {
+                        return Ok(());
+                    };
+                    let count = circuit.num_nodes();
+                    if p > count || n > count {
+                        return Ok(());
+                    }
+                    nodes = Some([p, n]);
+                    let branches = count..count + circuit.num_branches();
+                    tangents = Self::design_tangents_at(
+                        engine,
+                        self.config.resource_limits,
+                        netlist,
+                        parameters,
+                        (circuit, matrix),
+                        point,
+                        abort,
+                        |probe, rhs, tangent| {
+                            let at = |node: usize| node.checked_sub(1).map_or(0., |i| tangent[i]);
+                            crate::engine::transfer::dc_tangent_drop(
+                                probe,
+                                branches.clone(),
+                                [p, n],
+                                &tangent,
+                                rhs,
+                            )
+                            .unwrap_or_else(|| at(p) - at(n))
+                        },
+                    )?;
+                    Ok(())
+                },
+                abort,
+            )?
+        };
+        Ok(DesignVoltageTangents {
+            operating_point: state.result,
+            drops: state.drops,
+            nodes,
+            tangents,
+        })
+    }
+
     /// Solve `netlist`'s operating point once and take its tangent with
     /// respect to each design parameter (a root `.param` name and its value
     /// in this deck) without re-solving.
@@ -181,13 +297,20 @@ impl Engine {
         abort: &dyn AbortSignal,
     ) -> Result<DesignParameterTangents, SimulationError> {
         let limits = self.config.resource_limits;
-        let mut solved: SolvedTangents = Err("the operating point has no unknowns".to_owned());
+        let mut solved = Err("the operating point has no unknowns".to_owned());
         let operating_point = self
             .run_dc_op_with_linearization_and_abort(
                 netlist,
                 &mut |engine, circuit, matrix, point| {
                     solved = Self::design_tangents_at(
-                        engine, limits, netlist, parameters, circuit, matrix, point, abort,
+                        engine,
+                        limits,
+                        netlist,
+                        parameters,
+                        (circuit, matrix),
+                        point,
+                        abort,
+                        |_, _, tangent| tangent,
                     )?;
                     Ok(())
                 },
@@ -217,8 +340,8 @@ impl Engine {
                 .into_iter()
                 .map(|tangent| {
                     let shape = match tangent? {
-                        SolvedTangent::Exact(tangent) => TangentShape::Exact(publish(tangent)?),
-                        SolvedTangent::Residual {
+                        TangentShape::Exact(tangent) => TangentShape::Exact(publish(tangent)?),
+                        TangentShape::Residual {
                             step,
                             sides: [forward, backward],
                             flat,
@@ -239,18 +362,18 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn design_tangents_at(
+    fn design_tangents_at<T>(
         engine: &Engine,
         limits: crate::resource::ResourceLimits,
         netlist: &Netlist,
         parameters: &[(String, Value)],
-        circuit: &mut CircuitData,
-        matrix: &mut crate::solver::StaticMatrix,
+        (circuit, matrix): (&mut CircuitData, &mut crate::solver::StaticMatrix),
         point: super::super::dc::DcObservation<'_>,
         abort: &dyn AbortSignal,
-    ) -> Result<SolvedTangents, SimulationError> {
+        observe: impl Fn(&crate::solver::StaticMatrix, &[Value], Vec<Value>) -> T,
+    ) -> Result<SolvedTangents<T>, SimulationError> {
         let solution = point.solution;
-        let refuse_all = |reason: &str| -> Result<SolvedTangents, SimulationError> {
+        let refuse_all = |reason: &str| -> Result<SolvedTangents<T>, SimulationError> {
             Ok(Err(reason.to_owned()))
         };
         // A deck without its source cannot replay a parameter: moving one
@@ -346,7 +469,13 @@ impl Engine {
         }
 
         let mut tangents = engine
-            .dc_operating_point_tangents(circuit, matrix, solution, &excitations, |_, _, _| {})?
+            .dc_operating_point_tangents(
+                circuit,
+                matrix,
+                solution,
+                &excitations,
+                |i, probe, tangent| observe(probe, &excitations[i], tangent),
+            )?
             .into_iter()
             .map(Some)
             .collect::<Vec<_>>();
@@ -359,8 +488,8 @@ impl Engine {
             .into_iter()
             .map(|pending| {
                 pending.map(|pending| match pending {
-                    PendingTangent::Exact(index) => SolvedTangent::Exact(take(index)),
-                    PendingTangent::Residual { step, sides, flat } => SolvedTangent::Residual {
+                    PendingTangent::Exact(index) => TangentShape::Exact(take(index)),
+                    PendingTangent::Residual { step, sides, flat } => TangentShape::Residual {
                         step,
                         sides: sides.map(|side| side.map(&mut take)),
                         flat,

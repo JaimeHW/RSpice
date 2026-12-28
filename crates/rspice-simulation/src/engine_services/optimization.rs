@@ -178,16 +178,23 @@ fn evaluate_optimization_objective(
     ensure_not_aborted(abort)?;
     let engine = Engine::new(context.engine_config(netlist));
     count_operating_point();
-    let dc = engine
-        .run_dc_op_with_abort(netlist, abort)
-        .map_err(|error| {
-            ServiceRunError::from_core("it could not solve the DC operating point", error)
-        })?;
-
+    let failure =
+        |error| ServiceRunError::from_core("it could not solve the DC operating point", error);
     if let Some(expression) = &config.objective_expression {
+        let dc = engine
+            .run_dc_op_with_abort(netlist, abort)
+            .map_err(failure)?;
         return objective::evaluate_with_context(expression, netlist, &dc, context);
     }
-    voltage_objective(netlist, config, &dc, abort).map(|(objective, _)| objective)
+    let point = engine
+        .run_dc_voltage_with_design_tangents_with_abort(
+            netlist,
+            [&config.objective_node, &config.objective_ref],
+            &[],
+            abort,
+        )
+        .map_err(failure)?;
+    voltage_objective(netlist, config, &point, abort).map(|(objective, _)| objective)
 }
 
 /// Each configured variable's objective derivative or the reason it has
@@ -215,29 +222,17 @@ fn evaluate_voltage_objective_with_derivatives(
         .collect::<Vec<_>>();
     count_operating_point();
     let solved = engine
-        .run_dc_op_with_design_tangents_with_abort(netlist, &parameters, abort)
+        .run_dc_voltage_with_design_tangents_with_abort(
+            netlist,
+            [&config.objective_node, &config.objective_ref],
+            &parameters,
+            abort,
+        )
         .map_err(|error| {
             ServiceRunError::from_core("it could not solve the DC operating point", error)
         })?;
-    let (objective, [node, reference]) =
-        voltage_objective(netlist, config, &solved.operating_point, abort)?;
-    let derivatives = solved.tangents.map(|tangents| {
-        tangents
-            .iter()
-            .map(|tangent| {
-                let tangent = tangent.as_ref().map_err(Clone::clone)?;
-                tangent
-                    .derivative(objective, |direction| {
-                        Some(
-                            direction.node_voltages.get(node)?
-                                - direction.node_voltages.get(reference)?,
-                        )
-                    })
-                    .map_err(str::to_owned)
-            })
-            .collect()
-    });
-    Ok((objective, derivatives))
+    let (objective, nodes) = voltage_objective(netlist, config, &solved, abort)?;
+    Ok((objective, solved.into_derivatives(nodes)))
 }
 
 /// The V(node, ref) objective of a solved operating point and the two node
@@ -245,9 +240,10 @@ fn evaluate_voltage_objective_with_derivatives(
 fn voltage_objective(
     netlist: &rspice_core::Netlist,
     config: &OptimizationRunConfig,
-    dc: &rspice_core::SimulationResult,
+    point: &rspice_core::engine::DesignVoltageTangents,
     abort: &dyn AbortSignal,
 ) -> ServiceRunResult<(Value, [usize; 2])> {
+    let dc = point.operating_point();
     let node_idx =
         resolve_node_index_case_insensitive(&dc.node_names, &config.objective_node, abort)?
             .ok_or_else(|| {
@@ -285,14 +281,16 @@ fn voltage_objective(
             }
         }
     };
-    let node_v = dc
-        .try_voltage(node_idx)
-        .ok_or_else(|| event_only(node_idx, "node"))?;
-    let ref_v = dc
-        .try_voltage(ref_idx)
-        .ok_or_else(|| event_only(ref_idx, "reference"))?;
+    let objective = point
+        .voltage_difference([node_idx, ref_idx])
+        .ok_or_else(|| {
+            if dc.try_voltage(node_idx).is_none() {
+                event_only(node_idx, "node")
+            } else {
+                event_only(ref_idx, "reference")
+            }
+        })?;
     ensure_not_aborted(abort)?;
-    let objective = node_v - ref_v;
     if !objective.is_finite() {
         return Err(ServiceRunError::Failure(format!(
             "Optimization objective V({},{}) is non-finite",
@@ -781,6 +779,30 @@ Q1 c b e QN
 
     /// Relative agreement each derivative needs with its reference.
     const TOLERANCE: f64 = 1e-7;
+
+    #[test]
+    fn differential_voltage_and_its_gradient_survive_a_large_common_bias() {
+        let context = ctx(&NoAbort);
+        let mut config = voltage_config("D", &[("a", 1.)]);
+        config.objective_ref = "C".into();
+        let point = HashMap::from([("a".to_owned(), 1.)]);
+        for (source, expected) in [("V1 c d {a}", -1.), ("B1 c d V={a*a}", -2.)] {
+            let deck = context.parse(&format!(
+                "Floating objective\n.param a=1\n{source}\nV2 d 0 {{1e18*a}}\nR1 c d 1\n.op\n.end\n",
+            )).unwrap();
+            let scalar = evaluate_optimization_objective(&deck, &config, context).unwrap();
+            let (objective, derivatives) =
+                evaluate_voltage_objective_with_derivatives(&deck, &config, context, &point)
+                    .unwrap();
+            assert_eq!(scalar, -1.);
+            assert_eq!(objective, scalar);
+            let derivative = derivatives.unwrap().remove(0).unwrap();
+            assert!(
+                (derivative - expected).abs() < 1e-8,
+                "{source}: {derivative}"
+            );
+        }
+    }
 
     #[test]
     fn exact_objective_derivatives_match_central_differences_of_resolved_operating_points() {

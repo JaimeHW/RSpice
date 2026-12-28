@@ -119,7 +119,7 @@ mod progress;
 mod sensitivity;
 pub use sensitivity::{
     DcSweepSensitivityPoint, DesignParameterTangent, DesignParameterTangents, DesignTangentMethod,
-    OperatingPointDirection, SensitivityCardResult,
+    DesignVoltageTangents, OperatingPointDirection, SensitivityCardResult,
 };
 mod small_signal_bias;
 mod small_signal_state;
