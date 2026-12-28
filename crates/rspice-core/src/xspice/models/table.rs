@@ -79,6 +79,14 @@ impl TableAxis {
             .map(|window| 1.0 / (window[1] - window[0]))
             .collect();
 
+        let scaled_span = |left: Value, right: Value, scale: Value| {
+            let span = right - left;
+            if span.is_finite() {
+                scale * span
+            } else {
+                scale * right - scale * left
+            }
+        };
         let last_index = values.len() - 1;
         let local_diffs = (0..values.len())
             .map(|index| {
@@ -87,14 +95,17 @@ impl TableAxis {
                 } else if index >= last_index {
                     values[last_index] - values[last_index - 1]
                 } else {
-                    0.5 * (values[index + 1] - values[index - 1])
+                    scaled_span(values[index - 1], values[index + 1], 0.5)
                 }
             })
             .collect();
 
-        let lower_ramp = BOUNDARY_DERIVATIVE_RAMP_FRACTION * (values[1] - values[0]);
-        let upper_ramp =
-            BOUNDARY_DERIVATIVE_RAMP_FRACTION * (values[last_index] - values[last_index - 1]);
+        let lower_ramp = scaled_span(values[0], values[1], BOUNDARY_DERIVATIVE_RAMP_FRACTION);
+        let upper_ramp = scaled_span(
+            values[last_index - 1],
+            values[last_index],
+            BOUNDARY_DERIVATIVE_RAMP_FRACTION,
+        );
 
         Self {
             values,
@@ -1285,18 +1296,21 @@ fn axis_eval(axis: &TableAxis, input: Value) -> AxisEval {
     let first = values[0];
     let last = values[last_index];
 
+    let taper = |input: Value, endpoint: Value, width: Value| {
+        if width == 0.0 {
+            return 0.0;
+        }
+        let start = endpoint - width;
+        if start.is_finite() {
+            ((input - start) / width).clamp(0.0, 1.0)
+        } else {
+            (1.0 - (endpoint - input) / width).clamp(0.0, 1.0)
+        }
+    };
     let derivative_scale = if input < first {
-        if axis.lower_ramp > 0.0 && input >= first - axis.lower_ramp {
-            ((input - (first - axis.lower_ramp)) / axis.lower_ramp).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+        taper(input, first, axis.lower_ramp)
     } else if input > last {
-        if axis.upper_ramp > 0.0 && input <= last + axis.upper_ramp {
-            ((last + axis.upper_ramp - input) / axis.upper_ramp).clamp(0.0, 1.0)
-        } else {
-            0.0
-        }
+        taper(-input, -last, axis.upper_ramp)
     } else {
         1.0
     };
@@ -1610,6 +1624,58 @@ fn table3d_eno_derivatives_with_scratch(
 }
 
 impl AxisEval {
+    // Expand the linear basis into the indexed sample and two signed
+    // differences. Even the offset itself can overflow for finite inputs.
+    #[cold]
+    fn linear_terms(self, axis: &TableAxis, input: Value) -> [(usize, Value); 5] {
+        let anchor = axis.values[self.eno_index];
+        let input = input.clamp(axis.values[self.lower], axis.values[self.upper]);
+        [
+            (self.eno_index, 1.0),
+            (self.lower, -input),
+            (self.lower, anchor),
+            (self.upper, input),
+            (self.upper, -anchor),
+        ]
+    }
+
+    #[cold]
+    fn linear_partial(
+        self,
+        axis: &TableAxis,
+        u: &[(usize, Value)],
+        v: &[(usize, Value)],
+        sample: &dyn Fn(usize, usize, usize) -> Value,
+    ) -> Value {
+        use rspice_veriloga_runtime::arithmetic::ScaledValue;
+
+        if self.derivative_scale == 0.0 {
+            return 0.0;
+        }
+        let first = self.eno_index.saturating_sub(1);
+        let last = (self.eno_index + 1).min(axis.len() - 1);
+        let scale = if last - first == 2 { 0.5 } else { 1.0 };
+        let terms = u.iter().flat_map(|&(j, a)| {
+            v.iter().flat_map(move |&(k, b)| {
+                [
+                    [sample(self.upper, j, k), a, b],
+                    [-sample(self.lower, j, k), a, b],
+                ]
+            })
+        });
+        let span = [
+            [axis.values[last], scale, 1.0],
+            [-axis.values[first], scale, 1.0],
+        ];
+        ScaledValue::sum_triple_products_ratio(
+            terms.map(|term| term.map(ScaledValue::new)),
+            span.into_iter().map(|term| term.map(ScaledValue::new)),
+        )
+        .map_or(Value::NAN, |slope| {
+            slope.multiply_binary64(self.derivative_scale)
+        })
+    }
+
     // The precomputed weight may lose a small distance from either knot.
     // An exact knot has a zero ENO offset and needs no recovery.
     fn extreme_weight(self) -> bool {
@@ -1672,8 +1738,28 @@ fn evaluate_table2d_data_with_scratch(
         value = iy(ix(v00, v10), ix(v01, v11));
     }
     let derivatives = table2d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, scratch)?;
-    let dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
-    let dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
+    let mut dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
+    let mut dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
+    if order == 2
+        && !(dx.is_finite()
+            && dy.is_finite()
+            && x_axis.local_diff.is_finite()
+            && y_axis.local_diff.is_finite())
+    {
+        let unit = [(0, 1.0)];
+        dx = x_axis.linear_partial(
+            &table.x,
+            &y_axis.linear_terms(&table.y, y),
+            &unit,
+            &|i, j, _| table2d_value(table, i, j),
+        );
+        dy = y_axis.linear_partial(
+            &table.y,
+            &x_axis.linear_terms(&table.x, x),
+            &unit,
+            &|j, i, _| table2d_value(table, i, j),
+        );
+    }
 
     Ok(TableEval2D { value, dx, dy })
 }
@@ -1743,13 +1829,25 @@ fn evaluate_table3d_data_with_scratch(
     }
     let derivatives =
         table3d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, z_axis, scratch)?;
-
-    Ok(TableEval3D {
-        value,
-        dx: derivatives.dx / x_axis.local_diff * x_axis.derivative_scale,
-        dy: derivatives.dy / y_axis.local_diff * y_axis.derivative_scale,
-        dz: derivatives.dz / z_axis.local_diff * z_axis.derivative_scale,
-    })
+    let mut dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
+    let mut dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
+    let mut dz = derivatives.dz / z_axis.local_diff * z_axis.derivative_scale;
+    if order == 2
+        && !(dx.is_finite()
+            && dy.is_finite()
+            && dz.is_finite()
+            && x_axis.local_diff.is_finite()
+            && y_axis.local_diff.is_finite()
+            && z_axis.local_diff.is_finite())
+    {
+        let xt = x_axis.linear_terms(&table.x, x);
+        let yt = y_axis.linear_terms(&table.y, y);
+        let zt = z_axis.linear_terms(&table.z, z);
+        dx = x_axis.linear_partial(&table.x, &yt, &zt, &|i, j, k| table3d_value(table, i, j, k));
+        dy = y_axis.linear_partial(&table.y, &xt, &zt, &|j, i, k| table3d_value(table, i, j, k));
+        dz = z_axis.linear_partial(&table.z, &xt, &yt, &|k, i, j| table3d_value(table, i, j, k));
+    }
+    Ok(TableEval3D { value, dx, dy, dz })
 }
 
 fn table_file_param(ctx: &CmContext, kind: TableKind) -> &str {
@@ -2395,6 +2493,45 @@ mod tests {
         assert_eq!(table_order(&ctx).unwrap(), 2);
         ctx.set_param("order", 3.0);
         assert_eq!(table_order(&ctx).unwrap(), 3);
+    }
+
+    #[test]
+    fn linear_eno_partials_retain_finite_ratios_when_differences_overflow() {
+        let unit = TableAxis::new(vec![0.0, 1.0]);
+        let wide = TableAxis::new(vec![-1e308, 1e308]);
+        for input in [-1.125e308, 1.125e308] {
+            assert!((axis_eval(&wide, input).derivative_scale - 0.5).abs() < 1e-14);
+        }
+        for (axis, input, slope) in [
+            (vec![0.0, 2.0], 1.0, 1e308),
+            (vec![0.0, 1.0], -0.0625, 1e308),
+            (vec![-1e308, 1e308], 0.0, 1.0),
+            (vec![-1e308, 1e308], 9e307, 1.0),
+        ] {
+            let x = TableAxis::new(axis);
+            let table = Table2DData {
+                x: x.clone(),
+                y: unit.clone(),
+                values: vec![-1e308, 1e308, -1e308, 1e308],
+            };
+            let eval = evaluate_table2d_data(&table, 2, input, 0.5).unwrap();
+            assert_eq!([eval.dx, eval.dy], [slope, 0.0]);
+            let transposed = Table2DData {
+                x: unit.clone(),
+                y: x.clone(),
+                values: vec![-1e308, -1e308, 1e308, 1e308],
+            };
+            let eval = evaluate_table2d_data(&transposed, 2, 0.5, input).unwrap();
+            assert_eq!([eval.dx, eval.dy], [0.0, slope]);
+            let table = Table3DData {
+                x: unit.clone(),
+                y: unit.clone(),
+                z: x,
+                values: vec![-1e308, -1e308, -1e308, -1e308, 1e308, 1e308, 1e308, 1e308],
+            };
+            let eval = evaluate_table3d_data(&table, 2, 0.5, 0.75, input).unwrap();
+            assert_eq!([eval.dx, eval.dy, eval.dz], [0.0, 0.0, slope]);
+        }
     }
 
     #[test]
