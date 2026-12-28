@@ -1650,12 +1650,15 @@ thread_local! {
 pub fn start_browser_project_import(
     transaction: crate::product::TransactionId,
     context: crate::workbench::lifecycle::project_lifecycle::BrowserOperationContext,
+    as_copy: bool,
 ) -> Result<(), String> {
     let import_token = crate::workbench::browser::file_import::try_begin_text_import(
         crate::workbench::browser::file_import::BrowserTextImportKind::Project,
     )?;
 
-    if crate::workbench::lifecycle::project_lifecycle::browser_open_file_picker_supported() {
+    if !as_copy
+        && crate::workbench::lifecycle::project_lifecycle::browser_open_file_picker_supported()
+    {
         let canonical_context = context.clone();
         let started =
             crate::workbench::lifecycle::project_lifecycle::start_browser_open(move |result| {

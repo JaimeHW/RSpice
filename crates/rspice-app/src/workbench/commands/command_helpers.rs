@@ -298,6 +298,8 @@ pub(in crate::workbench) fn run_project_file_action(
         match action {
             ProjectFileAction::NewProject => FileMenuAction::NewProject,
             ProjectFileAction::OpenProject => FileMenuAction::OpenProject,
+            #[cfg(target_arch = "wasm32")]
+            ProjectFileAction::OpenProjectCopy => FileMenuAction::OpenProjectCopy,
             ProjectFileAction::OpenSchematic => FileMenuAction::Open,
             ProjectFileAction::Save => FileMenuAction::Save,
             ProjectFileAction::SaveAs => FileMenuAction::SaveProjectAs,

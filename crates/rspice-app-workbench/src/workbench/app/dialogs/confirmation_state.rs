@@ -15,6 +15,8 @@ pub enum ConfirmationAction {
     ProjectNew,
     /// Open another project (discard current workspace)
     ProjectOpen,
+    #[cfg(target_arch = "wasm32")]
+    ProjectOpenCopy,
     /// Close the current project while leaving RSpice running, landing where
     /// the close was asked to.
     CloseProject(ProjectCloseDestination),
@@ -53,6 +55,8 @@ impl ConfirmationAction {
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent => named(),
+            #[cfg(target_arch = "wasm32")]
+            ConfirmationAction::ProjectOpenCopy => named(),
             #[cfg(not(target_arch = "wasm32"))]
             ConfirmationAction::OpenRecovered => named(),
             ConfirmationAction::Exit => "Save changes before exiting?".to_owned(),
@@ -78,6 +82,8 @@ impl ConfirmationAction {
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent
             | ConfirmationAction::Exit => "Save",
+            #[cfg(target_arch = "wasm32")]
+            ConfirmationAction::ProjectOpenCopy => "Save",
             #[cfg(not(target_arch = "wasm32"))]
             ConfirmationAction::OpenRecovered => "Save",
         }
@@ -101,6 +107,10 @@ impl ConfirmationAction {
             | ConfirmationAction::CloseProject(_)
             | ConfirmationAction::FileOpen
             | ConfirmationAction::OpenRecent => "Your changes will be lost if you don't save them.",
+            #[cfg(target_arch = "wasm32")]
+            ConfirmationAction::ProjectOpenCopy => {
+                "Your changes will be lost if you don't save them."
+            }
             #[cfg(not(target_arch = "wasm32"))]
             ConfirmationAction::OpenRecovered => {
                 "Your changes will be lost if you don't save them."

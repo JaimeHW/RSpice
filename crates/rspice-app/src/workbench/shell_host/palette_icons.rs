@@ -83,6 +83,8 @@ pub(super) fn feature_palette_icon(key: CommandKey) -> Option<Icon> {
             ProjectCommand::OpenProject
             | ProjectCommand::ProjectLauncher
             | ProjectCommand::OpenSchematic => Some(Icon::Folder),
+            #[cfg(target_arch = "wasm32")]
+            ProjectCommand::OpenProjectCopy => Some(Icon::Folder),
             ProjectCommand::NewProject
             | ProjectCommand::Save
             | ProjectCommand::SaveAs

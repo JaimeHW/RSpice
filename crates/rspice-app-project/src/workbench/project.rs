@@ -627,6 +627,8 @@ impl CommandSet for ProjectCommand {
                     Err(reason) => (false, reason),
                 }
             }
+            #[cfg(target_arch = "wasm32")]
+            Self::OpenProjectCopy => (true, ""),
             Self::ProjectLauncher
             | Self::OpenProject
             | Self::NewProject
@@ -649,6 +651,8 @@ impl CommandSet for ProjectCommand {
 
             Self::NewProject => cx.wb.outbox.push(ProjectFileAction::NewProject),
             Self::OpenProject => cx.wb.outbox.push(ProjectFileAction::OpenProject),
+            #[cfg(target_arch = "wasm32")]
+            Self::OpenProjectCopy => cx.wb.outbox.push(ProjectFileAction::OpenProjectCopy),
             // File Save always persists the project, including incomplete or
             // unvalidated owned netlist work. Publishing a standalone source
             // file is an explicit Netlist-toolbar operation and must never

@@ -120,12 +120,14 @@ fn render_save_confirmation_dialog(app: &mut impl ConfirmationHost, ctx: &Contex
             if only_refused_text {
                 "What you typed in one field cannot be saved, and will be lost."
             } else if never_saved
-                && matches!(
-                    action,
+                && match action {
                     ConfirmationAction::ProjectNew
-                        | ConfirmationAction::ProjectOpen
-                        | ConfirmationAction::CloseProject(_)
-                )
+                    | ConfirmationAction::ProjectOpen
+                    | ConfirmationAction::CloseProject(_) => true,
+                    #[cfg(target_arch = "wasm32")]
+                    ConfirmationAction::ProjectOpenCopy => true,
+                    _ => false,
+                }
             {
                 NEVER_SAVED
             } else {

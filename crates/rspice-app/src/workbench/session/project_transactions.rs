@@ -913,6 +913,12 @@ impl AppState {
     /// project. Returns whether the picker opened.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn open_project(&mut self) -> bool {
+        self.open_browser_file(false)
+    }
+
+    /// Opening as a copy must never retain a handle to the original file.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn open_browser_file(&mut self, as_copy: bool) -> bool {
         let transaction =
             match rspice_app_services::workbench::lifecycle::project_lifecycle::begin_project_replacement(self) {
                 Ok(transaction) => transaction,
@@ -926,7 +932,7 @@ impl AppState {
                 &self.model,
                 &self.platform,
             );
-        match project_workflow::start_browser_project_import(transaction, context) {
+        match project_workflow::start_browser_project_import(transaction, context, as_copy) {
             Ok(()) => {
                 self.prompt("Choose an RSpice project file to open.");
                 true

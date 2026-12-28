@@ -147,6 +147,8 @@ const FILE_MENU: &[MenuEntry] = &[
         &[project(ProjectCommand::OpenSchematic).access('M')],
     ),
     project(ProjectCommand::OpenProject).access('O'),
+    #[cfg(target_arch = "wasm32")]
+    project(ProjectCommand::OpenProjectCopy),
     code(SourceCommand::OpenNetlist).access('K'),
     MenuEntry::submenu("Open recent", OPEN_RECENT_MENU).access('R'),
     Separator,

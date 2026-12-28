@@ -32,6 +32,8 @@ use crate::workbench::project::workspace_state::{LibraryDeletionTarget, ProjectP
 pub enum ProjectCommand {
     ProjectLauncher,
     OpenProject,
+    #[cfg(target_arch = "wasm32")]
+    OpenProjectCopy,
     NewProject,
     Save,
     /// Save the project at another file and carry on there: the same
@@ -175,9 +177,11 @@ const NEW_CELL: &[ShortcutBinding] = &[primary(
 
 impl ProjectCommand {
     /// Every command of the feature.
-    pub const ALL: [Self; 35] = [
+    pub const ALL: [Self; 35 + cfg!(target_arch = "wasm32") as usize] = [
         Self::ProjectLauncher,
         Self::OpenProject,
+        #[cfg(target_arch = "wasm32")]
+        Self::OpenProjectCopy,
         Self::NewProject,
         Self::Save,
         Self::SaveAs,
@@ -219,6 +223,8 @@ impl ProjectCommand {
             Self::ProjectLauncher => ids::PROJECT_LAUNCHER,
 
             Self::OpenProject => CommandKey::new("open-project"),
+            #[cfg(target_arch = "wasm32")]
+            Self::OpenProjectCopy => CommandKey::new("open-project-copy"),
             Self::NewProject => ids::NEW_PROJECT,
             Self::Save => ids::SAVE,
             Self::SaveAs => CommandKey::new("save-project-as"),
@@ -306,6 +312,8 @@ impl ProjectCommand {
             ),
 
             Self::OpenProject => ("Open project…", "File", replaces, global, OPEN_PROJECT),
+            #[cfg(target_arch = "wasm32")]
+            Self::OpenProjectCopy => ("Open project as a copy…", "File", replaces, global, NONE),
             Self::NewProject => ("New project…", "File", replaces, global, NEW_PROJECT),
             Self::Save => (
                 "Save",

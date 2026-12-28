@@ -12,6 +12,8 @@ use rspice_app_workbench::workbench::framework::feature::ModelsPort;
 pub(crate) enum FileMenuAction {
     NewProject,
     OpenProject,
+    #[cfg(target_arch = "wasm32")]
+    OpenProjectCopy,
     SaveProjectAs,
     SaveProjectCopy,
     PackProjectWithResults,
@@ -56,6 +58,15 @@ pub(crate) fn dispatch_file_menu_action(
                 return;
             }
             state.open_project();
+        }
+        #[cfg(target_arch = "wasm32")]
+        FileMenuAction::OpenProjectCopy => {
+            if !require_project_save_confirmation_if_dirty(
+                state,
+                ConfirmationAction::ProjectOpenCopy,
+            ) {
+                state.open_browser_file(true);
+            }
         }
         FileMenuAction::SaveProjectAs => {
             state.save_project_as();

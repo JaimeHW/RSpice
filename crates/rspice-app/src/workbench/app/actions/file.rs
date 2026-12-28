@@ -291,6 +291,10 @@ impl RSpiceApp {
                     &mut self.state,
                 ),
             },
+            #[cfg(target_arch = "wasm32")]
+            ConfirmationAction::ProjectOpenCopy => {
+                self.state.open_browser_file(true);
+            }
             ConfirmationAction::ProjectOpen => {
                 let opened = open_project(&mut self.state);
                 #[cfg(target_arch = "wasm32")]

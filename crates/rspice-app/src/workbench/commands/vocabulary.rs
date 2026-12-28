@@ -321,6 +321,8 @@ impl ShellCommand {
 static COMMAND_ORDER: &[CommandKey] = &[
     ProjectCommand::ProjectLauncher.key(),
     ProjectCommand::OpenProject.key(),
+    #[cfg(target_arch = "wasm32")]
+    ProjectCommand::OpenProjectCopy.key(),
     ProjectCommand::NewProject.key(),
     ProjectCommand::Save.key(),
     ProjectCommand::SaveAs.key(),

@@ -660,6 +660,8 @@ impl Request for CloseForLiveMirror {
 pub enum ProjectFileAction {
     NewProject,
     OpenProject,
+    #[cfg(target_arch = "wasm32")]
+    OpenProjectCopy,
     OpenSchematic,
     Save,
     SaveAs,
