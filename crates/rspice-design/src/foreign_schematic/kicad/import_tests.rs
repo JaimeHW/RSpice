@@ -7,13 +7,14 @@ use rspice_design_model::Point;
 
 use crate::connectivity::extract;
 use crate::foreign_schematic::{
-    ForeignImport, ForeignLibrary, ForeignModelFile, ForeignSymbolSource, import_foreign_schematic,
-    parse_kicad_sch,
+    ForeignFlagKind, ForeignImport, ForeignLabelShape, ForeignLibrary, ForeignModelFile,
+    ForeignSymbolSource, import_foreign_schematic, parse_kicad_sch,
 };
 use crate::resolved_symbol::ResolvedCellSymbol;
 use crate::schematic::component_type::ComponentType;
 use crate::schematic::label_layout::TextEdge;
 use crate::schematic::label_position::LabelPosition;
+use crate::schematic::net_label::NetLabelSide;
 use crate::schematic::rotation::Rotation;
 
 /// KiCad schematics embed their symbols; nothing is looked up.
@@ -1511,4 +1512,42 @@ fn the_name_of_a_turned_unit_reads_as_kicad_letters_it() {
         .find(|(text, ..)| text.ends_with('B') && *text != "B");
     let (_, at, _, upward) = name.expect("the unit is named");
     assert_eq!((*at, *upward), (Point::new(200, -20), false));
+}
+
+/// A label that the import makes global for a part on another sheet gets an
+/// outline, which stands off the wire: beyond its end, or over its middle.
+#[test]
+fn a_local_label_made_global_stands_clear_of_its_wire() {
+    let named = |name: &str, x: f64, y: f64| {
+        format!(
+            r#"(label "{name}" (at {x} {y} 0) (effects (font (size 1.27 1.27)) (justify left bottom)))"#
+        )
+    };
+    let text = schematic(&[
+        wire((50.8, 50.8), (76.2, 50.8)),
+        named("left", 50.8, 50.8),
+        named("over", 63.5, 50.8),
+        named("right", 76.2, 50.8),
+        wire((101.6, 50.8), (101.6, 76.2)),
+        named("beside", 101.6, 63.5),
+    ]);
+    let mut drawing = parse_kicad_sch(&text).expect("the schematic reads");
+    for flag in &mut drawing.flags {
+        flag.kind = ForeignFlagKind::Global {
+            shape: ForeignLabelShape::Passive,
+        };
+    }
+    let imported = import_foreign_schematic(&drawing, "imported", &Embedded);
+    let labels = imported.document.net_labels.iter();
+    assert_eq!(
+        labels
+            .map(|label| (label.name.as_str(), label.side))
+            .collect::<Vec<_>>(),
+        [
+            ("left", NetLabelSide::Left),
+            ("over", NetLabelSide::RisingAbove),
+            ("right", NetLabelSide::Right),
+            ("beside", NetLabelSide::Right),
+        ]
+    );
 }

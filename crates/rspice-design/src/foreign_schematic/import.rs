@@ -2635,7 +2635,9 @@ impl<'a> Builder<'a> {
                 }
                 // A KiCad global label joins its name on every sheet and in
                 // every cell, as a rail does, inside KiCad's outline, running
-                // the way its turn says.
+                // the way its turn says. A local label the import makes global
+                // stands over its wire in the drawing, where an outline would
+                // cover the wire: it runs off on a free side instead.
                 if kicad && let ForeignFlagKind::Global { shape } = flag.kind {
                     label.kind = NetLabelKind::supply(SupplyGlyph::default());
                     label.drawing = NetLabelDrawing::Outlined {
@@ -2650,7 +2652,8 @@ impl<'a> Builder<'a> {
                             ForeignLabelShape::Passive => LabelOutline::Passive,
                         },
                     };
-                    label.side = match flag.facing.map(|run| (run.x.signum(), run.y.signum())) {
+                    let run = flag.facing.or_else(|| self.free_side(at));
+                    label.side = match run.map(|run| (run.x.signum(), run.y.signum())) {
                         Some((-1, _)) => NetLabelSide::Left,
                         Some((0, -1)) => NetLabelSide::RisingAbove,
                         Some((0, 1)) => NetLabelSide::RisingBelow,
@@ -2759,6 +2762,16 @@ impl<'a> Builder<'a> {
         sides
             .all(|side| side == first)
             .then(|| ForeignPoint::new(-first.x, -first.y))
+    }
+
+    /// The first side of `at`, of right, left, up and down, that no wire and
+    /// no pin lead reaches it from.
+    fn free_side(&self, at: Point) -> Option<ForeignPoint> {
+        let reaches = self.reaches(at);
+        [(1, 0), (-1, 0), (0, -1), (0, 1)]
+            .map(|(x, y)| ForeignPoint::new(x, y))
+            .into_iter()
+            .find(|side| !reaches.contains(side))
     }
 
     /// The sides wires and pin leads reach `at` from, each a unit step
