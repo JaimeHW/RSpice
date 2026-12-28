@@ -122,7 +122,8 @@ pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse, list_row_heig
 pub use measurement_table::measurement_table;
 pub use menu::{
     MenuPopup, MenuRowReason, context_menu_popup, menu_popup, menu_popup_at, menu_scroll_area,
-    menu_separator, menu_style, raise_context_menu, row_menu_popup, say_menu_row_reason,
+    menu_separator, menu_style, menu_was_open, raise_context_menu, row_menu_popup,
+    say_menu_row_reason,
 };
 pub use menu_button::menu_button;
 pub use menu_row::{MenuMark, MenuRow, figure_end, menu_radio_rows};

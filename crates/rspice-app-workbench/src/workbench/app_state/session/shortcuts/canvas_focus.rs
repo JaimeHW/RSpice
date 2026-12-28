@@ -174,6 +174,7 @@ pub fn escape_owner_was_let_go(ctx: &egui::Context) -> bool {
 pub fn escape_is_in_use(ctx: &egui::Context, open_field: &OpenField) -> bool {
     ctx.input(|input| input.key_pressed(egui::Key::Escape))
         && (egui::Popup::is_any_open(ctx)
+            || rspice_ui_kit::widgets::menu_was_open(ctx)
             || open_field.takes_escape()
             || escape_owner_was_let_go(ctx))
 }

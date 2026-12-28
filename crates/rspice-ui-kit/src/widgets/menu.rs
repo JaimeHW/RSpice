@@ -121,6 +121,16 @@ impl<'a> MenuPopup<'a> {
     }
 }
 
+/// Whether a menu or a list was open in the last pass, however it is kept
+/// open. egui's own answer, [`Popup::is_any_open`], is of the popups whose
+/// state it keeps, and leaves out one its page opens and closes.
+pub fn menu_was_open(ctx: &Context) -> bool {
+    ctx.viewport(|viewport| {
+        let mut layers = viewport.prev_pass.layers.values();
+        layers.any(|layer| !layer.open_popups.is_empty())
+    })
+}
+
 /// The menu a press on `response` opens below it, and closes again.
 pub fn menu_popup<'a>(response: &Response) -> MenuPopup<'a> {
     MenuPopup::new(Popup::menu(response).style(menu_style))

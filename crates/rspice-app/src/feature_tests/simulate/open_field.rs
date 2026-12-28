@@ -307,6 +307,53 @@ fn a_safe_operating_area_threshold_is_taken_as_it_is_left() {
     assert_eq!(thresholds(&replay.app), ("61".to_owned(), "115".to_owned()));
 }
 
+/// A list open from a cell closes on Escape, with what was ticked in it kept.
+#[test]
+fn escape_closes_the_list_of_an_outputs_analyses() {
+    use rspice_app_state::state::{SavedOutput, SavedOutputCompatibility};
+
+    let mut replay = analyses_page();
+    let model = &mut replay.app.state.model;
+    let plan = model.sim_setup.stable_analysis_plan().expect("a test").id();
+    let output = SavedOutput::new(
+        "vout",
+        "V(out)",
+        SavedOutputCompatibility::AllCompatibleAnalyses,
+    )
+    .expect("a valid output");
+    model
+        .workspace
+        .content
+        .add_saved_output(plan, output)
+        .expect("the test takes it");
+    replay.app.state.simulate.simulation_page = SimulationPage::Outputs;
+    replay.frames(Vec::new());
+    let ticks = |replay: &mut Replay| {
+        let shown = replay.frames(Vec::new());
+        shown
+            .into_iter()
+            .filter(|control| control.role == Role::MenuItemCheckBox)
+            .collect::<Vec<_>>()
+    };
+    let cell = replay
+        .frames(Vec::new())
+        .into_iter()
+        .find(|control| control.label.contains("Edit Analyses"))
+        .expect("the row's Analyses cell");
+    replay.press_at(cell.center);
+    let listed = ticks(&mut replay);
+    let analysis = listed.last().expect("the list is open").clone();
+    replay.press_at(analysis.center);
+    assert!(!ticks(&mut replay).is_empty(), "a tick keeps the list open");
+    replay.key(Key::Escape, Modifiers::NONE);
+    assert!(ticks(&mut replay).is_empty(), "Escape closes it");
+    let payload = replay.app.state.model.workspace.content.plan_data(plan);
+    assert!(matches!(
+        payload.expect("the test's data").saved_outputs[0].compatible_analyses,
+        SavedOutputCompatibility::Chosen { .. }
+    ));
+}
+
 /// Escape in a drawer gives up what is typed in a field first, and closes the
 /// drawer at the next press, or at the first where nothing is being typed.
 /// Full screen gives way in the same order, once the drawing has let go of
