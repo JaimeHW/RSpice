@@ -127,7 +127,17 @@ pub(super) fn domain_bar(ui: &mut Ui, state: &mut ResultsParts<'_>) -> bool {
     if bar.apply_best
         && let Ok(application) = application
     {
-        let _ = commit_best(state, application);
+        let assignments = application.assignments.clone();
+        let test = application.opens.clone();
+        if commit_best(state, application).is_ok() {
+            let test = test.map_or_else(
+                || "this test".to_owned(),
+                |test| format!("the test \u{201c}{test}\u{201d}, which is open now"),
+            );
+            state
+                .workbench
+                .prompt(format!("Set {assignments} in {test}."));
+        }
     }
     true
 }
