@@ -8927,6 +8927,25 @@ impl ComplexMatrix {
         }
     }
 
+    /// Iterate a column's original coefficients in row order, including
+    /// structural zeros. This borrows only the column's own CSC entries.
+    pub fn column_entries(
+        &self,
+        column: usize,
+    ) -> Result<impl ExactSizeIterator<Item = (usize, Complex64)> + Clone + '_, SolverError> {
+        self.check_stamping_error()?;
+        if column >= self.ncols {
+            return Err(SolverError::InvalidCircuit(
+                "Complex column index is out of bounds".into(),
+            ));
+        }
+        let span = self.csc.col_ptr()[column]..self.csc.col_ptr()[column + 1];
+        Ok(self.csc.row_idx()[span.clone()]
+            .iter()
+            .copied()
+            .zip(self.values[span].iter().copied()))
+    }
+
     /// Iterate a row's original coefficients in column order, including
     /// structural zeros. Factorization does not replace these coefficients.
     /// The shared row layout makes traversal proportional to the row's stored
@@ -15096,6 +15115,11 @@ mod tests {
             ]
         );
         assert!(matrix.row_entries(3).is_err());
+        assert_eq!(
+            matrix.column_entries(0).unwrap().collect::<Vec<_>>(),
+            [(0, Complex64::ZERO), (2, Complex64::new(2.0, -1.0))]
+        );
+        assert!(matrix.column_entries(3).is_err());
         matrix.add_real(1, 1, 3.0);
         let before = matrix.row_entries(0).unwrap().collect::<Vec<_>>();
         matrix.solve(&[Complex64::new(1.0, 0.0); 3]).unwrap();
@@ -15105,6 +15129,12 @@ mod tests {
             matrix.row_entries(0).unwrap().nth(1).unwrap().1,
             Complex64::new(-2.0, 0.5)
         );
+        assert_eq!(
+            matrix.column_entries(2).unwrap().next(),
+            Some((0, Complex64::new(-2.0, 0.5)))
+        );
+        matrix.add_real(2, 1, 1.);
+        assert!(matrix.column_entries(0).is_err());
     }
 
     #[test]
