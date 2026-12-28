@@ -8,6 +8,78 @@
 
 use super::*;
 
+/// What the page's heading, notices, rows and buttons keep from its sides.
+const PAGE_INSET: f32 = 16.0;
+const DISCARD: &str = "Discard selected autosave\u{2026}";
+const SAFE_MODE: &str = "Safe mode\u{2026}";
+const SAVE_AS_NEW: &str = "Save as new project\u{2026}";
+const OPEN_COMPARISON: &str = "Open recovery comparison";
+
+/// What the last action or the search came to, on a band across the page. A
+/// warning is the one notice that earns a mark, whose line has an inset of
+/// its own.
+fn notice_band(ui: &mut Ui, notice: &crate::workbench::lifecycle::recovery::RecoveryNotice) {
+    let t = Tokens::get(ui.ctx());
+    let inset = match notice.tone {
+        RecoveryNoticeTone::Warning => PAGE_INSET - crate::ui::panels::panel_inset(ui),
+        RecoveryNoticeTone::Info => PAGE_INSET,
+    };
+    Frame::new()
+        .inner_margin(Margin::symmetric(inset as i8, 9))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            match notice.tone {
+                RecoveryNoticeTone::Warning => {
+                    problem_line(ui, Problem::Warning, &notice.message);
+                }
+                RecoveryNoticeTone::Info => {
+                    ui.label(
+                        egui::RichText::new(&notice.message)
+                            .font(theme::sans(tokens::FS_1, FontWeight::Medium))
+                            .color(t.color.text),
+                    );
+                }
+            }
+        });
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        ui.cursor().top() - 0.5,
+        Stroke::new(1.0, t.color.border),
+    );
+}
+
+/// The page with nothing listed. "No interrupted work found" while the
+/// search is still running would be a claim it has not yet made.
+fn nothing_to_recover(ui: &mut Ui, searching: bool) {
+    let t = Tokens::get(ui.ctx());
+    Frame::new()
+        .inner_margin(Margin::symmetric(34, 28))
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new(if searching {
+                        "Looking for autosaves\u{2026}"
+                    } else {
+                        "No interrupted work found"
+                    })
+                    .font(theme::sans(tokens::FS_2, FontWeight::SemiBold))
+                    .color(t.color.text),
+                );
+                if searching {
+                    return;
+                }
+                ui.add_space(tokens::SP_2);
+                ui.label(
+                    egui::RichText::new(
+                        "No recent project has a checkpoint, and no recent drawing left an autosave.",
+                    )
+                    .font(theme::sans(tokens::FS_1, FontWeight::Regular))
+                    .color(t.color.text_dim),
+                );
+            });
+        });
+}
+
 pub(super) fn recovery_page(
     ui: &mut Ui,
     cx: &mut Cx<'_, ProjectFeature>,
@@ -15,29 +87,30 @@ pub(super) fn recovery_page(
     layout: LauncherLayout,
 ) {
     let t = Tokens::get(ui.ctx());
+    // Each kind of row brings the actions that take it, so none stands greyed
+    // for a row the page does not list.
+    let autosaves = !cx.platform.recovery_catalog.candidates.is_empty();
+    let checkpoints = !cx.platform.recovery_catalog.projects.is_empty();
     launcher_page_heading(
         ui,
         "Recovery",
-        Some("Recovery opens a comparison copy and never overwrites the saved project."),
+        autosaves
+            .then_some("Recovery opens a comparison copy and never overwrites the saved project."),
         layout,
         None,
     );
-    // With nothing listed, the one action that applies is Safe mode: the
-    // others act on a selection there cannot be.
-    let empty = cx.platform.recovery_catalog.candidates.is_empty()
-        && cx.platform.recovery_catalog.projects.is_empty();
-    let footer_buttons: &[(&str, bool)] = if empty {
-        &[("Safe mode\u{2026}", false)]
-    } else {
-        &[
-            ("Discard selected autosave…", false),
-            ("Safe mode\u{2026}", false),
-            #[cfg(not(target_arch = "wasm32"))]
-            ("Save as new project\u{2026}", false),
-            ("Open recovery comparison", true),
-        ]
-    };
-    let footer_height = launcher_footer_reserve(ui, layout, footer_buttons);
+    let mut footer_buttons: Vec<(&str, bool)> = Vec::new();
+    if autosaves {
+        footer_buttons.push((DISCARD, false));
+    }
+    footer_buttons.push((SAFE_MODE, false));
+    if checkpoints {
+        footer_buttons.push((SAVE_AS_NEW, !autosaves));
+    }
+    if autosaves {
+        footer_buttons.push((OPEN_COMPARISON, true));
+    }
+    let footer_height = launcher_footer_reserve(ui, layout, &footer_buttons);
     let regions = launcher_page_regions(ui, footer_height);
     let mut body_ui = ui.new_child(
         egui::UiBuilder::new()
@@ -48,206 +121,153 @@ pub(super) fn recovery_page(
         .id_salt("workbench.project_launcher.recovery")
         .auto_shrink([false, false])
         .show(&mut body_ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    // The notice is neutral text in an untinted box. A
-                    // warning is the one notice that earns a mark.
-                    if let Some(notice) =
-                        cx.platform.recovery_catalog.notice.clone()
-                    {
-                        Frame::new()
-                            .stroke(Stroke::new(1.0, t.color.border))
-                            .corner_radius(t.radius)
-                            .inner_margin(Margin::symmetric(12, 9))
-                            .outer_margin(Margin::symmetric(16, 10))
-                            .show(ui, |ui| match notice.tone {
-                                RecoveryNoticeTone::Warning => {
-                                    problem_line(ui, Problem::Warning, &notice.message);
-                                }
-                                RecoveryNoticeTone::Info => {
-                                    ui.label(
-                                        egui::RichText::new(notice.message)
-                                            .font(theme::sans(tokens::FS_1, FontWeight::Medium))
-                                            .color(t.color.text),
-                                    );
-                                }
-                            });
-                    }
-
-                    let candidates = cx.platform
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if let Some(notice) = cx.platform.recovery_catalog.notice.clone() {
+                notice_band(ui, &notice);
+            }
+            if !autosaves && !checkpoints {
+                nothing_to_recover(ui, cx.platform.recovery_catalog.discovering());
+            }
+            let candidates = cx.platform.recovery_catalog.candidates.clone();
+            let selected = cx.platform.recovery_catalog.selected_checkpoint.clone();
+            for candidate in candidates {
+                let is_selected = selected.as_ref() == Some(&candidate.checkpoint);
+                let row = recovery_row(ui, &candidate, is_selected, layout);
+                if response_activated(ui, &row) {
+                    cx.platform
                         .recovery_catalog
-                        .candidates
-                        .clone();
-                    let projects = cx.platform.recovery_catalog.projects.clone();
-                    let selected = cx.platform
-                        .recovery_catalog
-                        .selected_checkpoint
-                        .clone();
-                    // "No interrupted work found" while the search is still
-                    // running would be a claim it has not yet made.
-                    let searching = cx.platform.recovery_catalog.discovering();
-                    Frame::new()
-                        .inner_margin(Margin::symmetric(16, 0))
-                        .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            if candidates.is_empty() && projects.is_empty() {
-                                Frame::new()
-                                    .inner_margin(Margin::symmetric(18, 28))
-                                    .show(ui, |ui| {
-                                        ui.vertical_centered(|ui| {
-                                            ui.label(
-                                                egui::RichText::new(if searching {
-                                                    "Looking for autosaves\u{2026}"
-                                                } else {
-                                                    "No interrupted work found"
-                                                })
-                                                    .font(theme::sans(
-                                                        tokens::FS_2,
-                                                        FontWeight::SemiBold,
-                                                    ))
-                                                    .color(t.color.text),
-                                            );
-                                            if searching {
-                                                return;
-                                            }
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    "No recent project has a checkpoint, and no recent drawing left an autosave.",
-                                                )
-                                                .font(theme::sans(
-                                                    tokens::FS_1,
-                                                    FontWeight::Regular,
-                                                ))
-                                                .color(t.color.text_dim),
-                                            );
-                                        });
-                                    });
-                            } else {
-                                for candidate in candidates {
-                                    let is_selected =
-                                        selected.as_ref() == Some(&candidate.checkpoint);
-                                    let row = recovery_row(ui, &candidate, is_selected, layout);
-                                    if response_activated(ui, &row) {
-                                        cx.platform
-                                            .recovery_catalog
-                                            .select(candidate.checkpoint.clone());
-                                    }
-                                    ui.painter().hline(
-                                        ui.max_rect().x_range(),
-                                        ui.cursor().top(),
-                                        Stroke::new(1.0, t.color.border),
-                                    );
-                                }
-                            }
-                        });
-
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if !projects.is_empty() {
-                        project_checkpoints(ui, cx, &projects);
-                    }
-
-                    if let Some(candidate) = cx.platform
-                        .recovery_catalog
-                        .selected()
-                        .cloned()
-                    {
-                        recovery_contract(ui, &candidate, layout);
-                    }
+                        .select(candidate.checkpoint.clone());
+                }
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top() - 0.5,
+                    Stroke::new(1.0, t.color.border),
+                );
+            }
+            // What the picked autosave would restore, under the rows it was
+            // picked from.
+            if let Some(candidate) = cx.platform.recovery_catalog.selected().cloned() {
+                recovery_contract(ui, &candidate, layout);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            if checkpoints {
+                let projects = cx.platform.recovery_catalog.projects.clone();
+                project_checkpoints(ui, cx, &projects);
+            }
         });
 
     const NO_MANIFEST_ADVISORY: &str = "RSpice cannot tell that it wrote this autosave, so it is not deleted from here. Open the comparison instead.";
 
     let selected = cx.platform.recovery_catalog.selected().cloned();
     launcher_page_footer(ui, layout, regions.footer, |ui| {
-        if empty {
-            if Button::new("Safe mode\u{2026}").show(ui).clicked() {
-                *action = Some(LauncherAction::Page(ProjectLauncherPage::SafeMode));
+        if autosaves {
+            let can_discard = selected
+                .as_ref()
+                .is_some_and(RecoveryCandidate::can_discard);
+            let discard = Button::new(DISCARD).enabled(can_discard).show(ui);
+            let discard = if selected
+                .as_ref()
+                .is_some_and(RecoveryCandidate::has_no_ownership_manifest)
+            {
+                // The advisory has to read whether or not Discard is enabled;
+                // each call is inert in the other state.
+                discard
+                    .on_hover_text(NO_MANIFEST_ADVISORY)
+                    .on_disabled_hover_text(NO_MANIFEST_ADVISORY)
+            } else {
+                discard
+            };
+            if discard.clicked()
+                && let Some(candidate) = selected.clone()
+            {
+                *action = Some(LauncherAction::RequestDiscard(candidate));
             }
-            return;
         }
-        let can_discard = selected
-            .as_ref()
-            .is_some_and(RecoveryCandidate::can_discard);
-        let discard = Button::new("Discard selected autosave…")
-            .enabled(can_discard)
-            .show(ui);
-        let discard = if selected
-            .as_ref()
-            .is_some_and(RecoveryCandidate::has_no_ownership_manifest)
-        {
-            // The advisory has to read whether or not Discard is enabled; each
-            // call is inert in the other state.
-            discard
-                .on_hover_text(NO_MANIFEST_ADVISORY)
-                .on_disabled_hover_text(NO_MANIFEST_ADVISORY)
-        } else {
-            discard
-        };
-        if discard.clicked()
-            && let Some(candidate) = selected.clone()
-        {
-            *action = Some(LauncherAction::RequestDiscard(candidate));
-        }
-        if Button::new("Safe mode\u{2026}").show(ui).clicked() {
+        if Button::new(SAFE_MODE).show(ui).clicked() {
             *action = Some(LauncherAction::Page(ProjectLauncherPage::SafeMode));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let project_checkpoint = cx
-            .platform
-            .recovery_catalog
-            .selected_project_checkpoint()
-            .cloned();
-        #[cfg(not(target_arch = "wasm32"))]
-        let save = Button::new("Save as new project\u{2026}")
-            .enabled(project_checkpoint.is_some())
-            .show(ui)
-            .on_disabled_hover_text("Select a project checkpoint to save it as a new project");
-        #[cfg(not(target_arch = "wasm32"))]
-        let is_project_checkpoint = project_checkpoint.is_some();
-        #[cfg(target_arch = "wasm32")]
-        let is_project_checkpoint = false;
-        #[cfg(not(target_arch = "wasm32"))]
-        if save.clicked()
-            && let Some(checkpoint) = project_checkpoint
-        {
-            cx.platform.recovery_catalog.save_as_new_project = Some(checkpoint);
-            ui.ctx().request_repaint();
+        if checkpoints {
+            save_checkpoint_button(ui, cx, !autosaves);
         }
-        let recoverable = selected
-            .as_ref()
-            .is_some_and(|candidate| candidate.integrity.is_recoverable());
-        // Kept from the last refresh or selection: working it out reads the
-        // saved project. Opening the comparison works it out again first.
-        let replacement_block_reason = recoverable
-            .then(|| {
-                cx.platform
-                    .recovery_catalog
-                    .replacement_block_reason(cx.model)
-                    .map(str::to_owned)
-            })
-            .flatten();
-        let response = Button::new("Open recovery comparison")
-            .accent()
-            .enabled(recoverable && replacement_block_reason.is_none())
-            .show(ui);
-        let response = if let Some(reason) = replacement_block_reason {
-            response.on_disabled_hover_text(reason)
-        } else if !recoverable && selected.is_some() {
-            response.on_disabled_hover_text("The selected autosave could not be read intact")
-        } else if is_project_checkpoint {
-            response.on_disabled_hover_text(
-                "A project checkpoint opens as a project of its own. Save it as a new project to open it.",
-            )
-        } else {
-            response
-        };
-        if response.clicked()
-            && let Some(candidate) = selected
-        {
-            // Whatever the open finds is what the next frame shows.
-            cx.platform.recovery_catalog.forget_replacement_block();
-            *action = Some(LauncherAction::Recover(candidate));
+        if autosaves {
+            open_comparison_button(ui, cx, selected, action);
         }
     });
+}
+
+/// Save the picked project checkpoint as a new project: the page's main
+/// action when it lists nothing but checkpoints.
+#[cfg(not(target_arch = "wasm32"))]
+fn save_checkpoint_button(ui: &mut Ui, cx: &mut Cx<'_, ProjectFeature>, main: bool) {
+    let catalog = &mut cx.platform.recovery_catalog;
+    let checkpoint = catalog.selected_project_checkpoint().cloned();
+    let mut button = Button::new(SAVE_AS_NEW).enabled(checkpoint.is_some());
+    if main {
+        button = button.accent();
+    }
+    let pressed = button
+        .show(ui)
+        .on_disabled_hover_text("Select a project checkpoint to save it as a new project")
+        .clicked();
+    if pressed && checkpoint.is_some() {
+        catalog.save_as_new_project = checkpoint;
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Open the picked autosave beside the saved project, or say on the greyed
+/// button why it cannot be.
+fn open_comparison_button(
+    ui: &mut Ui,
+    cx: &mut Cx<'_, ProjectFeature>,
+    selected: Option<RecoveryCandidate>,
+    action: &mut Option<LauncherAction>,
+) {
+    let recoverable = selected
+        .as_ref()
+        .is_some_and(|candidate| candidate.integrity.is_recoverable());
+    // Kept from the last refresh or selection: working it out reads the
+    // saved project. Opening the comparison works it out again first.
+    let replacement_block_reason = recoverable
+        .then(|| {
+            cx.platform
+                .recovery_catalog
+                .replacement_block_reason(cx.model)
+                .map(str::to_owned)
+        })
+        .flatten();
+    let response = Button::new(OPEN_COMPARISON)
+        .accent()
+        .enabled(recoverable && replacement_block_reason.is_none())
+        .show(ui);
+    #[cfg(not(target_arch = "wasm32"))]
+    let is_project_checkpoint = cx
+        .platform
+        .recovery_catalog
+        .selected_project_checkpoint()
+        .is_some();
+    #[cfg(target_arch = "wasm32")]
+    let is_project_checkpoint = false;
+    let response = if let Some(reason) = replacement_block_reason {
+        response.on_disabled_hover_text(reason)
+    } else if !recoverable && selected.is_some() {
+        response.on_disabled_hover_text("The selected autosave could not be read intact")
+    } else if is_project_checkpoint {
+        response.on_disabled_hover_text(
+            "A project checkpoint opens as a project of its own. Save it as a new project to open it.",
+        )
+    } else {
+        response
+    };
+    if response.clicked()
+        && let Some(candidate) = selected
+    {
+        // Whatever the open finds is what the next frame shows.
+        cx.platform.recovery_catalog.forget_replacement_block();
+        *action = Some(LauncherAction::Recover(candidate));
+    }
 }
 
 /// The checkpoints kept beside each recent project's file, a group per
@@ -259,23 +279,10 @@ fn project_checkpoints(
     cx: &mut Cx<'_, ProjectFeature>,
     projects: &[crate::workbench::lifecycle::recovery::RecentProjectCheckpoints],
 ) {
-    use rspice_ui_kit::widgets::table::{Cell, Column, DataTable, Group, RowKey, SortKey};
+    use rspice_ui_kit::widgets::table::{
+        CELL_PAD, Cell, Column, DataTable, Group, RowKey, SortKey,
+    };
 
-    let t = Tokens::get(ui.ctx());
-    Frame::new()
-        .inner_margin(Margin {
-            left: 16,
-            right: 16,
-            top: 16,
-            bottom: 6,
-        })
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new("Project checkpoints")
-                    .font(theme::sans(tokens::FS_2, FontWeight::SemiBold))
-                    .color(t.color.text),
-            );
-        });
     let rows = projects
         .iter()
         .flat_map(|project| &project.checkpoints)
@@ -296,49 +303,47 @@ fn project_checkpoints(
             group
         })
         .collect::<Vec<_>>();
+    let edge = PAGE_INSET - CELL_PAD;
     let columns = [
-        Column::name("Checkpoint", 180.0),
-        Column::words("Taken", 260.0),
-        Column::number("Size", 90.0).tooltip(
+        Column::reading("Checkpoint", 180.0 + edge),
+        Column::words("Taken", 220.0),
+        Column::number("Size", 90.0 + edge).tooltip(
             "With the results it reads. Checkpoints that read the same results share them on disk.",
         ),
     ];
     let now_unix_ms = crate::time_compat::checked_unix_time_ms().ok();
     let catalog = &mut cx.platform.recovery_catalog;
-    let response = Frame::new()
-        .inner_margin(Margin::symmetric(16, 0))
-        .show(ui, |ui| {
-            DataTable::new(
-                "workbench.project_launcher.recovery.projects",
-                &columns,
-                rows.len(),
-            )
-            .state(&mut catalog.project_table)
-            .keys(&keys)
-            .groups(&groups)
-            .show(ui, |row| {
-                let checkpoint = rows[row];
-                let created = checkpoint.created_unix_ms();
-                let taken = crate::time_compat::local_stamp(created);
-                let taken = match now_unix_ms.and_then(|now| now.checked_sub(created)) {
-                    Some(age) => format!(
-                        "{taken} \u{b7} {}",
-                        crate::time_compat::relative_age(std::time::Duration::from_millis(age))
-                    ),
-                    None => taken,
-                };
-                let size = checkpoint
-                    .snapshot_byte_len()
-                    .saturating_add(checkpoint.results_bytes());
-                vec![
-                    Cell::text(checkpoint.title()),
-                    Cell::text(taken),
-                    Cell::number(rspice_simulation_contract::run_set::format_bytes(size))
-                        .sort_by(SortKey::Number(size as f64)),
-                ]
-            })
-        })
-        .inner;
+    let response = DataTable::new(
+        "workbench.project_launcher.recovery.projects",
+        &columns,
+        rows.len(),
+    )
+    .state(&mut catalog.project_table)
+    .keys(&keys)
+    .groups(&groups)
+    .standard_rows()
+    .edge_inset(PAGE_INSET)
+    .show(ui, |row| {
+        let checkpoint = rows[row];
+        let created = checkpoint.created_unix_ms();
+        let taken = crate::time_compat::local_stamp(created);
+        let taken = match now_unix_ms.and_then(|now| now.checked_sub(created)) {
+            Some(age) => format!(
+                "{taken} \u{b7} {}",
+                crate::time_compat::relative_age(std::time::Duration::from_millis(age))
+            ),
+            None => taken,
+        };
+        let size = checkpoint
+            .snapshot_byte_len()
+            .saturating_add(checkpoint.results_bytes());
+        vec![
+            Cell::text(checkpoint.title()),
+            Cell::text(taken),
+            Cell::number(rspice_simulation_contract::run_set::format_bytes(size))
+                .sort_by(SortKey::Number(size as f64)),
+        ]
+    });
     if response.selection_changed && catalog.project_table.selection.is_some() {
         catalog.project_checkpoint_selected();
     }
@@ -362,7 +367,7 @@ pub(super) fn recovery_row(
         } else {
             egui::Color32::TRANSPARENT
         })
-        .inner_margin(Margin::ZERO)
+        .inner_margin(Margin::symmetric(16, 0))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_height(row_height);
@@ -525,36 +530,22 @@ pub(super) fn recovery_contract(
     candidate: &RecoveryCandidate,
     layout: LauncherLayout,
 ) {
-    let t = Tokens::get(ui.ctx());
-    Frame::new()
-        .outer_margin(Margin::symmetric(16, 15))
-        .show(ui, |ui| {
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                ui.cursor().top(),
-                Stroke::new(1.0, t.color.border),
-            );
-            recovery_contract_row(
-                ui,
-                "Saved source",
-                &candidate.original.display().to_string(),
-                layout,
-            );
-            // The autosave's own path is a UUID-named file inside RSpice's
-            // bookkeeping; the list above picks one by its age.
-            match &candidate.integrity {
-                RecoveryIntegrity::Verified { baseline_note, .. } => {
-                    // "Recommended action" said what the two buttons under it
-                    // already do. Only an unexpected saved version has a row.
-                    if let Some(note) = baseline_note {
-                        recovery_contract_row(ui, "Saved version", note, layout);
-                    }
-                }
-                RecoveryIntegrity::Invalid(error) => {
-                    recovery_contract_row(ui, "Problem", error, layout);
-                }
-            }
-        });
+    let source = candidate.original.display().to_string();
+    recovery_contract_row(ui, "Saved source", &source, layout);
+    // The autosave's own path is a UUID-named file inside RSpice's
+    // bookkeeping; the list above picks one by its age.
+    match &candidate.integrity {
+        // "Recommended action" said what the two buttons under it already
+        // do. Only an unexpected saved version has a row.
+        RecoveryIntegrity::Verified {
+            baseline_note: Some(note),
+            ..
+        } => recovery_contract_row(ui, "Saved version", note, layout),
+        RecoveryIntegrity::Verified { .. } => {}
+        RecoveryIntegrity::Invalid(error) => {
+            recovery_contract_row(ui, "Problem", error, layout);
+        }
+    }
 }
 
 /// Width of the label column in a desktop recovery contract row.
@@ -567,7 +558,7 @@ pub(super) fn recovery_contract_row(ui: &mut Ui, label: &str, value: &str, layou
         // one card-like stacked row.
         for (text, strong) in [(label, true), (value, false)] {
             Frame::new()
-                .inner_margin(Margin::symmetric(9, 8))
+                .inner_margin(Margin::symmetric(16, 8))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     ui.set_min_height(18.0);
@@ -600,7 +591,7 @@ pub(super) fn recovery_contract_row(ui: &mut Ui, label: &str, value: &str, layou
         return;
     }
     Frame::new()
-        .inner_margin(Margin::symmetric(9, 8))
+        .inner_margin(Margin::symmetric(16, 8))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let add_label = |ui: &mut Ui| {

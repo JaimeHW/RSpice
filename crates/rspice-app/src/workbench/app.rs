@@ -1310,12 +1310,15 @@ impl RSpiceApp {
             }
         };
         if let Err(error) = project_checkpoint::publish_recovery_copy(checkpoint, &path) {
-            // The launcher lies over the notices, so its page says it too.
-            self.state
-                .platform
-                .recovery_catalog
-                .warning(format!("{NOT_SAVED}: {error}."));
-            self.state.report_failure(NOT_SAVED, error);
+            // The page the reader is on says it, and the Console keeps it. A
+            // notice over the page would only repeat it.
+            let said = format!("{NOT_SAVED}: {error}.");
+            self.state.record(
+                rspice_app_state::diagnostics::LogSeverity::Error,
+                rspice_app_state::diagnostics::LogSource::Studio,
+                said.clone(),
+            );
+            self.state.platform.recovery_catalog.warning(said);
             return;
         }
         self.state.record(

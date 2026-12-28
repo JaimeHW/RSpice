@@ -194,8 +194,7 @@ fn save_from_recovery_page(ctx: &egui::Context, app: &mut RSpiceApp, file: &std:
     );
     app.state.project.project_launcher_page = ProjectLauncherPage::Recovery;
     let shown = paint_until(ctx, app, |text| {
-        text.lines().any(|line| line == "Project checkpoints")
-            && text.lines().any(|line| line == "Before library deletion")
+        text.lines().any(|line| line == "Before library deletion")
     });
     let row = click_where(&shown, |label| {
         label.starts_with("Checkpoint: Before library deletion, Taken: ")
@@ -227,7 +226,7 @@ fn the_launcher_lists_a_recent_projects_checkpoints() {
 }
 
 /// A checkpoint that cannot be saved as a new project says so on the
-/// Recovery page, which lies over the notices, and the page stays.
+/// Recovery page, and the page stays.
 #[test]
 fn a_checkpoint_not_saved_says_so_on_the_recovery_page() {
     let (root, file, _, _) = damaged_project("launcher-refused");
