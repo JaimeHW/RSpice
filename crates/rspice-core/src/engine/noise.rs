@@ -1164,13 +1164,39 @@ impl Engine {
         positive - negative
     }
 
+    // Physical Norton sources can use a branch equation when their two
+    // adjoint coordinates cancel. Private BJT coordinates are virtual.
+    #[inline]
+    fn norton_noise_transfer(
+        adjoint: &[Complex64],
+        nodes: usize,
+        positive: usize,
+        negative: usize,
+        recover: impl FnOnce([usize; 2]) -> Option<Complex64>,
+    ) -> Complex64 {
+        if let [Some(p), Some(n)] = [positive, negative].map(|i| i.checked_sub(1))
+            && p != n
+            && p < nodes
+            && n < nodes
+            && super::transfer::cancellation(adjoint[p], adjoint[n])
+            && let Some(value) = recover([p, n])
+        {
+            return value;
+        }
+        Self::noise_transfer_from_adjoint(adjoint, positive, negative)
+    }
+
     // For Vp - Vn - R I = 0, drive that equation with R times the Norton
     // current. A separate current across Vp and Vn would bypass the I read
     // by dependent sources. Scale the transfer, avoiding an explicit R².
-    fn elementary_noise_transfer(adjoint: &[Complex64], source: &NoiseSource) -> Complex64 {
+    fn elementary_noise_transfer(
+        adjoint: &[Complex64],
+        source: &NoiseSource,
+        norton: impl FnOnce(usize, usize) -> Complex64,
+    ) -> Complex64 {
         match source.ac_resistor {
             Some(ResistorAcNoise::Series(row, scale)) => adjoint[row - 1] * scale,
-            _ => Self::noise_transfer_from_adjoint(adjoint, source.node_pos, source.node_neg),
+            _ => norton(source.node_pos, source.node_neg),
         }
     }
 
@@ -4132,20 +4158,14 @@ impl Engine {
                 transfer_solution.extend_from_slice(&recovered);
             }
 
-            // Recover a Norton source from physical branch equations or
-            // the selected input transfer. Private BJT rows are virtual.
             let response = |circuit: &CircuitData, positive: usize, negative: usize| {
-                if let [Some(p), Some(n)] = [positive, negative].map(|i| i.checked_sub(1))
-                    && p != n
-                    && p < num_nodes
-                    && n < num_nodes
-                    && super::transfer::cancellation(transfer_solution[p], transfer_solution[n])
-                    && let Some(value) =
-                        direct.recovered(ac_matrix, circuit, transfer_solution, [p, n], 1.)
-                {
-                    return value;
-                }
-                Self::noise_transfer_from_adjoint(transfer_solution, positive, negative)
+                Self::norton_noise_transfer(
+                    transfer_solution,
+                    num_nodes,
+                    positive,
+                    negative,
+                    |pair| direct.recovered(ac_matrix, circuit, transfer_solution, pair, 1.),
+                )
             };
 
             // Ordinarily refer the compensated output total once. If an
@@ -4197,11 +4217,9 @@ impl Engine {
                 )?;
                 let density = if si > 0.0 {
                     let transfer =
-                        if matches!(source.ac_resistor, Some(ResistorAcNoise::Series(..))) {
-                            Self::elementary_noise_transfer(transfer_solution, source)
-                        } else {
-                            response(circuit, source.node_pos, source.node_neg)
-                        };
+                        Self::elementary_noise_transfer(transfer_solution, source, |p, n| {
+                            response(circuit, p, n)
+                        });
                     Self::transferred_noise_density(
                         &source.identity,
                         si,

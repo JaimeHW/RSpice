@@ -390,7 +390,7 @@ impl DirectTransfer {
         if !self.projection.branch_selector {
             return None;
         }
-        let response = adjoint_branch_drop(matrix, circuit, [p, n], adjoint)? * drive;
+        let response = adjoint_branch_drop(matrix, circuit, [p, n], adjoint, &[])? * drive;
         response.is_finite().then_some(response)
     }
 
@@ -589,14 +589,15 @@ fn terminal_branch(
     Some((branch?, loading))
 }
 
-/// For a voltage observation the original transpose RHS is zero in
-/// every branch row. A column with opposite terminal coefficients gives
-/// their adjoint difference directly, including any F/H control terms.
-fn adjoint_branch_drop(
+/// A column with opposite terminal coefficients and zero transpose RHS
+/// gives the adjoint difference directly, including any F/H control terms.
+/// Current observations exclude their sorted selector rows.
+pub(super) fn adjoint_branch_drop(
     matrix: &ComplexMatrix,
     circuit: &CircuitData,
     [p, n]: [usize; 2],
     adjoint: &[Complex64],
+    selector_rows: &[usize],
 ) -> Option<Complex64> {
     let nodes = circuit.num_nodes();
     let a = matrix.row_entries(p).ok()?;
@@ -605,6 +606,7 @@ fn adjoint_branch_drop(
         if value.im != 0.
             || value.re == 0.
             || !(nodes..nodes + circuit.num_branches()).contains(&row)
+            || selector_rows.binary_search(&row).is_ok()
         {
             continue;
         }

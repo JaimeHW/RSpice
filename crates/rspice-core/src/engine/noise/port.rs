@@ -21,6 +21,7 @@ pub(in crate::engine) struct PortNoiseLinearization {
     private_bjts: Vec<usize>,
     correlated_noise_sources: Vec<CorrelatedNoisePair>,
     port_rhs: Vec<Complex64>,
+    selector_rows: Vec<usize>,
     num_ports: usize,
     norton_nodes: Vec<(usize, usize)>,
     termination_devices: HashSet<String>,
@@ -267,6 +268,9 @@ impl Engine {
         for (port, &branch_index) in branch_matrix_indices.iter().enumerate() {
             port_rhs[port * size + branch_index] = Complex64::new(-1.0, 0.0);
         }
+        // A DUT-plane transformation can mix every port selector into
+        // each adjoint. Only other branch columns remain homogeneous.
+        branch_matrix_indices.sort_unstable();
 
         let line_sources = Self::line_noise_sources(&circuit, false)?;
         Ok(PreparedPortNoise {
@@ -281,6 +285,7 @@ impl Engine {
                 private_bjts,
                 correlated_noise_sources,
                 port_rhs,
+                selector_rows: branch_matrix_indices,
                 num_ports,
                 norton_nodes: Vec::new(),
                 termination_devices: HashSet::new(),
@@ -317,8 +322,29 @@ impl PortNoiseLinearization {
         }
     }
 
+    fn norton_transfer(
+        &self,
+        circuit: &CircuitData,
+        matrix: &ComplexMatrix,
+        adjoint: &[Complex64],
+        positive: usize,
+        negative: usize,
+    ) -> Complex64 {
+        Engine::norton_noise_transfer(adjoint, circuit.num_nodes(), positive, negative, |pair| {
+            super::super::transfer::adjoint_branch_drop(
+                matrix,
+                circuit,
+                pair,
+                adjoint,
+                &self.selector_rows,
+            )
+            .filter(|gain| gain.is_finite())
+        })
+    }
+
     fn refer_adjoint_to_dut(
         &self,
+        circuit: &CircuitData,
         workspace: &mut PortNoiseWorkspace,
         frequency: Value,
         abort: &dyn AbortSignal,
@@ -341,7 +367,13 @@ impl PortNoiseLinearization {
                 self.norton_nodes
                     .iter()
                     .map(|&(positive, negative)| {
-                        Engine::noise_transfer_from_adjoint(adjoint, positive, negative)
+                        self.norton_transfer(
+                            circuit,
+                            &workspace.ac_matrix,
+                            adjoint,
+                            positive,
+                            negative,
+                        )
                     })
                     .collect(),
             );
@@ -453,7 +485,7 @@ impl PortNoiseLinearization {
             .solve_many_transpose_into(&self.port_rhs, self.num_ports, &mut workspace.port_adjoint)
             .map_err(SimulationError::Solver)?;
 
-        self.refer_adjoint_to_dut(workspace, frequency, abort)?;
+        self.refer_adjoint_to_dut(circuit, workspace, frequency, abort)?;
         let stride = self.bias.len()
             + self.private_bjts.len() * crate::device::semiconductor::BJT_INTERNAL_STATE_DIM;
         if !self.private_bjts.is_empty() {
@@ -478,18 +510,6 @@ impl PortNoiseLinearization {
                 }
             }
         }
-        let solve_transfer =
-            |node_pos: usize, node_neg: usize| -> Result<Vec<Complex64>, SimulationError> {
-                (0..self.num_ports)
-                    .map(|port| {
-                        let adjoint = &workspace.port_adjoint[port * stride..(port + 1) * stride];
-                        Ok(Engine::noise_transfer_from_adjoint(
-                            adjoint, node_pos, node_neg,
-                        ))
-                    })
-                    .collect()
-            };
-
         debug_assert_eq!(point_noise_sources.len(), point_noise_temperatures.len());
         for (source, &absolute_temperature) in
             point_noise_sources.iter().zip(point_noise_temperatures)
@@ -517,12 +537,21 @@ impl PortNoiseLinearization {
             let amplitude = (0..self.num_ports)
                 .map(|port| {
                     let adjoint = &workspace.port_adjoint[port * stride..(port + 1) * stride];
-                    Engine::elementary_noise_transfer(adjoint, source) * scale
+                    Engine::elementary_noise_transfer(adjoint, source, |p, n| {
+                        self.norton_transfer(circuit, &workspace.ac_matrix, adjoint, p, n)
+                    }) * scale
                 })
                 .collect::<Vec<_>>();
             Engine::add_port_noise_outer_product(&mut covariance, &mut compensation, &amplitude)?;
         }
 
+        let solve_transfer = |p, n| {
+            workspace
+                .port_adjoint
+                .chunks_exact(stride)
+                .map(|adjoint| self.norton_transfer(circuit, &workspace.ac_matrix, adjoint, p, n))
+                .collect::<Vec<_>>()
+        };
         #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
         for process in &point_processes {
             let density = Engine::collected_process_density(process, frequency)?;
@@ -533,7 +562,7 @@ impl PortNoiseLinearization {
                 .map(|_| ComplexBinAccumulator::default())
                 .collect::<Vec<_>>();
             for injection in &process.injections {
-                for (slot, transfer) in solve_transfer(injection.node_pos, injection.node_neg)?
+                for (slot, transfer) in solve_transfer(injection.node_pos, injection.node_neg)
                     .into_iter()
                     .enumerate()
                 {
@@ -628,8 +657,8 @@ impl PortNoiseLinearization {
             else {
                 continue;
             };
-            let first = solve_transfer(source.first.node_pos, source.first.node_neg)?;
-            let second = solve_transfer(source.second.node_pos, source.second.node_neg)?;
+            let first = solve_transfer(source.first.node_pos, source.first.node_neg);
+            let second = solve_transfer(source.second.node_pos, source.second.node_neg);
             let first_scale = densities.first_psd.sqrt();
             let second_scale =
                 Complex64::from_polar(densities.second_psd.sqrt(), densities.phase_rad);

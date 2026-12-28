@@ -835,6 +835,66 @@ fn sp_physical_ports_preserve_generated_diode_noise_at_the_same_bias() {
 }
 
 #[test]
+fn differential_port_noise_recovers_the_shunt_current_at_both_reference_planes() {
+    // Only the 1 GΩ shunt is noisy. Its Norton current divides between
+    // the parallel pair and the 5H/3 path through the shorted port.
+    let kt4 = 4. * rspice_core::constants::K_BOLTZMANN * 300.15;
+    let r: f64 = 1. / (1. + 1e-9);
+    let expected = kt4 / 1e9 * (r / (r + 5e18 / 3.)).powi(2);
+    let engine = Engine::default();
+    for port in [
+        "VO out ref 0",
+        "VO out ref 0 portnum=1 z0=50",
+        "P1 ref out portnum=1 z0=75",
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Shunt noise\n{port}\nR1 a b 1 noiseless\nR01 a b 1e9\n\
+             R2 a out 1e18 noiseless\nR3 b ref 1e18 noiseless\n\
+             R5 a 0 1e18 noiseless\nR6 out 0 1e18 noiseless\n.end"
+        ))
+        .unwrap();
+        let points = if port.contains("portnum") {
+            engine
+                .run_sp_over_grid_with_abort(&deck, &[1.], true, &NoAbort)
+                .unwrap()
+                .port_noise
+                .unwrap()
+                .points
+        } else {
+            engine
+                .run_port_noise_correlation_with_abort(
+                    &deck,
+                    &["VO".into()],
+                    &[1.],
+                    300.15,
+                    &NoAbort,
+                )
+                .unwrap()
+        };
+        let actual = points[0].current_correlation[0][0];
+        assert!(
+            (actual / expected - 1.).norm() < 1e-9,
+            "{port}: {actual} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn differential_port_noise_preserves_the_observed_branch_selector() {
+    // The short carries all the resistor noise. Feedback raises both
+    // adjoint coordinates without changing their unit difference.
+    let deck = Netlist::parse(
+        "Port selector\nVP a b 0\nR0 a 0 1 noiseless\nR1 a b 1e9\nG1 a b a 0 1e10\n.end",
+    )
+    .unwrap();
+    let run = Engine::default()
+        .run_port_noise_correlation_with_abort(&deck, &["VP".into()], &[1.], 300.15, &NoAbort)
+        .unwrap();
+    let expected = 4. * rspice_core::constants::K_BOLTZMANN * 300.15 / 1e9;
+    assert!((run[0].current_correlation[0][0] / expected - 1.).norm() < 1e-9);
+}
+
+#[test]
 fn sp_noise_excludes_port_loading_and_termination_noise() {
     // A passive RC star has Cy = 4 k T Re(Y). Eliminating the star node gives
     // Yij = delta_ij gi - gi gj / (g_ground + sum(g) + j omega C).
