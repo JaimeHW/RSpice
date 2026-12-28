@@ -541,11 +541,10 @@ const DESIGN_MENU: &[MenuEntry] = &[
         ],
     ),
     Separator,
-    // A cell's parameters are its symbol's as well as its schematic's. No
-    // letter of "Cell parameters" is left on this menu.
+    // A cell's parameters are shared by its symbol and schematic.
     MenuEntry::Only(
         MenuContext::NotVerilogAView,
-        &[design(DesignCommand::CellParameters)],
+        &[design(DesignCommand::CellParameters).access('M')],
     ),
     // A symbol has no parts to number and no nets.
     MenuEntry::Only(
