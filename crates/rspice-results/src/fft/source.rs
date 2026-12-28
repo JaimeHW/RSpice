@@ -121,4 +121,21 @@ mod tests {
         );
         assert_eq!(name(named_signal(&run, None)).as_deref(), Some("IN"));
     }
+
+    /// The first letter of a node may take three bytes.
+    #[test]
+    fn a_node_named_in_chinese_is_read_like_any_other() {
+        let node = "\u{8f93}\u{51fa}";
+        for saved_as in [node.to_owned(), format!("V({node})")] {
+            let run = [saved("I(C1)", "A"), saved(&saved_as, "V")];
+            let found = [
+                default_signal(&run, |_| true),
+                named_signal(&run, Some(node)),
+                named_signal(&run, Some(&format!("v({node})"))),
+            ];
+            for signal in found {
+                assert_eq!(signal.map(|signal| signal.name.as_str()), Some(&*saved_as));
+            }
+        }
+    }
 }
