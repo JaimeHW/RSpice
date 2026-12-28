@@ -281,7 +281,8 @@ impl Prbs {
         }
         let longest = self.timing.rise.max(self.timing.fall);
         if longest > self.timing.bit_period
-            && (longest > Value::MAX / DIRECT_BITS as Value
+            && (time.abs() * Value::EPSILON >= self.timing.bit_period
+                || longest > Value::MAX / DIRECT_BITS as Value
                 || (longest > self.timing.bit_period * DIRECT_BITS as Value
                     && time >= self.edge_time(DIRECT_BITS + 1)))
         {

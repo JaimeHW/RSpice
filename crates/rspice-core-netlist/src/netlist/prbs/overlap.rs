@@ -58,20 +58,22 @@ impl Prbs {
         let long = rise.max(fall);
         let rising = rise > fall;
         let incoming = latest;
-        let latest = if left {
+        // Incoming and outgoing voltages coincide unless a complete
+        // transition fits inside the rounding of this clock.
+        let latest = if left && time + short != time {
             self.latest_edge(time, false)
         } else {
             latest
         };
-        let first = self.latest_corner(time, false, long);
-        let split = self.latest_corner(time, false, short);
+        let first = self.latest_corner(time, false, long).min(latest);
+        let split = self.latest_corner(time, false, short).min(latest);
         let fraction = (long - short) / long;
         let triangle = |k| {
             let start = self.edge_time(k);
             if time == start + long {
                 0.0
             } else if time == start + short {
-                fraction
+                (long - (time - start).min(long)) / long
             } else if k > split {
                 fraction * ((time - start) / short)
             } else {
@@ -111,6 +113,41 @@ impl Prbs {
             }
             let mut widths = [0_u64; 2];
             let mut prior_age = short;
+            // Many logical starts can share a handful of late clocks.
+            // Integrate their actual occupied intervals when the entire
+            // window spans at most DIRECT_BITS representable instants.
+            if time.abs().max(short) * Value::EPSILON >= bit_period
+                && self
+                    .edge_time(start + 1)
+                    .to_bits()
+                    .abs_diff(self.edge_time(end).to_bits())
+                    < DIRECT_BITS
+            {
+                let mut before = start;
+                while before < end {
+                    let at = self.edge_time(before + 1);
+                    let last = self.latest_edge(at, false).min(end).max(before + 1);
+                    if recent {
+                        let age = (time - at).min(short);
+                        dwell[usize::from(self.bit(before))] += prior_age - age;
+                        prior_age = age;
+                    }
+                    for up in [false, true] {
+                        if recent || up == rising {
+                            let n = self.transitions(before, last, up);
+                            counts[usize::from(up)] += n;
+                            if long > short && up == rising {
+                                correction += n as Value * triangle(before + 1);
+                            }
+                        }
+                    }
+                    before = last;
+                }
+                if recent {
+                    dwell[usize::from(self.bit(end))] += prior_age;
+                }
+                continue;
+            }
             // Over complete periods the same transition repeats with
             // linearly varying weight. Its mean is the endpoint average.
             for (k, before, now) in self.bit_pairs(start, start + len.min(period)) {

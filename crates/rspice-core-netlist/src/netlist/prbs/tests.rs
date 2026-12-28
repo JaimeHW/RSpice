@@ -347,6 +347,42 @@ fn prbs_collapsed_corners_do_not_visit_every_logical_bit() {
 }
 
 #[test]
+fn prbs_coincident_starts_hold_the_entering_level_until_the_ramps_advance() {
+    let delay = 2.0_f64.powi(64);
+    let tick = delay.next_up() - delay;
+    let width = 8.0 * tick;
+    let prbs = Prbs::new(
+        [0.0, 1.0],
+        timing(delay, 1.0, width, width),
+        &[2, 5],
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    // The first group contains 2048 edges and ends in the low state.
+    assert_eq!(prbs.value_and_slope(delay, false), (1.0, -1.0 / width));
+    assert_eq!(
+        prbs.value_and_slope(delay.next_up(), true),
+        (0.875, -1.0 / width)
+    );
+    let delay = 2.0_f64.powi(56);
+    let mixed = Prbs::new(
+        [0.0, 1.0],
+        timing(delay, 1.0, 32.0, 0.125),
+        &[2, 5],
+        3,
+        Jitter::default(),
+    )
+    .unwrap();
+    // Only the fall is instantaneous on this clock.
+    assert_eq!(
+        mixed.value_and_slope(delay.next_up(), true),
+        (0.5, 1.0 / 32.0)
+    );
+    assert_eq!(mixed.value_and_slope(delay.next_up(), false), (0.0, 0.0));
+}
+
+#[test]
 fn short_overlap_does_not_search_a_large_register_for_its_period() {
     let prbs = Prbs::new(
         [0.0, 1.0],
