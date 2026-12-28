@@ -205,7 +205,14 @@ pub(super) fn fields(
         "Refers the input to an ideal voltage source with its physical series resistor.",
     );
     if s.noise_figure {
-        input_row(ui, "Series source resistor", &mut s.source_resistor);
+        design_name_row(
+            ui,
+            "Series source resistor",
+            DesignNameKind::Resistor,
+            false,
+            &mut s.source_resistor,
+            names,
+        );
         quantity_input_row(
             ui,
             "Reference temperature (K)",

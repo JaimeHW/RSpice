@@ -117,6 +117,8 @@ pub struct DesignNames {
     nets: Vec<String>,
     sources: Vec<String>,
     parts: Vec<String>,
+    /// The resistors among `parts`.
+    resistors: Vec<String>,
     probes: Vec<String>,
     /// The differential loop probes among `probes`.
     differential_probes: Vec<String>,
@@ -148,11 +150,14 @@ impl DesignNames {
             .map(|net| format!("V({net})"))
             .chain(parts.iter().map(|part| format!("I({part})")))
             .collect();
+        let resistors = parts.iter().filter(|part| is_resistor(part));
+        let resistors = resistors.cloned().collect();
         Self {
             design: design.into(),
             nets,
             sources,
             parts,
+            resistors,
             probes,
             differential_probes: Vec::new(),
             models: Vec::new(),
@@ -243,6 +248,7 @@ impl DesignNames {
             nets: Vec::new(),
             sources: Vec::new(),
             parts: Vec::new(),
+            resistors: Vec::new(),
             probes: Vec::new(),
             differential_probes: Vec::new(),
             models: Vec::new(),
@@ -282,6 +288,7 @@ impl DesignNames {
             DesignNameKind::Signal => &self.signals,
             DesignNameKind::Source | DesignNameKind::Swept => &self.sources,
             DesignNameKind::Instance => &self.parts,
+            DesignNameKind::Resistor => &self.resistors,
             DesignNameKind::Probe => &self.probes,
         }
     }
@@ -320,6 +327,9 @@ impl DesignNames {
                 .flatten(),
             DesignNameKind::Instance => (!holds(&self.parts, name))
                 .then(|| missing("part"))
+                .flatten(),
+            DesignNameKind::Resistor => (!holds(&self.resistors, name))
+                .then(|| missing("resistor"))
                 .flatten(),
             // A loop probe may be saved under its drawn name (`LOOP1`) as
             // well as the card it writes (`VLOOP1`).
@@ -438,6 +448,12 @@ fn is_independent_source(written: &str) -> bool {
         .is_some_and(|first| matches!(first.to_ascii_uppercase(), 'V' | 'I'))
 }
 
+/// Whether the deck writes the part at `address` as a resistor.
+fn is_resistor(address: &str) -> bool {
+    let written = address.rsplit('.').next().unwrap_or(address);
+    written.starts_with(['R', 'r'])
+}
+
 impl Model {
     /// The card a part bound to `model` runs: the card of that name among
     /// the sections the open test reads of the library (or outside any
@@ -550,9 +566,18 @@ mod tests {
             "ota2s",
             vec!["0".into(), "out".into(), "x1.out".into()],
             vec!["VIN".into()],
-            vec!["VIN".into(), "R1".into(), "x1.m1".into()],
+            vec!["VIN".into(), "R1".into(), "x1.m1".into(), "x1.r2".into()],
             vec!["VLOOP1".into()],
         )
+    }
+
+    #[test]
+    fn a_resistor_field_offers_the_resistors_and_refuses_any_other_part() {
+        let names = names();
+        assert_eq!(names.offered(DesignNameKind::Resistor), ["R1", "x1.r2"]);
+        let stale = |name: &str| names.stale(DesignNameKind::Resistor, false, name, &[]);
+        assert_eq!(stale("X1.R2"), None);
+        assert_eq!(stale("VIN"), Some("No resistor VIN in ota2s".to_owned()));
     }
 
     #[test]

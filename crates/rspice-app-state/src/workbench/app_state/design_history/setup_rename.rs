@@ -253,9 +253,10 @@ fn moved_one(
 ) -> Result<Option<String>, String> {
     match kind {
         DesignNameKind::Net => moved_name(name, false, paths),
-        DesignNameKind::Source | DesignNameKind::Instance | DesignNameKind::Probe => {
-            moved_name(name, true, paths)
-        }
+        DesignNameKind::Source
+        | DesignNameKind::Instance
+        | DesignNameKind::Resistor
+        | DesignNameKind::Probe => moved_name(name, true, paths),
         // A device parameter is stepped as `R1:R`, a source by its name.
         DesignNameKind::Swept => match name.trim().split_once(':') {
             Some((part, parameter)) => {

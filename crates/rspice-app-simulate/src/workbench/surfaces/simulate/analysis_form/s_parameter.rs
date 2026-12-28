@@ -8,10 +8,11 @@ use crate::simulation::dialog::{SpDialogState, TOUCHSTONE_VERSION_LABELS};
 use crate::simulation::placed_sources::PlacedRfPort;
 
 use super::{
-    QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, action_line, choice_row,
-    field_advisory, input_row, name_input_row, property_row, quantity_input_row, sub_header,
+    FormNames, QuantityPresentationPolicy, SWEEP_KINDS, UiNumberLocale, action_line, choice_row,
+    design_name_row, field_advisory, input_row, property_row, quantity_input_row, sub_header,
     sweep_point_field_label, switch_row,
 };
+use rspice_simulation_contract::design_names::DesignNameKind;
 
 /// The S-parameter run's ports, from whichever of the two declarations owns
 /// them.
@@ -27,6 +28,7 @@ pub(super) fn sp_port_fields(
     ui: &mut Ui,
     setup: &mut crate::simulation::dialog::SpDialogState,
     placed: &[crate::simulation::placed_sources::PlacedRfPort],
+    names: FormNames<'_>,
 ) {
     use crate::simulation::dialog::SpPortSource;
 
@@ -58,19 +60,35 @@ pub(super) fn sp_port_fields(
         let mut remove: Option<usize> = None;
         let port_count = setup.ports.len();
         for (idx, port) in setup.ports.iter_mut().enumerate() {
-            sub_header(ui, &format!("Port {}", idx + 1));
-            name_input_row(ui, "Node +", &mut port.node_pos);
-            switch_row(ui, "Differential", &mut port.differential);
-            if port.differential {
-                name_input_row(ui, "Node −", &mut port.node_neg);
-            }
-            switch_row(ui, "Z0 override", &mut port.z0_override);
-            if port.z0_override {
-                input_row(ui, "Port Z0", &mut port.z0);
-            }
-            if port_count > 1 && action_line(ui, "Remove port") {
-                remove = Some(idx);
-            }
+            ui.push_id(("sp-port", idx), |ui| {
+                sub_header(ui, &format!("Port {}", idx + 1));
+                design_name_row(
+                    ui,
+                    "Node +",
+                    DesignNameKind::Net,
+                    false,
+                    &mut port.node_pos,
+                    names,
+                );
+                switch_row(ui, "Differential", &mut port.differential);
+                if port.differential {
+                    design_name_row(
+                        ui,
+                        "Node −",
+                        DesignNameKind::Net,
+                        false,
+                        &mut port.node_neg,
+                        names,
+                    );
+                }
+                switch_row(ui, "Z0 override", &mut port.z0_override);
+                if port.z0_override {
+                    input_row(ui, "Port Z0", &mut port.z0);
+                }
+                if port_count > 1 && action_line(ui, "Remove port") {
+                    remove = Some(idx);
+                }
+            });
         }
         if let Some(idx) = remove {
             setup.ports.remove(idx);
@@ -93,6 +111,7 @@ pub(super) fn fields(
     ui: &mut Ui,
     setup: &mut SpDialogState,
     placed_rf_ports: &[PlacedRfPort],
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
@@ -130,5 +149,5 @@ pub(super) fn fields(
             setup.set_touchstone_version_index(version_idx);
         }
     }
-    sp_port_fields(ui, setup, placed_rf_ports)
+    sp_port_fields(ui, setup, placed_rf_ports, names)
 }

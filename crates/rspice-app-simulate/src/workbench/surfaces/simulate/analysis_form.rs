@@ -175,7 +175,7 @@ pub(super) fn form(
             harmonic_balance::fields(ui, setup, names, policy, locale)
         }
         AnalysisDraft::SParameter(setup) => {
-            s_parameter::fields(ui, setup, placed_rf_ports, policy, locale)
+            s_parameter::fields(ui, setup, placed_rf_ports, names, policy, locale)
         }
         AnalysisDraft::Pac(setup) | AnalysisDraft::Hbac(setup) => {
             pac::fields(ui, setup, names, policy, locale);

@@ -178,7 +178,14 @@ pub(super) fn noise_fields(
     switch_row(ui, "Integrated noise", &mut setup.integrated_noise);
     switch_row(ui, "Noise figure", &mut setup.noise_figure);
     if setup.noise_figure {
-        input_row(ui, "Source resistor", &mut setup.source_resistor);
+        design_name_row(
+            ui,
+            "Source resistor",
+            DesignNameKind::Resistor,
+            false,
+            &mut setup.source_resistor,
+            names,
+        );
         quantity_input_row(
             ui,
             "Reference temperature (K)",

@@ -20,6 +20,8 @@ pub enum PickKind {
     Source,
     /// A part.
     Instance,
+    /// A resistor.
+    Resistor,
     /// A loop probe, or any 0 V source.
     Probe,
 }
@@ -33,6 +35,7 @@ impl PickKind {
             Self::Signal => "a wire, a pin or a part",
             Self::Source => "a voltage or current source",
             Self::Instance => "a part",
+            Self::Resistor => "a resistor",
             Self::Probe => "a loop probe",
         }
     }

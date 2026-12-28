@@ -74,7 +74,14 @@ pub(super) fn fields(
         locale,
     );
     input_row(ui, HB_FIELD_LABELS[1], &mut setup.harmonics);
-    input_row(ui, HB_FIELD_LABELS[2], &mut setup.fundamental_source);
+    design_name_row(
+        ui,
+        HB_FIELD_LABELS[2],
+        DesignNameKind::Source,
+        false,
+        &mut setup.fundamental_source,
+        names,
+    );
     input_row(ui, HB_FIELD_LABELS[3], &mut setup.oversample);
     input_row(ui, HB_FIELD_LABELS[4], &mut setup.maxiter);
     choice_row(

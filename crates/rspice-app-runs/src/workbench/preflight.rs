@@ -1681,6 +1681,7 @@ pub(crate) fn stale_design_names(
                 DesignNameKind::Signal => "a net or part",
                 DesignNameKind::Source => "a source",
                 DesignNameKind::Instance => "a part",
+                DesignNameKind::Resistor => "a resistor",
                 DesignNameKind::Probe => "a loop probe",
                 DesignNameKind::Swept => "a source or design variable",
             };

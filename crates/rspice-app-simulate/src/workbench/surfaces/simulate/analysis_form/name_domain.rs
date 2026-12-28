@@ -51,6 +51,7 @@ pub(crate) const fn pick_kind(kind: DesignNameKind) -> PickKind {
         DesignNameKind::Signal => PickKind::Signal,
         DesignNameKind::Source | DesignNameKind::Swept => PickKind::Source,
         DesignNameKind::Instance => PickKind::Instance,
+        DesignNameKind::Resistor => PickKind::Resistor,
         DesignNameKind::Probe => PickKind::Probe,
     }
 }
@@ -64,6 +65,7 @@ fn nothing_of(kind: DesignNameKind, names: &DesignNames) -> String {
         DesignNameKind::Net | DesignNameKind::Signal => "nets",
         DesignNameKind::Source | DesignNameKind::Swept => "sources",
         DesignNameKind::Instance => "parts",
+        DesignNameKind::Resistor => "resistors",
         DesignNameKind::Probe => "loop probes",
     };
     format!("The design has no {what}")

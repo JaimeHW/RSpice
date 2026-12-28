@@ -111,10 +111,8 @@ pub(super) fn picked_name(
                     .to_owned(),
             ),
         },
-        (PickKind::Source | PickKind::Instance | PickKind::Probe, ProbeSubject::Wire(_)) => {
-            Err(nothing_there(kind))
-        }
-        (PickKind::Source | PickKind::Instance | PickKind::Probe, ProbeSubject::Part(part)) => {
+        (_, ProbeSubject::Wire(_)) => Err(nothing_there(kind)),
+        (_, ProbeSubject::Part(part)) => {
             let component = state
                 .model
                 .schematic
@@ -134,6 +132,8 @@ pub(super) fn picked_name(
                 PickKind::Source => Err(format!(
                     "Nothing picked: {drawn} is not a voltage or current source."
                 )),
+                PickKind::Resistor if first == Some('R') => address(&written),
+                PickKind::Resistor => Err(format!("Nothing picked: {drawn} is not a resistor.")),
                 PickKind::Instance if component.carries_one_current() => address(&written),
                 PickKind::Instance => Err(format!(
                     "Nothing picked: {drawn} has no single current to name it by."

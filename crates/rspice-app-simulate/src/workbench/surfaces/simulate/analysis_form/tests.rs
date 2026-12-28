@@ -210,7 +210,14 @@ fn render_analysis_form_knowing(
                 });
         },
     );
-    (height, painted_lines(&output.shapes))
+    let painted = painted_lines(&output.shapes);
+    // A form repeats rows, one port or tone after another. Two of one identity
+    // are one field to the keyboard, and egui writes that over them.
+    assert!(
+        !painted.iter().any(|line| line.contains("use of widget ID")),
+        "two fields of a form are one widget: {painted:?}"
+    );
+    (height, painted)
 }
 
 /// Every line of text a rendered frame painted, in paint order.

@@ -44,12 +44,17 @@ pub(super) fn shooting_fields(ui: &mut Ui, setup: &mut QpssDraft, names: FormNam
         "One sampling count for every tone, or one count per tone, separated by commas.",
         setup.collocation_points.trim().is_empty(),
     );
-    hinted_name_input_row(
+    hinted_design_name_row(
         ui,
         "AC-only source tones",
+        Some(
+            "Each AC-only source's tone, as V1=1, V2=2. SIN, PULSE and other waveforms run at \
+             their own frequencies.",
+        ),
+        DesignNameKind::Source,
+        true,
         &mut setup.source_tones,
-        "Each AC-only source's tone, as V1=1, V2=2. SIN, PULSE and other waveforms run at \
-         their own frequencies.",
+        names,
     );
     switch_row(
         ui,

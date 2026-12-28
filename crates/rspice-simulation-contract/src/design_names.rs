@@ -23,6 +23,8 @@ pub enum DesignNameKind {
     Source,
     /// A part, by the element the deck writes.
     Instance,
+    /// A resistor, by the element the deck writes.
+    Resistor,
     /// A loop probe standing in a feedback path, or any 0 V source.
     Probe,
     /// What a DC sweep steps: a source, a part's parameter (`R1:R`), a
@@ -117,7 +119,7 @@ impl AnalysisDraft {
     /// its form labels it. A field the analysis's own mode leaves unread is
     /// still listed: a rename carries it, and a check reads only what is set.
     pub fn design_name_fields_mut(&mut self) -> Vec<DesignNameField<'_>> {
-        use DesignNameKind::{Instance, Net, Probe, Signal, Source, Swept};
+        use DesignNameKind::{Instance, Net, Probe, Resistor, Signal, Source, Swept};
         match self {
             Self::Noise(setup) => vec![
                 // The output is a node or a comma-separated pair.
@@ -181,7 +183,7 @@ impl AnalysisDraft {
                 field("Output", Net, &mut setup.output_node),
                 field("Output ref", Net, &mut setup.output_ref),
                 field("Input source", Source, &mut setup.input_source),
-                field("Source resistor", Instance, &mut setup.source_resistor)
+                field("Source resistor", Resistor, &mut setup.source_resistor)
                     .read_when(setup.noise_figure),
             ],
             // Ports taken from the design's own are its components, and the
@@ -265,7 +267,7 @@ impl AnalysisDraft {
                         .read_when(setup.input_referral),
                     field(
                         "Series source resistor",
-                        Instance,
+                        Resistor,
                         &mut setup.source_resistor,
                     )
                     .read_when(setup.noise_figure),

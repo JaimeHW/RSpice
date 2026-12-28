@@ -157,7 +157,7 @@ pub(super) fn fields(
         &mut setup.adaptive_mode_idx,
     );
     if setup.multirate_enabled {
-        multirate_fields(ui, setup, policy, locale);
+        multirate_fields(ui, setup, names, policy, locale);
     } else {
         initializer_fields(ui, setup, policy, locale);
     }
@@ -166,10 +166,11 @@ pub(super) fn fields(
 fn multirate_fields(
     ui: &mut Ui,
     setup: &mut EnvelopeDialogState,
+    names: FormNames<'_>,
     policy: QuantityPresentationPolicy,
     locale: UiNumberLocale,
 ) {
-    use super::{choice_row, input_row_enabled, sub_header, switch_row};
+    use super::{choice_row, design_name_row, input_row_enabled, sub_header, switch_row};
     use rspice_core::analysis::quasi_periodic::QuasiPeriodicLinearMethod as Linear;
     let c = &mut setup.multirate;
     sub_header(ui, "Slow-time integration");
@@ -209,10 +210,17 @@ fn multirate_fields(
     for (label, value) in [
         ("Harmonic orders (optional)", &mut c.harmonics),
         ("Collocation points (optional)", &mut c.collocation_points),
-        ("AC-only source tones", &mut c.source_tones),
     ] {
         input_row(ui, label, value);
     }
+    design_name_row(
+        ui,
+        "AC-only source tones",
+        DesignNameKind::Source,
+        true,
+        &mut c.source_tones,
+        names,
+    );
     input_row_enabled(
         ui,
         "Mixing order (blank: full grid)",
