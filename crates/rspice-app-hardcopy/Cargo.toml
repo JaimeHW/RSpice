@@ -26,6 +26,7 @@ rspice-design = { workspace = true, features = ["symbol-artwork"] }
 rspice-results = { workspace = true, features = ["engine-evidence"] }
 rspice-hardcopy-contract.workspace = true
 rspice-hardcopy.workspace = true
+rspice-simulation.workspace = true
 thiserror.workspace = true
 egui = { version = "0.36.2", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }

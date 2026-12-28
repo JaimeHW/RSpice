@@ -55,10 +55,10 @@ refuses egui, eframe, winit, wgpu and rfd in its closure.
   `ResolvedHardcopyDocument`.
 - `ResolvedHardcopyDocument::content_extent_for_setup`, then
   `HardcopyPlan::compile(source.authority().clone(), setup, extent)`.
-- `render::HardcopyRenderer::render_resolved(&plan, &source, metadata)` for a
+- `render::HardcopyRenderer::render_resolved(&plan, &source, metadata, limits)` for a
   `RenderedHardcopyPublication`; `render_preview_pages_resolved` for dialog
-  previews; `render_printer_pages_resolved` for native printer rasters (not
-  built for `wasm32`).
+  previews; `render::PrinterPages`, whose pages are drawn one at a time, for
+  native printer rasters (not built for `wasm32`).
 - `worker::execute_request(request, buffers)` on the worker side, and
   `worker::decode_packaged_publication` on the requesting side.
 

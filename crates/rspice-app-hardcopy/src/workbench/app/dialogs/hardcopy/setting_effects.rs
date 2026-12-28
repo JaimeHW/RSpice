@@ -25,7 +25,7 @@ use crate::workbench::hardcopy_adapters::sources::{
     resolve_semantic_source, schematic_bounds, union_bounds,
 };
 use rspice_hardcopy::render::{
-    HardcopyPublicationTimestamp, HardcopyRenderer, HardcopySceneMetadata,
+    HardcopyPublicationTimestamp, HardcopyRenderer, HardcopySceneMetadata, JobLimits,
 };
 use rspice_hardcopy_contract::sources::HardcopySourceIdentity;
 use rspice_hardcopy_contract::{HardcopyDocumentId, HardcopyPlanId, HardcopyScope};
@@ -179,6 +179,7 @@ fn ink(draft: &HardcopyDialogState) -> Result<Vec<u8>, String> {
             metadata(),
             &[index],
             INK_DPI,
+            JobLimits::Fixed,
             || false,
         )
         .map_err(|error| error.to_string())?;
@@ -201,7 +202,7 @@ fn artifact_with(
 ) -> Result<Vec<u8>, String> {
     let plan = plan(draft)?;
     let document = draft.resolved_document.as_ref().expect("resolved source");
-    HardcopyRenderer::render_resolved(&plan, document, metadata)
+    HardcopyRenderer::render_resolved(&plan, document, metadata, JobLimits::Fixed)
         .map_err(|error| error.to_string())
         .map(|publication| {
             publication

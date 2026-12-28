@@ -9,8 +9,8 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::publish::*;
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::render_hardcopy_dialog;
 use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_app_state::product::ContentDigest;
-use rspice_hardcopy::render::HardcopyRenderer;
 use rspice_hardcopy::render::HardcopySceneMetadata;
+use rspice_hardcopy::render::{HardcopyRenderer, JobLimits};
 use rspice_hardcopy_contract::DuplexMode;
 use rspice_hardcopy_contract::HardcopyOutcome;
 use rspice_hardcopy_contract::HardcopyPlan;
@@ -217,6 +217,7 @@ fn app_state_clone_drops_runtime_hardcopy_authority_and_payloads() {
             metadata,
             &[0],
             72,
+            JobLimits::Fixed,
             || false,
         )
         .expect("preview")

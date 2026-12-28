@@ -25,7 +25,7 @@ use crate::workbench::hardcopy_adapters::print::{
 use crate::workbench::workflows::export_workflow::{
     ExportWorkflowIo, NativeExportWorkflowIo, ObservedExportDestination, deterministic_stored_zip,
 };
-use rspice_hardcopy::render::{RenderedHardcopyPublication, RenderedPrinterPages};
+use rspice_hardcopy::render::{PrinterPages, RenderedHardcopyPublication};
 use rspice_hardcopy_contract::{
     CancellationPhase, HardcopyArtifactIdentity, HardcopyFace, HardcopyFailureCode,
     HardcopyOutcome, HardcopyPlan, OutputFormat, RenderTarget,
@@ -46,7 +46,7 @@ pub(crate) enum FinalizationOperation {
         multi_part: bool,
     },
     Print {
-        pages: RenderedPrinterPages,
+        pages: Box<PrinterPages>,
         printer_id: String,
         capabilities_digest: ContentDigest,
         cancellation: HardcopyCancellationToken,
@@ -445,7 +445,7 @@ fn execute_owned(
                 plan,
                 &printer_id,
                 capabilities_digest,
-                pages.pages().len(),
+                pages.page_count(),
                 cancellation.is_cancelled(),
             )?;
             validate_worker_ticket(
@@ -544,7 +544,7 @@ fn validate_operation(
             plan,
             printer_id,
             *capabilities_digest,
-            pages.pages().len(),
+            pages.page_count(),
             cancellation.is_cancelled(),
         ),
         FinalizationOperation::DesktopPrintHandoff { publication } => {
@@ -835,13 +835,13 @@ fn operation_digest_for_export(
 }
 
 fn operation_digest_for_print(
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     printer_id: &str,
     capabilities_digest: ContentDigest,
 ) -> ContentDigest {
     let mut digest = Sha256::new();
     digest.update(b"rspice-native-hardcopy-print-v1");
-    digest.update(pages.digest().as_bytes());
+    digest.update(pages.plan().content_digest().as_bytes());
     digest.update(capabilities_digest.as_bytes());
     update_digest_field(&mut digest, printer_id.as_bytes());
     ContentDigest::from_bytes(digest.finalize().into())

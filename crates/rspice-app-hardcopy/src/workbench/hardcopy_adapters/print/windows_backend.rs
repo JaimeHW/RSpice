@@ -205,7 +205,7 @@ pub(super) fn resolve_native_printer_mode(
 
 pub(super) fn spool_native_hardcopy(
     plan: &HardcopyPlan,
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
@@ -982,6 +982,7 @@ struct WindowsGdiSpoolBackend {
     expected_height: u32,
     offset_x: i32,
     offset_y: i32,
+    pixels_per_metre: i32,
     job_started: bool,
 }
 
@@ -1026,6 +1027,7 @@ impl WindowsGdiSpoolBackend {
             expected_height,
             offset_x: offset_x as i32,
             offset_y: offset_y as i32,
+            pixels_per_metre: dpi_to_pixels_per_metre(job.resolution_dpi),
             job_started: false,
         })
     }
@@ -1075,31 +1077,29 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
         }
     }
 
-    fn write_page(
-        &mut self,
-        page: &rspice_hardcopy::render::PrinterRasterPage,
-    ) -> Result<(), HardcopyPrintError> {
-        if page.width() != self.expected_width || page.height() != self.expected_height {
+    fn write_rows(&mut self, rows: PrinterRows) -> Result<(), HardcopyPrintError> {
+        let (top, width, height) = (rows.top(), rows.width(), rows.height());
+        if width != self.expected_width || top.saturating_add(height) > self.expected_height {
             return Err(HardcopyPrintError::PrinterPublicationMismatch(format!(
-                "driver physical raster is {}x{}, rendered page is {}x{}",
+                "driver physical raster is {}x{}, rows {top} to {} of a page {width} wide were rendered",
                 self.expected_width,
                 self.expected_height,
-                page.width(),
-                page.height()
+                top.saturating_add(height),
             )));
         }
-        let bgrx = rgba_to_bgrx(page.rgba());
+        let mut bgrx = rows.into_rgba();
+        rgba_to_bgrx(&mut bgrx);
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: page.width() as i32,
-                biHeight: -(page.height() as i32),
+                biWidth: width as i32,
+                biHeight: -(height as i32),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
                 biSizeImage: bgrx.len() as u32,
-                biXPelsPerMeter: dpi_to_pixels_per_metre(page.dpi()),
-                biYPelsPerMeter: dpi_to_pixels_per_metre(page.dpi()),
+                biXPelsPerMeter: self.pixels_per_metre,
+                biYPelsPerMeter: self.pixels_per_metre,
                 biClrUsed: 0,
                 biClrImportant: 0,
             },
@@ -1112,13 +1112,13 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
             SetDIBitsToDevice(
                 self.hdc,
                 -self.offset_x,
-                -self.offset_y,
-                page.width(),
-                page.height(),
+                top as i32 - self.offset_y,
+                width,
+                height,
                 0,
                 0,
                 0,
-                page.height(),
+                height,
                 bgrx.as_ptr().cast::<c_void>(),
                 &info,
                 DIB_RGB_COLORS,
@@ -1126,7 +1126,7 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
         };
         if written == 0 {
             Err(last_windows_error("SetDIBitsToDevice"))
-        } else if written != page.height() as i32 {
+        } else if written != height as i32 {
             Err(HardcopyPrintError::DriverRejected {
                 operation: "complete page raster transfer",
             })
@@ -1169,12 +1169,13 @@ impl NativeSpoolBackend for WindowsGdiSpoolBackend {
     }
 }
 
-fn rgba_to_bgrx(rgba: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(rgba.len());
-    for pixel in rgba.chunks_exact(4) {
-        output.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 0]);
+/// Put pixels in the order a device bitmap has them, in place: a page is
+/// large enough not to be held twice.
+fn rgba_to_bgrx(pixels: &mut [u8]) {
+    for pixel in pixels.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+        pixel[3] = 0;
     }
-    output
 }
 
 fn dpi_to_pixels_per_metre(dpi: u16) -> i32 {
@@ -1329,10 +1330,9 @@ mod windows_tests {
 
     #[test]
     fn rgba_to_bgrx_is_channel_exact_and_opaque_padding_is_zero() {
-        assert_eq!(
-            rgba_to_bgrx(&[1, 2, 3, 255, 40, 50, 60, 255]),
-            vec![3, 2, 1, 0, 60, 50, 40, 0]
-        );
+        let mut pixels = [1, 2, 3, 255, 40, 50, 60, 255];
+        rgba_to_bgrx(&mut pixels);
+        assert_eq!(pixels, [3, 2, 1, 0, 60, 50, 40, 0]);
     }
 
     #[test]

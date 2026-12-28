@@ -36,13 +36,13 @@ pub(super) const TIFF_BYTES_PER_PIXEL: u64 = 12;
 /// a dialog comes to offer a setting its own renderer refuses. Pixel counts
 /// rise monotonically with resolution, so bisecting the contract's range finds
 /// the exact boundary.
-pub fn max_raster_dpi(plan: &HardcopyPlan, format: OutputFormat) -> Option<u16> {
+pub fn max_raster_dpi(plan: &HardcopyPlan, format: OutputFormat, limits: JobLimits) -> Option<u16> {
     let bytes_per_pixel = match format {
         OutputFormat::Png { .. } => PNG_BYTES_PER_PIXEL,
         OutputFormat::Tiff { .. } => TIFF_BYTES_PER_PIXEL,
         _ => return None,
     };
-    let admits = |dpi| raster_budget_admits(plan, dpi, bytes_per_pixel);
+    let admits = |dpi| admit_raster_job(plan, dpi, bytes_per_pixel, limits).is_ok();
     if !admits(MIN_RASTER_DPI) {
         return None;
     }
@@ -61,15 +61,22 @@ pub fn max_raster_dpi(plan: &HardcopyPlan, format: OutputFormat) -> Option<u16> 
     Some(admitted)
 }
 
-/// Every budget a raster publication must satisfy, evaluated together.
-/// `aggregate_raster_pixels` already refuses a single oversized page, so the
-/// remaining checks are the aggregate and the working set.
-fn raster_budget_admits(plan: &HardcopyPlan, dpi: u16, bytes_per_pixel: u64) -> bool {
-    let Ok((total_pixels, largest_page)) = aggregate_raster_pixels(plan, dpi) else {
-        return false;
-    };
-    total_pixels <= MAX_RASTER_PIXELS_TOTAL
-        && validate_raster_working_set(largest_page, 1, bytes_per_pixel).is_ok()
+/// Every budget a raster file must satisfy at `dpi`. Its pages are drawn one
+/// at a time.
+pub(super) fn admit_raster_job(
+    plan: &HardcopyPlan,
+    dpi: u16,
+    bytes_per_pixel: u64,
+    limits: JobLimits,
+) -> Result<(), HardcopyRenderError> {
+    let mut total = 0_u64;
+    let mut largest = 0_u64;
+    for page in plan.pagination().pages() {
+        let (_, _, pixels) = raster_dimensions(page, dpi)?;
+        total = total.saturating_add(pixels);
+        largest = largest.max(pixels);
+    }
+    limits.admit_raster(largest, total, bytes_per_pixel)
 }
 
 pub(super) fn raster_dimensions(
@@ -84,32 +91,10 @@ pub(super) fn raster_dimensions(
     };
     let width = pixels(width)?;
     let height = pixels(height)?;
-    let count = u64::from(width)
-        .checked_mul(u64::from(height))
-        .ok_or(HardcopyRenderError::RasterDimensionOverflow)?;
-    if width == 0 || height == 0 || count > MAX_RASTER_PIXELS_PER_PAGE {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "raster pixels per page",
-            maximum: MAX_RASTER_PIXELS_PER_PAGE,
-        });
+    if width == 0 || height == 0 {
+        return Err(HardcopyRenderError::RasterDimensionOverflow);
     }
-    Ok((width, height, count))
-}
-
-pub(super) fn aggregate_raster_pixels(
-    plan: &HardcopyPlan,
-    dpi: u16,
-) -> Result<(u64, u64), HardcopyRenderError> {
-    let mut total = 0_u64;
-    let mut largest = 0_u64;
-    for page in plan.pagination().pages() {
-        let (_, _, pixels) = raster_dimensions(page, dpi)?;
-        total = total
-            .checked_add(pixels)
-            .ok_or(HardcopyRenderError::RasterDimensionOverflow)?;
-        largest = largest.max(pixels);
-    }
-    Ok((total, largest))
+    Ok((width, height, u64::from(width) * u64::from(height)))
 }
 
 /// The faces the rasteriser lays a page's text out from, filed under the
@@ -151,17 +136,21 @@ pub(super) fn rasterize_page(
     dpi: u16,
 ) -> Result<RasterPage, HardcopyRenderError> {
     let (width, height, _) = raster_dimensions(page, dpi)?;
-    rasterize_page_at_dimensions(plan, scene, page, dpi, width, height)
+    let tree = page_tree(plan, scene, page, dpi)?;
+    Ok(RasterPage {
+        width,
+        height,
+        rgba: draw_window(&tree, (width, height), (0, 0, width, height))?,
+    })
 }
 
-pub(super) fn rasterize_page_at_dimensions(
+/// `page` as the tree of shapes its pixels are drawn from.
+pub(super) fn page_tree(
     plan: &HardcopyPlan,
     scene: &HardcopyScene,
     page: &PreviewPage,
     dpi: u16,
-    width: u32,
-    height: u32,
-) -> Result<RasterPage, HardcopyRenderError> {
+) -> Result<usvg::Tree, HardcopyRenderError> {
     let svg = render_page_svg(plan, scene, page, PageFonts::Elsewhere)?;
     let options = usvg::Options {
         dpi: f32::from(dpi),
@@ -169,20 +158,29 @@ pub(super) fn rasterize_page_at_dimensions(
         fontdb: publication_fontdb(),
         ..usvg::Options::default()
     };
-    let tree = usvg::Tree::from_str(&svg, &options)
-        .map_err(|error| HardcopyRenderError::SvgParse(error.to_string()))?;
+    usvg::Tree::from_str(&svg, &options)
+        .map_err(|error| HardcopyRenderError::SvgParse(error.to_string()))
+}
+
+/// The RGBA pixels of the window (`x`, `y`, `width`, `height`) of a page
+/// drawn `page_width` by `page_height` pixels large.
+pub(super) fn draw_window(
+    tree: &usvg::Tree,
+    (page_width, page_height): (u32, u32),
+    (x, y, width, height): (u32, u32, u32, u32),
+) -> Result<Vec<u8>, HardcopyRenderError> {
     let mut pixmap = resvg::tiny_skia::Pixmap::new(width, height)
         .ok_or(HardcopyRenderError::RasterAllocation)?;
-    let transform = resvg::tiny_skia::Transform::from_scale(
-        width as f32 / tree.size().width(),
-        height as f32 / tree.size().height(),
+    let transform = resvg::tiny_skia::Transform::from_row(
+        page_width as f32 / tree.size().width(),
+        0.0,
+        0.0,
+        page_height as f32 / tree.size().height(),
+        -(x as f32),
+        -(y as f32),
     );
-    resvg::render(&tree, transform, &mut pixmap.as_mut());
-    Ok(RasterPage {
-        width,
-        height,
-        rgba: pixmap.take(),
-    })
+    resvg::render(tree, transform, &mut pixmap.as_mut());
+    Ok(pixmap.take())
 }
 
 /// The drawing `svg` as a PNG of this size in pixels. It can letter in
@@ -277,15 +275,9 @@ pub(super) fn render_tiff(
     plan: &HardcopyPlan,
     scene: &HardcopyScene,
     dpi: u16,
+    limits: JobLimits,
 ) -> Result<Vec<u8>, HardcopyRenderError> {
-    let (total_pixels, largest_page) = aggregate_raster_pixels(plan, dpi)?;
-    if total_pixels > MAX_RASTER_PIXELS_TOTAL {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "aggregate raster pixels",
-            maximum: MAX_RASTER_PIXELS_TOTAL,
-        });
-    }
-    validate_raster_working_set(largest_page, 1, TIFF_BYTES_PER_PIXEL)?;
+    admit_raster_job(plan, dpi, TIFF_BYTES_PER_PIXEL, limits)?;
     let mut bytes = Vec::new();
     let cursor = Cursor::new(&mut bytes);
     let mut encoder = TiffEncoder::new(cursor)

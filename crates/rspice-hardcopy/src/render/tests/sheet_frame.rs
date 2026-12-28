@@ -153,7 +153,9 @@ fn plotted_one_to_one(
     let plan =
         HardcopyPlan::compile(source.authority().clone(), setup, source.content_extent()).unwrap();
     assert_eq!(plan.pagination().pages().len(), 1);
-    let png = HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata()).unwrap();
+    let png =
+        HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata(), JobLimits::Fixed)
+            .unwrap();
     let decoder = png::Decoder::new(Cursor::new(png.single_part().unwrap().bytes()));
     let mut reader = decoder.read_info().unwrap();
     let mut rgba = vec![0; reader.output_buffer_size().unwrap()];

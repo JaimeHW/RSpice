@@ -297,10 +297,8 @@ fn the_render_budget_allows_for_the_faces_a_page_letters_in() {
     let allowance = |value: &str| {
         let plan = undecorated_plan(OutputFormat::SvgVector, content);
         crate::render::publication::embedded_font_allowance(
-            &plan,
-            &line_scene(content, SceneFont::Sans, value),
+            &job_faces(&plan, &line_scene(content, SceneFont::Sans, value)).unwrap(),
         )
-        .unwrap()
     };
     // Plex Sans R, M and SB, Plex Mono R and M, and RSpice Symbols, twice.
     let every_build = 1_777_480;

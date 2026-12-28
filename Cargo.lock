@@ -5126,6 +5126,7 @@ dependencies = [
  "rspice-results",
  "rspice-results-ui",
  "rspice-schematic-editor",
+ "rspice-simulation",
  "rspice-vocabulary",
  "serde",
  "serde-wasm-bindgen",

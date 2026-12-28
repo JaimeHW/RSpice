@@ -9,9 +9,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::render::{
-    HardcopyRenderer, HardcopySceneMetadata, MAX_ARTIFACT_BYTES, MAX_PREVIEW_WORKER_MANIFEST_BYTES,
-    MAX_PREVIEW_WORKER_RGBA_BYTES, MAX_PUBLICATION_BYTES, MAX_PUBLICATION_WORKER_MANIFEST_BYTES,
-    PREVIEW_DPI, RenderedHardcopyPublication,
+    HardcopyRenderer, HardcopySceneMetadata, JobLimits, MAX_ARTIFACT_BYTES,
+    MAX_PREVIEW_WORKER_MANIFEST_BYTES, MAX_PREVIEW_WORKER_RGBA_BYTES, MAX_PUBLICATION_BYTES,
+    MAX_PUBLICATION_WORKER_MANIFEST_BYTES, PREVIEW_DPI, RenderedHardcopyPublication,
 };
 use crate::sources::{MAX_WORKER_SNAPSHOT_BYTES, ResolvedHardcopyDocument};
 use rspice_formats::zip::deterministic_stored_zip;
@@ -473,6 +473,7 @@ pub fn execute_request(
                 metadata,
                 &page_indices,
                 dpi,
+                JobLimits::Fixed,
                 || false,
             )
             .map_err(|error| error.to_string())?;
@@ -506,8 +507,9 @@ pub fn execute_request(
                         .to_owned(),
                 );
             }
-            let publication = HardcopyRenderer::render_resolved(&plan, &source, metadata)
-                .map_err(|error| error.to_string())?;
+            let publication =
+                HardcopyRenderer::render_resolved(&plan, &source, metadata, JobLimits::Fixed)
+                    .map_err(|error| error.to_string())?;
             if package_multi_part {
                 package_publication(&plan, &source, publication)?
             } else {

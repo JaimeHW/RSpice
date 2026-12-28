@@ -295,7 +295,13 @@ fn every_output_draws_the_owner_logo_inside_its_owner_cell() {
         let plan = plan_for(&source, OutputFormat::Png { dpi: 150 });
         let page = &plan.pagination().pages()[0];
         let (cell_on_page, seat_on_page) = (on_page(page, cell), on_page(page, seat));
-        let png = HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata()).unwrap();
+        let png = HardcopyRenderer::render_resolved(
+            &plan,
+            &source,
+            resolved_metadata(),
+            JobLimits::Fixed,
+        )
+        .unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(
             png.single_part().unwrap().bytes().to_vec(),
         ))
@@ -331,6 +337,7 @@ fn every_output_draws_the_owner_logo_inside_its_owner_cell() {
             &plan_for(&bare, OutputFormat::Png { dpi: 150 }),
             &bare,
             resolved_metadata(),
+            JobLimits::Fixed,
         )
         .unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(
@@ -354,7 +361,13 @@ fn every_output_draws_the_owner_logo_inside_its_owner_cell() {
 
         let plan = plan_for(&source, OutputFormat::SvgVector);
         let page = &plan.pagination().pages()[0];
-        let svg = HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata()).unwrap();
+        let svg = HardcopyRenderer::render_resolved(
+            &plan,
+            &source,
+            resolved_metadata(),
+            JobLimits::Fixed,
+        )
+        .unwrap();
         let (image, png) =
             svg_image(std::str::from_utf8(svg.single_part().unwrap().bytes()).unwrap());
         assert_eq!(
@@ -371,7 +384,13 @@ fn every_output_draws_the_owner_logo_inside_its_owner_cell() {
         let plan = plan_for(&source, OutputFormat::PdfVector);
         let page = &plan.pagination().pages()[0];
         let (_, paper_height) = page.geometry().physical_size();
-        let pdf = HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata()).unwrap();
+        let pdf = HardcopyRenderer::render_resolved(
+            &plan,
+            &source,
+            resolved_metadata(),
+            JobLimits::Fixed,
+        )
+        .unwrap();
         let images = pdf_images(
             pdf.single_part().unwrap().bytes(),
             paper_height.micrometres() as f64,

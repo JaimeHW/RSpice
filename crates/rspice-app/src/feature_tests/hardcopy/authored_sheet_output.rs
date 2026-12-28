@@ -18,7 +18,7 @@ use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::ResolvedHardcopy
 use rspice_app_state::product::ContentDigest;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_hardcopy::render::{
-    HardcopyRenderError, HardcopyRenderer, HardcopySceneMetadata, RenderedPrinterPages,
+    HardcopyRenderError, HardcopyRenderer, HardcopySceneMetadata, JobLimits, PrinterPages,
 };
 use rspice_hardcopy_contract::{
     BackgroundMode, DuplexMode, FontPolicy, HardcopyPlan, HardcopySetup, Length, Orientation,
@@ -116,8 +116,9 @@ fn an_a3_sheet_with_nothing_saved_exports_on_a3_at_one_to_one() {
                 && !decorations.includes_provenance()
         );
         let metadata = current_metadata(&parts).unwrap();
-        let publication = HardcopyRenderer::render_resolved(&plan, &resolved, metadata)
-            .expect("the sheet publishes");
+        let publication =
+            HardcopyRenderer::render_resolved(&plan, &resolved, metadata, JobLimits::Fixed)
+                .expect("the sheet publishes");
         let bytes = publication.parts()[0].bytes();
         match format {
             OutputFormat::PdfVector => {
@@ -238,7 +239,7 @@ fn printer_pages(
     metadata: HardcopySceneMetadata,
     geometry: PrinterRasterGeometry,
     dpi: u16,
-) -> Result<RenderedPrinterPages, HardcopyRenderError> {
+) -> Result<PrinterPages, HardcopyRenderError> {
     let job = PrinterJobSettings::try_new(
         ContentDigest::from_bytes([0x41; 32]),
         "8",
@@ -275,7 +276,14 @@ fn printer_pages(
         .content_extent_for_setup(setup.schematic())
         .unwrap();
     let plan = HardcopyPlan::compile(resolved.authority().clone(), printed, extent).unwrap();
-    HardcopyRenderer::render_printer_pages_resolved(&plan, resolved, metadata, dpi)
+    HardcopyRenderer::printer_pages_resolved(
+        &plan,
+        resolved,
+        metadata,
+        dpi,
+        JobLimits::Fixed,
+        || false,
+    )
 }
 
 /// A landscape page `width_um` × `height_um` at 300 dpi whose driver cannot
@@ -315,17 +323,22 @@ fn a_printer_margin_wider_than_the_sheets_ink_refuses_in_numbers() {
     };
 
     let printed = print(400).expect("a 0.4 mm margin clears the sheet's ink");
-    let page = &printed.pages()[0];
-    let ink = page.ink().expect("the sheet has ink");
-    let nearest = [
-        ink.left,
-        ink.top,
-        page.width() - ink.right,
-        page.height() - ink.bottom,
-    ]
-    .into_iter()
-    .min()
-    .unwrap();
+    let first = printed.pages().next().unwrap();
+    let page = first.rows().unwrap().next().unwrap().unwrap();
+    assert_eq!((page.width(), page.height()), first.size());
+    let nearest = page
+        .rgba()
+        .chunks_exact(4)
+        .zip(0_u32..)
+        .filter(|(pixel, _)| pixel[..3] != [255; 3])
+        .map(|(_, index)| {
+            let (x, y) = (index % page.width(), index / page.width());
+            x.min(y)
+                .min(page.width() - x - 1)
+                .min(page.height() - y - 1)
+        })
+        .min()
+        .expect("the sheet has ink");
     let ink_mm = f64::from(nearest) * 25.4 / 300.0;
     assert!(
         ink_mm > 0.4 && ink_mm < 4.2,

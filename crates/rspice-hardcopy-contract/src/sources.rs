@@ -19,9 +19,16 @@ use rspice_vocabulary::product::{ContentDigest, ObjectRevision};
 
 use super::contract::{HardcopyDocumentId, HardcopyDocumentKind, HardcopyScope};
 
-/// Maximum number of exact retained documents in one project-owned source
-/// set. This is a persistence and resolution boundary, not a UI page limit.
-pub const MAX_HARDCOPY_SOURCE_SET_MEMBERS: usize = 64;
+/// The documents a browser prints as one set. A desktop has no such count:
+/// what a job costs there is weighed page by page.
+const MAX_BROWSER_SOURCE_SET_MEMBERS: usize = 64;
+
+/// Whether `count` documents can be printed as one set.
+#[must_use]
+pub const fn source_set_size_is_printable(count: usize) -> bool {
+    count != 0 && (cfg!(not(target_arch = "wasm32")) || count <= MAX_BROWSER_SOURCE_SET_MEMBERS)
+}
+
 pub const HARDCOPY_SOURCE_SET_SCHEMA_VERSION: u32 = 1;
 
 pub const SOURCE_KEY_LIMIT: usize = 512;
@@ -277,6 +284,14 @@ impl HardcopySourceSet {
         scope: HardcopyScope,
         members: Vec<HardcopySourceSetMember>,
     ) -> Result<Self, HardcopySourceError> {
+        // A project keeps a set of any size, so one made on a desktop still
+        // opens in a browser; the browser does not print it.
+        if members.len() > 1 && !source_set_size_is_printable(members.len()) {
+            return Err(HardcopySourceError::InvalidSourceSet(format!(
+                "it has {} sheets or panes, and a browser prints at most {MAX_BROWSER_SOURCE_SET_MEMBERS} together. Print it from the desktop app",
+                members.len()
+            )));
+        }
         let mut source_set = Self {
             schema_version: HARDCOPY_SOURCE_SET_SCHEMA_VERSION,
             document_id,
@@ -312,10 +327,10 @@ impl HardcopySourceSet {
             ));
         }
         validate_label("source-set name", &self.name, DISPLAY_NAME_LIMIT)?;
-        if self.members.is_empty() || self.members.len() > MAX_HARDCOPY_SOURCE_SET_MEMBERS {
-            return Err(HardcopySourceError::InvalidSourceSet(format!(
-                "a source set must retain 1..={MAX_HARDCOPY_SOURCE_SET_MEMBERS} members"
-            )));
+        if self.members.is_empty() {
+            return Err(HardcopySourceError::InvalidSourceSet(
+                "a source set must have a member".to_owned(),
+            ));
         }
         match &self.scope {
             HardcopyScope::NamedPrintSet(name) if name == &self.name => {}

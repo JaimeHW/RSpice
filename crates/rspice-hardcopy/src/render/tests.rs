@@ -4,6 +4,7 @@
 //! worker transfer, and exact output parity across supported formats.
 
 mod glyph_fallback;
+mod job_limits;
 mod legend;
 mod owner_logo;
 mod plot_overlay;
@@ -103,6 +104,15 @@ fn source() -> ActiveHardcopySource {
         HardcopyScope::CurrentSheet,
     )
     .unwrap()
+}
+
+/// A printer page small enough to come as one piece.
+fn printed(page: PrinterPage<'_>) -> PrinterRows {
+    let mut rows = page.rows().unwrap();
+    let whole = rows.next().unwrap().unwrap();
+    assert_eq!((whole.width(), whole.height()), page.size());
+    assert!(rows.next().is_none());
+    whole
 }
 
 fn setup(format: OutputFormat, tiled: bool) -> HardcopySetup {
@@ -757,8 +767,8 @@ fn the_offered_resolution_ceiling_is_the_one_the_publisher_enforces() {
     let content = extent(100_000, 100_000);
     let format = OutputFormat::Png { dpi: 600 };
     let compiled = plan(format, content, false);
-    let ceiling =
-        max_raster_dpi(&compiled, format).expect("a Letter page rasters at some resolution");
+    let ceiling = max_raster_dpi(&compiled, format, JobLimits::Fixed)
+        .expect("a Letter page rasters at some resolution");
     assert!((MIN_RASTER_DPI..MAX_RASTER_DPI).contains(&ceiling));
 
     let refused = plan(OutputFormat::Png { dpi: ceiling + 1 }, content, false);
@@ -775,8 +785,9 @@ fn the_offered_resolution_ceiling_is_the_one_the_publisher_enforces() {
 fn png_and_tiff_do_not_share_a_resolution_ceiling() {
     let content = extent(100_000, 100_000);
     let compiled = plan(OutputFormat::Png { dpi: 600 }, content, false);
-    let png = max_raster_dpi(&compiled, OutputFormat::Png { dpi: 600 }).unwrap();
-    let tiff = max_raster_dpi(&compiled, OutputFormat::Tiff { dpi: 600 }).unwrap();
+    let ceiling = |format| max_raster_dpi(&compiled, format, JobLimits::Fixed);
+    let png = ceiling(OutputFormat::Png { dpi: 600 }).unwrap();
+    let tiff = ceiling(OutputFormat::Tiff { dpi: 600 }).unwrap();
     assert!(tiff < png, "png {png} dpi, tiff {tiff} dpi");
 }
 
@@ -784,20 +795,9 @@ fn png_and_tiff_do_not_share_a_resolution_ceiling() {
 fn a_vector_format_has_no_resolution_to_offer() {
     let content = extent(100_000, 100_000);
     let compiled = plan(OutputFormat::SvgVector, content, false);
-    assert_eq!(max_raster_dpi(&compiled, OutputFormat::SvgVector), None);
-    assert_eq!(max_raster_dpi(&compiled, OutputFormat::PdfA), None);
-}
-
-#[test]
-fn printer_working_set_accounts_for_retained_rgba_and_spool_conversion() {
-    let letter_1200_dpi_pixels = 13_200_u64 * 10_200;
-    assert!(matches!(
-        validate_printer_raster_working_set(letter_1200_dpi_pixels, 1),
-        Err(HardcopyRenderError::ResourceLimit {
-            scope: "raster working-set bytes",
-            ..
-        })
-    ));
+    let ceiling = |format| max_raster_dpi(&compiled, format, JobLimits::Fixed);
+    assert_eq!(ceiling(OutputFormat::SvgVector), None);
+    assert_eq!(ceiling(OutputFormat::PdfA), None);
 }
 
 #[test]
@@ -1048,8 +1048,11 @@ fn native_printer_resolves_automatic_orientation_before_rendering() {
             .iter()
             .all(|page| { page.geometry().orientation() == ResolvedOrientation::Landscape })
     );
-    let publication = HardcopyRenderer::render_printer_pages(&plan, &scene, 72).unwrap();
-    assert_eq!(publication.pages().len(), plan.pagination().pages().len());
+    let publication = HardcopyRenderer::printer_pages(&plan, &scene, 72).unwrap();
+    assert_eq!(
+        publication.pages().map(printed).count(),
+        plan.pagination().pages().len()
+    );
 }
 
 #[test]
@@ -1133,12 +1136,13 @@ fn pdfa_fails_closed_without_publication_timestamp() {
 fn native_printer_pages_are_opaque_and_share_canonical_pagination() {
     let content = extent(100_000, 60_000);
     let plan = plan(OutputFormat::NativePrinter, content, false);
-    let rendered = HardcopyRenderer::render_printer_pages(&plan, &scene(content), 72).unwrap();
-    assert_eq!(rendered.pages().len(), plan.pagination().pages().len());
-    let page = &rendered.pages()[0];
+    let rendered = HardcopyRenderer::printer_pages(&plan, &scene(content), 72).unwrap();
+    assert_eq!(rendered.page_count(), plan.pagination().pages().len());
+    assert_eq!(rendered.dpi(), 72);
+    let page = rendered.pages().next().unwrap();
+    assert_eq!(page.number(), 1);
+    let page = printed(page);
     assert_eq!((page.width(), page.height()), (792, 612));
-    assert_eq!(page.page_number(), 1);
-    assert_eq!(page.dpi(), 72);
     assert!(page.rgba().chunks_exact(4).all(|pixel| pixel[3] == 255));
 }
 
@@ -1152,11 +1156,8 @@ fn page_text_reaches_the_rasterised_page() {
     let content = extent(100_000, 60_000);
     let plan = plan(OutputFormat::NativePrinter, content, false);
     let titled = |title: &str| {
-        HardcopyRenderer::render_printer_pages(&plan, &scene_titled(content, title), 72)
-            .unwrap()
-            .pages()[0]
-            .rgba()
-            .to_vec()
+        let pages = HardcopyRenderer::printer_pages(&plan, &scene_titled(content, title), 72);
+        printed(pages.unwrap().pages().next().unwrap()).into_rgba()
     };
     assert!(
         titled("Precision sensor & verification") != titled("Bias network"),
@@ -2391,6 +2392,7 @@ fn publication_worker_transfer_round_trips_without_payload_json() {
         &plan,
         &source,
         HardcopySceneMetadata::try_new("Wide comparator symbol", "RSpice tests").unwrap(),
+        JobLimits::Fixed,
     )
     .unwrap();
     assert!(publication.parts().len() >= 2);
@@ -2414,8 +2416,13 @@ fn publication_worker_transfer_round_trips_without_payload_json() {
 fn publication_worker_transfer_rejects_payload_manifest_and_plan_tampering() {
     let source = resolved_symbol();
     let resolved_plan = plan_for_resolved(&source, OutputFormat::PdfVector);
-    let publication =
-        HardcopyRenderer::render_resolved(&resolved_plan, &source, resolved_metadata()).unwrap();
+    let publication = HardcopyRenderer::render_resolved(
+        &resolved_plan,
+        &source,
+        resolved_metadata(),
+        JobLimits::Fixed,
+    )
+    .unwrap();
     let (manifest, mut payloads) = publication
         .clone()
         .into_worker_transfer(&resolved_plan, &source)
@@ -2468,7 +2475,8 @@ fn publication_worker_transfer_strictly_validates_every_authority_and_part_field
     let source = resolved_symbol();
     let plan = plan_for_resolved(&source, OutputFormat::PdfVector);
     let publication =
-        HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata()).unwrap();
+        HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata(), JobLimits::Fixed)
+            .unwrap();
     let (manifest_json, payloads) = publication
         .into_worker_transfer(&plan, &source)
         .unwrap()
@@ -2558,6 +2566,7 @@ fn bounded_preview_batch_resolves_once_and_cancels_between_pages() {
         resolved_metadata(),
         &[0, 1],
         72,
+        JobLimits::Fixed,
         || false,
     )
     .unwrap();
@@ -2574,6 +2583,7 @@ fn bounded_preview_batch_resolves_once_and_cancels_between_pages() {
         resolved_metadata(),
         &[0, 1],
         72,
+        JobLimits::Fixed,
         || true,
     )
     .unwrap();
@@ -2585,6 +2595,7 @@ fn bounded_preview_batch_resolves_once_and_cancels_between_pages() {
             resolved_metadata(),
             &[0, 0],
             72,
+            JobLimits::Fixed,
             || false
         ),
         Err(HardcopyRenderError::InvalidPreviewPageBatch)
@@ -2632,30 +2643,27 @@ fn resolved_preview_rejects_authority_index_and_resolution_mismatch() {
 fn resolved_native_printer_pages_succeed_and_reject_stale_authority() {
     let source = resolved_symbol();
     let resolved_plan = plan_for_resolved(&source, OutputFormat::NativePrinter);
-    let pages = HardcopyRenderer::render_printer_pages_resolved(
+    let pages = HardcopyRenderer::printer_pages_resolved(
         &resolved_plan,
         &source,
         resolved_metadata(),
         72,
+        JobLimits::Fixed,
+        || false,
     )
     .unwrap();
-    assert_eq!(
-        pages.pages().len(),
-        resolved_plan.pagination().pages().len()
-    );
-    assert!(
-        pages.pages()[0]
-            .rgba()
-            .chunks_exact(4)
-            .all(|pixel| pixel[3] == 255)
-    );
+    assert_eq!(pages.page_count(), resolved_plan.pagination().pages().len());
+    let page = printed(pages.pages().next().unwrap());
+    assert!(page.rgba().chunks_exact(4).all(|pixel| pixel[3] == 255));
     let unrelated = plan(OutputFormat::NativePrinter, source.content_extent(), false);
     assert!(matches!(
-        HardcopyRenderer::render_printer_pages_resolved(
+        HardcopyRenderer::printer_pages_resolved(
             &unrelated,
             &source,
             resolved_metadata(),
-            72
+            72,
+            JobLimits::Fixed,
+            || false,
         ),
         Err(HardcopyRenderError::SourceAuthorityMismatch)
     ));

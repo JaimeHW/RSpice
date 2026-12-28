@@ -35,7 +35,7 @@ use rspice_app_workbench::workbench::framework::feature::CloudSessionPort;
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 #[cfg(not(target_arch = "wasm32"))]
-use rspice_hardcopy::render::HardcopyRenderer;
+use rspice_hardcopy::render::{HardcopyRenderer, JobLimits};
 #[cfg(not(target_arch = "wasm32"))]
 use rspice_hardcopy_contract::OutputFormat;
 use rspice_simulation_contract::run_setup::TestSetup;
@@ -659,7 +659,7 @@ fn exported(app: &mut RSpiceApp) -> (ResolvedHardcopyDocument, String) {
     let parts = hardcopy_parts(app);
     let plan = current_plan(&parts, &page).unwrap();
     let metadata = current_metadata(&parts).unwrap();
-    let file = HardcopyRenderer::render_resolved(&plan, &page, metadata).unwrap();
+    let file = HardcopyRenderer::render_resolved(&plan, &page, metadata, JobLimits::Fixed).unwrap();
     let svg = String::from_utf8(file.parts()[0].bytes().to_vec()).unwrap();
     (page, svg)
 }

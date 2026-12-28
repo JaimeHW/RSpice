@@ -103,12 +103,14 @@ ALLOWED: dict[str, set[str]] = {
     },
     # The hardcopy feature: the persisted model, the platform services, the run
     # tier, the workbench framework it registers with, the hardcopy pipeline and
-    # its contracts, and the design, results and schematic crates whose documents
-    # it resolves and draws.
+    # its contracts, the design, results and schematic crates whose documents
+    # it resolves and draws, and the simulation crate, which says the memory of
+    # the machine a job is rendered on.
     "rspice-app-hardcopy": {
         "rspice-app-state", "rspice-app-services", "rspice-app-runs", "rspice-app-workbench",
         "rspice-vocabulary", "rspice-schematic-editor", "rspice-results-ui", "rspice-design",
         "rspice-results", "rspice-hardcopy-contract", "rspice-hardcopy",
+        "rspice-simulation",
     },
     # The publishing tier: the persisted model, the platform services, the run
     # tier, the workbench framework whose results port gives it the views a

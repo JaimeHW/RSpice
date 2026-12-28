@@ -23,11 +23,14 @@ use krilla::text::{Font, GlyphId, KrillaGlyph};
 use krilla::{Document, SerializeSettings};
 mod compiler;
 mod glyph_runs;
+mod limits;
 mod publication;
 mod sheet_objects;
 
 use compiler::*;
 use glyph_runs::PrintFaces;
+pub use limits::JobLimits;
+use limits::{Held, memory_words, validate_render_budget, within};
 use rspice_fonts::{Face, PrintFace};
 
 pub use publication::*;
@@ -72,10 +75,9 @@ use rspice_vocabulary::product::ObjectRevision;
 
 const MICROMETRES_PER_INCH: u64 = 25_400;
 const POINTS_PER_INCH: f64 = 72.0;
+/// What a browser tab's scene may hold. A desktop's is weighed with its job,
+/// by [`JobLimits`].
 const MAX_SCENE_PRIMITIVES: usize = 1_000_000;
-#[cfg(not(target_arch = "wasm32"))]
-const MAX_SCENE_VERTICES: usize = 4_000_000;
-#[cfg(target_arch = "wasm32")]
 const MAX_SCENE_VERTICES: usize = 1_000_000;
 const MAX_SCENE_TEXT_BYTES: usize = 16 * 1_048_576;
 const MAX_LEGEND_ENTRIES: usize = 4_096;
@@ -613,11 +615,13 @@ impl HardcopyScene {
         self.metadata.validate()?;
         // Every face parses before any backend letters in one.
         PrintFaces::get()?;
-        if self.primitives.len() > MAX_SCENE_PRIMITIVES {
-            return Err(HardcopyRenderError::ResourceLimit {
-                scope: "scene primitives",
-                maximum: MAX_SCENE_PRIMITIVES as u64,
-            });
+        let in_a_tab = cfg!(target_arch = "wasm32");
+        if in_a_tab {
+            within(
+                "scene primitives",
+                self.primitives.len() as u64,
+                MAX_SCENE_PRIMITIVES as u64,
+            )?;
         }
         if self.legend.len() > MAX_LEGEND_ENTRIES {
             return Err(HardcopyRenderError::ResourceLimit {
@@ -680,17 +684,9 @@ impl HardcopyScene {
         let mut vertices = 0_usize;
         for primitive in &self.primitives {
             validate_primitive(primitive, self.extent, &mut text_bytes)?;
-            vertices = vertices
-                .checked_add(primitive_vertex_count(primitive))
-                .ok_or(HardcopyRenderError::ResourceLimit {
-                    scope: "scene vertices",
-                    maximum: MAX_SCENE_VERTICES as u64,
-                })?;
-            if vertices > MAX_SCENE_VERTICES {
-                return Err(HardcopyRenderError::ResourceLimit {
-                    scope: "scene vertices",
-                    maximum: MAX_SCENE_VERTICES as u64,
-                });
+            vertices = vertices.saturating_add(primitive_vertex_count(primitive));
+            if in_a_tab {
+                within("scene vertices", vertices as u64, MAX_SCENE_VERTICES as u64)?;
             }
         }
         for entry in &self.legend {
@@ -702,11 +698,12 @@ impl HardcopyScene {
                 },
             )?;
         }
-        if text_bytes > MAX_SCENE_TEXT_BYTES {
-            return Err(HardcopyRenderError::ResourceLimit {
-                scope: "scene text bytes",
-                maximum: MAX_SCENE_TEXT_BYTES as u64,
-            });
+        if in_a_tab {
+            within(
+                "scene text bytes",
+                text_bytes as u64,
+                MAX_SCENE_TEXT_BYTES as u64,
+            )?;
         }
         Ok(())
     }

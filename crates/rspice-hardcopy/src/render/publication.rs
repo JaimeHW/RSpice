@@ -17,6 +17,7 @@
 mod legend;
 mod pdf;
 mod printer_margin;
+mod printer_pages;
 mod provenance;
 mod raster;
 mod svg;
@@ -26,6 +27,7 @@ use pdf::*;
 #[cfg(not(target_arch = "wasm32"))]
 use printer_margin::opaque_page_ink;
 pub use printer_margin::{InkBounds, PrinterMarginShortfall, printer_margin_shortfall};
+pub use printer_pages::{PrinterPage, PrinterPages, PrinterRows};
 use provenance::*;
 #[cfg(test)]
 pub(in crate::render) use raster::publication_fontdb;
@@ -453,81 +455,6 @@ fn preview_content_digest(
     digest.update(height.to_le_bytes());
     digest.update(rgba);
     ContentDigest::from_bytes(digest.finalize().into())
-}
-
-/// One fully rendered physical printer page in straight-alpha RGBA8 sRGB.
-/// Native adapters may discard the alpha channel after validation; it is
-/// always 255 because printer plans require an opaque background.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PrinterRasterPage {
-    page_number: u32,
-    coordinate: String,
-    width: u32,
-    height: u32,
-    dpi: u16,
-    rgba: Vec<u8>,
-    ink: Option<InkBounds>,
-    digest: ContentDigest,
-}
-
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
-impl PrinterRasterPage {
-    /// Where the page's ink lies, measured on these pixels; `None` for a
-    /// page with no ink at all.
-    #[must_use]
-    pub const fn ink(&self) -> Option<InkBounds> {
-        self.ink
-    }
-
-    #[must_use]
-    pub const fn page_number(&self) -> u32 {
-        self.page_number
-    }
-
-    #[must_use]
-    pub const fn width(&self) -> u32 {
-        self.width
-    }
-
-    #[must_use]
-    pub const fn height(&self) -> u32 {
-        self.height
-    }
-
-    #[must_use]
-    pub const fn dpi(&self) -> u16 {
-        self.dpi
-    }
-
-    #[must_use]
-    pub fn rgba(&self) -> &[u8] {
-        &self.rgba
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RenderedPrinterPages {
-    pages: Vec<PrinterRasterPage>,
-    digest: ContentDigest,
-    faces_used: Vec<HardcopyFace>,
-}
-
-impl RenderedPrinterPages {
-    #[must_use]
-    pub fn pages(&self) -> &[PrinterRasterPage] {
-        &self.pages
-    }
-
-    /// Every face the pages' text is lettered in, as the receipt records it.
-    #[must_use]
-    pub fn faces_used(&self) -> &[HardcopyFace] {
-        &self.faces_used
-    }
-
-    #[must_use]
-    pub const fn digest(&self) -> ContentDigest {
-        self.digest
-    }
 }
 
 /// One independently publishable file. Single-file formats have one part;
@@ -1126,6 +1053,14 @@ pub enum HardcopyRenderError {
     InvalidDrawingText { starts: String, maximum: usize },
     #[error("hardcopy scene exceeds the {scope} limit of {maximum}")]
     ResourceLimit { scope: &'static str, maximum: u64 },
+    #[error(
+        "this job needs {} of memory at once, and this computer can give it {}. Print or export fewer pages at a time, or choose a lower resolution",
+        memory_words(.needed),
+        memory_words(.available)
+    )]
+    JobTooLarge { needed: u64, available: u64 },
+    #[error("the job was cancelled")]
+    Cancelled,
     #[error("scene primitive has empty geometry")]
     EmptyPrimitiveGeometry,
     #[error("scene coordinate lies outside the declared content extent")]
@@ -1234,6 +1169,7 @@ impl HardcopyRenderer {
         plan: &HardcopyPlan,
         source: &ResolvedHardcopyDocument,
         metadata: HardcopySceneMetadata,
+        limits: JobLimits,
     ) -> Result<RenderedHardcopyPublication, HardcopyRenderError> {
         if plan.source() != source.authority() {
             return Err(HardcopyRenderError::SourceAuthorityMismatch);
@@ -1246,7 +1182,7 @@ impl HardcopyRenderer {
             return Err(HardcopyRenderError::ExtentMismatch);
         }
         let scene = scene_for_setup(source, plan.setup(), metadata)?;
-        Self::render_scene(plan, &scene)
+        Self::render_scene(plan, &scene, limits)
     }
 
     /// Resolve and rasterize a single planned page for the hardcopy dialog.
@@ -1266,6 +1202,7 @@ impl HardcopyRenderer {
             metadata,
             &[zero_based_page],
             dpi,
+            JobLimits::Fixed,
             || false,
         )?;
         pages
@@ -1282,6 +1219,7 @@ impl HardcopyRenderer {
         metadata: HardcopySceneMetadata,
         zero_based_pages: &[usize],
         dpi: u16,
+        limits: JobLimits,
         cancelled: impl Fn() -> bool,
     ) -> Result<Vec<HardcopyPreviewPage>, HardcopyRenderError> {
         if plan.source() != source.authority() {
@@ -1320,13 +1258,13 @@ impl HardcopyRenderer {
         validate_plan_font_coverage(plan)?;
         validate_aggregate_pagination(plan, &scene)?;
         validate_decoration_capacity(plan, &scene)?;
-        validate_render_budget(plan, &scene, pages.len())?;
+        validate_render_budget(plan, &scene, &pages, Held::OnePage, None, limits)?;
         let mut largest_preview = 0_u64;
         for page in &pages {
             let (_, _, preview_pixels) = raster_dimensions(page, dpi)?;
             largest_preview = largest_preview.max(preview_pixels);
         }
-        validate_raster_working_set(largest_preview, 1, 8)?;
+        limits.admit_raster(largest_preview, largest_preview, PNG_BYTES_PER_PIXEL)?;
 
         let mut rendered = Vec::with_capacity(pages.len());
         for (position, page) in pages.into_iter().enumerate() {
@@ -1367,16 +1305,18 @@ impl HardcopyRenderer {
         Ok(rendered)
     }
 
-    /// Render exact native-printer pages directly from the authenticated
-    /// semantic source, closing the adapter gap without exposing a mutable
-    /// intermediate scene.
+    /// Check a native printer job made from the authenticated semantic
+    /// source. Its pages are rendered one at a time, as the spooler takes
+    /// them. `cancelled` is asked between pages.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_printer_pages_resolved(
+    pub fn printer_pages_resolved(
         plan: &HardcopyPlan,
         source: &ResolvedHardcopyDocument,
         metadata: HardcopySceneMetadata,
         device_dpi: u16,
-    ) -> Result<RenderedPrinterPages, HardcopyRenderError> {
+        limits: JobLimits,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<PrinterPages, HardcopyRenderError> {
         if plan.source() != source.authority() {
             return Err(HardcopyRenderError::SourceAuthorityMismatch);
         }
@@ -1388,7 +1328,7 @@ impl HardcopyRenderer {
             return Err(HardcopyRenderError::ExtentMismatch);
         }
         let scene = scene_for_setup(source, plan.setup(), metadata)?;
-        Self::render_printer_scene(plan, &scene, device_dpi)
+        PrinterPages::prepare(plan, scene, device_dpi, limits, cancelled)
     }
 
     /// Raw scene rendering exists only for module and adapter contract tests.
@@ -1399,12 +1339,13 @@ impl HardcopyRenderer {
         plan: &HardcopyPlan,
         scene: &HardcopyScene,
     ) -> Result<RenderedHardcopyPublication, HardcopyRenderError> {
-        Self::render_scene(plan, scene)
+        Self::render_scene(plan, scene, JobLimits::Fixed)
     }
 
     fn render_scene(
         plan: &HardcopyPlan,
         scene: &HardcopyScene,
+        limits: JobLimits,
     ) -> Result<RenderedHardcopyPublication, HardcopyRenderError> {
         scene.validate()?;
         validate_plan_font_coverage(plan)?;
@@ -1427,7 +1368,23 @@ impl HardcopyRenderer {
                 maximum: u32::MAX as u64,
             }
         })?;
-        validate_render_budget(plan, scene, page_count as usize)?;
+        let faces = job_faces(plan, scene)?;
+        validate_render_budget(
+            plan,
+            scene,
+            &plan.pagination().pages().iter().collect::<Vec<_>>(),
+            if matches!(format, OutputFormat::Png { .. } | OutputFormat::Tiff { .. }) {
+                Held::OnePage
+            } else {
+                Held::EveryPage
+            },
+            plan.setup()
+                .render()
+                .fonts()
+                .embed_fonts()
+                .then_some(&faces),
+            limits,
+        )?;
         let (parts, conformance) = match format {
             OutputFormat::BrowserPrintDocument => {
                 if scene_contains_text(scene) && !plan.setup().render().fonts().embed_fonts() {
@@ -1441,7 +1398,7 @@ impl HardcopyRenderer {
                         "hardcopy-print.html".to_owned(),
                         1,
                         page_count,
-                    )?],
+                    )],
                     None,
                 )
             }
@@ -1461,19 +1418,12 @@ impl HardcopyRenderer {
                         format!("{stem}.svg"),
                         page.number(),
                         1,
-                    )?);
+                    ));
                 }
                 (parts, None)
             }
             OutputFormat::Png { dpi } => {
-                let (total, largest_page) = aggregate_raster_pixels(plan, dpi)?;
-                if total > MAX_RASTER_PIXELS_TOTAL {
-                    return Err(HardcopyRenderError::ResourceLimit {
-                        scope: "aggregate raster pixels",
-                        maximum: MAX_RASTER_PIXELS_TOTAL,
-                    });
-                }
-                validate_raster_working_set(largest_page, 1, PNG_BYTES_PER_PIXEL)?;
+                admit_raster_job(plan, dpi, PNG_BYTES_PER_PIXEL, limits)?;
                 let mut parts = Vec::with_capacity(plan.pagination().pages().len());
                 let stems = page_file_stems(plan);
                 for (page, stem) in plan.pagination().pages().iter().zip(stems) {
@@ -1485,19 +1435,19 @@ impl HardcopyRenderer {
                         format!("{stem}.png"),
                         page.number(),
                         1,
-                    )?);
+                    ));
                 }
                 (parts, None)
             }
             OutputFormat::Tiff { dpi } => (
                 vec![make_part(
-                    render_tiff(plan, scene, dpi)?,
+                    render_tiff(plan, scene, dpi, limits)?,
                     "image/tiff",
                     "tiff",
                     "hardcopy.tiff".to_owned(),
                     1,
                     page_count,
-                )?],
+                )],
                 None,
             ),
             OutputFormat::PdfA => (
@@ -1508,7 +1458,7 @@ impl HardcopyRenderer {
                     "hardcopy.pdf".to_owned(),
                     1,
                     page_count,
-                )?],
+                )],
                 Some(PdfConformance::PdfA2bValidated),
             ),
             OutputFormat::PdfVector | OutputFormat::NativePrinter => (
@@ -1519,23 +1469,12 @@ impl HardcopyRenderer {
                     "hardcopy.pdf".to_owned(),
                     1,
                     page_count,
-                )?],
+                )],
                 Some(PdfConformance::StandardPdf),
             ),
         };
-        let publication_bytes = parts.iter().try_fold(0_u64, |sum, part| {
-            sum.checked_add(part.bytes.len() as u64)
-                .ok_or(HardcopyRenderError::ResourceLimit {
-                    scope: "aggregate publication bytes",
-                    maximum: MAX_PUBLICATION_BYTES,
-                })
-        })?;
-        if publication_bytes > MAX_PUBLICATION_BYTES {
-            return Err(HardcopyRenderError::ResourceLimit {
-                scope: "aggregate publication bytes",
-                maximum: MAX_PUBLICATION_BYTES,
-            });
-        }
+        let sizes = || parts.iter().map(|part| part.bytes.len() as u64);
+        limits.admit_files(sizes().max().unwrap_or(0), sizes().sum())?;
         let digest = publication_digest(format, page_count, &parts);
         Ok(RenderedHardcopyPublication {
             parts,
@@ -1543,147 +1482,31 @@ impl HardcopyRenderer {
             format,
             page_count,
             pdf_conformance: conformance,
-            faces_used: lettered_faces(plan, scene)?,
+            faces_used: super::glyph_runs::receipt_faces(&faces)?,
         })
     }
 
-    /// Render exact physical pages for a native printer adapter at the
-    /// selected device resolution. This uses the same canonical SVG scene and
-    /// pagination as file publication; platform code never has to parse PDF or
-    /// duplicate layout logic.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn render_printer_pages(
+    pub(crate) fn printer_pages(
         plan: &HardcopyPlan,
         scene: &HardcopyScene,
         device_dpi: u16,
-    ) -> Result<RenderedPrinterPages, HardcopyRenderError> {
-        Self::render_printer_scene(plan, scene, device_dpi)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn render_printer_scene(
-        plan: &HardcopyPlan,
-        scene: &HardcopyScene,
-        device_dpi: u16,
-    ) -> Result<RenderedPrinterPages, HardcopyRenderError> {
-        let RenderTarget::SystemPrinter { job, .. } = plan.setup().render().target() else {
-            return Err(HardcopyRenderError::PrinterRasterRequiresNativePlan);
-        };
-        if plan.setup().render().format() != OutputFormat::NativePrinter {
-            return Err(HardcopyRenderError::PrinterRasterRequiresNativePlan);
-        }
-        if !(72..=9_600).contains(&device_dpi) {
-            return Err(HardcopyRenderError::InvalidPrinterDpi(device_dpi));
-        }
-        if device_dpi != job.resolution_dpi() {
-            return Err(HardcopyRenderError::PrinterRasterDpiMismatch);
-        }
-        if plan.setup().render().background() == BackgroundMode::Transparent {
-            return Err(HardcopyRenderError::TransparentPrinterPage);
-        }
-        scene.validate()?;
-        validate_plan_font_coverage(plan)?;
-        if scene.extent != plan.content_extent() {
-            return Err(HardcopyRenderError::ExtentMismatch);
-        }
-        validate_aggregate_pagination(plan, scene)?;
-        validate_decoration_capacity(plan, scene)?;
-        validate_render_budget(plan, scene, plan.pagination().pages().len())?;
-        let first_page = plan
-            .pagination()
-            .pages()
-            .first()
-            .ok_or(HardcopyRenderError::AggregatePaginationMismatch)?;
-        if plan
-            .pagination()
-            .pages()
-            .iter()
-            .any(|page| page.geometry() != first_page.geometry())
-        {
-            return Err(HardcopyRenderError::PrinterMixedPageGeometryUnsupported);
-        }
-        let (raster_width, raster_height) = job.raster_geometry().physical_size_px();
-        let paper = background_color(plan).ok_or(HardcopyRenderError::TransparentPrinterPage)?;
-        let per_page_pixels = u64::from(raster_width)
-            .checked_mul(u64::from(raster_height))
-            .ok_or(HardcopyRenderError::RasterDimensionOverflow)?;
-        if per_page_pixels > MAX_RASTER_PIXELS_PER_PAGE {
-            return Err(HardcopyRenderError::ResourceLimit {
-                scope: "printer raster pixels per page",
-                maximum: MAX_RASTER_PIXELS_PER_PAGE,
-            });
-        }
-        let total_pixels = per_page_pixels
-            .checked_mul(plan.pagination().pages().len() as u64)
-            .ok_or(HardcopyRenderError::RasterDimensionOverflow)?;
-        if total_pixels > MAX_RASTER_PIXELS_TOTAL {
-            return Err(HardcopyRenderError::ResourceLimit {
-                scope: "aggregate printer raster pixels",
-                maximum: MAX_RASTER_PIXELS_TOTAL,
-            });
-        }
-        validate_printer_raster_working_set(
-            per_page_pixels,
-            plan.pagination().pages().len() as u64,
-        )?;
-        let mut pages = Vec::with_capacity(plan.pagination().pages().len());
-        let mut publication_digest = Sha256::new();
-        publication_digest.update(b"rspice-hardcopy-printer-pages-v1");
-        publication_digest.update(device_dpi.to_le_bytes());
-        for page in plan.pagination().pages() {
-            let raster = rasterize_page_at_dimensions(
-                plan,
-                scene,
-                page,
-                device_dpi,
-                raster_width,
-                raster_height,
-            )?;
-            // The driver prints only inside its printable rectangle, so a page
-            // is refused when its ink, not its planned margin, reaches past it.
-            let ink = opaque_page_ink(&raster.rgba, raster.width, paper)?;
-            if let Some(shortfall) = printer_margin_shortfall(
-                ink,
-                (raster.width, raster.height),
-                job.raster_geometry().printable_rect_px(),
-                device_dpi,
-            ) {
-                return Err(HardcopyRenderError::InkInPrinterMargin(shortfall));
-            }
-            let digest = ContentDigest::from_bytes(Sha256::digest(&raster.rgba).into());
-            publication_digest.update(page.number().to_le_bytes());
-            publication_digest.update(raster.width.to_le_bytes());
-            publication_digest.update(raster.height.to_le_bytes());
-            publication_digest.update(&raster.rgba);
-            pages.push(PrinterRasterPage {
-                page_number: page.number(),
-                coordinate: page.coordinate().to_owned(),
-                width: raster.width,
-                height: raster.height,
-                dpi: device_dpi,
-                rgba: raster.rgba,
-                ink,
-                digest,
-            });
-        }
-        Ok(RenderedPrinterPages {
-            pages,
-            digest: ContentDigest::from_bytes(publication_digest.finalize().into()),
-            faces_used: lettered_faces(plan, scene)?,
-        })
+    ) -> Result<PrinterPages, HardcopyRenderError> {
+        PrinterPages::prepare(plan, scene.clone(), device_dpi, JobLimits::Fixed, || false)
     }
 }
 
-/// The receipt entries of every face the plan's pages letter text in.
-fn lettered_faces(
+/// Every face the plan's pages letter text in, read once for the job: its
+/// budget and its receipt both ask.
+pub(crate) fn job_faces(
     plan: &HardcopyPlan,
     scene: &HardcopyScene,
-) -> Result<Vec<HardcopyFace>, HardcopyRenderError> {
+) -> Result<std::collections::BTreeSet<PrintFace>, HardcopyRenderError> {
     let mut faces = std::collections::BTreeSet::new();
     for page in plan.pagination().pages() {
         add_page_faces(&mut faces, plan, scene, page)?;
     }
-    super::glyph_runs::receipt_faces(&faces)
+    Ok(faces)
 }
 
 fn render_browser_print_html(
@@ -1710,14 +1533,9 @@ fn render_browser_print_html(
     } else {
         "mixed"
     };
-    let capacity = checked_vector_capacity(
-        4_096,
-        plan.pagination().pages().len(),
-        32_768,
-        scene.primitives.len(),
-        96,
-    )?;
-    let mut html = String::with_capacity(capacity);
+    let mut html = String::with_capacity(
+        4_096 + plan.pagination().pages().len() * 32_768 + scene.primitives.len() * 96,
+    );
     html.push_str("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">");
     html.push_str("<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:; base-uri 'none'; form-action 'none'\">");
     write!(
@@ -1831,15 +1649,9 @@ fn make_part(
     suggested_filename: String,
     first_page: u32,
     page_count: u32,
-) -> Result<RenderedHardcopyPart, HardcopyRenderError> {
-    if bytes.is_empty() || bytes.len() > MAX_ARTIFACT_BYTES {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "artifact part bytes",
-            maximum: MAX_ARTIFACT_BYTES as u64,
-        });
-    }
+) -> RenderedHardcopyPart {
     let digest = ContentDigest::from_bytes(Sha256::digest(&bytes).into());
-    Ok(RenderedHardcopyPart {
+    RenderedHardcopyPart {
         bytes,
         digest,
         media_type,
@@ -1847,7 +1659,7 @@ fn make_part(
         suggested_filename,
         first_page,
         page_count,
-    })
+    }
 }
 
 fn publication_digest(
@@ -2157,11 +1969,15 @@ pub(super) fn validate_primitive(
             source_extent,
             primitives,
         } => {
-            if primitives.is_empty() || primitives.len() > MAX_SCENE_PRIMITIVES {
-                return Err(HardcopyRenderError::ResourceLimit {
-                    scope: "clipped scene primitives",
-                    maximum: MAX_SCENE_PRIMITIVES as u64,
-                });
+            if primitives.is_empty() {
+                return Err(HardcopyRenderError::InvalidClippedScene);
+            }
+            if cfg!(target_arch = "wasm32") {
+                within(
+                    "clipped scene primitives",
+                    primitives.len() as u64,
+                    MAX_SCENE_PRIMITIVES as u64,
+                )?;
             }
             let source_right = source_origin
                 .x
@@ -2311,256 +2127,16 @@ const EVERY_BUILD_FACES: [PrintFace; 6] = [
     PrintFace::Bundled(Face::Symbols),
 ];
 
-/// The bytes the render budget allows a page for the faces it embeds: the
-/// faces every build embeds, and any other face the plan's text letters
-/// in, such as Plex Sans Arabic. A page with no Arabic is not charged for
-/// it.
-pub(crate) fn embedded_font_allowance(
-    plan: &HardcopyPlan,
-    scene: &HardcopyScene,
-) -> Result<u64, HardcopyRenderError> {
-    if !plan.setup().render().fonts().embed_fonts() {
-        return Ok(0);
-    }
-    let mut faces: std::collections::BTreeSet<PrintFace> = EVERY_BUILD_FACES.into();
-    for page in plan.pagination().pages() {
-        add_page_faces(&mut faces, plan, scene, page)?;
-    }
-    Ok(faces
-        .iter()
+/// The bytes the render budget allows a file for the faces it embeds: the
+/// faces every build embeds, and any other face its text letters in, `faces`,
+/// such as Plex Sans Arabic. A page with no Arabic is not charged for it.
+pub(crate) fn embedded_font_allowance(faces: &std::collections::BTreeSet<PrintFace>) -> u64 {
+    let every_build = std::collections::BTreeSet::from(EVERY_BUILD_FACES);
+    every_build
+        .union(faces)
         .map(|face| face.bytes().len() as u64)
         .sum::<u64>()
-        * 2)
-}
-
-fn validate_render_budget(
-    plan: &HardcopyPlan,
-    scene: &HardcopyScene,
-    page_count: usize,
-) -> Result<(), HardcopyRenderError> {
-    let mut vertices = 0_u64;
-    let mut hatch_lines = 0_u64;
-    let mut text_bytes = 0_u64;
-    let mut image_bytes = 0_u64;
-    let mut image_pixels = 0_u64;
-    fn accumulate(
-        primitive: &ScenePrimitive,
-        vertices: &mut u64,
-        hatch_lines: &mut u64,
-        text_bytes: &mut u64,
-        image_bytes: &mut u64,
-        image_pixels: &mut u64,
-    ) -> Result<(), HardcopyRenderError> {
-        if let ScenePrimitive::ClippedGroup { primitives, .. } = primitive {
-            for primitive in primitives {
-                accumulate(
-                    primitive,
-                    vertices,
-                    hatch_lines,
-                    text_bytes,
-                    image_bytes,
-                    image_pixels,
-                )?;
-            }
-            return Ok(());
-        }
-        *vertices = vertices
-            .checked_add(primitive_vertex_count(primitive) as u64)
-            .ok_or(HardcopyRenderError::ResourceLimit {
-                scope: "render work units",
-                maximum: MAX_RENDER_WORK_UNITS,
-            })?;
-        *hatch_lines = hatch_lines
-            .checked_add(primitive_hatch_line_count(primitive))
-            .ok_or(HardcopyRenderError::ResourceLimit {
-                scope: "render work units",
-                maximum: MAX_RENDER_WORK_UNITS,
-            })?;
-        match primitive {
-            ScenePrimitive::Text { text, .. } => {
-                *text_bytes = text_bytes.checked_add(text.len() as u64).ok_or(
-                    HardcopyRenderError::ResourceLimit {
-                        scope: "render work units",
-                        maximum: MAX_RENDER_WORK_UNITS,
-                    },
-                )?;
-            }
-            ScenePrimitive::RasterImage { png, .. } => {
-                *image_bytes = image_bytes.checked_add(png.len() as u64).ok_or(
-                    HardcopyRenderError::ResourceLimit {
-                        scope: "render work units",
-                        maximum: MAX_RENDER_WORK_UNITS,
-                    },
-                )?;
-                let (width, height) = png_dimensions(png)?;
-                *image_pixels = image_pixels
-                    .checked_add(u64::from(width).saturating_mul(u64::from(height)))
-                    .ok_or(HardcopyRenderError::ResourceLimit {
-                        scope: "render work units",
-                        maximum: MAX_RENDER_WORK_UNITS,
-                    })?;
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-    for primitive in &scene.primitives {
-        accumulate(
-            primitive,
-            &mut vertices,
-            &mut hatch_lines,
-            &mut text_bytes,
-            &mut image_bytes,
-            &mut image_pixels,
-        )?;
-    }
-    for entry in &scene.legend {
-        text_bytes = text_bytes.checked_add(entry.label.len() as u64).ok_or(
-            HardcopyRenderError::ResourceLimit {
-                scope: "render work units",
-                maximum: MAX_RENDER_WORK_UNITS,
-            },
-        )?;
-    }
-    let scene_units = (scene.primitives.len() as u64)
-        .checked_add(vertices)
-        .and_then(|value| value.checked_add(hatch_lines.saturating_mul(2)))
-        .and_then(|value| value.checked_add(text_bytes.div_ceil(16)))
-        .and_then(|value| value.checked_add(image_pixels.div_ceil(64)))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "render work units",
-            maximum: MAX_RENDER_WORK_UNITS,
-        })?;
-    let total_work =
-        scene_units
-            .checked_mul(page_count as u64)
-            .ok_or(HardcopyRenderError::ResourceLimit {
-                scope: "render work units",
-                maximum: MAX_RENDER_WORK_UNITS,
-            })?;
-    if total_work > MAX_RENDER_WORK_UNITS {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "render work units",
-            maximum: MAX_RENDER_WORK_UNITS,
-        });
-    }
-    let decoded_image_bytes =
-        image_pixels
-            .checked_mul(4)
-            .ok_or(HardcopyRenderError::ResourceLimit {
-                scope: "embedded figure decoded bytes",
-                maximum: MAX_RASTER_WORKING_BYTES,
-            })?;
-    if decoded_image_bytes > MAX_RASTER_WORKING_BYTES / 2 {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "embedded figure decoded bytes",
-            maximum: MAX_RASTER_WORKING_BYTES / 2,
-        });
-    }
-
-    let per_page = 32_768_u64
-        .checked_add((scene.primitives.len() as u64).saturating_mul(192))
-        .and_then(|value| value.checked_add(vertices.saturating_mul(40)))
-        .and_then(|value| value.checked_add(text_bytes.saturating_mul(6)))
-        .and_then(|value| value.checked_add(image_bytes.saturating_mul(2)))
-        .and_then(|value| value.checked_add((scene.legend.len() as u64).saturating_mul(320)))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "estimated vector bytes",
-            maximum: MAX_ESTIMATED_VECTOR_BYTES,
-        })?;
-    let embedded_font_bytes = embedded_font_allowance(plan, scene)?;
-    let format = plan.setup().render().format();
-    let font_instances = if matches!(
-        format,
-        OutputFormat::SvgVector | OutputFormat::BrowserPrintDocument
-    ) {
-        page_count as u64
-    } else {
-        u64::from(page_count != 0)
-    };
-    let estimated_vector_bytes = per_page
-        .checked_mul(page_count as u64)
-        .and_then(|value| value.checked_add(embedded_font_bytes.saturating_mul(font_instances)))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "estimated vector bytes",
-            maximum: MAX_ESTIMATED_VECTOR_BYTES,
-        })?;
-    if estimated_vector_bytes > MAX_ESTIMATED_VECTOR_BYTES {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "estimated vector bytes",
-            maximum: MAX_ESTIMATED_VECTOR_BYTES,
-        });
-    }
-    Ok(())
-}
-
-fn validate_raster_working_set(
-    pixels_per_page: u64,
-    retained_pages: u64,
-    bytes_per_pixel_budget: u64,
-) -> Result<(), HardcopyRenderError> {
-    let bytes = pixels_per_page
-        .checked_mul(retained_pages)
-        .and_then(|pixels| pixels.checked_mul(bytes_per_pixel_budget))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "raster working-set bytes",
-            maximum: MAX_RASTER_WORKING_BYTES,
-        })?;
-    if bytes > MAX_RASTER_WORKING_BYTES {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "raster working-set bytes",
-            maximum: MAX_RASTER_WORKING_BYTES,
-        });
-    }
-    Ok(())
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn validate_printer_raster_working_set(
-    pixels_per_page: u64,
-    page_count: u64,
-) -> Result<(), HardcopyRenderError> {
-    // Every returned page remains retained as RGBA (4 B/px), while the
-    // current SVG parse/raster and the native adapter's BGRX spool conversion
-    // require another conservative 12 B/px at peak.
-    let bytes_per_pixel = page_count
-        .checked_mul(4)
-        .and_then(|retained| retained.checked_add(12))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "raster working-set bytes",
-            maximum: MAX_RASTER_WORKING_BYTES,
-        })?;
-    validate_raster_working_set(pixels_per_page, 1, bytes_per_pixel)
-}
-
-fn checked_vector_capacity(
-    base: usize,
-    page_count: usize,
-    per_page: usize,
-    primitive_count: usize,
-    per_primitive: usize,
-) -> Result<usize, HardcopyRenderError> {
-    let page_bytes = primitive_count
-        .checked_mul(per_primitive)
-        .and_then(|value| value.checked_add(per_page))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "estimated vector bytes",
-            maximum: MAX_ESTIMATED_VECTOR_BYTES,
-        })?;
-    let capacity = page_count
-        .checked_mul(page_bytes)
-        .and_then(|value| value.checked_add(base))
-        .ok_or(HardcopyRenderError::ResourceLimit {
-            scope: "estimated vector bytes",
-            maximum: MAX_ESTIMATED_VECTOR_BYTES,
-        })?;
-    if capacity as u64 > MAX_ESTIMATED_VECTOR_BYTES {
-        return Err(HardcopyRenderError::ResourceLimit {
-            scope: "estimated vector bytes",
-            maximum: MAX_ESTIMATED_VECTOR_BYTES,
-        });
-    }
-    Ok(capacity)
+        * 2
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2617,7 +2193,7 @@ fn validate_aggregate_pagination(
 
 mod style;
 use style::{
-    PUBLICATION_MONO, PUBLICATION_SANS, ResolvedStroke, background_color, page_legend,
-    page_primitives, page_title, page_transform, publication_face, resolve_color, resolve_stroke,
-    resolve_tint, svg_color,
+    PUBLICATION_MONO, PUBLICATION_SANS, ResolvedStroke, background_color, page_title,
+    page_transform, publication_face, resolve_color, resolve_stroke, resolve_tint, svg_color,
 };
+pub(in crate::render) use style::{page_legend, page_primitives};

@@ -44,7 +44,7 @@ pub(super) fn raster_dpi_ceiling_for(
     draft
         .preview_plan
         .as_ref()
-        .and_then(|plan| max_raster_dpi(plan, format))
+        .and_then(|plan| max_raster_dpi(plan, format, super::super::job_limits()))
 }
 
 /// The resolution in force for a raster target: the one the format carries,

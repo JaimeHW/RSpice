@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use crate::product::ContentDigest;
 use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy::render::{
-    HardcopyRenderer, HardcopySceneMetadata, RenderedHardcopyPublication, RenderedPrinterPages,
+    HardcopyRenderError, HardcopyRenderer, HardcopySceneMetadata, JobLimits, PrinterPages,
+    RenderedHardcopyPublication,
 };
 use rspice_hardcopy_contract::{HardcopyPlan, OutputFormat};
 
@@ -45,7 +46,8 @@ pub(crate) struct ExecutionTicket {
 #[derive(Debug)]
 pub(crate) enum ExecutionPayload {
     Publication(RenderedHardcopyPublication),
-    NativePrinter(RenderedPrinterPages),
+    /// Checked pages, each rendered as the spooler takes it.
+    NativePrinter(Box<PrinterPages>),
 }
 
 /// A successful worker result together with the identity that produced it.
@@ -122,12 +124,20 @@ pub(crate) fn start(
 
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = Arc::clone(&cancelled);
+    let limits = super::job_limits();
     let (sender, receiver) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name(NATIVE_EXECUTION_THREAD_NAME.to_owned())
         .spawn(move || {
             let result = catch_worker_panic(|| {
-                execute_owned(&plan, &source, metadata, ticket, worker_cancelled.as_ref())
+                execute_owned(
+                    &plan,
+                    &source,
+                    metadata,
+                    ticket,
+                    limits,
+                    worker_cancelled.as_ref(),
+                )
             });
             // The UI may have cancelled and released a completed operation.
             // Failing to deliver in that case is expected and must not panic.
@@ -191,9 +201,9 @@ pub(crate) fn poll(expected: ExecutionTicket) -> Option<Result<ExecutionCompleti
 
 /// Request cancellation of the active operation.
 ///
-/// Publication and printer rendering currently have no page-boundary callback,
-/// so their worker safely discards the result after the renderer returns. The
-/// one-active slot remains owned until [`poll`] observes terminal completion.
+/// A printer job stops at its next page. A file has no such boundary, so its
+/// worker discards the result after the renderer returns. The one-active slot
+/// stays taken until the worker has ended.
 pub(crate) fn cancel() {
     if let Ok(active) = active_execution().lock()
         && let Some(active) = active.as_ref()
@@ -288,6 +298,7 @@ fn execute_owned(
     source: &ResolvedHardcopyDocument,
     metadata: HardcopySceneMetadata,
     ticket: ExecutionTicket,
+    limits: JobLimits,
     cancelled: &AtomicBool,
 ) -> Result<ExecutionPayload, String> {
     if cancelled.load(Ordering::Acquire) {
@@ -297,15 +308,20 @@ fn execute_owned(
 
     let payload = match ticket.operation {
         ExecutionOperation::Publication => {
-            HardcopyRenderer::render_resolved(plan, source, metadata)
+            HardcopyRenderer::render_resolved(plan, source, metadata, limits)
                 .map(ExecutionPayload::Publication)
         }
         ExecutionOperation::NativePrinter { dpi } => {
-            HardcopyRenderer::render_printer_pages_resolved(plan, source, metadata, dpi)
-                .map(ExecutionPayload::NativePrinter)
+            HardcopyRenderer::printer_pages_resolved(plan, source, metadata, dpi, limits, || {
+                cancelled.load(Ordering::Acquire)
+            })
+            .map(|pages| ExecutionPayload::NativePrinter(Box::new(pages)))
         }
     }
-    .map_err(|error| error.to_string())?;
+    .map_err(|error| match error {
+        HardcopyRenderError::Cancelled => CANCELLED_MESSAGE.to_owned(),
+        error => error.to_string(),
+    })?;
 
     if cancelled.load(Ordering::Acquire) {
         return Err(CANCELLED_MESSAGE.to_owned());

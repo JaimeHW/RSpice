@@ -464,6 +464,7 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
+    let limits = super::job_limits();
     std::thread::Builder::new()
         .name("rspice-hardcopy-preview".to_owned())
         .spawn(move || {
@@ -487,6 +488,7 @@ fn ensure_preview(ctx: &Context, draft: &mut HardcopyDialogState) {
                 metadata,
                 &page_indices,
                 dpi,
+                limits,
                 || worker_cancelled.load(std::sync::atomic::Ordering::Acquire),
             )
             .map_err(refused_preview)

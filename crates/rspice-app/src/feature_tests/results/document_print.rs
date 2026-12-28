@@ -19,7 +19,7 @@ use rspice_app_state::state::{
 use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_hardcopy::render::{
-    HardcopyRenderer, HardcopyScene, HardcopySceneMetadata, SceneFont, ScenePrimitive,
+    HardcopyRenderer, HardcopyScene, HardcopySceneMetadata, JobLimits, SceneFont, ScenePrimitive,
     scene_from_resolved,
 };
 use rspice_hardcopy::sources::{
@@ -593,6 +593,7 @@ fn a_saved_document_exports_the_page_it_prints_as_pdf_and_svg() {
             &plan(&page, format),
             &page,
             HardcopySceneMetadata::try_new(page.authority().display_name(), "RSpice").unwrap(),
+            JobLimits::Fixed,
         )
         .unwrap_or_else(|error| panic!("{format:?} renders: {error:?}"));
         let bytes = publication
@@ -674,6 +675,7 @@ fn a_fresh_print_dialog_previews_the_page_and_enables_print() {
             HardcopySceneMetadata::try_new(&name, "RSpice").unwrap(),
             &[0],
             72,
+            JobLimits::Fixed,
             || false,
         )
         .unwrap_or_else(|error| panic!("{name} previews: {error:?}"));

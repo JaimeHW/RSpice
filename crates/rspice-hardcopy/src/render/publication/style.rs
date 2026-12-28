@@ -54,21 +54,35 @@ pub(super) const fn publication_face(face: Face) -> (&'static str, &'static str)
     }
 }
 
-pub(super) fn page_primitives<'a>(
+/// The primitives `page` draws, in painter's order: those of its own section
+/// that reach the part of it the page shows. A long table is one section over
+/// many pages, and each carries its own rows.
+pub(in crate::render) fn page_primitives<'a>(
     scene: &'a HardcopyScene,
     page: &PreviewPage,
-) -> Result<&'a [ScenePrimitive], HardcopyRenderError> {
-    match page_section(scene, page)? {
+) -> Result<Vec<&'a ScenePrimitive>, HardcopyRenderError> {
+    let drawn = match page_section(scene, page)? {
         Some(section) => scene
             .primitives
             .get(section.primitive_start..section.primitive_end)
-            .ok_or(HardcopyRenderError::AggregatePaginationMismatch),
-        None => Ok(&scene.primitives),
-    }
+            .ok_or(HardcopyRenderError::AggregatePaginationMismatch)?,
+        None => scene.primitives.as_slice(),
+    };
+    let shown = page_transform(page).shown(page.geometry().content_rect());
+    Ok(drawn
+        .iter()
+        .filter(|primitive| {
+            let reach = primitive_reach(primitive);
+            reach[0] <= shown[2]
+                && reach[1] <= shown[3]
+                && reach[2] >= shown[0]
+                && reach[3] >= shown[1]
+        })
+        .collect())
 }
 
 /// What the legend on `page` names: the objects drawn on it.
-pub(super) fn page_legend<'a>(
+pub(in crate::render) fn page_legend<'a>(
     scene: &'a HardcopyScene,
     page: &PreviewPage,
 ) -> Result<&'a [LegendEntry], HardcopyRenderError> {
@@ -102,6 +116,102 @@ fn page_section<'a>(
         .find(|section| section.ordinal == page.section_ordinal())
         .map(Some)
         .ok_or(HardcopyRenderError::AggregatePaginationMismatch)
+}
+
+/// The box a primitive's ink stays within, in scene micrometres as left, top,
+/// right and bottom: its geometry with room for its line's mitres, and for
+/// text the room of letters twice as wide as they are tall, on either side of
+/// its origin.
+fn primitive_reach(primitive: &ScenePrimitive) -> [f64; 4] {
+    let around = |points: &mut dyn Iterator<Item = ScenePoint>, room: f64| {
+        let mut reach = [
+            f64::INFINITY,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+        ];
+        for point in points {
+            let (x, y) = (point.x.micrometres() as f64, point.y.micrometres() as f64);
+            reach[0] = reach[0].min(x - room);
+            reach[1] = reach[1].min(y - room);
+            reach[2] = reach[2].max(x + room);
+            reach[3] = reach[3].max(y + room);
+        }
+        reach
+    };
+    let rectangle = |x: Length, y: Length, width: Length, height: Length, room: f64| {
+        let (x, y) = (x.micrometres() as f64, y.micrometres() as f64);
+        [
+            x - room,
+            y - room,
+            x + width.micrometres() as f64 + room,
+            y + height.micrometres() as f64 + room,
+        ]
+    };
+    let mitre = |stroke: Option<StrokeStyle>| {
+        stroke.map_or(0.0, |stroke| stroke.width.micrometres() as f64 * 4.0)
+    };
+    let radius = |center: ScenePoint, x: Length, y: Length, room: f64| {
+        let (across, down) = (x.micrometres() as f64 + room, y.micrometres() as f64 + room);
+        let (x, y) = (center.x.micrometres() as f64, center.y.micrometres() as f64);
+        [x - across, y - down, x + across, y + down]
+    };
+    match primitive {
+        ScenePrimitive::Line { from, to, stroke } => {
+            around(&mut [*from, *to].into_iter(), mitre(Some(*stroke)))
+        }
+        ScenePrimitive::Polyline { points, stroke, .. } => {
+            around(&mut points.iter().copied(), mitre(Some(*stroke)))
+        }
+        ScenePrimitive::Rect { rect, stroke, .. } => {
+            rectangle(rect.x, rect.y, rect.width, rect.height, mitre(*stroke))
+        }
+        ScenePrimitive::Circle {
+            center,
+            radius: reach,
+            stroke,
+            ..
+        } => radius(*center, *reach, *reach, mitre(*stroke)),
+        ScenePrimitive::Ellipse {
+            center,
+            radius_x,
+            radius_y,
+            stroke,
+            ..
+        } => radius(*center, *radius_x, *radius_y, mitre(Some(*stroke))),
+        ScenePrimitive::RasterImage { rect, .. } => {
+            rectangle(rect.x, rect.y, rect.width, rect.height, 0.0)
+        }
+        ScenePrimitive::Text {
+            origin,
+            text,
+            size,
+            rotation,
+            ..
+        } => {
+            let along = text.len() as f64 * size.micrometres() as f64 * 2.0;
+            let across = size.micrometres() as f64 * 2.0;
+            let (x, y) = (origin.x.micrometres() as f64, origin.y.micrometres() as f64);
+            let (across_x, across_y) = match rotation {
+                SceneTextRotation::Upright => (along, across),
+                SceneTextRotation::Clockwise90 | SceneTextRotation::CounterClockwise90 => {
+                    (across, along)
+                }
+            };
+            [x - across_x, y - across_y, x + across_x, y + across_y]
+        }
+        ScenePrimitive::ClippedGroup {
+            destination_origin,
+            clip_extent,
+            ..
+        } => rectangle(
+            destination_origin.x,
+            destination_origin.y,
+            clip_extent.width(),
+            clip_extent.height(),
+            0.0,
+        ),
+    }
 }
 
 impl PageTransform {
@@ -145,6 +255,41 @@ impl PageTransform {
             destination_origin,
             ..self
         }
+    }
+
+    /// The part of the scene that `clip`, a rectangle on the page, shows, as
+    /// left, top, right and bottom. A line is drawn no thinner than a printer
+    /// can, so a centimetre of paper around it counts as shown.
+    fn shown(self, clip: PageRect) -> [f64; 4] {
+        const ROOM_UM: f64 = 10_000.0;
+        let axis =
+            |clip: u64, page: u64, window: u64, source: u64, destination: u64, length: u64| {
+                let at = |on_page: f64| {
+                    (on_page - page as f64 + window as f64) / self.scale_factor() + source as f64
+                        - destination as f64
+                };
+                (
+                    at(clip as f64 - ROOM_UM),
+                    at(clip as f64 + length as f64 + ROOM_UM),
+                )
+            };
+        let (left, right) = axis(
+            clip.x.micrometres(),
+            self.content_rect.x.micrometres(),
+            self.window.x.micrometres(),
+            self.source_origin.x.micrometres(),
+            self.destination_origin.x.micrometres(),
+            clip.width.micrometres(),
+        );
+        let (top, bottom) = axis(
+            clip.y.micrometres(),
+            self.content_rect.y.micrometres(),
+            self.window.y.micrometres(),
+            self.source_origin.y.micrometres(),
+            self.destination_origin.y.micrometres(),
+            clip.height.micrometres(),
+        );
+        [left, top, right, bottom]
     }
 
     pub(super) fn length(self, value: Length) -> f64 {

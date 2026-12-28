@@ -127,6 +127,7 @@ pub fn copy_as_image(parts: &HardcopyParts<'_>) -> Result<CopiedImage, String> {
         metadata,
         &[0],
         dpi,
+        super::job_limits(),
         || false,
     )
     .map_err(|error| error.to_string())?

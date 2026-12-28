@@ -60,7 +60,7 @@ when it is read.
 | :--- | :--- |
 | `HardcopySetupStore` | Per-document setups keyed by `HardcopyDocumentId`, each sealed by a content digest; versioned by the private `SETUP_STORE_SCHEMA_VERSION` |
 | `HardcopyReceiptLedger` | Individually sealed outcomes, including cancellations and failures; at its private `MAX_RETAINED_HARDCOPY_RECEIPTS` bound the oldest receipt is dropped |
-| `HardcopySourceSet` | Versioned by `HARDCOPY_SOURCE_SET_SCHEMA_VERSION`; at most `MAX_HARDCOPY_SOURCE_SET_MEMBERS` members, each pinning a document revision and content digest |
+| `HardcopySourceSet` | Versioned by `HARDCOPY_SOURCE_SET_SCHEMA_VERSION`; one member or more, each pinning a document revision and content digest |
 
 A plan holds at most `MAX_PREVIEW_PAGES` pages, and raster output stays
 between `MIN_RASTER_DPI` and `MAX_RASTER_DPI`.

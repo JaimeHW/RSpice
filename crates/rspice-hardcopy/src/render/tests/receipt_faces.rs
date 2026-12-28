@@ -58,7 +58,7 @@ fn a_render_reports_each_face_its_text_is_lettered_in_once_whatever_the_format()
             HardcopyRenderer::render(&undecorated_plan(format, content), &scene).unwrap();
         assert_bundled(publication.faces_used(), &expected);
     }
-    let printer = HardcopyRenderer::render_printer_pages(
+    let printer = HardcopyRenderer::printer_pages(
         &undecorated_plan(OutputFormat::NativePrinter, content),
         &scene,
         72,
@@ -87,7 +87,9 @@ fn the_receipt_reads_back_the_faces_the_worker_lettered() {
     )
     .unwrap();
     let metadata = resolved_metadata();
-    let rendered = HardcopyRenderer::render_resolved(&plan, &source, metadata.clone()).unwrap();
+    let rendered =
+        HardcopyRenderer::render_resolved(&plan, &source, metadata.clone(), JobLimits::Fixed)
+            .unwrap();
     let faces = rendered.faces_used();
     assert!(
         faces.iter().any(|face| face.family() == "IBM Plex Sans"),

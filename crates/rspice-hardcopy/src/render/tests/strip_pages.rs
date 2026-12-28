@@ -158,8 +158,9 @@ fn a_strip_of_many_lanes_and_panes_prints_each_once_and_tall_enough_to_read() {
         resolved.hardcopy_sections_for_setup(schematic).unwrap(),
     )
     .unwrap();
-    let printed = HardcopyRenderer::render_resolved(&plan, &resolved, resolved_metadata())
-        .expect("the pages print");
+    let printed =
+        HardcopyRenderer::render_resolved(&plan, &resolved, resolved_metadata(), JobLimits::Fixed)
+            .expect("the pages print");
     assert_eq!(printed.parts().len(), 9);
     for (index, (part, page)) in printed
         .parts()

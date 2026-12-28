@@ -478,7 +478,7 @@ fn a_table_sheet_prints_the_tables_it_showed() {
 /// page to a sheet.
 #[test]
 fn a_long_printed_table_prints_a_page_to_a_sheet() {
-    use crate::render::{HardcopyRenderer, HardcopySceneMetadata};
+    use crate::render::{HardcopyRenderer, HardcopySceneMetadata, JobLimits};
     use rspice_hardcopy_contract::{
         BackgroundMode, ColorMapping, DecorationSetup, FontPolicy, HardcopyPlan, HardcopySetup,
         Length, Orientation, OutputFormat, PageMargins, PaperSize, PhysicalPageSetup, RenderSetup,
@@ -559,6 +559,7 @@ fn a_long_printed_table_prints_a_page_to_a_sheet() {
         &plan,
         &resolved,
         HardcopySceneMetadata::try_new("Table", "RSpice tests").unwrap(),
+        JobLimits::Fixed,
     )
     .unwrap();
     let pdf = lopdf::Document::load_mem(publication.single_part().unwrap().bytes()).unwrap();

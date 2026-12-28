@@ -26,8 +26,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::product::ContentDigest;
 use rspice_hardcopy::render::RenderedHardcopyPublication;
-use rspice_hardcopy::render::RenderedPrinterPages;
-use rspice_hardcopy::render::{PrinterMarginShortfall, printer_margin_shortfall};
+use rspice_hardcopy::render::{HardcopyRenderError, PrinterPage, PrinterPages, PrinterRows};
 use rspice_hardcopy_contract::{
     CancellationPhase, DuplexMode, HardcopyFailureCode, HardcopyOutcome, HardcopyPlan,
     OutputFormat, PaperSize, PrinterJobSettings, PrinterMediaSource, PrinterRasterGeometry,
@@ -674,8 +673,6 @@ pub enum HardcopyPrintError {
     MixedAuthoredMediaUnsupported,
     #[error("selected printer paper '{0}' is invalid or unavailable")]
     UnsupportedPaperIdentity(String),
-    #[error("{0}")]
-    InkInPrinterMargin(PrinterMarginShortfall),
     #[error("printer does not support the planned media source: {0}")]
     UnsupportedMediaSource(String),
     #[error("printer does not support the planned {0} DPI resolution")]
@@ -699,6 +696,8 @@ pub enum HardcopyPrintError {
         operation: &'static str,
         message: String,
     },
+    #[error("page {page} could not be rendered: {message}")]
+    PageNotRendered { page: u32, message: String },
     #[error("printer driver rejected {operation}")]
     DriverRejected { operation: &'static str },
     #[error("printer driver reported invalid physical or printable raster geometry: {0}")]
@@ -775,7 +774,6 @@ impl HardcopyPrintError {
             | Self::UnsupportedPaper
             | Self::MixedAuthoredMediaUnsupported
             | Self::UnsupportedPaperIdentity(_)
-            | Self::InkInPrinterMargin(_)
             | Self::UnsupportedMediaSource(_)
             | Self::UnsupportedResolution(_)
             | Self::UnsupportedDuplex(_)
@@ -789,6 +787,7 @@ impl HardcopyPrintError {
             | Self::BrowserPrintPlanRequired
             | Self::PrinterPublicationMismatch(_)
             | Self::BrowserPublicationMismatch(_)
+            | Self::PageNotRendered { .. }
             | Self::Digest(_) => (HardcopyFailureCode::InternalFailure, false),
             Self::Browser { .. } => (HardcopyFailureCode::DeviceUnavailable, true),
         };
@@ -933,40 +932,27 @@ fn resolve_job_settings(
     })
 }
 
+/// The pages must be the plan's, and made for the paper, the resolution and
+/// the printable rectangle the driver has now: their ink was found to lie
+/// inside that rectangle as the job was made.
 fn validate_printer_publication(
     plan: &HardcopyPlan,
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     job: &ResolvedNativePrinterJob,
 ) -> Result<(), HardcopyPrintError> {
-    let expected_pages = plan.pagination().pages().len();
-    if pages.pages().len() != expected_pages {
-        return Err(HardcopyPrintError::PrinterPublicationMismatch(format!(
-            "rendered {} pages, expected {expected_pages}",
-            pages.pages().len()
-        )));
+    let mismatch = |what: &str| {
+        Err(HardcopyPrintError::PrinterPublicationMismatch(
+            what.to_owned(),
+        ))
+    };
+    if pages.plan().content_digest() != plan.content_digest() {
+        return mismatch("the pages belong to another plan");
     }
-    let (expected_width, expected_height) = job.raster_geometry.physical_size_px();
-    for (page, planned) in pages.pages().iter().zip(plan.pagination().pages()) {
-        // A range of the pages keeps their own numbers: 2 and 3 of three.
-        if page.page_number() != planned.number()
-            || page.dpi() != job.resolution_dpi
-            || page.width() != expected_width
-            || page.height() != expected_height
-            || page.rgba().len() != page.width() as usize * page.height() as usize * 4
-        {
-            return Err(HardcopyPrintError::PrinterPublicationMismatch(format!(
-                "page {} geometry, order, resolution, or byte length differs from the plan",
-                planned.number()
-            )));
-        }
-        if let Some(shortfall) = printer_margin_shortfall(
-            page.ink(),
-            (page.width(), page.height()),
-            job.raster_geometry.printable_rect_px(),
-            job.resolution_dpi,
-        ) {
-            return Err(HardcopyPrintError::InkInPrinterMargin(shortfall));
-        }
+    if pages.dpi() != job.resolution_dpi {
+        return mismatch("the pages have another resolution");
+    }
+    if pages.geometry() != job.raster_geometry {
+        return mismatch("the pages were made for another paper or printable area");
     }
     Ok(())
 }
@@ -1107,7 +1093,7 @@ pub fn show_native_printer_properties(
 #[cfg(target_os = "windows")]
 pub fn spool_native_hardcopy(
     plan: &HardcopyPlan,
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
@@ -1119,7 +1105,7 @@ pub fn spool_native_hardcopy(
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn spool_native_hardcopy(
     plan: &HardcopyPlan,
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
@@ -1130,7 +1116,7 @@ pub fn spool_native_hardcopy(
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn spool_native_hardcopy(
     _plan: &HardcopyPlan,
-    _pages: &RenderedPrinterPages,
+    _pages: &PrinterPages,
     _capabilities: &PrinterCapabilitySnapshot,
     _cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
@@ -1421,10 +1407,8 @@ fn desktop_io_error(operation: &'static str, error: std::io::Error) -> HardcopyP
 trait NativeSpoolBackend {
     fn start_job(&mut self) -> Result<String, HardcopyPrintError>;
     fn start_page(&mut self) -> Result<(), HardcopyPrintError>;
-    fn write_page(
-        &mut self,
-        page: &rspice_hardcopy::render::PrinterRasterPage,
-    ) -> Result<(), HardcopyPrintError>;
+    /// Send the next rows of the page, giving their pixels up.
+    fn write_rows(&mut self, rows: PrinterRows) -> Result<(), HardcopyPrintError>;
     fn end_page(&mut self) -> Result<(), HardcopyPrintError>;
     fn finish_job(&mut self) -> Result<(), HardcopyPrintError>;
     fn abort_job(&mut self) -> Result<(), HardcopyPrintError>;
@@ -1464,9 +1448,34 @@ fn abort_for_cancellation<B: NativeSpoolBackend>(
     })
 }
 
+/// Draw one page and send it, its rows as they are drawn, adding what was
+/// sent to `digest`.
+fn spool_page<B: NativeSpoolBackend>(
+    backend: &mut B,
+    page: PrinterPage<'_>,
+    digest: &mut Sha256,
+) -> Result<(), HardcopyPrintError> {
+    let not_drawn = |error: HardcopyRenderError| HardcopyPrintError::PageNotRendered {
+        page: page.number(),
+        message: error.to_string(),
+    };
+    let drawn = page.rows().map_err(not_drawn)?;
+    let (width, height) = page.size();
+    digest.update(page.number().to_le_bytes());
+    digest.update(width.to_le_bytes());
+    digest.update(height.to_le_bytes());
+    backend.start_page()?;
+    for rows in drawn {
+        let rows = rows.map_err(not_drawn)?;
+        digest.update(rows.rgba());
+        backend.write_rows(rows)?;
+    }
+    backend.end_page()
+}
+
 fn spool_transaction<B: NativeSpoolBackend>(
     backend: &mut B,
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     device_id: &str,
     cancellation: &HardcopyCancellationToken,
 ) -> HardcopySpoolResult {
@@ -1480,6 +1489,9 @@ fn spool_transaction<B: NativeSpoolBackend>(
     let job_id = backend
         .start_job()
         .map_err(|error| HardcopySpoolFailure::new(error, 0))?;
+    let mut digest = Sha256::new();
+    digest.update(b"rspice-hardcopy-printer-pages-v1");
+    digest.update(pages.dpi().to_le_bytes());
     let mut pages_completed = 0_u32;
     for page in pages.pages() {
         if cancellation.is_cancelled() {
@@ -1490,11 +1502,7 @@ fn spool_transaction<B: NativeSpoolBackend>(
                 reason: Some("Cancelled while submitting pages to the native spooler".to_owned()),
             });
         }
-        if let Err(error) = backend
-            .start_page()
-            .and_then(|()| backend.write_page(page))
-            .and_then(|()| backend.end_page())
-        {
+        if let Err(error) = spool_page(backend, page, &mut digest) {
             return Err(HardcopySpoolFailure::new(
                 abort_after_error(backend, error),
                 pages_completed,
@@ -1521,7 +1529,7 @@ fn spool_transaction<B: NativeSpoolBackend>(
         device_id: device_id.to_owned(),
         job_id,
         pages_accepted: pages_completed,
-        source_artifact_digest: pages.digest(),
+        source_artifact_digest: ContentDigest::from_bytes(digest.finalize().into()),
     })
 }
 

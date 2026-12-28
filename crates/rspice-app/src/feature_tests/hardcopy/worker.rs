@@ -9,7 +9,7 @@ use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::{
 use rspice_app_state::state::{Point, Wire};
 use rspice_app_workbench::workbench::state::workbench_session::WorkspaceDocumentId;
 use rspice_formats::zip::deterministic_stored_zip;
-use rspice_hardcopy::render::{HardcopyPreviewPage, RenderedHardcopyPublication};
+use rspice_hardcopy::render::{HardcopyPreviewPage, JobLimits, RenderedHardcopyPublication};
 use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata};
 use rspice_hardcopy::sources::ResolvedHardcopyDocument;
 use rspice_hardcopy::worker::HARDCOPY_WORKER_PROTOCOL_VERSION;
@@ -525,7 +525,7 @@ fn packaged_publication_is_deterministic_authority_bound_and_tamper_evident() {
         .expect("packaged transfer authenticates");
     let (bytes, artifact, page_count) = packaged.into_parts();
     let independently_rendered =
-        HardcopyRenderer::render_resolved(&plan, &fixture.source, metadata)
+        HardcopyRenderer::render_resolved(&plan, &fixture.source, metadata, JobLimits::Fixed)
             .expect("independent publication renders");
     let expected_entries = independently_rendered
         .parts()

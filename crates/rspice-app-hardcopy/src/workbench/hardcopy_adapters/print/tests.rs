@@ -12,7 +12,7 @@ use uuid::Uuid;
 use super::*;
 use crate::product::ObjectRevision;
 #[cfg(not(target_arch = "wasm32"))]
-use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata};
+use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata, JobLimits};
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, BackgroundMode, ColorMapping, ContentExtent, DecorationSetup, FontPolicy,
     HardcopyDocumentId, HardcopyDocumentKind, HardcopyPlanId, HardcopyScope, HardcopySetup, Length,
@@ -194,10 +194,17 @@ fn resolved_source(plan: &HardcopyPlan) -> super::super::sources::ResolvedHardco
     .unwrap()
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn rendered_pages(plan: &HardcopyPlan, dpi: u16) -> RenderedPrinterPages {
+fn rendered_pages(plan: &HardcopyPlan, dpi: u16) -> PrinterPages {
     let metadata = HardcopySceneMetadata::try_new("test", "RSpice").unwrap();
-    HardcopyRenderer::render_printer_pages_resolved(plan, &resolved_source(plan), metadata, dpi)
-        .unwrap()
+    HardcopyRenderer::printer_pages_resolved(
+        plan,
+        &resolved_source(plan),
+        metadata,
+        dpi,
+        JobLimits::Fixed,
+        || false,
+    )
+    .unwrap()
 }
 #[cfg(not(target_arch = "wasm32"))]
 fn browser_print_plan_and_publication() -> (HardcopyPlan, RenderedHardcopyPublication) {
@@ -235,8 +242,13 @@ fn browser_print_plan_and_publication() -> (HardcopyPlan, RenderedHardcopyPublic
     )
     .unwrap();
     let metadata = HardcopySceneMetadata::try_new("test", "RSpice").unwrap();
-    let publication =
-        HardcopyRenderer::render_resolved(&plan, &resolved_source(&plan), metadata).unwrap();
+    let publication = HardcopyRenderer::render_resolved(
+        &plan,
+        &resolved_source(&plan),
+        metadata,
+        JobLimits::Fixed,
+    )
+    .unwrap();
     (plan, publication)
 }
 
@@ -454,51 +466,25 @@ fn paper_resolution_uses_the_selected_identity_not_same_size_fallback() {
     );
 }
 
-/// The driver prints nothing outside its printable rectangle, so the
-/// spool refuses pages whose ink reaches past it and says by how much.
-/// The planned margin does not decide it: the same pages print on a
-/// rectangle that stops exactly at their ink.
+/// The pages' ink was checked against the printable rectangle they were made
+/// for, so pages made for another are not sent.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn device_printable_rectangle_must_contain_all_planned_ink() {
+fn pages_made_for_another_printable_rectangle_are_not_sent() {
     let capabilities =
         PrinterCapabilitySnapshot::try_from_descriptor(capability_descriptor()).unwrap();
-    let unbanded = native_plan_for_exact_mode(&capabilities, "1", raster_geometry(72), 72);
-    let setup = unbanded.setup();
-    let banded = HardcopySetup::try_new_with_schematic(
-        setup.physical_page().clone(),
-        setup.scale(),
-        setup.render().clone(),
-        DecorationSetup::new(false, false, true),
-        setup.schematic(),
-        setup.print_mapping().clone(),
-    )
-    .unwrap();
-    let plan = HardcopyPlan::compile(source(), banded, unbanded.content_extent()).unwrap();
+    let plan = native_plan_for_exact_mode(&capabilities, "1", raster_geometry(72), 72);
     let pages = rendered_pages(&plan, 72);
-    let ink = pages.pages()[0].ink().expect("the provenance band is ink");
     let mut job = resolve_native_printer_job(&plan, &capabilities).unwrap();
-    let (width, height) = job.raster_geometry.physical_size_px();
-    let reaching = |left: u32| {
-        PrinterRasterGeometry::try_new(width, height, left, 0, width - left, height).unwrap()
-    };
-    job.raster_geometry = reaching(ink.left);
     assert_eq!(validate_printer_publication(&plan, &pages, &job), Ok(()));
 
-    job.raster_geometry = reaching(ink.left + 1);
-    let refusal = validate_printer_publication(&plan, &pages, &job).unwrap_err();
-    let HardcopyPrintError::InkInPrinterMargin(shortfall) = refusal else {
-        panic!("ink in the unprintable margin was not refused for it: {refusal}");
-    };
-    let micrometres = |pixels: u32| (u64::from(pixels) * 25_400).div_ceil(72);
-    assert_eq!(shortfall.margin_um(), micrometres(ink.left + 1));
-    assert_eq!(shortfall.ink_um(), micrometres(ink.left));
-    assert!(
-        refusal
-            .to_string()
-            .starts_with("The printer can't print within"),
-        "{refusal}"
-    );
+    let (width, height) = job.raster_geometry.physical_size_px();
+    job.raster_geometry =
+        PrinterRasterGeometry::try_new(width, height, 9, 0, width - 9, height).unwrap();
+    assert!(matches!(
+        validate_printer_publication(&plan, &pages, &job),
+        Err(HardcopyPrintError::PrinterPublicationMismatch(_))
+    ));
 }
 
 #[test]
@@ -563,10 +549,7 @@ impl NativeSpoolBackend for FakeSpoolBackend {
         Ok(())
     }
 
-    fn write_page(
-        &mut self,
-        _page: &rspice_hardcopy::render::PrinterRasterPage,
-    ) -> Result<(), HardcopyPrintError> {
+    fn write_rows(&mut self, _rows: PrinterRows) -> Result<(), HardcopyPrintError> {
         let mut state = self.state.borrow_mut();
         state.pages_written += 1;
         state.events.push("write-page");
@@ -686,7 +669,7 @@ fn spool_transaction_aborts_on_write_failure_and_cancellation() {
         ScaleMode::EngineeringOneToOne,
     );
     let tiled_pages = rendered_pages(&tiled_plan, 72);
-    assert!(tiled_pages.pages().len() > 1);
+    assert!(tiled_pages.page_count() > 1);
     let partial_state = Rc::new(RefCell::new(FakeSpoolState {
         fail_on_page: Some(2),
         ..Default::default()
@@ -795,8 +778,7 @@ fn a_page_range_that_starts_after_page_one_is_sent_to_the_printer() {
     let pages = rendered_pages(&plan, 72);
     let numbers = pages
         .pages()
-        .iter()
-        .map(rspice_hardcopy::render::PrinterRasterPage::page_number)
+        .map(rspice_hardcopy::render::PrinterPage::number)
         .collect::<Vec<_>>();
     assert_eq!(numbers, [2, 3]);
     let job = resolve_native_printer_job(&plan, &capabilities).unwrap();

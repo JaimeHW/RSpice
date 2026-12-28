@@ -5,7 +5,7 @@
 //! plan so the dialog cannot preview one layout and emit another.
 
 use crate::workbench::hardcopy_adapters::sources::ResolvedHardcopyDocument;
-use rspice_hardcopy::render::HardcopyRenderError;
+use rspice_hardcopy::render::{HardcopyRenderError, JobLimits};
 use rspice_hardcopy_contract::{
     ActiveHardcopySource, AuthoredSheetMedia, BackgroundMode, ColorMapping, ContentExtent,
     CustomPaper, DecorationSetup, FontPolicy, HardcopyError, HardcopyPlan, HardcopySetup, Length,
@@ -33,6 +33,14 @@ pub(crate) mod worker;
 /// chosen page comes from `render::max_raster_dpi`, and on a small enough
 /// budget the field opens already showing a violation rather than a lie.
 pub const DEFAULT_RASTER_DPI: u16 = 600;
+
+/// What a print or export may take on this machine.
+fn job_limits() -> JobLimits {
+    JobLimits::for_machine(
+        rspice_simulation::execution::run_memory::machine_memory()
+            .map(|memory| memory.installed_bytes),
+    )
+}
 
 pub use publish::open_hardcopy_workflow;
 pub use render::render_hardcopy_dialog;
@@ -153,16 +161,17 @@ fn contract_section(error: &HardcopyError) -> Option<HardcopySection> {
 /// The section a refusal raised by the renderer belongs to.
 ///
 /// Same rule as [`contract_section`], and for the same reason: by variant, so
-/// that rewording a sentence cannot move a marker. A resource limit is the
-/// refusal a browser meets in ordinary use — its raster budget is a quarter of
-/// the desktop's — and every budget it names is charged against the artifact
-/// the target section asks for, which is where an operator goes to ask for a
-/// smaller one. The rest of what the renderer can refuse is about the sealed
+/// that rewording a sentence cannot move a marker. A job too large for the
+/// browser or for the machine is charged against the artifact the target
+/// section asks for, which is where an operator goes to ask for a smaller
+/// one. The rest of what the renderer can refuse is about the sealed
 /// document or about the publication as a whole, and stays at the dialog level
 /// rather than marking a section that cannot repair it.
 fn render_section(error: &HardcopyRenderError) -> Option<HardcopySection> {
     match error {
-        HardcopyRenderError::ResourceLimit { .. } => Some(HardcopySection::Output),
+        HardcopyRenderError::ResourceLimit { .. } | HardcopyRenderError::JobTooLarge { .. } => {
+            Some(HardcopySection::Output)
+        }
         HardcopyRenderError::SchematicOutsideContentDecisionRequired => {
             Some(HardcopySection::DrawingSheet)
         }

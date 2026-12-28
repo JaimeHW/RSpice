@@ -40,13 +40,8 @@ pub(super) fn render_page_svg(
     let width_mm = width_um as f64 / 1_000.0;
     let height_mm = height_um as f64 / 1_000.0;
     let clip = geometry.content_rect();
-    let mut output = String::with_capacity(checked_vector_capacity(
-        32_768,
-        1,
-        0,
-        scene.primitives.len(),
-        96,
-    )?);
+    let primitives = page_primitives(scene, page)?;
+    let mut output = String::with_capacity(32_768 + primitives.len() * 96);
     // Every text below keeps its runs of spaces and those at its ends.
     write!(
         output,
@@ -83,8 +78,7 @@ pub(super) fn render_page_svg(
         clip.height.micrometres()
     )
     .expect("write to string");
-    let primitives = page_primitives(scene, page)?;
-    write_svg_hatch_defs(&mut output, plan, primitives, page_legend(scene, page)?);
+    write_svg_hatch_defs(&mut output, plan, &primitives, page_legend(scene, page)?);
     if let Some(background) = background_color(plan) {
         write!(
             output,
@@ -474,7 +468,7 @@ pub(super) fn svg_dash_pattern(pattern: StrokePattern, width: f64) -> Option<Str
 pub(super) fn write_svg_hatch_defs(
     output: &mut String,
     plan: &HardcopyPlan,
-    primitives: &[ScenePrimitive],
+    primitives: &[&ScenePrimitive],
     legend: &[LegendEntry],
 ) {
     let mut seen = Vec::<String>::new();

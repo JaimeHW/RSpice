@@ -9,8 +9,11 @@ use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::render::content_opti
 use rspice_app_hardcopy::workbench::app::dialogs::hardcopy::{
     DEFAULT_RASTER_DPI, HardcopyWorkflow, PaperDraft, publish, render_hardcopy_dialog,
 };
-use rspice_hardcopy::render::max_raster_dpi;
+use rspice_hardcopy::render::{JobLimits, max_raster_dpi};
 use rspice_hardcopy_contract::{OutputFormat, StandardPaper};
+use rspice_simulation::execution::run_memory::{
+    MachineMemory, forget_machine_memory_here, pretend_machine_memory_here,
+};
 use rspice_ui_kit::raster::HeadlessContext as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -274,10 +277,15 @@ fn a_resolution_published_by_a_click_spanning_two_passes_publishes_what_it_shows
     assert_eq!(studio.app.state.hardcopy.hardcopy.raster_dpi_draft, "300");
 }
 
-/// The largest page a standard media offers, which is what pulls the
-/// ceiling well under both the contract's range and the default a raster
-/// target would otherwise commit.
+/// The largest page a standard media offers, on a machine with little
+/// memory, which is what pulls the ceiling well under both the contract's
+/// range and the default a raster target would otherwise commit.
 fn ceiling_bound_media(studio: &mut Studio) -> u16 {
+    let memory = MachineMemory {
+        installed_bytes: 4 << 30,
+        free_bytes: 2 << 30,
+    };
+    pretend_machine_memory_here(memory);
     studio.app.state.hardcopy.hardcopy.paper = PaperDraft::Standard(StandardPaper::A0);
     studio.app.state.hardcopy.hardcopy.refresh_preview();
     let _ = studio.pass(Vec::new());
@@ -289,8 +297,12 @@ fn ceiling_bound_media(studio: &mut Studio) -> u16 {
         .preview_plan
         .clone()
         .expect("A0 is a legal page");
-    let ceiling = max_raster_dpi(&plan, OutputFormat::Png { dpi: 300 })
-        .expect("an A0 page rasters at some resolution");
+    let ceiling = max_raster_dpi(
+        &plan,
+        OutputFormat::Png { dpi: 300 },
+        JobLimits::for_machine(Some(memory.installed_bytes)),
+    )
+    .expect("an A0 page rasters at some resolution");
     assert!(
         ceiling < DEFAULT_RASTER_DPI,
         "this page rasters to {ceiling} dpi, which is not under the default a target commits"
@@ -337,6 +349,7 @@ fn the_target_list_offers_no_resolution_the_page_it_is_on_refuses() {
         bounded_raster(draft, OutputFormat::SvgVector),
         OutputFormat::SvgVector
     );
+    forget_machine_memory_here();
 }
 
 /// The ceiling belongs to the page, so every control that changes the page
@@ -370,6 +383,7 @@ fn a_page_that_lowers_the_ceiling_lowers_the_resolution_committed_with_it() {
     let button = studio.control(Role::Button, "Save\u{2026}");
     let _ = studio.pass(click(button.center()));
     assert_eq!(studio.published_resolution(), Some(ceiling));
+    forget_machine_memory_here();
 }
 
 /// An entry that names no resolution cannot be published, so an unfocused

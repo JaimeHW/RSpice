@@ -24,7 +24,7 @@ use rspice_design_model::design_management::{
     SheetId, validate_project_drawing_sheet_title_field_values,
 };
 use rspice_formats::project_results::ProjectSimulationResults;
-use rspice_hardcopy_contract::sources::MAX_HARDCOPY_SOURCE_SET_MEMBERS;
+use rspice_hardcopy_contract::sources::source_set_size_is_printable;
 use rspice_results::drawn_strip::DrawnStrip;
 use rspice_vocabulary::product::{ObjectRevision, ProjectId};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -435,8 +435,7 @@ macro_rules! validate_prepared_shape {
                 }
                 source_set.validate()?;
                 if members.len() != source_set.members().len()
-                    || members.is_empty()
-                    || members.len() > MAX_HARDCOPY_SOURCE_SET_MEMBERS
+                    || !source_set_size_is_printable(members.len())
                 {
                     return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
                         "prepared source-set members do not match its governed definition"

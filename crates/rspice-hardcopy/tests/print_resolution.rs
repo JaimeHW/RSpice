@@ -6,7 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata};
+use rspice_hardcopy::render::{HardcopyRenderer, HardcopySceneMetadata, JobLimits};
 use rspice_hardcopy::sources::{
     HardcopySemanticDocument, ResolvedHardcopyDocument, ResultsQuickViewPresentation,
     resolve_results_strips,
@@ -250,6 +250,7 @@ fn a_million_point_trace_prints_at_its_devices_resolution() {
         &plan(&resolved, OutputFormat::Png { dpi: 300 }),
         &resolved,
         HardcopySceneMetadata::try_new("V(out)", "RSpice").unwrap(),
+        JobLimits::Fixed,
     )
     .expect("the page prints at 300 dpi");
     drop(png);
@@ -265,6 +266,7 @@ fn a_million_point_trace_prints_at_its_devices_resolution() {
         &plan(&resolved, OutputFormat::PdfVector),
         &resolved,
         HardcopySceneMetadata::try_new("V(out)", "RSpice").unwrap(),
+        JobLimits::Fixed,
     )
     .expect("the page prints as a PDF");
     let xs = pdf_path_xs(pdf.single_part().unwrap().bytes());
@@ -290,6 +292,7 @@ fn a_million_point_trace_prints_at_its_devices_resolution() {
         &plan(&resolved, OutputFormat::SvgVector),
         &resolved,
         HardcopySceneMetadata::try_new("V(out)", "RSpice").unwrap(),
+        JobLimits::Fixed,
     )
     .expect("the page prints as an SVG");
     let text = String::from_utf8_lossy(svg.single_part().unwrap().bytes()).into_owned();

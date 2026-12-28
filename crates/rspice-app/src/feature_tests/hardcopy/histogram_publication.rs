@@ -8,7 +8,7 @@ use rspice_app_hardcopy::workbench::hardcopy_adapters::sources::{
     prepare_retained_hardcopy_resolution,
 };
 use rspice_app_results::workbench::documents::result_document::ResultViewer;
-use rspice_hardcopy::render::{HardcopyPublicationTimestamp, HardcopyRenderer};
+use rspice_hardcopy::render::{HardcopyPublicationTimestamp, HardcopyRenderer, JobLimits};
 use rspice_hardcopy_contract::{HardcopyPlan, HardcopyScope, OutputFormat};
 use rspice_results::histogram::HistogramDisplayMode;
 
@@ -72,8 +72,9 @@ fn histogram_publication_renders_every_mode_after_worker_transfer() {
             metadata.set_publication_timestamp(
                 HardcopyPublicationTimestamp::from_unix_seconds(1_788_761_600).unwrap(),
             );
-            let output = HardcopyRenderer::render_resolved(&plan, &source, metadata)
-                .unwrap_or_else(|error| panic!("{mode:?} {format:?}: {error}"));
+            let output =
+                HardcopyRenderer::render_resolved(&plan, &source, metadata, JobLimits::Fixed)
+                    .unwrap_or_else(|error| panic!("{mode:?} {format:?}: {error}"));
             let bytes = output.single_part().unwrap().bytes();
             assert!(!bytes.is_empty());
             if format == OutputFormat::SvgVector {

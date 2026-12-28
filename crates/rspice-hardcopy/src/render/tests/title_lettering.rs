@@ -199,7 +199,13 @@ fn only_the_document_identifier_is_plotted_in_the_heavier_weight() {
         let plan =
             HardcopyPlan::compile(source.authority().clone(), setup, source.content_extent())
                 .unwrap();
-        let pdf = HardcopyRenderer::render_resolved(&plan, &source, resolved_metadata()).unwrap();
+        let pdf = HardcopyRenderer::render_resolved(
+            &plan,
+            &source,
+            resolved_metadata(),
+            JobLimits::Fixed,
+        )
+        .unwrap();
         let parsed = ParsedPdf::load_mem(pdf.single_part().unwrap().bytes()).unwrap();
         parsed
             .objects

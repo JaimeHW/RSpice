@@ -22,7 +22,7 @@ use super::{
     PrinterTrayCapability, resolve_native_printer_job, spool_transaction,
     validate_printer_publication,
 };
-use rspice_hardcopy::render::{PrinterRasterPage, RenderedPrinterPages};
+use rspice_hardcopy::render::{PrinterPages, PrinterRows};
 use rspice_hardcopy_contract::{
     HardcopyPlan, PrinterRasterGeometry, RenderTarget, ResolvedOrientation,
 };
@@ -418,30 +418,39 @@ pub(super) struct RasterPdf {
     pages: Vec<RasterPdfPage>,
 }
 
-/// One page: its size in points and its encoded image.
+/// One page: its resolution, its size and its encoded image.
 struct RasterPdfPage {
-    width_pt: f64,
-    height_pt: f64,
+    dpi: u16,
     width_px: u32,
     height_px: u32,
     image: Vec<u8>,
 }
 
 impl RasterPdf {
-    /// Add a `width` × `height` RGBA page drawn at `dpi`.
-    pub(super) fn add_page(&mut self, width: u32, height: u32, dpi: u16, rgba: &[u8]) {
-        let points = |pixels: u32| f64::from(pixels) * 72.0 / f64::from(dpi);
+    /// Begin a page drawn at `dpi`.
+    pub(super) fn start_page(&mut self, dpi: u16) {
+        self.pages.push(RasterPdfPage {
+            dpi,
+            width_px: 0,
+            height_px: 0,
+            image: Vec::new(),
+        });
+    }
+
+    /// Add `height` rows of `width` RGBA pixels below those the page has.
+    pub(super) fn add_rows(&mut self, width: u32, height: u32, rgba: &[u8]) {
+        let Some(page) = self.pages.last_mut() else {
+            return;
+        };
         let mut rgb = Vec::with_capacity(rgba.len() / 4 * 3);
         for pixel in rgba.chunks_exact(4) {
             rgb.extend_from_slice(&pixel[..3]);
         }
-        self.pages.push(RasterPdfPage {
-            width_pt: points(width),
-            height_pt: points(height),
-            width_px: width,
-            height_px: height,
-            image: run_length_encode(&rgb),
-        });
+        page.width_px = width;
+        page.height_px += height;
+        // The rows it had no longer end its image.
+        page.image.pop();
+        page.image.extend(run_length_encode(&rgb));
     }
 
     /// The document: a catalog, the page tree, then for each page its page
@@ -469,7 +478,8 @@ impl RasterPdf {
         );
         for (index, page) in self.pages.iter().enumerate() {
             let (content_id, image_id) = (4 + index * 3, 5 + index * 3);
-            let (width, height) = (page.width_pt, page.height_pt);
+            let points = |pixels: u32| f64::from(pixels) * 72.0 / f64::from(page.dpi);
+            let (width, height) = (points(page.width_px), points(page.height_px));
             object(
                 &mut out,
                 format!(
@@ -632,6 +642,7 @@ struct CupsSpool<'a> {
     media: String,
     input_slot: Option<String>,
     duplex: DuplexMode,
+    dpi: u16,
     folder: &'a std::path::Path,
     submit: Submit<'a>,
     pdf: RasterPdf,
@@ -644,12 +655,12 @@ impl NativeSpoolBackend for CupsSpool<'_> {
     }
 
     fn start_page(&mut self) -> Result<(), HardcopyPrintError> {
+        self.pdf.start_page(self.dpi);
         Ok(())
     }
 
-    fn write_page(&mut self, page: &PrinterRasterPage) -> Result<(), HardcopyPrintError> {
-        self.pdf
-            .add_page(page.width(), page.height(), page.dpi(), page.rgba());
+    fn write_rows(&mut self, rows: PrinterRows) -> Result<(), HardcopyPrintError> {
+        self.pdf.add_rows(rows.width(), rows.height(), rows.rgba());
         Ok(())
     }
 
@@ -705,7 +716,7 @@ impl NativeSpoolBackend for CupsSpool<'_> {
 /// handed to `submit`.
 pub(super) fn spool_with(
     plan: &HardcopyPlan,
-    pages: &RenderedPrinterPages,
+    pages: &PrinterPages,
     capabilities: &PrinterCapabilitySnapshot,
     cancellation: &HardcopyCancellationToken,
     folder: &std::path::Path,
@@ -742,6 +753,7 @@ pub(super) fn spool_with(
         media,
         input_slot,
         duplex: job.duplex,
+        dpi: job.resolution_dpi,
         folder,
         submit,
         pdf: RasterPdf::default(),
@@ -761,7 +773,7 @@ mod host {
         PrinterCatalogEntry, PrinterDiscoveryFailure, PrinterDiscoveryReport,
     };
     use super::*;
-    use rspice_hardcopy::render::RenderedPrinterPages;
+    use rspice_hardcopy::render::PrinterPages;
     use rspice_hardcopy_contract::HardcopyPlan;
 
     /// Run a CUPS tool and keep what it printed, or say why it failed.
@@ -849,7 +861,7 @@ mod host {
 
     pub(in super::super) fn spool_native_hardcopy(
         plan: &HardcopyPlan,
-        pages: &RenderedPrinterPages,
+        pages: &PrinterPages,
         capabilities: &PrinterCapabilitySnapshot,
         cancellation: &HardcopyCancellationToken,
     ) -> HardcopySpoolResult {

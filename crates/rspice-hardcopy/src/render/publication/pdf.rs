@@ -271,17 +271,12 @@ pub(super) fn draw_pdf_cross_hatch(
     }
     let mut builder = PathBuilder::new();
     let mut offset = -height;
-    let mut lines = 0_u64;
     while offset <= width {
         builder.move_to(x + offset, y);
         builder.line_to(x + offset + height, y + height);
         builder.move_to(x + offset, y + height);
         builder.line_to(x + offset + height, y);
         offset += tile;
-        lines += 2;
-        if lines > MAX_RENDER_WORK_UNITS {
-            return;
-        }
     }
     let Some(path) = builder.finish() else {
         return;

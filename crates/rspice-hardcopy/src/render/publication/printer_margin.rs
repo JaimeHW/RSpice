@@ -22,6 +22,18 @@ pub struct InkBounds {
     pub bottom: u32,
 }
 
+impl InkBounds {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn union(self, other: Self) -> Self {
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
+    }
+}
+
 /// A page whose ink reaches into the printer's unprintable margin, on the
 /// side where it reaches furthest: how wide the margin is there, and how far
 /// from the paper's edge the ink comes.
@@ -56,9 +68,8 @@ impl fmt::Display for PrinterMarginShortfall {
     }
 }
 
-/// Where the ink of a printer page lies, read in the same pass that proves
-/// the page opaque, so measuring it costs no second walk over the page.
-/// `None` is a page with no ink at all.
+/// Where the ink of part of a printer page lies, read in the same pass that
+/// proves it opaque. `None` is a part with no ink at all.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn opaque_page_ink(
     rgba: &[u8],
