@@ -22,6 +22,7 @@
 //! be added into the project.
 
 use crate::diagnostics::display_source_path;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use egui::{Context, Rect, Sense, Stroke, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2};
@@ -32,6 +33,7 @@ use crate::state::model_library::file_reading::{
     HandedModelFiles, ModelFileRead, ModelFileReading, ReadModelFile, SkippedDefinition,
 };
 use crate::state::model_library::{ModelLibrary, ModelLibraryManager, ModelSourceAuthority};
+use crate::state::workspace::VerilogACopy;
 use crate::ui::panels::elide_text;
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -123,6 +125,9 @@ pub struct ModelFilesState {
     handed: Option<HandedModelFiles>,
     reading: Option<ModelFileReading>,
     read: Option<Vec<ModelFileRead>>,
+    /// What a copy of each file read comes to in the project folder, as the
+    /// folder was when they were read.
+    copying: Vec<Copying>,
     /// Whether the project keeps a copy of each file it could link where it
     /// is, one choice for them all.
     copy: bool,
@@ -150,11 +155,70 @@ impl ModelFilesState {
         self.has_sheet() && self.handed.is_some()
     }
 
+    /// What the copies come to for the library chosen: a library kept in a
+    /// folder of its own takes a Verilog-A file's text into its own files, so
+    /// nothing is copied beside the project for it.
+    fn copying(&self, model: &Model) -> Option<&[Copying]> {
+        (!model.library_manager.is_referenced(&self.library)).then_some(&self.copying)
+    }
+
     /// Whether the files are read and the sheet lists them.
     #[must_use]
     pub const fn is_read(&self) -> bool {
         self.read.is_some()
     }
+}
+
+/// What a copy of a file into the project folder comes to, for the
+/// Verilog-A files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Copying {
+    /// None is made: the file is not a Verilog-A file on this computer
+    /// outside the project folder, or the project has no folder yet.
+    None,
+    /// The file is copied with those it includes.
+    Free,
+    /// The folder has another file of one of their names, or a file above
+    /// brings one: what the file's row says of it.
+    Taken(String),
+}
+
+/// What copying each of the files `read` into the folder `project` comes to,
+/// each after the ones above it.
+fn copying(read: &[ModelFileRead], writable: &[String], project: Option<&Path>) -> Vec<Copying> {
+    let mut before = Vec::new();
+    let plan = |file: &ModelFileRead| {
+        let read = file.outcome.as_ref().ok()?;
+        let closure = read.veriloga.as_ref().filter(|_| read.handed.is_none())?;
+        let name = file_name(&file.path);
+        VerilogACopy::plan(
+            &name,
+            file.path.parent()?,
+            closure,
+            &BTreeSet::new(),
+            project?,
+        )
+    };
+    read.iter()
+        .map(|file| {
+            let planned = refusal(file, writable).is_none().then(|| plan(file));
+            let Some(copy) = planned.flatten() else {
+                return Copying::None;
+            };
+            if let Some(there) = copy.clash(&before) {
+                let already = if copy.clash(&[]).is_some() {
+                    format!("The project folder already has {there}")
+                } else {
+                    format!("A file above brings another {there} into the project folder")
+                };
+                return Copying::Taken(format!(
+                    "{already}, so this one can only be linked by path."
+                ));
+            }
+            before.push(copy);
+            Copying::Free
+        })
+        .collect()
 }
 
 /// The files of a folder, and which of its model files are ticked to add.
@@ -365,6 +429,8 @@ impl ModelsFeature {
                     .filter_map(linkable)
                     .all(|read| read.contents.copied_by_default());
                 state.library = cell_library(cx.model, &writable);
+                let folder = cx.model.workspace.content.project.data_root();
+                state.copying = copying(&read, &writable, folder);
                 state.read = Some(read);
             }
         }
@@ -376,8 +442,10 @@ impl ModelsFeature {
             // The count moves and the files arrive without a pointer moving.
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        let copying = state.copying(cx.model).map(<[_]>::to_vec);
+        let copied = copying.as_deref().filter(|_| state.copy);
         let refusals = state.read.as_ref().map_or_else(Vec::new, |read| {
-            refusals(read, &writable, &cx.model.model_library_manager)
+            refusals(read, &writable, &cx.model.model_library_manager, copied)
         });
         let addable = refusals.iter().filter(|refused| refused.is_none()).count();
         let listed = state
@@ -402,7 +470,9 @@ impl ModelsFeature {
                 format!("{done} of {total} files read."),
             );
         }
-        let choice = dialog.show(ctx, |ui| sheet_body(ui, state, &refusals, &writable));
+        let choice = dialog.show(ctx, |ui| {
+            sheet_body(ui, state, &refusals, copying.as_deref(), &writable);
+        });
         match choice {
             DialogChoice::Primary => add_read_files(cx),
             DialogChoice::Ghost | DialogChoice::Cancelled => {
@@ -554,41 +624,50 @@ fn linkable(file: &ModelFileRead) -> Option<&ReadModelFile> {
 /// not. The project names a model library by its file's name without the
 /// extension, so of two files with one such name only the first is added,
 /// and a file whose name the project's model files, `held`, already give is
-/// not added over the one it holds.
+/// not added over the one it holds. `copied` is what the copies come to,
+/// while the files are copied.
 fn refusals(
     read: &[ModelFileRead],
     writable: &[String],
     held: &ModelLibraryManager,
+    copied: Option<&[Copying]>,
 ) -> Vec<Option<String>> {
     let mut named: Vec<(&str, &Path)> = Vec::new();
+    let taken = |index: usize| match copied?.get(index)? {
+        Copying::Taken(why) => Some(why.clone()),
+        Copying::None | Copying::Free => None,
+    };
     read.iter()
-        .map(|file| {
-            refusal(file, writable).or_else(|| {
-                let library = file.outcome.as_ref().ok()?.library.as_ref()?;
-                if let Some(kept) = held.get_library(&library.name) {
-                    return Some(if kept.root_path == library.root_path {
-                        "It is already in the project.".to_owned()
-                    } else {
-                        format!(
-                            "Its name without the extension, {}, is that of a model file the \
+        .enumerate()
+        .map(|(index, file)| {
+            refusal(file, writable)
+                .or_else(|| taken(index))
+                .or_else(|| {
+                    let library = file.outcome.as_ref().ok()?.library.as_ref()?;
+                    if let Some(kept) = held.get_library(&library.name) {
+                        return Some(if kept.root_path == library.root_path {
+                            "It is already in the project.".to_owned()
+                        } else {
+                            format!(
+                                "Its name without the extension, {}, is that of a model file the \
                              project already holds. The project holds one model file of a \
                              name, so rename one of the two files and add it again.",
-                            library.name
-                        )
-                    });
-                }
-                let first = named.iter().find(|(name, _)| *name == library.name);
-                if let Some((name, first)) = first {
-                    return Some(format!(
-                        "Its name without the extension, {name}, is that of {} above. The \
+                                library.name
+                            )
+                        });
+                    }
+                    let first = named.iter().find(|(name, _)| *name == library.name);
+                    if let Some((name, first)) = first {
+                        return Some(format!(
+                            "Its name without the extension, {name}, is that of {} above. The \
                          project holds one model file of a name, so rename one of the two \
                          files and add it again.",
-                        file_name(first)
-                    ));
-                }
-                named.push((library.name.as_str(), file.path.as_path()));
-                None
-            })
+                            file_name(first)
+                        ));
+                    }
+                    named.push((library.name.as_str(), file.path.as_path()));
+                    None
+                })
         })
         .collect()
 }
@@ -864,6 +943,7 @@ fn sheet_body(
     ui: &mut Ui,
     state: &mut ModelFilesState,
     refusals: &[Option<String>],
+    copying: Option<&[Copying]>,
     writable: &[String],
 ) {
     let Some(read) = &state.read else {
@@ -875,16 +955,24 @@ fn sheet_body(
         .zip(refusals)
         .map(|(file, refused)| FileRow::of(read, file, refused.as_deref()))
         .collect::<Vec<_>>();
+    let copy_of = |index: usize| copying.and_then(|copying| copying.get(index));
+    // A file that only its copy stands in the way of can still be linked.
     let added = || {
         read.iter()
             .zip(refusals)
-            .filter(|(_, refused)| refused.is_none())
-            .filter_map(|(file, _)| file.outcome.as_ref().ok())
+            .enumerate()
+            .filter(|(index, (_, refused))| {
+                refused.is_none() || matches!(copy_of(*index), Some(Copying::Taken(_)))
+            })
+            .filter_map(|(index, (file, _))| Some((index, file.outcome.as_ref().ok()?)))
     };
     let linked = added()
-        .filter(|read| read.library.as_ref().is_some_and(can_link))
+        .filter(|(index, read)| {
+            read.library.as_ref().is_some_and(can_link)
+                || matches!(copy_of(*index), Some(Copying::Free | Copying::Taken(_)))
+        })
         .count();
-    let veriloga = added().any(|read| read.veriloga.is_some());
+    let veriloga = added().any(|(_, read)| read.veriloga.is_some());
     file_list(ui, "models.model-files.files", FILE_ROWS, None, &rows);
     if linked == 0 && !veriloga {
         return;
@@ -1334,11 +1422,13 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
     };
     cx.state.model_files.handed = None;
     let copy = cx.state.model_files.copy;
-    let cells_in = std::mem::take(&mut cx.state.model_files.library);
     let writable = writable_libraries(cx.model);
+    let copied = cx.state.model_files.copying(cx.model).filter(|_| copy);
+    let refusals = refusals(&read, &writable, &cx.model.model_library_manager, copied);
+    let cells_in = std::mem::take(&mut cx.state.model_files.library);
     let mut added = Vec::new();
+    let mut failed = Vec::new();
     let mut veriloga = Vec::new();
-    let refusals = refusals(&read, &writable, &cx.model.model_library_manager);
     for (file, refused) in read.into_iter().zip(refusals) {
         let name = file_name(&file.path);
         if let Some(refused) = refused {
@@ -1367,11 +1457,7 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
         let mut candidate = cx.model.model_library_manager.clone();
         candidate.add_library(library);
         if copy && let Err(error) = candidate.copy_library_into_project(&library_name) {
-            cx.model.record(
-                LogSeverity::Warning,
-                LogSource::Studio,
-                format!("{name} was not added: {error}"),
-            );
+            failed.push((name, error.to_string()));
             continue;
         }
         let published = if cx.platform.project_lifecycle.is_open() {
@@ -1394,15 +1480,10 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
                 }
                 added.push(name);
             }
-            Err(error) => {
-                cx.model.record(
-                    LogSeverity::Warning,
-                    LogSource::Studio,
-                    format!("{name} was not added: {error}"),
-                );
-            }
+            Err(error) => failed.push((name, error.to_string())),
         }
     }
+    report_not_added(cx.model, &failed);
     if !veriloga.is_empty() {
         cx.wb.outbox.push(ImportVerilogAFiles { files: veriloga });
     }
@@ -1412,6 +1493,21 @@ fn add_read_files(cx: &mut Cx<'_, ModelsFeature>) {
             .record(LogSeverity::Info, LogSource::Studio, receipt.clone());
         cx.wb.prompt(receipt);
     }
+}
+
+/// Say in one notice which files Add could not bring in, each with why. The
+/// sheet that listed them has closed.
+pub fn report_not_added(model: &mut Model, failed: &[(String, String)]) {
+    let title = match failed {
+        [] => return,
+        [_] => "Model file not added",
+        _ => "Model files not added",
+    };
+    let said = failed
+        .iter()
+        .map(|(name, why)| format!("{name} was not added: {why}"))
+        .collect::<Vec<_>>();
+    model.report_warning(title, said.join(" "));
 }
 
 /// What the Console says of each definition a run passes over in the file

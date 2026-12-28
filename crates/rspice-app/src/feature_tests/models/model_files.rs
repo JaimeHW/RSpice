@@ -334,6 +334,77 @@ fn every_veriloga_file_of_one_add_becomes_a_cell() {
     }
 }
 
+/// A Verilog-A file whose copy would take the place of another in the
+/// project folder says so on its row before anything is added, and links
+/// where it is once the reader chooses that.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_veriloga_file_the_project_folder_has_is_refused_on_its_row_until_it_is_linked() {
+    let (vendor, project) = (folder("taken"), folder("taken-project"));
+    write(&vendor, "common.vams", "`define GAIN 2\n");
+    let file = write(&vendor, "first.va", &stage("first"));
+    let there = write(&project, "first.va", "// another model\n");
+    let mut replay = sheet_of(std::slice::from_ref(&file), &project);
+    let refused = |replay: &mut Replay| {
+        let shown = replay.frames(Vec::new());
+        shown.iter().any(|control| {
+            [&control.label, &control.value]
+                .into_iter()
+                .any(|said| said.contains("The project folder already has first.va"))
+        })
+    };
+
+    assert!(refused(&mut replay), "the row says why");
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    assert!(
+        replay.app.state.models.model_files.is_open(),
+        "there is nothing to add yet"
+    );
+    replay.click("Link by path", Role::RadioButton);
+    assert!(!refused(&mut replay), "a linked file is not copied");
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    replay.frames(Vec::new());
+    assert_eq!(veriloga_files(&replay), [("first".to_owned(), file)]);
+    assert_eq!(
+        std::fs::read_to_string(there).unwrap(),
+        "// another model\n",
+        "nothing is written over"
+    );
+    assert!(!project.join("common.vams").exists(), "nothing is copied");
+    for folder in [vendor, project] {
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
+/// A file Add could not bring in after all is named in a notice with why,
+/// beside what was added.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_file_add_could_not_bring_in_is_named_in_a_notice() {
+    let (vendor, project) = (folder("gone"), folder("gone-project"));
+    write(&vendor, "common.vams", "`define GAIN 2\n");
+    let files = ["first", "second"].map(|name| write(&vendor, &format!("{name}.va"), &stage(name)));
+    let mut replay = sheet_of(&files, &project);
+    std::fs::remove_file(&files[0]).unwrap();
+
+    replay.key(Key::Enter, egui::Modifiers::NONE);
+    replay.frames(Vec::new());
+    assert_eq!(
+        veriloga_files(&replay),
+        [("second".to_owned(), "second.va".into())]
+    );
+    let said = crate::feature_tests::code::notices_said(&mut replay.app);
+    assert!(
+        said.iter()
+            .any(|(title, why)| title == "Model file not added"
+                && why.starts_with("first.va was not added: ")),
+        "{said:?}"
+    );
+    for folder in [vendor, project] {
+        std::fs::remove_dir_all(folder).ok();
+    }
+}
+
 /// The files of a folder a browser hands over: the engineer ticks the model
 /// files to add with a press on each one's row, and each comes with the
 /// files it includes.

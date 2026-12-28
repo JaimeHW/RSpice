@@ -33,11 +33,13 @@ impl RSpiceApp {
     }
 
     /// Make the cells of each Verilog-A file Add model files brought in, in
-    /// the library its sheet chose. The Models page stays in front, and the
-    /// status line says what was made.
+    /// the library its sheet chose. The Models page stays in front, the
+    /// status line says what was made, and a notice which files were not
+    /// added.
     pub(crate) fn import_veriloga_files(&mut self, files: Vec<VerilogAFileToImport>) {
         let state = &mut self.state;
         let mut made = Vec::new();
+        let mut failed = Vec::new();
         for file in files {
             match veriloga_import::import_veriloga_file(
                 &mut state.model,
@@ -57,14 +59,14 @@ impl RSpiceApp {
                         || file.path.display().to_string(),
                         |name| name.to_string_lossy().into_owned(),
                     );
-                    state.record(
-                        LogSeverity::Warning,
-                        LogSource::Studio,
-                        format!("{name} was not added: {error}"),
-                    );
+                    failed.push((name, error));
                 }
             }
         }
+        rspice_app_models::workbench::models::model_files::report_not_added(
+            &mut state.model,
+            &failed,
+        );
         if made.is_empty() {
             return;
         }
