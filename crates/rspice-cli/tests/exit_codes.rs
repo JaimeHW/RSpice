@@ -1610,10 +1610,7 @@ fn an_unknown_instance_parameter_is_named_and_the_deck_runs() {
          M1 d g 0 0 nm ww=10u l=1u w=2u nf=1 ad=1p icvds=1\n\
          .model nm nmos level=1 vto=1 kp=20u\n\
          D1 d a dm foo=3 area=2 pj=1u\n\
-         R1 a 0 1k quux=1 tc1=1m pwr=0.25\n\
-         C1 a 0 1n corge=1 ic=0 rser=1 irms=2\n\
-         L1 a b 1u r=5 rser=1 ipk=3\n\
-         R5 b 0 1k\n\
+         R1 a 0 1k\n\
          .model dm d is=1e-14\n\
          Q1 d g e qm bar=1 area=1 dtemp=1\n\
          R2 e 0 1k\n\
@@ -1637,9 +1634,6 @@ fn an_unknown_instance_parameter_is_named_and_the_deck_runs() {
         ("BAR", "Q1"),
         ("BAZ", "J1"),
         ("QUX", "Z1"),
-        ("QUUX", "R1"),
-        ("CORGE", "C1"),
-        ("R", "L1"),
     ] {
         let line = format!("Ignoring unknown instance parameter \"{param}\" of device {device}.");
         assert_eq!(stderr.matches(&line).count(), 1, "{line}: {stderr}");
@@ -1648,7 +1642,46 @@ fn an_unknown_instance_parameter_is_named_and_the_deck_runs() {
         stderr
             .matches("Ignoring unknown instance parameter")
             .count(),
-        8,
+        5,
+        "{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A resistor, a capacitor and an inductor name what they do not read too.
+/// The ratings a part carries for its reader are known and stay quiet.
+#[test]
+fn an_unknown_parameter_of_a_resistor_capacitor_or_inductor_is_named() {
+    let dir = test_dir("unknown_passive_parameter");
+    let path = dir.join("unknown.sp");
+    std::fs::write(
+        &path,
+        "* unknown passive parameters\n\
+         V1 a 0 5\n\
+         R1 a 0 1k quux=1 tc1=1m pwr=0.25\n\
+         C1 a 0 1n corge=1 ic=0 rser=1 irms=2\n\
+         L1 a b 1u r=5 rser=1 ipk=3\n\
+         R2 b 0 1k\n\
+         .op\n\
+         .end\n",
+    )
+    .unwrap();
+    let output = run_rspice(&["run", path.to_str().unwrap()]);
+    assert!(output.status.success(), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let named = stderr
+        .lines()
+        .filter_map(|line| line.split_once("Ignoring unknown instance parameter "))
+        .map(|(_, named)| named)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        named,
+        [
+            "\"QUUX\" of device R1.",
+            "\"CORGE\" of device C1.",
+            "\"R\" of device L1.",
+        ],
         "{stderr}"
     );
 
