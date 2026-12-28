@@ -668,6 +668,15 @@ mod tests {
             None
         );
         assert_eq!(names.stale(DesignNameKind::Net, true, "out, 0", &[]), None);
+        assert_eq!(names.stale(DesignNameKind::Net, true, "V(out)", &[]), None);
+        assert_eq!(
+            names.stale(DesignNameKind::Net, true, "V(x1.out, vref)", &[]),
+            Some("No net vref in ota2s".to_owned())
+        );
+        assert_eq!(
+            names.stale(DesignNameKind::Source, true, "VIN V9", &[]),
+            Some("No source V9 in ota2s".to_owned())
+        );
         assert_eq!(
             names.stale(DesignNameKind::Source, false, "V9", &[]),
             Some("No source V9 in ota2s".to_owned())

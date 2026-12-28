@@ -5,6 +5,7 @@
 //! preflight so incomplete edits can be saved without silently changing the
 //! last valid execution request.
 
+use crate::design_names::listed_sources;
 use crate::field_refusal::{FieldRefusal, Refusals, first_reason};
 use serde::{Deserialize, Deserializer, Serialize};
 
@@ -478,7 +479,7 @@ impl PssDialogState {
             parse_spice_value_checked(&self.fund_freq)
                 .map_err(|error| format!("Bad frequency: {error}")),
         );
-        let tone_sources = refused.read("Tones", parse_tone_sources(&self.tone_sources));
+        let tone_sources = refused.read("Tones", listed_sources(&self.tone_sources));
         let tstab_periods = refused.read(
             "Stabilization cycles",
             parse_usize(&self.tstab_periods, "stabilization cycles"),
@@ -606,15 +607,6 @@ fn named_tones(sources: &[String]) -> String {
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
-}
-
-fn parse_tone_sources(value: &str) -> Result<Vec<String>, String> {
-    let sources = value
-        .split(|character: char| character == ',' || character == ';' || character.is_whitespace())
-        .filter(|source| !source.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    Ok(sources)
 }
 
 fn parse_usize(value: &str, label: &str) -> Result<usize, String> {

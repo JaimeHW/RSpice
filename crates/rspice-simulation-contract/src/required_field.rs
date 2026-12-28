@@ -87,7 +87,8 @@ impl AnalysisDraft {
             // list; an autonomous one needs the node it watches.
             Self::Pss(pss) => first(&[
                 (
-                    !pss.osc_mode && pss.tone_sources.split([',', ';']).all(empty),
+                    !pss.osc_mode
+                        && crate::design_names::listed_names(&pss.tone_sources).is_empty(),
                     Field::PeriodicToneSource,
                 ),
                 (pss.osc_mode && empty(&pss.osc_node), Field::OscillatorNode),

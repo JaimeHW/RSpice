@@ -1256,22 +1256,12 @@ fn names(field: &str, reference: &str) -> bool {
     !field.trim().is_empty() && field.trim().eq_ignore_ascii_case(reference)
 }
 
-/// Whether a plan's *list*-valued source field names this instance.
-///
-/// Two drafts hold a list rather than one reference, and each splits it in its
-/// own `to_config`: `PssDialogState::tone_sources` on `,`, `;` and whitespace
-/// (`rspice_simulation_contract::pss_draft::parse_tone_sources`), and
-/// `EnvelopeDialogState::modulation_sources` on `,`, `;` and newline before
-/// trimming (`simulation::dialog::envelope::parse_source_list`). Splitting on
-/// the union and then on whitespace accepts exactly what both accept, because
-/// a name either parser would keep can hold none of those characters —
-/// `validate_modulation_sources` rejects a name with surrounding whitespace and
-/// the deck spelling of an instance never contains a separator.
+/// Whether a plan's *list*-valued source field names this instance, read as
+/// the analysis reads it.
 fn names_any(field: &str, reference: &str) -> bool {
-    field
-        .split([',', ';'])
-        .flat_map(str::split_whitespace)
-        .any(|token| names(token, reference))
+    rspice_simulation_contract::design_names::listed_names(field)
+        .into_iter()
+        .any(|name| names(&field[name], reference))
 }
 
 /// Whether a distortion draft's ratio field requests a second tone.

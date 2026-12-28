@@ -142,13 +142,10 @@ impl QuasiPeriodicTransferDraft {
                 (String::new(), Some(QpxfSources::AllIndependent))
             }
             QpxfSourceSelection::Named => {
-                let mut names: Vec<String> = self
-                    .input_sources
-                    .split([',', '\n'])
-                    .map(str::trim)
-                    .filter(|v| !v.is_empty())
-                    .map(String::from)
-                    .collect();
+                let mut names = refused.read(
+                    "Selected sources",
+                    crate::design_names::listed_sources(&self.input_sources),
+                );
                 if names.len() == 1 {
                     (names.remove(0), None)
                 } else {
@@ -308,7 +305,7 @@ mod tests {
 
     #[test]
     fn selected_sources_are_read_from_commas_and_lines() {
-        for written in ["V1, I2", "V1\nI2", "V1,\n I2,"] {
+        for written in ["V1, I2", "V1\nI2", "V1,\n I2,", "V1 I2", "V1; I2"] {
             let draft = QuasiPeriodicTransferDraft {
                 source_selection: QpxfSourceSelection::Named,
                 input_sources: written.into(),

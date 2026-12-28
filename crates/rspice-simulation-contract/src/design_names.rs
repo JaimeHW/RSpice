@@ -38,8 +38,8 @@ pub struct DesignNameField<'a> {
     /// The field's label on the form, which a refusal names it by.
     pub label: &'static str,
     pub kind: DesignNameKind,
-    /// Several names, read by [`listed_names`], as a list of tones or a
-    /// differential pair takes them.
+    /// Several names, read by [`listed_names`], as a list of sources or a
+    /// noise output takes them.
     pub list: bool,
     /// Whether the analysis, as its mode stands, reads the field. A field
     /// its mode leaves unread is carried by a rename but not checked.
@@ -65,25 +65,67 @@ pub struct DesignNameRead {
     pub value: String,
 }
 
-/// Where each name of a list stands in `value`. The names stand between
-/// commas, semicolons or line ends. A source that is given a tone is written
-/// `V1=2`, and its name is what stands left of the equals sign.
+/// What stands between two names of a list, beside spaces.
+const LIST_SEPARATORS: [char; 3] = [',', ';', '\n'];
+
+/// Where each name of a list stands in `value`, which is how an analysis, a
+/// check of its names and a rename all read the field.
+///
+/// The names stand between commas, semicolons, spaces or line ends. A noise
+/// output may write its node or its pair as `V(out, ref)`, whose names are the
+/// ones inside. A source that is given a tone is written `V1=2`, and its name
+/// is what stands left of the equals sign.
 #[must_use]
 pub fn listed_names(value: &str) -> Vec<Range<usize>> {
-    const SEPARATORS: [char; 3] = [',', ';', '\n'];
     let mut names = Vec::new();
-    let mut at = 0;
-    for entry in value.split_inclusive(SEPARATORS) {
-        let held = entry.trim_end_matches(SEPARATORS);
-        let name = held.rsplit_once('=').map_or(held, |(name, _)| name);
-        let start = at + name.len() - name.trim_start().len();
-        let end = start + name.trim().len();
-        if start < end {
-            names.push(start..end);
+    let mut at = voltage_argument(value).start;
+    let end = voltage_argument(value).end;
+    // A tone's value, `= 2`, stands where a name would.
+    let mut tone = false;
+    for entry in value[at..end].split_inclusive(|c: char| c.is_whitespace() || is_separator(c)) {
+        let word = entry.trim_end_matches(|c: char| c.is_whitespace() || is_separator(c));
+        let name = word.split_once('=').map_or(word, |(name, _)| name);
+        if !tone && !name.is_empty() {
+            names.push(at..at + name.len());
         }
+        tone = if entry.ends_with(is_separator) {
+            false
+        } else {
+            word.ends_with('=') || (tone && word.is_empty())
+        };
         at += entry.len();
     }
     names
+}
+
+fn is_separator(c: char) -> bool {
+    LIST_SEPARATORS.contains(&c)
+}
+
+/// What stands inside the brackets of a value written `V(...)`, up to the
+/// closing one when it is written; the whole of any other value.
+fn voltage_argument(value: &str) -> Range<usize> {
+    let start = value.len() - value.trim_start().len();
+    let opened = value[start..]
+        .get(..2)
+        .is_some_and(|call| call.eq_ignore_ascii_case("V("));
+    if !opened {
+        return 0..value.len();
+    }
+    let end = value.trim_end();
+    start + 2..end.strip_suffix(')').unwrap_or(end).len()
+}
+
+/// The sources of a list that gives them no tone, as the analysis solves
+/// them.
+pub(crate) fn listed_sources(value: &str) -> Result<Vec<String>, String> {
+    if value.contains('=') {
+        return Err("name the sources alone, as V1, V2: this list gives them no tone".to_owned());
+    }
+    Ok(listed_names(value)
+        .into_iter()
+        .map(|name| value[name].to_owned())
+        .collect())
 }
 
 fn field<'a>(
@@ -122,7 +164,7 @@ impl AnalysisDraft {
         use DesignNameKind::{Instance, Net, Probe, Resistor, Signal, Source, Swept};
         match self {
             Self::Noise(setup) => vec![
-                // The output is a node or a comma-separated pair.
+                // The output is a node or a pair, bare or as V(out, ref).
                 list("Output", Net, &mut setup.output),
                 field("Input source", Source, &mut setup.input),
             ],
@@ -380,8 +422,26 @@ mod tests {
     #[test]
     fn a_list_names_each_source_without_the_tone_it_is_given() {
         assert_eq!(listed("V1=1, VLO = 2;\n I3=1,"), ["V1", "VLO", "I3"]);
+        assert_eq!(listed("V1 =1 VLO=  2 I3"), ["V1", "VLO", "I3"]);
+        assert_eq!(listed("V1=, V2"), ["V1", "V2"]);
         assert_eq!(listed(" out , x1.ref"), ["out", "x1.ref"]);
         assert!(listed(" , ").is_empty());
+    }
+
+    /// The spellings a list of sources and a noise output take: what an
+    /// analysis reads is what a check looks up and a rename moves.
+    #[test]
+    fn names_are_read_between_spaces_and_inside_a_voltage() {
+        for value in ["V1, V2", "V1 V2", "V1; V2", "V1\nV2", " V1 ;V2 "] {
+            assert_eq!(listed(value), ["V1", "V2"], "{value:?}");
+            assert_eq!(listed_sources(value).unwrap(), ["V1", "V2"], "{value:?}");
+        }
+        assert!(listed_sources("V1=2").is_err());
+        assert_eq!(listed("V(out)"), ["out"]);
+        assert_eq!(listed(" v( x1.out , ref ) "), ["x1.out", "ref"]);
+        assert_eq!(listed("V(ou"), ["ou"]);
+        assert_eq!(listed("VOUT"), ["VOUT"]);
+        assert!(listed("V()").is_empty());
     }
 
     /// Every text of an analysis that by its own name holds a net, a part or

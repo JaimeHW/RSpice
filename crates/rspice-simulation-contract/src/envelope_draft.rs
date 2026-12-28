@@ -355,10 +355,7 @@ fn parse_carrier_tones(value: &str) -> Result<Vec<f64>, String> {
 
 fn parse_source_list(value: &str) -> Result<Vec<String>, String> {
     reject_empty_list_items(value, "modulation source")?;
-    let values = split_list(value)
-        .into_iter()
-        .map(ToOwned::to_owned)
-        .collect::<Vec<_>>();
+    let values = crate::design_names::listed_sources(value)?;
     validate_modulation_sources(&values, true)?;
     Ok(values)
 }

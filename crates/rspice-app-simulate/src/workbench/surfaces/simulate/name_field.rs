@@ -24,6 +24,7 @@ use crate::workbench::app_state::Model;
 use crate::workbench::framework::requests::OpenInDesign;
 use crate::workbench::state::{WorkbenchSession, Workspace};
 use rspice_app_workbench::workbench::state::schematic_pick::{PickAnswer, PickKind, PickRequest};
+use rspice_simulation_contract::design_names::listed_names;
 use rspice_ui_kit::widgets::control_height;
 
 /// From the well to the pick button.
@@ -317,22 +318,40 @@ impl NameList {
     }
 }
 
+/// Where the name being written stands in `value`: the whole of it, or the
+/// last of a list, read as the analysis reads the list. After a comma or a
+/// semicolon the next name has not been started.
+fn last_name(value: &str, list: bool) -> std::ops::Range<usize> {
+    if !list {
+        return 0..value.len();
+    }
+    let started = |name: &std::ops::Range<usize>| !value[name.end..].contains([',', ';', '\n']);
+    listed_names(value)
+        .pop()
+        .filter(started)
+        .unwrap_or(value.len()..value.len())
+}
+
 /// The name the field holds is one of `names`: the whole value, or the last
 /// of a list.
 fn last_token(value: &str, list: bool) -> &str {
-    if list {
-        value.rsplit(',').next().unwrap_or(value).trim()
-    } else {
-        value.trim()
-    }
+    value[last_name(value, list)].trim()
 }
 
-/// `value` with `name` taking its last name's place.
+/// `value` with `name` taking its last name's place. What is written around
+/// the name stays: `V(out, r)` becomes `V(out, ref)`.
 fn with_token(value: &str, name: &str, list: bool) -> String {
-    match value.rfind(',').filter(|_| list) {
-        Some(at) => format!("{}, {name}", value[..at].trim_end()),
-        None => name.to_owned(),
+    if !list {
+        return name.to_owned();
     }
+    let place = last_name(value, list);
+    let (before, after) = (&value[..place.start], &value[place.end..]);
+    let space = if place.is_empty() && before.ends_with([',', ';']) {
+        " "
+    } else {
+        ""
+    };
+    format!("{before}{space}{name}{after}")
 }
 
 /// `value` with the names picked on the schematic for it. A set takes each
@@ -340,9 +359,9 @@ fn with_token(value: &str, name: &str, list: bool) -> String {
 /// takes the last name's place.
 fn with_picked(value: &str, picked: &[String], set: bool, list: bool) -> String {
     picked.iter().fold(value.to_owned(), |value, name| {
-        let held = value
-            .split(',')
-            .any(|held| held.trim().eq_ignore_ascii_case(name));
+        let held = listed_names(&value)
+            .into_iter()
+            .any(|held| value[held].eq_ignore_ascii_case(name));
         if !set || last_token(&value, list).is_empty() {
             with_token(&value, name, list)
         } else if held {
@@ -712,6 +731,11 @@ mod tests {
     fn a_list_field_filters_and_replaces_its_last_name() {
         assert_eq!(last_token("VIN, VL", true), "VL");
         assert_eq!(with_token("VIN, VL", "VLO", true), "VIN, VLO");
+        assert_eq!(with_token("VIN VL", "VLO", true), "VIN VLO");
+        assert_eq!(with_token("VIN,", "VLO", true), "VIN, VLO");
+        assert_eq!(last_token("V(out, r)", true), "r");
+        assert_eq!(with_token("V(out, r)", "ref", true), "V(out, ref)");
+        assert_eq!(with_token("V(ou", "out", true), "V(out");
         assert_eq!(with_token("V1,V2", "V3", false), "V3");
     }
 

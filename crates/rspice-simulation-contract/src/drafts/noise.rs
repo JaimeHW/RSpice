@@ -218,21 +218,18 @@ fn parse_noise_output_expression(
     if has_voltage_prefix != output.ends_with(')') {
         return Err("voltage output expressions must use V(node) or V(node,reference)".to_owned());
     }
-    let inner = if has_voltage_prefix {
-        &output[2..output.len() - 1]
-    } else {
-        output
+    let names = crate::design_names::listed_names(output);
+    let (positive, explicit_reference) = match names.as_slice() {
+        [positive] => (&output[positive.clone()], None),
+        [positive, reference] => (&output[positive.clone()], Some(&output[reference.clone()])),
+        _ => {
+            return Err(
+                "output expression must name one node or one differential node pair".to_owned(),
+            );
+        }
     };
-    let mut nodes = inner.split(',').map(str::trim);
-    let positive = nodes.next().unwrap_or_default();
-    let explicit_reference = nodes.next();
-    if positive.is_empty() || nodes.next().is_some() {
-        return Err(
-            "output expression must name one node or one differential node pair".to_owned(),
-        );
-    }
     let reference = explicit_reference.unwrap_or_else(|| legacy_reference.trim());
-    if reference.contains(',') || explicit_reference.is_some_and(str::is_empty) {
+    if reference.contains(',') || (explicit_reference.is_none() && output.contains(',')) {
         return Err("output reference must name exactly one node".to_owned());
     }
     Ok((

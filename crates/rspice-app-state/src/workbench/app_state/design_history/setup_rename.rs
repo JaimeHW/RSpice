@@ -456,6 +456,26 @@ mod tests {
             .collect()
     }
 
+    /// A name inside a list or a voltage follows, and what is written around
+    /// it stays.
+    #[test]
+    fn each_name_of_a_list_follows_a_rename_where_it_stands() {
+        let block = paths(&[("/X1", "/X2")]);
+        let moved = |kind, value: &str| moved_field(kind, true, value, &block).unwrap();
+        for (value, expected) in [
+            ("V(x1.out)", "V(x2.out)"),
+            ("v( x1.out, ref )", "v( x2.out, ref )"),
+            ("x1.out, x1.ref", "x2.out, x2.ref"),
+        ] {
+            assert_eq!(moved(DesignNameKind::Net, value).as_deref(), Some(expected));
+        }
+        assert_eq!(
+            moved(DesignNameKind::Source, "V1 x1.V2; x1.V3 = 2").as_deref(),
+            Some("V1 x2.V2; x2.V3 = 2")
+        );
+        assert_eq!(moved(DesignNameKind::Net, "V(out)"), None);
+    }
+
     #[test]
     fn a_name_through_a_renamed_instance_follows_in_its_own_spelling() {
         let block = paths(&[("/X1", "/X2")]);
