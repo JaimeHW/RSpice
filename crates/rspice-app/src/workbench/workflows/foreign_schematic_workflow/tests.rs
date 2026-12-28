@@ -427,6 +427,31 @@ fn a_sweep_that_starts_below_a_hertz_is_imported_at_that_frequency() {
     );
 }
 
+/// LTspice, QSPICE and ngspice were run with these spellings: each reads
+/// `10MHz` as 0.01 Hz in either case, `10x` as 10 Hz and `10MegHz` as 10 MHz.
+#[test]
+fn an_imported_card_keeps_the_frequency_its_own_program_reads() {
+    use rspice_simulation_contract::spice_value::parse_frequency_checked;
+    for (written, hertz) in [
+        ("10MHz", 0.01),
+        ("10mHz", 0.01),
+        ("10x", 10.0),
+        ("10MegHz", 1e7),
+        ("10kHz", 1e4),
+        ("1e3Hz", 1e3),
+        ("10", 10.0),
+    ] {
+        let plan = plan_cards(vec![card(
+            ForeignCardRole::Analysis,
+            &format!(".ac dec 10 {written} 1g"),
+        )]);
+        let Some((_, AnalysisDraft::Ac(ac))) = plan.analyses.first() else {
+            panic!("{written}: {:?}", plan.kept);
+        };
+        assert_eq!(parse_frequency_checked(&ac.fstart), Ok(hertz), "{written}");
+    }
+}
+
 /// A step that only cycles Monte Carlo runs keeps its whole sweep in the
 /// plan: the first value states the variable once, and every value is an
 /// axis point.

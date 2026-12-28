@@ -808,13 +808,38 @@ fn wave_file(card: &ForeignCard) -> Result<TranWaveFile, String> {
     })
 }
 
+/// A card's number with its scale and without the letters after it, which the
+/// program that drew it ignores. LTspice, QSPICE and ngspice read `1MHz` as a
+/// millihertz and `10x` as ten, where a deck of RSpice means a megahertz and
+/// ten million, and a test takes `1Meg` but not `1MegHz`. `1M`, `10` and
+/// `1Meg` are the same number in all of them.
+fn source_number(word: &str) -> &str {
+    let digits = word
+        .trim_end_matches(|letter: char| letter.is_ascii_alphabetic())
+        .len();
+    let (number, letters) = word.split_at(digits);
+    if number.parse::<f64>().is_err() {
+        return word;
+    }
+    let letters = letters.to_ascii_lowercase();
+    let scale = if letters.starts_with("meg") || letters.starts_with("mil") {
+        3
+    } else {
+        usize::from(letters.starts_with(['t', 'g', 'k', 'm', 'u', 'n', 'p', 'f']))
+    };
+    &word[..digits + scale]
+}
+
 /// The plan draft for one analysis card, and the card's words RSpice has no
 /// equivalent for.
 fn analysis_draft(
     card: &ForeignCard,
     tool: ForeignTool,
 ) -> Result<(AnalysisDraft, Vec<String>), String> {
-    let words = &card.tokens[1..];
+    let words = &card.tokens[1..]
+        .iter()
+        .map(|word| source_number(word).to_owned())
+        .collect::<Vec<_>>();
     let number = |word: &str| {
         parse_spice_value_checked(word).map_err(|_| format!("`{word}` is not a number"))
     };
