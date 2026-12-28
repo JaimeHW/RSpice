@@ -927,20 +927,22 @@ fn authoritative_active_document(
 }
 
 /// Which of the `available` documents of the workspace `workbench` shows is
-/// active: the page's own document, then the window's choice, then the
-/// workspace's own candidate, then the window's first.
+/// active: the page's own document where this window holds it, then the
+/// window's choice, then the workspace's own candidate, then the window's
+/// first.
 fn resolve_active_document(
     workbench: &WorkbenchSession,
     model: &Model,
     page_document: Option<WorkspaceDocumentId>,
     available: &[WorkspaceDocument],
 ) -> Option<WorkspaceDocumentId> {
+    let current_window = workbench.window_session.current();
     if let Some(document) = page_document
         && available.iter().any(|candidate| candidate.id == document)
+        && workbench.window_session.owner(&document) == current_window
     {
         return Some(document);
     }
-    let current_window = workbench.window_session.current();
     if let Some(document) = workbench
         .window_session
         .active_document(current_window, workbench.workspace)
@@ -952,9 +954,6 @@ fn resolve_active_document(
         return Some(document.clone());
     }
     let candidate = match workbench.workspace {
-        Workspace::Design => Some(WorkspaceDocumentId::CellView(
-            model.workspace.content.active_view.clone(),
-        )),
         Workspace::Results => model
             .simulation
             .active_run()

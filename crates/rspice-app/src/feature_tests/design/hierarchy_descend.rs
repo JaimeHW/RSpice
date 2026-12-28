@@ -9,6 +9,10 @@ use rspice_app_state::state::{
 };
 use rspice_app_state::workbench::preferences::TogglePreference;
 use rspice_app_state::workbench::workspace::Workspace;
+use rspice_app_workbench::workbench::chrome::document_bar::active_document_id;
+use rspice_app_workbench::workbench::state::workbench_session::{
+    WorkspaceDocumentId, WorkspaceLayoutState,
+};
 
 use crate::feature_tests::replay::Replay;
 use crate::workbench::RSpiceApp;
@@ -97,6 +101,79 @@ fn menu_transaction_opens_without_navigating_and_rejects_selection_drift() {
     assert!(error.contains("selected-object set changed"));
     assert_eq!(state.model.workspace.content.active_view, parent);
     assert!(state.design.descend_hierarchy.open);
+}
+
+/// The tab marked is the one of the drawing on the canvas, also after a
+/// step into a block, and the parent's tab goes back to the parent.
+#[test]
+fn the_tab_of_the_block_entered_is_marked_and_the_parents_tab_goes_back() {
+    let (state, parent, child) = hierarchy_state();
+    let mut app = RSpiceApp::test_instance();
+    app.state = state;
+    app.state.workbench.activate(Workspace::Design);
+    app.state.open_workspace_view(child.clone());
+    app.state.open_workspace_view(parent.clone());
+    let mut replay = Replay::of(app);
+
+    let block = Some("XAFE".to_owned());
+    let mut navigation = replay.app.state.navigation();
+    navigation.descend_into_instance(block, child.clone());
+    replay.frames(Vec::new());
+    assert_eq!(
+        active_document_id(&replay.app.state),
+        Some(WorkspaceDocumentId::CellView(child.clone()))
+    );
+
+    replay.click("top \u{b7} Schematic", Role::Tab);
+    assert_eq!(replay.app.state.model.workspace.content.active_view, parent);
+    assert_eq!(
+        active_document_id(&replay.app.state),
+        Some(WorkspaceDocumentId::CellView(parent))
+    );
+}
+
+/// A second window keeps the tab of its own drawing, and the first the block
+/// it was taken into, while each is drawn in turn.
+#[test]
+fn each_window_keeps_the_tab_of_the_drawing_it_shows() {
+    let (state, parent, child) = hierarchy_state();
+    let mut app = RSpiceApp::test_instance();
+    app.state = state;
+    app.state.workbench.activate(Workspace::Design);
+    let beside = CellViewRef::new("hierarchy_test", "afe_core", "symbol");
+    let library = &mut app.state.model.library_manager;
+    let library = library.get_library_mut("hierarchy_test").expect("made");
+    let core = library.get_cell_mut("afe_core").expect("made");
+    core.add_view(View::new("symbol", ViewType::Symbol));
+    app.state.open_workspace_view(beside.clone());
+    app.state.open_workspace_view(parent);
+    let layout = WorkspaceLayoutState::default();
+    let windows = &mut app.state.workbench.window_session;
+    let first = windows.primary();
+    let second = windows
+        .detach_document(
+            WorkspaceDocumentId::CellView(beside.clone()),
+            "Symbol",
+            layout,
+            false,
+        )
+        .expect("the symbol's tab moves");
+
+    let block = Some("XAFE".to_owned());
+    app.state
+        .navigation()
+        .descend_into_instance(block, child.clone());
+    for _ in 0..2 {
+        for (window, other, shown) in [(second, first, &beside), (first, second, &child)] {
+            app.capture_application_window_projection(other);
+            assert!(app.project_application_window(window, layout));
+            assert_eq!(&app.state.model.workspace.content.active_view, shown);
+            assert_eq!(
+                active_document_id(&app.state),
+                Some(WorkspaceDocumentId::CellView(shown.clone()))
+            );
+        }
+    }
 }
 
 #[test]

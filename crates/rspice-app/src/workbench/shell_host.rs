@@ -1342,6 +1342,9 @@ impl DocumentHost for AppState {
         use rspice_app_code::workbench::chrome::document_bar::code::active_netlist_document_id;
 
         match workspace {
+            Workspace::Design => Some(WorkspaceDocumentId::CellView(
+                self.model.workspace.content.active_view.clone(),
+            )),
             Workspace::Netlist => active_netlist_document_id(&self.model, &self.code.netlist),
             _ => None,
         }

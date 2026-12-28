@@ -19,9 +19,8 @@ use crate::workbench::app::dialogs::hierarchy::subcircuit_source::{
     self, SubcircuitSourceDialogState,
 };
 use crate::workbench::app_state::Model;
-use crate::workbench::state::{WorkbenchSession, Workspace, WorkspaceDocumentId};
+use crate::workbench::state::{WorkbenchSession, Workspace};
 use rspice_app_runs::workbench::slots::runs::RunsState;
-use rspice_app_workbench::workbench::chrome::document_bar::record_active_document;
 use rspice_app_workbench::workbench::framework::requests::ShowOnSchematic;
 use rspice_design::drc::DrcSeverity;
 use rspice_design::schematic::selection::Selection;
@@ -64,7 +63,6 @@ impl NavigationParts<'_> {
         }
         sync_active_schematic(self.model, self.wb);
         if self.model.workspace.content.active_view == reference {
-            record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference));
             return;
         }
         // A reference to a view since removed is found only on the press.
@@ -78,10 +76,6 @@ impl NavigationParts<'_> {
         self.model
             .workspace
             .activate_view(reference.clone(), view_type);
-        // The tab strip shows the view in front as the window's active
-        // document, whichever way it was opened, so its tab is the one
-        // marked and every other tab still opens its own view.
-        record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference.clone()));
         self.model.library_manager.select_view(
             &reference.library,
             &reference.cell,
@@ -172,7 +166,6 @@ impl NavigationParts<'_> {
                 .workspace
                 .open_as_root(reference.clone(), view_type),
         }
-        record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference.clone()));
         self.model
             .workspace
             .content
@@ -262,7 +255,6 @@ impl NavigationParts<'_> {
             },
         );
         if let Some(reference) = self.model.workspace.focus_breadcrumb(index) {
-            record_active_document(self.wb, &WorkspaceDocumentId::CellView(reference.clone()));
             self.model.library_manager.select_view(
                 &reference.library,
                 &reference.cell,
