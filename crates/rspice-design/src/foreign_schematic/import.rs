@@ -638,11 +638,19 @@ impl<'a> Builder<'a> {
                 self.block_schematic(symbol, definition),
             ),
             None => match self.access.symbol(&symbol.symbol) {
-                Some(source) => (
-                    Some(source.definition),
-                    Some(source.location),
-                    source.schematic,
-                ),
+                Some(source) => {
+                    // LTspice reads the schematic of a symbol's name only
+                    // where neither the symbol nor its placement gives a
+                    // `Prefix`: with one, the line names a model.
+                    let attributes = merged_attributes(&source.definition, symbol);
+                    let is_block = attribute(&attributes, "Prefix")
+                        .is_none_or(|prefix| prefix.trim().is_empty());
+                    (
+                        Some(source.definition),
+                        Some(source.location),
+                        source.schematic.filter(|_| is_block),
+                    )
+                }
                 None => (ltspice_builtin_definition(symbol.base_name()), None, None),
             },
         }

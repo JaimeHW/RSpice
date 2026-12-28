@@ -59,6 +59,13 @@ const AMPLIFIER_ASY: &str = "Version 4\nSymbolType CELL\nLINE Normal -32 -32 32 
     PIN -32 -16 NONE 0\nPINATTR PinName IN+\nPINATTR SpiceOrder 1\n\
     PIN -32 16 NONE 0\nPINATTR PinName IN-\nPINATTR SpiceOrder 2\n";
 
+/// A block's symbol: it names no device and no model.
+const BLOCK_ASY: &str = "Version 4\nSymbolType BLOCK\nLINE Normal -32 -32 32 0\n\
+    LINE Normal -32 32 32 0\nLINE Normal -32 -32 -32 32\n\
+    PIN 32 0 NONE 0\nPINATTR PinName OUT\nPINATTR SpiceOrder 3\n\
+    PIN -32 -16 NONE 0\nPINATTR PinName IN+\nPINATTR SpiceOrder 1\n\
+    PIN -32 16 NONE 0\nPINATTR PinName IN-\nPINATTR SpiceOrder 2\n";
+
 const GATE_ASY: &str = "Version 4\nSymbolType CELL\nLINE Normal -16 -32 16 0\n\
     LINE Normal -16 32 16 0\nSYMATTR Prefix A\nSYMATTR Value AND\nSYMATTR SpiceLine Vhigh=1\n\
     PIN -16 -16 NONE 0\nPINATTR PinName A\nPINATTR SpiceOrder 1\n\
@@ -89,7 +96,7 @@ fn library() -> Library {
     for (name, source, schematic) in [
         ("amp", AMPLIFIER_ASY, None),
         ("digital\\and", GATE_ASY, None),
-        ("block", AMPLIFIER_ASY, Some(PathBuf::from("block.asc"))),
+        ("block", BLOCK_ASY, Some(PathBuf::from("block.asc"))),
         ("gapped", GAPPED_ASY, None),
     ] {
         library.symbols.insert(
@@ -719,6 +726,28 @@ fn a_hierarchical_block_names_its_schematic_and_its_own_cell() {
     assert_eq!(binding.source_path, None);
 }
 
+/// LTspice reads the schematic of a symbol's name only where neither the
+/// symbol nor its placement gives a `Prefix`. With one the line names a
+/// model, and the schematic of that name, often the drawing that tests the
+/// part, is not its insides.
+#[test]
+fn a_symbol_with_a_prefix_is_its_model_whatever_schematic_has_its_name() {
+    let mut library = library();
+    library.symbols.get_mut("amp").expect("amp").schematic = Some(PathBuf::from("amp.asc"));
+    let placed = |text: &str| {
+        let drawing = parse_asc(&format!("Version 4\n{text}")).unwrap();
+        let imported = import_foreign_schematic(&drawing, "work", &library);
+        let [cell] = imported.cells.as_slice() else {
+            panic!("one cell: {:?}", imported.cells);
+        };
+        cell.schematic.clone()
+    };
+    assert_eq!(placed("SYMBOL amp 64 64 R0\nSYMATTR InstName X1\n"), None);
+    let block = "SYMBOL block 64 64 R0\nSYMATTR InstName X1\nSYMATTR Value amp\n";
+    assert_eq!(placed(block), Some(PathBuf::from("block.asc")));
+    assert_eq!(placed(&format!("{block}SYMATTR Prefix X\n")), None);
+}
+
 /// A line, box, oval or arc on the sheet keeps the pattern it is drawn in.
 #[test]
 fn a_dashed_line_on_the_sheet_stays_dashed() {
@@ -1335,7 +1364,7 @@ fn the_installed_library_reads_symbols_blocks_and_cards_in_place() {
     ] {
         std::fs::create_dir_all(folder).expect("fixture folder");
     }
-    std::fs::write(beside.join("block.asy"), AMPLIFIER_ASY).unwrap();
+    std::fs::write(beside.join("block.asy"), BLOCK_ASY).unwrap();
     std::fs::write(beside.join("block.asc"), "Version 4\n").unwrap();
     std::fs::write(install.join("sym/OpAmps/amp.asy"), AMPLIFIER_ASY).unwrap();
     std::fs::write(
