@@ -145,7 +145,7 @@ impl ProcessLowerer<'_> {
         Ok((targets, values))
     }
 
-    fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
+    pub(super) fn array_pattern_count(&self, expression: &Expression) -> Option<i64> {
         if self.is_real_expression(expression) {
             return None;
         }

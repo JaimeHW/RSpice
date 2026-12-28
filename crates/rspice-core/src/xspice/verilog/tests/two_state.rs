@@ -167,3 +167,27 @@ fn two_state_selected_writes_resize_before_clearing_unknowns() {
         "x1z1 5 5 5 5\n11100011 11100011\n"
     );
 }
+
+#[test]
+fn array_patterns_observe_resolved_words_before_two_state_conversion() {
+    let src = r#"module top;
+    logic [3:0] src[1:0][0:1];
+    wire [3:0] dst[0:1][9:8];
+    bit [3:0] mirror[1:0];
+    assign dst = src;
+    assign dst[1][8] = 4'b1001;
+    assign mirror = '{dst[0][9], dst[1][8]};
+    initial begin
+        src[1][0] = 4'b1xz0; src[1][1] = 2; src[0][0] = 3; src[0][1] = 'z;
+        #1 $display("%b %b %b %b %b %b", dst[0][9], dst[0][8], dst[1][9], dst[1][8], mirror[1], mirror[0]);
+        src[1][0] = 15; src[0][1] = 4'b1100;
+        #1 $display("%b %b %b %b %b %b", dst[0][9], dst[0][8], dst[1][9], dst[1][8], mirror[1], mirror[0]);
+    end
+endmodule"#;
+    for order in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        assert_eq!(
+            run(src, order),
+            "1xz0 0010 0011 1001 1000 1001\n1111 0010 0011 1x0x 1111 1000\n"
+        );
+    }
+}

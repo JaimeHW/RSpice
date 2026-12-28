@@ -16,6 +16,29 @@ pub(crate) struct ArrayType {
     pub element: ElementType,
 }
 
+impl ArrayType {
+    pub(crate) fn check_copy_from(&self, source: &Self) -> Result<(), String> {
+        if source.element != self.element {
+            return Err(
+                "array assignment requires equivalent source and target element types".into(),
+            );
+        }
+        if source.layout.axes().len() != self.layout.axes().len()
+            || source
+                .layout
+                .axes()
+                .iter()
+                .zip(self.layout.axes())
+                .any(|(a, b)| a.len() != b.len())
+        {
+            return Err(
+                "array assignment requires equal extents on every unpacked dimension".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
 /// An array copy requires equivalent element types and equal extents on every
 /// axis. Bounds and direction may differ. Patterns inherit their target type.
 pub(crate) fn assignment_elements(
@@ -27,23 +50,7 @@ pub(crate) fn assignment_elements(
     if let Expression::Identifier(id) = expression {
         let source = resolve(&id.name)
             .ok_or_else(|| format!("`{}` is not an unpacked array value", id.name))?;
-        if source.element != target.element {
-            return Err(
-                "array assignment requires equivalent source and target element types".into(),
-            );
-        }
-        if source.layout.axes().len() != target.layout.axes().len()
-            || source
-                .layout
-                .axes()
-                .iter()
-                .zip(target.layout.axes())
-                .any(|(a, b)| a.len() != b.len())
-        {
-            return Err(
-                "array assignment requires equal extents on every unpacked dimension".into(),
-            );
-        }
+        target.check_copy_from(&source)?;
         return Ok((0..source.layout.len())
             .map(|ordinal| element_read(&id.name, &source.layout, ordinal, id.span))
             .collect());

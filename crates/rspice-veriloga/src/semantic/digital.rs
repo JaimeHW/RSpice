@@ -4047,7 +4047,27 @@ impl SemanticAnalyzer {
         signals: &[AnalyzedDigitalSignal],
         index: &HashMap<SmolStr, usize>,
     ) -> Option<AnalyzedContinuousAssign> {
-        self.check_digital_lvalue(&assignment.target, signals, index, false);
+        // Only a complete SV assignment can denote an unpacked value.
+        // Concatenation leaves and primitives still need individual elements.
+        if self.module_language == SourceLanguage::SystemVerilog
+            && assignment.gate.is_none()
+            && let DigitalLValue::Identifier { name, span } = &assignment.target
+            && index
+                .get(name)
+                .is_some_and(|&id| signals[id].unpacked.is_some())
+        {
+            self.check_assignable(name, *span, signals, index, false);
+            if assignment.delay.is_some() || assignment.strength.is_some() {
+                self.record_error_at(
+                    SemanticErrorKind::UnsupportedFeature(format!(
+                        "a continuous assignment to array `{name}` with delay or strength needs individual element drivers"
+                    )),
+                    assignment.span,
+                );
+            }
+        } else {
+            self.check_digital_lvalue(&assignment.target, signals, index, false);
+        }
         // In Verilog the variable target itself is illegal, diagnosed by
         // check_digital_lvalue. Only SV admits a plain variable driver.
         if self.module_language == SourceLanguage::SystemVerilog

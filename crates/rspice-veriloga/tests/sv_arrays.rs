@@ -325,3 +325,77 @@ fn read_only_numeric_indices_and_real_constants_need_no_analog_participant() {
         }
     }
 }
+
+#[test]
+fn continuous_copy_subscribes_only_to_the_corresponding_word() {
+    let ir = compile(
+        "module m;
+         logic [7:0] src [1:0][-2:1];
+         wire [7:0] dst [0:1][9:6] = src;
+         endmodule",
+    )
+    .unwrap();
+    let plan = &ir.digital;
+    assert_eq!(plan.drivers.len(), 8);
+    let mut pairs = std::collections::BTreeMap::new();
+    for driver in &plan.drivers {
+        let process = &plan.processes[usize::from(driver.process)];
+        let terms = &process.static_sensitivity.as_ref().unwrap().terms;
+        assert_eq!(terms.len(), 1);
+        let src = &plan.signals[usize::from(terms[0].signal)].name;
+        let dst = &plan.signals[usize::from(driver.target.signal)].name;
+        pairs.insert(dst.as_str(), src.as_str());
+    }
+    for row in 0..2 {
+        for col in 0..4 {
+            let dst = format!("dst[{row}][{}]", 9 - col);
+            assert_eq!(
+                pairs[dst.as_str()],
+                format!("src[{}][{}]", 1 - row, col - 2)
+            );
+        }
+    }
+}
+
+#[test]
+fn continuous_array_drivers_check_shape_element_type_and_each_variable_writer() {
+    for (body, message) in [
+        ("wire a[2][3], b[3][2]; assign a=b;", "equal extents"),
+        (
+            "wire [1:0] a[2]; wire [2:0] b[2]; assign a=b;",
+            "equivalent source",
+        ),
+        (
+            "wire a[2]; wire signed b[2]; assign a=b;",
+            "equivalent source",
+        ),
+        ("logic a[2]; bit b[2]; assign a=b;", "equivalent two-state"),
+        ("wire a[2]; assign a='{1};", "requires 2 elements"),
+        (
+            "logic a[2], b[2]; assign a=b; initial a[0]=1;",
+            "conflicting writers of `a[0]`",
+        ),
+        (
+            "logic a[2], b[2]; assign a=b; assign a[1]=0;",
+            "conflicting writers of `a[1]`",
+        ),
+        (
+            "wire a[2], b[2]; assign #2 a=b;",
+            "individual element drivers",
+        ),
+    ] {
+        let error = compile(&format!("module m; {body} endmodule"))
+            .err()
+            .unwrap_or_else(|| panic!("accepted {body}"))
+            .to_string();
+        assert!(error.contains(message), "{body}: {error}");
+    }
+    for language in [Verilog2005, VerilogAms] {
+        let source = "module m; wire a[0:1], b[0:1]; assign a=b; endmodule";
+        let compiler = compiler();
+        let unit = compiler
+            .prepare_testbench_roots(&[("m.v".into(), source.into())], language, None)
+            .unwrap();
+        assert!(unit.compile(Some("m")).is_err());
+    }
+}

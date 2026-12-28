@@ -97,6 +97,7 @@ mod disable;
 mod expressions;
 pub(crate) use expressions::{Shape as ExpressionShape, operator_shape};
 mod clocking;
+mod continuous_arrays;
 mod indexed_updates;
 mod local_arrays;
 mod local_storage;
@@ -1392,7 +1393,7 @@ fn lower_with_analog_variables(
         }
     }
     for assignment in &digital.continuous_assigns {
-        match lower_continuous_assign(
+        if let Err(mut errors) = lower_continuous_assign(
             assignment,
             &mut signals,
             &array_storage,
@@ -1400,14 +1401,13 @@ fn lower_with_analog_variables(
             &module_array_names,
             &module_constants,
             analog_variables,
-            allocate(),
+            (&mut processes, &mut allocate),
             (&mut drivers, &mut driver_strengths, &mut driver_delays),
             &mut probes,
             digital.time_scale,
             &root_routines,
         ) {
-            Ok(lowered) => processes.push(lowered),
-            Err(mut errors) => diagnostics.append(&mut errors),
+            diagnostics.append(&mut errors);
         }
     }
     let root_processes = root_start..processes.len();
@@ -1541,7 +1541,7 @@ fn lower_with_analog_variables(
             }
         }
         for assignment in &instance.continuous_assigns {
-            match lower_continuous_assign(
+            if let Err(mut errors) = lower_continuous_assign(
                 assignment,
                 &mut signals,
                 &array_storage,
@@ -1549,18 +1549,17 @@ fn lower_with_analog_variables(
                 &frame_array_names,
                 constants,
                 &frame_variables,
-                allocate(),
+                (&mut processes, &mut allocate),
                 (&mut drivers, &mut driver_strengths, &mut driver_delays),
                 &mut probes,
                 instance.time_scale,
                 frame_routines,
             ) {
-                Ok(lowered) => processes.push(lowered),
-                Err(mut errors) => diagnostics.append(&mut errors),
+                diagnostics.append(&mut errors);
             }
         }
         for assignment in &instance.port_drivers {
-            match lower_continuous_assign(
+            if let Err(mut errors) = lower_continuous_assign(
                 assignment,
                 &mut signals,
                 &array_storage,
@@ -1568,14 +1567,13 @@ fn lower_with_analog_variables(
                 &elaborated_array_names,
                 &no_constants,
                 &no_analog_variables,
-                allocate(),
+                (&mut processes, &mut allocate),
                 (&mut drivers, &mut driver_strengths, &mut driver_delays),
                 &mut probes,
                 instance.time_scale,
                 &routines::NO_ROUTINES,
             ) {
-                Ok(lowered) => processes.push(lowered),
-                Err(mut errors) => diagnostics.append(&mut errors),
+                diagnostics.append(&mut errors);
             }
         }
         frame_processes.push(frame_start..processes.len());
@@ -2637,7 +2635,10 @@ fn lower_continuous_assign(
     array_names: &HashSet<SmolStr>,
     constants: &ResolvedConstants,
     analog_variables: &HashMap<SmolStr, AnalogVariable>,
-    id: DigitalProcessId,
+    (processes, allocate): (
+        &mut Vec<CfgDigitalProcess>,
+        &mut impl FnMut() -> DigitalProcessId,
+    ),
     (drivers, strengths, delays): (
         &mut DriverTable,
         &mut super::digital::DigitalStrengthPlan,
@@ -2646,7 +2647,7 @@ fn lower_continuous_assign(
     probes: &mut Vec<DigitalAnalogProbe>,
     time_scale: crate::time_scale::ModuleTimeScale,
     routines: &routines::RoutineTable,
-) -> Result<CfgDigitalProcess, Vec<DigitalLoweringDiagnostic>> {
+) -> Result<(), Vec<DigitalLoweringDiagnostic>> {
     let mut lowerer = observation_lowerer(
         signals,
         arrays,
@@ -2658,6 +2659,12 @@ fn lower_continuous_assign(
         time_scale,
         routines,
     );
+    if let DigitalLValue::Identifier { name, .. } = &assignment.assignment.target
+        && let Some(array) = lowerer.digital_array(name)
+    {
+        return lowerer.drive_array(assignment, array, drivers, processes, allocate);
+    }
+    let id = allocate();
     let delay = match &assignment.assignment.delay {
         Some(delay)
             if lowerer.lvalue_is_real(&assignment.assignment.target) && delay.values.len() != 1 =>
@@ -2795,12 +2802,34 @@ fn lower_continuous_assign(
         .map(|signal| DigitalSensitivityTerm::whole(signal, None))
         .collect();
 
+    if !lowerer.diagnostics.is_empty() {
+        return Err(lowerer.diagnostics);
+    }
+    processes.push(finish_continuous(
+        lowerer.builder,
+        entry,
+        id,
+        terms,
+        time_scale,
+        assignment.span,
+    )?);
+    Ok(())
+}
+
+fn finish_continuous(
+    mut builder: ProcessBuilder,
+    entry: BlockId,
+    id: DigitalProcessId,
+    terms: Vec<DigitalSensitivityTerm>,
+    time_scale: crate::time_scale::ModuleTimeScale,
+    span: Span,
+) -> Result<CfgDigitalProcess, Vec<DigitalLoweringDiagnostic>> {
     let static_sensitivity = if terms.is_empty() {
-        lowerer.builder.set_terminator(entry, CfgTerminator::Return);
+        builder.set_terminator(entry, CfgTerminator::Return);
         None
     } else {
-        let resume = lowerer.builder.create_block();
-        lowerer.builder.set_terminator(
+        let resume = builder.create_block();
+        builder.set_terminator(
             entry,
             CfgTerminator::Wait {
                 wait: DigitalWait::Event(terms.clone()),
@@ -2808,8 +2837,8 @@ fn lower_continuous_assign(
                 resume_args: Vec::new(),
             },
         );
-        lowerer.builder.seal_block(resume);
-        lowerer.builder.set_terminator(
+        builder.seal_block(resume);
+        builder.set_terminator(
             resume,
             CfgTerminator::Jump {
                 target: entry,
@@ -2821,15 +2850,12 @@ fn lower_continuous_assign(
             origin: DigitalSensitivityOrigin::Implicit,
         })
     };
-    lowerer.builder.seal_all_blocks();
+    builder.seal_all_blocks();
 
-    if !lowerer.diagnostics.is_empty() {
-        return Err(lowerer.diagnostics);
-    }
-    let function = lowerer.builder.finish(entry).map_err(|error| {
+    let function = builder.finish(entry).map_err(|error| {
         vec![DigitalLoweringDiagnostic::invariant(
             format!("lowering a continuous assignment produced an invalid graph: {error}"),
-            assignment.span.into(),
+            span.into(),
         )]
     })?;
 
@@ -2839,7 +2865,7 @@ fn lower_continuous_assign(
         time_scale,
         function,
         static_sensitivity,
-        span: assignment.span.into(),
+        span: span.into(),
         origin: None,
     })
 }
@@ -5426,42 +5452,61 @@ impl ProcessLowerer<'_> {
                 let Some(resolved) = self.write_target(target) else {
                     return;
                 };
-                // A variable port or single continuous variable driver
-                // publishes directly, after the usual destination conversion.
-                // Sending it through the net resolver would create phantom
-                // X/Z events and collapse distinct variable storage.
-                if self.signals[usize::from(resolved.signal)].procedurally_assignable {
-                    self.builder.push(
-                        block,
-                        CfgValueType::Effect,
-                        CfgValueKind::DigitalBlockingWrite {
-                            target: resolved,
-                            value,
-                        },
-                    );
-                    return;
-                }
-                // Declaration order among this net's drivers, which is what
-                // makes the identity stable across a recompilation.
-                let driver = drivers.allocate(resolved.signal);
-                drivers.entries.push(DigitalDriver {
-                    id: driver,
-                    target: resolved.clone(),
-                    process,
-                    span: target.span().into(),
-                });
-                self.builder.push(
+                self.drive_resolved(
                     block,
-                    CfgValueType::Effect,
-                    CfgValueKind::DigitalDriverWrite {
-                        driver,
-                        target: resolved,
-                        value,
-                        enable,
-                    },
+                    resolved,
+                    (value, enable),
+                    process,
+                    drivers,
+                    target.span(),
                 );
             }
         }
+    }
+
+    fn drive_resolved(
+        &mut self,
+        block: BlockId,
+        resolved: DigitalWriteTarget,
+        (value, enable): (ValueId, Option<ValueId>),
+        process: DigitalProcessId,
+        drivers: &mut DriverTable,
+        span: Span,
+    ) {
+        // A variable port or single continuous variable driver
+        // publishes directly, after the usual destination conversion.
+        // Sending it through the net resolver would create phantom
+        // X/Z events and collapse distinct variable storage.
+        if self.signals[usize::from(resolved.signal)].procedurally_assignable {
+            self.builder.push(
+                block,
+                CfgValueType::Effect,
+                CfgValueKind::DigitalBlockingWrite {
+                    target: resolved,
+                    value,
+                },
+            );
+            return;
+        }
+        // Declaration order among this net's drivers, which is what
+        // makes the identity stable across a recompilation.
+        let driver = drivers.allocate(resolved.signal);
+        drivers.entries.push(DigitalDriver {
+            id: driver,
+            target: resolved.clone(),
+            process,
+            span: span.into(),
+        });
+        self.builder.push(
+            block,
+            CfgValueType::Effect,
+            CfgValueKind::DigitalDriverWrite {
+                driver,
+                target: resolved,
+                value,
+                enable,
+            },
+        );
     }
 
     /// Resize a value to `width`, extending by `signed`.
