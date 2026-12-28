@@ -891,6 +891,80 @@ fn mixed_ac_stimuli_add_to_runtime_and_external_sources_at_the_held_bias() {
 }
 
 #[test]
+fn noise_keeps_the_authored_ac_stim_separate_from_unit_transfer_and_psd() {
+    use rspice_core::{NoAbort, SimulationConfig, config::NoiseReference};
+
+    let model = Model::new(
+        r#"module drive(p,n); inout p,n; electrical p,n;
+           real gain, noise_only;
+           analog begin
+               @(initial_step("noise")) noise_only=1m;
+               @(initial_step("ac")) gain=1m;
+               @(final_step("ac")) gain=-1m;
+               I(p,n)<+(gain+noise_only)*ac_stim();
+           end
+           endmodule"#,
+    );
+    let deck = netlist(
+        &model,
+        "Vin in 0 AC 1\nR1 in y 1k\nRy y 0 1k\nX1 0 y drive\n",
+    );
+    let frequencies = [10., 1e3];
+    let signal = ac(&deck, &frequencies, "y");
+    let mut psd = None;
+    for reference in [NoiseReference::AcOutput, NoiseReference::UnitSource] {
+        let engine = Engine::new(SimulationConfig {
+            noise_reference: reference,
+            ..Default::default()
+        });
+        let noise = engine
+            .run_noise_named_with_input_source_and_abort(
+                &deck,
+                "y",
+                None,
+                "Vin",
+                &frequencies,
+                300.15,
+                &NoAbort,
+            )
+            .unwrap();
+        for (i, point) in noise.iter().enumerate() {
+            let y = point
+                .node_names
+                .iter()
+                .position(|n| n.eq_ignore_ascii_case("y"))
+                .unwrap();
+            let expected = if i == 0 { 1.0 } else { 0.0 };
+            assert!((signal[i] - expected).norm() < 1e-12);
+            assert!((point.voltages[y] - signal[i]).norm() < 1e-12);
+            let gain = if reference == NoiseReference::AcOutput {
+                expected
+            } else {
+                0.5
+            };
+            assert_eq!(point.input_referral_available(), gain != 0.);
+            assert_close(point.input_gain_squared, gain * gain, 1e-12, "gain squared");
+            assert!(point.output_noise_density > 0.);
+            let baseline = *psd.get_or_insert(point.output_noise_density);
+            assert_close(
+                point.output_noise_density / baseline,
+                1.,
+                1e-12,
+                "output PSD",
+            );
+            if gain != 0. {
+                assert_close(
+                    point.input_referred_density / baseline,
+                    1. / (gain * gain),
+                    1e-12,
+                    "input PSD",
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_noise_label_never_adds_a_phasor_to_an_external_ac_drive() {
     let frequencies = [1., 10.];
     for label in [

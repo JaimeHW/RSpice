@@ -3889,6 +3889,15 @@ impl Engine {
 
         // The observed AC phasors are independent of noise normalization.
         let ac_excitation_rhs = Self::build_ac_excitation_rhs(&circuit);
+        #[cfg(feature = "veriloga")]
+        let drives = super::ac::AcDriveSweep::new(
+            &circuit,
+            if engine.small_signal_state.is_some() {
+                super::ac::AcDriveBias::NoiseTransient
+            } else {
+                super::ac::AcDriveBias::NoiseEquilibrium
+            },
+        );
         let noise_reference = engine.config.noise_reference;
         let gain_squared_floor = engine.config.resolved_noise_gain_squared_floor();
 
@@ -3950,8 +3959,19 @@ impl Engine {
             #[cfg(any(feature = "veriloga", feature = "veriloga-builtins-base"))]
             let point_processes = collect_noise_processes(circuit, &dc_solution, freq)?;
 
+            let excitation = ac_excitation_rhs.as_slice();
+            #[cfg(feature = "veriloga")]
+            let excitation = if let Some(drives) = &drives {
+                // This workspace is reset before the adjoint solve. No
+                // coherent drive enters a noise source or unit transfer.
+                rhs.copy_from_slice(excitation);
+                drives.fill(circuit, &dc_solution, freq, final_step, rhs)?;
+                rhs.as_slice()
+            } else {
+                excitation
+            };
             ac_matrix
-                .solve_into(&ac_excitation_rhs, ac_solution)
+                .solve_into(excitation, ac_solution)
                 .map_err(SimulationError::Solver)?;
 
             let mut total_noise_v2_hz = 0.0;

@@ -42,13 +42,49 @@ fn ac_drivers(
 }
 
 #[cfg(feature = "veriloga")]
-fn measure_ac_drives(circuit: &CircuitData, bias: &[Value]) -> Result<AcDrives, String> {
+#[derive(Clone, Copy)]
+pub(super) enum AcDriveBias {
+    Prepared,
+    NoiseEquilibrium,
+    NoiseTransient,
+}
+
+#[cfg(feature = "veriloga")]
+fn measure_ac_drives(
+    circuit: &CircuitData,
+    bias: &[Value],
+    source: AcDriveBias,
+    final_step: bool,
+) -> Result<AcDrives, String> {
     ac_drivers(circuit)
         .map(|device| {
             // The prepared analysis point holds the discrete inputs and step flags.
             // Probe a copy so the stimulus cannot publish tasks or change the bias.
             let mut measured = device.clone();
-            let stimulus = measured.try_ac_stimulus(bias).map_err(|error| {
+            let stimulus = (|| {
+                match source {
+                    AcDriveBias::Prepared => {}
+                    // A transient snapshot already holds the accepted
+                    // state and time. No new initial_step occurs.
+                    AcDriveBias::NoiseTransient => measured.try_set_analysis_type(1)?,
+                    AcDriveBias::NoiseEquilibrium => {
+                        // Start fresh so variables assigned only in noise
+                        // cannot affect AC. Never commit to the live model.
+                        use rspice_veriloga_runtime::AnalogAnalysisPhase;
+                        measured
+                            .try_begin_analysis_in_phase(1, AnalogAnalysisPhase::Equilibrium)?;
+                        measured.try_set_analysis_step(true, false)?;
+                        measured.try_stamp(bias, |_, _, _| {}, |_, _| {})?;
+                        if measured.keeps_accepted_state() {
+                            measured.try_advance_state()?;
+                        }
+                        measured.try_set_analysis_phase(AnalogAnalysisPhase::Point)?;
+                        measured.try_set_analysis_step(false, final_step)?;
+                    }
+                }
+                measured.try_ac_stimulus(bias)
+            })()
+            .map_err(|error| {
                 format!(
                     "Verilog-A device '{}' could not measure its ac_stim: {error}",
                     device.name
@@ -60,22 +96,24 @@ fn measure_ac_drives(circuit: &CircuitData, bias: &[Value]) -> Result<AcDrives, 
 }
 
 #[cfg(feature = "veriloga")]
-struct AcDriveSweep {
+pub(super) struct AcDriveSweep {
+    source: AcDriveBias,
     points: [std::sync::OnceLock<Result<AcDrives, String>>; 2],
     currents: Vec<(usize, Complex64)>,
 }
 
 #[cfg(feature = "veriloga")]
 impl AcDriveSweep {
-    fn new(circuit: &CircuitData) -> Option<Self> {
+    pub(super) fn new(circuit: &CircuitData, source: AcDriveBias) -> Option<Self> {
         ac_drivers(circuit).next()?;
         Some(Self {
+            source,
             points: Default::default(),
             currents: circuit.current_sources.ac_injections(),
         })
     }
 
-    fn fill(
+    pub(super) fn fill(
         &self,
         circuit: &CircuitData,
         bias: &[Value],
@@ -84,7 +122,7 @@ impl AcDriveSweep {
         rhs: &mut [Complex64],
     ) -> Result<(), SimulationError> {
         let drives = self.points[usize::from(final_step)]
-            .get_or_init(|| measure_ac_drives(circuit, bias))
+            .get_or_init(|| measure_ac_drives(circuit, bias, self.source, final_step))
             .as_ref()
             .map_err(|error| SimulationError::Circuit(error.clone()))?;
         // Keep the independent voltage rows. Rebuild nodal currents
@@ -3469,7 +3507,7 @@ impl Engine {
         let unlisted_labels: Arc<[bool]> = unlisted_labels.into();
         // Whether a Verilog-A `ac_stim` drives this sweep beside the sources.
         #[cfg(feature = "veriloga")]
-        let drives = AcDriveSweep::new(&circuit);
+        let drives = AcDriveSweep::new(&circuit, AcDriveBias::Prepared);
         // Closure to solve at a single frequency. Takes the circuit as a
         // parameter so the parallel path below can hand each worker its own
         // clone (device-evaluation caches are Cell-based and not Sync).
