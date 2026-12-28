@@ -215,6 +215,10 @@ pub struct ForeignPin {
     pub name_at: Option<(ForeignPoint, ForeignPoint)>,
     /// The source tool letters the name on its side, reading upward.
     pub name_upward: bool,
+    /// The source tool letters the name outside the body, over the lead as
+    /// it lies on the sheet (KiCad); `name_at` is then its place at a symbol
+    /// that is not turned.
+    pub name_outside: bool,
     /// The name's size in hundredths of the tool's standard size, where the
     /// source tool states each name's (KiCad).
     pub name_size_percent: Option<u16>,
@@ -226,8 +230,9 @@ pub struct ForeignPin {
     pub decoration: SymbolPinStyle,
     /// The pin's number, where the source tool numbers pins (KiCad).
     pub number: String,
-    /// The source tool letters no number at this pin.
-    pub number_hidden: bool,
+    /// The number's size in hundredths of the tool's standard size; `None`
+    /// where the source tool letters no number at this pin.
+    pub number_size_percent: Option<u16>,
     /// What the pin carries, where the source tool says.
     pub electrical: Option<SymbolElectricalType>,
 }

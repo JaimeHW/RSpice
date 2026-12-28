@@ -770,12 +770,9 @@ pub(super) fn foreign_symbol(
             if !place.shown_elsewhere.contains(&pin.number) {
                 pins.push(placed);
             } else if !pin.hidden {
-                let (lead, name) = units::pin_artwork(&foreign_pin(&placed, library));
+                let (lead, texts) = units::pin_artwork(&foreign_pin(&placed, library));
                 definition.shapes.extend(lead);
-                definition.texts.extend(name);
-                definition
-                    .texts
-                    .extend(pin_numbers([&placed].into_iter(), library));
+                definition.texts.extend(texts);
             }
         }
         for graphic in units.iter().flat_map(|unit| &unit.graphics) {
@@ -1045,55 +1042,40 @@ fn name_offset(library: &LibSymbol) -> i32 {
     library.pin_name_offset.unwrap_or(DEFAULT_PIN_NAME_OFFSET)
 }
 
-/// The numbers KiCad letters at a symbol's pins, as texts of the symbol: at
-/// the middle of each lead, over it (beside it, reading up, for a lead that
-/// runs up and down), or under it (on its other side) when the pin's name
-/// stands there.
-fn pin_numbers<'a>(pins: impl Iterator<Item = &'a Pin>, library: &LibSymbol) -> Vec<ForeignText> {
-    let names_outside = name_offset(library) == 0 && !library.pin_names_hidden;
-    pins.filter(|pin| !pin.hidden && !library.pin_numbers_hidden && !pin.number.is_empty())
-        .map(|pin| {
-            let height = pin.number_size.unwrap_or(STANDARD_TEXT);
-            let lead = lead(pin);
-            let across = lead.y == 0;
-            let below = names_outside && !pin.name.trim().is_empty();
-            let gap = if below { PIN_TEXT_GAP } else { -PIN_TEXT_GAP };
-            let middle = ForeignPoint::new(pin.at.x + lead.x / 2, pin.at.y + lead.y / 2);
-            ForeignText {
-                position: if across {
-                    ForeignPoint::new(middle.x, middle.y + gap)
-                } else {
-                    ForeignPoint::new(middle.x + gap, middle.y)
-                },
-                kind: ForeignTextKind::Comment,
-                text: pin.number.clone(),
-                line: 0,
-                lettering: ForeignLettering {
-                    size_percent: size_percent(height),
-                    justification: (
-                        TextEdge::Center,
-                        if below {
-                            TextEdge::Start
-                        } else {
-                            TextEdge::End
-                        },
-                    ),
-                    by_first_line: false,
-                    upward: !across,
-                },
-            }
-        })
-        .collect()
+/// Where KiCad letters a text at a pin's lead with the symbol turned `turn`:
+/// off the lead's middle, over a lead that lies level on the sheet and to the
+/// left of one that runs up and down, or on the `other` side. The text's
+/// point from the pin's tip and the way the text reaches from it, in the
+/// symbol's frame.
+pub(super) fn beside_lead(
+    lead: ForeignPoint,
+    turn: ForeignOrientation,
+    other: bool,
+) -> (ForeignPoint, ForeignPoint) {
+    let side = if other { 1 } else { -1 };
+    let level = (lead.y == 0) == (turn.quarter_turns % 2 == 0);
+    let off = unapply(
+        turn,
+        if level {
+            ForeignPoint::new(0, side)
+        } else {
+            ForeignPoint::new(side, 0)
+        },
+    );
+    let at = ForeignPoint::new(
+        lead.x / 2 + off.x * PIN_TEXT_GAP,
+        lead.y / 2 + off.y * PIN_TEXT_GAP,
+    );
+    (at, off)
 }
 
-/// Adds `pins` with their numbers to a definition. Until the part's
-/// simulation fields say otherwise, its pins take their numbers' order.
+/// Adds `pins` to a definition. Until the part's simulation fields say
+/// otherwise, its pins take their numbers' order.
 pub(super) fn add_pins(
     definition: &mut ForeignSymbolDefinition,
     pins: &[Pin],
     library: &LibSymbol,
 ) {
-    definition.texts.extend(pin_numbers(pins.iter(), library));
     let drawn = pins.iter().map(|pin| foreign_pin(pin, library));
     definition.pins.extend(drawn);
     let pins = &mut definition.pins;
@@ -1110,7 +1092,7 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
     // Inside the body a name starts this far from the tip, reading up a
     // lead that runs up and down (`SCH_PIN::PlotPinTexts`): down into the
     // body from a pin at the top, up into it from one at the bottom.
-    // Outside, it stands over the lead's middle, or beside it reading up.
+    // Outside, it stands beside the lead.
     let (name_offset, name_at) = if offset > 0 && lead.y != 0 {
         let inward = ForeignPoint::new(0, lead.y.signum());
         let anchor = ForeignPoint::new(0, inward.y * (pin.length + offset));
@@ -1118,14 +1100,8 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
     } else if offset > 0 {
         (Some(pin.length + offset), None)
     } else {
-        let middle = ForeignPoint::new(lead.x / 2, lead.y / 2);
-        let off = if lead.y == 0 {
-            ForeignPoint::new(0, -1)
-        } else {
-            ForeignPoint::new(-1, 0)
-        };
-        let gap = ForeignPoint::new(off.x * PIN_TEXT_GAP, off.y * PIN_TEXT_GAP);
-        (None, Some((middle.offset(gap), off)))
+        let level = ForeignOrientation::default();
+        (None, Some(beside_lead(lead, level, false)))
     };
     let electrical = match pin.electrical {
         PinType::PowerIn | PinType::PowerOut => Some(SymbolElectricalType::Power),
@@ -1146,6 +1122,7 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
         name_offset,
         name_at,
         name_upward: lead.y != 0,
+        name_outside: offset <= 0,
         name_size_percent: Some(size_percent(pin.name_size.unwrap_or(STANDARD_TEXT))),
         lead: Some(lead),
         decoration: match pin.shape {
@@ -1157,7 +1134,8 @@ fn foreign_pin(pin: &Pin, library: &LibSymbol) -> ForeignPin {
             PinShape::Line | PinShape::NonLogic => SymbolPinStyle::Plain,
         },
         number: pin.number.clone(),
-        number_hidden: pin.hidden || library.pin_numbers_hidden,
+        number_size_percent: (!pin.hidden && !library.pin_numbers_hidden)
+            .then(|| size_percent(pin.number_size.unwrap_or(STANDARD_TEXT))),
         electrical,
     }
 }

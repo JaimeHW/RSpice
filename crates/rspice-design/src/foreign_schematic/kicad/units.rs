@@ -14,8 +14,8 @@ use rspice_design_model::Point;
 use rspice_design_model::symbol_pin::SymbolPinStyle;
 
 use super::drawing::{
-    add_pins, field_text, foreign_symbol, lead, orientation, pin_number_order, size_percent,
-    unapply,
+    add_pins, beside_lead, field_text, foreign_symbol, lead, orientation, pin_number_order,
+    size_percent, unapply,
 };
 use super::{Effects, KicadSchematic, LibSymbol, Pin, Symbol, read_kicad_schematic};
 use crate::foreign_schematic::functional::SourceNets;
@@ -545,9 +545,9 @@ pub(super) fn artwork(
     let definition = drawn.embedded.unwrap_or_default();
     let (mut shapes, mut texts) = (definition.shapes, definition.texts);
     for pin in &definition.pins {
-        let (lead, name) = pin_artwork(pin);
+        let (lead, lettered) = pin_artwork(pin);
         shapes.extend(lead);
-        texts.extend(name);
+        texts.extend(lettered);
     }
     if let Some(name) = symbol
         .property("Reference")
@@ -560,8 +560,8 @@ pub(super) fn artwork(
     (shapes, texts)
 }
 
-/// The lead and the name a pin draws, as KiCad draws them.
-pub(super) fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Option<ForeignText>) {
+/// The lead, the name and the number a pin draws, as KiCad draws them.
+pub(super) fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Vec<ForeignText>) {
     let lead = pin.lead.unwrap_or_default();
     let run = ForeignPoint::new(lead.x.signum(), lead.y.signum());
     let inner = pin.position.offset(lead);
@@ -582,12 +582,40 @@ pub(super) fn pin_artwork(pin: &ForeignPin) -> (Vec<ForeignShape>, Option<Foreig
     } else if lead != ForeignPoint::default() {
         shapes.push(ForeignShape::Line(pin.position, inner));
     }
-    (shapes, pin_name(pin))
+    let level = ForeignOrientation::default();
+    let texts = [pin_name(pin, level), pin_number(pin, level)];
+    (shapes, texts.into_iter().flatten().collect())
 }
 
-/// The name a pin letters, as a text of its symbol; `None` where it letters
-/// none.
-pub fn pin_name(pin: &ForeignPin) -> Option<ForeignText> {
+/// The number a pin letters with its symbol turned `turn`, as a text of the
+/// symbol: on the other side of the lead from a name that stands outside the
+/// body. `None` where the pin letters none.
+pub fn pin_number(pin: &ForeignPin, turn: ForeignOrientation) -> Option<ForeignText> {
+    let size_percent = pin.number_size_percent?;
+    let lead = pin.lead?;
+    let named = pin.name_outside && !pin.name_hidden;
+    let (offset, reach) = beside_lead(lead, turn, named);
+    let across = if reach.x + reach.y > 0 {
+        TextEdge::Start
+    } else {
+        TextEdge::End
+    };
+    Some(ForeignText {
+        position: pin.position.offset(offset),
+        kind: ForeignTextKind::Comment,
+        text: pin.number.clone(),
+        line: 0,
+        lettering: ForeignLettering {
+            size_percent,
+            upward: lead.y != 0,
+            ..standard_text((TextEdge::Center, across))
+        },
+    })
+}
+
+/// The name a pin letters with its symbol turned `turn`, as a text of the
+/// symbol; `None` where it letters none.
+pub fn pin_name(pin: &ForeignPin, turn: ForeignOrientation) -> Option<ForeignText> {
     let lead = pin.lead.unwrap_or_default();
     let run = ForeignPoint::new(lead.x.signum(), lead.y.signum());
     let edge = |step: i32| match step.signum() {
@@ -595,7 +623,12 @@ pub fn pin_name(pin: &ForeignPin) -> Option<ForeignText> {
         -1 => TextEdge::End,
         _ => TextEdge::Center,
     };
-    let (at, justification) = match (pin.name_at, pin.name_offset) {
+    let name_at = if pin.name_outside {
+        Some(beside_lead(lead, turn, false))
+    } else {
+        pin.name_at
+    };
+    let (at, justification) = match (name_at, pin.name_offset) {
         (Some((offset, reach)), _) => (
             pin.position.offset(offset),
             if pin.name_upward {

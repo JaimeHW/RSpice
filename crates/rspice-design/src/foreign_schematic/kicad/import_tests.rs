@@ -1551,3 +1551,25 @@ fn a_local_label_made_global_stands_clear_of_its_wire() {
         ]
     );
 }
+
+/// KiCad letters a number over a lead that lies level on the sheet and to the
+/// left of an upright one, however the part is turned and mirrored.
+#[test]
+fn the_pin_numbers_of_a_turned_part_stand_over_or_left_of_its_leads() {
+    for turn in ["0", "90", "180", "270", "0) (mirror y", "90) (mirror x"] {
+        let part = placed("Device:R", "R1", "1k", &format!("50.8 50.8 {turn}"));
+        let drawing = schematic(&[part]).replace("(pin_numbers (hide yes))", "");
+        let imported = import(&drawing);
+        let part = &imported.document.components[0];
+        let symbol = part.source_symbol().expect("KiCad's own symbol");
+        let ends = part.terminal_positions();
+        let upright = ends[0].1.x == ends[1].1.x;
+        let numbers = symbol_texts(symbol.document());
+        assert_eq!(numbers.len(), 2, "turn {turn}");
+        for (_, at, ..) in numbers {
+            let at = part.transform_point(at);
+            let off = if upright { at.x } else { at.y };
+            assert!((-6..=-4).contains(&off), "turn {turn}: {at:?}");
+        }
+    }
+}
