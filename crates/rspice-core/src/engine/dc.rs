@@ -3262,6 +3262,29 @@ impl Engine {
         )
     }
 
+    /// The unit of the values a `.DC` card sweeps `source_name` over:
+    /// degrees Celsius for the temperature, volts or amperes for an
+    /// independent source. `None` for a parameter, of the design, a part or
+    /// a model, whatever letter its name starts with.
+    pub fn dc_sweep_unit(
+        &self,
+        netlist: &Netlist,
+        source_name: &str,
+    ) -> Result<Option<&'static str>, SimulationError> {
+        Ok(match self.dc_sweep_variable(netlist, source_name)? {
+            DcSweepVariable::Temperature => Some("\u{b0}C"),
+            DcSweepVariable::Parameter(_) => None,
+            DcSweepVariable::Source(name) => {
+                let card = name.rsplit('.').next().unwrap_or_default();
+                match card.as_bytes().first() {
+                    Some(b'V' | b'v') => Some("V"),
+                    Some(b'I' | b'i') => Some("A"),
+                    _ => None,
+                }
+            }
+        })
+    }
+
     /// The deck one independent DC sweep point solves, and for a temperature
     /// point the engine that solves it at that temperature.
     pub(crate) fn dc_sweep_point(
