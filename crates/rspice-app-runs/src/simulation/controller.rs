@@ -1059,8 +1059,33 @@ impl SimulationController {
             .map(task_pool::PendingTask::Queued)
             .collect();
         self.skip_adopted_trials(state, adopted);
-        self.start_next_analysis(state);
+        if self.pending_analyses.is_empty() {
+            // An earlier run kept every result this one is of, or enough of
+            // them to know its yield.
+            self.mark_run_running(state);
+            self.finish_simulation_batch(state);
+        } else {
+            self.start_next_analysis(state);
+        }
         Ok(())
+    }
+
+    /// Note that the run in progress has left its preparation.
+    fn mark_run_running(&self, state: &mut impl RunHost) {
+        if let Some(run_id) = self.target_run_id()
+            && let Some(run) = state
+                .model_mut()
+                .simulation
+                .retained
+                .run_by_sequence_mut(run_id)
+            && let Err(error) = run.mark_running()
+        {
+            self.run_line(
+                state.model_mut(),
+                LogSeverity::Error,
+                format!("The run could not be marked running: {error}"),
+            );
+        }
     }
 
     /// Treat both controller-owned batch metadata and runner-local work as
@@ -1498,20 +1523,8 @@ impl SimulationController {
                 self.current_task_clock = Some(clock);
                 // The runner numbers each task's lines from zero again.
                 self.current_engine_lines.clear();
-                if !stopping
-                    && let Some(run_id) = self.target_run_id()
-                    && let Some(run) = state
-                        .model_mut()
-                        .simulation
-                        .retained
-                        .run_by_sequence_mut(run_id)
-                    && let Err(error) = run.mark_running()
-                {
-                    self.run_line(
-                        state.model_mut(),
-                        LogSeverity::Error,
-                        format!("The run could not be marked running: {error}"),
-                    );
+                if !stopping {
+                    self.mark_run_running(state);
                 }
                 log::info!(
                     "Analysis {}/{} started successfully",
