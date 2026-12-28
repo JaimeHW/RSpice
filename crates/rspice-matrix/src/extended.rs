@@ -262,6 +262,9 @@ pub(crate) struct ExtendedLu {
     flags: Vec<u32>,
     reach: Vec<u32>,
     candidates: Vec<u32>,
+    /// A change to differential coordinates can leave a well-determined
+    /// current hundreds of orders below the largest unknown.
+    pub(crate) resolve_small_currents: bool,
     stack: Vec<(u32, usize)>,
 }
 
@@ -372,7 +375,9 @@ impl ExtendedLu {
                 moved.hi.abs() <= 0.5 * Value::EPSILON * value.0[0].abs()
             };
             let mut unknowns = self.answer.iter().zip(&self.correction);
-            if unknowns.all(|(value, moved)| stands(value, moved) || moved.hi.abs() <= least) {
+            let steady =
+                unknowns.all(|(value, moved)| stands(value, moved) || moved.hi.abs() <= least);
+            if steady && !self.resolve_small_currents {
                 for (value, moved) in self.answer.iter_mut().zip(&self.correction) {
                     if !stands(value, moved) && value.0[0].abs() <= least {
                         *value = LongSum::default();
@@ -383,6 +388,11 @@ impl ExtendedLu {
             }
             let moved = self.equilibrated_size(side, |factors, index| factors.correction[index].hi);
             self.find_residual::<FMA>((values, values_lo), rhs, scale, side);
+            if self.resolve_small_currents && self.settled_rows(rhs, scale, side, steady) && steady
+            {
+                self.publish(scale, solution);
+                return Ok(());
+            }
             // The pivots of exact sums have been held against their rounding,
             // so a pass that gains nothing more has reached it.
             if exact && moved > 0.5 * moved_before && self.residual_is_rounding(rhs, scale, side) {
@@ -429,6 +439,31 @@ impl ExtendedLu {
                 *count += 1.0;
             }
         }
+    }
+
+    // A small correction beside the largest unknown need not be small
+    // in its own KCL row. Require local accuracy before publishing. During
+    // refinement, feeding the roundoff of an already resolved row through
+    // a very weak return can swamp every current still to be determined.
+    fn settled_rows(&mut self, rhs: &[Value], scale: Value, side: Side, steady: bool) -> bool {
+        self.size_equations(side);
+        let tolerance = if steady {
+            8. * Value::EPSILON
+        } else {
+            Value::EPSILON * Value::EPSILON
+        };
+        let mut settled = true;
+        for ((residual, rhs), LongSum([size, ..])) in
+            self.residual.iter_mut().zip(rhs).zip(&self.sums)
+        {
+            let gross = size + (rhs * scale).abs();
+            if gross.is_finite() && residual.hi.abs() <= tolerance * gross {
+                *residual = Wide::ZERO;
+            } else {
+                settled = false;
+            }
+        }
+        settled
     }
 
     /// Whether the residual at hand is no more than a change of the sums

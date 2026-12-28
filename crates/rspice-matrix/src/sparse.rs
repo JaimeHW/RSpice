@@ -7402,6 +7402,167 @@ impl RealEquivalentFactors {
     }
 }
 
+/// Recover a differential signal on a pair of nearly floating terminals.
+/// A parallel admittance can dwarf both returns. Even a certified solve
+/// then leaves the common voltage, and hence the return current, arbitrary.
+/// Change coordinates only where the two voltage columns nearly cancel,
+/// and check the result in the original equations before using it.
+#[cold]
+fn solve_in_differences(
+    (csc, layout, values): (&SymbolicSparseColMat<usize>, &ResidualLayout, &[Complex64]),
+    rhs: &[Complex64],
+    operation: ComplexSolveOp,
+    (real_lo, imag_lo): (&[Value], &[Value]),
+) -> Option<Vec<Complex64>> {
+    let n = rhs.len();
+    let entries = |j: usize| {
+        let offsets = match operation {
+            ComplexSolveOp::Normal => csc.col_ptr(),
+            ComplexSolveOp::Transpose => &layout.row_ptr,
+        };
+        (offsets[j]..offsets[j + 1]).map(move |k| match operation {
+            ComplexSolveOp::Normal => (csc.row_idx()[k], k),
+            ComplexSolveOp::Transpose => (layout.col_idx[k], layout.csc_idx[k]),
+        })
+    };
+    // Test the response to moving both terminals together. A large
+    // impedance on a branch diagonal makes its incidence weak too.
+    let weak_return = |a, b| {
+        let mut left = entries(a).peekable();
+        let mut right = entries(b).peekable();
+        while left.peek().is_some() || right.peek().is_some() {
+            let row = left
+                .peek()
+                .map_or(n, |x| x.0)
+                .min(right.peek().map_or(n, |x| x.0));
+            let at_row = |entry: &(usize, usize)| entry.0 == row;
+            let stamp = |(_, k)| values[k];
+            let x = left.next_if(at_row).map_or_else(Complex64::default, stamp);
+            let y = right.next_if(at_row).map_or_else(Complex64::default, stamp);
+            let sum = complex_abs1(x + y);
+            let threshold = 32. * Value::EPSILON.sqrt();
+            if sum > threshold * 1_f64.max(complex_abs1(x)).max(complex_abs1(y))
+                && !find_csc_offset(csc, row, row)
+                    .is_some_and(|k| sum < threshold * complex_abs1(values[k]))
+            {
+                return false;
+            }
+        }
+        true
+    };
+    // Each terminal participates at most once, even at a high fan-out
+    // node. Branch currents have two opposite off-diagonal incidences.
+    let mut pairs = Vec::new();
+    let mut used = vec![false; n];
+    for j in 0..n {
+        let mut off_diagonal =
+            entries(j).filter(|&(i, k)| i != j && values[k] != Complex64::default());
+        if let (Some((a, p)), Some((b, q)), None) = (
+            off_diagonal.next(),
+            off_diagonal.next(),
+            off_diagonal.next(),
+        ) && values[p].im == 0.
+            && values[p] == -values[q]
+            && !used[a]
+            && !used[b]
+        {
+            used[a] = true;
+            used[b] = true;
+            if weak_return(a, b) {
+                pairs.push(if values[p].re > 0. { (a, b) } else { (b, a) });
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return None;
+    }
+    // Solve for (Va - Vb, Vb). If the source delivers a differential
+    // current, sum its two KCL rows to cancel the drive exactly as well.
+    let mut drive = rhs.to_vec();
+    let mut add_row = vec![None; n];
+    let mut add_column = vec![None; n];
+    for &(a, b) in &pairs {
+        add_column[b] = Some(a);
+        if rhs[a] != Complex64::default() && rhs[a] == -rhs[b] {
+            drive[b] = Complex64::default();
+            add_row[a] = Some(b);
+        }
+    }
+    let mut col_ptr = Vec::with_capacity(n + 1);
+    let mut rows = Vec::with_capacity(values.len());
+    let mut folded = Vec::with_capacity(values.len());
+    let mut terms = Vec::new();
+    col_ptr.push(0);
+    for (j, &extra) in add_column.iter().enumerate() {
+        terms.clear();
+        for (i, k) in entries(j).chain(extra.into_iter().flat_map(entries)) {
+            terms.push((i, k));
+            if let Some(b) = add_row[i] {
+                terms.push((b, k));
+            }
+        }
+        terms.sort_unstable_by_key(|&(i, _)| i);
+        for group in terms.chunk_by(|a, b| a.0 == b.0) {
+            // The return can live entirely in the stamp remainders.
+            let mut re = LongSum::default();
+            let mut im = LongSum::default();
+            for &(_, k) in group {
+                re.add(values[k].re);
+                im.add(values[k].im);
+                if let Some(&term) = real_lo.get(k) {
+                    re.add(term);
+                }
+                if let Some(&term) = imag_lo.get(k) {
+                    im.add(term);
+                }
+            }
+            let z = Complex64::new(
+                re.combined(LongSum::default()),
+                im.combined(LongSum::default()),
+            );
+            if !complex_is_finite(z) {
+                return None;
+            }
+            if z != Complex64::default() {
+                rows.push(group[0].0);
+                folded.push(z);
+            }
+        }
+        col_ptr.push(rows.len());
+    }
+    let pattern = SymbolicSparseColMat::new_checked(n, n, col_ptr, None, rows);
+    let mut candidate = vec![Complex64::default(); n];
+    let mut solver = ExtendedEquivalent::new(&pattern).ok()?;
+    solver.factors.resolve_small_currents = true;
+    solver
+        .solve(
+            &pattern,
+            &folded,
+            &drive,
+            &mut candidate,
+            ComplexSolveOp::Normal,
+        )
+        .ok()?;
+    for (a, b) in pairs {
+        let common = candidate[b];
+        candidate[a] += common;
+    }
+    let error = complex_componentwise_backward_error(
+        csc,
+        values,
+        &candidate,
+        rhs,
+        None,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        &mut Vec::new(),
+        operation,
+    )
+    .ok()?;
+    error.accepted().then_some(candidate)
+}
+
 /// Extended-precision LU on the real equivalent of a complex system.
 struct ExtendedEquivalent {
     factors: ExtendedLu,
@@ -7594,6 +7755,7 @@ impl ComplexLuWorkspace {
                 return false;
             }
             let mut weak = false;
+            let mut driven = None;
             let mut impedance = 0.0;
             for index in span {
                 let (i, value) = match operation {
@@ -7617,6 +7779,10 @@ impl ComplexLuWorkspace {
                 // Two KCL entries suffice when one balances the RHS
                 // and the other is a much weaker return path.
                 if self.row_nnz[i] >= 2 && rhs[i] != Complex64::default() {
+                    // A parallel shunt can take most of a floating
+                    // differential drive, hiding both weak returns.
+                    let excitation = rhs[i] * value.re;
+                    weak |= driven.replace(excitation) == Some(excitation);
                     weak |= complex_abs1(rhs[i] - x * value.re)
                         < 32.0 * Value::EPSILON.sqrt() * complex_abs1(rhs[i]);
                 }
@@ -7746,11 +7912,14 @@ impl ComplexLuWorkspace {
             {
                 solution.copy_from_slice(candidate);
                 if !changed {
-                    return;
+                    break;
                 }
             } else {
                 retry_candidate = true;
             }
+        }
+        if let Some(candidate) = solve_in_differences((csc, layout, values), rhs, operation, low) {
+            solution.copy_from_slice(&candidate);
         }
     }
 
@@ -9379,6 +9548,27 @@ impl ComplexMatrix {
         denominator_floor: Option<&[Value]>,
     ) -> Result<(), SolverError> {
         let first = self.solve_certified_into(rhs, solution, operation, denominator_floor);
+        // When the original pivots lose the small return altogether, the
+        // first solve can fail before weak-current refinement runs.
+        if matches!(
+            first,
+            Err(SolverError::InaccurateSolution(_)
+                | SolverError::Overflow
+                | SolverError::SingularMatrix)
+        ) && rhs.len() == self.nrows
+            && self.ncols == self.nrows
+            && denominator_floor.is_none()
+            && self.check_stamping_error().is_ok()
+            && let Some(candidate) = solve_in_differences(
+                (&self.csc, &self.residual_layout, &self.values),
+                rhs,
+                operation,
+                (&self.real_lo, &self.imag_lo),
+            )
+        {
+            *solution = candidate;
+            return Ok(());
+        }
         if !matches!(first, Err(SolverError::InaccurateSolution(_))) {
             return first;
         }
@@ -13876,6 +14066,74 @@ mod tests {
                 assert!(
                     relative_error <= 1.0e-10,
                     "complex solution[{index}] relative error {relative_error:.3e}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn floating_pair_currents_survive_a_parallel_shunt_in_both_solve_directions() {
+        for (h, r, shunt, z) in [
+            (1e18, 1e-3, 1e-9, Complex64::new(1., 0.)),
+            (1e20, 1., 1e-3, Complex64::new(1., 0.)),
+            (1e150, 1e3, 1e-3, Complex64::new(1., 0.)),
+            (1e200, 1., 1e-9, Complex64::new(0.25, -4.)),
+        ] {
+            let [a, b, c, d, input, output] = [3, 2, 0, 1, 4, 5];
+            let mut stamps = Vec::new();
+            for (p, n, branch, impedance) in [(a, b, input, r.into()), (c, d, output, z)] {
+                stamps.extend([
+                    (p, branch, 1.0.into()),
+                    (n, branch, (-1.).into()),
+                    (branch, p, 1.0.into()),
+                    (branch, n, (-1.).into()),
+                    (branch, branch, -impedance),
+                ]);
+            }
+            for (p, n, g) in [(a, c, 1. / h), (b, d, 1. / h), (a, b, shunt)] {
+                stamps.extend([
+                    (p, p, g.into()),
+                    (n, n, g.into()),
+                    (p, n, (-g).into()),
+                    (n, p, (-g).into()),
+                ]);
+            }
+            stamps.extend([(a, a, (1. / h).into()), (c, c, (1. / h).into())]);
+            let entries = stamps
+                .iter()
+                .map(|&(i, j, _)| (i, j, 0.))
+                .collect::<Vec<_>>();
+            let pattern = StaticMatrix::from_triplets(6, 6, &entries).unwrap();
+            let mut matrix = ComplexMatrix::from_real_structure(&pattern);
+            for (i, j, x) in stamps {
+                matrix.add(i, j, x);
+            }
+
+            // The four weak resistors present 5H/3 in series between
+            // the input parallel pair and the output impedance.
+            let parallel = r / (1. + r * shunt);
+            let transfer = parallel / (5. / 3. + (z + parallel) / h) / h;
+            let mut rhs = [Complex64::default(); 12];
+            let mut x = Vec::new();
+            for (column, sign) in rhs.chunks_exact_mut(6).zip([1., -1.]) {
+                column[a].re = sign;
+                column[b].re = -sign;
+            }
+            matrix.solve_many_into(&rhs, 2, &mut x).unwrap();
+            for (column, sign) in x.chunks_exact(6).zip([1., -1.]) {
+                assert!(
+                    ((column[output] * h) / (transfer * h) - sign).norm() < 1e-10,
+                    "H={h:e}: {column:?}"
+                );
+            }
+            rhs.fill(Complex64::default());
+            rhs[output] = z;
+            rhs[6 + output] = -z;
+            matrix.solve_many_transpose_into(&rhs, 2, &mut x).unwrap();
+            for (column, sign) in x.chunks_exact(6).zip([1., -1.]) {
+                assert!(
+                    ((column[input] * h * r) / (transfer * h * z) - sign).norm() < 1e-10,
+                    "H={h:e}: {column:?}"
                 );
             }
         }
