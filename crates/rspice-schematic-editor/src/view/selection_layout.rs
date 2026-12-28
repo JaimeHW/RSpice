@@ -15,6 +15,7 @@ use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SelectionLayoutCommand {
+    AlignMatchingPins,
     AlignLeft,
     AlignCenter,
     AlignRight,
@@ -28,6 +29,7 @@ pub enum SelectionLayoutCommand {
 impl SelectionLayoutCommand {
     pub const fn label(self) -> &'static str {
         match self {
+            Self::AlignMatchingPins => "Align matching pins",
             Self::AlignLeft => "Align left",
             Self::AlignCenter => "Align horizontal centers",
             Self::AlignRight => "Align right",
@@ -58,6 +60,9 @@ pub enum SelectionLayoutError {
     },
     StaleSelection,
     OffActiveSheet,
+    PinPair,
+    NoMatchingPins,
+    AttachedBus,
     CoordinateOverflow,
     /// The layout would join two nets or part one.
     NetsChanged(NetChange),
@@ -75,6 +80,9 @@ impl SelectionLayoutError {
             }
             Self::TooFewObjects { .. } => "Select at least two compatible objects to align",
             Self::StaleSelection => "The selection contains an object that no longer exists",
+            Self::PinPair => "Select two blocks without wires or annotations",
+            Self::NoMatchingPins => "No matching pin names on facing edges share a grid step",
+            Self::AttachedBus => "A bus would detach from or land on a pin",
             Self::OffActiveSheet => "Every selected object must belong to the active sheet",
             Self::CoordinateOverflow => "The requested layout would exceed schematic coordinates",
             Self::NetsChanged(_) => "The layout would change what is connected to what",
@@ -160,7 +168,12 @@ pub fn prepare(
     command: SelectionLayoutCommand,
 ) -> Result<SelectionLayoutRequest, SelectionLayoutError> {
     let targets = selection_layout_targets(view, command)?;
-    let moves = layout_deltas(&targets, command)?
+    let deltas = if command == SelectionLayoutCommand::AlignMatchingPins {
+        matching_pins(view, &targets)?
+    } else {
+        layout_deltas(&targets, command)?
+    };
+    let moves = deltas
         .into_iter()
         .map(|(object, delta)| SelectionLayoutMove { object, delta })
         .collect();
@@ -181,6 +194,11 @@ fn selection_layout_targets(
     }
 
     let selection = view.selection;
+    if command == SelectionLayoutCommand::AlignMatchingPins
+        && (selection.components.len() != 2 || selection.count() != 2)
+    {
+        return Err(SelectionLayoutError::PinPair);
+    }
     if has_incompatible_selection(selection) {
         return Err(SelectionLayoutError::IncompatibleSelection);
     }
@@ -260,6 +278,83 @@ fn selection_layout_targets(
     Ok(targets)
 }
 
+/// Hold the left (or upper) block still. Each facing, identically named
+/// pair votes for a displacement. Prefer the smallest move on a tie.
+fn matching_pins(
+    view: &SelectionLayoutView<'_>,
+    targets: &[LayoutTarget<SelectionLayoutObject>],
+) -> Result<Vec<(SelectionLayoutObject, Point)>, SelectionLayoutError> {
+    use rspice_design::symbol_generation::inward_step;
+    use std::collections::BTreeMap;
+    let [a, b] = targets else {
+        return Err(SelectionLayoutError::PinPair);
+    };
+    let horizontal = a.center_x().abs_diff(b.center_x()) >= a.center_y().abs_diff(b.center_y());
+    let order = |t: &LayoutTarget<SelectionLayoutObject>| {
+        if horizontal {
+            t.center_x()
+        } else {
+            t.center_y()
+        }
+    };
+    let (fixed, moving) = if order(a) < order(b) { (a, b) } else { (b, a) };
+    let row = |at: Point| if horizontal { at.y } else { at.x };
+    let part = |target: &LayoutTarget<SelectionLayoutObject>| {
+        view.design
+            .document
+            .components
+            .iter()
+            .find(|c| target.object == SelectionLayoutObject::Component(c.id))
+            .ok_or(SelectionLayoutError::StaleSelection)
+    };
+    let mut rows = BTreeMap::new();
+    let mut votes = BTreeMap::new();
+    for (target, dir) in [(fixed, -1), (moving, 1)] {
+        let component = part(target)?;
+        let symbol = view
+            .symbols
+            .resolved_symbol(component)
+            .ok_or(SelectionLayoutError::NoMatchingPins)?;
+        for pin in symbol.connectable_pins() {
+            let inward = component.transform_point(inward_step(pin.side));
+            if (if horizontal { inward.x } else { inward.y }) != dir {
+                continue;
+            }
+            let at = component.pos + component.transform_point(symbol.effective_pin_offset(pin));
+            if dir == -1 {
+                rows.insert(pin.name.as_str(), i64::from(row(at)));
+            } else if let Some(from) = rows.get(pin.name.as_str()) {
+                let delta = *from - i64::from(row(at));
+                if delta % moving.grid == 0 {
+                    *votes.entry(delta).or_insert(0usize) += 1;
+                }
+            }
+        }
+    }
+    let (shift, _) = votes
+        .into_iter()
+        .max_by_key(|(shift, n)| (*n, std::cmp::Reverse(shift.abs())))
+        .ok_or(SelectionLayoutError::NoMatchingPins)?;
+    let delta = if horizontal {
+        checked_delta(*moving, 0, shift)?
+    } else {
+        checked_delta(*moving, shift, 0)?
+    };
+    if shift != 0 && !view.design.document.buses.is_empty() {
+        let pins = view.symbols.terminal_points(part(moving)?);
+        for bus in &view.design.document.buses {
+            if require_active_sheet(&view.design, bus.id).is_ok()
+                && pins
+                    .iter()
+                    .any(|at| bus.contains_point(*at) != bus.contains_point(*at + delta))
+            {
+                return Err(SelectionLayoutError::AttachedBus);
+            }
+        }
+    }
+    Ok(vec![(moving.object, delta)])
+}
+
 /// Whether `targets` are enough for `command`: two to align, three to
 /// distribute.
 fn require_enough<K>(
@@ -309,6 +404,7 @@ pub fn layout_deltas<K: Copy + Ord>(
 ) -> Result<Vec<(K, Point)>, SelectionLayoutError> {
     require_enough(targets, command)?;
     match command {
+        SelectionLayoutCommand::AlignMatchingPins => Err(SelectionLayoutError::PinPair),
         SelectionLayoutCommand::DistributeHorizontal => distribute(targets, true),
         SelectionLayoutCommand::DistributeVertical => distribute(targets, false),
         _ => align(targets, command),
@@ -353,7 +449,8 @@ fn align<K: Copy>(
                 SelectionLayoutCommand::AlignTop => (0, min_y - i64::from(target.min.y)),
                 SelectionLayoutCommand::AlignMiddle => (0, center_y - target.center_y()),
                 SelectionLayoutCommand::AlignBottom => (0, max_y - i64::from(target.max.y)),
-                SelectionLayoutCommand::DistributeHorizontal
+                SelectionLayoutCommand::AlignMatchingPins
+                | SelectionLayoutCommand::DistributeHorizontal
                 | SelectionLayoutCommand::DistributeVertical => unreachable!(),
             };
             let grid = target.grid.max(1);

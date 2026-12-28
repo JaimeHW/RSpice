@@ -759,7 +759,7 @@ fn a_compiled_bus_and_its_placed_symbols_survive_reload_and_guard_port_removal()
     };
 
     let (mut user, top) = flow::new_project();
-    let mut place = |name: &str, source: &str, x| {
+    let mut place = |name: &str, source: &str, x, y| {
         let state = &mut user.app.state;
         open_new_veriloga_device_form_in(&state.model, &mut state.code.new_veriloga_device);
         let form = &mut state.code.new_veriloga_device;
@@ -780,7 +780,7 @@ fn a_compiled_bus_and_its_placed_symbols_survive_reload_and_guard_port_removal()
             .expect("compiled device is on the shelf");
         let id = model
             .schematic
-            .add_library_cell_component(Point::new(x, 200), candidate.binding);
+            .add_library_cell_component(Point::new(x, y), candidate.binding);
         (view, id)
     };
     let (source, driver) = place(
@@ -789,10 +789,16 @@ fn a_compiled_bus_and_its_placed_symbols_survive_reload_and_guard_port_removal()
         initial begin rx = 8'h5a; valid = 1; bad = 0; end
         endmodule\n",
         200,
+        200,
     );
     let (_, checker) = place("scoreboard", "module scoreboard(input [7:0] rx, input valid, input bad, output reg pass, output reg fail);
         always @(*) begin pass = valid && !bad && (rx == 8'h5a); fail = bad; end
-        endmodule\n", 480);
+        endmodule\n", 480, 260);
+    let selection = &mut user.app.state.model.schematic.session.editor.selection;
+    selection.select_component(driver);
+    selection.select_component(checker);
+    user.app
+        .execute_command_key(DesignCommand::AlignMatchingPins.key());
     let pins = |user: &User| [driver, checker].map(|id| drawn_pins(user, id));
     let before = pins(&user);
     let link = |name| before.each_ref().map(|pins| pin(pins, name).1);

@@ -517,6 +517,18 @@ impl CommandSet for DesignCommand {
             | Self::ArrangeNetLabels
             | Self::CleanUpSchematic
             | Self::SetStandardValueSeries(_) => None,
+            Self::AlignMatchingPins => {
+                if schematic {
+                    selection_layout_availability(
+                        reads.model,
+                        SelectionLayoutCommand::AlignMatchingPins,
+                    )
+                    .err()
+                    .map(|err| err.message())
+                } else {
+                    Some("open an editable schematic or testbench")
+                }
+            }
             Self::SnapToStandardValue => snap_block_reason(reads.model),
             Self::ResetLabelPosition => reset_block_reason(reads.model),
             Self::AlignSelectionLeft
@@ -1109,6 +1121,9 @@ impl CommandSet for DesignCommand {
                     &mut crate::schematic::view::canvas_parts_in(cx),
                     selection_transform(self),
                 );
+            }
+            Self::AlignMatchingPins => {
+                lay_out_selection(cx, SelectionLayoutCommand::AlignMatchingPins)
             }
             Self::ArrangeNetLabels => {
                 crate::workbench::app::dialogs::selection::commands::arrange_net_labels(

@@ -576,6 +576,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::SetStandardValueSeries(rspice_vocabulary::quantity::ESeries::E96).key(),
     DesignCommand::SetStandardValueSeries(rspice_vocabulary::quantity::ESeries::E192).key(),
     DesignCommand::JoinCollinearWires.key(),
+    DesignCommand::AlignMatchingPins.key(),
     DesignCommand::ArrangeNetLabels.key(),
     DesignCommand::AscendHierarchy.key(),
     DesignCommand::DescendHierarchy.key(),
