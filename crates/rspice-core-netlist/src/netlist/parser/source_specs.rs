@@ -1205,6 +1205,8 @@ fn parse_pulse_spec(
     line_num: usize,
     params: &SourceParseContext<'_>,
 ) -> Result<SourceSpec, ParseError> {
+    use crate::netlist::SourceSimulator::{Ltspice, Qspice};
+
     // Consume opening paren if present
     let has_paren = stream.consume(&TokenKind::LParen);
     // Xyce accepts a redundant grouping layer around the numeric argument
@@ -1230,21 +1232,44 @@ fn parse_pulse_spec(
     // Only a Xyce card can leave V2 out, and Xyce defaults it to 0 (Xyce
     // Reference Guide 7.10, Table 2-60).
     let (v1, v2) = (v1.unwrap_or(0.0), v2.unwrap_or(0.0));
-    let delay = source_value_or_default(stream, line_num, params, "PULSE", "TD", has_paren, 0.0)?;
+    let mut delay =
+        source_value_or_default(stream, line_num, params, "PULSE", "TD", has_paren, 0.0)?;
     // Keep omitted timing fields as NaN sentinels so the transient resolves
     // them against its own TSTEP and TSTOP (`SourceRules::default_for`).
     let rise = source_optional_value(stream, line_num, params, "PULSE", "TR", has_paren)?;
     let fall = source_optional_value(stream, line_num, params, "PULSE", "TF", has_paren)?;
     let width = source_optional_value(stream, line_num, params, "PULSE", "PW", has_paren)?;
     let width_defaults_to_zero = rise.is_some() && fall.is_some() && width.is_none();
-    let period = source_optional_value(stream, line_num, params, "PULSE", "PER", has_paren)?
+    let mut period = source_optional_value(stream, line_num, params, "PULSE", "PER", has_paren)?
         .unwrap_or(Value::NAN);
-    let pulse_count =
+    let mut pulse_count =
         source_value_or_default(stream, line_num, params, "PULSE", "NP", has_paren, 0.0)?;
 
     close_source_args(stream, line_num, "PULSE", has_paren)?;
     if nested_paren {
         close_source_args(stream, line_num, "PULSE", has_paren)?;
+    }
+
+    // Apply the card's own input profile before it leaves its source
+    // scope. Only fixed positive edges have a known duration at parse time.
+    if matches!(params.source_profile, Some(Ltspice | Qspice))
+        && let (Some(tr), Some(tf), Some(pw)) = (rise, fall, width)
+        && tr > 0.0
+        && tf > 0.0
+        && pw >= 0.0
+        && period > 0.0
+    {
+        let occupied = tr + pw + tf;
+        if occupied.is_finite() {
+            period = period.max(occupied);
+        }
+    }
+    if params.source_profile == Some(Ltspice) {
+        delay = delay.max(0.0);
+        // LTspice always emits its first pulse, even for 0 < NP < 1.
+        if pulse_count > 0.0 {
+            pulse_count = pulse_count.max(1.0);
+        }
     }
 
     Ok(SourceSpec::Pulse {

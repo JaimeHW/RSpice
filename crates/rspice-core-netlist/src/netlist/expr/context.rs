@@ -432,6 +432,9 @@ pub struct ParamContext {
     exp_train_dialect: crate::netlist::ExpTrainDialect,
     /// Defaults for independent sources when parsed or instantiated in this scope.
     pub(crate) source_rules: crate::netlist::SourceRules,
+    /// An explicit input profile also reads authored source arguments.
+    /// A legacy `rspice_source` marker alone only supplies defaults here.
+    pub(crate) source_profile: Option<crate::netlist::SourceSimulator>,
     /// Whether a `PWL` time's plus sign is only a sign in this deck, as in
     /// ngspice and Xyce, rather than a step from the point before it.
     signed_pwl_times: bool,

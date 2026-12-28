@@ -29,6 +29,7 @@ pub(crate) struct ExpressionReading {
     signed_pwl_times: bool,
     exp_train_dialect: super::ExpTrainDialect,
     pub(crate) source_rules: super::SourceRules,
+    source_profile: Option<super::SourceSimulator>,
     probes: FunctionProbeOperands,
     statistics: StatisticalParamMode,
 }
@@ -43,6 +44,7 @@ impl ExpressionReading {
             signed_pwl_times: params.signed_pwl_times(),
             exp_train_dialect: params.exp_train_dialect(),
             source_rules: params.source_rules,
+            source_profile: params.source_profile,
             probes: params.function_probe_operands(),
             statistics: params.statistical_mode(),
         }
@@ -69,6 +71,7 @@ impl ExpressionReading {
         params.set_signed_pwl_times(self.signed_pwl_times);
         params.set_exp_train_dialect(self.exp_train_dialect);
         params.source_rules = self.source_rules;
+        params.source_profile = self.source_profile;
         params.set_function_probe_operands(self.probes);
         params.set_statistical_mode(self.statistics);
     }

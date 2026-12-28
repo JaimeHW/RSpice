@@ -471,7 +471,7 @@ pub(super) fn resolve(
 /// precedence. An explicit statistical policy also outranks the Xyce default.
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct Defaults {
-    pub(super) qspice_profile: bool,
+    pub(super) profile: SpiceInputProfile,
     pub(super) repeat: crate::netlist::ExpTrainDialect,
     pub(super) source: Option<crate::netlist::SourceSimulator>,
     pub(super) statistical_mode: StatisticalParamMode,
@@ -509,8 +509,12 @@ impl Reading {
             params.source_rules = crate::netlist::SourceRules::new(dialect, defaults.source);
             // A legacy QSPICE source marker alone selects omitted defaults.
             // Leave the surrounding dialect's expression grammar intact.
-            params.qspice_operators = defaults.qspice_profile
-                && defaults.source == Some(crate::netlist::SourceSimulator::Qspice);
+            params.source_profile = defaults
+                .profile
+                .source()
+                .filter(|s| Some(*s) == defaults.source);
+            params.qspice_operators =
+                params.source_profile == Some(crate::netlist::SourceSimulator::Qspice);
             params.set_ltspice_operators(
                 defaults.source == Some(crate::netlist::SourceSimulator::Ltspice),
             );
@@ -541,7 +545,7 @@ impl Scope {
         };
         let defaults = state.dialect_defaults;
         if let Some(profile) = declaration.profile {
-            state.dialect_defaults.qspice_profile = profile == SpiceInputProfile::Qspice;
+            state.dialect_defaults.profile = profile;
             state.dialect_defaults.source = profile.source();
             state.dialect_defaults.repeat = profile.repeat();
         }
@@ -847,6 +851,76 @@ mod tests {
             assert_eq!(declarations[0].profile, SpiceInputProfile::Ngspice);
             assert_eq!(declarations[0].origin.line, 3);
             assert!(declarations[0].root);
+        }
+    }
+
+    #[test]
+    fn pulse_timing_uses_the_selected_profile_including_deferred_sources() {
+        let timing = |netlist: &Netlist| {
+            let mut pulses = crate::netlist::flatten_netlist(netlist)
+                .unwrap()
+                .iter()
+                .filter_map(|e| match &e.kind {
+                    ElementKind::VoltageSource(SourceSpec::Pulse {
+                        delay,
+                        period,
+                        pulse_count,
+                        ..
+                    })
+                    | ElementKind::CurrentSource(SourceSpec::Pulse {
+                        delay,
+                        period,
+                        pulse_count,
+                        ..
+                    }) => Some([*delay, *period, *pulse_count]),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            pulses.sort_by(|a, b| a[1].total_cmp(&b[1]));
+            pulses
+        };
+        let deck = "profiles\n.inc local.inc\n.param later=15\nX1 c 0 cell span=17\n\
+                    Vroot x 0 pulse(0 1 -3 1 1 17 10 .5)\n.end\n";
+        for (profile, delay, count) in [("ltspice", 0., 1.), ("qspice", -3., 0.5)] {
+            let library = format!(
+                ".options rspice_dialect={profile}\nV1 a 0 pulse(0 1 -3 1 1 {{later}} 10 .5)\n\
+                 .subckt cell p n params: span=12\nI2 p n pulse(0 1 -3 1 1 {{span}} 10 .5)\n.ends\n"
+            );
+            let netlist = with_sources(deck, None, &[("local.inc", &library)]);
+            assert_eq!(
+                timing(&netlist),
+                [[-3., 10., 0.5], [delay, 17., count], [delay, 19., count]]
+            );
+            let replay = netlist
+                .replay_root_source_with_parameter_overrides_and_abort(
+                    deck,
+                    NetlistParseOptions::default(),
+                    &[ParameterOverride {
+                        name: "later".into(),
+                        value: 16.,
+                        global: false,
+                        direction: false,
+                        reach: false,
+                    }],
+                    &NoAbort,
+                )
+                .unwrap();
+            assert_eq!(timing(&replay)[1], [delay, 18., count]);
+
+            // A source marker alone must preserve explicit arguments.
+            let source = format!(
+                "card\nV1 a 0 pulse(0 1 -3 1 1 17 10 .5)\n.options rspice_source={profile}\n.end"
+            );
+            assert_eq!(timing(&Netlist::parse(&source).unwrap()), [[-3., 10., 0.5]]);
+            let selected = Netlist::parse_with_options(
+                &source.replace(&format!("rspice_source={profile}"), "rspice_dialect=rspice"),
+                NetlistParseOptions {
+                    spice_profile: SpiceInputProfile::named(profile),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(timing(&selected), [[delay, 19., count]]);
         }
     }
 
