@@ -372,10 +372,15 @@ impl Engine {
             .iter()
             .map(|&row| others.iter().map(|&column| jacobian[row][column]).collect())
             .collect::<Vec<Vec<Value>>>();
-        let solve = |rhs: &[Value]| {
-            self.pss_solve_coordinates(circuit, state, &others, &held, rhs, config, abort)
+        let kept = self.pss_kept_charge_equations(circuit, state, &others, &held, config, abort)?;
+        let solve = |rhs: &[Value], to_start: bool| match &kept {
+            Some(equations) => self.pss_solve_kept_charges(equations, rhs, to_start),
+            None => self.pss_solve_coordinates(circuit, state, &others, &held, rhs, config, abort),
         };
-        let step = solve(&others.iter().map(|&row| rhs[row]).collect::<Vec<_>>())?;
+        let step = solve(
+            &others.iter().map(|&row| rhs[row]).collect::<Vec<_>>(),
+            true,
+        )?;
         // How the rest of the state follows each phase that moves by one.
         let followed = phases
             .iter()
@@ -385,6 +390,7 @@ impl Engine {
                         .iter()
                         .map(|&row| jacobian[row][phase.coordinate])
                         .collect::<Vec<_>>(),
+                    false,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;

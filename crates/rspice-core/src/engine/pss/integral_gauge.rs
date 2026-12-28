@@ -125,6 +125,11 @@ impl Engine {
             return self.pss_solve_with_phases(circuit, state, jacobian, rhs, config, abort);
         }
         let coordinates = (0..state.dimension()).collect::<Vec<_>>();
+        if let Some(equations) =
+            self.pss_kept_charge_equations(circuit, state, &coordinates, jacobian, config, abort)?
+        {
+            return self.pss_solve_kept_charges(&equations, rhs, true);
+        }
         self.pss_solve_coordinates(circuit, state, &coordinates, jacobian, rhs, config, abort)
     }
 

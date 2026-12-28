@@ -1236,6 +1236,7 @@ mod tests {
             &*enriched.delay_corners
         );
         let solution = |time: Vec<Value>, values: Vec<Value>| PssGridSolution {
+            kept_charges: PssKeptCharges::default(),
             state: ShootingState::new(vec![], 1.0),
             iterations: 0,
             jacobian: None,

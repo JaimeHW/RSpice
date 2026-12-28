@@ -843,6 +843,8 @@ pub(in crate::engine) struct PssCircuit {
     /// `t = 0` falls back to it as its Newton guess when the guess its
     /// storage forest gives, every other node at zero, does not converge.
     pub(super) operating_point_seed: Option<Vec<Value>>,
+    /// The charges that nothing in the circuit settles.
+    pub(super) kept_charges: PssKeptCharges,
     current_balance: Vec<Value>,
     initial_flux_rates: Option<usize>,
     initial_charge_rates: Option<InitialChargeRates>,
@@ -1017,6 +1019,7 @@ impl PssCircuit {
             phases,
             solution_scratch,
             operating_point_seed: None,
+            kept_charges: PssKeptCharges::default(),
             current_balance,
             initial_flux_rates: None,
             initial_charge_rates: None,
@@ -2155,6 +2158,13 @@ impl PssCircuit {
                 .get(index)
                 .map_or(0., |r| (requested - r.start) + r.total)
         }
+    }
+
+    /// Take what `state` leaves open of the phases and charges that nothing
+    /// answers as their gaps on this grid, and whether it left any open.
+    pub(super) fn take_gaps(&mut self, state: &ShootingState, config: &PssConfig) -> bool {
+        let phases = self.phases.take_gaps(state, config);
+        self.kept_charges.take_gaps(state, config) || phases
     }
 
     pub(super) fn compute_period_residual(&self, state: &mut ShootingState) {

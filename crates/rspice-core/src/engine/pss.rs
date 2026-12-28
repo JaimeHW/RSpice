@@ -46,8 +46,10 @@ use crate::{Netlist, Value};
 mod integral_gauge;
 #[cfg(test)]
 mod integral_replay_tests;
+mod kept_charges;
 mod phases;
 mod state;
+use kept_charges::PssKeptCharges;
 use phases::PssPhases;
 pub(in crate::engine) use state::PssCircuit;
 #[cfg(feature = "veriloga-builtins-base")]
@@ -102,6 +104,7 @@ struct PssGridSolution {
     steps_to_rounding: bool,
     /// The turns of each `idtmod` phase on this grid.
     phases: PssPhases,
+    kept_charges: PssKeptCharges,
 }
 
 /// How a step's Newton system carries the generated Verilog-A rows.
@@ -2802,6 +2805,11 @@ impl Engine {
         // even when OP-only IC clamps would duplicate ideal source equations.
         self.pss_initialize_reactive_state(&mut circuit, &initial_solution)?;
         circuit.initialize_prescribed_currents()?;
+        circuit.kept_charges = PssKeptCharges::starting_from(match dc_seed {
+            Some(_) => Some(circuit.extract_state()),
+            None if config.is_autonomous() => None,
+            None => self.pss_transient_start(netlist, &circuit, abort)?,
+        });
 
         // ==================================================================
         // Phase 1: Stabilization (tstab)
@@ -3013,6 +3021,12 @@ impl Engine {
             {
                 return Err(refusal);
             }
+            if let Some(refusal) =
+                fine.kept_charges
+                    .refusal(&coarse.kept_charges, &fine.state, &config)
+            {
+                return Err(refusal);
+            }
             let error = self.pss_grid_refinement_error(&circuit, &coarse, &fine, samples, abort)?;
             if config.verbose {
                 log::debug!(
@@ -3024,6 +3038,7 @@ impl Engine {
                 circuit.integration_mesh = coarse_mesh;
                 circuit.delay_basis = coarse_delay_basis;
                 circuit.phases = coarse.phases.clone();
+                circuit.kept_charges = coarse.kept_charges.clone();
                 break;
             }
             let previous = std::mem::replace(&mut coarse, fine);
@@ -3217,6 +3232,7 @@ impl Engine {
             .with_damping(config.damping_factor);
 
         circuit.phases.clear_gaps();
+        circuit.kept_charges.clear_gaps();
         shooting_state.set_least_scales(circuit.phases.scales());
         let mut detected_period = shooting_state.period;
         let mut iteration = 0;
@@ -3270,6 +3286,10 @@ impl Engine {
 
             shooting_state.x_t = x_t;
             circuit.compute_period_residual(&mut shooting_state);
+            let integrals = circuit.physical_state_dimension();
+            let integrals = &shooting_state.x0
+                [integrals..integrals + circuit.behavioral_sources.integral_count()];
+            circuit.kept_charges.observe(&waveform, integrals);
             if let Some(previous) = newton_residual.take()
                 && !affine
                 && !circuit.steps_to_rounding
@@ -3369,6 +3389,7 @@ impl Engine {
                     jacobian,
                     steps_to_rounding: circuit.steps_to_rounding,
                     phases: circuit.phases.clone(),
+                    kept_charges: circuit.kept_charges.clone(),
                 });
             }
             if iteration >= config.max_iterations {
@@ -3416,7 +3437,7 @@ impl Engine {
                         PssChord::FixedPoint => shooting_state.residual.clone(),
                     };
                     if solver.check_state_correction(&shooting_state, &delta)
-                        && circuit.phases.take_gaps(&shooting_state, config)
+                        && circuit.take_gaps(&shooting_state, config)
                     {
                         iteration += 1;
                         continue;
@@ -3480,10 +3501,12 @@ impl Engine {
             } else {
                 // An affine map's Jacobian is exact at every state, so a
                 // direct step with it needs no matrix-free refinement. That
-                // refinement cannot hold a phase that nothing answers.
+                // refinement cannot hold a phase or a charge that nothing
+                // answers.
                 let krylov_step = if !affine
                     && !exact
                     && circuit.phases.is_empty()
+                    && circuit.kept_charges.is_empty()
                     && shooting_state.dimension() >= PSS_KRYLOV_STATE_THRESHOLD
                 {
                     if let Some(jacobian) = preconditioner_jacobian.as_deref() {
@@ -3544,7 +3567,7 @@ impl Engine {
                     delta
                 };
                 if solver.check_state_correction(&shooting_state, &delta)
-                    && circuit.phases.take_gaps(&shooting_state, config)
+                    && circuit.take_gaps(&shooting_state, config)
                 {
                     iteration += 1;
                     continue;
@@ -4125,6 +4148,7 @@ impl Engine {
 
         let mut final_state = self.pss_extract_reactive_state(circuit);
         circuit.phases.close(&mut final_state);
+        circuit.kept_charges.close(&mut final_state);
         Ok((final_state, waveform))
     }
 
