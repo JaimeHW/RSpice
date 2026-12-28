@@ -312,6 +312,7 @@ fn physical_source_sides_preserve_zero_tau_exponential_limits() {
         tau1: 0.0,
         td2: 2.0,
         tau2: 0.0,
+        timing_rule: Default::default(),
     };
     let pair = sources(spec, SpiceDialect::Xyce);
     check(&pair, 1.0, [2.0, 5.0]);
@@ -325,6 +326,7 @@ fn physical_source_sides_preserve_zero_tau_exponential_limits() {
             tau1: 1.0,
             td2: 2.0,
             tau2: 1.0,
+            timing_rule: Default::default(),
         },
         SpiceDialect::Xyce,
     );

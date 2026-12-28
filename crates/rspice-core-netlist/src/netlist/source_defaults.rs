@@ -380,6 +380,7 @@ pub(super) fn bind_local_defaults(
             tau1,
             td2,
             tau2,
+            timing_rule: super::ExpTimingRule::Dialect,
             ..
         } => {
             // Omitting TD1 always means zero.
@@ -859,6 +860,7 @@ mod tests {
             tau1: 1e-6,
             td2: Value::NAN,
             tau2: Value::NAN,
+            timing_rule: Default::default(),
         };
         assert_eq!(
             omitted_field_note(

@@ -84,7 +84,7 @@ impl XyceTestRunner {
             && exponential.name.eq_ignore_ascii_case("VEXP")
             && Self::nodes_match(&exponential.nodes, &["1", "A"])
             && matches!(&exponential.kind, ElementKind::VoltageSource(
-                rspice_core::netlist::SourceSpec::Exp { v1, v2, td1, tau1, td2, tau2 }
+                rspice_core::netlist::SourceSpec::Exp { v1, v2, td1, tau1, td2, tau2, timing_rule: rspice_core::netlist::ExpTimingRule::Dialect }
             ) if v1.to_bits() == 0.0f64.to_bits()
                 && v2.to_bits() == 5.0f64.to_bits()
                 && td1.to_bits() == 0.0f64.to_bits()

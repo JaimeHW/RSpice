@@ -264,15 +264,8 @@ impl VoltageSources {
                 Self::resolve_sin_frequency(*frequency, contexts[0])
                     != Self::resolve_sin_frequency(*frequency, contexts[1])
             }
-            SourceSpec::Exp {
-                td1,
-                tau1,
-                td2,
-                tau2,
-                ..
-            } => {
-                let resolved = contexts
-                    .map(|context| Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context));
+            SourceSpec::Exp { .. } => {
+                let resolved = contexts.map(|context| Self::resolve_exp_timing(spec, context));
                 resolved[0] != resolved[1]
             }
             SourceSpec::ExpTrain(_) | SourceSpec::Prbs(_) | SourceSpec::MultiTone(_) => false,
@@ -850,14 +843,17 @@ impl VoltageSources {
             SourceSpec::Exp {
                 v1,
                 v2,
-                td1,
-                tau1,
-                td2,
-                tau2,
+                timing_rule,
+                ..
             } => {
-                let (td1, tau1, td2, tau2) =
-                    Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
-                Self::exp_limit::<DERIVATIVE>([*v1, *v2], [td1, tau1, td2, tau2], time, side)
+                let (td1, tau1, td2, tau2) = Self::resolve_exp_timing(spec, context);
+                Self::exp_limit::<DERIVATIVE>(
+                    [*v1, *v2],
+                    [td1, tau1, td2, tau2],
+                    *timing_rule,
+                    time,
+                    side,
+                )
             }
             SourceSpec::ExpTrain(train) => {
                 let (value, slope) = train.value_and_slope(time, side == SourceTimeSide::LeftLimit);

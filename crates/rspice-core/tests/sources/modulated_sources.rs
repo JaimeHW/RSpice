@@ -87,6 +87,7 @@ r1 1 0 1k
         tau1,
         td2,
         tau2,
+        timing_rule: rspice_core::netlist::ExpTimingRule::Dialect,
     })) = netlist
         .elements
         .iter()

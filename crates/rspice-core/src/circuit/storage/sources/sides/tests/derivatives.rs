@@ -195,6 +195,39 @@ fn physical_source_slopes_use_scaled_differences_and_exact_large_clocks() {
 }
 
 #[test]
+fn profiled_exp_limits_resolve_early_and_relative_falls() {
+    use crate::netlist::ExpTimingRule::{Ltspice, Qspice};
+    let make = |timing_rule, td1, td2, tau2| {
+        sources(
+            SourceSpec::Exp {
+                v1: 0.0,
+                v2: 1.0,
+                td1,
+                tau1: 1.0,
+                td2,
+                tau2,
+                timing_rule,
+            },
+            SpiceDialect::Ngspice,
+        )
+    };
+    let lt = make(Ltspice, 10.0, 2.0, 1.0);
+    check_slopes(&lt, 2.0, [0.0, -1.0]);
+    let residual = (-8.0_f64).exp();
+    check_slopes(&lt, 10.0, [-residual, 1.0 - residual]);
+    let omitted = make(Ltspice, 10.0, 2.0, Value::NAN);
+    check_slopes(&omitted, 2.0, [0.0, -1.0]);
+    check_slopes(&omitted, 10.0, [-residual; 2]);
+    let q = make(Qspice, -2.0, 2.0, 1.0);
+    let rise = (-2.0_f64).exp();
+    check_slopes(&q, 0.0, [rise, rise - 1.0]);
+    for delay in [Value::NAN, 2.0] {
+        let q = make(Qspice, 1.0, delay, Value::NAN);
+        check_slopes(&q, 3.0, [rise; 2]);
+    }
+}
+
+#[test]
 fn exp_values_and_slopes_preserve_small_starts_and_close_tails() {
     let scale = 1e18;
     let residue = scale * ((-39.0_f64).exp() - (-40.0_f64).exp());
@@ -218,6 +251,7 @@ fn exp_values_and_slopes_preserve_small_starts_and_close_tails() {
                     tau1: 1.0,
                     td2,
                     tau2: 1.0,
+                    timing_rule: Default::default(),
                 },
                 dialect,
             );
@@ -247,6 +281,7 @@ fn physical_source_slopes_separate_exp_impulses_from_regular_tails() {
             tau1: 0.25,
             td2: 2.0,
             tau2: 0.5,
+            timing_rule: Default::default(),
         },
         SpiceDialect::Xyce,
     );
@@ -261,6 +296,7 @@ fn physical_source_slopes_separate_exp_impulses_from_regular_tails() {
             tau1: 0.0,
             td2: 2.0,
             tau2: 0.5,
+            timing_rule: Default::default(),
         },
         SpiceDialect::Xyce,
     );
@@ -275,6 +311,7 @@ fn physical_source_slopes_separate_exp_impulses_from_regular_tails() {
             tau1: tiny,
             td2: 2.0,
             tau2: 1.0,
+            timing_rule: Default::default(),
         },
         SpiceDialect::Xyce,
     );

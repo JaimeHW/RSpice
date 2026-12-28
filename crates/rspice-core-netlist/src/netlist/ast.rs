@@ -2748,6 +2748,36 @@ pub enum PulseTimingRule {
     Qspice,
 }
 
+/// Timing policy for a six-field EXP card, including cards from libraries
+/// whose input profile differs from the surrounding analysis.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ExpTimingRule {
+    /// Use the analysis dialect and its source defaults.
+    #[default]
+    Dialect,
+    /// QSPICE measures the second delay from the first onset.
+    Qspice,
+    /// LTspice can start a positive absolute fall before the rise.
+    Ltspice,
+}
+
+impl ExpTimingRule {
+    /// First active clock after resolving the card's two delays.
+    pub fn first_edge(self, rise: Value, fall: Value) -> Value {
+        if self == Self::Ltspice && fall > 0.0 {
+            rise.min(fall)
+        } else {
+            rise
+        }
+    }
+
+    /// Keep the legacy authored TD2 clock under the analysis dialect.
+    /// Explicit profiles schedule only an active fall.
+    pub fn schedules_fall(self, rise: Value, fall: Value) -> bool {
+        fall.is_finite() && (self == Self::Dialect || fall >= self.first_edge(rise, fall))
+    }
+}
+
 /// Source specification (DC, AC, or transient waveforms)
 #[derive(Debug, Clone)]
 pub enum SourceSpec {
@@ -2919,6 +2949,7 @@ pub enum SourceSpec {
         tau1: Value,
         td2: Value,
         tau2: Value,
+        timing_rule: ExpTimingRule,
     },
 
     /// `EXP` with a seventh value, which repeats it.

@@ -402,6 +402,63 @@ fn repeated_file_events_skip_inactive_cycles_before_zero() {
 }
 
 #[test]
+fn exp_profiles_keep_their_onsets_across_libraries_and_restart() {
+    use rspice_core::netlist::NetlistParseOptions;
+
+    let deck = "mixed EXP profiles\n.options rspice_source=qspice\n.inc q.inc\n.inc lt.inc\n\
+        Vroot root 0 EXP(0 1 10n 1n 20n 1n)\nR0 root 0 1k\n\
+        X1 q 0 driver width=20n\nR1 q 0 1k\nR2 lt 0 1k\n.param onset=10n\n.tran 0 35n\n.end";
+    let q = ".options rspice_dialect=qspice\n\
+        .subckt driver p n params: width=5n\n\
+        I1 n p DC 0 AC 2 EXP(0 1m {onset} 1n {width} 1n)\n.ends\n";
+    let lt = ".options rspice_dialect=ltspice\nVlt lt 0 EXP(0 1 {onset} 1n 2n 1n)\n";
+    let dir = std::env::temp_dir().join("rspice-mixed-exp-profiles");
+    let netlist = Netlist::parse_with_editor_sources_and_abort(
+        deck,
+        &dir.join("root.cir"),
+        &[],
+        &dir,
+        &[
+            (dir.join("q.inc"), q.into()),
+            (dir.join("lt.inc"), lt.into()),
+        ],
+        NetlistParseOptions::default(),
+        &NoAbort,
+    )
+    .unwrap();
+    let engine = Engine::default();
+    let events = engine
+        .transient_source_event_times_with_abort(&netlist, 35e-9, 0.5e-9, &[], &NoAbort)
+        .unwrap();
+    assert_eq!(events.len(), 4, "{events:?}");
+    for clock in [2e-9, 10e-9, 20e-9, 30e-9] {
+        assert!(contains_time(&events, clock), "{events:?}");
+    }
+    let (first, end) = engine
+        .run_tran_checkpointed_with_abort(&netlist, 14e-9, 0.5e-9, &NoAbort)
+        .unwrap();
+    let (tail, _) = engine
+        .run_tran_resume_with_abort(
+            &netlist,
+            &end.into_checkpoint().unwrap(),
+            35e-9,
+            1e-9,
+            &NoAbort,
+        )
+        .unwrap();
+    for run in [first, tail] {
+        for (node, fall) in [("root", 20e-9), ("q", 30e-9), ("lt", 2e-9)] {
+            let values = run.try_voltage_waveform_named(node).unwrap();
+            for (&t, &v) in run.time.iter().zip(values) {
+                let rise = (-(t - 10e-9).max(0.0) / 1e-9).exp();
+                let decay = (-(t - fall).max(0.0) / 1e-9).exp();
+                assert!((v - (decay - rise)).abs() < 1e-8, "{node} {t:e}: {v}");
+            }
+        }
+    }
+}
+
+#[test]
 fn exp_train_schedules_budget_only_active_cycles() {
     let width = 2.0_f64.powi(-39);
     let tau = width / 4.;

@@ -965,13 +965,7 @@ impl Engine {
                 }
                 return Self::check_source_breakpoint_collection(breakpoints, abort, max_points);
             }
-            SourceSpec::Exp {
-                td1,
-                tau1,
-                td2,
-                tau2,
-                ..
-            } => {
+            SourceSpec::Exp { timing_rule, .. } => {
                 // Xyce 7.10 ExpData inherits SourceData's no-op breakpoint
                 // implementation.  Preserve ngspice/native edge scheduling,
                 // but do not introduce timestep boundaries that Xyce itself
@@ -982,16 +976,16 @@ impl Engine {
                 // The edges the waveform runtime resolves: a fall that never
                 // comes is an infinite TD2, which schedules nothing.
                 let (td1, _, td2, _) =
-                    crate::circuit::VoltageSources::resolve_exp_timing_with_defaults(
-                        *td1,
-                        *tau1,
-                        *td2,
-                        *tau2,
+                    crate::circuit::VoltageSources::resolve_source_exp_timing_with_defaults(
+                        spec,
                         defaults.tstep.max(1e-18),
                         rules,
-                    );
+                    )
+                    .expect("EXP source");
                 Self::add_source_clock_if_in_range(breakpoints, td1, tstop);
-                Self::add_source_clock_if_in_range(breakpoints, td2, tstop);
+                if timing_rule.schedules_fall(td1, td2) {
+                    Self::add_source_clock_if_in_range(breakpoints, td2, tstop);
+                }
                 if exact {
                     return Self::check_source_breakpoint_collection(
                         breakpoints,
@@ -2161,6 +2155,7 @@ mod tests {
             tau1: 1.,
             td2: 5.,
             tau2: 1.,
+            timing_rule: Default::default(),
         };
         assert_eq!(schedule(spec.clone(), TimestepPolicy::Native), [2., 5.]);
         assert!(schedule(spec, TimestepPolicy::Xyce).is_empty());
@@ -2377,6 +2372,7 @@ mod tests {
             tau1: 10.0e-3,
             td2: 200.0e-3,
             tau2: 10.0e-3,
+            timing_rule: Default::default(),
         };
 
         let mut xyce_breakpoints = BreakpointManager::new();

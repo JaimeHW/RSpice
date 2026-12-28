@@ -276,16 +276,19 @@ impl VoltageSources {
             SourceSpec::Exp {
                 v1,
                 v2,
-                td1,
-                tau1,
-                td2,
-                tau2,
+                timing_rule,
+                ..
             } => {
                 if v1 == v2 {
                     return SteadyDrive::Constant;
                 }
-                let (_, _, td2, _) = Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
-                SteadyDrive::Decays { from: td2 }
+                let (td1, _, td2, _) = Self::resolve_exp_timing(spec, context);
+                let from = if *timing_rule == crate::netlist::ExpTimingRule::Dialect {
+                    td2
+                } else {
+                    td1.max(td2)
+                };
+                SteadyDrive::Decays { from }
             }
             SourceSpec::ExpTrain(train) => {
                 if train.v1 == train.v2 {
@@ -597,13 +600,16 @@ impl VoltageSources {
             SourceSpec::Exp {
                 v1,
                 v2,
-                td1,
-                tau1,
-                td2,
-                tau2,
+                timing_rule,
+                ..
             } => {
-                let (td1, _, td2, _) = Self::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
-                v1 == v2 || (td1 > period && td2 > period)
+                let (td1, _, td2, _) = Self::resolve_exp_timing(spec, context);
+                let first = if *timing_rule == crate::netlist::ExpTimingRule::Dialect {
+                    td1.min(td2)
+                } else {
+                    timing_rule.first_edge(td1, td2)
+                };
+                v1 == v2 || first > period
             }
             SourceSpec::ExpTrain(train) => train.v1 == train.v2 || train.first_edge() > period,
             SourceSpec::Prbs(prbs) => prbs.first_ramp().is_none_or(|first| first > period),

@@ -173,6 +173,7 @@ fn waveform_coefficients(spec: &SourceSpec) -> Option<Vec<Value>> {
             tau1,
             td2,
             tau2,
+            ..
         } => (vec![*v1, *v2, *td1, *tau1, *td2, *tau2], &[NAN; 6]),
         SourceSpec::Pwl { points, .. } => (
             points

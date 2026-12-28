@@ -2336,20 +2336,55 @@ impl VoltageSources {
     /// Resolve EXP timing defaults under `context`'s rules.
     #[inline]
     fn resolve_exp_timing(
-        td1: Value,
-        tau1: Value,
-        td2: Value,
-        tau2: Value,
+        spec: &crate::netlist::SourceSpec,
         context: Option<TransientSourceContext>,
     ) -> (Value, Value, Value, Value) {
-        Self::resolve_exp_timing_with_defaults(
+        Self::resolve_source_exp_timing_with_defaults(
+            spec,
+            Self::pulse_step_default(context),
+            Self::source_rules(context),
+        )
+        .expect("EXP source")
+    }
+
+    /// Resolve the two absolute onset clocks and time constants of a
+    /// six-field EXP, retaining its own input profile across library scopes.
+    #[inline]
+    pub fn resolve_source_exp_timing_with_defaults(
+        spec: &crate::netlist::SourceSpec,
+        step: Value,
+        rules: impl Into<crate::netlist::SourceRules>,
+    ) -> Option<(Value, Value, Value, Value)> {
+        use crate::netlist::{ExpTimingRule, SourceRules, SourceSimulator, SourceSpec};
+        let SourceSpec::Exp {
             td1,
             tau1,
             td2,
             tau2,
-            Self::pulse_step_default(context),
-            Self::source_rules(context),
-        )
+            timing_rule,
+            ..
+        } = spec
+        else {
+            return None;
+        };
+        let profile =
+            |source| SourceRules::new(crate::config::SpiceDialect::BestAvailable, Some(source));
+        let rules = match timing_rule {
+            ExpTimingRule::Dialect => rules.into(),
+            ExpTimingRule::Qspice => profile(SourceSimulator::Qspice),
+            ExpTimingRule::Ltspice => profile(SourceSimulator::Ltspice),
+        };
+        let (rise, mut rise_tau, mut fall, mut fall_tau) =
+            Self::resolve_exp_timing_with_defaults(*td1, *tau1, *td2, *tau2, step, rules);
+        if *timing_rule == ExpTimingRule::Qspice && fall.is_finite() {
+            // Add the authored relative delay only after resolving omissions.
+            // A resulting absolute zero is a real clock.
+            fall = rise + td2;
+        } else if timing_rule.first_edge(rise, fall) < rise && tau2.is_nan() {
+            // LTspice applies a lone TAU to the earlier onset.
+            std::mem::swap(&mut rise_tau, &mut fall_tau);
+        }
+        Some((rise, rise_tau, fall, fall_tau))
     }
 
     /// `EXP` timing with defaults substituted for omitted fields.
@@ -4500,6 +4535,7 @@ mod tests {
             tau1,
             td2,
             tau2,
+            timing_rule: Default::default(),
         }
     }
 
@@ -4614,6 +4650,7 @@ mod tests {
             tau1: 1.0e-9,
             td2: 1.0,
             tau2: 1.0,
+            timing_rule: Default::default(),
         };
         let value = source_at(&spec, 0.5e-9, xyce_transient_context(1.0e-9, 10.0e-9));
         assert_close(value, 1.0 - (-0.5f64).exp());

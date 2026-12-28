@@ -119,22 +119,15 @@ fn activation(spec: &SourceSpec, basis: SourceTimeBasis, rules: SourceRules) -> 
             delay.max(0.0)
         }
         SourceSpec::Pulse { delay, .. } => delay.max(0.0),
-        SourceSpec::Exp {
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
-        } => VoltageSources::resolve_exp_timing_with_defaults(
-            *td1,
-            *tau1,
-            *td2,
-            *tau2,
-            basis.tstep.max(1e-18),
-            rules,
-        )
-        .0
-        .max(0.0),
+        SourceSpec::Exp { timing_rule, .. } => {
+            let (rise, _, fall, _) = VoltageSources::resolve_source_exp_timing_with_defaults(
+                spec,
+                basis.tstep.max(1e-18),
+                rules,
+            )
+            .expect("EXP source");
+            timing_rule.first_edge(rise, fall).max(0.0)
+        }
         SourceSpec::ExpTrain(train) => train.first_edge().max(0.0),
         SourceSpec::Prbs(prbs) => prbs.timing().delay.max(0.0),
         _ => 0.0,
@@ -219,22 +212,19 @@ fn continuous(
             }
             true
         }
-        SourceSpec::Exp {
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
-        } => {
-            let (first, rise, second, fall) = VoltageSources::resolve_exp_timing_with_defaults(
-                *td1,
-                *tau1,
-                *td2,
-                *tau2,
-                basis.tstep.max(1e-18),
-                rules,
-            );
-            first <= second && rise.is_finite() && rise > 0.0 && fall.is_finite() && fall > 0.0
+        SourceSpec::Exp { timing_rule, .. } => {
+            let (first, rise, second, fall) =
+                VoltageSources::resolve_source_exp_timing_with_defaults(
+                    spec,
+                    basis.tstep.max(1e-18),
+                    rules,
+                )
+                .expect("EXP source");
+            timing_rule.first_edge(first, second) <= second
+                && rise.is_finite()
+                && rise > 0.0
+                && fall.is_finite()
+                && fall > 0.0
         }
         // File transformations, pattern/repeat seams and switched carriers
         // retain order zero until their own structural continuity is certified.

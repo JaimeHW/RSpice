@@ -2385,6 +2385,20 @@ fn parse_exp_spec(
 
     close_source_args(stream, line_num, "EXP", has_paren)?;
 
+    use crate::netlist::{ExpTimingRule, SourceSimulator};
+    let timing_rule = match params.source_profile {
+        Some(SourceSimulator::Qspice) => {
+            if td1.is_nan() || tau1.is_nan() {
+                return Err(ParseError::Syntax {
+                    line: line_num,
+                    message: "QSPICE EXP requires at least four values: V1 V2 TD1 TAU1".to_owned(),
+                });
+            }
+            ExpTimingRule::Qspice
+        }
+        Some(SourceSimulator::Ltspice) => ExpTimingRule::Ltspice,
+        _ => ExpTimingRule::Dialect,
+    };
     Ok(SourceSpec::Exp {
         v1,
         v2,
@@ -2392,6 +2406,7 @@ fn parse_exp_spec(
         tau1,
         td2,
         tau2,
+        timing_rule,
     })
 }
 
@@ -2690,6 +2705,19 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn qspice_exp_requires_the_first_delay_and_time_constant() {
+        let mut params = ParamContext::new();
+        for raw in ["EXP(0 1)", "EXP(0 1 2n)"] {
+            params.source_profile = None;
+            assert!(parse_source_spec_text(raw, 4, &params).is_ok());
+            params.source_profile = Some(crate::netlist::SourceSimulator::Qspice);
+            let error = parse_source_spec_text(raw, 4, &params).unwrap_err();
+            assert!(error.to_string().contains("V1 V2 TD1 TAU1"), "{error}");
+        }
+        assert!(parse_source_spec_text("EXP(0 1 2n 1n)", 4, &params).is_ok());
     }
 
     #[test]

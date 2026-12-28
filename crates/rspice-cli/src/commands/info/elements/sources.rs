@@ -204,6 +204,7 @@ pub(super) fn describe(source: &SourceSpec) -> Value {
             tau1,
             td2,
             tau2,
+            ..
         } => numeric_record!("exp", [v1, v2, td1, tau1, td2, tau2]),
         Sffm {
             offset,

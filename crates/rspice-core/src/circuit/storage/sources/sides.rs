@@ -369,6 +369,7 @@ impl VoltageSources {
     pub(super) fn exp_limit<const DERIVATIVE: bool>(
         levels: [Value; 2],
         timing: [Value; 4],
+        rule: crate::netlist::ExpTimingRule,
         time: Value,
         side: SourceTimeSide,
     ) -> Value {
@@ -381,22 +382,31 @@ impl VoltageSources {
         } else {
             side
         };
-        if before(time, td1, side) {
+        let first = rule.first_edge(td1, td2);
+        if before(time, first, side) {
             return if DERIVATIVE { 0.0 } else { low };
         }
-        let (weight, numerator, divisor) =
-            if before(time, td2, side) || (!DERIVATIVE && time == td2 && tau2 != 0.0) {
-                if tau1 == 0.0 {
-                    return if DERIVATIVE { 0.0 } else { high };
-                }
-                let exponent = -(time - td1) / tau1;
-                if !DERIVATIVE && exponent < -0.5 {
-                    return interpolate(high, low, exponent.exp());
-                }
-                (-exponent.exp_m1(), exponent.exp(), tau1)
+        let (weight, numerator, divisor) = if first < td1
+            && (before(time, td1, side) || (!DERIVATIVE && time == td1 && tau1 != 0.0))
+        {
+            if tau2 == 0.0 {
+                (-1.0, 0.0, 1.0)
             } else {
-                crate::netlist::ExpTrain::exp_tail([time - td1, tau1, time - td2, tau2], td2 - td1)
-            };
+                let exponent = -(time - td2) / tau2;
+                (exponent.exp_m1(), -exponent.exp(), tau2)
+            }
+        } else if before(time, td2, side) || (!DERIVATIVE && time == td2 && tau2 != 0.0) {
+            if tau1 == 0.0 {
+                return if DERIVATIVE { 0.0 } else { high };
+            }
+            let exponent = -(time - td1) / tau1;
+            if !DERIVATIVE && exponent < -0.5 {
+                return interpolate(high, low, exponent.exp());
+            }
+            (-exponent.exp_m1(), exponent.exp(), tau1)
+        } else {
+            crate::netlist::ExpTrain::exp_tail([time - td1, tau1, time - td2, tau2], td2 - td1)
+        };
         if DERIVATIVE {
             use rspice_veriloga_runtime::arithmetic::ScaledValue as S;
             let scale = S::new(numerator);

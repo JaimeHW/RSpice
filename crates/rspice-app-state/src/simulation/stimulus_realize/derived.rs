@@ -595,13 +595,10 @@ fn shape_window(shape: &SourceSpec, timing: PreviewTiming) -> Option<(f64, f64)>
 pub(super) fn onset(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
     let delay = match spec {
         SourceSpec::Pulse { .. } => pulse_timing(spec, timing).map_or(0.0, |timing| timing.0),
-        SourceSpec::Exp {
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
-        } => exp_timing(*td1, *tau1, *td2, *tau2, timing).0,
+        SourceSpec::Exp { timing_rule, .. } => {
+            let (rise, _, fall, _) = exp_timing(spec, timing);
+            timing_rule.first_edge(rise, fall)
+        }
         SourceSpec::ExpTrain(train) => train.td1,
         SourceSpec::Sin { delay, .. }
         | SourceSpec::Sffm { delay, .. }
@@ -674,14 +671,8 @@ fn fit_span(spec: &SourceSpec, timing: PreviewTiming) -> f64 {
         SourceSpec::Sin {
             frequency, delay, ..
         } => delay.max(0.0) + 3.0 / sin_frequency(*frequency, timing),
-        SourceSpec::Exp {
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
-        } => {
-            let (td1, tau1, td2, tau2) = exp_timing(*td1, *tau1, *td2, *tau2, timing);
+        SourceSpec::Exp { .. } => {
+            let (td1, tau1, td2, tau2) = exp_timing(spec, timing);
             let rise = td1 + 6.0 * tau1;
             // A fall that never comes (an infinite TD2) frames the rise alone.
             if td2.is_finite() {
@@ -822,22 +813,22 @@ fn guides(spec: &SourceSpec, timing: PreviewTiming) -> Vec<Guide> {
                 });
             }
         }
-        SourceSpec::Exp {
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
-        } => {
-            let (td1, _, td2, _) = exp_timing(*td1, *tau1, *td2, *tau2, timing);
+        SourceSpec::Exp { timing_rule, .. } => {
+            let (td1, _, td2, _) = exp_timing(spec, timing);
             guides.push(Guide {
                 time: td1,
                 label: "TD1",
             });
-            guides.push(Guide {
-                time: td2,
-                label: "TD2",
-            });
+            if timing_rule.schedules_fall(td1, td2) {
+                guides.push(Guide {
+                    time: td2,
+                    label: if *timing_rule == rspice_core::netlist::ExpTimingRule::Qspice {
+                        "TD1+TD2"
+                    } else {
+                        "TD2"
+                    },
+                });
+            }
         }
         SourceSpec::ExpTrain(train) => {
             guides.push(Guide {
@@ -971,16 +962,24 @@ pub(super) fn breakpoints_between(
                 }
             }
         }
-        SourceSpec::Exp {
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
-        } => {
-            let (td1, _, td2, _) = exp_timing(*td1, *tau1, *td2, *tau2, timing);
-            collector.corner(td1);
-            collector.corner(td2);
+        SourceSpec::Exp { timing_rule, .. } => {
+            let (td1, tau1, td2, tau2) = exp_timing(spec, timing);
+            let mut edge = |clock, tau| {
+                if tau == 0.0 && *timing_rule != rspice_core::netlist::ExpTimingRule::Dialect {
+                    collector.step(clock);
+                } else {
+                    collector.corner(clock);
+                }
+            };
+            if timing_rule.first_edge(td1, td2) < td1 {
+                edge(td2, tau2);
+                edge(td1, tau1);
+            } else {
+                edge(td1, tau1);
+                if timing_rule.schedules_fall(td1, td2) {
+                    edge(td2, tau2);
+                }
+            }
         }
         SourceSpec::ExpTrain(train) => {
             for time in train.edges_between(from, to) {
@@ -1347,19 +1346,16 @@ fn readouts_of(
             ));
         }
         SourceSpec::Exp {
-            v1,
-            td1,
-            tau1,
-            td2,
-            tau2,
-            ..
+            v1, timing_rule, ..
         } => {
-            let (td1, tau1, td2, tau2) = exp_timing(*td1, *tau1, *td2, *tau2, timing);
+            let (td1, tau1, td2, tau2) = exp_timing(shape, timing);
             rows.push(readout("τ rise", amount(tau1, "s")));
             rows.push(readout("τ fall", amount(tau2, "s")));
             // How far the level gets before the fall starts, as the engine
             // steps it: the asymptote only where the fall never comes.
-            let peak = if td2.is_finite() && td2 > td1 {
+            let peak = if timing_rule.first_edge(td1, td2) < td1 {
+                evaluate_at(shape, td1, timing)
+            } else if td2.is_finite() && td2 > td1 {
                 evaluate_at(shape, td2, timing)
             } else {
                 evaluate_at(shape, td1 + 10.0 * tau1, timing)
@@ -1527,21 +1523,9 @@ fn pulse_timing(spec: &SourceSpec, timing: PreviewTiming) -> Option<(f64, f64, f
 /// TAU2. Every one of the four has a substitution the card does not show, and
 /// the fit span, the guides, the readouts and the breakpoints all have to be
 /// looking at the same four numbers.
-fn exp_timing(
-    td1: f64,
-    tau1: f64,
-    td2: f64,
-    tau2: f64,
-    timing: PreviewTiming,
-) -> (f64, f64, f64, f64) {
-    VoltageSources::resolve_exp_timing_with_defaults(
-        td1,
-        tau1,
-        td2,
-        tau2,
-        timing.tstep,
-        timing.rules,
-    )
+fn exp_timing(spec: &SourceSpec, timing: PreviewTiming) -> (f64, f64, f64, f64) {
+    VoltageSources::resolve_source_exp_timing_with_defaults(spec, timing.tstep, timing.rules)
+        .expect("EXP source")
 }
 
 fn sin_frequency(frequency: f64, timing: PreviewTiming) -> f64 {
@@ -1836,6 +1820,37 @@ mod tests {
 
         assert_eq!(readout(&realization, "FC"), "1 kHz");
         assert_eq!(readout(&realization, "FM"), "1 kHz");
+    }
+
+    #[test]
+    fn exp_preview_uses_the_card_profile_for_the_first_edge_and_guides() {
+        use rspice_core::netlist::ExpTimingRule::{Ltspice, Qspice};
+        let source = |timing_rule| SourceSpec::Exp {
+            v1: 0.0,
+            v2: 1.0,
+            td1: 10.0,
+            tau1: 1.0,
+            td2: 2.0,
+            tau2: 1.0,
+            timing_rule,
+        };
+        let timing = timing(20.0);
+        let lt = source(Ltspice);
+        assert_eq!(onset(&lt, timing), 2.0);
+        assert_eq!(
+            breakpoints_between(&lt, timing, 0.0, 20.0, 2).times,
+            [2.0, 10.0]
+        );
+        let q = source(Qspice);
+        assert_eq!(
+            breakpoints_between(&q, timing, 0.0, 20.0, 2).times,
+            [10.0, 12.0]
+        );
+        assert!(
+            guides(&q, timing)
+                .iter()
+                .any(|guide| guide.time == 12.0 && guide.label == "TD1+TD2")
+        );
     }
 
     /// A zero time constant is TSTEP under the ngspice dialect and an ideal

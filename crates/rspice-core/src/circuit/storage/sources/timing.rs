@@ -198,16 +198,9 @@ impl SourceStepLimits {
                     self.envelope(source.delay, source.damping);
                 }
             }
-            SourceSpec::Exp {
-                v1,
-                v2,
-                td1,
-                tau1,
-                td2,
-                tau2,
-            } if v1 != v2 => {
+            SourceSpec::Exp { v1, v2, .. } if v1 != v2 => {
                 let (rise, rise_tau, fall, fall_tau) =
-                    VoltageSources::resolve_exp_timing(*td1, *tau1, *td2, *tau2, context);
+                    VoltageSources::resolve_exp_timing(spec, context);
                 if rise != fall || rise_tau != fall_tau {
                     self.decay(rise, rise_tau);
                     self.decay(fall, fall_tau);
@@ -510,6 +503,7 @@ mod tests {
             tau1: 0.0,
             td2: 10.0,
             tau2: 0.01,
+            timing_rule: Default::default(),
         };
         for dialect in [
             SpiceDialect::BestAvailable,
@@ -541,6 +535,7 @@ mod tests {
             tau1: 0.001,
             td2: 3.0,
             tau2: 1.0,
+            timing_rule: Default::default(),
         };
         limits.include(&spec, None);
         let mut t = 3.0;
