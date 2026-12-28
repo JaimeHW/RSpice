@@ -138,10 +138,14 @@ pub(in crate::engine::builder) fn resolve_jiles_atherton_model_params(
         explicit_turns = true;
     }
 
+    // The turns that give the unmagnetized core the inductance stated for
+    // small currents.
     if !explicit_turns && nominal_inductance.is_finite() && nominal_inductance > 0.0 {
-        let base = params.base_inductance();
-        if base.is_finite() && base > 0.0 {
-            let turns_scale = (nominal_inductance / base).sqrt();
+        let unmagnetized = crate::device::passive::JilesAthertonInductor::new(String::new(), 0, 0)
+            .with_params(params.clone())
+            .effective_inductance();
+        if unmagnetized.is_finite() && unmagnetized > 0.0 {
+            let turns_scale = (nominal_inductance / unmagnetized).sqrt();
             if turns_scale.is_finite() && turns_scale > 0.0 {
                 params.n_turns *= turns_scale;
             }
