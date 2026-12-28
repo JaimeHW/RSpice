@@ -904,7 +904,8 @@ impl DStateCacheKey {
 
 #[derive(Debug, Clone)]
 struct DStateTableResource {
-    state_file: String,
+    revision: Option<u64>,
+    limits: DigitalFileLimits,
     input_width: usize,
     output_width: usize,
     virtual_stamp: Option<data_file::DataFileStamp>,
@@ -1819,14 +1820,19 @@ fn load_d_state_table_limited(
     (virtual_stamp, Ok(Some(table)))
 }
 
-fn load_d_state_table_for_context(
-    ctx: &mut CmContext,
-    state_file: &str,
-    input_width: usize,
-    output_width: usize,
-) -> CmResult<Option<Arc<DStateTable>>> {
+fn load_d_state_table_for_context(ctx: &mut CmContext) -> CmResult<Option<Arc<DStateTable>>> {
+    let state_file = ctx
+        .string_param("state_file")
+        .filter(|path| !path.trim().is_empty())
+        .unwrap_or("state.txt");
+    let revision = ctx.string_param_revision("state_file");
+    let input_width = ctx.port_width("in");
+    let output_width = ctx.port_width("out").max(1);
+    let policy = ctx.resource_limits();
+    let limits = DigitalFileLimits::from(policy);
     if let Some(resource) = ctx.resource::<DStateTableResource>(D_STATE_TABLE_RESOURCE)
-        && resource.state_file == state_file
+        && resource.revision == revision
+        && resource.limits == limits
         && resource.input_width == input_width
         && resource.output_width == output_width
         && resource.virtual_stamp == data_file::virtual_data_file_stamp(state_file)
@@ -1835,12 +1841,13 @@ fn load_d_state_table_for_context(
     }
 
     let (virtual_stamp, table) =
-        load_d_state_table_limited(state_file, input_width, output_width, ctx.resource_limits());
+        load_d_state_table_limited(state_file, input_width, output_width, policy);
     let table = table?;
     ctx.set_resource(
         D_STATE_TABLE_RESOURCE,
         Arc::new(DStateTableResource {
-            state_file: state_file.to_string(),
+            revision,
+            limits,
             input_width,
             output_width,
             virtual_stamp,
@@ -1997,16 +2004,7 @@ impl CodeModel for DigitalStateMachine {
         Ok(())
     }
     fn evaluate(&self, ctx: &mut CmContext) -> CmResult<()> {
-        let state_file = ctx
-            .string_param("state_file")
-            .filter(|path| !path.trim().is_empty())
-            .unwrap_or("state.txt")
-            .to_string();
-        let input_width = ctx.port_width("in");
-        let output_width = ctx.port_width("out").max(1);
-        let Some(table) =
-            load_d_state_table_for_context(ctx, &state_file, input_width, output_width)?
-        else {
+        let Some(table) = load_d_state_table_for_context(ctx)? else {
             return Ok(());
         };
         let reset_state = d_state_integer_param(ctx, "reset_state", 0.0)?;
@@ -2544,19 +2542,79 @@ mod tests {
             .expect("register first virtual d_state table");
 
         let mut ctx = CmContext::new();
-        let first = load_d_state_table_for_context(&mut ctx, state_file, 1, 1)
+        ctx.set_string_param("state_file", state_file);
+        let first = load_d_state_table_for_context(&mut ctx)
             .expect("load first d_state table")
             .expect("first d_state table parses");
         assert_eq!(first.row_outputs(0), Some(&[DigitalValue::zero()][..]));
 
         data_file::register_data_file(state_file, "0 1s 0 -> 0\n")
             .expect("replace virtual d_state table");
-        let second = load_d_state_table_for_context(&mut ctx, state_file, 1, 1)
+        let second = load_d_state_table_for_context(&mut ctx)
             .expect("reload replaced d_state table")
             .expect("second d_state table parses");
         assert_eq!(second.row_outputs(0), Some(&[DigitalValue::one()][..]));
 
         unregister_test_data_file(state_file);
+    }
+
+    #[test]
+    fn d_state_rechecks_file_limits_and_applies_replacements_on_edges() {
+        let _guard = data_file_test_guard();
+        let file = "virtual://d_state/reload-edges";
+        data_file::register_data_file(file, "0 0s 1 -> 0\n").unwrap();
+        let mut ctx = CmContext::new();
+        ctx.set_string_param("state_file", file);
+        ctx.set_input("in", InputValue::DigitalVector(vec![DigitalValue::one()]));
+        ctx.set_input_digital("clk", DigitalValue::zero());
+        ctx.set_input_digital("reset", DigitalValue::zero());
+        DigitalStateMachine.init(&mut ctx).unwrap();
+        DigitalStateMachine.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.take_pending_events()[0].values, [DigitalValue::zero()]);
+        for (limit, expected) in [
+            (
+                ctx.resource_limits()
+                    .with(|limits| limits.max_external_data_values = 0),
+                "external_data_values",
+            ),
+            (
+                ctx.resource_limits()
+                    .with(|limits| limits.max_external_data_bytes = 0),
+                "external_data_bytes",
+            ),
+        ] {
+            let mut restricted = ctx.clone();
+            restricted.set_resource_limits(limit);
+            let error = DigitalStateMachine
+                .evaluate(&mut restricted)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(expected), "{error}");
+        }
+
+        // Replacing the file is not a clock or reset edge. On the next
+        // rising clock an absent active state uses ngspice's first row.
+        ctx.time = 1.0;
+        data_file::register_data_file(file, "1 1s 1 -> 1\n").unwrap();
+        DigitalStateMachine.evaluate(&mut ctx).unwrap();
+        assert!(ctx.take_pending_events().is_empty());
+        ctx.set_input_digital("clk", DigitalValue::one());
+        DigitalStateMachine.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.int_state(1), 1);
+        assert_eq!(ctx.take_pending_events()[0].values, [DigitalValue::one()]);
+
+        ctx.time = 2.0;
+        ctx.set_port_width("out", 2);
+        assert!(DigitalStateMachine.evaluate(&mut ctx).is_err());
+        data_file::register_data_file(file, "0 0s 1s 1 -> 0\n").unwrap();
+        ctx.set_input_digital("reset", DigitalValue::one());
+        DigitalStateMachine.evaluate(&mut ctx).unwrap();
+        assert_eq!(ctx.int_state(1), 0);
+        assert_eq!(
+            ctx.take_pending_events()[0].values,
+            [DigitalValue::zero(), DigitalValue::one()]
+        );
+        unregister_test_data_file(file);
     }
 
     #[test]
