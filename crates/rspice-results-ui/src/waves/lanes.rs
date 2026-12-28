@@ -336,16 +336,29 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
             LaneSpec::Bus { label, .. } => (true, label.as_str()),
         }
     }
-    let saved = layout.order.iter().map(|key| match key {
-        LaneKey::Signal(signal) => (false, signal.as_str()),
-        LaneKey::Bus(label) => (true, label.as_str()),
-    });
-    if layout.order.is_empty() || natural.iter().map(row_key).eq(saved.clone()) {
+    fn saved_key(key: &LaneKey) -> (bool, &str) {
+        match key {
+            LaneKey::Signal(signal) => (false, signal.as_str()),
+            LaneKey::Bus(label) => (true, label.as_str()),
+        }
+    }
+    if layout.order.is_empty()
+        || natural
+            .iter()
+            .map(row_key)
+            .eq(layout.order.iter().map(saved_key))
+    {
         return natural;
     }
     // A stable sort keeps newly plotted lanes in their original order. Removing
     // one row at a time from the front shifted the entire remaining stack.
-    let positions: HashMap<_, _> = saved.zip(0..layout.order.len()).rev().collect();
+    let positions: HashMap<_, _> = layout
+        .order
+        .iter()
+        .map(saved_key)
+        .zip(0..layout.order.len())
+        .rev()
+        .collect();
     natural.sort_by_cached_key(|row| positions.get(&row_key(row)).copied().unwrap_or(usize::MAX));
     natural
 }
