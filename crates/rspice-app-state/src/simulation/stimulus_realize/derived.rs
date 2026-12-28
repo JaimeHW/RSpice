@@ -1008,32 +1008,51 @@ pub(super) fn breakpoints_between(
             }
         }
         SourceSpec::Pat {
+            vhi,
+            vlo,
             delay,
             rise,
             fall,
             sample,
             data,
             repeat_count,
-            ..
         } => {
             let sample = resolved_sample(*sample, timing);
-            let bits = pattern_bits(data).len() as f64;
-            if sample.is_finite() && sample > 0.0 && bits > 0.0 {
-                let ends = if *repeat_count < 0 {
-                    f64::INFINITY
-                } else {
-                    delay + bits * sample * (f64::from(*repeat_count) + 1.0)
-                };
-                let mut index = ((from - delay) / sample).floor().max(0.0);
+            let duration = pattern_bits(data).len() as f64 * sample;
+            if duration.is_finite() && duration > 0.0 {
+                let (origin, final_start) =
+                    VoltageSources::pat_cycle_bounds(*delay, duration, *repeat_count);
+                let mut cycle = ((from - origin) / duration).floor().max(0.0);
                 while !collector.full() {
-                    let edge = delay + index * sample;
-                    if edge > to || edge > ends {
+                    let base = origin + cycle * duration;
+                    if !base.is_finite() || base > to || base > final_start {
                         break;
                     }
-                    collector.corner(edge);
-                    collector.corner(edge + rise);
-                    collector.corner(edge + fall);
-                    index += 1.0;
+                    // PAT transitions are centred on changed bit boundaries.
+                    // The next pattern supplies the shared seam.
+                    let mut valid = false;
+                    VoltageSources::visit_pat_points(
+                        *vhi,
+                        *vlo,
+                        *rise,
+                        *fall,
+                        sample,
+                        data,
+                        |offset, _| {
+                            valid = true;
+                            if offset != duration || base == final_start {
+                                collector.corner(base + offset);
+                            }
+                        },
+                    );
+                    if !valid || base == final_start {
+                        break;
+                    }
+                    if cycle + 1.0 <= cycle {
+                        collector.saturated = true;
+                        break;
+                    }
+                    cycle += 1.0;
                 }
             }
         }
@@ -1665,6 +1684,20 @@ mod tests {
             .iter()
             .find(|guide| guide.label == label)
             .map(|guide| guide.time)
+    }
+
+    #[test]
+    fn pat_preview_centres_only_changed_bits_after_a_long_advance() {
+        let spec = rspice_core::netlist::parse_source_spec_text(
+            "PAT(1 0 -18014398509481984 .25 .5 1 b110) R=-1",
+            0,
+            &rspice_core::netlist::ParamContext::new(),
+        )
+        .unwrap();
+        // 2^54 leaves one second of phase in a three-bit pattern.
+        let points = breakpoints_between(&spec, timing(3.), 0., 2.125, 4);
+        assert_eq!(points.times, [0.75, 1.25, 1.875, 2.]);
+        assert!(points.saturated);
     }
 
     #[test]

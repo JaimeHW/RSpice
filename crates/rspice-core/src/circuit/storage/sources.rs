@@ -2740,8 +2740,11 @@ impl VoltageSources {
         result
     }
 
+    /// Visit one pattern in local time, including the centred transitions
+    /// used by the transient and preview. Invalid bit strings emit no points.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn visit_pat_points<F>(
+    #[doc(hidden)]
+    pub fn visit_pat_points<F>(
         vhi: Value,
         vlo: Value,
         rise: Value,
@@ -2756,6 +2759,15 @@ impl VoltageSources {
         let Some((first_bit, last_bit, bit_count)) = Self::pat_data_shape(data) else {
             return;
         };
+        if ![vhi, vlo, rise, fall, sample * bit_count as Value]
+            .into_iter()
+            .all(Value::is_finite)
+            || rise <= 0.0
+            || fall <= 0.0
+            || sample <= 0.0
+        {
+            return;
+        }
 
         if first_bit == b'1' {
             let initial = if last_bit == b'0' {
