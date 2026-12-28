@@ -61,14 +61,7 @@ pub fn results_free_space() -> FreeSpace {
     {
         let root = crate::results_store::stores_root();
         Arc::new(move || {
-            // The folder may not exist before the first run: the drive is
-            // the folder's parent's.
-            let at = if root.exists() {
-                root.as_path()
-            } else {
-                root.parent().unwrap_or(&root)
-            };
-            rspice_results_store::available_bytes(at)
+            rspice_results_store::available_bytes(crate::results_store::nearest_folder(&root))
         })
     }
     #[cfg(target_arch = "wasm32")]

@@ -6003,6 +6003,7 @@ name = "rspice-simulation"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "dirs",
  "js-sys",
  "libc",
  "log",

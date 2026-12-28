@@ -47,8 +47,10 @@ uuid = { workspace = true, features = ["v5"] }
 
 # The memory installed and free, which the reader's own deck is checked and
 # run against.
-# The pool the tasks of a run solve in when several solve at once.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# The user's cache folder, where the results of a run are kept.
+dirs = "7.0"
+# The pool the tasks of a run solve in when several solve at once.
 rayon.workspace = true
 
 [target.'cfg(windows)'.dependencies]

@@ -1,37 +1,112 @@
 //! Where this process keeps the results stores its transients write, and the stored columns their
 //! waveforms read.
 //!
-//! Each process keeps its segments in a folder of its own under the system's temporary folder,
-//! beside a lock file it holds for as long as it runs. A segment lives as long as a waveform reads
-//! it: the last column dropped deletes it. A process that ended without deleting its folder (a
-//! crash, a kill) leaves its lock free, and [`sweep_abandoned_stores`] deletes the folder.
-//! Liveness is the lock, never a process id, since process ids are reused.
+//! Each process keeps its segments in a folder of its own in the results folder, beside a lock
+//! file it holds for as long as it runs. The results folder is the one Preferences name, or else
+//! one in the user's own cache folder: never the system's temporary folder, which other people
+//! share, which the system empties while a process runs, and which some systems keep in memory.
+//! A segment lives as long as a waveform reads it: the last column dropped deletes it. A process
+//! that ended without deleting its folder (a crash, a kill) leaves its lock free, and
+//! [`sweep_abandoned_stores`] deletes the folder. Liveness is the lock, never a process id, since
+//! process ids are reused.
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use rspice_results_store::{FileIo, SegmentIo};
 
-/// The folder under the system's temporary folder that holds every process's stores.
-const STORES_FOLDER: &str = "rspice-results";
+/// What the name of each process's store folder starts with. A results folder a person names may
+/// hold files of their own, so a sweep looks at nothing else in it.
+const STORE_PREFIX: &str = "rspice-results-";
 
 /// A folder or lock younger than this may belong to a process still creating it.
 const CREATION_GRACE: Duration = Duration::from_secs(60);
 
-/// This process's store folder and the lock that says it is alive.
+/// A store folder of this process and the lock that says it is alive.
 struct ProcessStores {
+    root: PathBuf,
     dir: PathBuf,
     _lock: File,
 }
 
-static PROCESS_STORES: OnceLock<Result<ProcessStores, String>> = OnceLock::new();
+/// The results folder Preferences name; `None` is the user's cache folder.
+#[cfg(not(any(test, feature = "test-support")))]
+static NAMED_ROOT: Mutex<Option<PathBuf>> = Mutex::new(None);
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    /// The same for the runs a test starts from its own thread: other tests run beside it.
+    static NAMED_ROOT: Mutex<Option<PathBuf>> = const { Mutex::new(None) };
+}
+
+/// `work` on the results folder Preferences name.
+fn with_named_root<R>(work: impl FnOnce(&mut Option<PathBuf>) -> R) -> R {
+    let work = |named: &Mutex<Option<PathBuf>>| {
+        work(&mut named.lock().unwrap_or_else(PoisonError::into_inner))
+    };
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        work(&NAMED_ROOT)
+    }
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        NAMED_ROOT.with(work)
+    }
+}
+
+/// This process's store folders: one in each results folder it has written to, since results a
+/// run wrote stay where they are when another folder is named.
+static PROCESS_STORES: Mutex<Vec<ProcessStores>> = Mutex::new(Vec::new());
 static NEXT_SEGMENT: AtomicU64 = AtomicU64::new(0);
 
+/// The results folder: the one named, or else this user's own.
 pub(crate) fn stores_root() -> PathBuf {
-    std::env::temp_dir().join(STORES_FOLDER)
+    with_named_root(|named| named.clone()).unwrap_or_else(users_root)
+}
+
+/// The results folder of a user who names none: in the cache folder of their account, where only
+/// they read and write. Tests keep theirs in the temporary folder.
+fn users_root() -> PathBuf {
+    #[cfg(any(test, feature = "test-support"))]
+    {
+        std::env::temp_dir().join("rspice-results")
+    }
+    #[cfg(not(any(test, feature = "test-support")))]
+    {
+        dirs::cache_dir().map_or_else(std::env::temp_dir, |cache| {
+            cache.join("RSpice").join("results")
+        })
+    }
+}
+
+/// Keep the results of every run from here on in `folder`, or in the user's cache folder where it
+/// is `None`, and sweep it. A run that has started writes where it began, and results already
+/// written stay where they are.
+pub fn use_results_folder(folder: Option<&Path>) {
+    let moved = with_named_root(|named| {
+        let moved = named.as_deref() != folder;
+        if moved {
+            *named = folder.map(Path::to_path_buf);
+        }
+        moved
+    });
+    if moved {
+        sweep_abandoned_stores();
+    }
+}
+
+/// Whether results can be written to `folder`: asked by making a store folder there, as a run
+/// does, and deleting it.
+pub fn try_results_folder(folder: &Path) -> Result<(), String> {
+    let ProcessStores {
+        dir, _lock: lock, ..
+    } = create_process_stores(folder)?;
+    let _ = fs::remove_dir(&dir);
+    drop(lock);
+    let _ = fs::remove_file(lock_path(&dir));
+    Ok(())
 }
 
 /// The lock file beside a process's store folder.
@@ -41,43 +116,67 @@ fn lock_path(dir: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn process_stores() -> Result<&'static ProcessStores, String> {
-    PROCESS_STORES
-        .get_or_init(|| {
-            let root = stores_root();
-            let created = create_process_stores(&root)
-                .map_err(|error| format!("{}: {error}", root.display()))?;
-            sweep_in_background(root);
-            Ok(created)
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+/// This process's store folder in `root`, made when there is none, and made again when something
+/// deleted it. A folder that could not be made is tried again by the next run.
+fn store_folder<'a>(
+    held: &'a mut MutexGuard<'_, Vec<ProcessStores>>,
+    root: &Path,
+) -> Result<&'a Path, String> {
+    let at = held.iter().position(|stores| stores.root == root);
+    let at = match at {
+        Some(at) if held[at].dir.is_dir() => at,
+        gone => {
+            if let Some(at) = gone {
+                held.remove(at);
+            }
+            held.push(create_process_stores(root)?);
+            sweep_in_background(root.to_path_buf());
+            held.len() - 1
+        }
+    };
+    Ok(&held[at].dir)
 }
 
 /// Lock a new lock file, then make the folder it guards, so a sweeper that finds the folder finds
-/// its lock held.
-fn create_process_stores(root: &Path) -> std::io::Result<ProcessStores> {
-    fs::create_dir_all(root)?;
+/// its lock held. Only this user can open the folder.
+fn create_process_stores(root: &Path) -> Result<ProcessStores, String> {
+    let refused = |error: std::io::Error| format!("{}: {error}", root.display());
+    make_private_folder(root, true).map_err(refused)?;
     let stamp = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
     let mut attempt = 0u32;
     loop {
-        let dir = root.join(format!("{}-{stamp:x}-{attempt}", std::process::id()));
+        let name = format!("{STORE_PREFIX}{}-{stamp:x}-{attempt}", std::process::id());
+        let dir = root.join(name);
         match OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(lock_path(&dir))
         {
             Ok(lock) => {
-                lock.try_lock().map_err(std::io::Error::other)?;
-                fs::create_dir(&dir)?;
-                return Ok(ProcessStores { dir, _lock: lock });
+                lock.try_lock()
+                    .map_err(|error| refused(std::io::Error::other(error)))?;
+                make_private_folder(&dir, false).map_err(refused)?;
+                return Ok(ProcessStores {
+                    root: root.to_path_buf(),
+                    dir,
+                    _lock: lock,
+                });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
-            Err(error) => return Err(error),
+            Err(error) => return Err(refused(error)),
         }
     }
+}
+
+/// Make the folder `at`, with the folders above it where `above` says so, for this user only.
+fn make_private_folder(at: &Path, above: bool) -> std::io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(above);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(at)
 }
 
 /// Delete, on a thread of its own, the store folders of processes that ended without deleting
@@ -92,7 +191,7 @@ fn sweep_in_background(root: PathBuf) {
         .spawn(move || sweep(&root, SystemTime::now()));
 }
 
-/// Delete each store folder under `root` whose lock no process holds, and each folder whose lock
+/// Delete each process's store folder in `root` whose lock no process holds, and each whose lock
 /// file is gone, unless it is younger than [`CREATION_GRACE`] at `now`. Returns the folders
 /// deleted.
 fn sweep(root: &Path, now: SystemTime) -> Vec<PathBuf> {
@@ -110,6 +209,13 @@ fn sweep(root: &Path, now: SystemTime) -> Vec<PathBuf> {
     };
     let mut deleted = Vec::new();
     for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(STORE_PREFIX))
+        {
+            continue;
+        }
         let path = entry.path();
         let is_lock = path
             .extension()
@@ -173,7 +279,16 @@ pub(crate) fn free_space(segment: &Path) -> rspice_results_store::FreeSpace {
 /// The free space of the volume this process keeps its stores on, which the
 /// results a run keeps must fit in; `None` where it cannot be read.
 pub(crate) fn stores_free_space() -> Option<u64> {
-    free_space(&stores_root())()
+    free_space(&nearest_folder(&stores_root()).join(STORE_PREFIX))()
+}
+
+/// `folder`, or the nearest folder above it that exists: the first run makes the results folder,
+/// and its volume can be asked before that.
+pub(crate) fn nearest_folder(folder: &Path) -> &Path {
+    folder
+        .ancestors()
+        .find(|above| above.is_dir())
+        .unwrap_or(folder)
 }
 
 pub use rspice_results_store::StorageBudget;
@@ -213,29 +328,48 @@ pub(crate) fn storage_budget() -> Option<Arc<StorageBudget>> {
 
 pub use rspice_results_store::{DiskGuard, Stopped};
 
+/// The drive a run writes to: the guard that pauses its writers at the drive's reserve, and the
+/// results folder on it, which stays the run's own when Preferences name another meanwhile.
+#[derive(Clone)]
+pub(crate) struct RunDrive {
+    guard: Arc<DiskGuard>,
+    root: PathBuf,
+}
+
+impl RunDrive {
+    /// The results folder as it stands now, guarded by `guard`.
+    pub(crate) fn guarded(guard: Arc<DiskGuard>) -> Self {
+        Self {
+            guard,
+            root: stores_root(),
+        }
+    }
+}
+
 thread_local! {
-    /// The guard on the results drive of the run solving on this thread, and whether that run was
-    /// stopped: every segment it writes pauses at the drive's reserve.
-    static DISK_GUARD: std::cell::RefCell<Option<(Arc<DiskGuard>, Stopped)>> =
+    /// The drive of the run solving on this thread, and whether that run was stopped: every
+    /// segment it writes goes there and pauses at the drive's reserve.
+    static RUN_DRIVE: std::cell::RefCell<Option<(RunDrive, Stopped)>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// Pause every segment the run on this thread writes at `guard`'s reserve, until the guard drops.
+/// Write every segment of the run on this thread to `drive`, pausing at its reserve, until the
+/// returned value drops.
 #[must_use]
-pub(crate) fn install_disk_guard(guard: (Arc<DiskGuard>, Stopped)) -> DiskGuardSlot {
-    let previous = DISK_GUARD.with(|slot| slot.replace(Some(guard)));
-    DiskGuardSlot { previous }
+pub(crate) fn install_run_drive(drive: RunDrive, stopped: Stopped) -> RunDriveSlot {
+    let previous = RUN_DRIVE.with(|slot| slot.replace(Some((drive, stopped))));
+    RunDriveSlot { previous }
 }
 
-/// What removes a run's disk guard from its thread, on every exit path.
-pub(crate) struct DiskGuardSlot {
-    previous: Option<(Arc<DiskGuard>, Stopped)>,
+/// What removes a run's drive from its thread, on every exit path.
+pub(crate) struct RunDriveSlot {
+    previous: Option<(RunDrive, Stopped)>,
 }
 
-impl Drop for DiskGuardSlot {
+impl Drop for RunDriveSlot {
     fn drop(&mut self) {
         let previous = self.previous.take();
-        DISK_GUARD.with(|slot| {
+        RUN_DRIVE.with(|slot| {
             slot.replace(previous);
         });
     }
@@ -243,7 +377,10 @@ impl Drop for DiskGuardSlot {
 
 /// The guard on the results drive of the run on this thread, when its host set one.
 pub(crate) fn disk_guard() -> Option<(Arc<DiskGuard>, Stopped)> {
-    DISK_GUARD.with(|slot| slot.borrow().clone())
+    RUN_DRIVE.with_borrow(|slot| {
+        slot.as_ref()
+            .map(|(drive, stopped)| (Arc::clone(&drive.guard), Arc::clone(stopped)))
+    })
 }
 
 /// Where the segment a running transient writes is, while it writes it: the host draws the rows
@@ -314,10 +451,16 @@ pub(crate) fn live_segment_written() -> bool {
     LIVE_SEGMENT.with(|live| live.borrow().as_ref().is_some_and(|(_, writing)| *writing))
 }
 
-/// A new segment file in this process's store folder.
+/// A new segment file in this process's store folder: on the drive of the run on this thread, or
+/// in the results folder as it stands.
 pub(crate) fn create_segment() -> Result<(PathBuf, TemporaryIo), String> {
-    let stores = process_stores()?;
-    let path = stores.dir.join(format!(
+    let root = RUN_DRIVE
+        .with_borrow(|slot| slot.as_ref().map(|(drive, _)| drive.root.clone()))
+        .unwrap_or_else(stores_root);
+    let mut held = PROCESS_STORES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let path = store_folder(&mut held, &root)?.join(format!(
         "transient-{}.rsr",
         NEXT_SEGMENT.fetch_add(1, Ordering::Relaxed)
     ));

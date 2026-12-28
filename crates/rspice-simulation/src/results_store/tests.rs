@@ -30,10 +30,7 @@ thread_local! {
 
 /// An empty folder of the test's own under the temporary folder.
 fn scratch(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "rspice-results-store-test-{}-{name}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("rspice-store-test-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -49,14 +46,16 @@ fn a_sweep_deletes_only_folders_no_live_process_holds() {
         dir
     };
     // A live process: its lock is held.
-    let live = folder("1-a-0");
+    let live = folder("rspice-results-1-a-0");
     let held = File::create(lock_path(&live)).unwrap();
     held.try_lock().unwrap();
     // A process that ended: its lock is free.
-    let ended = folder("2-b-0");
+    let ended = folder("rspice-results-2-b-0");
     File::create(lock_path(&ended)).unwrap();
     // A sweep that died between deleting a lock and its folder.
-    let orphan = folder("3-c-0");
+    let orphan = folder("rspice-results-3-c-0");
+    // What the person who named this folder keeps in it.
+    let theirs = folder("measurements");
 
     let now = SystemTime::now();
     assert!(
@@ -71,7 +70,61 @@ fn a_sweep_deletes_only_folders_no_live_process_holds() {
     assert!(!ended.exists() && !lock_path(&ended).exists() && !orphan.exists());
     drop(held);
     assert_eq!(sweep(&root, later), vec![live.clone()]);
-    assert!(!live.exists());
+    assert!(!live.exists() && theirs.join("transient-0.rsr").exists());
+    fs::remove_dir_all(&root).unwrap();
+}
+
+/// A run's segments go to the drive it started on, whatever folder is named meanwhile. A store
+/// folder something deleted is made again, and a folder that cannot be made is refused by name
+/// and tried again by the next run.
+#[test]
+fn a_store_folder_is_made_again_and_a_failure_is_not_remembered() {
+    let root = scratch("again");
+    let named = root.join("results");
+    let guard = Arc::new(DiskGuard::new(Arc::new(|| None), 0));
+    let _drive = install_run_drive(
+        RunDrive {
+            guard,
+            root: named.clone(),
+        },
+        Arc::new(|| false),
+    );
+    // A file stands where the folder should be.
+    fs::write(&named, b"").unwrap();
+    let refusal = create_segment().err().expect("no folder can be made there");
+    assert!(
+        refusal.starts_with(&named.display().to_string()),
+        "{refusal}"
+    );
+    assert!(try_results_folder(&named).is_err());
+    fs::remove_file(&named).unwrap();
+
+    try_results_folder(&named).unwrap();
+    assert_eq!(
+        fs::read_dir(&named).unwrap().count(),
+        0,
+        "the try leaves nothing"
+    );
+    let (first, io) = create_segment().unwrap();
+    drop(io);
+    assert!(first.starts_with(&named));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(first.parent().unwrap())
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    fs::remove_dir_all(first.parent().unwrap()).unwrap();
+    let (second, io) = create_segment().unwrap();
+    drop(io);
+    assert!(second.exists() && second.parent() != first.parent());
+    PROCESS_STORES
+        .lock()
+        .unwrap()
+        .retain(|stores| stores.root != named);
     fs::remove_dir_all(&root).unwrap();
 }
 
