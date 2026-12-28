@@ -53,6 +53,48 @@ fn noise_names(app: &RSpiceApp) -> (String, String) {
         .expect("the noise analysis")
 }
 
+/// An S-parameter port typed for the analysis names a net of the design, and
+/// the run is refused where it does not: it once returned the network of an
+/// open port. Where the design places RF ports, the analysis takes those, and
+/// what is typed is not read.
+#[test]
+fn a_typed_port_on_a_net_the_design_lacks_refuses_the_run() {
+    use rspice_app_state::state::{ComponentType, Point};
+    let mut app = rc();
+    let plan = app
+        .state
+        .model
+        .sim_setup
+        .stable_analysis_plan_mut()
+        .expect("a default state owns a stable plan");
+    let (id, _) = plan
+        .insert(AnalysisKind::SParameter)
+        .expect("an S-parameter analysis needs no other");
+    plan.edit(id, |draft| {
+        if let AnalysisDraft::SParameter(setup) = draft {
+            setup.ports.truncate(1);
+            setup.ports[0].node_pos = "rfin".to_owned();
+        }
+    })
+    .expect("the analysis takes its port");
+    let refusals = |app: &mut RSpiceApp| {
+        app.invalidate_simulation_preflight();
+        start(&mut app.state, &mut app.simulation_controller, false);
+        app.settle_preflight();
+        format!("{:?}", preflight_blockers(app))
+    };
+    let refused = refusals(&mut app);
+    assert!(refused.contains("No net rfin in "), "{refused}");
+    assert!(refused.contains("Node +"), "the field is named: {refused}");
+
+    app.state
+        .model
+        .schematic
+        .add_component(ComponentType::RfPort, Point::new(400, 400));
+    let refused = refusals(&mut app);
+    assert!(!refused.contains("rfin"), "{refused}");
+}
+
 /// The names the open list shows.
 fn listed(page: &Page) -> Vec<&str> {
     page.controls

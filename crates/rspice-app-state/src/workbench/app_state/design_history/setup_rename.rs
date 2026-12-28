@@ -13,7 +13,7 @@
 
 use rspice_design::references::{PathMappings, remap_instance_probes_many};
 use rspice_simulation_contract::analysis_draft::AnalysisDraft;
-use rspice_simulation_contract::design_names::DesignNameKind;
+use rspice_simulation_contract::design_names::{DesignNameKind, listed_names};
 use rspice_simulation_contract::options::SimulationOptions;
 use rspice_simulation_contract::plan_model::SimulationPlan;
 use rspice_simulation_contract::run_set::{AxisTarget, RunSetState};
@@ -233,20 +233,16 @@ fn moved_field(
     if !list {
         return moved_one(kind, value, paths);
     }
-    let mut moved = false;
-    let names = value
-        .split(',')
-        .map(|name| {
-            Ok(match moved_one(kind, name, paths)? {
-                Some(renamed) => {
-                    moved = true;
-                    spaced_like(name, &renamed)
-                }
-                None => name.to_owned(),
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Ok(moved.then(|| names.join(",")))
+    let mut renamed = None;
+    // From the last name on, so that the places of the ones before it hold.
+    for name in listed_names(value).into_iter().rev() {
+        if let Some(moved) = moved_one(kind, &value[name.clone()], paths)? {
+            renamed
+                .get_or_insert_with(|| value.to_owned())
+                .replace_range(name, &moved);
+        }
+    }
+    Ok(renamed)
 }
 
 /// One name of `kind`, moved.
@@ -416,6 +412,13 @@ mod tests {
                 .unwrap()
                 .as_deref(),
             Some("V1, R7")
+        );
+        assert_eq!(
+            moved_field(DesignNameKind::Source, true, "R1 = 2; V1=1,R1=3", &part)
+                .unwrap()
+                .as_deref(),
+            Some("R7 = 2; V1=1,R7=3"),
+            "a source keeps the tone it is given"
         );
     }
 }

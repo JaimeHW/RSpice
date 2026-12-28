@@ -6,7 +6,10 @@
 //! to carry it. This is the one list of those fields, so the form, the check
 //! before a run and a rename all walk the same ones.
 
+use std::ops::Range;
+
 use crate::analysis_draft::AnalysisDraft;
+use crate::sp_draft::SpPortSource;
 
 /// What a name in an analysis's settings refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -33,7 +36,7 @@ pub struct DesignNameField<'a> {
     /// The field's label on the form, which a refusal names it by.
     pub label: &'static str,
     pub kind: DesignNameKind,
-    /// Several names separated by commas, as a list of tones or a
+    /// Several names, read by [`listed_names`], as a list of tones or a
     /// differential pair takes them.
     pub list: bool,
     /// Whether the analysis, as its mode stands, reads the field. A field
@@ -60,17 +63,25 @@ pub struct DesignNameRead {
     pub value: String,
 }
 
-impl DesignNameField<'_> {
-    /// Each name the field holds, trimmed, empty ones left out.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        let whole = std::iter::once(self.value.as_str());
-        let split: Box<dyn Iterator<Item = &str>> = if self.list {
-            Box::new(self.value.split(','))
-        } else {
-            Box::new(whole)
-        };
-        split.map(str::trim).filter(|name| !name.is_empty())
+/// Where each name of a list stands in `value`. The names stand between
+/// commas, semicolons or line ends. A source that is given a tone is written
+/// `V1=2`, and its name is what stands left of the equals sign.
+#[must_use]
+pub fn listed_names(value: &str) -> Vec<Range<usize>> {
+    const SEPARATORS: [char; 3] = [',', ';', '\n'];
+    let mut names = Vec::new();
+    let mut at = 0;
+    for entry in value.split_inclusive(SEPARATORS) {
+        let held = entry.trim_end_matches(SEPARATORS);
+        let name = held.rsplit_once('=').map_or(held, |(name, _)| name);
+        let start = at + name.len() - name.trim_start().len();
+        let end = start + name.trim().len();
+        if start < end {
+            names.push(start..end);
+        }
+        at += entry.len();
     }
+    names
 }
 
 fn field<'a>(
@@ -170,7 +181,23 @@ impl AnalysisDraft {
                 field("Output", Net, &mut setup.output_node),
                 field("Output ref", Net, &mut setup.output_ref),
                 field("Input source", Source, &mut setup.input_source),
+                field("Source resistor", Instance, &mut setup.source_resistor)
+                    .read_when(setup.noise_figure),
             ],
+            // Ports taken from the design's own are its components, and the
+            // ones typed here are left unread, which the check asks of the
+            // design.
+            Self::SParameter(setup) => setup
+                .ports
+                .iter_mut()
+                .flat_map(|port| {
+                    [
+                        field("Node +", Net, &mut port.node_pos),
+                        field("Node \u{2212}", Net, &mut port.node_neg)
+                            .read_when(port.differential),
+                    ]
+                })
+                .collect(),
             Self::Hbsp(setup) | Self::Psp(setup) => setup
                 .ports
                 .iter_mut()
@@ -181,20 +208,28 @@ impl AnalysisDraft {
                     ]
                 })
                 .collect(),
-            Self::HarmonicBalance(setup) => setup
-                .additional_tones
-                .iter_mut()
-                .map(|tone| field("Source", Source, &mut tone.source))
+            Self::HarmonicBalance(setup) => std::iter::once(&mut setup.fundamental_source)
+                .chain(
+                    setup
+                        .additional_tones
+                        .iter_mut()
+                        .map(|tone| &mut tone.source),
+                )
+                .map(|source| field("Source", Source, source))
                 .collect(),
             Self::Pss(setup) => vec![
                 list("Tones", Source, &mut setup.tone_sources),
                 field("Oscillator node", Net, &mut setup.osc_node).read_when(setup.osc_mode),
             ],
-            Self::Envelope(setup) => vec![list(
-                "Modulation sources",
-                Source,
-                &mut setup.modulation_sources,
-            )],
+            Self::Envelope(setup) => vec![
+                list("Modulation sources", Source, &mut setup.modulation_sources),
+                list(
+                    "AC-only source tones",
+                    Source,
+                    &mut setup.multirate.source_tones,
+                )
+                .read_when(setup.multirate_enabled),
+            ],
             Self::DcMismatch(setup) => {
                 vec![field(
                     "Output expression",
@@ -228,6 +263,12 @@ impl AnalysisDraft {
                     field("Current branch", Instance, &mut setup.output_branch).read_when(current),
                     field("Input source", Source, &mut setup.input_source)
                         .read_when(setup.input_referral),
+                    field(
+                        "Series source resistor",
+                        Instance,
+                        &mut setup.source_resistor,
+                    )
+                    .read_when(setup.noise_figure),
                 ];
                 for output in &mut setup.additional_outputs {
                     let current = output.current;
@@ -256,6 +297,7 @@ impl AnalysisDraft {
             Self::Qpss(setup) => {
                 let autonomous = setup.autonomous;
                 vec![
+                    list("AC-only source tones", Source, &mut setup.source_tones),
                     field("Oscillator node", Net, &mut setup.oscillator_node).read_when(autonomous),
                 ]
             }
@@ -276,7 +318,6 @@ impl AnalysisDraft {
             }
             Self::OperatingPoint(_)
             | Self::Ac(_)
-            | Self::SParameter(_)
             | Self::Qpsp(_)
             | Self::Disto(_)
             | Self::AcData(_) => Vec::new(),
@@ -284,9 +325,16 @@ impl AnalysisDraft {
     }
 
     /// The fields of [`Self::design_name_fields_mut`] the analysis's mode
-    /// reads and that hold a name, as a check reads them.
+    /// reads and that hold a name, as a check reads them, in a design that
+    /// places `placed_ports` RF ports: an S-parameter analysis takes those
+    /// before the ones typed for it, unless it is told otherwise.
     #[must_use]
-    pub fn read_design_names(&self) -> Vec<DesignNameRead> {
+    pub fn read_design_names(&self, placed_ports: usize) -> Vec<DesignNameRead> {
+        if let Self::SParameter(setup) = self
+            && setup.port_source(placed_ports) == SpPortSource::Placed
+        {
+            return Vec::new();
+        }
         let mut copy = self.clone();
         copy.design_name_fields_mut()
             .into_iter()
@@ -314,8 +362,82 @@ mod tests {
             setup.input = "VIN".to_owned();
         }
         let fields = draft.design_name_fields_mut();
-        assert_eq!(fields[0].names().collect::<Vec<_>>(), ["out", "x1.ref"]);
+        assert!(fields[0].list);
+        assert_eq!(listed(fields[0].value), ["out", "x1.ref"]);
         assert_eq!(fields[1].kind, DesignNameKind::Source);
-        assert_eq!(fields[1].names().collect::<Vec<_>>(), ["VIN"]);
+        assert_eq!(fields[1].value, "VIN");
+    }
+
+    fn listed(value: &str) -> Vec<&str> {
+        listed_names(value)
+            .into_iter()
+            .map(|name| &value[name])
+            .collect()
+    }
+
+    #[test]
+    fn a_list_names_each_source_without_the_tone_it_is_given() {
+        assert_eq!(listed("V1=1, VLO = 2;\n I3=1,"), ["V1", "VLO", "I3"]);
+        assert_eq!(listed(" out , x1.ref"), ["out", "x1.ref"]);
+        assert!(listed(" , ").is_empty());
+    }
+
+    /// Every text of an analysis that by its own name holds a net, a part or
+    /// a source is in the list, so that a rename carries it and a run checks
+    /// it.
+    #[test]
+    fn every_setting_that_names_something_in_the_design_is_listed() {
+        fn mark(value: &mut serde_json::Value, key: &str, marked: &mut Vec<(String, String)>) {
+            const NAMING: [&str; 13] = [
+                "node",
+                "_pos",
+                "_neg",
+                "_ref",
+                "source",
+                "source2",
+                "sources",
+                "branch",
+                "resistor",
+                "output",
+                "output_expr",
+                "expression",
+                "source_tones",
+            ];
+            match value {
+                serde_json::Value::Object(held) => {
+                    for (key, value) in held {
+                        mark(value, key, marked);
+                    }
+                }
+                serde_json::Value::Array(held) => {
+                    for value in held {
+                        mark(value, key, marked);
+                    }
+                }
+                serde_json::Value::String(text) if NAMING.iter().any(|end| key.ends_with(end)) => {
+                    *text = format!("mark{}", marked.len());
+                    marked.push((key.to_owned(), text.clone()));
+                }
+                _ => {}
+            }
+        }
+        let mut checked = 0;
+        for kind in AnalysisKind::ALL {
+            let mut value = serde_json::to_value(AnalysisDraft::for_kind(kind)).expect("a draft");
+            let mut marked = Vec::new();
+            mark(&mut value, "", &mut marked);
+            let mut draft: AnalysisDraft = serde_json::from_value(value)
+                .unwrap_or_else(|error| panic!("{kind:?}: {error} in {marked:?}"));
+            let listed = draft
+                .design_name_fields_mut()
+                .into_iter()
+                .map(|field| field.value.clone())
+                .collect::<Vec<_>>();
+            for (key, text) in marked {
+                checked += 1;
+                assert!(listed.contains(&text), "{kind:?} leaves out {key}");
+            }
+        }
+        assert!(checked > 40, "{checked} settings");
     }
 }

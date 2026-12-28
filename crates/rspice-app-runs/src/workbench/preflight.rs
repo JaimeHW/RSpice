@@ -38,6 +38,7 @@ use crate::state::{
 use rspice_app_state::workbench::app_state::design_checks::{CheckScope, WorkedOutDesignCheck};
 use rspice_app_state::workbench::app_state::design_names::DesignNames;
 use rspice_app_state::workbench::app_state::model::{Model, SlotFacts};
+use rspice_simulation_contract::analysis_draft::AnalysisDraft;
 use rspice_simulation_contract::field_refusal::FieldRefusal;
 use rspice_simulation_contract::spice_value::SpiceValueError;
 
@@ -1230,7 +1231,14 @@ fn collect(model: &Model, facts: SlotFacts) -> Option<PreflightReport> {
                 // A name the analysis gives to a net, a part, a source or a
                 // probe the design does not hold fails the run; it is refused
                 // here, by field, in the words the field itself shows.
-                for stale in stale_design_names(&design_names, instance.draft(), &variables) {
+                let placed_ports = if matches!(instance.draft(), AnalysisDraft::SParameter(_)) {
+                    rspice_design::rf_ports::rf_ports(&model.schematic).len()
+                } else {
+                    0
+                };
+                for stale in
+                    stale_design_names(&design_names, instance.draft(), placed_ports, &variables)
+                {
                     blockers.push(PreflightIssue {
                         check: "Analyses".to_owned(),
                         headline: Some(stale.reason.clone()),
@@ -1654,16 +1662,17 @@ pub(crate) struct StaleDesignName {
     pub thing: &'static str,
 }
 
-/// Every field of `draft` that its mode reads and that names something
-/// `names` does not hold.
+/// Every field of `draft` that its mode reads in a design with `placed_ports`
+/// RF ports, and that names something `names` does not hold.
 pub(crate) fn stale_design_names(
     names: &DesignNames,
-    draft: &rspice_simulation_contract::analysis_draft::AnalysisDraft,
+    draft: &AnalysisDraft,
+    placed_ports: usize,
     variables: &[String],
 ) -> Vec<StaleDesignName> {
     use rspice_simulation_contract::design_names::DesignNameKind;
     draft
-        .read_design_names()
+        .read_design_names(placed_ports)
         .into_iter()
         .filter_map(|field| {
             let reason = names.stale(field.kind, field.list, &field.value, variables)?;

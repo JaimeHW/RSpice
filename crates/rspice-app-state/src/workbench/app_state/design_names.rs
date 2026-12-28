@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use rspice_simulation_contract::design_names::DesignNameKind;
+use rspice_simulation_contract::design_names::{DesignNameKind, listed_names};
 use rspice_vocabulary::hierarchy_path::{InstancePath, ProbeTarget};
 
 use super::model::Model;
@@ -287,7 +287,7 @@ impl DesignNames {
     }
 
     /// The first name `value` holds that the design does not, said as its
-    /// field says it. `list` splits the value at commas; `variables` are the
+    /// field says it. A `list` holds several names; `variables` are the
     /// test's design variables, which a DC sweep may step.
     #[must_use]
     pub fn stale(
@@ -300,16 +300,15 @@ impl DesignNames {
         if self.unavailable.is_some() || self.design.is_empty() {
             return None;
         }
-        let names: Vec<&str> = if list {
-            value.split(',').collect()
+        if list {
+            listed_names(value)
+                .into_iter()
+                .find_map(|name| self.stale_name(kind, &value[name], variables))
         } else {
-            vec![value]
-        };
-        names
-            .into_iter()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .find_map(|name| self.stale_name(kind, name, variables))
+            Some(value.trim())
+                .filter(|name| !name.is_empty())
+                .and_then(|name| self.stale_name(kind, name, variables))
+        }
     }
 
     fn stale_name(&self, kind: DesignNameKind, name: &str, variables: &[String]) -> Option<String> {
