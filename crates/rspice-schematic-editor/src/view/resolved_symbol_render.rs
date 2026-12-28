@@ -226,7 +226,8 @@ pub(crate) fn draw_symbol_shape(
                 .map(|point| to_screen_symbol(origin, scale, component, symbol, *point))
                 .collect();
             screen_points.dedup();
-            if *closed && screen_points.len() > 2 {
+            let closed = *closed && !runs_back(&mut screen_points);
+            if closed && screen_points.len() > 2 {
                 paint_fill(painter, &screen_points, inside);
                 paint_outline(painter, screen_points, true, outline, style, scale);
             } else {
@@ -243,7 +244,8 @@ pub(crate) fn draw_symbol_shape(
                 .map(|point| to_screen_symbol(origin, scale, component, symbol, point))
                 .collect();
             screen_points.dedup();
-            if screen_points.len() > 2 {
+            let line = runs_back(&mut screen_points);
+            if !line && screen_points.len() > 2 {
                 paint_fill(painter, &screen_points, inside);
                 paint_outline(painter, screen_points, true, outline, style, scale);
             } else if screen_points.len() == 2 {
@@ -825,6 +827,17 @@ fn placed_curve(
     )
 }
 
+/// Whether the closed outline `points` goes to a point and back, as that of
+/// a box with no height does. It is then the one line between them: a closed
+/// path has no join to turn right round on and draws nothing.
+fn runs_back(points: &mut Vec<Pos2>) -> bool {
+    let back = points.len() == 3 && points.first() == points.last();
+    if back {
+        points.pop();
+    }
+    back
+}
+
 /// The outline `points` in `style`: broken where the style breaks it, else
 /// one path, so every corner is a mitered join rather than two butt ends
 /// with a notch between them.
@@ -1277,6 +1290,41 @@ mod tests {
                 .sum::<u64>()
             })
             .sum()
+    }
+
+    /// KiCad draws the plate of a capacitor as four boxes with no width or
+    /// no height: each is the line it comes to.
+    #[test]
+    fn a_box_with_no_height_or_no_width_draws_as_its_line() {
+        let component = Component::new(1, ComponentType::CellInstance, Point::origin());
+        let drawn = |shape| {
+            let canvas = raster_instance(&component, &one_shape(shape), pos2(160.0, 160.0));
+            let whole = egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(320.0, 320.0));
+            ink(&canvas, whole)
+        };
+        let outline = |points: Vec<Point>, closed| SymbolShape::Polyline {
+            points,
+            closed,
+            style: Default::default(),
+        };
+        for end in [Point::new(20, -10), Point::new(-20, 10)] {
+            let from = Point::new(-20, -10);
+            let line = drawn(outline(vec![from, end], false));
+            assert!(line > 0);
+            let corners = vec![
+                from,
+                Point::new(end.x, from.y),
+                end,
+                Point::new(from.x, end.y),
+            ];
+            assert_eq!(drawn(outline(corners, true)), line);
+            let boxed = SymbolShape::Rectangle {
+                min: from,
+                max: end,
+                style: Default::default(),
+            };
+            assert_eq!(drawn(boxed), line);
+        }
     }
 
     /// A filled outline paints its inside in the outline's ink, so a solid
