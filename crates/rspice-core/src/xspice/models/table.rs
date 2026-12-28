@@ -1174,8 +1174,12 @@ fn ensure_table_eval_scratch(ctx: &mut CmContext) {
 
 fn with_table_eval_scratch_mut<R>(
     ctx: &mut CmContext,
+    order: usize,
     evaluate: impl FnOnce(&mut TableEvalScratch) -> R,
 ) -> R {
+    if order == 2 {
+        return evaluate(&mut TableEvalScratch::default());
+    }
     ensure_table_eval_scratch(ctx);
     if let Some(scratch) = ctx.resource_mut::<TableEvalScratch>(TABLE_EVAL_SCRATCH_RESOURCE) {
         return evaluate(scratch);
@@ -1188,7 +1192,6 @@ fn with_table_eval_scratch_mut<R>(
 fn load_table2d_for_context(ctx: &mut CmContext) -> CmResult<Arc<Table2DData>> {
     let file = table_file_param(ctx, TableKind::Table2D);
     if let Some(table) = table2d_resource(ctx, file) {
-        ensure_table_eval_scratch(ctx);
         return Ok(table);
     }
 
@@ -1200,14 +1203,12 @@ fn load_table2d_for_context(ctx: &mut CmContext) -> CmResult<Arc<Table2DData>> {
             table: Arc::clone(&table),
         }),
     );
-    ensure_table_eval_scratch(ctx);
     Ok(table)
 }
 
 fn load_table3d_for_context(ctx: &mut CmContext) -> CmResult<Arc<Table3DData>> {
     let file = table_file_param(ctx, TableKind::Table3D);
     if let Some(table) = table3d_resource(ctx, file) {
-        ensure_table_eval_scratch(ctx);
         return Ok(table);
     }
 
@@ -1219,7 +1220,6 @@ fn load_table3d_for_context(ctx: &mut CmContext) -> CmResult<Arc<Table3DData>> {
             table: Arc::clone(&table),
         }),
     );
-    ensure_table_eval_scratch(ctx);
     Ok(table)
 }
 
@@ -1623,7 +1623,30 @@ fn table3d_eno_derivatives_with_scratch(
     })
 }
 
+// The order-2 ENO stencil is the active pair on each axis. The offsets
+// use input units. The output interpolation has its own normalized fractions.
+fn linear_eno_plane([[a, b], [c, d]]: [[Value; 2]; 2], x: Value, y: Value) -> Eno2dEval {
+    let dx0 = b - a;
+    let dx1 = d - c;
+    let low = a + x * dx0;
+    let high = c + x * dx1;
+    let dy = high - low;
+    Eno2dEval {
+        value: low + y * dy,
+        dx: dx0 + y * (dx1 - dx0),
+        dy,
+    }
+}
+
 impl AxisEval {
+    fn linear_offset(self) -> Value {
+        if self.eno_index == self.upper {
+            1.0
+        } else {
+            self.eno_offset
+        }
+    }
+
     // Expand the linear basis into the indexed sample and two signed
     // differences. Even the offset itself can overflow for finite inputs.
     #[cold]
@@ -1737,7 +1760,15 @@ fn evaluate_table2d_data_with_scratch(
         let iy = y_axis.interpolator(&table.y, y);
         value = iy(ix(v00, v10), ix(v01, v11));
     }
-    let derivatives = table2d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, scratch)?;
+    let derivatives = if order == 2 {
+        linear_eno_plane(
+            [[v00, v10], [v01, v11]],
+            x_axis.eno_offset + x_axis.eno_index as Value - x0 as Value,
+            y_axis.linear_offset(),
+        )
+    } else {
+        table2d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, scratch)?
+    };
     let mut dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
     let mut dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
     if order == 2
@@ -1827,8 +1858,19 @@ fn evaluate_table3d_data_with_scratch(
         let layer = |[[a, b], [c, d]]: [[Value; 2]; 2]| iy(ix(a, b), ix(c, d));
         value = iz(layer(corners[0]), layer(corners[1]));
     }
-    let derivatives =
-        table3d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, z_axis, scratch)?;
+    let derivatives = if order == 2 {
+        let tx = x_axis.eno_offset + x_axis.eno_index as Value - x_axis.lower as Value;
+        let ty = y_axis.linear_offset();
+        let tz = z_axis.linear_offset();
+        let [low, high] = corners.map(|layer| linear_eno_plane(layer, tx, ty));
+        Eno3dEval {
+            dx: low.dx + tz * (high.dx - low.dx),
+            dy: low.dy + tz * (high.dy - low.dy),
+            dz: high.value - low.value,
+        }
+    } else {
+        table3d_eno_derivatives_with_scratch(table, order, x_axis, y_axis, z_axis, scratch)?
+    };
     let mut dx = derivatives.dx / x_axis.local_diff * x_axis.derivative_scale;
     let mut dy = derivatives.dy / y_axis.local_diff * y_axis.derivative_scale;
     let mut dz = derivatives.dz / z_axis.local_diff * z_axis.derivative_scale;
@@ -1954,7 +1996,7 @@ fn scaled_table2d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval2D> {
     {
         return Ok(resource.result);
     }
-    let result = with_table_eval_scratch_mut(ctx, |scratch| {
+    let result = with_table_eval_scratch_mut(ctx, order, |scratch| {
         scaled_table2d_eval_from_parts_with_scratch(
             table.as_ref(),
             order,
@@ -2058,7 +2100,7 @@ fn scaled_table3d_eval_cached(ctx: &mut CmContext) -> CmResult<TableEval3D> {
     {
         return Ok(resource.result);
     }
-    let result = with_table_eval_scratch_mut(ctx, |scratch| {
+    let result = with_table_eval_scratch_mut(ctx, order, |scratch| {
         scaled_table3d_eval_from_parts_with_scratch(
             table.as_ref(),
             order,
@@ -2493,6 +2535,23 @@ mod tests {
         assert_eq!(table_order(&ctx).unwrap(), 2);
         ctx.set_param("order", 3.0);
         assert_eq!(table_order(&ctx).unwrap(), 3);
+    }
+
+    #[test]
+    fn linear_eno_keeps_input_offsets_on_nonunit_axes() {
+        let table = Table3DData {
+            x: TableAxis::new(vec![0.0, 2.0]),
+            y: TableAxis::new(vec![0.0, 4.0]),
+            z: TableAxis::new(vec![-1.0, 1.0]),
+            values: vec![0.0, 2.0, 4.0, 10.0, 1.0, 4.0, 2.0, 7.0],
+        };
+        let middle = evaluate_table3d_data(&table, 2, 1.0, 2.0, 0.0).unwrap();
+        assert_eq!(
+            [middle.value, middle.dx, middle.dy, middle.dz],
+            [3.75, 3.5, 0.75, -4.0]
+        );
+        let end = evaluate_table3d_data(&table, 2, 2.0, 4.0, 1.0).unwrap();
+        assert_eq!([end.value, end.dx, end.dy, end.dz], [7.0, 2.5, 0.75, -1.5]);
     }
 
     #[test]
