@@ -1725,6 +1725,7 @@ impl<'a> Builder<'a> {
             self.draw_source_pin(pin, source);
         }
         document.body.extend(self.symbol_texts(&definition.texts));
+        document.texts_turn = self.drawing.tool == ForeignTool::Kicad;
         component.set_source_symbol(document);
         true
     }
@@ -2049,6 +2050,7 @@ impl<'a> Builder<'a> {
         let mut document = SymbolDocument {
             pins,
             pin_name_size: Some(self.pin_name_world()),
+            texts_turn: self.drawing.tool == ForeignTool::Kicad,
             body: definition
                 .shapes
                 .iter()

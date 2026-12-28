@@ -1312,3 +1312,48 @@ fn child_sheets_without_pins_stand_where_kicad_draws_them() {
         ]
     );
 }
+
+/// KiCad turns a symbol's pin names and texts with the part, and letters
+/// them level or upward: a level name of a part turned a quarter reads up its
+/// lead, and an upward one reads level.
+#[test]
+fn the_lettering_of_a_turned_kicad_part_turns_with_it() {
+    use rspice_design_model::symbol_geometry::SymbolTextRotation;
+
+    let library = format!(
+        r#"(symbol "Test:AMP" (pin_names (offset 1.016)) (symbol "AMP_0_1" (rectangle (start -5.08 -5.08) (end 5.08 5.08) (stroke (width 0.254) (type default)) (fill (type none)))) (symbol "AMP_1_1" {} {}))"#,
+        library_pin("0 7.62 270", "V+", "1"),
+        library_pin("-7.62 0 0", "IN", "2"),
+    );
+    let imported = import(&schematic_with(
+        &library,
+        &[placed("Test:AMP", "U1", "AMP", "101.6 101.6 90")],
+    ));
+    let part = &imported.document.components[0];
+    assert_eq!(part.rotation, Rotation::R270);
+    let cell = &imported.cells[0];
+    let hangs = |turns: bool| {
+        let mut document = cell.symbol.clone();
+        document.texts_turn &= turns;
+        let symbol = ResolvedCellSymbol::from_authored_document(document, &cell.ports);
+        ["IN", "V+"].map(|name| {
+            let pin = symbol.connectable_pins().find(|pin| pin.name == name);
+            let hang = part.pin_name_hang(symbol.document(), pin.expect("the pin"));
+            (hang.horizontal, hang.vertical, hang.upward)
+        })
+    };
+    // Turned counter-clockwise, the left pin stands at the bottom and the top
+    // one at the left: each name starts at its lead.
+    assert_eq!(
+        hangs(true),
+        [
+            (TextEdge::Start, TextEdge::Center, true),
+            (TextEdge::Start, TextEdge::Center, false),
+        ]
+    );
+    // A symbol of RSpice's own letters its names level.
+    assert!(hangs(false).iter().all(|(.., upward)| !upward));
+    let reading = |rotation| part.symbol_text_reading(&cell.symbol, rotation);
+    assert_eq!(reading(SymbolTextRotation::R0), SymbolTextRotation::R90);
+    assert_eq!(reading(SymbolTextRotation::R90), SymbolTextRotation::R0);
+}

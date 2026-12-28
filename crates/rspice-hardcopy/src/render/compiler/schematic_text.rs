@@ -200,7 +200,7 @@ impl SemanticSceneCompiler<'_> {
         let lettered = document.pin_name_size.is_some();
         for pin in symbol.connectable_pins().filter(|pin| !pin.name_hidden) {
             let turned = component.transform_point(symbol.pin_label_anchor(pin));
-            let hang = component.pin_name_hang(pin);
+            let hang = component.pin_name_hang(document, pin);
             let placed = PlacedText {
                 anchor: LayoutPoint::new(
                     (component.pos.x + turned.x) as f32,

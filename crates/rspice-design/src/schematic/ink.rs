@@ -253,12 +253,13 @@ fn symbol_ink(component: &Component, symbol: &ResolvedCellSymbol) -> Vec<Ink> {
             } => {
                 let placement =
                     align.placement(*rotation, |point| component.transform_point(point));
-                let (horizontal, vertical) = symbol_text_hang(placement, *rotation);
+                let reading = component.symbol_text_reading(document, *rotation);
+                let (horizontal, vertical) = symbol_text_hang(placement, reading);
                 let placed = PlacedText {
                     anchor: at(symbol.effective_point(*anchor)),
                     horizontal,
                     vertical,
-                    upward: *rotation
+                    upward: reading
                         == rspice_design_model::symbol_geometry::SymbolTextRotation::R90,
                 };
                 ink.push(Ink::Letters(text_box(placed, text, size.height() as f32)));
@@ -281,7 +282,7 @@ fn symbol_ink(component: &Component, symbol: &ResolvedCellSymbol) -> Vec<Ink> {
         if pin.name_hidden || pin.name.is_empty() {
             continue;
         }
-        let hang = component.pin_name_hang(pin);
+        let hang = component.pin_name_hang(document, pin);
         let placed = PlacedText {
             anchor: at(symbol.pin_label_anchor(pin)),
             horizontal: hang.horizontal,

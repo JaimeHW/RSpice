@@ -24,6 +24,7 @@ use super::rotation::Rotation;
 use crate::resolved_symbol::{PinNameHang, ResolvedCellSymbol, ResolvedSymbolPin};
 use crate::symbol::SymbolDocument;
 use rspice_design_model::Point;
+use rspice_design_model::symbol_geometry::SymbolTextRotation;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::path::PathBuf;
@@ -1473,12 +1474,34 @@ impl Component {
                 .is_some_and(|symbol| !symbol.document().body.is_empty())
     }
 
-    /// How `pin`'s name hangs off its anchor on this part: reading from its
-    /// own edge into the body, however the part is placed. A name the drawing
-    /// placed itself reaches the way the drawing set it, turned with the
-    /// part; one the drawing lettered on its side reads upward, unless a
-    /// quarter turn of the part stands it upright.
-    pub fn pin_name_hang(&self, pin: &ResolvedSymbolPin) -> PinNameHang {
+    /// Whether this part's turn lays the texts of its symbol `document` on
+    /// their side, or stands up those that read upward.
+    fn turns_texts_of(&self, document: &SymbolDocument) -> bool {
+        document.texts_turn && matches!(self.rotation, Rotation::R90 | Rotation::R270)
+    }
+
+    /// Which way a run of its symbol's lettering reads on this part, that
+    /// reads `rotation` in the symbol `document`.
+    pub fn symbol_text_reading(
+        &self,
+        document: &SymbolDocument,
+        rotation: SymbolTextRotation,
+    ) -> SymbolTextRotation {
+        if self.turns_texts_of(document) {
+            rotation.turned()
+        } else {
+            rotation
+        }
+    }
+
+    /// How `pin`'s name hangs off its anchor on this part, whose symbol is
+    /// `document`: reading from its own edge into the body, however the part
+    /// is placed. A name the drawing placed itself reaches the way the
+    /// drawing set it, turned with the part; one the drawing lettered on its
+    /// side reads upward, unless a quarter turn of the part stands it
+    /// upright. Where the symbol's texts turn with the part, such a turn lays
+    /// a level name on its side.
+    pub fn pin_name_hang(&self, document: &SymbolDocument, pin: &ResolvedSymbolPin) -> PinNameHang {
         let edge = |step: i32| match step.signum() {
             1 => TextEdge::Start,
             -1 => TextEdge::End,
@@ -1486,7 +1509,10 @@ impl Component {
         };
         if let Some(at) = pin.name_at {
             let reach = self.transform_point(at.reach);
-            let upward = at.upward && matches!(self.rotation, Rotation::R0 | Rotation::R180);
+            let upward = match self.rotation {
+                Rotation::R0 | Rotation::R180 => at.upward,
+                _ => !at.upward && self.turns_texts_of(document),
+            };
             // A run read upward goes up the page, and its feet are on the right.
             let (along, across) = if upward {
                 (-reach.y, reach.x)
@@ -1500,6 +1526,13 @@ impl Component {
             };
         }
         let inward = self.transform_point(crate::symbol_generation::inward_step(pin.side));
+        if self.turns_texts_of(document) && inward.y != 0 {
+            return PinNameHang {
+                horizontal: edge(-inward.y),
+                vertical: TextEdge::Center,
+                upward: true,
+            };
+        }
         let (horizontal, vertical) = if inward.x.abs() >= inward.y.abs() {
             (edge(if inward.x >= 0 { 1 } else { -1 }), TextEdge::Center)
         } else {

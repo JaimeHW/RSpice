@@ -3485,8 +3485,8 @@ fn a_pin_name_lettered_on_its_side_reads_upward_into_the_body() {
         let anchor = resolved.pin_label_anchor(pin);
         (
             Point::new(anchor.x - terminal.x, anchor.y - terminal.y),
-            upright.pin_name_hang(pin),
-            turned.pin_name_hang(pin),
+            upright.pin_name_hang(resolved.document(), pin),
+            turned.pin_name_hang(resolved.document(), pin),
         )
     };
     let (edge_in, hang, on_its_side) = placed("REF");

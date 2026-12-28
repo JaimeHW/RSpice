@@ -221,7 +221,7 @@ impl SemanticSceneCompiler<'_> {
                     rotation,
                 } => {
                     self.placed_lines(
-                        placed_run(world(*anchor), *align, *rotation, component),
+                        placed_run(world(*anchor), *align, *rotation, (symbol, component)),
                         text,
                         SceneFont::Monospace,
                         size.height() as f32,
@@ -263,7 +263,7 @@ impl SemanticSceneCompiler<'_> {
                         body_stroke.color
                     };
                     self.placed_lines(
-                        placed_run(world(*anchor), *align, *rotation, component),
+                        placed_run(world(*anchor), *align, *rotation, (symbol, component)),
                         &rspice_design::symbol::symbol_label_text(parameter, &value),
                         SceneFont::Monospace,
                         size.height() as f32,
@@ -368,7 +368,7 @@ impl SemanticSceneCompiler<'_> {
     }
 }
 
-/// How a run of the symbol's lettering hangs off its world `anchor` once
+/// How a run of the lettering of `symbol` hangs off its world `anchor` once
 /// `component` (if any) has carried it: as the canvas hangs it, a run read
 /// upward hung upright and turned a quarter counter-clockwise about its
 /// anchor.
@@ -376,17 +376,18 @@ fn placed_run(
     anchor: SchematicPoint,
     align: SymbolTextAlign,
     rotation: SymbolTextRotation,
-    component: Option<&Component>,
+    (symbol, component): (&SymbolDocument, Option<&Component>),
 ) -> PlacedText {
     let placement = align.placement(rotation, |point| {
         component.map_or(point, |c| c.transform_point(point))
     });
-    let (horizontal, vertical) = rspice_design::symbol::symbol_text_hang(placement, rotation);
+    let reading = component.map_or(rotation, |part| part.symbol_text_reading(symbol, rotation));
+    let (horizontal, vertical) = rspice_design::symbol::symbol_text_hang(placement, reading);
     PlacedText {
         anchor: LayoutPoint::new(anchor.x as f32, anchor.y as f32),
         horizontal,
         vertical,
-        upward: matches!(rotation, SymbolTextRotation::R90),
+        upward: matches!(reading, SymbolTextRotation::R90),
     }
 }
 

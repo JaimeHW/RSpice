@@ -849,6 +849,11 @@ pub struct SymbolDocument {
     /// face at the drawing's size. None for RSpice's own symbols.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_name_size: Option<u16>,
+    /// The symbol's texts and pin names turn with a placed part, reading
+    /// left to right or upward, as the tool that drew the symbol turns them.
+    /// RSpice's own read the same way however the part stands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub texts_turn: bool,
     /// The pin-contract findings this symbol's team has accepted as they
     /// stand, stored with the symbol so they travel with its library.
     ///
@@ -941,6 +946,7 @@ impl Default for SymbolDocument {
             name_anchor: Point::new(-20, -40),
             value_anchor: Point::new(-20, 40),
             pin_name_size: None,
+            texts_turn: false,
             waivers: crate::drc::DrcWaivers::default(),
             name_hidden: false,
             value_hidden: false,
@@ -1078,6 +1084,7 @@ impl SymbolDocument {
             name_anchor,
             value_anchor,
             pin_name_size: None,
+            texts_turn: false,
             waivers: crate::drc::DrcWaivers::default(),
             name_hidden: false,
             value_hidden: false,

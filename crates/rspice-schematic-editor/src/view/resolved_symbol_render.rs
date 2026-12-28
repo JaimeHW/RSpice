@@ -313,11 +313,13 @@ pub(crate) fn draw_symbol_shape(
             else {
                 return;
             };
+            let (align, reading) =
+                symbol_text_align(component, symbol.document(), *align, *rotation);
             paint_symbol_text(
                 painter,
                 to_screen_symbol(origin, scale, component, symbol, *anchor),
-                symbol_text_align(component, *align, *rotation),
-                *rotation,
+                align,
+                reading,
                 text,
                 rspice_ui_kit::theme::mono(font_size, rspice_ui_kit::theme::FontWeight::Regular),
                 stroke.color,
@@ -406,10 +408,11 @@ pub(crate) fn parameter_label_lettering(
         return None;
     };
     let font_size = lod::annotation_size(size.height() as f32, scale, pixels_per_point)?;
+    let (align, reading) = symbol_text_align(component, document, *align, *rotation);
     Some(Lettering {
         at: to_screen(origin, scale, component, *anchor - document.origin),
-        align: symbol_text_align(component, *align, *rotation),
-        upward: *rotation == SymbolTextRotation::R90,
+        align,
+        upward: reading == SymbolTextRotation::R90,
         text,
         font: rspice_ui_kit::theme::mono(font_size, rspice_ui_kit::theme::FontWeight::Regular),
     })
@@ -470,16 +473,17 @@ impl Lettering {
     }
 }
 
-/// egui's spelling of where the instance's orientation put a text run.
+/// egui's spelling of where the instance's orientation put a text run of its
+/// symbol `document`, and which way the run reads there.
 fn symbol_text_align(
     component: &Component,
+    document: &SymbolDocument,
     align: SymbolTextAlign,
     rotation: SymbolTextRotation,
-) -> Align2 {
-    text_hang(
-        align.placement(rotation, |point| component.transform_point(point)),
-        rotation,
-    )
+) -> (Align2, SymbolTextRotation) {
+    let placement = align.placement(rotation, |point| component.transform_point(point));
+    let reading = component.symbol_text_reading(document, rotation);
+    (text_hang(placement, reading), reading)
 }
 
 /// egui's spelling of how a run reading `rotation`'s way hangs off its
@@ -595,7 +599,7 @@ pub(crate) fn pin_name_lettering(
     } else {
         rspice_ui_kit::theme::mono(size, rspice_ui_kit::theme::FontWeight::Regular)
     };
-    let hang = component.pin_name_hang(pin);
+    let hang = component.pin_name_hang(document, pin);
     Some(Lettering {
         at: to_screen(origin, scale, component, symbol.pin_label_anchor(pin)),
         align: super::drawing::text_align(hang.horizontal, hang.vertical),

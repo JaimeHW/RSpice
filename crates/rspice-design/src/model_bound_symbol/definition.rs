@@ -63,6 +63,7 @@ pub fn materialize_symbol_document(definition: &ModelBoundSymbolDefinition) -> S
         name_anchor: Point::new(-half_width, -half_height - 30),
         value_anchor: Point::new(-half_width, half_height + 30),
         pin_name_size: None,
+        texts_turn: false,
         waivers: crate::drc::DrcWaivers::default(),
         name_hidden: false,
         value_hidden: false,
