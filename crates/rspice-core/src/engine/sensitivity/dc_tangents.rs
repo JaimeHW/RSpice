@@ -463,10 +463,48 @@ impl DcSensitivityDeck {
             }
         }
 
+        let mut recovered = HashMap::new();
+        let nodes = circuit.num_nodes();
+        let branches = nodes..nodes + circuit.num_branches();
+        let differential = outputs.iter().any(|out| {
+            matches!(
+                out,
+                AcSensitivityOutput::Voltage {
+                    negative: Some(_),
+                    ..
+                }
+            )
+        });
         let tangents = if directions.is_empty() {
             Vec::new()
         } else {
-            engine.dc_operating_point_tangents(circuit, matrix, solution, &directions)?
+            engine.dc_operating_point_tangents(
+                circuit,
+                matrix,
+                solution,
+                &directions,
+                |index, probe, tangent| {
+                    if !differential {
+                        return;
+                    }
+                    for (objective, output) in outputs.iter().enumerate() {
+                        if let AcSensitivityOutput::Voltage {
+                            positive,
+                            negative: Some(negative),
+                        } = output
+                            && let Some(drop) = crate::engine::transfer::dc_tangent_drop(
+                                probe,
+                                branches.clone(),
+                                [*positive, *negative],
+                                tangent,
+                                &directions[index],
+                            )
+                        {
+                            recovered.insert((index, objective), drop);
+                        }
+                    }
+                },
+            )?
         };
         // The tangents are in the solution's layout, which the published
         // result shares: node voltages, then public branch currents
@@ -475,12 +513,14 @@ impl DcSensitivityDeck {
         layout.branch_names = circuit.branch_names_sorted();
         outputs
             .iter()
-            .map(|output| {
+            .enumerate()
+            .map(|(objective, output)| {
                 if output.needs_lead_replay(circuit) {
                     return Ok(ObjectiveTangents::default());
                 }
-                let read = |index: usize| {
-                    Engine::dc_tangent_output_value(&layout, &tangents[index], output)
+                let read = |index: usize| match recovered.get(&(index, objective)) {
+                    Some(&drop) => Ok(drop),
+                    None => Engine::dc_tangent_output_value(&layout, &tangents[index], output),
                 };
                 let sources = sources
                     .iter()

@@ -649,24 +649,28 @@ fn terminal_branch(
 /// Recover the difference from an equation with opposite coefficients.
 /// Only prefer this form if the remaining terms have lower magnitude
 /// than the common mode. Include controls, coupling and any direct drive.
-fn equation_drop(
+fn equation_drop<T: Copy + Into<Complex64>>(
     [p, n]: [usize; 2],
-    solution: &[Complex64],
-    entries: impl Iterator<Item = (usize, Complex64)>,
-    drive: Complex64,
+    solution: &[T],
+    entries: impl Iterator<Item = (usize, T)>,
+    drive: T,
 ) -> Option<Complex64> {
+    let drive: Complex64 = drive.into();
+    let common: Complex64 = solution[p].into();
     let mut plus = Complex64::default();
     let mut minus = Complex64::default();
     let mut sum = -drive;
     let mut rest = Complex64::default();
     let mut scale = drive.re.abs().max(drive.im.abs());
     for (i, coefficient) in entries {
+        let coefficient: Complex64 = coefficient.into();
         if i == p {
             plus = coefficient;
         } else if i == n {
             minus = coefficient;
         } else {
-            let term = coefficient * solution[i];
+            let sample: Complex64 = solution[i].into();
+            let term = coefficient * sample;
             scale += term.re.abs().max(term.im.abs());
             crate::numerics::compensated_add(&mut sum.re, &mut rest.re, term.re);
             crate::numerics::compensated_add(&mut sum.im, &mut rest.im, term.im);
@@ -674,10 +678,47 @@ fn equation_drop(
     }
     if plus.im == 0.
         && plus == -minus
-        && scale < plus.re.abs() * solution[p].re.abs().max(solution[p].im.abs())
+        && scale < plus.re.abs() * common.re.abs().max(common.im.abs())
     {
         let drop = -(sum + rest) / plus.re;
         return drop.is_finite().then_some(drop);
+    }
+    None
+}
+
+/// Read a DC derivative while the Jacobian and this direction's RHS are
+/// still available. The steady source biases do not apply to a tangent.
+pub(super) fn dc_tangent_drop(
+    matrix: &crate::solver::StaticMatrix,
+    branches: std::ops::Range<usize>,
+    output: [usize; 2],
+    solution: &[Value],
+    rhs: &[Value],
+) -> Option<Value> {
+    let [Some(p), Some(n)] = output.map(|i| i.checked_sub(1)) else {
+        return None;
+    };
+    if p == n
+        || p >= branches.start
+        || n >= branches.start
+        || (solution[p] - solution[n]).abs() >= 1e-7 * solution[p].abs().max(solution[n].abs())
+    {
+        return None;
+    }
+    let a = matrix.column_entries(p).ok()?;
+    let b = matrix.column_entries(n).ok()?;
+    for (row, value) in if a.len() <= b.len() { a } else { b } {
+        if value.abs() == 1.
+            && branches.contains(&row)
+            && let Some(drop) = equation_drop(
+                [p, n],
+                solution,
+                matrix.row_entries(row).ok()?,
+                *rhs.get(row)?,
+            )
+        {
+            return (drop.re != solution[p] - solution[n]).then_some(drop.re);
+        }
     }
     None
 }

@@ -47,6 +47,27 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn dc_sensitivity_reads_the_bias_and_each_tangents_own_drive() {
+    for (control, gain) in [
+        ("E1 c d x 0 1", 1.),
+        ("B1 c d V={V(x)*V(x)}", 2.),
+        ("H1 c d Vs 1\nVs x y 0\nRy y 0 1", 1.),
+    ] {
+        let body =
+            format!("Controlled differential\nV1 x 0 1\nE2 d 0 x 0 1e18\n{control}\nR1 c d 1\n");
+        let SensitivityCardResult::Dc(dc) = run(&body, "V(d,c)", "V1", "") else {
+            unreachable!()
+        };
+        assert!((dc.output_value + 1.).abs() < 1e-9, "{control}");
+        assert!(
+            (dc.get("V1").unwrap().absolute + gain).abs() < 1e-9,
+            "{control}"
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn resistor_and_capacitor_directions_use_their_solved_differential_voltage() {
     let phase = -47_f64.to_radians();
     let drive = ComplexValue::new(phase.cos(), phase.sin());

@@ -346,7 +346,7 @@ impl Engine {
         }
 
         let mut tangents = engine
-            .dc_operating_point_tangents(circuit, matrix, solution, &excitations)?
+            .dc_operating_point_tangents(circuit, matrix, solution, &excitations, |_, _, _| {})?
             .into_iter()
             .map(Some)
             .collect::<Vec<_>>();

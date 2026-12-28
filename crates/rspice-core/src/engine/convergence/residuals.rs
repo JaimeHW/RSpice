@@ -968,13 +968,15 @@ impl Engine {
     /// no re-solve is involved, so it carries none of a perturbed operating
     /// point's convergence error, which on a high-gain loop exceeds the
     /// response a finite difference measures.
-    /// The circuit's operating-point state is left as it was.
+    /// The observer can read each direction against that exact Jacobian
+    /// before the circuit's operating-point state is restored.
     pub(in crate::engine) fn dc_operating_point_tangents(
         &self,
         circuit: &mut CircuitData,
         matrix: &mut StaticMatrix,
         solution: &[Value],
         directions: &[Vec<Value>],
+        mut observe: impl FnMut(usize, &StaticMatrix, &[Value]),
     ) -> Result<Vec<Vec<Value>>, SimulationError> {
         let size = circuit.matrix_size();
         if solution.len() != size
@@ -1003,7 +1005,8 @@ impl Engine {
             let denominator_floors = Self::dc_solve_denominator_floors(circuit, size);
             directions
                 .iter()
-                .map(|direction| {
+                .enumerate()
+                .map(|(index, direction)| {
                     let mut tangent = Vec::with_capacity(size);
                     Self::solve_dc_linearization_system(
                         probe,
@@ -1017,6 +1020,7 @@ impl Engine {
                             "operating-point tangent is not finite".to_owned(),
                         ));
                     }
+                    observe(index, probe, &tangent);
                     Ok(tangent)
                 })
                 .collect::<Result<Vec<_>, SimulationError>>()
