@@ -1196,8 +1196,8 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
     );
     hash_field(&mut hasher, "rshunt", config.rshunt.map(f64::to_bits));
     hash_field(&mut hasher, "cshunt", config.cshunt.map(f64::to_bits));
-    // The resumed segment can supply its own output grid and horizon.
-    // The solver and the numerical settings driving its steps must match.
+    // A resumed segment may choose its first step, step ceiling, grid and
+    // horizon. The solver and convergence criteria must match.
     hash_field(&mut hasher, "matrix_solver", config.matrix_solver);
     hash_field(
         &mut hasher,
@@ -1221,12 +1221,6 @@ pub(crate) fn simulation_checkpoint_identity(config: &SimulationConfig) -> Strin
         config.transient_enforce_device_convergence,
     );
     hash_field(&mut hasher, "min_timestep", config.min_timestep.to_bits());
-    hash_field(&mut hasher, "max_timestep", config.max_timestep.to_bits());
-    hash_field(
-        &mut hasher,
-        "transient_initial_timestep",
-        config.transient_initial_timestep.map(f64::to_bits),
-    );
     if config.bypass_config.enabled {
         hash_field(
             &mut hasher,
