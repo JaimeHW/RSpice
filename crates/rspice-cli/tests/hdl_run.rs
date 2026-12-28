@@ -198,6 +198,42 @@ endmodule"#;
 }
 
 #[test]
+fn sv_clocked_modports_keep_distinct_widths_through_a_generic_wrapper() {
+    let dir = common::test_dir("SV clocked interfaces");
+    let source = r#"interface channel #(parameter W=4)();
+  logic [W-1:0] d, q;
+  modport rx(input d, output q);
+endinterface
+module capture(channel.rx p, input logic clk);
+  always_ff @(posedge clk) p.q <= p.d;
+endmodule
+module bridge(interface p, input logic clk);
+  capture child(.p(p), .clk);
+endmodule
+module tb;
+  logic clk;
+  channel a();
+  channel #(.W(65)) b();
+  bridge left(a,clk), right(b,clk);
+  initial begin
+    clk=0; a.d=4'b10xz; b.d={1'bz,62'b0,2'bx1};
+    #1 clk=1;
+    #1 clk=0; a.d=4'b0101; b.d='1;
+    $display("%b %b %b",a.q,b.q[64],b.q[1:0]);
+    #1 clk=1;
+    #1 $display("%b %b %b",a.q,b.q[64],b.q[1:0]);
+  end
+endmodule"#;
+    fs::write(dir.join("tb.sv"), source).unwrap();
+    let out = invoke(&dir, &["--isolated", "--top", "tb", "tb.sv"], 0);
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(
+        stdout.lines().collect::<Vec<_>>(),
+        ["10xz z x1", "0101 1 11"]
+    );
+}
+
+#[test]
 fn sv_optional_for_clauses_work_in_constant_functions_and_after_suspension() {
     let dir = common::test_dir("SV for clauses");
     let source = r#"module tb;
