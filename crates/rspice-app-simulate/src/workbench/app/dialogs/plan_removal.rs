@@ -224,8 +224,7 @@ impl PlanRemovalTarget {
     const fn description(self) -> &'static str {
         match self {
             Self::Analysis(_) => {
-                "Remove this analysis from the test. Retained datasets are not deleted, but they \
-                 stop being attributable to a configured analysis."
+                "The analysis is removed from the test. Runs that hold its results are kept."
             }
         }
     }
@@ -247,7 +246,7 @@ impl PlanRemovalReview {
             .size(DialogSize::Transaction)
             .ghost("Cancel")
             .destructive()
-            .hint("Test mutation · not undoable from schematic history")
+            .hint("This can be undone with Undo.")
             .show(ctx, |ui| {
                 kv_row(ui, target.subject(), &label);
                 for consequence in &consequences {
