@@ -1413,6 +1413,7 @@ fn sheet_view(model: &Model, selected: Option<&str>, wash: egui::Color32) -> She
                 run,
                 !model.simulation.retained.runs.is_empty(),
             ))
+            .of_run(model.changed_since_shown_run())
         }),
     }
 }

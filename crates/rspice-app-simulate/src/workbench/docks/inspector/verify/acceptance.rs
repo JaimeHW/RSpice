@@ -4,8 +4,8 @@
 //! The four acceptance settings are the plan's, frozen into every run it
 //! prepares: changing one is a plan change, and a verdict a run already holds
 //! keeps the policy it was judged under. The evidence rows say which run the
-//! view judges and whether the limits, or anything else in the project, moved
-//! since it ran.
+//! view judges and whether the limits, the test, the circuit or its models
+//! have changed since it ran.
 
 use egui::Ui;
 use rspice_results::verification::LimitsSinceRun;
@@ -183,14 +183,13 @@ fn evidence(ui: &mut Ui, model: &Model) {
         Some(LimitsSinceRun::NotSealed) | None => "Not sealed with this run",
     };
     property_row_wrapped(ui, "Limits", limits);
-    let project = run
-        .prepared_receipt()
-        .map_or("Not recorded with this run", |receipt| {
-            if receipt.project_revision() == model.workspace.content.project.revision() {
-                "Unchanged since this run"
-            } else {
-                "Changed since this run"
-            }
-        });
-    property_row_wrapped(ui, "Test and design", project);
+    let kept = &model.simulation.retained.kept_setups;
+    let since = match (kept.is_current(run.run_id), &run.setup) {
+        (Some(_), _) => model
+            .changed_since(run)
+            .unwrap_or_else(|| "Unchanged since this run".to_owned()),
+        (None, Some(_)) => "This run is of another test".to_owned(),
+        (None, None) => "Not recorded with this run".to_owned(),
+    };
+    property_row_wrapped(ui, "Test and design", &since);
 }

@@ -808,6 +808,7 @@ pub(super) fn monte_carlo(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             .filter(|_| !campaigns.is_empty())
             .map(|shown| monte_carlo_summary(shown, &gate))
     });
+    let summary = summary.map(|summary| summary.of_run(cx.model.changed_since_shown_run()));
     // The Columns menu: every specification of the set the view shows, in
     // the order the view sets them, ticked while shown.
     let columns = match (sheet.zip(digest.as_deref()), sets.get(set)) {

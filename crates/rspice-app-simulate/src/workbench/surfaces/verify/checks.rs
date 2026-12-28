@@ -86,7 +86,8 @@ pub(super) fn checks_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
     let output = PageToolbar {
         title: VerificationPage::Checks.label(),
         runs: &RunChoice::default(),
-        summary: (total > 0).then(|| checks_summary(checks)),
+        summary: (total > 0)
+            .then(|| checks_summary(checks).of_run(cx.model.changed_since_shown_run())),
         actions: shown,
         views: None,
     }

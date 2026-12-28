@@ -6,7 +6,9 @@
 //! so the navigator cannot state a count its view does not. A row leads with
 //! what its view found: the problem's mark when something fails or warns, a
 //! muted tick when something was judged and nothing fails, and a faint dash
-//! when there is nothing to judge. Hovering a row shows its result in full.
+//! when there is nothing to judge. A run the design or its test has changed
+//! since passes nothing of the design as it is, so it takes no tick. Hovering
+//! a row shows its result in full.
 
 use egui::Ui;
 
@@ -123,7 +125,13 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
         let judged = selected
             .then(|| model.simulation.verification_sheet())
             .flatten();
-        let flow = run_flow(run, reference == Some(run.run_id), judged);
+        let changed = model.changed_since(run);
+        let flow = run_flow(
+            run,
+            reference == Some(run.run_id),
+            judged,
+            changed.as_deref(),
+        );
         let response = ui
             .push_id(("verify.runs", run.run_id), |ui| {
                 flow_row(ui, &flow, selected)
@@ -157,14 +165,17 @@ fn runs(ui: &mut Ui, navigator: &VerifyNavigator<'_>, ask: &mut VerifyNavigatorA
 
 /// A run's row: its name; its verdict in the mark, `judged` giving it for
 /// the run Verify judges; when it started, after "Reference" for the plan's
-/// reference and "Failed" or "Stopped" for a run that did not finish; and,
-/// on hover, its full label and how it ended.
+/// reference, "Failed" or "Stopped" for a run that did not finish and "Out of
+/// date" for one something has changed since, which `changed` says; and, on
+/// hover, its full label, how it ended and what has changed.
 pub(in crate::workbench) fn run_flow(
     run: &SimulationRun,
     reference: bool,
     judged: Option<&Sheet>,
+    changed: Option<&str>,
 ) -> VerificationFlowPresentation {
     let (word, mark) = run_verdict(run, judged);
+    let changed = changed.filter(|_| mark != FlowMark::Busy);
     let mut result = Vec::new();
     if reference {
         result.push("Reference".to_owned());
@@ -175,6 +186,9 @@ pub(in crate::workbench) fn run_flow(
             result.push("Stopped".to_owned());
         }
         _ => {}
+    }
+    if changed.is_some() {
+        result.push("Out of date".to_owned());
     }
     result.extend(run_time(run));
     let mut sentence = format!("{} \u{b7} {word}", run.label);
@@ -188,6 +202,7 @@ pub(in crate::workbench) fn run_flow(
         sentence,
         mark,
     }
+    .of_run(changed)
 }
 
 /// How `run` ended, in the word its line used to say, and the mark that
@@ -293,7 +308,7 @@ pub(in crate::workbench) enum FlowMark {
     Problem(Problem),
     /// Something was judged and nothing fails: a muted tick.
     Passed,
-    /// Nothing to judge: a faint dash.
+    /// Nothing to judge, or what was judged has changed since: a faint dash.
     Nothing,
     /// The run is under way: the running indicator.
     Busy,
@@ -331,6 +346,24 @@ impl VerificationFlowPresentation {
         }
     }
 
+    /// The same row, of a run something has changed since: hovering it says
+    /// what, and it takes no tick.
+    fn of_run(mut self, changed: Option<&str>) -> Self {
+        let Some(changed) = changed.filter(|_| !self.nothing) else {
+            return self;
+        };
+        if self.mark == FlowMark::Passed {
+            self.mark = FlowMark::Nothing;
+        }
+        let found = if self.sentence.is_empty() {
+            &self.result
+        } else {
+            &self.sentence
+        };
+        self.sentence = format!("{found} \u{b7} {}", changed.trim_end_matches('.'));
+        self
+    }
+
     /// A row whose view has nothing to judge, and says so in `words`.
     fn nothing(label: &str, words: &str) -> Self {
         Self {
@@ -353,13 +386,14 @@ pub(in crate::workbench) fn verification_flow_presentation(
         return VerificationFlowPresentation::nothing(label, "No run yet");
     }
     let sheet = model.simulation.verification_sheet();
-    match page {
+    let flow = match page {
         VerificationPage::Specifications => specifications_flow(label, sheet),
         VerificationPage::Corners => corners_flow(label, sheet),
         VerificationPage::MonteCarlo => monte_carlo_flow(label, model, sheet),
         VerificationPage::Checks => checks_flow(label, model.simulation.verification_checks()),
         VerificationPage::Reference => reference_flow(label, model, simulate),
-    }
+    };
+    flow.of_run(model.changed_since_shown_run().as_deref())
 }
 
 /// "2 of 5 fail", "1 of 5 not measured" or "5 pass", said in full as the

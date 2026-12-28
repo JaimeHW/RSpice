@@ -1175,11 +1175,12 @@ pub(super) fn corners(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
         Vec::new()
     };
     let summary = sheet.filter(|_| points > 1).map(|sheet| {
-        if sheet.rows.is_empty() {
+        let summary = if sheet.rows.is_empty() {
             Summary::plain(format!("{points} points"))
         } else {
             corners_summary(sheet)
-        }
+        };
+        summary.of_run(cx.model.changed_since_shown_run())
     });
     let output = PageToolbar {
         title: VerificationPage::Corners.label(),

@@ -408,14 +408,15 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
             "{} changed \u{00b7} against Run {}",
             compared.changed, compared.reference_run
         );
-        if compared.outside > 0 {
+        let summary = if compared.outside > 0 {
             Summary::failing(format!(
                 "{} outside tolerance \u{00b7} {text}",
                 compared.outside
             ))
         } else {
             Summary::plain(text)
-        }
+        };
+        summary.of_run(cx.model.changed_since_shown_run())
     });
     let actions = [ToolbarAction::new(EXPORT)
         .enabled(comparison.compared.is_some())

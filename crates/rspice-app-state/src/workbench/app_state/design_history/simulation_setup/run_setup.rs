@@ -208,6 +208,23 @@ impl Model {
         self.simulation.retained.kept_setups.changes(run)
     }
 
+    /// What has changed since `run`, in a sentence that names it; `None`
+    /// when nothing has, and where that cannot be said.
+    #[must_use]
+    pub fn changed_since(&self, run: &crate::state::SimulationRun) -> Option<String> {
+        self.simulation
+            .retained
+            .kept_setups
+            .changes(run.run_id)?
+            .sentence(&format!("Run {}", run.id))
+    }
+
+    /// [`Self::changed_since`] the shown run.
+    #[must_use]
+    pub fn changed_since_shown_run(&self) -> Option<String> {
+        self.changed_since(self.simulation.active_run()?)
+    }
+
     /// The run `run`'s name and setup, where its test can take the setup
     /// back now.
     fn restorable(&self, run: RunId) -> Result<(String, TestSetup), String> {

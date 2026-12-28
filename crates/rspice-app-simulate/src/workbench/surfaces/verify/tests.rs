@@ -47,6 +47,83 @@ fn golden_regression_authority_is_scoped_to_the_active_plan() {
     );
 }
 
+/// Every page says when its run was made before the test, the circuit or its
+/// models changed, and the navigator ticks nothing such a run passed.
+#[test]
+fn every_page_says_that_its_run_is_out_of_date() {
+    use super::raster::{
+        VerifyStage, page_input, page_pass, seed_monte_carlo, seed_reference, seed_soa,
+    };
+    use crate::workbench::docks::navigator::verify::{FlowMark, verification_flow_presentation};
+    use rspice_simulation_contract::run_setup::TestSetup;
+
+    fn painted(shape: &egui::Shape, words: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(text) => words.push(text.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| painted(shape, words)),
+            _ => {}
+        }
+    }
+
+    let pages: [(VerificationPage, fn(&mut Model)); 5] = [
+        (VerificationPage::Specifications, seed_corner),
+        (VerificationPage::Corners, seed_corner),
+        (VerificationPage::MonteCarlo, seed_monte_carlo),
+        (VerificationPage::Checks, seed_soa),
+        (VerificationPage::Reference, seed_reference),
+    ];
+    for (page, seed) in pages {
+        let mut harness = SimulateTestHost::harness();
+        seed(&mut harness.model);
+        let model = &mut harness.model;
+        let test = model.sim_setup.stable_analysis_plan().expect("a test").id();
+        let kept = TestSetup::of(
+            &model.sim_setup,
+            &model.workspace.content.simulation_plan_payloads,
+            test,
+        )
+        .and_then(|setup| setup.kept(None, Vec::new(), Vec::new()))
+        .expect("the test is kept");
+        let shown = model
+            .simulation
+            .view
+            .active_run_idx
+            .expect("a run is shown");
+        let number = model.simulation.retained.runs[shown].id;
+        model.simulation.retained.runs[shown].setup = Some(kept);
+
+        let ctx = egui::Context::default();
+        crate::ui::Theme::default().apply(&ctx);
+        let said = |harness: &mut FeatureHarness<SimulateFeature>| {
+            harness.model.refresh_kept_setups();
+            harness.open(page);
+            let mut words = Vec::new();
+            for _ in 0..3 {
+                let (output, _) = page_pass(&ctx, page_input(Vec::new()), |ui| harness.draw(ui));
+                words.clear();
+                for clipped in &output.shapes {
+                    painted(&clipped.shape, &mut words);
+                }
+            }
+            let since = format!("The test has changed since Run {number}");
+            let mark = verification_flow_presentation(&harness.model, &harness.state, page).mark;
+            (words.iter().any(|words| words.starts_with(&since)), mark)
+        };
+        let (changed, _) = said(&mut harness);
+        assert!(!changed, "{page:?}: nothing has changed yet");
+        harness
+            .model
+            .sim_setup
+            .stable_analysis_plan_mut()
+            .expect("a test")
+            .insert(rspice_simulation_contract::analysis_kind::AnalysisKind::Noise)
+            .expect("the test takes another analysis");
+        let (changed, mark) = said(&mut harness);
+        assert!(changed, "{page:?}: the test has changed");
+        assert_ne!(mark, FlowMark::Passed, "{page:?}");
+    }
+}
+
 #[test]
 fn selecting_a_golden_regression_baseline_pins_its_dataset_atomically() {
     let mut harness = SimulateTestHost::harness();

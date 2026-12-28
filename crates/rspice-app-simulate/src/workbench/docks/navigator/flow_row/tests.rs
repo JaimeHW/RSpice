@@ -237,7 +237,7 @@ fn a_run_row_leads_with_its_verdict_and_says_when_it_started() {
     };
     let completed = ended(Completed);
     let time = run_time(&completed).expect("the clock places a run started now");
-    let flow = run_flow(&completed, false, None);
+    let flow = run_flow(&completed, false, None, None);
     assert_eq!(flow.label, "Run 3");
     assert_eq!(flow.result, time);
     assert_eq!(flow.mark, FlowMark::Passed);
@@ -245,23 +245,40 @@ fn a_run_row_leads_with_its_verdict_and_says_when_it_started() {
         flow.sentence,
         format!("{} \u{b7} completed", completed.label)
     );
-    let reference = run_flow(&completed, true, None);
+    let reference = run_flow(&completed, true, None, None);
     assert_eq!(reference.result, format!("Reference \u{b7} {time}"));
     assert_eq!(
         reference.sentence,
         format!("{} \u{b7} completed \u{b7} reference", completed.label)
     );
 
-    let failed = run_flow(&ended(Failed), false, None);
+    // A run something has changed since passes nothing of the design as it is.
+    let changed = run_flow(
+        &completed,
+        false,
+        None,
+        Some("The circuit has changed since Run 3."),
+    );
+    assert_eq!(changed.result, format!("Out of date \u{b7} {time}"));
+    assert_eq!(changed.mark, FlowMark::Nothing);
+    assert_eq!(
+        changed.sentence,
+        format!(
+            "{} \u{b7} completed \u{b7} The circuit has changed since Run 3",
+            completed.label
+        )
+    );
+
+    let failed = run_flow(&ended(Failed), false, None, None);
     assert_eq!(failed.result, format!("Failed \u{b7} {time}"));
     assert_eq!(failed.mark, FlowMark::Problem(Problem::Failure));
     for stopped in [Aborted, Interrupted] {
-        let flow = run_flow(&ended(stopped), false, None);
+        let flow = run_flow(&ended(stopped), false, None, None);
         assert_eq!(flow.result, format!("Stopped \u{b7} {time}"));
         assert_eq!(flow.mark, FlowMark::Nothing);
     }
     let running = SimulationRun::new(4);
-    assert_eq!(run_flow(&running, false, None).mark, FlowMark::Busy);
+    assert_eq!(run_flow(&running, false, None, None).mark, FlowMark::Busy);
 }
 
 /// The longest Monte Carlo sample trail the active dataset's yield evidence
@@ -423,7 +440,7 @@ fn the_runs_list_is_newest_first_marks_the_reference_and_picks_a_run() {
         let judged = (simulation.view.active_run_idx == Some(index))
             .then(|| simulation.verification_sheet())
             .flatten();
-        let flow = run_flow(&simulation.retained.runs[index], reference, judged);
+        let flow = run_flow(&simulation.retained.runs[index], reference, judged, None);
         let words = format!("{}. {}", flow.label, flow.result);
         match flow.mark {
             FlowMark::Problem(problem) => problem.announce(&words),

@@ -133,6 +133,38 @@ impl Summary {
         self
     }
 
+    /// The same summary, of a run something has changed since: `changed`
+    /// says what and leads the line, behind a warning's mark where nothing
+    /// fails. A row too narrow for the sentence says that the run is out of
+    /// date.
+    #[must_use]
+    pub(super) fn of_run(self, changed: Option<String>) -> Self {
+        let Some(changed) = changed else {
+            return self;
+        };
+        let led_by = |words: &str, summary: &Self| {
+            let lead = format!("{words} \u{b7} ");
+            Self {
+                text: format!("{lead}{}", summary.text),
+                problem: Some(summary.problem.unwrap_or(Problem::Warning)),
+                runs: if summary.runs.is_empty() {
+                    Vec::new()
+                } else {
+                    std::iter::once((lead, SummaryInk::Words))
+                        .chain(summary.runs.iter().cloned())
+                        .collect()
+                },
+                shorter: Vec::new(),
+                action: summary.action,
+            }
+        };
+        let shorter = std::iter::once(&self)
+            .chain(&self.shorter)
+            .map(|form| led_by("Out of date", form))
+            .collect();
+        led_by(changed.trim_end_matches('.'), &self).or_shorter(shorter)
+    }
+
     /// The same summary with the bordered button `label` after its words.
     #[must_use]
     pub(super) fn with_action(mut self, label: &'static str) -> Self {
