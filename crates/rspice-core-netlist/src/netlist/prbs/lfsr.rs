@@ -9,6 +9,8 @@
 //! with its most significant digit first, is the register from stage 1 to
 //! the output, so its least significant bit is the first bit out.
 
+mod counts;
+
 use std::sync::{Mutex, OnceLock, TryLockError};
 
 /// Fewest stages a register has.

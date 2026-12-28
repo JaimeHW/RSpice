@@ -417,6 +417,19 @@ fn prbs_collapsed_corners_do_not_visit_every_logical_bit() {
         (final_level, (final_level - 1.0) / at)
     );
     assert_eq!(stretched.value_and_slope(at, false), (final_level, 0.0));
+
+    // The rotating two-bit register changes at every edge. Its complete
+    // interval contains u64::MAX transitions, one more rise than fall.
+    let alternating = Prbs::new(
+        [0.0, 1.0],
+        timing(0.0, 1.0, at, at),
+        &[2],
+        2,
+        Jitter::default(),
+    )
+    .unwrap();
+    assert_eq!(alternating.value_and_slope(at, true), (1.0, 1.0 / at));
+    assert_eq!(alternating.value_and_slope(at, false), (1.0, 0.0));
 }
 
 #[test]

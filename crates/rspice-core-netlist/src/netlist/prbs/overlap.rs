@@ -29,34 +29,47 @@ impl Prbs {
         }
     }
 
-    // A maximal sequence visits every nonzero register state. Half of
-    // all states have the output set, and half have unequal adjacent bits.
-    // Count each whole cycle at once and walk only the shorter of the
-    // remaining interval and its complement. Work in phase coordinates
-    // so even a complement extending past u64::MAX has a valid end.
-    fn maximal_counts(&self, first: u64, end: u64, stride: u64) -> Option<([u64; 2], [u64; 2])> {
-        if stride != (1_u64 << self.register_length()) - 1 {
+    // Count whole cycles and the shorter of the tail and its complement.
+    // Work in phase coordinates so even a complement extending past
+    // u64::MAX has a valid end.
+    fn cycle_counts(&self, first: u64, end: u64, stride: u64) -> Option<([u64; 2], [u64; 2])> {
+        if stride == u64::MAX {
             return None;
         }
         let len = end - first;
+        let whole = len / stride;
         let tail = len % stride;
-        let subtract = tail > stride / 2;
-        let whole = len / stride + u64::from(subtract);
-        let total = whole * stride.div_ceil(2);
+        // A maximal sequence visits every nonzero state. Half of all
+        // states have the output set, half have unequal adjacent bits.
+        // Other taps require the actual seed's occupancy and transitions.
+        let maximal = stride == (1_u64 << self.register_length()) - 1;
+        let cycle = if maximal {
+            [stride.div_ceil(2); 2]
+        } else if whole > 0 {
+            self.register.dwell_counts(0, stride)
+        } else {
+            [0; 2]
+        };
+        let subtract = tail > stride / 2 && (maximal || whole > 0);
         let (start, count) = if subtract {
             (end % stride, stride - tail)
         } else {
             (first % stride, tail)
         };
-        let (mut highs, mut changes) = (0_u64, 0_u64);
-        for (_, before, now) in self.bit_pairs(start, start + count) {
-            highs += u64::from(before);
-            changes += u64::from(before != now);
-        }
-        let combine = |n| if subtract { total - n } else { total + n };
-        let highs = combine(highs);
-        let changes = combine(changes);
-        let rises = (changes + u64::from(!self.bit(first))) / 2;
+        let partial = self.register.dwell_counts(start, count);
+        // Combine the complement before adding, so an alternating source
+        // with u64::MAX changes never needs to count one more than that.
+        let combine = |i: usize| {
+            let extra = if subtract {
+                cycle[i] - partial[i]
+            } else {
+                partial[i]
+            };
+            whole * cycle[i] + extra
+        };
+        let highs = combine(0);
+        let changes = combine(1);
+        let rises = changes / 2 + u64::from(!changes.is_multiple_of(2) && !self.bit(first));
         Some(([len - highs, highs], [changes - rises, rises]))
     }
 
@@ -65,13 +78,12 @@ impl Prbs {
             return 0;
         }
         let stride = self.repeat_stride(end - first);
-        if let Some((_, counts)) = self.maximal_counts(first, end, stride) {
+        if let Some((_, counts)) = self.cycle_counts(first, end, stride) {
             return counts[usize::from(rising)];
         }
-        self.bit_pairs(first, first + (end - first).min(stride))
+        self.bit_pairs(first, end)
             .filter(|&(_, before, bit)| bit != before && bit == rising)
-            .map(|(k, _, _)| 1 + (end - k) / stride)
-            .sum()
+            .count() as u64
     }
 
     // With equal edge durations the sum of ramps is the moving average
@@ -186,7 +198,7 @@ impl Prbs {
             // linearly varying weight. Its mean is the endpoint average.
             let mut visit = len.min(period);
             if long == short
-                && let Some(totals) = self.maximal_counts(start, end, period)
+                && let Some(totals) = self.cycle_counts(start, end, period)
             {
                 (widths, counts) = totals;
                 visit = 0;
