@@ -3145,6 +3145,9 @@ impl SemanticAnalyzer {
                     // select of a net; the lowering resolves which.
                     ProceduralContinuousKind::Force | ProceduralContinuousKind::Release => {
                         for (name, span) in statement.target.written_names() {
+                            if self.is_modport_input(name, span) {
+                                continue;
+                            }
                             if matches!(
                                 self.resolve_digital_name(name, index),
                                 Resolution::Undeclared
@@ -3626,6 +3629,17 @@ impl SemanticAnalyzer {
         }
     }
 
+    fn is_modport_input(&mut self, name: &SmolStr, span: Span) -> bool {
+        let Some(path) = self.modport_inputs.as_ref().and_then(|inputs| inputs.get(name)) else {
+            return false;
+        };
+        self.record_error_at(
+            SemanticErrorKind::InvalidContribution(format!("modport input `{path}` is read-only")),
+            span,
+        );
+        true
+    }
+
     /// Whether `name` may be written here, recording the reason if not.
     fn check_assignable(
         &mut self,
@@ -3636,6 +3650,9 @@ impl SemanticAnalyzer {
         procedural: bool,
     ) -> bool {
         self.check_declared_before(name, span, signals, index);
+        if self.is_modport_input(name, span) {
+            return false;
+        }
         match self.resolve_digital_name(name, index) {
             // A process-local is a variable of the process, so a procedural
             // assignment writes it and a continuous one cannot reach it at all.

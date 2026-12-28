@@ -235,7 +235,7 @@ struct Frame {
     instances: HashMap<SmolStr, usize>,
     root_members: HashSet<SmolStr>,
     /// Concrete targets, in interface declaration order.
-    interfaces: Vec<usize>,
+    interfaces: Vec<interfaces::Binding>,
     physical: Option<(Module, super::node_vectors::PhysicalNodes)>,
     /// The other top-level module this frame is under, when it is not part
     /// of the design being resolved.
@@ -307,6 +307,7 @@ impl Resolver {
             return Ok(());
         }
         let reference = self.frames[owner].source.pending_hierarchical_references[symbol].clone();
+        self.check_modport_access(owner, symbol, &reference.source)?;
         if !self.active.insert(key.clone()) {
             return Err(error(
                 "These parameter values read each other through hierarchical references in a \

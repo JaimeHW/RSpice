@@ -2,24 +2,78 @@
 //! terminal binder never sees the scope arguments or allocates proxy nets.
 use super::*;
 
+#[derive(Clone)]
+pub(super) struct Binding {
+    pub(super) target: usize,
+    modport: Option<SmolStr>,
+}
+
 impl Frame {
-    pub(super) fn interface_target(&self, name: &str) -> Option<usize> {
+    pub(super) fn interface_target(&self, name: &str) -> Option<&Binding> {
         let slot = self
             .source
             .interface_ports
             .iter()
             .position(|p| p.name == name)?;
-        self.interfaces.get(slot).copied()
+        self.interfaces.get(slot)
     }
 }
 
 impl Resolver {
+    pub(super) fn check_modport_access(
+        &mut self,
+        owner: usize,
+        symbol: &SmolStr,
+        path: &crate::ast::HierarchicalName,
+    ) -> CompileResult<()> {
+        if path.absolute || self.frames[owner].interfaces.is_empty() {
+            return Ok(());
+        }
+        let Some(first) = path.segments.first() else {
+            return Ok(());
+        };
+        let Some(binding) = self.frames[owner].interface_target(&first.name) else {
+            return Ok(());
+        };
+        let Some(view) = &binding.modport else {
+            return Ok(());
+        };
+        let [port, member] = path.segments.as_slice() else {
+            return Err(error(
+                "only direct signal members are supported through modports",
+                path.span,
+            ));
+        };
+        let views = self.frames[binding.target]
+            .source
+            .modports
+            .as_ref()
+            .expect("validated modport");
+        let Some(&(direction, _)) = views[view].get(&member.name) else {
+            return Err(invalid(
+                format!("modport `{view}` does not expose `{}`", member.name),
+                member.span,
+            ));
+        };
+        if direction == PortDirection::Input {
+            let inputs = self.frames[owner]
+                .source
+                .modport_inputs
+                .get_or_insert_with(Default::default);
+            Arc::make_mut(inputs).insert(
+                symbol.clone(),
+                format!("{}.{}", port.name, member.name).into(),
+            );
+        }
+        Ok(())
+    }
+
     pub(super) fn connect_interfaces(
         &mut self,
         parent: usize,
         ordinal: usize,
         child: &Module,
-    ) -> CompileResult<Vec<usize>> {
+    ) -> CompileResult<Vec<Binding>> {
         let ports = &child.interface_ports;
         let instance = &mut self.frames[parent].source.instances[ordinal];
         let mut args = vec![None; ports.len()];
@@ -96,17 +150,43 @@ impl Resolver {
                     ));
                 }
             };
-            let target = if let Some(frame) = self.frames[parent].interface_target(&name) {
-                frame
+            let selected = self.frames[parent]
+                .source
+                .pending_hierarchical_references
+                .remove(&name);
+            let (name, actual_view) = if let Some(reference) = selected {
+                let path = reference.source;
+                let [base, view] = path.segments.as_slice() else {
+                    return Err(error(
+                        "expected a direct interface or instance.modport connection",
+                        span,
+                    ));
+                };
+                if path.absolute
+                    || base.index.is_some()
+                    || view.index.is_some()
+                    || path.branch.is_some()
+                {
+                    return Err(error("expected a direct instance.modport connection", span));
+                }
+                (base.name.clone(), Some(view.name.clone()))
+            } else {
+                (name, None)
+            };
+            let mut binding = if let Some(frame) = self.frames[parent].interface_target(&name) {
+                frame.clone()
             } else if let Some(&index) = self.frames[parent].instances.get(&name) {
-                self.child(parent, index, span)?
+                Binding {
+                    target: self.child(parent, index, span)?,
+                    modport: None,
+                }
             } else {
                 return Err(invalid(
                     format!("`{name}` is not an interface instance"),
                     span,
                 ));
             };
-            let actual = &self.frames[target].source;
+            let actual = &self.frames[binding.target].source;
             if !actual.is_interface {
                 return Err(invalid(
                     format!("`{name}` is not an interface instance"),
@@ -124,7 +204,28 @@ impl Resolver {
                     span,
                 ));
             }
-            bindings.push(target);
+            for view in actual_view.iter().chain(port.modport.iter()) {
+                if !actual
+                    .modports
+                    .as_ref()
+                    .is_some_and(|views| views.contains_key(view))
+                {
+                    return Err(invalid(
+                        format!("interface `{}` has no modport `{view}`", actual.name),
+                        span,
+                    ));
+                }
+                if let Some(previous) = &binding.modport
+                    && previous != view
+                {
+                    return Err(invalid(
+                        format!("cannot connect modport `{previous}` to `{view}`"),
+                        span,
+                    ));
+                }
+                binding.modport = Some(view.clone());
+            }
+            bindings.push(binding);
         }
         Ok(bindings)
     }

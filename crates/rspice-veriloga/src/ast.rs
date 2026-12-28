@@ -607,6 +607,9 @@ pub struct Module {
     pub(crate) is_interface: bool,
     /// Static interface ports name scopes, never additional storage.
     pub(crate) interface_ports: Vec<InterfacePort>,
+    pub(crate) modports: Option<std::sync::Arc<Modports>>,
+    /// Read-only hierarchical references, keyed by private symbol, per occurrence.
+    pub(crate) modport_inputs: Option<std::sync::Arc<ModportInputs>>,
     /// The bound declarations before a type parameter changes ports,
     /// storage, aliases or member access. Shared by all instances.
     pub(crate) type_template: Option<std::sync::Arc<Module>>,
@@ -834,6 +837,8 @@ impl Module {
             type_parameters: Vec::new(),
             is_interface: false,
             interface_ports: Vec::new(),
+            modports: None,
+            modport_inputs: None,
             type_template: None,
             sv_types: None,
             resolution_functions: Vec::new(),
@@ -2904,6 +2909,12 @@ pub enum NamedPortSyntax {
     Wildcard,
 }
 
+pub(crate) type ModportInputs = std::collections::BTreeMap<SmolStr, SmolStr>;
+pub(crate) type Modports = std::collections::BTreeMap<
+    SmolStr,
+    std::collections::BTreeMap<SmolStr, (PortDirection, Span)>,
+>;
+
 /// A reference to an interface instance. `position` counts all the authored
 /// ports, including ordinary terminals. A generic port has no named type.
 #[derive(Debug, Clone)]
@@ -2911,6 +2922,7 @@ pub(crate) struct InterfacePort {
     pub position: usize,
     pub name: SmolStr,
     pub interface: Option<SmolStr>,
+    pub modport: Option<SmolStr>,
     pub span: Span,
 }
 

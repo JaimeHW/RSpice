@@ -1024,6 +1024,10 @@ impl<'a> Parser<'a> {
                 self.time_declaration(&mut declarations, true)?;
                 continue;
             }
+            if interface && self.sv_word("modport") {
+                self.parse_modports(&mut module)?;
+                continue;
+            }
             let start = self.pos;
             if let Err(error) = self.parse_module_item(&mut module) {
                 self.parameter_scopes.clear();

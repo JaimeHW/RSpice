@@ -853,6 +853,7 @@ pub struct SemanticAnalyzer {
     digital_routines: HashMap<SmolStr, digital_routines::RoutineSignature>,
     /// Typedefs in the module being analyzed. Keep their defining scope.
     sv_types: Option<std::sync::Arc<crate::ast::SvTypes>>,
+    modport_inputs: Option<std::sync::Arc<crate::ast::ModportInputs>>,
     sv_word_layouts: std::collections::HashMap<
         SmolStr,
         std::sync::Arc<rspice_veriloga_runtime::packed_word::PackedWordLayout>,
@@ -965,6 +966,7 @@ impl SemanticAnalyzer {
             digital_scopes: Vec::new(),
             digital_routines: HashMap::new(),
             sv_types: None,
+            modport_inputs: None,
             sv_word_layouts: Default::default(),
             module_language: SourceLanguage::default(),
             digital_function_names: HashSet::new(),
@@ -1766,6 +1768,7 @@ impl SemanticAnalyzer {
     ) -> CompileResult<AnalyzedModule> {
         crate::compile_stack::reading_module(&module.name, module.span);
         self.sv_types = module.sv_types.clone();
+        self.modport_inputs = module.modport_inputs.clone();
         let enums = crate::canonical_ir::digital_lower::validate_enums(module)?;
         self.sv_word_layouts = packages::aggregates::word_layouts(module, &enums)?;
         let substituted = string_parameters::substituted(module)?;

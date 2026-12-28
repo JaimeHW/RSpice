@@ -3,7 +3,12 @@ use super::*;
 
 impl Parser<'_> {
     fn interface_type(&self) -> bool {
-        if !self.named_port_type_follows() {
+        if !self.named_port_type_follows()
+            && !self
+                .tokens
+                .get(self.pos + 1)
+                .is_some_and(|t| t.kind == TokenKind::Dot)
+        {
             return false;
         }
         let names = self.interface_names.get_or_init(|| {
@@ -40,6 +45,7 @@ impl Parser<'_> {
         inherit: bool,
     ) -> Result<bool, ParseError> {
         let span = self.current_span();
+        let mut modport = None;
         let interface = if self.sv_word("interface") {
             self.advance();
             None
@@ -55,10 +61,15 @@ impl Parser<'_> {
                 .get(self.pos + 1)
                 .is_some_and(|t| matches!(t.kind, TokenKind::Comma | TokenKind::RParen))
         {
-            module.interface_ports.last().unwrap().interface.clone()
+            let previous = module.interface_ports.last().unwrap();
+            modport = previous.modport.clone();
+            previous.interface.clone()
         } else {
             return Ok(false);
         };
+        if self.match_token(TokenKind::Dot) {
+            modport = Some(self.expect_identifier("modport name")?.into());
+        }
         let name = self.expect_identifier("interface port name")?.into();
         if self.check(TokenKind::LBracket) {
             return Err(self.error(ParseErrorKind::SvRefused(
@@ -69,13 +80,73 @@ impl Parser<'_> {
             position: module.ports.len() + module.interface_ports.len(),
             name,
             interface,
+            modport,
             span,
         });
         Ok(true)
     }
 
+    pub(super) fn parse_modports(&mut self, module: &mut Module) -> Result<(), ParseError> {
+        self.advance();
+        let views = std::sync::Arc::make_mut(module.modports.get_or_insert_with(Default::default));
+        loop {
+            let name = self.expect_identifier("modport name")?;
+            if views.contains_key(name.as_str()) {
+                return Err(ParseError::expected(
+                    "a unique modport name",
+                    name,
+                    self.previous_span(),
+                ));
+            }
+            let members = views.entry(name.into()).or_default();
+            self.expect(TokenKind::LParen)?;
+            let mut direction = None;
+            loop {
+                let explicit = match self.current().kind {
+                    TokenKind::Input => Some(PortDirection::Input),
+                    TokenKind::Output => Some(PortDirection::Output),
+                    TokenKind::Inout => Some(PortDirection::Inout),
+                    _ => None,
+                };
+                if explicit.is_some() {
+                    self.advance();
+                    direction = explicit;
+                }
+                if !matches!(
+                    self.current().kind,
+                    TokenKind::Identifier | TokenKind::EscapedIdentifier
+                ) {
+                    return Err(self.error(ParseErrorKind::SvRefused(
+                        "modports support input, output and inout signal names".into(),
+                    )));
+                }
+                let Some(dir) = direction else {
+                    return Err(ParseError::expected(
+                        "a modport direction",
+                        self.current().describe(),
+                        self.current_span(),
+                    ));
+                };
+                let field = self.expect_identifier("modport signal")?;
+                let span = self.previous_span();
+                if members.insert(field.as_str().into(), (dir, span)).is_some() {
+                    return Err(ParseError::expected("a unique modport signal", field, span));
+                }
+                if !self.match_token(TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::RParen)?;
+            if !self.match_token(TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenKind::Semicolon)?;
+        Ok(())
+    }
+
     pub(super) fn check_interface_names(module: &mut Module) -> Result<(), ParseError> {
-        if module.interface_ports.is_empty() {
+        if module.interface_ports.is_empty() && module.modports.is_none() {
             return Ok(());
         }
         let ports = std::mem::take(&mut module.interface_ports);
@@ -90,6 +161,49 @@ impl Parser<'_> {
             }
         }
         module.interface_ports = ports;
+        if let Some(views) = &module.modports {
+            for (view, members) in views.iter() {
+                if names.contains(view) {
+                    return Err(ParseError::expected(
+                        "a unique modport name",
+                        view.to_string(),
+                        module.span,
+                    ));
+                }
+                for (field, &(dir, span)) in members {
+                    let variable = module
+                        .digital_variables
+                        .iter()
+                        .any(|v| v.items.iter().any(|i| &i.name == field))
+                        || module
+                            .variables
+                            .iter()
+                            .any(|v| v.items.iter().any(|i| &i.name == field));
+                    let net = module
+                        .digital_nets
+                        .iter()
+                        .any(|v| v.items.iter().any(|i| &i.name == field))
+                        || module
+                            .port_declarations
+                            .iter()
+                            .any(|p| p.names.contains(field));
+                    if !net && !variable {
+                        return Err(ParseError::expected(
+                            "an interface signal",
+                            field.to_string(),
+                            span,
+                        ));
+                    }
+                    if dir == PortDirection::Inout && variable {
+                        return Err(ParseError::expected(
+                            "a net for an inout modport",
+                            field.to_string(),
+                            span,
+                        ));
+                    }
+                }
+            }
+        }
         Ok(())
     }
 }

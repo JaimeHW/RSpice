@@ -1,6 +1,85 @@
 //! IEEE 1800-2017 clause 25. Members belong to a concrete interface instance.
 use super::*;
 
+const CHANNEL: &str = "interface channel;
+    logic [3:0] data, result;
+    logic valid, hidden;
+    wire irq;
+    modport sink(input data, valid, output result, inout irq),
+            source(output data, valid, input result);
+endinterface";
+
+#[test]
+fn views_bind_at_either_end_but_cannot_be_widened_by_forwarding() {
+    for (formal, actual) in [
+        ("channel.sink", "bus"),
+        ("interface.sink", "bus"),
+        ("channel", "bus.sink"),
+        ("interface", "bus.sink"),
+        ("channel.sink", "bus.sink"),
+    ] {
+        let source = |body: &str| {
+            format!(
+                "{CHANNEL}
+            module consume(interface p);
+                initial begin {body} end
+            endmodule
+            module wrapper({formal} io); consume reader(io); endmodule
+            module top; channel bus(); wrapper dut(.io({actual})); endmodule"
+            )
+        };
+        let plan = compile(&source("if (p.valid) p.result=p.data;")).unwrap();
+        assert_eq!(plan.signals.len(), 5);
+        for body in [
+            "p.data[1]=1;",
+            "p.data<=0;",
+            "p.valid++;",
+            "p.result=++p.data;",
+            "force p.data=0;",
+            "release p.data;",
+        ] {
+            let err = compile(&source(body)).unwrap_err().to_string();
+            assert!(
+                err.contains("modport input"),
+                "{formal} {actual} {body}: {err}"
+            );
+        }
+        let err = compile(&source("p.result=p.hidden;"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not expose"), "{err}");
+    }
+}
+
+#[test]
+fn invalid_views_fail_even_when_the_module_never_uses_the_port() {
+    for (formal, actual) in [
+        ("channel.sink", "bus.source"),
+        ("channel.bad", "bus"),
+        ("channel", "bus.bad"),
+    ] {
+        let src = format!(
+            "{CHANNEL}
+            module stage({formal} p); endmodule
+            module top; channel bus(); stage dut({actual}); endmodule"
+        );
+        assert!(compile(&src).is_err(), "{src}");
+    }
+    for decl in [
+        "view(input bad)",
+        "view(inout data)",
+        "view(input data, output data)",
+        "view(input data), view(output data)",
+        "data(input data)",
+    ] {
+        let src = format!(
+            "interface chan; logic data; modport {decl}; endinterface
+            module top; chan bus(); endmodule"
+        );
+        assert!(compile(&src).is_err(), "{src}");
+    }
+}
+
 #[test]
 fn interface_ports_follow_position_name_and_implicit_connections() {
     for connection in [

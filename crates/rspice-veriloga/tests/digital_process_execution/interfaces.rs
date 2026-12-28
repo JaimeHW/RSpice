@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn complementary_modports_read_and_write_the_same_member_storage() {
+    let mut h = fixture(
+        "interface channel #(parameter W=4);
+            logic [W-1:0] data, reply;
+            modport tx(output data, input reply), rx(input data, output reply);
+        endinterface
+        module produce(channel.tx link);
+            initial link.data=4'b10xz;
+        endmodule
+        module consume(interface link);
+            initial link.reply={link.data[1:0],link.data[3:2]};
+        endmodule
+        module top;
+            channel bus();
+            produce sender(bus);
+            consume receiver(.link(bus.rx));
+        endmodule",
+    );
+    assert_eq!(h.plan.signals.len(), 2);
+    assert_eq!(h.plan.processes.len(), 2);
+    for i in 0..2 {
+        expect_finished(h.start(i));
+    }
+    assert_eq!(h.get("bus.data"), "10xz");
+    assert_eq!(h.get("bus.reply"), "xz10");
+}
+
 fn fixture(src: &str) -> Harness {
     let compiler = VerilogACompiler::default();
     let unit = compiler
