@@ -104,6 +104,26 @@ impl SchematicState {
         turned
     }
 
+    /// Arrange colliding names as one undoable edit, with no history entry
+    /// or dirty flag if all names already stand clear.
+    pub fn arrange_net_labels<'s>(
+        &mut self,
+        hidden: impl Fn(u64) -> bool,
+        symbol: impl Fn(&Component) -> Option<&'s rspice_design::resolved_symbol::ResolvedCellSymbol>,
+    ) -> usize {
+        use rspice_design::schematic::label_side::{LabelGround, arranged_label_sides};
+        let turns = arranged_label_sides(LabelGround::of(self.document(), &hidden), symbol);
+        if turns.is_empty() {
+            return 0;
+        }
+        self.begin_operation("arrange net labels");
+        if self.design.apply_arranged_labels(&turns) {
+            self.session.is_dirty = true;
+        }
+        self.end_operation();
+        turns.len()
+    }
+
     /// Inside an open operation: turn each net label the operation carried
     /// onto a pin or wire end, or whose pin or wire end it turned, to read
     /// away from what it stands on now, and each whose name it drew something

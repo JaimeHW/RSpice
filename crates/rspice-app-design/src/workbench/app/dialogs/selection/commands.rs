@@ -400,6 +400,29 @@ pub(super) fn paste_schematic_objects_at(
     pasted
 }
 
+/// Repair crowded names on this sheet, leaving the wires and anchors alone.
+pub(crate) fn arrange_net_labels(model: &mut Model, wb: &mut WorkbenchSession) {
+    if refuse_read_only(model) {
+        return;
+    }
+    let symbols = model.schematic_symbol_context();
+    let count = model
+        .schematic
+        .arrange_net_labels(off_active_sheet(&model.workspace), |part| {
+            symbols.resolved_symbol(part)
+        });
+    match count {
+        0 => wb.prompt("No clearer positions found for net labels on this sheet."),
+        n => {
+            sync_active_schematic(model, wb);
+            wb.prompt(format!(
+                "Repositioned {n} net label{}.",
+                if n == 1 { "" } else { "s" }
+            ));
+        }
+    }
+}
+
 /// Join Collinear Wires on the active sheet, as one undo step: every pair of
 /// wires that runs on one line, end to end or overlapping, becomes one wire,
 /// and the junction policy tidies what is left. Returns whether anything was

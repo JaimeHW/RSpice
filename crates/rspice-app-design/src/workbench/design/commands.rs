@@ -205,6 +205,8 @@ pub enum DesignCommand {
     /// Lay the active sheet's wires that run on one line, end to end or
     /// overlapping, as one wire each.
     JoinCollinearWires,
+    /// Reposition crowded names without changing their electrical anchors.
+    ArrangeNetLabels,
     /// Select every object of one kind on the active sheet in place of the
     /// selection.
     SelectOfKind(SchematicObjectKind),
@@ -466,7 +468,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 127] = [
+    pub const ALL: [Self; 128] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -553,6 +555,7 @@ impl DesignCommand {
         Self::SetStandardValueSeries(ESeries::E96),
         Self::SetStandardValueSeries(ESeries::E192),
         Self::JoinCollinearWires,
+        Self::ArrangeNetLabels,
         Self::SelectOfKind(SchematicObjectKind::Instances),
         Self::SelectOfKind(SchematicObjectKind::Wires),
         Self::SelectOfKind(SchematicObjectKind::NetLabels),
@@ -686,6 +689,7 @@ impl DesignCommand {
             Self::SetStandardValueSeries(ESeries::E48) => CommandKey::new("standard-values-e48"),
             Self::SetStandardValueSeries(ESeries::E96) => CommandKey::new("standard-values-e96"),
             Self::SetStandardValueSeries(ESeries::E192) => CommandKey::new("standard-values-e192"),
+            Self::ArrangeNetLabels => CommandKey::new("arrange-net-labels"),
             Self::JoinCollinearWires => CommandKey::new("join-collinear-wires"),
             Self::SelectOfKind(SchematicObjectKind::Instances) => {
                 CommandKey::new("select-instances")
@@ -1134,6 +1138,7 @@ impl DesignCommand {
                 };
                 (label, "Design", open, design, NONE)
             }
+            Self::ArrangeNetLabels => ("Arrange net labels", "Design", arrange, global, NONE),
             Self::JoinCollinearWires => ("Join collinear wires", "Design", arrange, global, NONE),
             Self::SelectOfKind(kind) => {
                 let label = match kind {

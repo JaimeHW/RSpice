@@ -454,6 +454,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "  ---",
             "  Snap selection to grid | snap-selection-to-grid |  | off: select an editable object",
             "  Join collinear wires | join-collinear-wires |  | on",
+            "  Arrange net labels | arrange-net-labels |  | on",
             "  Reset label position | reset-label-position |  | off: select a part whose name or value has been moved",
             "Standard values >",
             "  Snap to standard value | snap-to-standard-value |  | off: select a resistor, capacitor or inductor whose value is off the series",

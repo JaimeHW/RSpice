@@ -1748,6 +1748,38 @@ fn undo_and_redo_wait_for_the_edit_in_progress() {
     assert_eq!(app.state.model.schematic.document().components.len(), 2);
 }
 
+#[test]
+fn arrange_net_labels_repairs_a_collision_once_and_undo_keeps_the_anchor() {
+    use rspice_app_state::state::{Point, Wire};
+    use rspice_design::schematic::net_label::{NetLabel, NetLabelSide};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.junctions.clear();
+    document.wires = vec![
+        Wire::segment(1, Point::new(-100, -10), Point::new(100, -10)),
+        Wire::segment(2, Point::new(-100, 0), Point::new(100, 0)),
+    ];
+    let original = NetLabel {
+        side: NetLabelSide::Right,
+        ..NetLabel::new(3, Point::origin(), "SCLK".into())
+    };
+    document.net_labels = vec![original.clone()];
+    app.state.model.schematic.init_undo_history();
+    let command = DesignCommand::ArrangeNetLabels.key();
+    assert!(app.command_key_enabled(command));
+    app.execute_command_key(command);
+    let moved = &app.state.model.schematic.document().net_labels[0];
+    assert_eq!(moved.pos, original.pos);
+    assert_eq!(moved.side, NetLabelSide::BelowRight);
+    app.execute_command_key(command);
+    assert!(app.state.model.schematic.undo());
+    assert_eq!(app.state.model.schematic.document().net_labels[0], original);
+    assert!(!app.state.model.schematic.can_undo());
+}
+
 /// Two wires drawn end to end on one line stayed two wires, with a vertex
 /// in the middle of a straight run, and there was no command to lay them as
 /// one. Join collinear wires does, as one undo step.

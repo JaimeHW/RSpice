@@ -478,6 +478,7 @@ impl CommandSet for DesignCommand {
             | Self::SnapToStandardValue
             | Self::ResetLabelPosition
             | Self::JoinCollinearWires
+            | Self::ArrangeNetLabels
                 if !schematic =>
             {
                 Some("open an editable schematic or testbench")
@@ -488,6 +489,7 @@ impl CommandSet for DesignCommand {
             | Self::MirrorSelectionVertical
             | Self::SnapSelectionToGrid
             | Self::JoinCollinearWires
+            | Self::ArrangeNetLabels
                 if reads.model.schematic_edit_read_only() =>
             {
                 Some("the active schematic is read-only")
@@ -509,7 +511,9 @@ impl CommandSet for DesignCommand {
                 .selection
                 .is_empty()
                 .then_some("select an editable object"),
-            Self::JoinCollinearWires | Self::SetStandardValueSeries(_) => None,
+            Self::JoinCollinearWires | Self::ArrangeNetLabels | Self::SetStandardValueSeries(_) => {
+                None
+            }
             Self::SnapToStandardValue => snap_block_reason(reads.model),
             Self::ResetLabelPosition => reset_block_reason(reads.model),
             Self::AlignSelectionLeft
@@ -1100,6 +1104,11 @@ impl CommandSet for DesignCommand {
                 turn_what_floats_or_selection(
                     &mut crate::schematic::view::canvas_parts_in(cx),
                     selection_transform(self),
+                );
+            }
+            Self::ArrangeNetLabels => {
+                crate::workbench::app::dialogs::selection::commands::arrange_net_labels(
+                    cx.model, cx.wb,
                 );
             }
             Self::JoinCollinearWires => {

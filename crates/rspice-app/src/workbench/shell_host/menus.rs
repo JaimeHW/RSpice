@@ -668,6 +668,7 @@ const ARRANGE_MENU: &[MenuEntry] = &[
         MenuContext::NotSymbolOrSourceView,
         &[
             design(DesignCommand::JoinCollinearWires).access('J'),
+            design(DesignCommand::ArrangeNetLabels).access('N'),
             design(DesignCommand::ResetLabelPosition).access('P'),
         ],
     ),
