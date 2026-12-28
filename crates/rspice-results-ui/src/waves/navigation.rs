@@ -1020,7 +1020,8 @@ pub fn zoomed_shared_x_view(
 
 /// The narrowest window at `at` (a fraction of the full sweep), as a fraction
 /// of the sweep: the plots' own floor, so a ruler zooms no further than the
-/// panes it stands under and no less far.
+/// panes it stands under and no less far. An axis already narrower than the
+/// floor is its own narrowest window, the whole of it.
 fn narrowest_window(scale: XScale, full: (f64, f64), at: f64) -> f64 {
     let value = scale.denormalize(at, full.0, full.1);
     floored_span((value, value), scale)
@@ -1028,7 +1029,7 @@ fn narrowest_window(scale: XScale, full: (f64, f64), at: f64) -> f64 {
             (scale.normalize(high, full.0, full.1) - scale.normalize(low, full.0, full.1)).abs()
         })
         .filter(|width| width.is_finite() && *width > 0.0)
-        .unwrap_or(f64::EPSILON)
+        .map_or(f64::EPSILON, |width| width.min(1.0))
 }
 
 /// Resize the shared viewport by dragging one edge of the overview window.

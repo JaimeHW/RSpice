@@ -114,6 +114,25 @@ fn every_zoom_stops_at_the_one_floor() {
     assert!(((handle.1 - handle.0) - (high - low)).abs() < 1.0e-18);
 }
 
+/// An axis narrower than a billionth of its own value cannot be zoomed: the
+/// wheel, the keys and the handles leave it whole.
+#[test]
+fn an_axis_narrower_than_the_floor_is_left_whole_by_every_zoom() {
+    let full = (2.4e9 - 1.0, 2.4e9 + 1.0);
+    for scale in [XScale::Linear, XScale::Log10] {
+        let whole = |view: Option<(f64, f64)>| {
+            let (low, high) = view.expect("a view");
+            assert!((low - full.0).abs() < 1.0e-3, "{low} on {scale:?}");
+            assert!((high - full.1).abs() < 1.0e-3, "{high} on {scale:?}");
+        };
+        for factor in [0.5, 2.0] {
+            whole(zoomed_shared_x_view(scale, full, full, 0.5, factor));
+        }
+        whole(resized_shared_x_view(scale, full, full, true, 0.6));
+        whole(resized_shared_x_view(scale, full, full, false, 0.4));
+    }
+}
+
 /// A focused ruler takes Left and Right itself: the viewport pans, and egui
 /// does not also move the focus to the widget to its right.
 #[test]
