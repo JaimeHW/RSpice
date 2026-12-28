@@ -29,6 +29,7 @@ pub mod polar;
 pub mod pole_zero;
 pub mod presentation;
 pub mod qpnoise;
+pub mod quantity_field;
 pub mod requirement_lines;
 pub mod s_parameters;
 pub mod scatter;

@@ -63,6 +63,7 @@ mod command_form;
 mod dialog;
 mod docbar;
 mod dock_strip;
+mod entry_field;
 mod filter_clear;
 mod form;
 mod list_row;
@@ -112,12 +113,13 @@ pub use dialog::{
 };
 pub use docbar::docbar_at_height;
 pub use dock_strip::{DockAction, DockStrip, DockStripResponse, StripTab, TAB_STRIP_H};
+pub use entry_field::{EntryField, EntryOutput, bar_field_refusal};
 pub use filter_clear::{FILTER_CLEAR_INSET, filter_field_clear, search_field};
 pub use form::name_control;
 pub use form::{
     EmptyStandIn, choice_row, compact_field_refusal, compact_mono_input_with_unit, field_label,
-    input_row, kv_row, mono_input, mono_input_standing_in, mono_input_with_hint,
-    mono_input_with_unit, switch_row, text_field, value_row,
+    grid_field_refusal, input_row, kv_row, mono_input, mono_input_standing_in,
+    mono_input_with_hint, mono_input_with_unit, switch_row, text_field, value_row,
 };
 pub use list_row::{ListLead, ListRename, ListRow, ListRowResponse, list_row_height};
 pub use measurement_table::measurement_table;

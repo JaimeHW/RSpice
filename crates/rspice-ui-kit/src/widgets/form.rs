@@ -187,11 +187,28 @@ pub fn compact_mono_input_with_unit(
 /// reason longer than that wraps under itself, so all of it is read. The
 /// field itself is ringed in the same colour by its owner.
 pub fn compact_field_refusal(ui: &mut Ui, left: f32, right_inset: f32, reason: &str) {
+    let room = ui.available_rect_before_wrap();
+    let words = egui::Rangef::new(left, room.right() - right_inset);
+    refusal_line(ui, words, room.width(), reason);
+}
+
+/// The row of a menu's grid under the one whose field refused what was
+/// typed: the problem's mark, then `reason`, across every column drawn so
+/// far, wrapping under itself.
+pub fn grid_field_refusal(ui: &mut Ui, reason: &str) {
+    // The words lie over the grid's columns and widen none of them.
+    let words = ui.min_rect().x_range();
+    refusal_line(ui, words, 0.0, reason);
+    ui.end_row();
+}
+
+/// The problem's mark and `reason` over `words`, in a line `width` wide.
+fn refusal_line(ui: &mut Ui, words: egui::Rangef, width: f32, reason: &str) {
     use super::{PROBLEM_MARK_ADVANCE, PROBLEM_MARK_SIDE, Problem, paint_problem_mark};
     let t = Tokens::get(ui.ctx());
     let font = theme::sans(tokens::FS_0, FontWeight::Regular);
-    let room = ui.available_rect_before_wrap();
-    let wrap = (room.right() - right_inset - left - PROBLEM_MARK_ADVANCE).max(1.0);
+    let left = words.min;
+    let wrap = (words.span() - PROBLEM_MARK_ADVANCE).max(1.0);
     let galley = ui
         .painter()
         .layout(reason.to_owned(), font.clone(), t.color.err, wrap);
@@ -203,7 +220,7 @@ pub fn compact_field_refusal(ui: &mut Ui, left: f32, right_inset: f32, reason: &
     // As much air over the words as under them, the air of a compact row.
     let lead = tokens::FORM_ROW_GAP;
     let (rect, response) = ui.allocate_exact_size(
-        vec2(room.width(), galley.size().y + 2.0 * lead),
+        vec2(width, galley.size().y + 2.0 * lead),
         egui::Sense::hover(),
     );
     let top = rect.top() + lead;
