@@ -256,6 +256,7 @@ impl DrcViolationType {
         Self::SourceToSource,
         Self::ShortedPart,
         Self::TiedInterfacePin,
+        Self::JoinedNetNames,
         Self::UndrivenNet,
         Self::SplitGlobalNet,
         Self::RecursiveInstantiation,
@@ -264,7 +265,6 @@ impl DrcViolationType {
         Self::EmptyName,
         Self::InvalidName,
         Self::CaseCollidingNetNames,
-        Self::JoinedNetNames,
         Self::MissingParameter,
         Self::ValueOutOfRange,
         Self::RefusedSetting,
@@ -303,14 +303,14 @@ impl DrcViolationType {
             | Self::SourceToSource
             | Self::ShortedPart
             | Self::TiedInterfacePin
+            | Self::JoinedNetNames
             | Self::UndrivenNet
             | Self::SplitGlobalNet => DrcRuleCategory::Electrical,
             Self::RecursiveInstantiation | Self::UnusedCellView => DrcRuleCategory::Hierarchy,
             Self::DuplicateName
             | Self::EmptyName
             | Self::InvalidName
-            | Self::CaseCollidingNetNames
-            | Self::JoinedNetNames => DrcRuleCategory::Naming,
+            | Self::CaseCollidingNetNames => DrcRuleCategory::Naming,
             Self::MissingParameter
             | Self::ValueOutOfRange
             | Self::RefusedSetting
