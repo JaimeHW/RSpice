@@ -41,6 +41,7 @@ use crate::state::EvidenceDomain;
 use crate::state::{AnalysisResultFamilyMetadata, AnalysisResultPayload, RetainedTrace};
 use crate::workbench::framework::requests::AddToOutputs;
 use rspice_simulation_contract::design_names::DesignNameKind;
+use rspice_vocabulary::property::deck_number_spelling;
 
 /// What Add measurement says where there is no test to add to.
 const NO_TEST: &str = "Add an analysis first: outputs belong to its test.";
@@ -104,16 +105,17 @@ pub fn outputs_target(
 
 /// Add `expression` to the open test's outputs straight after this call,
 /// as one step of Undo, or select the output that already reads it; the
-/// status bar names the test.
-pub fn send_to_outputs(state: &mut ResultsParts<'_>, expression: String) {
-    state.workbench.outbox.push(AddToOutputs(expression));
+/// status bar names the test. The test keeps it as a deck spells it.
+pub fn send_to_outputs(state: &mut ResultsParts<'_>, expression: &str) {
+    let spelled = deck_number_spelling(expression);
+    state.workbench.outbox.push(AddToOutputs(spelled));
 }
 
 /// Why the test would refuse `expression` as an output, as a sentence.
 pub(crate) fn output_check(expression: &str) -> Result<(), String> {
     crate::state::SavedOutput::new(
         "measurement",
-        expression,
+        deck_number_spelling(expression),
         crate::state::SavedOutputCompatibility::AllCompatibleAnalyses,
     )
     .map(drop)
@@ -474,7 +476,7 @@ pub(super) fn commit(
     if adds_to_test(state.results_reads(), draft, &expression)? {
         // The test takes it straight after this call, as one step of Undo,
         // and the status bar names the test.
-        send_to_outputs(state, expression);
+        send_to_outputs(state, &expression);
         return Ok(None);
     }
     let (run, analysis) = reading_analysis(state.results_reads())?;
@@ -728,7 +730,7 @@ fn limits(draft: &MeasurementDraft) -> Result<(Option<f64>, Option<f64>), String
         if text.is_empty() {
             return Ok(None);
         }
-        rspice_results::spice_value::parse_spice_value_checked(text)
+        crate::quantity::parse_typed_value(text)
             .ok()
             .filter(|value| value.is_finite())
             .map(Some)

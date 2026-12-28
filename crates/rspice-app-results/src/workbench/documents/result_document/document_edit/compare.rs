@@ -252,7 +252,7 @@ struct CompareNumbers {
 
 fn numbers(draft: &CompareDraft) -> Result<CompareNumbers, String> {
     let number = |label: &str, text: &str| {
-        crate::quantity::parse_engineering_value(text)
+        crate::quantity::parse_typed_value(text)
             .ok()
             .filter(|value| value.is_finite())
             .ok_or_else(|| format!("{label} is not a number."))

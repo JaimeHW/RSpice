@@ -33,6 +33,7 @@ use rspice_ui_kit::widgets::table::{
     CELL_PAD, Cell, CellEditor, Column, DataTable, EditOutcome, Group, TableState,
 };
 use rspice_ui_kit::widgets::{chip_width, compact_chip};
+use rspice_vocabulary::property::shown_number_spelling;
 
 use super::*;
 
@@ -390,7 +391,8 @@ fn output_rows(
                 name: output.name.clone(),
                 kept: None,
                 definition: Some((
-                    output.source_expression.clone(),
+                    // The test keeps it as a deck spells it.
+                    shown_number_spelling(&output.source_expression),
                     MeasurementWindow::WholeRecord,
                 )),
                 family: false,

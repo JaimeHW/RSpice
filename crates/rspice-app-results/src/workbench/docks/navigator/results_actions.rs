@@ -807,7 +807,7 @@ fn taken_from_signal_rows(
                 .on_hover_text(format!("Add {signal} to the outputs of {test}"))
                 .clicked()
             {
-                measurement::send_to_outputs(state, signal);
+                measurement::send_to_outputs(state, &signal);
                 ui.close();
             }
         }

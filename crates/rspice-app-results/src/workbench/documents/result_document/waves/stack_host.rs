@@ -293,7 +293,7 @@ fn show_unit_pane_header(
         }
 
         fn add_to_outputs(&mut self, expression: String) {
-            super::super::document_edit::measurement::send_to_outputs(self.state, expression);
+            super::super::document_edit::measurement::send_to_outputs(self.state, &expression);
         }
 
         fn offers_pane_menu(&self) -> bool {

@@ -79,7 +79,7 @@ pub fn digital_form_of(
             threshold: middle().map(threshold_text).unwrap_or_default(),
             ..Draft::default()
         });
-    let parse = |text: &str| rspice_results::spice_value::parse_spice_value_checked(text.trim());
+    let parse = |text: &str| rspice_vocabulary::quantity::parse_typed_value(text.trim());
     egui::Grid::new(id.with("grid"))
         .num_columns(2)
         .spacing([8.0, 3.0])
@@ -142,7 +142,7 @@ pub fn draws_as_logic(text: &str) -> bool {
     text.trim_start()
         .get(..7)
         .is_some_and(|head| head.eq_ignore_ascii_case("digital"))
-        && rspice_results::calculator::spice_parser::try_parse(text)
+        && rspice_results::calculator::typed_parser::try_parse(text)
             .is_ok_and(|expr| rspice_results::calculator::functions::is_logic_expression(&expr))
 }
 

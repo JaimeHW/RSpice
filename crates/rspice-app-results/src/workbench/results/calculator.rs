@@ -14,7 +14,7 @@ use egui::Ui;
 use crate::ui::tokens::Tokens;
 use crate::workbench::app_state::session::calculator::CalculatorPanel;
 use crate::workbench::documents::result_document::ResultsParts;
-use crate::workbench::framework::requests::AddToOutputs;
+use crate::workbench::documents::result_document::document_edit::measurement::send_to_outputs;
 
 /// A column `size` big whose parts stand top to bottom.
 fn column(ui: &mut Ui, size: egui::Vec2, add: impl FnOnce(&mut Ui)) {
@@ -74,8 +74,7 @@ pub fn dock_page(ui: &mut Ui, panel: &mut CalculatorPanel, state: &mut ResultsPa
         plot_expression(panel, state);
     }
     if asks.add_to_outputs {
-        let expression = panel.expression.trim().to_owned();
-        state.workbench.outbox.push(AddToOutputs(expression));
+        send_to_outputs(state, &panel.expression);
     }
     let simulation = &state.model.simulation;
     let height = ui.available_height();

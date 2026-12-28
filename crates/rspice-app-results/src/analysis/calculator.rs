@@ -8,7 +8,7 @@
 //! - Vector arithmetic handling
 //! - Automatic interpolation for mismatched time bases
 
-pub(crate) use rspice_results::calculator::spice_parser as parser;
+pub(crate) use rspice_results::calculator::typed_parser as parser;
 pub(crate) use rspice_results::calculator::{
     ast, catalogue, evaluator, functions, pointwise, value,
 };

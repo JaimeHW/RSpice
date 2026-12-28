@@ -34,6 +34,8 @@ pub mod spice_parser;
 mod statistics;
 mod time_measures;
 pub use time_measures::period_of_interval;
+#[cfg(feature = "engine-evidence")]
+pub mod typed_parser;
 pub mod value;
 
 use crate::interpolation;

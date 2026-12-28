@@ -223,7 +223,7 @@ pub fn complex_locus<W: AsRef<RetainedWaveform>>(
     text: &str,
 ) -> Result<ComplexLocus, String> {
     let expression =
-        super::spice_parser::try_parse(text).map_err(|error| format!("parse error: {error}"))?;
+        super::typed_parser::try_parse(text).map_err(|error| format!("parse error: {error}"))?;
     let context = WaveformsContext::with_policy(waveforms, ComplexExpressionPolicy::Rectangular);
     let value =
         super::evaluator::evaluate(&expression, &context).map_err(|error| error.to_string())?;

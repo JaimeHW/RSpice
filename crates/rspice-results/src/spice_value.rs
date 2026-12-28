@@ -123,6 +123,12 @@ pub fn parse_spice_literal(s: &str) -> Result<f64, String> {
     parse_spice_value_checked(s).map_err(|error| error.to_string())
 }
 
+/// [`parse_spice_literal`] for a number typed into an expression on the
+/// Results page: a bare `M` is mega there, as the page prints it.
+pub fn parse_typed_literal(s: &str) -> Result<f64, String> {
+    parse_spice_literal(&rspice_vocabulary::property::deck_number_spelling(s))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{SpiceValueError, parse_spice_value_checked};
