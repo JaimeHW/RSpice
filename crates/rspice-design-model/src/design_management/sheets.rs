@@ -891,6 +891,21 @@ impl SheetCatalog {
         Ok(changed)
     }
 
+    /// The sheets as the drawing's file in a library folder holds them: what
+    /// is the same in every project that reads the file. Which sheet is in
+    /// view and how often the sheets were changed are each project's own, and
+    /// a sheet that follows its project's default format follows the default
+    /// of the project that reads it.
+    pub fn library_record(&self) -> Result<Self, DesignManagementError> {
+        let mut record = self.clone();
+        record.refresh_inherited_page_formats(
+            &DrawingSheetProjectSettings::default().default_format,
+        )?;
+        record.revision = 1;
+        record.active_sheet_id = record.sheets.first().map(DesignSheet::id);
+        Ok(record)
+    }
+
     pub fn set_active(&mut self, id: SheetId) -> Result<(), DesignManagementError> {
         self.validate()?;
         if self.find(id).is_none() {

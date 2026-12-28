@@ -1,10 +1,9 @@
 //! A library's parts in the project's stores, as the files of a folder of
 //! its own, and back.
 //!
-//! Nothing is converted: the catalog's records, the drawings and the
-//! source bundles move between a store and a file in the form each
-//! already takes in the project file. Sheet catalogs stay in the project
-//! with the rest of Design Management, whose annotation names their sheets.
+//! Nothing is converted: the catalog's records, the drawings with their
+//! sheets and the source bundles move between a store and a file in the form
+//! each already takes in the project file.
 
 use std::collections::BTreeMap;
 
@@ -14,6 +13,7 @@ use rspice_design::library::folder::{
 };
 use rspice_design::project_sources::ProjectSourceOwner;
 use rspice_design_model::cell_view::CellViewRef;
+use rspice_design_model::design_management::SheetCatalog;
 use rspice_project_contract::ProjectLibraries;
 use uuid::Uuid;
 
@@ -95,7 +95,9 @@ impl ProjectWorkspace {
             for view in cell.views.values() {
                 let reference = CellViewRef::new(name, &cell.name, &view.name);
                 let mut file = CellViewFile::of_view(view, 0);
-                file.drawing = self.schematic_buffers.get(&reference.key()).cloned();
+                let key = reference.key();
+                file.drawing = self.schematic_buffers.get(&key).cloned();
+                file.sheets = self.design_management.sheet_catalog(&key).cloned();
                 file.source = self
                     .project_sources
                     .bundle_for_owner(&ProjectSourceOwner::cell_view(reference))
@@ -110,10 +112,10 @@ impl ProjectWorkspace {
         })
     }
 
-    /// Take every part of `library` out of the stores: its drawings and
-    /// source bundles. What this project's compiles said of its sources stays
-    /// until the library is read again or [`Self::forget_library_compiles`].
-    /// The catalog record is the caller's.
+    /// Take every part of `library` out of the stores: its drawings, their
+    /// sheets and its source bundles. What this project's compiles said of
+    /// its sources stays until the library is read again or
+    /// [`Self::forget_library_compiles`]. The catalog record is the caller's.
     pub fn remove_library_parts(&mut self, libraries: &ProjectLibraries, name: &str) {
         let Some(library) = libraries.get_library(name) else {
             return;
@@ -134,6 +136,14 @@ impl ProjectWorkspace {
         let prefix = format!("{name}/");
         self.schematic_buffers
             .retain(|key, _| !key.starts_with(&prefix));
+        let mut design_management = (*self.design_management).clone();
+        // A library whose name no sheet catalog can carry has none to take.
+        if design_management
+            .remove_sheet_catalogs_for_library(name)
+            .is_ok_and(|removed| removed.affected_sheet_catalogs > 0)
+        {
+            *self.design_management = design_management;
+        }
         let mut released = false;
         for cell in &cells {
             released |= !self
@@ -151,18 +161,6 @@ impl ProjectWorkspace {
     pub fn forget_library_compiles(&mut self, library: &str) {
         self.library_compiles
             .retain(|_, kept| kept.library != library);
-    }
-
-    /// Take one cellview's parts out of the stores.
-    pub fn remove_cell_view_parts(&mut self, reference: &CellViewRef) {
-        self.schematic_buffers.remove(&reference.key());
-        if !self
-            .project_sources
-            .remove_cell_view_bundles(&reference.library, &reference.cell, Some(&reference.view))
-            .is_empty()
-        {
-            self.project_sources_dirty = true;
-        }
     }
 
     /// Put a library's files into the catalog and the stores.
@@ -192,31 +190,90 @@ impl ProjectWorkspace {
             libraries.remove_library(&name);
         }
         libraries.add_library(library);
+        let mut sheets = Vec::new();
         for (file, record) in &image.cellviews {
-            self.insert_cell_view_parts(&name, file, record)?;
+            if let Some(reference) = self.insert_drawing_and_source(&name, file, record)? {
+                sheets.push((reference.key(), record.sheets.clone()));
+            }
         }
+        self.insert_sheets(sheets)?;
         // What is left is of sources its folder holds no more.
         self.forget_library_compiles(&name);
         Ok(())
     }
 
     /// Put one cellview file's parts into the stores, replacing what they
-    /// held for it.
+    /// held for it. The sheet in view stays in view while the drawing has it.
     pub fn insert_cell_view_parts(
         &mut self,
         library: &str,
         file: &LibraryFile,
         record: &CellViewFile,
     ) -> Result<(), String> {
-        let (Some(cell), Some(view)) = (file.cell_name(), file.view_name()) else {
+        let Some(reference) = self.insert_drawing_and_source(library, file, record)? else {
             return Ok(());
+        };
+        let key = reference.key();
+        let mut sheets = record.sheets.clone();
+        let in_view = self
+            .design_management
+            .sheet_catalog(&key)
+            .and_then(SheetCatalog::active_sheet_id);
+        if let (Some(sheets), Some(in_view)) = (&mut sheets, in_view)
+            && sheets.find(in_view).is_some()
+        {
+            sheets
+                .set_active(in_view)
+                .map_err(|error| format!("The sheets of {key} cannot be read: {error}"))?;
+        }
+        self.insert_sheets(vec![(key, sheets)])
+    }
+
+    /// Give each drawing, by its key, the sheets its file holds: none for one
+    /// drawn on a single sheet.
+    fn insert_sheets(&mut self, read: Vec<(String, Option<SheetCatalog>)>) -> Result<(), String> {
+        let changed = read
+            .iter()
+            .filter(|(key, sheets)| {
+                sheets.is_some() || self.design_management.sheet_catalog(key).is_some()
+            })
+            .map(|(key, sheets)| (key.as_str(), sheets.as_ref()))
+            .collect::<Vec<_>>();
+        if changed.is_empty() {
+            return Ok(());
+        }
+        let mut design_management = (*self.design_management).clone();
+        design_management
+            .restore_sheets(changed)
+            .map_err(|error| format!("The library's sheets cannot be read: {error}"))?;
+        *self.design_management = design_management;
+        Ok(())
+    }
+
+    /// Put the drawing and the source of one cellview file into the stores.
+    /// Returns the cellview; none for a file that holds none.
+    fn insert_drawing_and_source(
+        &mut self,
+        library: &str,
+        file: &LibraryFile,
+        record: &CellViewFile,
+    ) -> Result<Option<CellViewRef>, String> {
+        let (Some(cell), Some(view)) = (file.cell_name(), file.view_name()) else {
+            return Ok(None);
         };
         let reference = CellViewRef::new(library, cell, view);
         let compiled = self
             .project_sources
             .bundle_for_owner(&ProjectSourceOwner::cell_view(reference.clone()))
             .and_then(|source| Some((source.id(), source.compiles()?)));
-        self.remove_cell_view_parts(&reference);
+        self.schematic_buffers.remove(&reference.key());
+        if !self
+            .project_sources
+            .remove_cell_view_bundles(library, cell, Some(view))
+            .is_empty()
+        {
+            self.project_sources_dirty = true;
+        }
         if let Some(drawing) = &record.drawing {
             self.schematic_buffers
                 .insert(reference.key(), drawing.clone());
@@ -235,6 +292,6 @@ impl ProjectWorkspace {
                 })?;
             self.project_sources_dirty = true;
         }
-        Ok(())
+        Ok(Some(reference))
     }
 }

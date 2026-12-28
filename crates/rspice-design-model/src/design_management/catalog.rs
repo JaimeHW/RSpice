@@ -733,14 +733,49 @@ impl DesignManagementCatalog {
         &mut self,
         cell_view_key: &str,
     ) -> Result<DesignManagementOwnershipReceipt, DesignManagementError> {
+        let removed = canonical_cell_view_key(cell_view_key)?;
+        self.remove_sheet_catalogs(|key| key == removed)
+    }
+
+    /// Remove every view catalog owned by a deleted cell as one transaction.
+    pub fn remove_sheet_catalogs_for_cell(
+        &mut self,
+        library: &str,
+        cell: &str,
+    ) -> Result<DesignManagementOwnershipReceipt, DesignManagementError> {
+        let library = canonical_cell_view_segment("library", library)?;
+        let cell = canonical_cell_view_segment("cell", cell)?;
+        self.remove_sheet_catalogs(|key| {
+            cell_view_key_segments(key)
+                .is_ok_and(|[key_library, key_cell, _]| key_library == library && key_cell == cell)
+        })
+    }
+
+    /// Remove the sheets of every drawing of a library that leaves the
+    /// project, as one transaction.
+    pub fn remove_sheet_catalogs_for_library(
+        &mut self,
+        library: &str,
+    ) -> Result<DesignManagementOwnershipReceipt, DesignManagementError> {
+        let library = canonical_cell_view_segment("library", library)?;
+        self.remove_sheet_catalogs(|key| {
+            cell_view_key_segments(key).is_ok_and(|[key_library, ..]| key_library == library)
+        })
+    }
+
+    /// Remove the sheet catalog of every drawing whose key `removed` picks.
+    fn remove_sheet_catalogs(
+        &mut self,
+        removed: impl Fn(&str) -> bool,
+    ) -> Result<DesignManagementOwnershipReceipt, DesignManagementError> {
         self.validate()?;
-        let key = canonical_cell_view_key(cell_view_key)?;
         let mut candidate = self.clone();
-        let affected_sheet_catalogs = usize::from(candidate.sheet_catalogs.remove(&key).is_some());
+        candidate.sheet_catalogs.retain(|key, _| !removed(key));
+        let affected_sheet_catalogs = self.sheet_catalogs.len() - candidate.sheet_catalogs.len();
         if affected_sheet_catalogs == 0 {
             return Ok(DesignManagementOwnershipReceipt {
                 catalog_revision: self.revision,
-                affected_sheet_catalogs: 0,
+                affected_sheet_catalogs,
             });
         }
         candidate.revision = next_revision(
@@ -752,49 +787,6 @@ impl DesignManagementCatalog {
         let receipt = DesignManagementOwnershipReceipt {
             catalog_revision: candidate.revision,
             affected_sheet_catalogs,
-        };
-        *self = candidate;
-        Ok(receipt)
-    }
-
-    /// Remove every view catalog owned by a deleted cell as one transaction.
-    pub fn remove_sheet_catalogs_for_cell(
-        &mut self,
-        library: &str,
-        cell: &str,
-    ) -> Result<DesignManagementOwnershipReceipt, DesignManagementError> {
-        self.validate()?;
-        let library = canonical_cell_view_segment("library", library)?;
-        let cell = canonical_cell_view_segment("cell", cell)?;
-        let keys = self
-            .sheet_catalogs
-            .keys()
-            .filter(|key| {
-                cell_view_key_segments(key).is_ok_and(|[key_library, key_cell, _]| {
-                    key_library == library && key_cell == cell
-                })
-            })
-            .cloned()
-            .collect::<Vec<_>>();
-        let mut candidate = self.clone();
-        for key in &keys {
-            candidate.sheet_catalogs.remove(key);
-        }
-        if keys.is_empty() {
-            return Ok(DesignManagementOwnershipReceipt {
-                catalog_revision: self.revision,
-                affected_sheet_catalogs: 0,
-            });
-        }
-        candidate.revision = next_revision(
-            self.revision,
-            "design management catalog",
-            "catalog".to_owned(),
-        )?;
-        candidate.validate()?;
-        let receipt = DesignManagementOwnershipReceipt {
-            catalog_revision: candidate.revision,
-            affected_sheet_catalogs: keys.len(),
         };
         *self = candidate;
         Ok(receipt)
@@ -880,29 +872,13 @@ impl DesignManagementCatalog {
             "design management catalog",
             "catalog".to_owned(),
         )?;
-        let mut project_sheet_ids = HashSet::new();
-        let mut project_port_ids = HashSet::new();
+        // A sheet is told apart within its drawing: a library folder and a
+        // copy of it, both read by one project, name their sheets alike.
         for (key, catalog) in &self.sheet_catalogs {
             if canonical_cell_view_key(key)? != *key {
                 return Err(DesignManagementError::NonCanonicalCellViewKey(key.clone()));
             }
             catalog.validate()?;
-            for sheet in &catalog.sheets {
-                if !project_sheet_ids.insert(sheet.id) {
-                    return Err(DesignManagementError::DuplicateIdentity {
-                        domain: "project sheet",
-                        identity: sheet.id.to_string(),
-                    });
-                }
-            }
-            for port in &catalog.cross_sheet_ports {
-                if !project_port_ids.insert(port.id) {
-                    return Err(DesignManagementError::DuplicateIdentity {
-                        domain: "project cross-sheet port",
-                        identity: port.id.to_string(),
-                    });
-                }
-            }
         }
         self.drawing_sheet_settings.validate()?;
         for receipt in &self.drawing_sheet_settings.transaction_receipts {

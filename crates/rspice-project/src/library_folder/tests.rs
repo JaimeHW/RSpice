@@ -161,6 +161,88 @@ fn a_library_moved_to_its_folder_and_embedded_again_holds_the_same_parts() {
     }
 }
 
+/// A drawing's sheets are part of its library's files, and leave the project
+/// with it. Which sheet is in view and the project's default sheet format are
+/// the project's own and change no file. A copy of the folder names its
+/// sheets alike, and one project reads both.
+#[test]
+fn a_drawings_sheets_go_with_its_library() {
+    use rspice_design_model::design_management::{SchematicSheetFormat, SheetDefinition};
+    use rspice_design_model::primitives::{SchematicPageOrientation, SchematicPageSize};
+    let (mut workspace, mut libraries) = workspace_with_library();
+    let drawing = CellViewRef::new(LIBRARY, "folded_cascode", "schematic").key();
+    let first = workspace
+        .design_management
+        .bootstrap_for_cell_view(&drawing, "Input stage", [])
+        .unwrap();
+    let sheets = workspace
+        .design_management
+        .sheet_catalog_mut(&drawing)
+        .unwrap();
+    let second = sheets
+        .create_sheet_with_page_format(
+            SheetDefinition {
+                name: "Output stage".to_owned(),
+            },
+            Some(first),
+            SchematicSheetFormat::default(),
+        )
+        .unwrap();
+    let file = amplifier_schematic();
+    let image = |workspace: &ProjectWorkspace, libraries: &ProjectLibraries| {
+        workspace
+            .library_image(libraries, LIBRARY, uuid::Uuid::nil())
+            .unwrap()
+    };
+    let bytes = |image: &LibraryImage| image.encode(&file, 1).unwrap().unwrap().bytes;
+    let written = image(&workspace, &libraries);
+
+    let sheets = &mut *workspace.design_management;
+    sheets
+        .sheet_catalog_mut(&drawing)
+        .unwrap()
+        .set_active(second)
+        .unwrap();
+    let mut settings = sheets.drawing_sheet_settings().clone();
+    settings.default_format = SchematicSheetFormat {
+        inheritance: settings.default_format.inheritance,
+        ..SchematicSheetFormat::standard(SchematicPageSize::A3, SchematicPageOrientation::Portrait)
+    };
+    sheets
+        .update_drawing_sheet_settings(sheets.revision(), settings)
+        .unwrap();
+    assert_eq!(bytes(&image(&workspace, &libraries)), bytes(&written));
+
+    workspace.remove_library_parts(&libraries, LIBRARY);
+    libraries.remove_library(LIBRARY);
+    assert!(
+        workspace
+            .design_management
+            .sheet_catalog(&drawing)
+            .is_none()
+    );
+
+    let mut copy = written.clone();
+    copy.manifest.name = "copied_parts".to_owned();
+    for read in [&written, &copy] {
+        workspace
+            .insert_library_image(&mut libraries, read, false)
+            .unwrap();
+        let reference = CellViewRef::new(read.name(), "folded_cascode", "schematic");
+        let sheets = workspace
+            .design_management
+            .sheet_catalog(&reference.key())
+            .unwrap();
+        let names = sheets
+            .sheets()
+            .iter()
+            .map(|sheet| sheet.name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Input stage", "Output stage"]);
+    }
+    assert_eq!(bytes(&image(&workspace, &libraries)), bytes(&written));
+}
+
 #[test]
 fn a_file_that_cannot_be_read_is_named_and_the_rest_still_read() {
     let scratch = Scratch::new("damaged");

@@ -5,6 +5,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
 
+use rspice_design_model::design_management::SheetCatalog;
 use rspice_vocabulary::product::ContentDigest;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest as _, Sha256};
@@ -312,18 +313,40 @@ pub struct CellViewFile {
     pub view: ViewRecord,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub drawing: Option<Schematic>,
+    /// The sheets the drawing is spread over, which sheet each of its objects
+    /// is on and the ports that join them; none for a drawing on one sheet.
+    /// Objects of different sheets share coordinates, so a drawing read
+    /// without its sheets is another circuit.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "sheets_record"
+    )]
+    pub sheets: Option<SheetCatalog>,
     /// Written as its author wrote it: what a compile says of it is kept by
     /// the project that compiled it, so a compile or a run changes no library
     /// file.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        serialize_with = "library_record"
+        serialize_with = "source_record"
     )]
     pub source: Option<ProjectSourceBundle>,
 }
 
-fn library_record<S: serde::Serializer>(
+fn sheets_record<S: serde::Serializer>(
+    sheets: &Option<SheetCatalog>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    sheets
+        .as_ref()
+        .map(SheetCatalog::library_record)
+        .transpose()
+        .map_err(serde::ser::Error::custom)?
+        .serialize(serializer)
+}
+
+fn source_record<S: serde::Serializer>(
     source: &Option<ProjectSourceBundle>,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -343,6 +366,7 @@ impl CellViewFile {
             revision,
             view: ViewRecord::of_view(view),
             drawing: None,
+            sheets: None,
             source: None,
         }
     }

@@ -152,17 +152,23 @@ fn rejects_aliases_before_creating_the_companion_tree_and_rolls_back_failed_rece
     assert!(!dir.join("deck.cir.sources").exists());
 }
 
-#[test]
-fn reads_linked_native_library_files_without_changing_them() {
-    use rspice_project::{
-        LibraryReference, decode_project_text, library_folder::write_library_file,
-        serialize_project_file,
-    };
-    let dir = project();
+fn read_bench(dir: &Path) -> rspice_project::ProjectFile {
     let path = dir.join("bench.rspiceproj");
-    let mut project = decode_project_text(&fs::read_to_string(&path).unwrap(), Some(&path))
+    rspice_project::decode_project_text(&fs::read_to_string(&path).unwrap(), Some(&path))
         .unwrap()
-        .file;
+        .file
+}
+
+fn write_bench(dir: &Path, project: &rspice_project::ProjectFile) {
+    let text = rspice_project::serialize_project_file(project).unwrap();
+    fs::write(dir.join("bench.rspiceproj"), text).unwrap();
+}
+
+/// Move the library `user` of the project in `dir` to the folder `lib`
+/// beside it.
+fn keep_library_in_a_folder(dir: &Path) -> rspice_project::LibraryImage {
+    use rspice_project::{LibraryReference, library_folder::write_library_file};
+    let mut project = read_bench(dir);
     let id = "a30185a0-30d5-4c04-908c-64a47202fc22".parse().unwrap();
     let image = project
         .workspace
@@ -178,7 +184,118 @@ fn reads_linked_native_library_files_without_changing_them() {
         id,
     );
     project.libraries.insert_reference(reference);
-    fs::write(&path, serialize_project_file(&project).unwrap()).unwrap();
+    write_bench(dir, &project);
+    image
+}
+
+/// The load is drawn on two sheets that share coordinates, joined by a port
+/// between them. Kept in a folder of its own the library takes the sheets
+/// along, so a project that holds nothing but the folder writes the same
+/// circuit.
+#[test]
+fn a_cell_drawn_on_two_sheets_is_the_same_circuit_from_its_library_folder() {
+    use rspice_design_model::Point;
+    use rspice_design_model::design_management::{
+        CrossSheetDiscipline, CrossSheetPortAnchor, CrossSheetPortDefinition,
+        CrossSheetPortDirection, CrossSheetPortEndpoint, CrossSheetSignalType,
+        MoveBoundaryResolution, MoveSelectionRequest, SchematicSheetFormat, SheetDefinition,
+    };
+    const LOAD: &str = "user/load/schematic";
+    let dir = project();
+    let path = dir.join("bench.rspiceproj");
+    let mut source = read_json(&path);
+    let drawings = &mut source["workspace"]["schematic_buffers"];
+    let resistor = |id: u64, name: &str, y: i32| {
+        let mut part = drawings["user/top/schematic"]["components"][1].clone();
+        part["id"] = id.into();
+        part["name"] = name.into();
+        part["pos"] = serde_json::json!({"x": 10, "y": y});
+        part
+    };
+    let added = [resistor(20, "R2", 0), resistor(21, "R3", 50)];
+    let load = &mut drawings[LOAD];
+    let mut add = |list: &str, items: &[Value]| {
+        load[list].as_array_mut().unwrap().extend_from_slice(items);
+    };
+    add("components", &added);
+    add(
+        "wires",
+        &[
+            serde_json::json!({"id": 30, "points": [{"x": 240, "y": 0}, {"x": 240, "y": 40}]}),
+            serde_json::json!({"id": 31, "points": [{"x": 30, "y": 0}, {"x": 30, "y": 50}]}),
+        ],
+    );
+    add(
+        "net_labels",
+        &[
+            serde_json::json!({"id": 110, "pos": {"x": -10, "y": 0}, "name": "mid", "kind": "local"}),
+            serde_json::json!({"id": 111, "pos": {"x": -10, "y": 50}, "name": "mid", "kind": "local"}),
+        ],
+    );
+    fs::write(&path, source.to_string()).unwrap();
+
+    let mut project = read_bench(&dir);
+    let moved = vec![20, 21, 31, 110, 111];
+    let first_sheet = [10, 11, 12, 30, 100, 101, 102, 103];
+    let sheets = &mut *project.workspace.design_management;
+    let main = sheets
+        .bootstrap_for_cell_view(LOAD, "Main", first_sheet.into_iter().chain(moved.clone()))
+        .unwrap();
+    let sheets = sheets.sheet_catalog_mut(LOAD).unwrap();
+    let bias = sheets
+        .create_sheet_with_page_format(
+            SheetDefinition {
+                name: "Bias".to_owned(),
+            },
+            Some(main),
+            SchematicSheetFormat::default(),
+        )
+        .unwrap();
+    let end = |sheet_id, wire_id, x| CrossSheetPortEndpoint {
+        sheet_id,
+        anchor: CrossSheetPortAnchor::WirePoint {
+            wire_id,
+            point: Point::new(x, 0),
+        },
+    };
+    sheets
+        .move_selection(MoveSelectionRequest {
+            expected_catalog_revision: sheets.revision(),
+            object_ids: moved,
+            destination_sheet_id: bias,
+            boundary_resolution: MoveBoundaryResolution::ExplicitPorts {
+                ports: vec![CrossSheetPortDefinition {
+                    net_name: "n".to_owned(),
+                    first: end(main, 30, 240),
+                    second: end(bias, 31, 30),
+                    direction: CrossSheetPortDirection::InOut,
+                    signal_type: CrossSheetSignalType::Analog,
+                    discipline: CrossSheetDiscipline::Electrical,
+                }],
+            },
+        })
+        .unwrap();
+    write_bench(&dir, &project);
+
+    let deck = |dir: &Path| {
+        passed(&export(dir, &[]));
+        fs::read_to_string(dir.join("deck.cir")).unwrap()
+    };
+    let drawn = deck(&dir);
+    for part in ["R2 mid n 1k", "R3 mid n 1k"] {
+        assert!(drawn.lines().any(|line| line == part), "{part}:\n{drawn}");
+    }
+
+    keep_library_in_a_folder(&dir);
+    let kept = &read_json(&path)["workspace"]["design_management"]["sheet_catalogs"];
+    assert_eq!(kept, &serde_json::json!({}), "the folder holds the sheets");
+    assert_eq!(deck(&dir), drawn);
+}
+
+#[test]
+fn reads_linked_native_library_files_without_changing_them() {
+    let dir = project();
+    let image = keep_library_in_a_folder(&dir);
     let result = export(&dir, &["--summary", "-"]);
     passed(&result);
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
