@@ -33,7 +33,6 @@ use crate::abort_signal::{AbortSignal, ModelRunSignal};
 use crate::analysis::{
     AcResult, DistortionAnalysisResult, NoiseResult, PoleZeroResult, TransferFunctionResult,
 };
-use crate::circuit::ConductanceReader;
 use crate::netlist::AnalysisCommand;
 use crate::{CircuitData, Netlist, Value};
 
@@ -286,12 +285,14 @@ impl Engine {
     /// one would reinitialize the very state being linearized around. The
     /// device refusals, the threshold findings, and the device caches aligned
     /// with the bias are the operating point's.
+    #[allow(clippy::too_many_arguments)]
     pub(in crate::engine) fn prepare_small_signal_bias_at_state(
         &self,
         netlist: &Netlist,
         circuit: Option<CircuitData>,
         analysis: CapabilityAnalysis,
         physical: u8,
+        small_signal: bool,
         state: &TransientStateBias,
         abort: &dyn AbortSignal,
     ) -> Result<SmallSignalBias, SimulationError> {
@@ -330,7 +331,7 @@ impl Engine {
             Self::ensure_resumed_pz_capability(&adopted)?;
         }
         Self::ensure_small_signal_devices(&adopted, analysis, physical)?;
-        self.prepare_conductances(&mut adopted, ConductanceReader::SmallSignal)?;
+        self.prepare_small_signal_expressions(&mut adopted, small_signal)?;
         self.ensure_matrix_unknowns(adopted.small_signal_matrix_size())?;
         let original_size = adopted.matrix_size();
         adopted.allocate_ac_wave_branches();
@@ -691,13 +692,43 @@ mod tests {
     use crate::abort_signal::NoAbort;
 
     #[test]
+    fn frozen_bias_reads_smallsig_for_the_selected_analysis() {
+        // At zero input, R1 is 1 kΩ and carries 1 mA. Its control slope
+        // and B1's gain multiply to 2 in DC and 6 in AC and noise.
+        let netlist = Netlist::parse(
+            "Held divider\nV1 a 0 0 AC 1\nB1 ctrl 0 V={(2+smallsig())*V(a)}\n\
+             I1 0 b 1m\nR1 b 0 {1k*(1+(1+smallsig())*V(ctrl))} AC=1k\n\
+             .tran 100n 2u\n.ac lin 1 1k 1k\n.noise V(b) V1 lin 1 1k 1k\n.tf V(b) V1\n.end\n",
+        )
+        .unwrap();
+        let engine = Engine::default();
+        let node = |names: &[String]| names.iter().position(|name| name == "B").unwrap();
+        for (index, expected) in [(1, 6.), (2, 6.), (3, 2.)] {
+            let mut states = engine
+                .run_small_signal_at_transient_times(&netlist, index, &[1e-6], &NoAbort)
+                .unwrap();
+            let gain = match states.pop().unwrap().result {
+                SmallSignalCardResult::Ac(p) => p[0].voltages[node(&p[0].node_names)].re,
+                SmallSignalCardResult::Noise(p) => p[0].voltages[node(&p[0].node_names)].re,
+                SmallSignalCardResult::TransferFunction(tf) => tf.gain,
+                _ => panic!("unexpected card"),
+            };
+            assert!((gain - expected).abs() < 1e-10, "card {index} gave {gain}");
+        }
+    }
+
+    #[test]
     fn expression_capacitors_read_the_selected_state_time() {
         let netlist = Netlist::parse(
-            "Timed capacitance\nV1 out 0 0 AC 1\nC1 out 0 C={1u*(1+time*1Meg)}\n\
+            "Timed capacitance\nV1 out 0 0 AC 1\nC1 out 0 C={1u*(1+smallsig()+time*1Meg)}\n\
              .tran 100n 4u\n.ac lin 1 1k 1k ACTIMES=1u,3u\n.end\n",
         )
         .unwrap();
-        let results = Engine::default()
+        let engine = Engine::default();
+        let fresh = engine.run_ac(&netlist, &[1e3]).unwrap();
+        let capacitance = |point: &AcResult| -point.currents[0].im / (std::f64::consts::TAU * 1e3);
+        assert!((capacitance(&fresh[0]) - 2e-6).abs() < 1e-16);
+        let results = engine
             .run_small_signal_at_transient_times(&netlist, 1, &[1e-6, 3e-6], &NoAbort)
             .unwrap();
         assert_eq!(results.len(), 2);
@@ -705,8 +736,7 @@ mod tests {
             let SmallSignalCardResult::Ac(points) = result.result else {
                 panic!("expected AC points")
             };
-            let capacitance = -points[0].currents[0].im / (std::f64::consts::TAU * 1e3);
-            assert!((capacitance - (1e-6 + result.state_time)).abs() < 1e-16);
+            assert!((capacitance(&points[0]) - (2e-6 + result.state_time)).abs() < 1e-16);
         }
     }
 

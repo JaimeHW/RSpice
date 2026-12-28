@@ -200,7 +200,13 @@ impl Engine {
                 ));
             }
             return self.prepare_small_signal_bias_at_state(
-                netlist, circuit, analysis, physical, &state, abort,
+                netlist,
+                circuit,
+                analysis,
+                physical,
+                small_signal,
+                &state,
+                abort,
             );
         }
         let run_scope = ModelRunSignal::if_needed(abort);
@@ -210,13 +216,7 @@ impl Engine {
             None => self.build_circuit_with_abort(netlist, abort)?,
         };
         source.check_capability(&circuit, analysis)?;
-        if small_signal {
-            circuit.behavioral_sources.enter_small_signal_analysis();
-            for resistor in circuit.behavioral_resistors.values_mut() {
-                resistor.enter_small_signal_analysis();
-            }
-        }
-        self.prepare_conductances(&mut circuit, ConductanceReader::SmallSignal)?;
+        self.prepare_small_signal_expressions(&mut circuit, small_signal)?;
         circuit
             .begin_veriloga_equilibrium_analysis(physical)
             .map_err(SimulationError::Circuit)?;
@@ -293,6 +293,25 @@ impl Engine {
             matrix,
             bias,
         })
+    }
+
+    /// A frozen transient state keeps its bias, but its expressions read
+    /// `smallsig()` for the analysis taking the derivative.
+    pub(in crate::engine) fn prepare_small_signal_expressions(
+        &self,
+        circuit: &mut CircuitData,
+        small_signal: bool,
+    ) -> Result<(), SimulationError> {
+        if small_signal {
+            circuit.behavioral_sources.enter_small_signal_analysis();
+            for resistor in circuit.behavioral_resistors.values_mut() {
+                resistor.enter_small_signal_analysis();
+            }
+            for capacitor in circuit.capacitors.value_expressions.iter_mut().flatten() {
+                capacitor.program.enter_small_signal_analysis();
+            }
+        }
+        self.prepare_conductances(circuit, ConductanceReader::SmallSignal)
     }
 
     /// Compile the conductances that `reader` reads of `circuit`'s resistors
