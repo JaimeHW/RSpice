@@ -330,7 +330,7 @@ fn a_search_keeps_to_the_design_and_the_test_it_started_from() {
 }
 
 /// A goal on an output that reads a waveform rather than one number is
-/// refused with the reason, and no run is kept.
+/// refused in a notice that gives the reason, and no run is kept.
 #[test]
 fn a_goal_that_cannot_be_measured_is_refused_saying_why() {
     let (mut state, _, isupply) = divider_to_size();
@@ -365,16 +365,10 @@ fn a_goal_that_cannot_be_measured_is_refused_saying_why() {
         "{}",
         state.model.simulation.execution.status
     );
-    let said = state
-        .model
-        .log_buffer
-        .entries()
-        .filter(|entry| entry.message.starts_with("Optimization"))
-        .last()
-        .map(|entry| entry.message.clone())
-        .expect("the Console says why");
+    let said = format!("{:?}", state.model.notices);
     assert!(
-        said.contains("the start has no cost") && said.contains("vtran is a waveform"),
+        said.contains("Optimization stopped")
+            && said.contains("The first candidate has no cost: vtran is a waveform"),
         "{said}"
     );
 }

@@ -135,6 +135,25 @@ impl CandidateBase {
     }
 }
 
+/// Why a search whose first candidate has no cost cannot start, `reason` being
+/// what left it without one. A failed run is not kept, so what its first
+/// failed analysis said is given here.
+fn no_start(run: Option<&SimulationRun>, reason: &str) -> String {
+    let failure = run.filter(|run| !run.success).and_then(|run| {
+        run.analyses
+            .iter()
+            .find_map(|analysis| analysis.error_message.as_deref())
+    });
+    failure.map_or_else(
+        || format!("The first candidate has no cost: {reason}"),
+        |failure| format!("The first run failed: {failure}"),
+    )
+}
+
+/// The status of a search that ended before it settled, and the title of the
+/// notice that says why.
+const STOPPED: &str = "Optimization stopped";
+
 /// How a search ended.
 enum Ending {
     /// Every goal stated against a number was met.
@@ -143,7 +162,7 @@ enum Ending {
     Settled,
     /// Stop was pressed.
     Stopped,
-    /// It could not go on.
+    /// It could not go on, for the reason this sentence gives.
     Refused(String),
 }
 
@@ -345,8 +364,8 @@ impl ActiveOptimization {
             .iter()
             .map(|(output, name)| match run {
                 Some(run) if run.success => reading(run, *output, name),
-                Some(_) => Err("the candidate's run failed".to_owned()),
-                None => Err("the candidate's run is gone".to_owned()),
+                Some(_) => Err("its run failed".to_owned()),
+                None => Err("its run is gone".to_owned()),
             })
             .collect();
         let values: Vec<Option<f64>> = readings.iter().map(|value| value.clone().ok()).collect();
@@ -614,7 +633,7 @@ impl SimulationController {
                     self.finish_optimization(
                         state,
                         active,
-                        Ending::Refused(format!("candidate {number} could not start: {reason}")),
+                        Ending::Refused(format!("Candidate {number} could not start: {reason}")),
                     );
                 }
             }
@@ -660,15 +679,11 @@ impl SimulationController {
         if active.scored.is_empty()
             && let Err(reason) = &cost
         {
-            let reason = reason.clone();
+            let reason = no_start(run, reason);
             if let Some(run) = completed_run {
                 self.discard_run(state, run);
             }
-            self.finish_optimization(
-                state,
-                active,
-                Ending::Refused(format!("the start has no cost: {reason}")),
-            );
+            self.finish_optimization(state, active, Ending::Refused(reason));
             return;
         }
         let improves = match (&cost, active.best_cost()) {
@@ -698,13 +713,15 @@ impl SimulationController {
             }
             NextCandidate::Settled => self.finish_optimization(state, active, Ending::Settled),
             NextCandidate::Refused(reason) => {
+                let reason = format!("The search cannot go on: {reason}");
                 self.finish_optimization(state, active, Ending::Refused(reason));
             }
         }
     }
 
     /// End the search: the best run keeps the history of every candidate
-    /// and is shown, and the Console says how it ended.
+    /// and is shown, and the Console says how it ended. A search that could
+    /// not go on is a failure of the run asked for, so a notice says it too.
     fn finish_optimization(
         &mut self,
         state: &mut impl RunHost,
@@ -745,30 +762,35 @@ impl SimulationController {
         } else {
             ""
         };
-        let (severity, line, status) = match &ending {
+        let (line, status) = match ending {
             Ending::Met => (
-                LogSeverity::Info,
                 format!("Optimization met every goal after {candidates}."),
-                "Optimization: every goal met".to_owned(),
+                "Optimization: every goal met",
             ),
             Ending::Settled => (
-                LogSeverity::Info,
                 format!("Optimization settled after {candidates}{kept}."),
-                "Optimization complete".to_owned(),
+                "Optimization complete",
             ),
             Ending::Stopped => (
-                LogSeverity::Info,
                 format!("Optimization stopped after {candidates}{kept}."),
-                "Optimization stopped".to_owned(),
+                STOPPED,
             ),
-            Ending::Refused(reason) => (
-                LogSeverity::Error,
-                format!("Optimization stopped after {candidates}: {reason}{kept}."),
-                "Optimization stopped".to_owned(),
-            ),
+            Ending::Refused(reason) => {
+                let kept = match (active.best.is_some(), met) {
+                    (false, _) => String::new(),
+                    (true, false) => format!(" The best of {candidates} is kept."),
+                    (true, true) => {
+                        format!(" The best of {candidates} is kept, and it meets every goal.")
+                    }
+                };
+                let reason = reason.trim_end_matches('.');
+                model.report_failure(STOPPED, format!("{reason}.{kept}"));
+                model.simulation.execution.status = STOPPED.to_owned();
+                return;
+            }
         };
-        model.record(severity, crate::diagnostics::LogSource::Run, line);
-        model.simulation.execution.status = status;
+        model.record(LogSeverity::Info, crate::diagnostics::LogSource::Run, line);
+        model.simulation.execution.status = status.to_owned();
     }
 
     /// Stop the search at the candidate in flight; the best so far is kept.
