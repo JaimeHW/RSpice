@@ -44,6 +44,7 @@ use crate::workbench::design_system::{
     property_row_combo_showing, property_row_input_with_default, property_row_input_with_hint,
     property_row_problem,
 };
+use crate::workbench::docks::inspector::cell_parameters::cell_parameters_section;
 use crate::workbench::framework::requests::FollowSchematicGrid;
 use crate::workbench::state::WorkbenchSession;
 use rspice_schematic_editor::view::drawing_sheet::{ActiveDrawingSheet, decode_owner_logo};
@@ -134,6 +135,7 @@ pub fn sheet_panel(ui: &mut Ui, mut panel: SheetInspector<'_>) {
             &cut,
             &mut edit,
         );
+        cell_parameters_section(ui, panel.model, panel.workbench);
         schematic_section(ui, panel.model, editable, &mut schematic_edit);
         checks_section(ui, panel.model);
     });

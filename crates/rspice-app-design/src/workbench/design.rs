@@ -61,6 +61,7 @@ use crate::workbench::app::actions::workspace::{
 use crate::workbench::app::actions::{
     activate_symbol_tool, arm_symbol_move, edit_selected_symbol_items, stimulus,
 };
+use crate::workbench::app::dialogs::cell_parameters;
 use crate::workbench::app::dialogs::find_replace;
 use crate::workbench::app::dialogs::grid_snap_routing::{self, open_grid_snap_routing_dialog};
 use crate::workbench::app::dialogs::hierarchy::create::{
@@ -305,6 +306,7 @@ impl CommandSet for DesignCommand {
             Self::RenameSelection => {
                 Some("select one editable component, net label, or declared bus")
             }
+            Self::CellParameters => cell_parameters::unavailable(reads.model),
             Self::RenumberParts => (!(schematic && renumber::renumber_available(reads.model)))
                 .then_some("open an editable schematic"),
             Self::ReplaceInstance | Self::CreateHierarchy if !schematic => {
@@ -873,6 +875,7 @@ impl CommandSet for DesignCommand {
             Self::RuleSetup => {
                 rule_setup::open_rule_setup(&mut cx.state.rule_setup, cx.model, cx.wb, cx.platform)
             }
+            Self::CellParameters => DesignFeature::edit_cell_parameters(cx),
             Self::RenumberParts => renumber::open_renumber_dialog(&mut cx.state.renumber_parts),
             // In the library, the open stimulus's name opens in its row.
             Self::RenameSelection if cx.wb.workspace == Workspace::Stimulus => {
@@ -1707,6 +1710,11 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         render: DesignFeature::render_rename_selection_dialog,
     },
     FeatureDialog {
+        key: DialogKey("design.cell_parameters"),
+        is_open: |design| design.cell_parameters.open,
+        render: DesignFeature::render_cell_parameters_dialog,
+    },
+    FeatureDialog {
         key: DialogKey("design.renumber_parts"),
         is_open: |design| design.renumber_parts.open,
         render: DesignFeature::render_renumber_dialog,
@@ -1785,6 +1793,12 @@ impl DesignFeature {
 /// What the shell's drains hand design once a call has returned, each
 /// written as the part that raised it once wrote the design slot in place.
 impl DesignFeature {
+    /// Open Cell parameters on the cell in front, as its sheet's and its
+    /// symbol's inspector ask.
+    pub fn edit_cell_parameters(cx: &mut Cx<'_, Self>) {
+        cell_parameters::open_cell_parameters(&mut cx.state.cell_parameters, cx.model, cx.wb);
+    }
+
     /// Snap what the schematic's new grid leaves off it, as a changed grid
     /// asks.
     pub fn follow_schematic_grid(cx: &mut Cx<'_, Self>) {
@@ -1942,6 +1956,16 @@ impl DesignFeature {
     fn render_rename_selection_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
         rename::render_rename_selection_dialog(
             &mut cx.state.rename_selection,
+            cx.model,
+            cx.wb,
+            ctx,
+        );
+    }
+
+    /// Cell parameters.
+    fn render_cell_parameters_dialog(cx: &mut Cx<'_, Self>, ctx: &Context) {
+        cell_parameters::render_cell_parameters_dialog(
+            &mut cx.state.cell_parameters,
             cx.model,
             cx.wb,
             ctx,

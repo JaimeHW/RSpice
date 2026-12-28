@@ -164,6 +164,7 @@ pub mod workbench {
         pub mod dialogs {
             pub(crate) use rspice_app_workbench::workbench::app::dialogs::review_primitives;
 
+            pub mod cell_parameters;
             pub mod design_request;
             pub mod find_replace;
             pub mod grid_snap_routing;

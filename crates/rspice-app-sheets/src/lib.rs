@@ -57,7 +57,9 @@ pub mod workbench {
     }
     pub mod docks {
         pub mod inspector {
-            pub(crate) use rspice_app_workbench::workbench::docks::inspector::shared;
+            pub(crate) use rspice_app_workbench::workbench::docks::inspector::{
+                cell_parameters, shared,
+            };
             pub mod design {
                 pub mod sheet;
             }

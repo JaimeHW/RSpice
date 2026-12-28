@@ -251,6 +251,97 @@ fn a_cell_drawn_under_a_name_the_model_file_uses_inside_runs_as_drawn() {
     assert!((vc - 4.0).abs() < 1e-6, "the drawn cell gives {vc} V");
 }
 
+/// A divider is drawn with its top resistor as `{rtop}`, a name nothing
+/// gives a value. Cell parameters lists the name, and a default typed on its
+/// row declares it, as one step of Undo. Placed twice, one copy runs with
+/// the default and the other with the value typed on it.
+#[test]
+fn a_drawn_cells_parameter_takes_each_copys_value_or_its_default() {
+    let mut e = Engineer::new_project("cell-parameter");
+    e.schematic_cell("div");
+    for (name, value, x, nets) in [
+        ("R1", "{rtop}", 360, ["in", "out"]),
+        ("R2", "1k", 560, ["out", "0"]),
+    ] {
+        let pins = e.place(
+            "resistor",
+            "Resistor",
+            (x, 220),
+            &[("Name", name), ("Resistance, Ω", value)],
+        );
+        e.connect(&pins, &nets);
+    }
+    e.pins("in", "Input", &[(100, 400)]);
+    e.pins("out", "Output", &[(250, 400)]);
+    e.symbol_from_schematic("div");
+
+    e.command("Cell parameters");
+    e.table_cell(("name", "rtop"), "Default", "1k");
+    e.table_cell(("name", "rtop"), "Unit", "Ω");
+    e.press("Save", Role::Button);
+    let declared = |e: &Engineer| {
+        let model = &e.replay.app.state.model;
+        let drawing = model.parameter_drawing().expect("div is drawn");
+        model
+            .declared_cell_parameters(&drawing)
+            .expect("the parameters read")
+            .into_iter()
+            .map(|parameter| {
+                let of = |text: Option<String>| text.unwrap_or_default();
+                format!(
+                    "{}={} {}",
+                    parameter.name,
+                    of(parameter.default_value),
+                    of(parameter.units)
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(declared(&e), ["rtop=1k Ω"]);
+    // A command picked in the palette has run two frames after the press.
+    let run = |e: &mut Engineer, command: &str| {
+        e.command(command);
+        e.step(Vec::new());
+        e.step(Vec::new());
+    };
+    run(&mut e, "Undo");
+    assert_eq!(declared(&e), [""; 0]);
+    run(&mut e, "Redo");
+    assert_eq!(declared(&e), ["rtop=1k Ω"]);
+
+    e.top_sheet();
+    let pins = e.place("voltage source", "Voltage Source", (100, 100), &[]);
+    e.replay
+        .app
+        .state
+        .model
+        .schematic
+        .document_mut_for_test()
+        .components[0]
+        .value = "6".to_owned();
+    e.replay.app.state.sync_active_schematic_to_workspace();
+    e.connect(&pins, &["a", "0"]);
+    for (y, net, fields) in [
+        (100, "b", &[("Name", "x1")][..]),
+        (300, "c", &[("Name", "x2"), ("rtop, Ω", "3k")]),
+    ] {
+        let pins = e.place("div", "div", (400, y), fields);
+        let nets = pins
+            .iter()
+            .map(|(pin, _)| if pin == "in" { "a" } else { net })
+            .collect::<Vec<_>>();
+        e.connect(&pins, &nets);
+    }
+    e.transient("1u", "10u");
+    e.plan_measurement("vb", ".meas tran vb find v(b) at=10u");
+    e.plan_measurement("vc", ".meas tran vc find v(c) at=10u");
+
+    let vb = measured(&mut e, "vb");
+    assert!((vb - 3.0).abs() < 1e-6, "the default gives {vb} V");
+    let vc = measured(&mut e, "vc");
+    assert!((vc - 1.5).abs() < 1e-6, "3k typed on the copy gives {vc} V");
+}
+
 /// A vendor's op-amp, added to the project with Add model file on the
 /// toolbar, placed from its row on Models and wired as a follower, settles
 /// at its input.

@@ -666,22 +666,37 @@ impl Engineer {
         self.press("Rule set choices", Role::Button);
         self.press("run_rules", Role::ListBoxOption);
         for (column, text) in cells {
-            self.open_table_cell(module, column);
-            self.field(&format!("{module} {column}"), text);
+            self.table_cell(("module", module), column, text);
         }
     }
 
-    /// A press on `module`'s cell under `column` in a kit table: a closed
-    /// cell is announced "Edit <column>: <value>" on its row's line, and the
-    /// press opens it into the field named "<module> <column>".
-    fn open_table_cell(&mut self, module: &str, column: &str) {
-        self.step(Vec::new());
-        let lead = format!("module: {module},");
-        let row_y = self
-            .shown
-            .iter()
-            .find(|control| control.label.to_lowercase().starts_with(&lead))
-            .map(|control| control.center.y)
+    /// `text` typed in the cell under `column` of the kit table's row whose
+    /// `head` column holds `row`.
+    pub(super) fn table_cell(&mut self, (head, row): (&str, &str), column: &str, text: &str) {
+        self.open_table_cell((head, row), column);
+        self.field(&format!("{row} {column}"), text);
+    }
+
+    /// A press on the cell under `column` in a kit table, on the row whose
+    /// `head` column holds `row`: a closed cell is announced "Edit <column>:
+    /// <value>" on its row's line, and the press opens it into the field
+    /// named "<row> <column>". A table in a dialog just opened stands a few
+    /// frames later, so the row is waited for until two frames in a row have
+    /// drawn it in one place.
+    fn open_table_cell(&mut self, (head, row): (&str, &str), column: &str) {
+        let lead = format!("{head}: {row},");
+        let mut before = None;
+        let row_y = (0..6)
+            .find_map(|_| {
+                let now = self
+                    .step(Vec::new())
+                    .iter()
+                    .find(|control| control.label.to_lowercase().starts_with(&lead))
+                    .map(|control| control.center.y);
+                let settled = now.filter(|_| now == before);
+                before = now;
+                settled
+            })
             .unwrap_or_else(|| panic!("a row announced {lead:?}"));
         let head = format!("Edit {column}:");
         let cells: Vec<egui::Pos2> = self
@@ -692,7 +707,7 @@ impl Engineer {
             })
             .map(|control| control.center)
             .collect();
-        assert_eq!(cells.len(), 1, "one {column} cell in the {module} row");
+        assert_eq!(cells.len(), 1, "one {column} cell in the {row} row");
         let at = cells[0];
         self.step(vec![egui::Event::PointerMoved(at), button(at, true)]);
         self.step(vec![button(at, false)]);

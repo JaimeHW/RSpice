@@ -16,7 +16,6 @@ use rspice_design_model::{
     port::{PortDirection, PortSpec},
     symbol_pin::{SymbolPinSide, SymbolPinStyle},
 };
-use rspice_ui_kit::panels::inspector::muted_inspector_copy;
 use rspice_ui_kit::panels::{
     Problem, WorkbenchIcon, labeled_icon_button, property_row, property_row_combo,
     property_row_combo_showing, property_row_input, property_row_problem, section_header_words,
@@ -1472,9 +1471,8 @@ fn symbol_section(
         edit.end_undo_group();
     }
 
-    subsection_header(ui, "Parameters lettered on placed parts");
-    if parameters.is_empty() {
-        muted_inspector_copy(ui, "This cell declares no parameters.");
+    if !parameters.is_empty() {
+        subsection_header(ui, "Parameters lettered on placed parts");
     }
     for parameter in parameters {
         changed |= parameter_label_switch(ui, edit, document, parameter);

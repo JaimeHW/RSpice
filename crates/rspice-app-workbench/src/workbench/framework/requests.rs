@@ -197,6 +197,15 @@ impl Request for FollowSchematicGrid {
     const DRAIN: Drain = Drain::AfterContribution;
 }
 
+/// Open Cell parameters on the cell in front. Raised by the inspector of its
+/// sheet and of its symbol.
+#[derive(Clone, Debug)]
+pub struct EditCellParameters;
+
+impl Request for EditCellParameters {
+    const DRAIN: Drain = Drain::AfterContribution;
+}
+
 /// Drop whatever chord is half-typed: the shortcut library in use changed,
 /// so a chord begun under the previous one must not complete under this
 /// one. Raised by the settings feature when it puts a library in use, and

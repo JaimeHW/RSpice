@@ -279,6 +279,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.rename_selection")),
     },
     DialogSpec {
+        key: DialogKey("design.cell_parameters"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("design.cell_parameters"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.cell_parameters")),
+    },
+    DialogSpec {
         key: DialogKey("design.renumber_parts"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.renumber_parts"))),

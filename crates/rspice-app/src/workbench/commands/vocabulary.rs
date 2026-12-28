@@ -523,6 +523,7 @@ static COMMAND_ORDER: &[CommandKey] = &[
     DesignCommand::CreateHierarchy.key(),
     DesignCommand::SymbolForSubcircuit.key(),
     ProjectCommand::CreateSymbol.key(),
+    DesignCommand::CellParameters.key(),
     DesignCommand::RenumberParts.key(),
     DesignCommand::SelectionBulkEdit.key(),
     DesignCommand::HighlightNet.key(),

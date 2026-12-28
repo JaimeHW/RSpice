@@ -60,6 +60,9 @@ pub enum DesignCommand {
     RuleSetup,
     /// Rename the one selected object.
     RenameSelection,
+    /// Open Cell parameters on the cell in front: what each placed copy of
+    /// it can set.
+    CellParameters,
     /// Open Renumber parts over the drawing in front.
     RenumberParts,
     /// Open Replace instance on the selected instance.
@@ -463,7 +466,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 126] = [
+    pub const ALL: [Self; 127] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -480,6 +483,7 @@ impl DesignCommand {
         Self::SelectionBulkEdit,
         Self::RuleSetup,
         Self::RenameSelection,
+        Self::CellParameters,
         Self::RenumberParts,
         Self::ReplaceInstance,
         Self::CreateHierarchy,
@@ -611,6 +615,7 @@ impl DesignCommand {
             Self::SelectionBulkEdit => CommandKey::new("design-bulk-tools"),
             Self::RuleSetup => CommandKey::new("design-rule-setup"),
             Self::RenameSelection => CommandKey::new("rename-selection"),
+            Self::CellParameters => CommandKey::new("cell-parameters"),
             Self::RenumberParts => CommandKey::new("renumber-parts"),
             Self::ReplaceInstance => CommandKey::new("replace-instance"),
             Self::CreateHierarchy => CommandKey::new("create-hierarchy"),
@@ -898,6 +903,13 @@ impl DesignCommand {
             Self::SelectionBulkEdit => ("Bulk edit\u{2026}", "Edit", project, design, NONE),
             Self::RuleSetup => ("Design rule setup\u{2026}", "Design", project, design, NONE),
             Self::RenameSelection => ("Rename…", "Edit", edits, edit, RENAME_SELECTION),
+            Self::CellParameters => (
+                "Cell parameters\u{2026}",
+                "Design",
+                project_edits,
+                design,
+                NONE,
+            ),
             Self::RenumberParts => (
                 "Renumber parts\u{2026}",
                 "Design",

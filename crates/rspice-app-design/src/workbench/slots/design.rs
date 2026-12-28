@@ -116,6 +116,9 @@ pub struct DesignState {
     pub rename_selection:
         crate::workbench::app::dialogs::selection::rename::RenameSelectionDialogState,
 
+    /// Cell parameters: the list as typed, until Save declares it.
+    pub cell_parameters: crate::workbench::app::dialogs::cell_parameters::CellParametersState,
+
     /// Renumber parts: the scope, the order and the parts that keep their
     /// names.
     pub renumber_parts: crate::workbench::app::dialogs::renumber::RenumberDialogState,

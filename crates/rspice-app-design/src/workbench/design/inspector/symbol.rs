@@ -6,6 +6,7 @@ use crate::workbench::app::actions::workspace::symbol_document::{
     load_active_symbol_editor_metadata, record_symbol_edit, symbol_editor_request_source,
 };
 use crate::workbench::design::DesignFeature;
+use crate::workbench::docks::inspector::cell_parameters::cell_parameters_section;
 use crate::workbench::framework::feature::Cx;
 use egui::Ui;
 use rspice_schematic_editor::symbol_editor::inspector::{self, SymbolInspectorRequest};
@@ -44,6 +45,9 @@ pub(crate) fn show(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>) {
         },
     );
     apply_request(cx, request);
+    if cx.state.symbol.editor.effective_selection().is_empty() {
+        cell_parameters_section(ui, cx.model, cx.wb);
+    }
 }
 
 pub fn apply_request(cx: &mut Cx<'_, DesignFeature>, mut request: SymbolInspectorRequest) {

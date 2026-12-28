@@ -1,5 +1,6 @@
 //! Context inspector with authoritative object and provenance details.
 
+pub mod cell_parameters;
 pub mod shared;
 pub mod soa;
 

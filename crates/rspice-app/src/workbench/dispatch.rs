@@ -73,13 +73,13 @@ use rspice_app_workbench::workbench::framework::host::{Host, InspectorScope};
 use rspice_app_workbench::workbench::framework::requests::{
     self, AddMeasurementToTest, AddToOutputs, ApplyPathVariables, ApplyWaveformDefaults,
     ArmPartPlacement, CellHousekeeping, ClearSelectedModel, CloseForLiveMirror, CopyVerilogAModel,
-    EditModel, ExportDataset, FollowSchematicGrid, ImportVerilogAFiles, LocateModelFile,
-    MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor, OpenRunSetup,
-    OpenStimulusDefinition, OpenTestAt, PrintActiveView, ProjectFileAction, PromptAfterCommands,
-    ReplaceModel, RevealExecutedDeck, RevealModel, RevealUndefinedModel, RunPlanAnyway,
-    SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic, ShowPlacedInstance,
-    ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms, StateFile,
-    VoidVerilogAEvidence,
+    EditCellParameters, EditModel, ExportDataset, FollowSchematicGrid, ImportVerilogAFiles,
+    LocateModelFile, MarkFailureSites, OpenInDesign, OpenInVerify, OpenPropertyEditor,
+    OpenRunSetup, OpenStimulusDefinition, OpenTestAt, PrintActiveView, ProjectFileAction,
+    PromptAfterCommands, ReplaceModel, RevealExecutedDeck, RevealModel, RevealUndefinedModel,
+    RunPlanAnyway, SaveTraceAsStimulus, SetFamilyFilter, SheetRequest, ShowOnSchematic,
+    ShowPlacedInstance, ShowProjectDeck, ShowSchematicAnnotations, ShowSweepOutput, ShowWaveforms,
+    StateFile, VoidVerilogAEvidence,
 };
 
 /// The run Sweep value asked for, started in the next frame's preparation:
@@ -616,6 +616,11 @@ impl RSpiceApp {
             self,
             |app| &mut app.state.workbench.outbox,
             |app, FollowSchematicGrid| DesignFeature::follow_schematic_grid(&mut features::cx(app)),
+        );
+        requests::drain(
+            self,
+            |app| &mut app.state.workbench.outbox,
+            |app, EditCellParameters| DesignFeature::edit_cell_parameters(&mut features::cx(app)),
         );
         self.state.take_shortcut_resolver_reset();
         requests::drain(
