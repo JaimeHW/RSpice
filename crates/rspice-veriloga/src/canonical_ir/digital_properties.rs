@@ -130,7 +130,10 @@ impl DigitalProperty {
         if low > high
             || high > crate::ast::MAX_PROPERTY_DELAY
             || (self.antecedent.is_empty() && high != 0)
-            || self.scope.0 as usize >= plan.scopes.len()
+            || plan
+                .scopes
+                .get(self.scope.index())
+                .is_none_or(|scope| scope.kind != super::digital::DigitalScopeKind::Module)
         {
             return Err("invalid assertion scope or delay window");
         }

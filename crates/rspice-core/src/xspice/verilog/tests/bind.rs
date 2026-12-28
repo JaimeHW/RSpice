@@ -94,6 +94,32 @@ bind dut sense every(.*);"#;
 }
 
 #[test]
+fn generated_siblings_do_not_shift_the_reporting_scope_of_a_bound_checker() {
+    let src = r#"`timescale 1ns/1ns
+module probe(input logic clk, good);
+    captured: assert property (@(posedge clk) good);
+endmodule
+module leaf(input logic clk, good); endmodule
+module top;
+    logic clk, good;
+    for (genvar i=0;i<3;i++) begin : bank
+        leaf u(clk,good);
+    end
+    initial begin
+        clk=0; good=0;
+        #1 clk=1;
+        #1 $finish;
+    end
+endmodule
+bind top.bank[1].u probe check_it(.*);"#;
+    let report = testbench(&[("bank.sv", src)], &Default::default());
+    let hits = diagnostics(&report)
+        .map(|row| (row.tick, row.origin.scope.as_str(), row.origin.line))
+        .collect::<Vec<_>>();
+    assert_eq!(hits, [(1, "top.bank[1].u.check_it", 3)]);
+}
+
+#[test]
 fn invalid_targets_collisions_and_active_checkers_are_refused_at_the_directive() {
     let base = r#"module watch(input logic clk, enabled);
     prop: assert property (@(posedge clk) enabled);

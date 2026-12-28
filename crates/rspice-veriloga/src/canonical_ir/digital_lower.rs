@@ -1190,8 +1190,14 @@ fn lower_with_analog_variables(
             frame
         })
         .collect();
-    for site in &mut timing_sites {
-        site.scope = match site.scope.index() {
+    // During lowering these use instance ordinals. Generate scopes can
+    // interleave with the module scopes in the final hierarchy.
+    for owner in timing_sites
+        .iter_mut()
+        .map(|site| &mut site.scope)
+        .chain(properties.iter_mut().map(|property| &mut property.scope))
+    {
+        *owner = match owner.index() {
             0 => root_scope.id,
             frame => frame_scope_frames[frame - 1].id,
         };
