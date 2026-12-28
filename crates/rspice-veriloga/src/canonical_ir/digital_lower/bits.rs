@@ -123,6 +123,16 @@ pub(super) fn declared_shape(
         .then_some(layout.element)
 }
 
+fn unpacked_rank(lowerer: &ProcessLowerer<'_>, name: &str) -> usize {
+    if lowerer.lookup_local(name).is_none()
+        && let Some(layout) = lowerer.constants.layouts.get(name)
+    {
+        layout.dimensions.len()
+    } else {
+        lowerer.array_rank(name)
+    }
+}
+
 // Shape inference uses a one-bit placeholder on a malformed operand. An
 // unevaluated query must still reject that operand, especially in a parameter
 // default where ordinary procedural name checks cannot run.
@@ -144,13 +154,7 @@ fn valid_operand(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, operand: &Expres
                 known(&access.array) && !shapes.get(&access.index).real
             }
             Expression::Digital(DigitalExpr::ArraySelect(access)) => {
-                let rank = if lowerer.lookup_local(&access.name).is_none()
-                    && let Some(layout) = lowerer.constants.layouts.get(&access.name)
-                {
-                    layout.dimensions.len()
-                } else {
-                    lowerer.array_rank(&access.name)
-                };
+                let rank = unpacked_rank(lowerer, &access.name);
                 let coordinates = 1 + access.additional_indices.len();
                 known(&access.name)
                     && access
@@ -262,6 +266,15 @@ struct QueryOperand<'a> {
     first: Option<VectorBounds>,
 }
 
+impl QueryOperand<'_> {
+    fn is_array(&self, lowerer: &ProcessLowerer<'_>) -> bool {
+        self.first.is_some()
+            || self
+                .object
+                .is_some_and(|(name, consumed)| consumed < unpacked_rank(lowerer, name))
+    }
+}
+
 fn query_operand<'a>(
     lowerer: &ProcessLowerer<'_>,
     shapes: &Shapes,
@@ -370,6 +383,11 @@ fn count(lowerer: &ProcessLowerer<'_>, shapes: &Shapes, call: &SystemFunction) -
     };
     let target = query_operand(lowerer, shapes, operand)?;
     let mut width = if target.element.real {
+        // A scalar real has a 64-bit representation. An array of reals is
+        // not a bit-stream type (IEEE 1800-2017 6.24.3 and 20.6.2).
+        if target.is_array(lowerer) {
+            return None;
+        }
         64
     } else {
         target.element.width

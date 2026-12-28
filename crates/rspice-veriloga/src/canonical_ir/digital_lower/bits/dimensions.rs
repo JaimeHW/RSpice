@@ -15,6 +15,9 @@ fn bounds(
     operand: &Expression,
 ) -> Option<Dimensions> {
     let target = query_operand(lowerer, shapes, operand)?;
+    if target.element.real && !target.is_array(lowerer) {
+        return None;
+    }
     let mut dims = Dimensions::default();
     dims.ranges.extend(target.first);
     if let Expression::SystemFunction(ty) = operand
@@ -148,7 +151,7 @@ pub(in crate::canonical_ir::digital_lower) fn lower(
     else {
         lowerer.error(
             format!(
-                "`{}` needs a fixed-size object, expression or type",
+                "`{}` needs a fixed-size array or integral expression or type",
                 call.name
             ),
             call.span,

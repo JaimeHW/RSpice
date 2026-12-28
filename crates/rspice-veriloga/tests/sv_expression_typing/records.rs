@@ -518,6 +518,39 @@ fn real_member_steps_and_copy_back_convert_only_at_the_record_boundary() {
 }
 
 #[test]
+fn whole_record_queries_do_not_expose_the_private_storage_vector() {
+    let src = r#"module m;
+        typedef struct {logic [3:0] tag; bit [64:0] data;} word_t;
+        word_t q;
+        localparam N=$bits(q);
+        logic [7:0] object_size, type_size;
+        initial begin object_size=N; type_size=$bits(word_t); end
+    endmodule"#;
+    assert_eq!(execute(src, ["object_size", "type_size"]), ["01000101"; 2]);
+    for query in [
+        "$dimensions(word_t)",
+        "$size(q)",
+        "$bits(mixed_t)",
+        "$bits(v)",
+        "$dimensions(v.x)",
+    ] {
+        let source = format!(
+            "module m;
+            typedef struct {{logic flag;}} word_t; word_t q;
+            typedef struct {{logic flag;real x;}} mixed_t; mixed_t v;
+            logic [7:0] w; initial w={query}; endmodule"
+        );
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn unpacked_member_queries_retain_declared_indices_and_singleton_axes() {
     let src = r#"module m;
         typedef struct {logic flag; logic signed [6:3] d; bit [-4:-1] b; logic [5:5] single; real r;} record_t;
@@ -532,9 +565,9 @@ fn unpacked_member_queries_retain_declared_indices_and_singleton_axes() {
             low=$low(q.b);
             step=$increment(q.b);
             single=$left(q.single);
-            ranks=$dimensions(q.flag)+2*$dimensions(q.single)+4*$dimensions(q.r);
+            ranks=$dimensions(q.flag)+2*$dimensions(q.single);
             size=$size(q.b,dim);
-            bits=$bits(q.d);
+            bits=$bits(q.d)+$bits(q.r);
         end
     endmodule"#;
     assert_eq!(
@@ -546,7 +579,7 @@ fn unpacked_member_queries_retain_declared_indices_and_singleton_axes() {
         ),
         [
             "00000110", "00000011", "11111100", "11111111", "00000101", "00000010", "xxxxxxxx",
-            "00000100"
+            "01000100"
         ]
     );
 }

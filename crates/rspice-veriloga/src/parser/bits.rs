@@ -37,7 +37,11 @@ impl Parser<'_> {
             .is_some_and(|t| t.kind == TokenKind::CastQuote);
         let query = ArrayQuery::from_name(&name);
         let operand = if let Some(width) = width.filter(|_| !cast) {
-            let real = self.current().kind == TokenKind::Real;
+            if query.is_some() && self.current().kind == TokenKind::Real {
+                return Err(self.error(ParseErrorKind::SvRefused(
+                    "an array query requires an array or integral type".into(),
+                )));
+            }
             let span = self.current().span;
             self.advance();
             if signing {
@@ -56,7 +60,7 @@ impl Parser<'_> {
                 while let Some(range) = self.parse_optional_vector_range()? {
                     bounds.extend([range.msb, range.lsb]);
                 }
-            } else if !real {
+            } else {
                 bounds.extend([width - 1, 0].map(|n| {
                     Expression::Number(NumberLit {
                         value: f64::from(n),

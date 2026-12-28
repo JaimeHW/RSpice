@@ -239,6 +239,39 @@ fn partial_unpacked_queries_keep_the_remaining_axes_and_normalize_packed_slices(
 }
 
 #[test]
+fn real_elements_have_a_scalar_bit_size_and_only_arrays_have_dimensions() {
+    let source = r#"module m;
+        real samples[2:0];
+        localparam L=$left(samples);
+        logic [7:0] rank, left, count, value_bits, i;
+        initial begin
+            i=1; rank=$dimensions(samples); left=L;
+            count=$size(samples[2:1]); value_bits=$bits(samples[i++]);
+        end
+    endmodule"#;
+    assert_eq!(
+        execute(source, ["rank", "left", "count", "value_bits", "i"]),
+        ["00000001", "00000010", "00000010", "01000000", "00000001"]
+    );
+    for query in [
+        "$dimensions(real)",
+        "$left(r)",
+        "$size(a[0])",
+        "$bits(a)",
+        "$bits(a[0:1])",
+    ] {
+        let source = format!("module m; real r,a[0:1]; int n; initial n={query}; endmodule");
+        assert!(
+            VerilogACompiler::default()
+                .prepare_testbench_roots(&[("m.sv".into(), source)], SystemVerilog, None)
+                .and_then(|unit| unit.compile(Some("m")))
+                .is_err(),
+            "{query}"
+        );
+    }
+}
+
+#[test]
 fn dynamic_dimensions_evaluate_only_the_index_and_return_x_out_of_range() {
     let source = r#"module m;
         logic [4:0] words[1:3];

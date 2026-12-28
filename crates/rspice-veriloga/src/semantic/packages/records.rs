@@ -109,7 +109,9 @@ impl RecordAccess {
     // A second pass over module uses must not reinterpret a bound local
     // or argument just because the module has a record with that name.
     pub(crate) fn hide(&self, name: &SmolStr) {
-        if self.driver.is_none() && self.objects.contains_key(name) {
+        if self.driver.is_none()
+            && (self.objects.contains_key(name) || self.aliases.contains_key(name))
+        {
             *self.hidden.borrow_mut().entry(name.clone()).or_default() += 1;
         }
     }
@@ -297,19 +299,49 @@ impl RecordAccess {
         }
     }
 
-    /// A flattened slice has lost its declared axis, including the distinction
-    /// between a scalar and a one-bit vector. Query the original type instead.
+    /// Array queries see a member's declared axis, including singleton
+    /// ranges. A whole record has no array axis or scalar expression form,
+    /// but its integral fields do have a fixed bit-stream size (SV 20.6.2).
     pub(crate) fn query(&self, call: &mut SystemFunction) {
-        if ArrayQuery::from_name(&call.name).is_some()
-            && let Some(arg) = call.args.first_mut()
-            && let Expression::Identifier(id) = arg
-            && let Some((left, right)) = self.members.get(&id.name).and_then(|m| m.field.range)
+        let dimensions = ArrayQuery::from_name(&call.name).is_some();
+        if !dimensions && call.name != "$bits" {
+            return;
+        }
+        let Some(arg) = call.args.first_mut() else {
+            return;
+        };
+        let Expression::Identifier(id) = arg else {
+            return;
+        };
+        if let Some(member) = self.members.get(&id.name) {
+            if dimensions && let Some((left, right)) = member.field.range {
+                *arg = Expression::SystemFunction(SystemFunction {
+                    name: BITS_TYPE.into(),
+                    args: vec![number(left, id.span), number(right, id.span)],
+                    span: id.span,
+                });
+            }
+            return;
+        }
+        if self.driver.as_ref() == Some(&id.name) || self.hidden.borrow().contains_key(&id.name) {
+            return;
+        }
+        if let Some(record) = self
+            .objects
+            .get(&id.name)
+            .or_else(|| self.aliases.get(&id.name))
         {
-            *arg = Expression::SystemFunction(SystemFunction {
-                name: BITS_TYPE.into(),
-                args: vec![number(left, id.span), number(right, id.span)],
-                span: id.span,
-            });
+            if dimensions {
+                self.fail("an unpacked record has no array dimensions", id.span);
+            } else if record
+                .fields
+                .iter()
+                .any(|field| field.kind == PackedKind::Real)
+            {
+                self.fail("`$bits` requires a record of integral fields", id.span);
+            } else {
+                self.allow_whole(arg);
+            }
         }
     }
 
