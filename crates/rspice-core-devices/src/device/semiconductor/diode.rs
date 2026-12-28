@@ -668,6 +668,9 @@ pub struct Diode {
     area: Value,
     /// Previous iteration voltage (for convergence check)
     prev_vd: Value,
+    /// An independent source directly spans this junction. Active only
+    /// for the named DC terminal values, outside the device history.
+    held_voltage: Option<([Value; 2], Value)>,
     /// Previous voltage for convergence
     prev_vd_old: Value,
     /// Previous iteration current
@@ -960,6 +963,7 @@ impl Diode {
             area: 1.0,
 
             prev_vd: 0.0,
+            held_voltage: None,
             prev_vd_old: 0.0,
             prev_id: 0.0,
             prev_gd: 0.0,
@@ -2431,6 +2435,13 @@ impl Diode {
         self.stamp_linearized_direct(matrix, rhs, vd, stamped_id, stamped_gd);
     }
 
+    /// Supply an exact voltage not representable as the difference of
+    /// the DC terminals. A displaced state must use its own coordinates.
+    #[doc(hidden)]
+    pub fn hold_terminal_voltage(&mut self, voltage: Option<([Value; 2], Value)>) {
+        self.held_voltage = voltage;
+    }
+
     #[doc(hidden)]
     #[inline]
     pub fn terminal_voltage(&self, voltages: &[Value]) -> Value {
@@ -2444,6 +2455,18 @@ impl Diode {
         } else {
             voltages[self.node_cathode - 1]
         };
+        self.voltage_at(va, vc)
+    }
+
+    /// Resolve a terminal pair supplied by a small-signal observer.
+    #[doc(hidden)]
+    #[inline]
+    pub fn voltage_at(&self, va: Value, vc: Value) -> Value {
+        if let Some((at, voltage)) = self.held_voltage
+            && at == [va, vc]
+        {
+            return voltage;
+        }
         va - vc
     }
 
@@ -3524,18 +3547,8 @@ impl NonlinearDevice for Diode {
         matrix: &mut impl MatrixStamper,
         _rhs: &mut [Value],
     ) {
-        let va = if self.node_anode == 0 {
-            0.0
-        } else {
-            voltages[self.node_anode - 1]
-        };
-        let vc = if self.node_cathode == 0 {
-            0.0
-        } else {
-            voltages[self.node_cathode - 1]
-        };
         // Iteration-limited linearization with junction gmin folded in.
-        let (vd, id, gd) = self.limited_linearization(va - vc);
+        let (vd, id, gd) = self.limited_linearization(self.terminal_voltage(voltages));
         if self.node_anode == self.node_cathode {
             return;
         }

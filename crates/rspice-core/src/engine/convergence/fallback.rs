@@ -314,6 +314,8 @@ impl Engine {
             // device that cannot evaluate finitely at this scale fails the
             // continuation step and shortens the stride; it does not end the
             // run. A structural stamping failure still does.
+            let junction_gmin =
+                self.effective_device_junction_gmin(self.config.convergence_config.gmin_target);
             if let Err(error) = self.try_stamp_operating_point_newton_system(
                 circuit,
                 matrix,
@@ -322,8 +324,7 @@ impl Engine {
                     solution: &solution,
                     time: 0.0,
                     analysis: crate::xspice::AnalysisType::DcOp,
-                    junction_gmin: self
-                        .effective_device_junction_gmin(self.config.convergence_config.gmin_target),
+                    junction_gmin,
                 },
                 static_probe,
                 &mut correction_rhs,
@@ -397,20 +398,23 @@ impl Engine {
 
             let voltage_converged =
                 self.node_voltage_convergence_met(&solution, &new_solution, node_count);
+            self.update_device_states_for_scaled_dc(
+                circuit,
+                matrix.team(),
+                &new_solution,
+                junction_gmin,
+                source_scale,
+            );
             match seed_mode {
                 CorrectorSeedMode::StaticJfetEveryIteration => {
-                    self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                     circuit.update_jfet_static_linearizations(&new_solution);
                 }
                 CorrectorSeedMode::StaticProbeEveryIteration => {
-                    self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
                     circuit.update_bjt_static_linearizations(&new_solution);
                     circuit.update_b3soi_static_linearizations(&new_solution);
                     circuit.update_jfet_static_linearizations(&new_solution);
                 }
-                _ => {
-                    self.update_device_states_for_dc(circuit, matrix.team(), &new_solution);
-                }
+                _ => {}
             }
             let device_converged = self.devices_converged_after_solve(
                 circuit,

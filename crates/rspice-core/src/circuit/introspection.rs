@@ -1923,6 +1923,7 @@ impl CircuitData {
 
         // Nonlinear devices
         self.diodes.link_all(matrix);
+        self.link_diode_drives();
         self.bjts.link_all(matrix);
         for bjt in &mut self.bjts.devices {
             bjt.resolve_mna_rbi_branch(num_nodes);

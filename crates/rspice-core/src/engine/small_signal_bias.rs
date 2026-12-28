@@ -287,6 +287,9 @@ impl Engine {
             .finish_veriloga_equilibrium_operating_point(physical)
             .map_err(SimulationError::Circuit)?;
         circuit.refresh_jiles_atherton_inductances(&bias);
+        // Only a DC bias is held. A transient-state linearization brings
+        // its own junction voltages.
+        circuit.hold_diode_drives(&bias, |_, value| value);
         Self::prepare_small_signal_state(&mut circuit, &bias)?;
         Ok(SmallSignalBias {
             circuit,

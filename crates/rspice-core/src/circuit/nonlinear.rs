@@ -1553,6 +1553,70 @@ impl CircuitData {
         }
     }
 
+    /// Only a source on the junction itself fixes its bias. A series
+    /// resistance, for example, puts the diode on a different node.
+    pub(super) fn link_diode_drives(&mut self) {
+        let sources = &mut self.voltage_sources;
+        sources.diode_pairs.clear();
+        if self.diodes.is_empty() || sources.is_empty() {
+            return;
+        }
+        let mut floating = std::collections::HashMap::new();
+        for (i, (&p, &n)) in sources.node_pos.iter().zip(&sources.node_neg).enumerate() {
+            if p != 0 && n != 0 && p != n {
+                floating.insert((p.min(n), p.max(n)), i);
+            }
+        }
+        if floating.is_empty() {
+            return;
+        }
+        for (index, diode) in self.diodes.devices.iter().enumerate() {
+            let (p, n) = (diode.node_anode, diode.node_cathode);
+            if let Some(&source) = floating.get(&(p.min(n), p.max(n))) {
+                sources.diode_pairs.push((index, source));
+            }
+        }
+    }
+
+    /// A nonlinear observation without the linear assembly still needs
+    /// the prescribed voltage rows, normally supplied by the DC stamp.
+    pub(crate) fn seed_diode_voltage_rows(&self, rhs: &mut [Value]) {
+        let sources = &self.voltage_sources;
+        for &(_, source) in &sources.diode_pairs {
+            rhs[self.num_nodes + sources.branch_indices[source] - 1] = sources.dc_values[source];
+        }
+    }
+
+    /// Supply the very same voltage to the limiter, Jacobian, and candidate
+    /// model update. The equivalent current remains I(V) - G(V) V since
+    /// the linear solve still includes the independent source's equation.
+    pub(crate) fn hold_diode_drives(
+        &mut self,
+        solution: &[Value],
+        drive: impl Fn(usize, Value) -> Value,
+    ) {
+        let sources = &self.voltage_sources;
+        for &(index, source) in &sources.diode_pairs {
+            let diode = &mut self.diodes.devices[index];
+            let (p, n) = (diode.node_anode, diode.node_cathode);
+            let (a, b) = (solution[p - 1], solution[n - 1]);
+            let row = self.num_nodes + sources.branch_indices[source] - 1;
+            let value = drive(row, sources.dc_values[source]);
+            let vd = if sources.node_pos[source] == p {
+                value
+            } else {
+                -value
+            };
+            diode.hold_terminal_voltage(DcVoltageDrops::improves(a, b, vd).then_some(([a, b], vd)));
+        }
+    }
+
+    pub(crate) fn release_diode_drives(&mut self) {
+        for &(index, _) in &self.voltage_sources.diode_pairs {
+            self.diodes.devices[index].hold_terminal_voltage(None);
+        }
+    }
+
     /// Update all nonlinear devices with current solution
     pub fn update_nonlinear(&mut self, voltages: &[Value]) {
         self.update_nonlinear_impl(voltages, None, None, false);

@@ -1213,6 +1213,11 @@ impl Engine {
         // I(D) is the sum of both junctions and the sidewall has no I() of
         // its own.
         let diode_current = |diode: &crate::device::Diode| {
+            if drops.get(diode.node_anode, diode.node_cathode).is_some() {
+                // The accepted device state includes the actual drive the
+                // Newton solver used, even below the terminal voltage ULP.
+                return diode.op_values().1;
+            }
             let voltage = node_voltage(diode.node_anode) - node_voltage(diode.node_cathode);
             diode.stamped_conduction_current(voltage)
         };
@@ -4876,6 +4881,45 @@ R1 in 0 1k
                 assert!((read("P(R1)") - 0.5).abs() < 1e-12);
                 assert!((result.branch_current_named("V1").unwrap() - 1.5).abs() < 1e-12);
             }
+        }
+    }
+
+    #[test]
+    fn a_driven_floating_junction_matches_its_grounded_dc_and_ac_bias() {
+        for (source, sign, common, saturation) in
+            [("c d 0.2", -1., "1e18", "1n"), ("d c -1n", 1., "1k", "1m")]
+        {
+            let sample = |level: &str| {
+                let netlist = Netlist::parse(&format!(
+                    "Floating junction\nV1 {source} AC 1\nV2 d 0 {level}\nD1 c d DM\n\
+                     .model DM D(IS={saturation} Cjo=1p TT=1n)\n.end\n"
+                ))
+                .unwrap();
+                let engine = Engine::default();
+                let (op, report) = engine.run_dc_op_with_report(&netlist).unwrap();
+                let lead = op.try_dc_observable_named("I(D1)").unwrap();
+                let drive = sign * op.branch_current_named("V1").unwrap();
+                assert!(
+                    lead > 0. && (lead / drive - 1.).abs() < 1e-10,
+                    "{lead} vs {drive}"
+                );
+                let device = report
+                    .entries
+                    .iter()
+                    .find(|d| d.name.eq_ignore_ascii_case("D1"))
+                    .unwrap();
+                let ac = engine.run_ac(&netlist, &[1e6]).unwrap();
+                let v1 = ac[0]
+                    .branch_names
+                    .iter()
+                    .position(|b| b.eq_ignore_ascii_case("V1"))
+                    .unwrap();
+                (device.params.clone(), ac[0].currents[v1])
+            };
+            let (ground, expected) = sample("0");
+            let (floating, actual) = sample(common);
+            assert_eq!(floating, ground);
+            assert!((actual / expected - 1.).norm() < 1e-10);
         }
     }
 

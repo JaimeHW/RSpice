@@ -2384,7 +2384,7 @@ impl Engine {
         for diode in &circuit.diodes.devices {
             let va = Self::ac_node_voltage(op_voltages, diode.node_anode);
             let vc = Self::ac_node_voltage(op_voltages, diode.node_cathode);
-            let c = diode.junction_capacitance(va - vc);
+            let c = diode.junction_capacitance(diode.voltage_at(va, vc));
             if c.is_finite() && c > 0.0 {
                 Self::stamp_imag_two_terminal(
                     matrix,

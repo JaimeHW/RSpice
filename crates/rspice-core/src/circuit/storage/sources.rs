@@ -300,6 +300,8 @@ pub struct VoltageSources {
     /// Validated independent-source topology and allocation-free projection
     /// scratch, finalized after circuit node identities are stable.
     constraint_projection: VoltageConstraintProjectionState,
+    /// (diode, source) pairs sharing both floating terminals after linking.
+    pub(in crate::circuit) diode_pairs: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1180,6 +1182,7 @@ impl VoltageSources {
     }
 
     pub(crate) fn invalidate_constraint_projection(&mut self) {
+        self.diode_pairs.clear();
         self.constraint_projection = VoltageConstraintProjectionState::Uninitialized;
     }
 

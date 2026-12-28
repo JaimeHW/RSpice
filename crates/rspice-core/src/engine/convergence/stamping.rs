@@ -55,6 +55,7 @@ impl Engine {
     ) -> Result<(), SimulationError> {
         let snapshot = circuit.nonlinear_state_snapshot();
         let result = matrix.with_probe_values(|probe, rhs| {
+            circuit.seed_diode_voltage_rows(rhs);
             self.try_stamp_static_probe_nonlinear_devices_for_dc(circuit, probe, rhs, solution)
         });
         if let Err(error) = result {
@@ -228,6 +229,10 @@ impl Engine {
                 matrix.add(row, row, 1.0);
             }
         }
+        let dc = matches!(analysis, crate::xspice::AnalysisType::DcOp);
+        if dc {
+            circuit.hold_diode_drives(solution, |row, _| rhs[row]);
+        }
         self.update_operating_point_nonlinear(circuit, matrix.team(), solution);
         if static_probe {
             circuit.update_bjt_static_linearizations(solution);
@@ -237,14 +242,18 @@ impl Engine {
         circuit.stamp_generic_switches_with_solution(matrix, rhs, solution, time);
         let mut currents = currents;
         let mut tails = BiasCurrents::take_roundoff(&mut currents);
-        circuit.try_stamp_nonlinear_with_tails(
+        let stamped = circuit.try_stamp_nonlinear_with_tails(
             matrix,
             rhs,
             solution,
             static_probe,
             defer_physical,
             &mut tails,
-        )?;
+        );
+        if dc {
+            circuit.release_diode_drives();
+        }
+        stamped?;
         let shared = circuit.shares_module_rows();
         if !defer_physical {
             circuit.stamp_bias_with_tails(
@@ -325,6 +334,18 @@ impl Engine {
         solution: &[Value],
         junction_gmin: Value,
     ) {
+        self.update_device_states_for_scaled_dc(circuit, team, solution, junction_gmin, 1.);
+    }
+
+    pub(in crate::engine::convergence) fn update_device_states_for_scaled_dc(
+        &self,
+        circuit: &mut CircuitData,
+        team: &rspice_matrix::SharedTeam,
+        solution: &[Value],
+        junction_gmin: Value,
+        scale: Value,
+    ) {
+        circuit.hold_diode_drives(solution, |_, value| value * scale);
         self.update_device_states_for_operating_point(
             circuit,
             team,
@@ -335,6 +356,7 @@ impl Engine {
                 junction_gmin,
             },
         );
+        circuit.release_diode_drives();
     }
 
     #[inline]

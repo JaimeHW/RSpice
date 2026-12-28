@@ -3213,8 +3213,10 @@ impl Engine {
                 Some(owner) => (owner, "IDSW", "FNSW"),
                 None => (diode.name.as_str(), "ID", "FN"),
             };
-            let vd = Self::noise_node_voltage(dc_solution, diode.node_anode)
-                - Self::noise_node_voltage(dc_solution, diode.node_cathode);
+            let vd = diode.voltage_at(
+                Self::noise_node_voltage(dc_solution, diode.node_anode),
+                Self::noise_node_voltage(dc_solution, diode.node_cathode),
+            );
             let id = diode.current(vd);
             let factor = diode.series_noise_factor();
             if id != 0.0 {

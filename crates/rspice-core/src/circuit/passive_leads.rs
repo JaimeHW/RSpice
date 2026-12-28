@@ -19,6 +19,14 @@ struct Lead {
 pub(crate) struct DcVoltageDrops(HashMap<(usize, usize), Value>);
 
 impl DcVoltageDrops {
+    pub(super) fn improves(a: Value, b: Value, value: Value) -> bool {
+        let level = a.abs().max(b.abs());
+        let raw = a - b;
+        raw != value
+            && raw.abs() < 1e-7 * level
+            && (raw - value).abs() <= 64. * Value::EPSILON * level
+    }
+
     pub(crate) fn get(&self, p: usize, n: usize) -> Option<Value> {
         if p == 0 || n == 0 || self.0.is_empty() {
             return None;
@@ -211,12 +219,7 @@ impl CircuitData {
                 return;
             }
             let (a, b) = (solution[p - 1], solution[n - 1]);
-            let level = a.abs().max(b.abs());
-            let raw = a - b;
-            if raw != value
-                && raw.abs() < 1e-7 * level
-                && (raw - value).abs() <= 64. * Value::EPSILON * level
-            {
+            if DcVoltageDrops::improves(a, b, value) {
                 drops
                     .0
                     .insert((p.min(n), p.max(n)), if p < n { value } else { -value });
