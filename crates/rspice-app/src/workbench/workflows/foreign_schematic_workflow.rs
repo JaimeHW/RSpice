@@ -62,9 +62,9 @@ use sheet::{OwnSheet, StatedSheet, drawing_centre, sheet_for};
 /// The file-picker filter and the gesture's name, per source program.
 const fn picker(tool: ForeignTool) -> (&'static str, &'static str, &'static str) {
     match tool {
-        ForeignTool::Ltspice => ("LTspice Schematic", "asc", "Import LTspice Schematic"),
+        ForeignTool::Ltspice => ("LTspice schematic", "asc", "Import LTspice schematic"),
         ForeignTool::Qspice => ("QSPICE Schematic", "qsch", "Import QSPICE Schematic"),
-        ForeignTool::Kicad => ("KiCad Schematic", "kicad_sch", "Import KiCad Schematic"),
+        ForeignTool::Kicad => ("KiCad schematic", "kicad_sch", "Import KiCad schematic"),
     }
 }
 
