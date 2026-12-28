@@ -767,6 +767,13 @@ mode used for each group.
   or `output wire logic` for continuous drivers. The supported declarations
   work with ordinary `always` blocks, such as `always @(posedge clk) q <= d;`.
   Two-state `bit` and explicit `input var` ports are also supported.
+* A [packed typedef or type parameter](tests/sv_ports/type_parameters.rs)
+  can have multiple dimensions. For example, in
+  `module lane #(type T=logic [1:0][7:0])(output T q='0);`, `q[1]` is
+  the high byte. Passing `.T(bit [0:3][3:0])` makes `q[1]` the second
+  nibble from the left. The same bounds apply to `$bits` and `$dimensions`
+  in each instance. Use flat element types for routine signatures, value
+  parameters, packed fields and user-defined nettypes.
 * [Integral nettypes](../rspice-core/src/xspice/verilog/tests/packages.rs)
   such as `nettype logic signed [7:0] sample_t;` take a single whole-net
   driver unless a resolution function is supplied. Four-state elements
