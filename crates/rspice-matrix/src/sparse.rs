@@ -5227,9 +5227,10 @@ impl StaticMatrix {
         self.refined_from_rounded_sums
     }
 
-    /// From now on, answer a real solve whose refinement does not settle, or
-    /// whose factorization finds the system singular, by elimination in
-    /// extended precision on the stamps' exact sums.
+    /// From now on, answer a real solve whose refinement does not settle,
+    /// whose answer fails its certificate, or whose factorization finds the
+    /// system singular, by elimination in extended precision on the stamps'
+    /// exact sums.
     ///
     /// The work is cubic in the order and the storage dense, so only a caller
     /// that found such an answer short of its tolerance on a small system
@@ -5436,9 +5437,10 @@ impl StaticMatrix {
         self.holds_exact_sums &= self.tracks_remainders();
         let singular = matches!(solved, Err(SolverError::SingularMatrix));
         self.found_singular_system |= singular;
+        let refused = singular || matches!(solved, Err(SolverError::InaccurateSolution(_)));
         if self.extends_unsettled_solves()
             && self.holds_exact_sums
-            && (singular || !self.unsettled_correction.is_empty())
+            && (refused || !self.unsettled_correction.is_empty())
             && let Ok(extended) = self.solve_dense_from_exact_sums(rhs)
         {
             log::debug!(

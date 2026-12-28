@@ -12112,13 +12112,17 @@ impl Engine {
                         // In a capacitive divider, cutting dt scales every
                         // companion alike. If a weak plate rounded away,
                         // no number of cuts can restore the missing pivot.
-                        // Reassemble once with the same bounded exact-sum
-                        // fallback used at bias. A true singularity stays
-                        // singular and follows the usual rejection path.
-                        let lost_pivot = matches!(e, rspice_matrix::SolverError::SingularMatrix)
-                            || (matches!(e, rspice_matrix::SolverError::InaccurateSolution(_))
-                                && matrix.unsettled_correction().is_some());
-                        if lost_pivot
+                        // Neither can it for an answer that misses its
+                        // certificate: the capacitors' share of each row
+                        // only grows. Reassemble once with the same bounded
+                        // exact-sum fallback used at bias. A true singularity
+                        // stays singular and follows the usual rejection path.
+                        let lost_digits = matches!(
+                            e,
+                            rspice_matrix::SolverError::SingularMatrix
+                                | rspice_matrix::SolverError::InaccurateSolution(_)
+                        );
+                        if lost_digits
                             && size <= Self::largest_certified_transient_solve()
                             && !circuit.capacitors.is_empty()
                             && !matrix.extends_unsettled_solves()

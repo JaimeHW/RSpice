@@ -3604,6 +3604,38 @@ fn thyristors_fire_into_a_coil_that_carries_their_cathode() {
 }
 
 #[test]
+fn a_thyristor_fires_beside_one_that_stays_off() {
+    // 100 V, 10 Ohm and 1 mH, which X1 connects at 10 us. X2 is across it the
+    // other way round, or beside it from a source of its own, and off. As X1
+    // fires the coil's node jumps by the 100 V, and all of X2 with it.
+    let off_scr = "X2 a g2 p RSPICE_FN_SCR\nV2 h2 p 0\nR2 h2 g2 1k";
+    let off_triac = "X2 a g2 p RSPICE_FN_TRIAC\nR2 g2 p 100";
+    let tapped = "V2 b a -30\nX2 b g2 p RSPICE_FN_TRIAC\nR2 g2 p 100";
+    for (part, gate_ohms, knee, slope, off) in [
+        ("RSPICE_FN_SCR", 1e3, 1.7 - 0.6 * 1.2, 0.6, off_scr),
+        ("RSPICE_FN_SCR", 1e3, 1.7 - 0.6 * 1.2, 0.6, off_triac),
+        ("RSPICE_FN_TRIAC", 1e2, 1.4 - 0.1 * 5.0, 0.1, off_triac),
+        ("RSPICE_FN_TRIAC", 1e2, 1.4 - 0.1 * 5.0, 0.1, tapped),
+    ] {
+        let deck = format!(
+            "* one of two\nV1 a 0 100\nX1 a g p {part}\nV3 h p PULSE(0 5 10u 1u 1u 200u 1)\n\
+             R3 h g {gate_ohms}\n{off}\nR1 p q 10\nL1 q 0 1m\n.end\n"
+        );
+        let tran = transient(&deck, 1e-3, 1e-6);
+        // Settled to 1e-4 of itself: ten time constants of 1 mH and 10 Ohm.
+        let (p, q) = (waveform(&tran, "p"), waveform(&tran, "q"));
+        let current = (value_at(&tran.time, p, 1e-3) - value_at(&tran.time, q, 1e-3)) / 10.0;
+        let expected = (100.0 - knee) / (10.0 + slope);
+        assert_close(
+            &format!("{part} beside {off}"),
+            current,
+            expected,
+            5e-4 * expected,
+        );
+    }
+}
+
+#[test]
 fn triac_fires_in_quadrants_one_and_three_and_commutates_at_the_zero_crossing() {
     // 100 V, 50 Hz into 100 Ohm. X1's gate takes 1.5 IGT in the sense of
     // the supply (quadrants I and III) for 100 us from 2 ms into each half
