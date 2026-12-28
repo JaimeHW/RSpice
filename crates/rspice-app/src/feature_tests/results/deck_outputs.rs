@@ -34,7 +34,8 @@ use rspice_app_state::workbench::workspace::Workspace;
 use rspice_app_workbench::workbench::framework::requests::ExportFigure;
 use rspice_hardcopy::sources::HardcopySemanticDocument;
 use rspice_results::result_presentation::SourceWaveformPresentationKey;
-use rspice_results_ui::session::NoteAnchor;
+use rspice_results::visualization_document::Abscissa;
+use rspice_results_ui::session::{NoteAnchor, XyStrip};
 use rspice_results_ui::waves::notes::NoteEdit;
 
 const DECK: &str = "* outputs\nV1 a 0 SIN(0 1 1k)\nR1 a b 1k\nR2 b 0 1k\n.tran 10u 2m\n";
@@ -764,4 +765,67 @@ fn a_stepped_run_is_one_page_naming_each_point() {
         plot.traces.iter().map(|trace| trace.key_label()).collect();
     assert_eq!(keys.len(), 11, "{keys:?}");
     assert!(keys.iter().any(|key| key.contains("11k")), "{keys:?}");
+}
+
+/// Half of `A` drawn against `A` is a line of slope one half, and it is the second page of its
+/// sheet: from corner to corner of its frame, rising with the input.
+#[test]
+fn a_strip_drawn_against_a_signal_is_the_page_after_its_analysis() {
+    let root = unique_temp_dir("deck-against");
+    let deck = root.join("against.cir");
+    // The measurement has the run keep V(a).
+    let outputs = ".probe v(b)\n.meas tran top max V(a)\n";
+    std::fs::write(&deck, divider("1k", outputs)).expect("the deck is written");
+    let mut window = Window::over(&deck);
+    window.run();
+    window.results();
+    let _ = std::fs::remove_dir_all(&root);
+    let (run, tran) = window.shown(AnalysisType::Transient);
+    let strip = AnalysisPresentationKey::new(run.dataset_id, tran);
+    let session = &mut window.app.state.results.results.session;
+    session.viewer = ResultViewer::Waves;
+    session.xy_strips.push(XyStrip::new(
+        strip,
+        "V",
+        Abscissa::Signal {
+            name: "A".to_owned(),
+        },
+    ));
+    window.results();
+
+    let page = printed(&window.app.state);
+    let HardcopySemanticDocument::Aggregate(pages) = page.semantic_document() else {
+        panic!("a page for each strip")
+    };
+    let [_, against] = pages.children.as_slice() else {
+        panic!("{} pages", pages.children.len())
+    };
+    let HardcopySemanticDocument::Plot(plot) = against.document.as_ref() else {
+        panic!("the strip prints as a plot")
+    };
+    let [half] = plot.traces.as_slice() else {
+        panic!("{} curves", plot.traces.len())
+    };
+    assert_eq!(half.key_label(), "B");
+    let points: Vec<_> = half.paths.iter().flatten().collect();
+    let left = points
+        .iter()
+        .min_by_key(|point| point.x_um)
+        .expect("points");
+    let right = points
+        .iter()
+        .max_by_key(|point| point.x_um)
+        .expect("points");
+    let frame = plot.frames[0];
+    assert!(left.y_um > right.y_um, "it rises with the input");
+    for point in &points {
+        // The place on the line from the leftmost point to the rightmost.
+        let along = (point.x_um - left.x_um) as f64 / (right.x_um - left.x_um) as f64;
+        let line = left.y_um as f64 + along * (right.y_um - left.y_um) as f64;
+        assert!(
+            (point.y_um as f64 - line).abs() <= 2.0,
+            "{point:?} off {line}"
+        );
+        assert!((frame.minimum.y_um..=frame.maximum.y_um).contains(&point.y_um));
+    }
 }

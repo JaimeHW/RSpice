@@ -1,8 +1,9 @@
 //! The strips a sheet of curves draws, handed to a page that shows the same.
 
 use rspice_results::drawn_strip::DrawnStrip;
-use rspice_results_ui::waves::drawn::{DrawnWith, drawn_strip};
-use rspice_results_ui::waves::stack::model_is_visible;
+use rspice_results_ui::waves::drawn::{
+    DrawnWith, drawn_against_a_signal, drawn_strip, sheet_strips,
+};
 use rspice_ui_kit::{EngineeringCanvasTheme, Mode, Theme};
 
 use super::*;
@@ -36,11 +37,13 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
         named.map_or_else(|| format!("Run {id}"), |run| run.label.clone())
     };
     let mut strips = Vec::new();
-    for model in models.iter() {
-        let analysis = run.analyses.get(model.analysis_index);
-        let Some(analysis) = analysis.filter(|analysis| {
-            analysis.success && model_is_visible(model, &models, &results.session)
-        }) else {
+    for (place, against) in sheet_strips(&models, &results.session) {
+        let model = &models[place];
+        let Some(analysis) = run
+            .analyses
+            .get(model.analysis_index)
+            .filter(|analysis| analysis.success)
+        else {
             continue;
         };
         if model.reading {
@@ -48,19 +51,19 @@ pub(crate) fn drawn_strips(state: ResultsReads<'_>) -> Result<Vec<DrawnStrip>, S
         }
         let expressions = super::expressions::drawn_strip_exprs(&mut results, model, &paper)?;
         let family = rspice_results_ui::waves::family_of(&run.analyses, model.analysis_index);
-        strips.extend(drawn_strip(
-            model,
-            &models,
-            &mut results.session,
-            DrawnWith {
-                analysis_id: analysis.id,
-                expressions,
-                interpolation: policy.cursor_interpolation(),
-                display_name: &|name| notations.display(name),
-                run_name: &run_name,
-                members: family.as_ref().map_or("", |family| family.plural()),
-            },
-        ));
+        let with = DrawnWith {
+            analysis_id: analysis.id,
+            expressions,
+            interpolation: policy.cursor_interpolation(),
+            display_name: &|name| notations.display(name),
+            run_name: &run_name,
+            members: family.as_ref().map_or("", |family| family.plural()),
+        };
+        let session = &mut results.session;
+        strips.extend(match against {
+            None => drawn_strip(model, &models, session, with),
+            Some(index) => drawn_against_a_signal(model, session, index, with),
+        });
     }
     Ok(strips)
 }

@@ -15,6 +15,7 @@ use super::pane::ResolvedExpr;
 use super::stack::{StackHost, StripFrame};
 use super::{StripModel, StripTrace, TraceKind, UnitPane, trace_key};
 use crate::presentation::well_hint;
+use crate::session::{XyCurveOf, XyDrawnCurve};
 use egui::Ui;
 use rspice_results::result_presentation::ResultPart;
 use rspice_results::visualization_document::Abscissa;
@@ -410,9 +411,7 @@ const SECONDARY_RATIO: f32 = 1.4 / 1.8;
 
 /// One curve as the pane draws it.
 struct Curve {
-    /// The strip trace the curve draws, which places it in its family; an
-    /// expression has none.
-    trace: Option<usize>,
+    of: XyCurveOf,
     name: String,
     color: egui::Color32,
     palette_slot: Option<usize>,
@@ -425,6 +424,15 @@ struct Curve {
 }
 
 impl Curve {
+    /// The strip trace the curve draws, which places it in its family; an
+    /// expression has none.
+    fn trace(&self) -> Option<usize> {
+        match self.of {
+            XyCurveOf::Trace(index) => Some(index),
+            XyCurveOf::Expression(..) => None,
+        }
+    }
+
     fn sweep(&self) -> &[f64] {
         &self.data.sweep[self.range.clone()]
     }
@@ -795,7 +803,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         };
         let range = window(&data, window_range);
         curves.push(Curve {
-            trace: Some(index),
+            of: XyCurveOf::Trace(index),
             name: trace.name.clone(),
             color: trace.color,
             palette_slot: trace
@@ -825,7 +833,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
         };
         let range = window(&data, window_range);
         curves.push(Curve {
-            trace: None,
+            of: XyCurveOf::Expression(expr.slot, expr.presentation_key),
             name: expr.label.clone(),
             color: expr.color,
             palette_slot: None,
@@ -877,7 +885,16 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
             y: (y0, y1),
             log_y,
             log_x_refusal: log_refusal.clone(),
+            log_x,
             x_unit: resolved.unit.clone(),
+            curves: curves
+                .iter()
+                .map(|curve| XyDrawnCurve {
+                    of: curve.of,
+                    data: Arc::clone(&curve.data),
+                    range: curve.range.clone(),
+                })
+                .collect(),
         },
     );
     let interpolated = curves.iter().any(|curve| curve.data.interpolated);
@@ -993,7 +1010,7 @@ pub(crate) fn show(ui: &mut Ui, host: &mut impl StackHost, input: XyInput<'_>) {
     let family_members: Vec<(usize, &StripTrace)> = curves
         .iter()
         .enumerate()
-        .filter_map(|(index, curve)| Some((index, model.traces.get(curve.trace?)?)))
+        .filter_map(|(index, curve)| Some((index, model.traces.get(curve.trace()?)?)))
         .collect();
     let mut crowded: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for family in super::pane::family_bands(&family_members) {

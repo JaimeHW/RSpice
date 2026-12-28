@@ -537,6 +537,54 @@ pub fn model_is_visible(
     }
 }
 
+/// A strip of the sheet: the analysis it is of and, for one that plots a pane of it against a
+/// signal, its place among the session's.
+pub(super) type StripRow<'m> = (&'m StripModel, Option<usize>);
+
+/// The strips of the analyses `shown`, top to bottom: each one's own, then those drawn against a
+/// signal.
+pub(super) fn strips_of<'m>(
+    shown: &[&'m StripModel],
+    session: &ResultViewerState,
+) -> Vec<StripRow<'m>> {
+    let against = |model: &StripModel| {
+        let key = model.analysis_key;
+        let strips = session.xy_strips.iter().enumerate();
+        strips
+            .filter(move |(_, strip)| strip.analysis == key)
+            .map(|(index, _)| Some(index))
+    };
+    shown
+        .iter()
+        .flat_map(|model| {
+            std::iter::once(None)
+                .chain(against(model))
+                .map(|xy| (*model, xy))
+        })
+        .collect()
+}
+
+/// `rows`, or the one that stands maximized. A strip drawn against a signal
+/// that stands maximized stands alone: its analysis' strip is maximized with
+/// it, and gives it the sheet. An analysis' strip that stands maximized
+/// stands alone too: the strips that plot its panes against a signal step
+/// aside with the rest.
+pub(super) fn maximized_or_all<'m>(
+    rows: Vec<StripRow<'m>>,
+    session: &ResultViewerState,
+) -> Vec<StripRow<'m>> {
+    match session.maximized_xy_strip() {
+        Some(index) if rows.iter().any(|(_, xy)| *xy == Some(index)) => rows
+            .into_iter()
+            .filter(|(_, xy)| *xy == Some(index))
+            .collect(),
+        None if session.maximized_strip.is_some() => {
+            rows.into_iter().filter(|(_, xy)| xy.is_none()).collect()
+        }
+        _ => rows,
+    }
+}
+
 /// How many strips the Results sheet stands, as [`show`] lays them out: each
 /// analysis' strip it shows and the strips drawn against a signal after it,
 /// or the one strip drawn against a signal that stands maximized.
@@ -1034,20 +1082,7 @@ pub fn show(
     // Each analysis' strip is followed by the strips that plot its panes
     // against a signal, in the order the reader made them, and every strip
     // takes an equal share of the height.
-    let rows: Vec<(&StripModel, Option<usize>)> = visible
-        .iter()
-        .flat_map(|model| {
-            std::iter::once((*model, None)).chain(
-                host.session()
-                    .xy_strips
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, strip)| strip.analysis == model.analysis_key)
-                    .map(|(index, _)| (*model, Some(index)))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .collect();
+    let rows = strips_of(&visible, host.session());
     // A fitted stack draws the analysis' own strip; the strips that plot its
     // panes against a signal are counted with the panes it has no room for.
     let (rows, unseen_xy) = if options.fitted.is_some() {
@@ -1057,20 +1092,7 @@ pub fn show(
     } else {
         (rows, 0)
     };
-    // A strip drawn against a signal that stands maximized stands alone: its
-    // analysis' strip is maximized with it, and gives it the sheet. An
-    // analysis' strip that stands maximized stands alone too: the strips
-    // that plot its panes against a signal step aside with the rest.
-    let rows = match host.session().maximized_xy_strip() {
-        Some(index) if rows.iter().any(|(_, xy)| *xy == Some(index)) => rows
-            .into_iter()
-            .filter(|(_, xy)| *xy == Some(index))
-            .collect(),
-        None if host.session().maximized_strip.is_some() => {
-            rows.into_iter().filter(|(_, xy)| xy.is_none()).collect()
-        }
-        _ => rows,
-    };
+    let rows = maximized_or_all(rows, host.session());
     let separators = rows.len().saturating_sub(1) as f32 * STRIP_DIVIDER;
     let share = (avail.height() - separators) / rows.len() as f32;
     // An analysis' block grows with its strips, each kept readable, and the

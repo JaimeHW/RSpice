@@ -9,13 +9,13 @@ use super::lanes::{self, BusReader};
 use super::logic::{BusLane, LaneRow, LogicLane, LogicLevel};
 use super::pane::{ResolvedExpr, SwatchStyle, same_family};
 use super::stack::{
-    by_pane, expression_extremes, expression_hue_slot, log_y_drawn, pane_trace_extremes,
-    reads_on_another_axis, shared_x_view,
+    by_pane, expression_extremes, expression_hue_slot, log_y_drawn, maximized_or_all,
+    model_is_visible, pane_trace_extremes, reads_on_another_axis, shared_x_view, strips_of,
 };
 use super::{
     DisplayName, SHARED_X_SLOT, StripModel, StripTrace, UnitPane, anchor_key, cursor_interpolation,
 };
-use crate::session::{NoteAnchor, ResultViewerState};
+use crate::session::{NoteAnchor, ResultViewerState, XyCurveOf};
 use rspice_results::display_preferences::CursorInterpolation;
 use rspice_results::drawn_strip::{
     DrawnAbscissa, DrawnAxis, DrawnCurve, DrawnJoin, DrawnLane, DrawnLevel, DrawnMarker, DrawnNote,
@@ -83,6 +83,95 @@ pub fn drawn_strip(
     })
 }
 
+/// The strips the sheet stands, in its order, each by its model's place among `models` and, for
+/// one drawn against a signal, its own among the session's.
+pub fn sheet_strips(
+    models: &[StripModel],
+    session: &ResultViewerState,
+) -> Vec<(usize, Option<usize>)> {
+    let shown: Vec<&StripModel> = models
+        .iter()
+        .filter(|model| model_is_visible(model, models, session))
+        .collect();
+    let place = |model: &StripModel| {
+        models
+            .iter()
+            .position(|held| held.analysis_key == model.analysis_key)
+    };
+    maximized_or_all(strips_of(&shown, session), session)
+        .into_iter()
+        .filter_map(|(model, xy)| Some((place(model)?, xy)))
+        .collect()
+}
+
+/// The strip at `index` among those drawn against a signal, a pane of `model`, as the sheet last
+/// drew it: each curve as it was paired with the abscissa there. `None` where it drew nothing.
+pub fn drawn_against_a_signal(
+    model: &StripModel,
+    session: &mut ResultViewerState,
+    index: usize,
+    with: DrawnWith<'_>,
+) -> Option<DrawnStrip> {
+    let strip = session.xy_strips.get(index)?.clone();
+    let drawn = session.xy_focus.drawn.get(&strip.key())?.clone();
+    let panes = model.unit_panes();
+    let at = panes.iter().position(|pane| pane.axis == strip.unit)?;
+    let pane = &panes[at];
+    let expressions = by_pane(model, &panes, with.expressions.clone()).swap_remove(at);
+    let expressions: Vec<&ResolvedExpr> = expressions.iter().collect();
+    let sources =
+        pane.traces
+            .iter()
+            .filter(|&&index| index < model.traces.len())
+            .map(|&index| XyCurveOf::Trace(index))
+            .chain(expressions.iter().map(|expression| {
+                XyCurveOf::Expression(expression.slot, expression.presentation_key)
+            }));
+    let curves: Vec<DrawnCurve> = sources
+        .zip(drawn_curves(model, &pane.traces, &expressions, &with))
+        .filter_map(|(of, curve)| {
+            let paired = drawn.curves.iter().find(|curve| curve.of == of)?;
+            let points = |values: &[f64]| values[paired.range.clone()].to_vec().into();
+            Some(DrawnCurve {
+                x: points(&paired.data.x),
+                y: points(&paired.data.y),
+                ..curve
+            })
+        })
+        .collect();
+    if curves.is_empty() {
+        return None;
+    }
+    Some(DrawnStrip {
+        analysis_id: with.analysis_id,
+        title: format!(
+            "{} \u{b7} {}",
+            model.subtitle,
+            super::xy::strip_name(model, pane, &strip.abscissa)
+        ),
+        abscissa: DrawnAbscissa {
+            quantity: super::xy::abscissa_label(&strip.abscissa).to_owned(),
+            unit: plain_unit(&drawn.x_unit),
+            logarithmic: drawn.log_x,
+            window: drawn.x,
+        },
+        lanes: Vec::new(),
+        panes: vec![DrawnPane {
+            axes: vec![DrawnAxis {
+                key: pane.unit.to_owned(),
+                unit: plain_unit(pane.axis_unit()),
+                logarithmic: drawn.log_y,
+                range: Some(drawn.y),
+                curves,
+            }],
+        }],
+        interpolation: with.interpolation,
+        cursors: [None; 2],
+        markers: Vec::new(),
+        notes: Vec::new(),
+    })
+}
+
 /// The cursors, where the strip shows them: it holds them, or they are linked across strips of
 /// one axis and the strip that holds them has this one's.
 fn cursors_on(
@@ -127,7 +216,6 @@ fn drawn_axes(
             .analysis_plot_view_pane(ResultViewer::Waves, model.analysis_key, slot)
             .y
     };
-    let plain = |unit: &str| if unit == "1" { "" } else { unit }.to_owned();
     let further = pane.secondary.iter().map(|axis| {
         let expressions: Vec<&ResolvedExpr> = expressions
             .iter()
@@ -137,7 +225,7 @@ fn drawn_axes(
             .collect();
         DrawnAxis {
             key: axis_key(pane, axis.unit),
-            unit: plain(axis.unit),
+            unit: plain_unit(axis.unit),
             logarithmic: false,
             range: pinned(axis.slot),
             curves: drawn_curves(model, &axis.traces, &expressions, with),
@@ -145,7 +233,7 @@ fn drawn_axes(
     });
     std::iter::once(DrawnAxis {
         key: pane.unit.to_owned(),
-        unit: plain(pane.axis_unit()),
+        unit: plain_unit(pane.axis_unit()),
         logarithmic,
         range: pinned(pane.slot),
         curves: drawn_curves(model, &pane.traces, &first, with),
@@ -153,6 +241,11 @@ fn drawn_axes(
     .chain(further)
     .filter(|axis| !axis.curves.is_empty())
     .collect()
+}
+
+/// `unit` as an axis letters it: a ratio's is not lettered.
+fn plain_unit(unit: &str) -> String {
+    if unit == "1" { "" } else { unit }.to_owned()
 }
 
 /// What tells the axis of `unit` in `pane` from the strip's other axes.

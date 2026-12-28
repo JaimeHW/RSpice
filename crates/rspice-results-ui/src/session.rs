@@ -463,8 +463,30 @@ pub struct XyDrawn {
     pub log_y: bool,
     /// Why the abscissa cannot be read over decades, when it cannot.
     pub log_x_refusal: Option<String>,
+    /// Whether the abscissa was drawn over decades.
+    pub log_x: bool,
     /// The unit the abscissa reads in.
     pub x_unit: String,
+    /// The curves drawn, which a page of the strip shows.
+    pub curves: Vec<XyDrawnCurve>,
+}
+
+/// One curve of a strip drawn against a signal, as it was paired and drawn.
+#[derive(Debug, Clone, PartialEq)]
+pub struct XyDrawnCurve {
+    pub of: XyCurveOf,
+    pub data: std::sync::Arc<crate::waves::xy::XyCurve>,
+    /// The points of `data` in the span of the sweep drawn.
+    pub range: std::ops::Range<usize>,
+}
+
+/// What a curve drawn against a signal is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XyCurveOf {
+    /// A trace of the strip's model, by its place.
+    Trace(usize),
+    /// An expression, by its place in the strip's list and its member of the family.
+    Expression(usize, u64),
 }
 
 /// Which strip drawn against a signal the reader works in and which stands
