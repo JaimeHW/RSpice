@@ -904,6 +904,7 @@ impl SimulationController {
             .keep_partial_transients(dispatched_save_policy.retain_failure_diagnostics());
         // One guard on the drive the run's results go to: every task pauses where the drive
         // comes down to the reserve Preferences keep, until it is resumed or stopped.
+        model.use_results_folder();
         self.begin_disk_guard(model.preferences.disk_reserve_bytes());
         // One record of the files the run's analyses write, shared by all its
         // tasks, so a later analysis appends to what an earlier one wrote and

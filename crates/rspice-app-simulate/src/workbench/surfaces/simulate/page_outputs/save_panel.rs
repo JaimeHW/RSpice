@@ -76,7 +76,7 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
         .map(|payload| payload.save_blocks.clone())
         .unwrap_or_default();
     let estimate = save_estimate(cx.model, cx.handles.run_controller);
-    let room = room(cx.model, results_drive(ui));
+    let room = room(cx.model, results_drive(ui, cx.model));
     let over = estimate
         .as_deref()
         .map_or(OverLimit::No, |estimate| estimate.against(&room));
@@ -124,7 +124,10 @@ pub(super) fn save_button(ui: &mut Ui, cx: &Cx<'_, SimulateFeature>) -> Option<S
 const DRIVE_READ_SECONDS: f32 = 1.0;
 
 /// The results drive's free space, read at most once a second.
-fn results_drive(ui: &Ui) -> Option<rspice_simulation::execution::run_disk::ResultsDrive> {
+fn results_drive(
+    ui: &Ui,
+    model: &crate::workbench::app_state::Model,
+) -> Option<rspice_simulation::execution::run_disk::ResultsDrive> {
     use rspice_app_state::time_compat::Instant;
     use rspice_simulation::execution::run_disk::ResultsDrive;
     let id = egui::Id::new("simulate.outputs.save.drive");
@@ -135,6 +138,7 @@ fn results_drive(ui: &Ui) -> Option<rspice_simulation::execution::run_disk::Resu
     if let Some((_, drive)) = held {
         return drive;
     }
+    model.use_results_folder();
     let drive = rspice_simulation::execution::run_disk::results_drive();
     ui.ctx()
         .data_mut(|data| data.insert_temp(id, (Instant::now(), drive.clone())));

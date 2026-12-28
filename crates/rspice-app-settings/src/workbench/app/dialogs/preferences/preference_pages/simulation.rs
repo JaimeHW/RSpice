@@ -1,13 +1,23 @@
 //! The Simulation page: what a new plan starts from, how much of the machine
 //! one run may use, how many of a run's tasks solve at once, what a project
-//! keeps of its runs unless it says otherwise, and the free space a run
-//! leaves on the drive its results go to.
+//! keeps of its runs unless it says otherwise, the folder their results go
+//! to, and the free space a run leaves on its drive.
+
+#[cfg(not(target_arch = "wasm32"))]
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use egui::Ui;
 
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::ui::widgets::{Button, text_field};
 use crate::ui::widgets::{SizeEdit, SizeField};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::workbench::FolderListPreference;
 use crate::workbench::{ChoicePreference, ScalarPreference};
 use rspice_app_state::workbench::preferences::MOST_RUNS_KEPT;
 
@@ -16,7 +26,7 @@ use super::super::preferences_shell::{
 };
 use super::{NUMERIC_FIELD_WIDTH, PreferencesDialogs, choice_row, solver_threads_row};
 
-pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+pub fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     section_heading(ui, "Solver");
     choice_row(
         ui,
@@ -31,6 +41,8 @@ pub(super) fn page(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
     section_heading(ui, "Runs");
     simultaneous_tasks_row(ui, state);
     runs_kept_row(ui, state);
+    #[cfg(not(target_arch = "wasm32"))]
+    results_folder_row(ui, state);
     disk_per_run_row(ui, state);
     disk_reserve_row(ui, state);
 }
@@ -149,6 +161,141 @@ fn runs_kept_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
             });
         },
     );
+}
+
+/// What the results folder's field holds between frames: the text typed into
+/// it, the folder being tried, and why the last one was refused.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Default)]
+struct FolderDraft {
+    text: Option<String>,
+    trial: Option<(PathBuf, TrialAnswer)>,
+    refusal: Option<String>,
+}
+
+/// Whether a folder took a file, once the thread that tried it knows.
+#[cfg(not(target_arch = "wasm32"))]
+type TrialAnswer = Arc<Mutex<Option<Result<(), String>>>>;
+
+/// Where runs write their results: empty, the user's cache folder stands in
+/// it, faint. A folder is tried before it is kept, on a thread of its own,
+/// since a share out of reach can take seconds to answer; one that nothing can
+/// be written to is refused with the reason, and the folder that was stays.
+#[cfg(not(target_arch = "wasm32"))]
+fn results_folder_row(ui: &mut Ui, state: &mut PreferencesDialogs<'_>) {
+    const KEY: FolderListPreference = FolderListPreference::ResultsFolder;
+    let id = egui::Id::new("preferences.simulation.results-folder");
+    let mut draft = ui
+        .data(|data| data.get_temp::<FolderDraft>(id))
+        .unwrap_or_default();
+    let answer = draft
+        .trial
+        .as_ref()
+        .and_then(|(_, answer)| answer.lock().unwrap_or_else(PoisonError::into_inner).take());
+    if let Some(answer) = answer
+        && let Some((folder, _)) = draft.trial.take()
+    {
+        let kept = answer.and_then(|()| {
+            state
+                .model
+                .preferences
+                .set_folders(KEY, vec![folder])
+                .map_err(str::to_owned)
+        });
+        match kept {
+            Ok(()) => draft.text = None,
+            Err(reason) => {
+                draft.refusal = Some(format!("Results cannot be written there: {reason}."));
+            }
+        }
+    }
+    let refusal = draft.refusal.clone();
+    refusable_row(
+        ui,
+        "Results folder",
+        "Where runs write their results, from the next run on. Left empty, they go to your own \
+         cache folder.",
+        refusal.as_deref(),
+        &["storage", "drive", "disk", "temporary", "cache", "path"],
+        |ui| {
+            value_column(ui, |ui| {
+                let height = Tokens::get(ui.ctx()).metrics.ctl_h;
+                let kept = state
+                    .model
+                    .preferences
+                    .results_folder()
+                    .map(|folder| folder.display().to_string())
+                    .unwrap_or_default();
+                let mut text = draft.text.clone().unwrap_or_else(|| kept.clone());
+                let mut named = None;
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = tokens::SP_3;
+                    let browse = Button::new("Browse\u{2026}").min_height(height);
+                    let width =
+                        control_width(ui) - browse.measured_width(ui) - ui.spacing().item_spacing.x;
+                    let field = text_field(
+                        ui,
+                        egui::TextEdit::singleline(&mut text)
+                            .font(theme::field_mono())
+                            .hint_text("Your cache folder"),
+                        width.max(0.0),
+                    );
+                    // The hint is gone once a folder is named, so a screen
+                    // reader is told what the field holds by its own label.
+                    ui.ctx().accesskit_node_builder(field.id, |node| {
+                        node.set_label("Results folder");
+                    });
+                    if field.changed() {
+                        draft.text = Some(text.clone());
+                        draft.refusal = None;
+                    }
+                    if field.lost_focus() && draft.text.is_some() {
+                        named = Some(text.trim().to_owned());
+                    }
+                    if browse.show(ui).clicked()
+                        && let Some(picked) = crate::io::native_window::FileDialog::new()
+                            .set_title("Choose the results folder")
+                            .pick_folder()
+                    {
+                        named = Some(picked.display().to_string());
+                    }
+                });
+                let Some(named) = named else {
+                    return;
+                };
+                draft.refusal = None;
+                draft.trial = None;
+                if named == kept {
+                    draft.text = None;
+                } else if named.is_empty() {
+                    draft.text = None;
+                    state.model.preferences.restore_folder_defaults(&[KEY]);
+                } else if !std::path::Path::new(&named).is_absolute() {
+                    draft.refusal = Some("Name the results folder by its full path.".to_owned());
+                    draft.text = Some(named);
+                } else {
+                    let folder = PathBuf::from(&named);
+                    draft.text = Some(named);
+                    draft.trial = Some((folder.clone(), try_folder(ui.ctx(), folder)));
+                }
+            });
+        },
+    );
+    ui.data_mut(|data| data.insert_temp(id, draft));
+}
+
+/// Try on a thread of its own whether results can be written to `folder`,
+/// and draw the page again once it is known.
+#[cfg(not(target_arch = "wasm32"))]
+fn try_folder(ctx: &egui::Context, folder: PathBuf) -> TrialAnswer {
+    let answer = TrialAnswer::default();
+    let (told, ctx) = (Arc::clone(&answer), ctx.clone());
+    std::thread::spawn(move || {
+        let tried = crate::workbench::UserPreferences::try_results_folder(&folder);
+        *told.lock().unwrap_or_else(PoisonError::into_inner) = Some(tried);
+        ctx.request_repaint();
+    });
+    answer
 }
 
 /// A MiB, the grain the page's sizes are held in.

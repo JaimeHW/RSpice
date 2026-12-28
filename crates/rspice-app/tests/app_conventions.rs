@@ -1637,6 +1637,10 @@ const PUBLIC_MODULES: &[(&str, &[(&str, &str)])] = &[
                 "paths",
             ),
             (
+                "workbench/app/dialogs/preferences/preference_pages.rs",
+                "simulation",
+            ),
+            (
                 "workbench/app/dialogs/preferences/shortcut_preferences.rs",
                 "capture",
             ),

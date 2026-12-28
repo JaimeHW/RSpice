@@ -1101,6 +1101,8 @@ mod periodic_port_noise;
 mod qpsp_port_noise;
 #[cfg(not(target_arch = "wasm32"))]
 mod reopened_results;
+#[cfg(not(target_arch = "wasm32"))]
+mod results_folder;
 mod run_checks;
 mod run_log;
 mod simultaneous_tasks;

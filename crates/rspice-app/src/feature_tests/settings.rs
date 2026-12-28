@@ -5,6 +5,8 @@
 mod preference_libraries;
 mod preference_page_defaults;
 mod preference_pages;
+#[cfg(not(target_arch = "wasm32"))]
+mod preference_results_folder;
 mod preferences;
 mod preferences_file;
 #[cfg(not(target_arch = "wasm32"))]

@@ -398,6 +398,14 @@ impl Model {
             .folders(crate::workbench::preferences::FolderListPreference::LibraryFolders)
     }
 
+    /// Measure and write the results of the runs from here on in the folder
+    /// Preferences name, or in the user's cache folder. A browser keeps them
+    /// in the tab.
+    pub fn use_results_folder(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        rspice_simulation::results_store::use_results_folder(self.preferences.results_folder());
+    }
+
     /// Invalidate byte-bound review evidence after any ownership or source
     /// edit: the latest validation's receipt and its failure.
     pub fn invalidate_source_evidence(&mut self) {

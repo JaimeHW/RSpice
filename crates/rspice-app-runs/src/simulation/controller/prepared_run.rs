@@ -280,9 +280,27 @@ impl FrozenRunPreparation {
             abort,
             progress,
         )?;
+        check_results_folder(&snapshot)?;
         let snapshot = with_kept_setup(snapshot, setup.as_ref(), read);
         Ok((snapshot, inputs.source_files.into_answers()))
     }
+}
+
+/// Refuse a run whose results cannot be written where they are kept, before
+/// any of it is solved. A transient writes them there as it solves.
+fn check_results_folder(snapshot: &PreparedRunSnapshot) -> Result<(), PreparationError> {
+    if !snapshot.has_transient() {
+        return Ok(());
+    }
+    rspice_simulation::execution::run_disk::check_results_folder().map_err(|refused| {
+        PreparationError::new(
+            PreparationStage::AnalysisPlan,
+            format!(
+                "This run's results cannot be written to {refused}. Choose another results \
+                 folder in Preferences, on the Simulation page."
+            ),
+        )
+    })
 }
 
 /// What preparing a deck's run reads, frozen at the Run press: the deck as
@@ -320,16 +338,19 @@ impl FrozenDeckPreparation {
     ) -> Result<PreparedRunSnapshot, PreparationError> {
         #[cfg(any(test, feature = "test-support"))]
         thread_preparations::record(SimulationRunIntent::ManualDeck);
-        crate::simulation::execution::preparation::build_prepared_manual_deck_reading(
-            &self.inputs.view(),
-            deck_source_inputs(self.deck.deck()),
-            self.deck
-                .editor_sources
-                .iter()
-                .map(|(path, text)| (path.clone(), std::sync::Arc::from(text.as_str())))
-                .collect(),
-            abort,
-        )
+        let snapshot =
+            crate::simulation::execution::preparation::build_prepared_manual_deck_reading(
+                &self.inputs.view(),
+                deck_source_inputs(self.deck.deck()),
+                self.deck
+                    .editor_sources
+                    .iter()
+                    .map(|(path, text)| (path.clone(), std::sync::Arc::from(text.as_str())))
+                    .collect(),
+                abort,
+            )?;
+        check_results_folder(&snapshot)?;
+        Ok(snapshot)
     }
 }
 
@@ -346,6 +367,8 @@ impl FrozenRunInputs {
         runs: Vec<crate::state::SimulationRun>,
         active_run: Option<usize>,
     ) -> Self {
+        // The run is weighed against the drive its results will go to.
+        model.use_results_folder();
         let schematic =
             rspice_design::projection::ProjectionSource::projection_source(&model.schematic);
         Self {

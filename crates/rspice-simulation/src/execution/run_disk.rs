@@ -35,6 +35,20 @@ pub fn results_drive() -> Option<ResultsDrive> {
     })
 }
 
+/// Whether a run could write its results where they are kept now; if not,
+/// the folder and why. It writes there and asks the drive, which a share out
+/// of reach answers after seconds: never in a frame.
+pub fn check_results_folder() -> Result<(), String> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::results_store::try_results_folder(&crate::results_store::stores_root())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(())
+    }
+}
+
 /// How a reader knows the drive a run's results go to.
 #[must_use]
 pub fn results_drive_name() -> String {

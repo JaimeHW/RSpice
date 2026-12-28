@@ -11,7 +11,7 @@
 pub mod libraries;
 mod navigation;
 pub mod paths;
-mod simulation;
+pub mod simulation;
 mod startup_files;
 mod waveform_defaults;
 
@@ -1065,17 +1065,20 @@ pub fn restore_defaults(
             ],
             &[],
         ),
-        PreferenceCategory::Simulation => preferences.restore_defaults(
-            &[ChoicePreference::DefaultSolverPreset],
-            &[],
-            &[
-                ScalarPreference::LocalParallelSlots,
-                ScalarPreference::SimultaneousTasks,
-                ScalarPreference::RunsKept,
-                ScalarPreference::DiskPerRunMib,
-                ScalarPreference::DiskReserveMib,
-            ],
-        ),
+        PreferenceCategory::Simulation => {
+            preferences.restore_defaults(
+                &[ChoicePreference::DefaultSolverPreset],
+                &[],
+                &[
+                    ScalarPreference::LocalParallelSlots,
+                    ScalarPreference::SimultaneousTasks,
+                    ScalarPreference::RunsKept,
+                    ScalarPreference::DiskPerRunMib,
+                    ScalarPreference::DiskReserveMib,
+                ],
+            );
+            preferences.restore_folder_defaults(&[FolderListPreference::ResultsFolder]);
+        }
         PreferenceCategory::Projects => {
             state.platform.autosave_minutes = crate::services::session::DEFAULT_AUTOSAVE_MINUTES;
             preferences.restore_defaults(

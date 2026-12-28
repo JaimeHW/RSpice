@@ -1340,6 +1340,14 @@ impl PreparedRunSnapshot {
         self.execution_limits
     }
 
+    /// Whether a transient is among the run's tasks: it writes its rows to
+    /// the results folder as it solves.
+    pub fn has_transient(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|task| matches!(task.task.spec, AnalysisSpec::Transient { .. }))
+    }
+
     /// The models of the project the prepared circuit uses.
     pub fn project_model_sources(&self) -> &[PreparedModelSourceIdentity] {
         &self.project_model_sources

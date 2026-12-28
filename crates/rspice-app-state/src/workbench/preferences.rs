@@ -738,7 +738,8 @@ const MIB: u64 = 1024 * 1024;
 /// MiB, smallest first. The shipped one is 512 MiB.
 pub const CHECKPOINT_BUDGETS_MIB: [u32; 7] = [128, 256, 512, 1024, 2048, 4096, 8192];
 
-/// A stored list of host folders, kept in the order they are searched.
+/// A stored list of host folders, kept in the order they are searched, or the
+/// one folder a setting names.
 ///
 /// A family of its own beside the choices, toggles and scalars for the reason
 /// those are families: a page and Restore defaults each name the key, and the
@@ -749,14 +750,18 @@ pub enum FolderListPreference {
     /// Searched for a netlist's `.include` and `.lib` files after a project's
     /// own include search paths, which win.
     LibraryFolders,
+    /// The one folder a run's results are written to; none, and they go to
+    /// the user's cache folder.
+    ResultsFolder,
 }
 
 impl FolderListPreference {
-    pub const ALL: [Self; 1] = [Self::LibraryFolders];
+    pub const ALL: [Self; 2] = [Self::LibraryFolders, Self::ResultsFolder];
 
     pub const fn stable_id(self) -> &'static str {
         match self {
             Self::LibraryFolders => "library-folders",
+            Self::ResultsFolder => "results-folder",
         }
     }
 }
@@ -765,7 +770,7 @@ impl FolderListPreference {
 #[cfg(any(test, not(target_arch = "wasm32")))]
 fn folder_refusal(folder: &std::path::Path) -> Option<&'static str> {
     if !folder.is_absolute() {
-        Some("a library folder has to be a full path")
+        Some("a folder has to be named by its full path")
     } else if folder.to_str().is_none() {
         Some("the preferences file cannot hold that folder's name")
     } else {
@@ -1249,6 +1254,21 @@ impl UserPreferences {
     #[must_use]
     pub fn disk_reserve_bytes(&self) -> u64 {
         u64::from(self.scalar(ScalarPreference::DiskReserveMib)) * MIB
+    }
+
+    /// The folder runs write their results to, where one is named.
+    #[must_use]
+    pub fn results_folder(&self) -> Option<&std::path::Path> {
+        self.folders(FolderListPreference::ResultsFolder)
+            .first()
+            .map(std::path::PathBuf::as_path)
+    }
+
+    /// Whether a run could write its results to `folder`, and if not, why.
+    /// It asks the drive, which a share out of reach answers after seconds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn try_results_folder(folder: &std::path::Path) -> Result<(), String> {
+        rspice_simulation::results_store::try_results_folder(folder)
     }
 
     /// How the schematic and symbol canvases answer the wheel and the pan
