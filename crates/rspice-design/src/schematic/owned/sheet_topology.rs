@@ -37,6 +37,12 @@ pub struct HiddenWireTopology {
 }
 
 impl HiddenWireTopology {
+    /// The names of the parts out of reach.
+    pub(super) fn part_names(&self) -> Vec<String> {
+        let parts = self.components.iter();
+        parts.map(|(_, part)| part.name.clone()).collect()
+    }
+
     pub fn restore(self, design: &mut Schematic) {
         let document = &mut design.document;
         restore_hidden(&mut document.wires, self.wires);

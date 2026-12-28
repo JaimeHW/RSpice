@@ -569,6 +569,7 @@ fn swap_op_amps(
     };
     let target = in_place_of_op_amp(*binding, chosen);
     let catalog = instance_catalog(registry, model);
+    let sheets = model.sheet_documents();
     let mut parts = Vec::with_capacity(drawn.ids.len());
     for id in &drawn.ids {
         let part = (model.schematic.document().components.iter())
@@ -578,8 +579,10 @@ fn swap_op_amps(
             &catalog, model, part,
         )
         .and_then(|spec| {
-            (model.schematic.replacement_authority_for(*id, spec))
-                .map_err(|error| error.to_string())
+            (model
+                .schematic
+                .replacement_authority_for(*id, spec, &sheets))
+            .map_err(|error| error.to_string())
         })
         .map_err(|error| format!("{}: {error}", part.name))?;
         parts.push((authority, target.clone()));
@@ -588,9 +591,10 @@ fn swap_op_amps(
         &model.library_manager,
         &model.workspace.content.schematic_buffers,
     );
+    let sheets = model.open_sheet_membership();
     let swapped = model
         .schematic
-        .replace_instances(&parts, &|cell| symbols.resolve_binding(cell))
+        .replace_instances(&parts, &sheets, &|cell| symbols.resolve_binding(cell))
         .map_err(|error| error.to_string())?;
     sync_active_schematic(model, workbench);
     Ok(swapped.len())

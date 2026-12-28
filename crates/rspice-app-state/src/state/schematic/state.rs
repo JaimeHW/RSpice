@@ -43,7 +43,9 @@ mod undo;
 mod viewport;
 
 use editor_ops::TurnRow;
-pub use editor_ops::{ActiveSheetTopology, SheetMembership, SymbolChange, UnfollowedWiring};
+pub use editor_ops::{
+    ActiveSheetTopology, SheetDocuments, SheetMembership, SymbolChange, UnfollowedWiring,
+};
 pub(crate) use editor_ops::{InterfaceRefusal, master_interface_of};
 pub use stimulus_placement::PendingStimulusPlacement;
 

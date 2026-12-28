@@ -1823,15 +1823,20 @@ fn switch_source(
         .find(|component| component.kind == from)
         .map(|component| component.id)
         .expect("the drawing holds the source");
-    let schematic = &mut user.app.state.model.schematic;
-    schematic.session.editor.selection.select_only_component(id);
-    let authority = schematic
-        .replacement_authority()
+    let model = &mut user.app.state.model;
+    let editor = &mut model.schematic.session.editor;
+    editor.selection.select_only_component(id);
+    let authority = model
+        .schematic
+        .replacement_authority(&model.sheet_documents())
         .expect("the source can change its function");
-    schematic
+    let sheets = model.open_sheet_membership();
+    model
+        .schematic
         .replace_selected_instance(
             &authority,
             &SchematicReplacementTargetSpec::primitive(to),
+            &sheets,
             &|_| None,
         )
         .expect("the function changes in place");

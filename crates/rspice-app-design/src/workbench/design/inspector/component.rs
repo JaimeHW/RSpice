@@ -1250,15 +1250,18 @@ pub fn change_source_function(
         &cx.model.library_manager,
         &cx.model.workspace.content.schematic_buffers,
     );
-    let changed = cx
+    let authority = cx
         .model
         .schematic
-        .replacement_authority()
-        .and_then(|authority| {
-            cx.model
-                .schematic
-                .replace_selected_instance(&authority, &spec, &|cell| symbols.resolve_binding(cell))
-        });
+        .replacement_authority(&cx.model.sheet_documents());
+    let sheets = cx.model.open_sheet_membership();
+    let changed = authority.and_then(|authority| {
+        cx.model
+            .schematic
+            .replace_selected_instance(&authority, &spec, &sheets, &|cell| {
+                symbols.resolve_binding(cell)
+            })
+    });
     match changed {
         Ok(impact) => {
             rspice_app_runs::workbench::preflight::invalidate(

@@ -115,7 +115,10 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
                 );
                 schematic.session.editor.selection.select_only_component(1);
                 schematic
-                    .replacement_authority()
+                    .replacement_authority(&rspice_app_state::state::SheetDocuments::of(
+                        schematic.document(),
+                        Default::default(),
+                    ))
                     .expect("valid replacement review fixture")
             },
             source_component_id: 1,
@@ -343,7 +346,10 @@ const DIALOG_GATE: &[DialogRow] = &[
         dialogs.design.replace_instance.open(ReplaceInstanceOpen {
             authority: edit_authority(),
             replacement_authority: schematic
-                .replacement_authority()
+                .replacement_authority(&rspice_app_state::state::SheetDocuments::of(
+                    schematic.document(),
+                    Default::default(),
+                ))
                 .expect("valid replacement review fixture"),
             source_component_id: 1,
             current: "U1".to_owned(),

@@ -6,9 +6,10 @@ use crate::state::{CellViewRef, SheetCatalog, SheetId, SymbolDocument};
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_design::schematic::kept_nets::NetChange;
 use rspice_design::schematic::moved_pins::MovedPins;
-use rspice_design::schematic::owned::BeforeMove;
+use rspice_design::schematic::owned::{BeforeMove, Schematic};
 use rspice_design::symbol::edit::{moved_instance_pins, placed_pins};
 use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The sheet each object of one drawing stands on. One no sheet claims
@@ -38,6 +39,69 @@ impl SheetMembership {
     /// Whether the object stands on a sheet that is not the one in view.
     pub fn out_of_view(&self, id: u64) -> bool {
         self.sheet(id) != self.in_view
+    }
+}
+
+/// One drawing as each of its sheets shows it. The sheets share their
+/// coordinates, so what an edit finds by where it stands it must look for on
+/// the part's own sheet.
+pub struct SheetDocuments<'a> {
+    document: &'a SchematicDocument,
+    sheets: SheetMembership,
+    by_sheet: BTreeMap<Option<SheetId>, SheetDocument>,
+}
+
+#[derive(Default)]
+struct SheetDocument {
+    document: OnceCell<SchematicDocument>,
+    names_elsewhere: OnceCell<Vec<String>>,
+}
+
+impl<'a> SheetDocuments<'a> {
+    pub fn of(document: &'a SchematicDocument, sheets: SheetMembership) -> Self {
+        let mut by_sheet = BTreeMap::new();
+        by_sheet.entry(sheets.in_view).or_default();
+        for sheet in sheets.assigned.values() {
+            by_sheet.entry(Some(*sheet)).or_default();
+        }
+        Self {
+            document,
+            sheets,
+            by_sheet,
+        }
+    }
+
+    /// The drawing with only what stands on the sheet of the part `id`.
+    pub(crate) fn with_part(&self, id: u64) -> &SchematicDocument {
+        let sheet = self.sheets.sheet(id);
+        let Some(shown) = self
+            .by_sheet
+            .get(&sheet)
+            .filter(|_| self.by_sheet.len() > 1)
+        else {
+            return self.document;
+        };
+        shown.document.get_or_init(|| {
+            let mut shown = Schematic::from_document(self.document.clone());
+            // What was taken out of the copy is never put back.
+            let _ = shown.take_hidden_wire_topology(|id| self.sheets.sheet(id) != sheet);
+            shown.into_document()
+        })
+    }
+
+    /// The names of the parts that stand on other sheets than the part `id`.
+    pub(crate) fn names_elsewhere(&self, id: u64) -> &[String] {
+        let sheet = self.sheets.sheet(id);
+        let Some(shown) = self.by_sheet.get(&sheet) else {
+            return &[];
+        };
+        shown.names_elsewhere.get_or_init(|| {
+            let parts = self.document.components.iter();
+            parts
+                .filter(|part| self.sheets.sheet(part.id) != sheet)
+                .map(|part| part.name.clone())
+                .collect()
+        })
     }
 }
 

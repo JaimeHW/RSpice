@@ -17,7 +17,7 @@ use super::super::{
 };
 use super::{DocumentEdit, Schematic};
 use crate::resolved_symbol::ResolvedCellSymbol;
-use rspice_design_model::Point;
+use rspice_design_model::{Point, design_management::SheetId};
 use std::collections::HashSet;
 
 impl Schematic {
@@ -230,12 +230,14 @@ impl Schematic {
         selected_component: Option<u64>,
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
+        sheet: &dyn Fn(u64) -> Option<SheetId>,
         resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<DocumentEdit<SchematicReplacementImpact>, SchematicReplacementError> {
         if selected_component != Some(authority.component_id()) {
             return Err(SchematicReplacementError::StaleAuthority);
         }
-        let edit = self.replace_instances(&[(authority.clone(), target.clone())], resolve)?;
+        let edit =
+            self.replace_instances(&[(authority.clone(), target.clone())], sheet, resolve)?;
         Ok(DocumentEdit {
             value: edit.value[0],
             committed: edit.committed,
@@ -248,36 +250,66 @@ impl Schematic {
     /// drawing as it was: a set replaced in part would be one no review saw.
     /// One that changes what is connected to what, with each cell's symbol as
     /// `resolve` draws it, is refused as well.
+    ///
+    /// `sheet` says which sheet an object stands on. The sheets share their
+    /// coordinates, so each part is replaced with the other sheets' objects
+    /// out of reach.
     pub fn replace_instances(
         &mut self,
         parts: &[(
             SchematicReplacementAuthority,
             SchematicReplacementTargetSpec,
         )],
+        sheet: &dyn Fn(u64) -> Option<SheetId>,
         resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<DocumentEdit<Vec<SchematicReplacementImpact>>, SchematicReplacementError> {
-        let mut candidate = self.document.clone();
+        if parts.is_empty() {
+            return Err(SchematicReplacementError::NoChanges);
+        }
+        let mut sheets = Vec::new();
+        for (authority, _) in parts {
+            let stands_on = sheet(authority.component_id());
+            if !sheets.contains(&stands_on) {
+                sheets.push(stands_on);
+            }
+        }
+        let mut candidate = Self::from_document((*self.document).clone());
         let mut impacts = Vec::with_capacity(parts.len());
-        let mut replaced = Vec::with_capacity(parts.len());
         let mut counters = Vec::new();
-        for (authority, target) in parts {
-            let context = ReplacementContext {
-                selected_component: Some(authority.component_id()),
-                topology_version: self.topology_version,
-            };
-            let replacement =
-                InstanceReplacement::prepare(&mut candidate, context, authority, target)?;
-            impacts.push(replacement.impact());
-            replaced.push(replacement.moved_pins());
-            counters.extend(replacement.reference_counter());
-            replacement.commit();
+        for stands_on in sheets {
+            let hidden = candidate.take_hidden_wire_topology(|id| sheet(id) != stands_on);
+            let names_elsewhere = hidden.part_names();
+            let before = candidate.document.clone();
+            let mut replaced = Vec::new();
+            for (index, (authority, target)) in parts.iter().enumerate() {
+                if sheet(authority.component_id()) != stands_on {
+                    continue;
+                }
+                let context = ReplacementContext {
+                    selected_component: Some(authority.component_id()),
+                    topology_version: self.topology_version,
+                    names_elsewhere: &names_elsewhere,
+                };
+                let document = &mut candidate.document;
+                let replacement =
+                    InstanceReplacement::prepare(document, context, authority, target)?;
+                impacts.push((index, replacement.impact()));
+                replaced.push(replacement.moved_pins());
+                counters.extend(replacement.reference_counter());
+                replacement.commit();
+            }
+            if !nets_are_kept(&before, &candidate.document, &replaced, resolve) {
+                let mut parts = parts.iter().map(|(authority, _)| authority);
+                let first = parts.find(|part| sheet(part.component_id()) == stands_on);
+                return Err(SchematicReplacementError::ChangesConnections {
+                    reference: first
+                        .map(|part| part.source_component().name.clone())
+                        .unwrap_or_default(),
+                });
+            }
+            hidden.restore(&mut candidate);
         }
-        let (first, _) = parts.first().ok_or(SchematicReplacementError::NoChanges)?;
-        if !nets_are_kept(&self.document, &candidate, &replaced, resolve) {
-            return Err(SchematicReplacementError::ChangesConnections {
-                reference: first.source_component().name.clone(),
-            });
-        }
+        impacts.sort_by_key(|(index, _)| *index);
         let state = self.name_current();
         let step = if parts.len() == 1 {
             "replace instance"
@@ -285,13 +317,13 @@ impl Schematic {
             "replace instances"
         };
         self.history.begin(&self.document, Some(state), step);
-        self.document = candidate;
+        *self.document = candidate.into_document();
         for (prefix, number) in counters {
             self.identity.record_component_number(prefix, number);
         }
         self.invalidate_topology();
         Ok(DocumentEdit {
-            value: impacts,
+            value: impacts.into_iter().map(|(_, impact)| impact).collect(),
             committed: self.end_operation(),
         })
     }

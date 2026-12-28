@@ -31,6 +31,6 @@ mod wire_management;
 mod wire_operations;
 
 pub(crate) use interface_repair_ops::{InterfaceRefusal, master_interface_of};
-pub use redrawn_parts::{SheetMembership, SymbolChange, UnfollowedWiring};
+pub use redrawn_parts::{SheetDocuments, SheetMembership, SymbolChange, UnfollowedWiring};
 pub use sheet_topology::ActiveSheetTopology;
 pub(super) use turn_row::TurnRow;

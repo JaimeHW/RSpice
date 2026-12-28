@@ -2,7 +2,7 @@
 //! setting, and a cell whose symbol changed under its placed instances.
 
 use super::Model;
-use crate::state::{Component, SchematicState, SheetMembership, UnfollowedWiring};
+use crate::state::{Component, SchematicState, SheetDocuments, SheetMembership, UnfollowedWiring};
 use rspice_design::schematic::document::SchematicDocument;
 use rspice_design::schematic::history::SchematicSnapshot;
 use rspice_design::schematic::kept_nets::NetChange;
@@ -102,6 +102,16 @@ impl Model {
     /// The sheet each object of the drawing `key` names stands on.
     pub fn sheet_membership(&self, key: &str) -> SheetMembership {
         SheetMembership::of(self.workspace.content.design_management.sheet_catalog(key))
+    }
+
+    /// The sheet each object of the open drawing stands on.
+    pub fn open_sheet_membership(&self) -> SheetMembership {
+        self.sheet_membership(&self.workspace.content.active_schematic_reference().key())
+    }
+
+    /// The open drawing as each of its sheets shows it.
+    pub fn sheet_documents(&self) -> SheetDocuments<'_> {
+        SheetDocuments::of(self.schematic.document(), self.open_sheet_membership())
     }
 
     /// The symbols the instances of `document` draw, from the libraries as

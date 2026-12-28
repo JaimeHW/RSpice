@@ -18,9 +18,12 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Current editor selection and topology counter used to check retained review authority.
 #[derive(Debug, Clone, Copy)]
-pub struct ReplacementContext {
+pub struct ReplacementContext<'a> {
     pub selected_component: Option<u64>,
     pub topology_version: u64,
+    /// The names of the parts on the drawing's other sheets. A replacement
+    /// reads the document of one sheet, and its new name must be free on all.
+    pub names_elsewhere: &'a [String],
 }
 
 #[derive(Debug)]
@@ -80,8 +83,9 @@ pub fn replacement_authority_with_spec(
 /// their pins and parameters, before any wire is moved. A wired pin `target`
 /// has no pin of that name for goes to the one `target` chooses for it, or
 /// without a choice to the likeliest free one; the same for every part.
-pub fn review_replacement(
-    document: &SchematicDocument,
+/// `document` gives the sheet a part stands on.
+pub fn review_replacement<'a>(
+    document: impl Fn(u64) -> &'a SchematicDocument,
     topology_version: u64,
     authorities: &[SchematicReplacementAuthority],
     target: &SchematicReplacementTargetSpec,
@@ -92,8 +96,9 @@ pub fn review_replacement(
             let context = ReplacementContext {
                 selected_component: Some(authority.component_id),
                 topology_version,
+                names_elsewhere: &[],
             };
-            ReplacedPart::read(document, context, authority, target)
+            ReplacedPart::read(document(authority.component_id), context, authority, target)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let open = parts
@@ -116,7 +121,7 @@ pub fn review_replacement(
 /// it is read once, however many are tried.
 pub struct ReplacementTrials<'a> {
     document: &'a SchematicDocument,
-    context: ReplacementContext,
+    context: ReplacementContext<'a>,
     authority: &'a SchematicReplacementAuthority,
     others: Vec<OtherPart<'a>>,
 }
@@ -124,7 +129,7 @@ pub struct ReplacementTrials<'a> {
 impl<'a> ReplacementTrials<'a> {
     pub fn new(
         document: &'a SchematicDocument,
-        context: ReplacementContext,
+        context: ReplacementContext<'a>,
         authority: &'a SchematicReplacementAuthority,
     ) -> Result<Self, SchematicReplacementError> {
         Ok(Self {
@@ -438,7 +443,7 @@ fn build_instance_replacement(
 
     let mut replacement = source.clone();
     replacement.kind = target.kind();
-    replacement.name = replacement_reference_name(document, source, target.kind())?;
+    replacement.name = replacement_reference_name(document, trials.context, source, target.kind())?;
     replacement.value = target.value().to_owned();
     replacement.symbol_variant = target.symbol_variant().map(str::to_owned);
     replacement.library_cell = target.library_binding().cloned();
@@ -637,6 +642,7 @@ fn shaped_converter_target(
 
 fn replacement_reference_name(
     state: &SchematicDocument,
+    context: ReplacementContext,
     source: &Component,
     target_kind: ComponentType,
 ) -> Result<String, SchematicReplacementError> {
@@ -655,7 +661,7 @@ fn replacement_reference_name(
         .find(|candidate| {
             state.components.iter().all(|component| {
                 component.id == source.id || !component.name.eq_ignore_ascii_case(candidate)
-            })
+            }) && !(context.names_elsewhere.iter()).any(|name| name.eq_ignore_ascii_case(candidate))
         })
         .ok_or_else(|| SchematicReplacementError::InvalidTargetContract {
             reason: format!("no unique `{target_prefix}` reference designator remains"),
@@ -1559,6 +1565,7 @@ mod tests {
         let context = ReplacementContext {
             selected_component: Some(1),
             topology_version: 7,
+            names_elsewhere: &[],
         };
         let source =
             SchematicReplacementSourceSpec::from_component(&document.components[0]).unwrap();
@@ -1610,6 +1617,7 @@ mod tests {
         let context = ReplacementContext {
             selected_component: Some(1),
             topology_version: 0,
+            names_elsewhere: &[],
         };
         let spec = SchematicReplacementSourceSpec::from_component(&document.components[0]).unwrap();
         let authority = replacement_authority_with_spec(&document, context, spec).unwrap();
@@ -1653,6 +1661,7 @@ mod tests {
             let context = ReplacementContext {
                 selected_component: Some(1),
                 topology_version: 0,
+                names_elsewhere: &[],
             };
             let part = &document.components[0];
             let spec = SchematicReplacementSourceSpec::from_component(part)

@@ -752,9 +752,11 @@ impl ReplaceInstance<'_> {
             &self.model.library_manager,
             &self.model.workspace.content.schematic_buffers,
         );
+        let sheets = self.model.open_sheet_membership();
         match self.model.schematic.replace_selected_instance(
             &authority,
             &resolved.review.target,
+            &sheets,
             &|cell| symbols.resolve_binding(cell),
         ) {
             Ok(impact) => {
@@ -793,8 +795,10 @@ impl ReplaceInstance<'_> {
             &self.model.library_manager,
             &self.model.workspace.content.schematic_buffers,
         );
-        let outcome = (self.model.schematic)
-            .replace_instances(&resolved.parts, &|cell| symbols.resolve_binding(cell));
+        let sheets = self.model.open_sheet_membership();
+        let outcome = (self.model.schematic).replace_instances(&resolved.parts, &sheets, &|cell| {
+            symbols.resolve_binding(cell)
+        });
         match outcome {
             Ok(impacts) => {
                 sync_active_schematic(self.model, self.workbench);
@@ -953,7 +957,11 @@ fn resolve_replacement(
         let own = target_for(registry, model, entry, authority.source_component())?;
         let review = model
             .schematic
-            .review_replacement(&authorities, &own.with_pin_choices(draft.pins.clone()))
+            .review_replacement(
+                &authorities,
+                &own.with_pin_choices(draft.pins.clone()),
+                &model.sheet_documents(),
+            )
             .map_err(|error| error.to_string())?;
         let pins = review.target.pin_choices();
         let parts = (authorities.into_iter())
@@ -970,12 +978,14 @@ fn resolve_replacement(
     };
     // Every part is checked as the commit will make it: all of them replaced
     // together, each against what the ones before it left.
+    let sheets = model.open_sheet_membership();
     let refusal = validate_downstream(model, |candidate, symbols| {
         if draft.every_instance {
-            candidate.replace_instances(&parts, symbols).map(drop)
+            let replaced = candidate.replace_instances(&parts, &sheets, symbols);
+            replaced.map(drop)
         } else {
             candidate
-                .replace_selected_instance(authority, &review.target, symbols)
+                .replace_selected_instance(authority, &review.target, &sheets, symbols)
                 .map(drop)
         }
     })
@@ -1017,7 +1027,7 @@ fn replacement_authority(
     let source_spec = authored_source_spec(catalog, model, component)?;
     model
         .schematic
-        .replacement_authority_with_spec(source_spec)
+        .replacement_authority_with_spec(source_spec, &model.sheet_documents())
         .map(|authority| driving(model, component, authority))
         .map_err(|error| error.to_string())
 }
@@ -1105,11 +1115,12 @@ fn best_replacement(
     authority: &SchematicReplacementAuthority,
     ranked: &[RankedReplacement],
 ) -> Result<usize, Option<DownstreamRefusal>> {
+    let sheets = model.open_sheet_membership();
     let mut first_refusal = None;
     for (index, candidate) in ranked.iter().enumerate() {
         let checked = validate_downstream(model, |drawing, symbols| {
             drawing
-                .replace_selected_instance(authority, &candidate.review.target, symbols)
+                .replace_selected_instance(authority, &candidate.review.target, &sheets, symbols)
                 .map(drop)
         });
         match checked {
@@ -1260,7 +1271,8 @@ fn ranked_replacements(
         .library_cell
         .as_ref()
         .map(|binding| binding.library.as_str());
-    let Ok(trials) = model.schematic.replacement_trials(authority) else {
+    let sheets = model.sheet_documents();
+    let Ok(trials) = model.schematic.replacement_trials(authority, &sheets) else {
         return Vec::new();
     };
     let mut candidates = catalog
@@ -1271,7 +1283,7 @@ fn ranked_replacements(
             let target = target_for(registry, model, &entry, source).ok()?;
             let review = model
                 .schematic
-                .review_replacement(std::slice::from_ref(authority), &target)
+                .review_replacement(std::slice::from_ref(authority), &target, &sheets)
                 .ok()?;
             let choices = review.target.pin_choices().len();
             if let Err(error) = trials.preview(&review.target)
@@ -1491,12 +1503,13 @@ fn every_instance_authorities(
     model: &Model,
     source: &SchematicReplacementAuthority,
 ) -> Result<Vec<SchematicReplacementAuthority>, String> {
+    let sheets = model.sheet_documents();
     let mut authorities = vec![source.clone()];
     for other in other_instances(model, source.component_id()) {
         let authority = authored_source_spec(catalog, model, other).and_then(|spec| {
             model
                 .schematic
-                .replacement_authority_for(other.id, spec)
+                .replacement_authority_for(other.id, spec, &sheets)
                 .map(|authority| driving(model, other, authority))
                 .map_err(|error| error.to_string())
         });
@@ -1586,7 +1599,8 @@ pub(crate) mod tests {
             matches!(
                 state.model.schematic.preview_instance_replacement(
                     &authority,
-                    &SchematicReplacementTargetSpec::primitive(kind)
+                    &SchematicReplacementTargetSpec::primitive(kind),
+                    &state.model.sheet_documents(),
                 ),
                 Err(SchematicReplacementError::FollowsStimulus { .. })
             )
@@ -1616,9 +1630,11 @@ pub(crate) mod tests {
             let (authority, ranked) = ranked(&state);
             for candidate in ranked {
                 assert_ne!(candidate.entry.identity, "primitive/coupledinductor");
+                let sheets = state.model.open_sheet_membership();
+                let target = &candidate.review.target;
                 let checked = validate_downstream(&state.model, |drawing, symbols| {
                     drawing
-                        .replace_selected_instance(&authority, &candidate.review.target, symbols)
+                        .replace_selected_instance(&authority, target, &sheets, symbols)
                         .map(drop)
                 });
                 if let Err(refusal) = checked {

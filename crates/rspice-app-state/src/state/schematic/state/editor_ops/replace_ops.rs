@@ -16,6 +16,7 @@ impl SchematicState {
     /// built-in or generated symbol contract.
     pub fn replacement_authority(
         &self,
+        sheets: &SheetDocuments<'_>,
     ) -> Result<SchematicReplacementAuthority, SchematicReplacementError> {
         let component_id = self
             .session
@@ -30,31 +31,19 @@ impl SchematicState {
             .iter()
             .find(|component| component.id == component_id)
             .ok_or(SchematicReplacementError::SourceInstanceMissing { component_id })?;
-        self.replacement_authority_with_spec(SchematicReplacementSourceSpec::from_component(
-            component,
-        )?)
-    }
-
-    fn replacement_context(&self) -> ReplacementContext {
-        ReplacementContext {
-            selected_component: self.session.editor.selection.single_component(),
-            topology_version: self.topology_version(),
-        }
+        let source_spec = SchematicReplacementSourceSpec::from_component(component)?;
+        self.replacement_authority_for(component_id, source_spec, sheets)
     }
 
     /// Capture validated source evidence without retaining a library manager.
     pub fn replacement_authority_with_spec(
         &self,
         source_spec: SchematicReplacementSourceSpec,
+        sheets: &SheetDocuments<'_>,
     ) -> Result<SchematicReplacementAuthority, SchematicReplacementError> {
-        if self.session.read_only {
-            return Err(SchematicReplacementError::ReadOnly);
-        }
-        replacement_edit::replacement_authority_with_spec(
-            self.design.document(),
-            self.replacement_context(),
-            source_spec,
-        )
+        let selected = self.session.editor.selection.single_component();
+        let selected = selected.ok_or(SchematicReplacementError::SelectExactlyOneInstance)?;
+        self.replacement_authority_for(selected, source_spec, sheets)
     }
 
     /// [`Self::replacement_authority_with_spec`] for `component_id` whether or
@@ -64,15 +53,17 @@ impl SchematicState {
         &self,
         component_id: u64,
         source_spec: SchematicReplacementSourceSpec,
+        sheets: &SheetDocuments<'_>,
     ) -> Result<SchematicReplacementAuthority, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
         replacement_edit::replacement_authority_with_spec(
-            self.design.document(),
+            sheets.with_part(component_id),
             ReplacementContext {
                 selected_component: Some(component_id),
                 topology_version: self.topology_version(),
+                names_elsewhere: sheets.names_elsewhere(component_id),
             },
             source_spec,
         )
@@ -80,19 +71,23 @@ impl SchematicState {
 
     /// Replace each instance of `parts` with the part given beside it as one
     /// undo step, or none of them. `resolve` gives the symbol a cell is drawn
-    /// with, whose pins its wires end on.
+    /// with, whose pins its wires end on. Each part is replaced on its own
+    /// sheet of `sheets`.
     pub fn replace_instances(
         &mut self,
         parts: &[(
             SchematicReplacementAuthority,
             SchematicReplacementTargetSpec,
         )],
+        sheets: &SheetMembership,
         resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<Vec<SchematicReplacementImpact>, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
-        let edit = self.design.replace_instances(parts, resolve)?;
+        let edit = self
+            .design
+            .replace_instances(parts, &|id| sheets.sheet(id), resolve)?;
         self.finish_document_edit(edit.committed);
         if !edit.committed {
             return Err(SchematicReplacementError::CommitFailed);
@@ -106,12 +101,13 @@ impl SchematicState {
         &self,
         authorities: &[SchematicReplacementAuthority],
         target: &SchematicReplacementTargetSpec,
+        sheets: &SheetDocuments<'_>,
     ) -> Result<SchematicReplacementReview, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
         replacement_edit::review_replacement(
-            self.design.document(),
+            |part| sheets.with_part(part),
             self.topology_version(),
             authorities,
             target,
@@ -123,24 +119,28 @@ impl SchematicState {
         &self,
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
+        sheets: &SheetDocuments<'_>,
     ) -> Result<SchematicReplacementPreview, SchematicReplacementError> {
-        self.replacement_trials(authority)?.preview(target)
+        self.replacement_trials(authority, sheets)?.preview(target)
     }
 
     /// Previews of many parts in the place of one, for less than each on its
     /// own.
     pub fn replacement_trials<'a>(
-        &'a self,
+        &self,
         authority: &'a SchematicReplacementAuthority,
+        sheets: &'a SheetDocuments<'_>,
     ) -> Result<ReplacementTrials<'a>, SchematicReplacementError> {
         if self.session.read_only {
             return Err(SchematicReplacementError::ReadOnly);
         }
-        ReplacementTrials::new(
-            self.design.document(),
-            self.replacement_context(),
-            authority,
-        )
+        let part = authority.component_id();
+        let context = ReplacementContext {
+            selected_component: self.session.editor.selection.single_component(),
+            topology_version: self.topology_version(),
+            names_elsewhere: sheets.names_elsewhere(part),
+        };
+        ReplacementTrials::new(sheets.with_part(part), context, authority)
     }
 
     /// The parts a swap to RSpice's symbols reaches: the selected ones, or
@@ -193,6 +193,7 @@ impl SchematicState {
         &mut self,
         authority: &SchematicReplacementAuthority,
         target: &SchematicReplacementTargetSpec,
+        sheets: &SheetMembership,
         resolve: &dyn Fn(&LibraryCellInstance) -> Option<ResolvedCellSymbol>,
     ) -> Result<SchematicReplacementImpact, SchematicReplacementError> {
         if self.session.read_only {
@@ -202,6 +203,7 @@ impl SchematicState {
             self.session.editor.selection.single_component(),
             authority,
             target,
+            &|id| sheets.sheet(id),
             resolve,
         )?;
         self.session
@@ -219,6 +221,11 @@ impl SchematicState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The drawing, all of it on one sheet.
+    fn one_sheet(state: &SchematicState) -> SheetDocuments<'_> {
+        SheetDocuments::of(state.document(), SheetMembership::default())
+    }
     use crate::state::PortDirection;
     use crate::state::{
         LibraryCellInstance, PortSpec, SchematicReplacementParameter, SchematicSnapshot, Wire,
@@ -273,11 +280,14 @@ mod tests {
         }
         state.recalculate_runtime_state();
 
-        let authority = state.replacement_authority().expect("a replaceable part");
+        let authority = state
+            .replacement_authority(&one_sheet(&state))
+            .expect("a replaceable part");
         state
             .replace_selected_instance(
                 &authority,
                 &SchematicReplacementTargetSpec::primitive(ComponentType::VoltageSource),
+                &SheetMembership::default(),
                 &|_| None,
             )
             .expect("the source takes the resistor's wires");
@@ -396,9 +406,11 @@ mod tests {
         let source_spec = SchematicReplacementSourceSpec::from_component(&source)
             .unwrap()
             .with_parameter_keys(["gain", "ibias", "vos", "slew", "en", "temp"]);
-        let authority = state.replacement_authority_with_spec(source_spec).unwrap();
+        let authority = state
+            .replacement_authority_with_spec(source_spec, &one_sheet(&state))
+            .unwrap();
         let preview = state
-            .preview_instance_replacement(&authority, &opa188_target())
+            .preview_instance_replacement(&authority, &opa188_target(), &one_sheet(&state))
             .unwrap();
 
         assert_eq!(preview.compatibility.mapped_terminal_count, 5);
@@ -420,12 +432,17 @@ mod tests {
         // The clipboard belongs to the app, out of this state's reach
         // (audit E-8), so there is no clipboard here to preserve.
         let mut state = selected_opamp();
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let before = state.design.document().components[0].clone();
         let topology = state.topology_version();
 
         let impact = state
-            .replace_selected_instance(&authority, &opa188_target(), &|_| None)
+            .replace_selected_instance(
+                &authority,
+                &opa188_target(),
+                &SheetMembership::default(),
+                &|_| None,
+            )
             .unwrap();
 
         let after = &state.design.document().components[0];
@@ -454,12 +471,13 @@ mod tests {
             .selection
             .select_only_component(resistor_id);
         state.clear_undo_history();
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
 
         let preview = state
             .preview_instance_replacement(
                 &authority,
                 &SchematicReplacementTargetSpec::primitive(ComponentType::Capacitor),
+                &one_sheet(&state),
             )
             .unwrap();
         assert_eq!(preview.component.id, resistor_id);
@@ -468,6 +486,7 @@ mod tests {
             .replace_selected_instance(
                 &authority,
                 &SchematicReplacementTargetSpec::primitive(ComponentType::Capacitor),
+                &SheetMembership::default(),
                 &|_| None,
             )
             .unwrap();
@@ -506,10 +525,70 @@ mod tests {
         state
     }
 
+    /// The sheets are drawn over the same place. A part on the sheet out of
+    /// view is replaced on that sheet: a wire of the sheet in view that ends
+    /// where its pin stands is not taken along, and its new name is one no
+    /// sheet has.
+    #[test]
+    fn a_part_on_another_sheet_is_replaced_on_that_sheet() {
+        use rspice_design_model::design_management::{SheetCatalog, SheetDefinition};
+
+        let mut state = wired_resistor();
+        let resistor = state.design.document().components[0].id;
+        let own = state.design.document().wires.iter().map(|wire| wire.id);
+        let behind: Vec<u64> = own.chain([resistor]).collect();
+        let source = state.add_component(ComponentType::VoltageSource, Point::new(400, 100));
+        let pin = state.design.document().wires[0].points[0];
+        let above = Wire::segment(800, pin, Point::new(pin.x, pin.y + 100));
+        state
+            .design
+            .document_mut_for_test()
+            .wires
+            .push(above.clone());
+        state
+            .session
+            .editor
+            .selection
+            .select_only_component(resistor);
+        let mut catalog = SheetCatalog::default();
+        let mut sheet = |name: &str, after| {
+            let name = name.to_owned();
+            let created = catalog.create_sheet(SheetDefinition { name }, after);
+            created.expect("a sheet")
+        };
+        let front = sheet("Sheet 1", None);
+        let second = sheet("Sheet 2", Some(front));
+        for (sheet, objects) in [(front, vec![source, 800]), (second, behind)] {
+            let revision = catalog.revision();
+            let assigned = catalog.assign_objects(revision, sheet, objects);
+            assigned.expect("the objects stand on it");
+        }
+        catalog.set_active(front).expect("the first in front");
+        let sheets = SheetMembership::of(Some(&catalog));
+
+        let documents = SheetDocuments::of(state.document(), sheets.clone());
+        let authority = state.replacement_authority(&documents);
+        let authority = authority.expect("a replaceable part");
+        let target = SchematicReplacementTargetSpec::primitive(ComponentType::VoltageSource);
+        state
+            .replace_selected_instance(&authority, &target, &sheets, &|_| None)
+            .expect("the source takes the resistor's wires");
+
+        let document = state.design.document();
+        assert!(document.wires.contains(&above), "{:?}", document.wires);
+        let part = (document.components.iter()).find(|part| part.id == resistor);
+        let part = part.expect("the part stays");
+        assert_eq!(part.name, "V2");
+        let pins = part.terminal_positions();
+        for (wire, (_, pin)) in document.wires.iter().zip(pins) {
+            assert_eq!(wire.points[0], pin);
+        }
+    }
+
     #[test]
     fn connected_terminal_alias_retargets_connection_and_wire_endpoint() {
         let mut state = wired_resistor();
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let mut binding = LibraryCellInstance::new("analog", "R_ALIAS", "symbol");
         binding.terminal_order = vec!["P".to_owned(), "N".to_owned()];
         binding.terminal_dirs = vec![PortDirection::InOut, PortDirection::InOut];
@@ -521,7 +600,7 @@ mod tests {
             .with_value("R_ALIAS");
 
         let preview = state
-            .preview_instance_replacement(&authority, &target)
+            .preview_instance_replacement(&authority, &target, &one_sheet(&state))
             .unwrap();
         assert_eq!(
             preview.wire_edits[0].original_points,
@@ -533,7 +612,7 @@ mod tests {
         );
         assert_eq!(preview.connections[0].terminal_name, "P");
         state
-            .replace_selected_instance(&authority, &target, &|_| None)
+            .replace_selected_instance(&authority, &target, &SheetMembership::default(), &|_| None)
             .unwrap();
         assert_eq!(
             state.design.document().wires[0].points[0],
@@ -545,7 +624,7 @@ mod tests {
     #[test]
     fn diagonal_pin_displacement_inserts_an_orthogonal_bend_and_remaps_connections() {
         let mut state = wired_resistor();
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let mut binding = LibraryCellInstance::new("analog", "R_OFFSET", "symbol");
         binding.terminal_order = vec!["P".to_owned(), "N".to_owned()];
         binding.terminal_dirs = vec![PortDirection::InOut, PortDirection::InOut];
@@ -557,12 +636,12 @@ mod tests {
             .with_value("R_OFFSET");
 
         let preview = state
-            .preview_instance_replacement(&authority, &target)
+            .preview_instance_replacement(&authority, &target, &one_sheet(&state))
             .unwrap();
         assert_eq!(preview.impact.relocated_wire_points, 2);
         assert!(preview.wire_edits[0].replacement_points.len() >= 3);
         state
-            .replace_selected_instance(&authority, &target, &|_| None)
+            .replace_selected_instance(&authority, &target, &SheetMembership::default(), &|_| None)
             .unwrap();
         assert!(state.design.document().wires[0].is_orthogonal());
         assert_eq!(
@@ -583,13 +662,14 @@ mod tests {
         let mut state = SchematicState::default();
         let id = state.add_component(ComponentType::Resistor, Point::new(100, 100));
         state.session.editor.selection.select_only_component(id);
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let before = SchematicSnapshot::capture(state.design.document());
         state.design.document_mut_for_test().components[0].value = "2k".to_owned();
         assert_eq!(
             state.preview_instance_replacement(
                 &authority,
-                &SchematicReplacementTargetSpec::primitive(ComponentType::Capacitor)
+                &SchematicReplacementTargetSpec::primitive(ComponentType::Capacitor),
+                &one_sheet(&state)
             ),
             Err(SchematicReplacementError::StaleAuthority)
         );
@@ -609,7 +689,7 @@ mod tests {
             .connections
             .push(WireConnection::new(wire_id, 0, id, "+"));
         state.bump_topology_version();
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let mut binding = LibraryCellInstance::new("work", "one_pin", "schematic");
         binding.bind_interface(&[PortSpec {
             name: "only".to_owned(),
@@ -620,7 +700,7 @@ mod tests {
         ]);
         let snapshot = SchematicSnapshot::capture(state.design.document());
         assert_eq!(
-            state.preview_instance_replacement(&authority, &target),
+            state.preview_instance_replacement(&authority, &target, &one_sheet(&state)),
             Err(SchematicReplacementError::UnmappedConnectedTerminal {
                 terminal: "+".to_owned()
             })
@@ -635,14 +715,14 @@ mod tests {
         let id = state.add_component(ComponentType::Resistor, Point::new(i32::MAX, 0));
         state.session.editor.selection.select_only_component(id);
         assert_eq!(
-            state.replacement_authority(),
+            state.replacement_authority(&one_sheet(&state)),
             Err(SchematicReplacementError::CoordinateOverflow)
         );
 
         state.design.document_mut_for_test().components[0].pos = Point::origin();
         state.design.document_mut_for_test().components[0].params = "gain".to_owned();
         assert!(matches!(
-            state.replacement_authority(),
+            state.replacement_authority(&one_sheet(&state)),
             Err(SchematicReplacementError::MalformedParameterString { .. })
         ));
     }
@@ -650,7 +730,7 @@ mod tests {
     #[test]
     fn required_target_parameters_need_a_mapping_or_lossless_default() {
         let state = selected_opamp();
-        let authority = state.replacement_authority().unwrap();
+        let authority = state.replacement_authority(&one_sheet(&state)).unwrap();
         let missing =
             SchematicReplacementTargetSpec::library_cell(five_pin_binding("OPA_REQUIRED"))
                 .with_value("OPA_REQUIRED")
@@ -658,7 +738,7 @@ mod tests {
                     SchematicReplacementParameter::new("corner").required(),
                 ]);
         assert_eq!(
-            state.preview_instance_replacement(&authority, &missing),
+            state.preview_instance_replacement(&authority, &missing, &one_sheet(&state)),
             Err(SchematicReplacementError::MissingRequiredParameter {
                 parameter: "corner".to_owned()
             })
@@ -673,7 +753,7 @@ mod tests {
                         .with_default(r#""tt slow""#),
                 ]);
         let preview = state
-            .preview_instance_replacement(&authority, &defaulted)
+            .preview_instance_replacement(&authority, &defaulted, &one_sheet(&state))
             .unwrap();
         assert!(preview.component.params.contains(r#"corner="tt slow""#));
     }
