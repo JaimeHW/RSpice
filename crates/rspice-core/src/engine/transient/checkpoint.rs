@@ -669,40 +669,18 @@ fn hash_subcircuits(hasher: &mut blake3::Hasher, subcircuits: &[SubcircuitDef]) 
     }
 }
 
-fn resolved_dependency_path(
-    path: &str,
-    source_path: Option<&std::path::Path>,
-) -> std::path::PathBuf {
-    if path.contains("://") {
-        return std::path::PathBuf::from(path);
-    }
-    let candidate = std::path::Path::new(path);
-    if candidate.is_absolute() {
-        candidate.to_path_buf()
-    } else if let Some(parent) = source_path.and_then(std::path::Path::parent) {
-        parent.join(candidate)
-    } else {
-        candidate.to_path_buf()
-    }
-}
-
-fn hash_dependency(
-    hasher: &mut blake3::Hasher,
-    path: &str,
-    source_path: Option<&std::path::Path>,
-    xspice_virtual_aware: bool,
-) {
-    let resolved = resolved_dependency_path(path, source_path);
-    let resolved_text = resolved.to_string_lossy();
-    hash_field(hasher, "dependency_path", &resolved_text);
+/// File names here have already been resolved by the parser or builder.
+/// A relative deck directory must not be joined a second time.
+fn hash_dependency(hasher: &mut blake3::Hasher, path: &str, xspice_virtual_aware: bool) {
+    hash_field(hasher, "dependency_path", path);
     if xspice_virtual_aware
-        && let Some(contents) = crate::xspice::checkpoint_virtual_data_file_contents(&resolved_text)
+        && let Some(contents) = crate::xspice::checkpoint_virtual_data_file_contents(path)
     {
         hash_field(hasher, "dependency_kind", "virtual");
         hasher.update(&(contents.len() as u64).to_le_bytes());
         hasher.update(blake3::hash(contents.as_bytes()).as_bytes());
     } else {
-        match std::fs::File::open(&resolved) {
+        match std::fs::File::open(path) {
             Ok(mut file) => {
                 let mut content_hasher = blake3::Hasher::new();
                 let mut length = 0usize;
@@ -733,19 +711,15 @@ fn hash_dependency(
     }
 }
 
-fn hash_source_dependencies(
-    hasher: &mut blake3::Hasher,
-    source: &SourceSpec,
-    source_path: Option<&std::path::Path>,
-) {
+fn hash_source_dependencies(hasher: &mut blake3::Hasher, source: &SourceSpec) {
     match source {
         SourceSpec::Distortion { inner, .. } | SourceSpec::RfPort { inner, .. } => {
-            hash_source_dependencies(hasher, inner, source_path);
+            hash_source_dependencies(hasher, inner);
         }
         SourceSpec::DcTransient { transient, .. }
         | SourceSpec::AcTransient { transient, .. }
         | SourceSpec::DcAcTransient { transient, .. } => {
-            hash_source_dependencies(hasher, transient, source_path);
+            hash_source_dependencies(hasher, transient);
         }
         // A table kept in memory under the path is what the source reads.
         SourceSpec::PwlFile { path, .. } => match crate::device::pwl_file::registered_table(path) {
@@ -755,7 +729,7 @@ fn hash_source_dependencies(
                 hasher.update(&(table.bytes().len() as u64).to_le_bytes());
                 hasher.update(blake3::hash(table.bytes()).as_bytes());
             }
-            None => hash_dependency(hasher, path, source_path, false),
+            None => hash_dependency(hasher, path, false),
         },
         _ => {}
     }
@@ -771,7 +745,7 @@ fn hash_element_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
     for element in &netlist.elements {
         match &element.kind {
             ElementKind::VoltageSource(source) | ElementKind::CurrentSource(source) => {
-                hash_source_dependencies(hasher, source, netlist.source_path.as_deref());
+                hash_source_dependencies(hasher, source);
             }
             ElementKind::Xspice { .. } => {
                 if let Err(error) =
@@ -796,7 +770,7 @@ fn hash_element_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
         }
     }
     for path in tables {
-        hash_dependency(hasher, &path.to_string_lossy(), None, false);
+        hash_dependency(hasher, &path.to_string_lossy(), false);
     }
     let paths: std::collections::BTreeSet<_> = files.into_iter().map(|file| file.path).collect();
     for path in paths {
@@ -812,7 +786,7 @@ fn hash_element_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
                 Err(error) => hash_field(hasher, "model_input_error", error),
             }
         } else {
-            hash_dependency(hasher, &path, None, true);
+            hash_dependency(hasher, &path, true);
         }
     }
 }
@@ -823,13 +797,6 @@ fn model_string_is_dependency(name: &str) -> bool {
         || name.ends_with("file")
         || name.ends_with("_file")
         || name.ends_with("path")
-}
-
-fn model_string_is_pem_table_dependency(name: &str) -> bool {
-    matches!(
-        name.trim().to_ascii_lowercase().as_str(),
-        "fxpdata" | "fxmdata"
-    )
 }
 
 fn model_uses_xyce_pem_tables(netlist: &Netlist, model: &crate::netlist::ModelDef) -> bool {
@@ -859,7 +826,6 @@ fn xyce_pem_default_table_path(netlist: &Netlist, default: &str) -> std::path::P
 }
 
 fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
-    let source_path = netlist.source_path.as_deref();
     let mut isolated_netlist = netlist.clone();
     isolated_netlist.params = netlist.params.checkpoint_isolated_clone();
     if let Ok(flattened) = flatten_netlist_with_models(&isolated_netlist) {
@@ -870,14 +836,7 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
     for model in &isolated_netlist.models {
         for (name, path) in &model.string_params {
             if model_string_is_dependency(name) {
-                let dependency_source_path = if model_string_is_pem_table_dependency(name) {
-                    // PEM paths have already been normalized by the parser and
-                    // are consumed verbatim by the device builder.
-                    None
-                } else {
-                    source_path
-                };
-                hash_dependency(hasher, path, dependency_source_path, true);
+                hash_dependency(hasher, path, true);
             }
         }
 
@@ -900,7 +859,7 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
                     continue;
                 }
                 let path = xyce_pem_default_table_path(netlist, default);
-                hash_dependency(hasher, &path.to_string_lossy(), None, true);
+                hash_dependency(hasher, &path.to_string_lossy(), true);
             }
         }
     }
@@ -910,17 +869,12 @@ fn hash_external_dependencies(hasher: &mut blake3::Hasher, netlist: &Netlist) {
         .iter()
         .filter(|include| include.generated_source.is_none())
     {
-        hash_dependency(
-            hasher,
-            &include.file_path.to_string_lossy(),
-            source_path,
-            false,
-        );
+        hash_dependency(hasher, &include.file_path.to_string_lossy(), false);
     }
     // A `.VEC` file's inputs drive the trajectory: a resume against an edited
     // file is a different run. Its path is already the one the build reads.
     for reference in &netlist.vector_files {
-        hash_dependency(hasher, &reference.path, None, true);
+        hash_dependency(hasher, &reference.path, true);
     }
 }
 
@@ -13510,6 +13464,19 @@ mod tests {
             netlist_checkpoint_identity(&mutated),
             "public post-parse semantic mutations must alter checkpoint identity"
         );
+    }
+
+    #[test]
+    fn a_relative_deck_directory_is_not_reapplied_to_resolved_inputs() {
+        let mut deck = Netlist::parse_with_path(
+            "relative input\nV1 out 0 PWL FILE=\"samples.dat\"\nR1 out 0 1k\n.end\n",
+            std::path::Path::new("subdir/deck.cir"),
+        )
+        .unwrap();
+        let before = netlist_checkpoint_identity(&deck);
+        // The AST still names subdir/samples.dat, exactly as built.
+        deck.source_path = None;
+        assert_eq!(before, netlist_checkpoint_identity(&deck));
     }
 
     #[test]
