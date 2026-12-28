@@ -12,6 +12,97 @@ use rspice_ui_kit::raster::HeadlessContext as _;
 
 pub(super) const NS: f64 = 1.0e-9;
 
+#[test]
+fn declared_enums_show_exact_names_and_values_and_honor_reader_overrides() {
+    use rspice_results::events::WordCoding;
+    use rspice_results::events::packed_word::{PackedKind, PackedLabel, PackedWordLayout};
+    let (digital, mut buses) = fixture();
+    buses[0].coding = WordCoding::Unsigned;
+    let load = |name: &str| {
+        let mut bus = buses[0].clone();
+        bus.layout = Some(
+            PackedWordLayout {
+                kind: PackedKind::Enumeration(0),
+                fields: Vec::new(),
+                enumerations: vec![vec![
+                    PackedLabel {
+                        name: name.into(),
+                        bits: "0011".into(),
+                    },
+                    PackedLabel {
+                        name: "IDLE".into(),
+                        bits: "0000".into(),
+                    },
+                ]],
+            }
+            .into(),
+        );
+        EventLanes::from_evidence(&digital, &[], &[bus])
+    };
+    for name in ["SHIFT", "READY"] {
+        let lanes = load(name);
+        let lane = lanes.bus("b").unwrap();
+        let word = |t: f64, radix, names: &[BusValueName]| {
+            EventLane::Bus(lane, radix, names)
+                .readout_at(t * NS, 4)
+                .unwrap()
+                .text
+        };
+        assert_eq!(word(0.0, BusRadix::Hex, &[]), "IDLE (0x0)");
+        assert_eq!(word(49.0, BusRadix::Unsigned, &[]), "2");
+        assert_eq!(word(50.0, BusRadix::Unsigned, &[]), format!("{name} (3)"));
+        assert_eq!(word(51.0, BusRadix::Binary, &[]), format!("{name} (0011)"));
+        let custom = [BusValueName {
+            value: 3,
+            name: "MY_PHASE".into(),
+        }];
+        assert_eq!(word(55.0, BusRadix::Unsigned, &custom), "MY_PHASE");
+        assert_eq!(word(0.0, BusRadix::Unsigned, &custom), "IDLE (0)");
+        assert_eq!(lane.value_at(50.0 * NS), Some(3));
+    }
+}
+
+#[test]
+fn enum_lookup_preserves_x_and_z_and_never_labels_an_unobserved_bit() {
+    use rspice_results::events::packed_word::{PackedKind, PackedLabel, PackedWordLayout};
+    let mut digital = vec![trace("a", [(0.0, 1)]), trace("b", [(1.0, 2), (2.0, 12)])];
+    let mut bus = fixture().1.remove(0);
+    bus.msb = 1;
+    bus.members = vec!["a".into(), "b".into()];
+    let layout = |bits: &str| PackedWordLayout {
+        kind: PackedKind::Enumeration(0),
+        fields: Vec::new(),
+        enumerations: vec![vec![PackedLabel {
+            name: "ERROR".into(),
+            bits: bits.into(),
+        }]],
+    };
+    bus.layout = Some(layout("1x").into());
+    let lanes = EventLanes::from_evidence(&digital, &[], &[bus.clone()]);
+    let row = EventLane::Bus(lanes.bus("b").unwrap(), BusRadix::Unsigned, &[]);
+    assert_eq!(row.readout_at(0.0, 4).unwrap().text, "1x");
+    let error = row.readout_at(1.0, 4).unwrap();
+    assert_eq!(error.text, "ERROR (1x)");
+    assert!(error.fallback.is_some());
+    assert_eq!(row.readout_at(2.0, 4).unwrap().text, "1z");
+
+    let wide = "1".repeat(65);
+    bus.msb = 64;
+    bus.layout = Some(layout(&wide).into());
+    bus.members = (0..65).map(|i| format!("d{i}")).collect();
+    digital = bus
+        .members
+        .iter()
+        .map(|bit| trace(bit, [(0.0, 1)]))
+        .collect();
+    let lanes = EventLanes::from_evidence(&digital, &[], &[bus]);
+    let row = EventLane::Bus(lanes.bus("b").unwrap(), BusRadix::Binary, &[]);
+    assert_eq!(
+        row.readout_at(0.0, 4).unwrap().text,
+        format!("ERROR ({wide})")
+    );
+}
+
 fn trace(name: &str, points: impl IntoIterator<Item = (f64, u8)>) -> DigitalEventTraceEvidence {
     DigitalEventTraceEvidence {
         node_name: name.to_owned(),

@@ -240,17 +240,13 @@ pub fn paint_bus_lane(
                 painter.add(Shape::convex_polygon(outline, fill, stroke));
                 let width = x1 - x0 - 2.0 * (BUS_SLANT + LABEL_CLEARANCE);
                 if x1 - x0 >= MIN_LABELLED_SEGMENT
-                    && let Some(word) = lane.spell_named(index, radix, names)
+                    && let Some(word) = lane.displayed_word(index, radix, names)
                 {
-                    let galley = painter.layout_no_wrap(
-                        word.text().to_owned(),
-                        style.font.clone(),
-                        style.text,
-                    );
+                    let galley = painter.layout_no_wrap(word.text, style.font.clone(), style.text);
                     let galley = if galley.size().x <= width {
                         Some(galley)
                     } else {
-                        elided_word(painter, word.text(), galley.size().x, width, style)
+                        elided_word(painter, galley.text(), galley.size().x, width, style)
                     };
                     if let Some(galley) = galley {
                         let centre = pos2((x0 + x1) * 0.5, levels.mid());

@@ -83,7 +83,7 @@ impl From<DigitalBusSourceEvidence> for rspice_core::engine::DigitalBusSource {
     }
 }
 
-pub use rspice_core::engine::WordCoding;
+pub use rspice_core::engine::{WordCoding, packed_word};
 
 /// One digital bus declared over retained event traces.
 ///

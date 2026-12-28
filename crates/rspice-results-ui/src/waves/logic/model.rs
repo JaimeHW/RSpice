@@ -11,6 +11,7 @@
 use rspice_results::engine_evidence::{
     BusMemberHistory, VcdBit, bus_events, event_code_to_vcd_bit,
 };
+use rspice_results::events::packed_word::{PackedKind, PackedWordLayout};
 use rspice_results::events::projection::{
     BusRadix, BusWord, bus_word, bus_word_named, word_unsigned,
 };
@@ -236,6 +237,56 @@ pub struct BusLane {
     /// The radix a reader starts in, where the declarer said how the words
     /// read as numbers.
     stated_radix: Option<BusRadix>,
+    /// Index the declaration once, never the samples or the pixels.
+    symbols: Option<Arc<EnumSymbols>>,
+}
+
+/// Sort indices rather than copying names or storing a label at every
+/// transition. The same lookup handles wide words and exact X/Z encodings.
+#[derive(Debug, PartialEq)]
+struct EnumSymbols {
+    layout: Arc<PackedWordLayout>,
+    table: usize,
+    order: Vec<usize>,
+    longest: usize,
+}
+
+impl EnumSymbols {
+    fn new(layout: &Arc<PackedWordLayout>) -> Option<Arc<Self>> {
+        let PackedKind::Enumeration(table) = layout.kind else {
+            return None;
+        };
+        let table = table as usize;
+        let labels = layout.enumerations.get(table)?;
+        let longest = labels
+            .iter()
+            .map(|label| label.name.chars().count())
+            .max()?;
+        let mut order: Vec<_> = (0..labels.len()).collect();
+        order.sort_unstable_by(|&a, &b| labels[a].bits.cmp(&labels[b].bits));
+        Some(Arc::new(Self {
+            layout: Arc::clone(layout),
+            table,
+            order,
+            longest,
+        }))
+    }
+
+    fn name(&self, codes: &[Option<u8>]) -> Option<&str> {
+        let labels = &self.layout.enumerations[self.table];
+        let at = self
+            .order
+            .binary_search_by(|&i| {
+                // A not-yet-observed bit has no declared value, even for an
+                // explicit X enumerator.
+                labels[i].bits.bytes().cmp(codes.iter().map(|code| {
+                    code.and_then(|value| event_code_to_vcd_bit(Some(value)))
+                        .map_or(b'?', |bit| bit.as_char() as u8)
+                }))
+            })
+            .ok()?;
+        Some(&labels[self.order[at]].name)
+    }
 }
 
 /// Whether a word has a bit that is not 0 or 1.
@@ -298,6 +349,7 @@ impl BusLane {
             refusal,
             unresolved,
             stated_radix: None,
+            symbols: None,
         }
     }
 
@@ -316,6 +368,10 @@ impl BusLane {
     /// The radix a reader starts in, where the declarer said.
     pub const fn stated_radix(&self) -> Option<BusRadix> {
         self.stated_radix
+    }
+
+    pub(crate) fn enum_name_chars(&self) -> usize {
+        self.symbols.as_ref().map_or(0, |symbols| symbols.longest)
     }
 
     /// A user bus over logic lanes, the first lane its MSB.
@@ -393,6 +449,43 @@ impl BusLane {
         names: &[BusValueName],
     ) -> Option<BusWord> {
         held_index(&self.times, t).and_then(|index| self.spell_named(index, radix, names))
+    }
+
+    /// The same label in a segment, a cursor readout and the accessible
+    /// description. An explicit reader assignment wins over the declaration.
+    pub(super) fn displayed_word(
+        &self,
+        index: usize,
+        radix: BusRadix,
+        names: &[BusValueName],
+    ) -> Option<super::LaneReadout> {
+        let codes = self.word(index)?;
+        let word = bus_word_named(codes, radix, names);
+        let label = self.symbols.as_ref().and_then(|symbols| {
+            if !names.is_empty()
+                && let Some(value) = word_unsigned(codes)
+                && rspice_results::visualization_document::bus_value_name(names, value).is_some()
+            {
+                return None;
+            }
+            symbols.name(codes)
+        });
+        Some(super::LaneReadout {
+            text: match label {
+                Some(name) => format!("{name} ({})", word.text()),
+                None => word.text().to_owned(),
+            },
+            fallback: word.fallback(),
+        })
+    }
+
+    pub(super) fn displayed_at(
+        &self,
+        t: f64,
+        radix: BusRadix,
+        names: &[BusValueName],
+    ) -> Option<super::LaneReadout> {
+        held_index(&self.times, t).and_then(|index| self.displayed_word(index, radix, names))
     }
 
     /// The unsigned value of the word held at `t`, when its bits are all 0
@@ -555,7 +648,7 @@ impl EventLanes {
         let stored = digital.iter().any(|trace| trace.points.is_stored())
             || real.iter().any(|trace| trace.points.is_stored());
         if !stored {
-            return Self::read(digital, real, buses);
+            return Self::read(digital, real, buses, None);
         }
         let mut lanes = Self::read(
             &digital
@@ -573,6 +666,7 @@ impl EventLanes {
                 })
                 .collect::<Vec<_>>(),
             buses,
+            None,
         );
         lanes.stored = Some(StoredHistories {
             digital: digital.to_vec(),
@@ -638,7 +732,7 @@ impl EventLanes {
                     .into(),
             })
             .collect();
-        let mut lanes = Self::read(&digital, &real, &stored.buses);
+        let mut lanes = Self::read(&digital, &real, &stored.buses, Some(&self.buses));
         // A lane a reader added (a `digital()` expression's) follows the stored ones.
         lanes
             .logic
@@ -663,6 +757,7 @@ impl EventLanes {
         digital: &[DigitalEventTraceEvidence],
         real: &[RealEventTraceEvidence],
         buses: &[DigitalBusEvidence],
+        declared: Option<&[BusLane]>,
     ) -> Self {
         let points = |trace: &DigitalEventTraceEvidence| {
             trace
@@ -673,7 +768,8 @@ impl EventLanes {
         };
         let buses = buses
             .iter()
-            .map(|bus| {
+            .enumerate()
+            .map(|(index, bus)| {
                 let histories: Vec<_> = bus
                     .members
                     .iter()
@@ -685,13 +781,18 @@ impl EventLanes {
                             .unwrap_or_default()
                     })
                     .collect();
-                BusLane::assemble(
+                let mut lane = BusLane::assemble(
                     format!("{}[{}:{}]", bus.name, bus.msb, bus.lsb),
                     bus.members.clone(),
                     BusOrigin::Declared,
                     &histories,
                 )
-                .with_coding(bus.coding)
+                .with_coding(bus.coding);
+                lane.symbols = match declared {
+                    Some(lanes) => lanes.get(index).and_then(|lane| lane.symbols.clone()),
+                    None => bus.layout.as_ref().and_then(EnumSymbols::new),
+                };
+                lane
             })
             .collect();
         Self {

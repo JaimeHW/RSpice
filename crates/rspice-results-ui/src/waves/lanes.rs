@@ -111,6 +111,7 @@ pub enum LaneSpec {
         view: BusView,
         /// The names the reader gave its words, ascending by value.
         names: Vec<BusValueName>,
+        enum_name_chars: usize,
         color: egui::Color32,
     },
 }
@@ -162,6 +163,7 @@ pub fn value_column_chars(specs: &[LaneSpec]) -> usize {
                 members,
                 view,
                 names,
+                enum_name_chars,
                 ..
             } => {
                 let width = members.len();
@@ -181,7 +183,12 @@ pub fn value_column_chars(specs: &[LaneSpec]) -> usize {
                     BusRadix::Unsigned => decimal(width as u32),
                     BusRadix::Signed => 1 + decimal(width.saturating_sub(1) as u32),
                 };
-                word.max(width).max(named)
+                let extra = if *enum_name_chars == 0 {
+                    0
+                } else {
+                    enum_name_chars + 3
+                };
+                word.max(width).saturating_add(extra).max(named)
             }
         })
         .max()
@@ -218,7 +225,7 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
     let push_bus = |buses: &mut Vec<LaneSpec>,
                     label: &str,
                     origin,
-                    stated: Option<BusRadix>,
+                    declared: Option<&BusLane>,
                     members: Vec<LaneMember>| {
         let Some(color) = color_of(&members) else {
             return;
@@ -229,7 +236,9 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
         // A bus the reader has not set reads in the radix its declarer
         // stated, if any.
         let unset = BusView {
-            radix: stated.unwrap_or(BusRadix::Hex),
+            radix: declared
+                .and_then(BusLane::stated_radix)
+                .unwrap_or(BusRadix::Hex),
             ..BusView::default()
         };
         buses.push(LaneSpec::Bus {
@@ -240,6 +249,7 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
                 .and_then(|layout| layout.buses.get(label).copied())
                 .unwrap_or(unset),
             names: layout.map_or_else(Vec::new, |layout| layout.value_names(label).to_vec()),
+            enum_name_chars: declared.map_or(0, BusLane::enum_name_chars),
             members,
         });
     };
@@ -271,7 +281,7 @@ pub fn lane_specs(model: &StripModel, layout: Option<&EventLaneLayout>) -> Vec<L
                 &mut buses,
                 bus.name(),
                 BusOrigin::Declared,
-                bus.stated_radix(),
+                Some(bus),
                 members,
             );
         }
@@ -420,6 +430,7 @@ pub fn lane_rows<'a>(
                 view,
                 names,
                 color,
+                ..
             } => {
                 let lane = match origin {
                     BusOrigin::Declared => lanes.bus(label)?,

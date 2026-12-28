@@ -528,6 +528,23 @@ pub fn show_lanes(ui: &mut Ui, input: &LaneStackInput<'_>) -> LaneStackResponse 
         }
     }
 
+    if input.cursor.is_some() {
+        ui.ctx().accesskit_node_builder(response.id, |node| {
+            let mut values = Vec::new();
+            for row in input.rows {
+                if let LaneRow::Bus { lane, .. } = row
+                    && lane.enum_name_chars() != 0
+                    && let Some(value) = readout(row.event_lane())
+                {
+                    values.push(format!("{} {}", (input.display_name)(lane.name()), value));
+                }
+            }
+            if !values.is_empty() {
+                node.set_description(values.join(", "));
+            }
+        });
+    }
+
     output.resize_name = name_column_grip(
         ui,
         rect,

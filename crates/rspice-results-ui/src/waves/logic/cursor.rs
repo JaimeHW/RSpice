@@ -50,13 +50,7 @@ impl EventLane<'_> {
                 text: level.symbol().to_owned(),
                 fallback: None,
             }),
-            Self::Bus(lane, radix, names) => {
-                lane.spell_at_named(t, *radix, names)
-                    .map(|word| LaneReadout {
-                        text: word.text().to_owned(),
-                        fallback: word.fallback(),
-                    })
-            }
+            Self::Bus(lane, radix, names) => lane.displayed_at(t, *radix, names),
             Self::Real(lane) => lane.value_at(t).map(|value| LaneReadout {
                 text: rspice_ui_kit::plot::fmt_column_reading(value, "", significant_digits),
                 fallback: None,
