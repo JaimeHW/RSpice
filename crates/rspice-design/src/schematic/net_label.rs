@@ -2,6 +2,8 @@
 //!
 //! Types for naming nets and handling wire junctions.
 
+use rspice_core_base::naming::is_node_name_character;
+use rspice_core_netlist::netlist::{SourceKind, comment_start};
 use rspice_design_model::Point;
 use rspice_design_model::design_management::CrossSheetPortDirection;
 use serde::{Deserialize, Serialize};
@@ -446,6 +448,19 @@ impl NetLabel {
         {
             return Err("name contains a character outside the strict project syntax");
         }
+        // What a card cannot hold as one node ends the name or the card where
+        // it stands, and the deck then fails without naming the label.
+        if !name.chars().all(is_node_name_character) {
+            return Err(
+                "the netlist cannot hold a comma, a semicolon, an equals sign, a quote, a round \
+                 bracket or a brace in a name",
+            );
+        }
+        if name.starts_with(['$', '/'])
+            && comment_start(name, SourceKind::Included).is_some_and(|start| start == 0)
+        {
+            return Err("a name that starts with $ or // starts a comment in the netlist");
+        }
         let opens = name
             .chars()
             .filter(|character| matches!(character, '[' | '<'))
@@ -492,6 +507,35 @@ mod tests {
         assert!(
             NetLabel::validate_name("two nodes", NetNamingPolicy::SpiceCompatibleRelaxed).is_err()
         );
+    }
+
+    /// A label is refused where a deck would end the name or the card on it,
+    /// and only there.
+    #[test]
+    fn a_name_the_netlist_cannot_hold_is_refused() {
+        for policy in [
+            NetNamingPolicy::StrictCaseSensitive,
+            NetNamingPolicy::SpiceCompatibleRelaxed,
+        ] {
+            for refused in [
+                "$N1", "//x", "a,b", "a;b", "a=b", "(a)", "{a}", "'a'", "\"a\"",
+            ] {
+                assert!(
+                    NetLabel::validate_name(refused, policy).is_err(),
+                    "{refused} under {policy:?}"
+                );
+            }
+            for held in ["3V3", "5V!", "$G_DPWR", "/clk", "N$1", "D[3]", "a//b"] {
+                assert_eq!(NetLabel::validate_name(held, policy), Ok(()), "{held}");
+            }
+        }
+        for held in ["IN+", "+V", "-V", "TC-HEATSINK", "~reset", "µC"] {
+            assert_eq!(
+                NetLabel::validate_name(held, NetNamingPolicy::SpiceCompatibleRelaxed),
+                Ok(()),
+                "{held}"
+            );
+        }
     }
 
     #[test]
