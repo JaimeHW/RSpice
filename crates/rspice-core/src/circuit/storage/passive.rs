@@ -2114,6 +2114,27 @@ impl Capacitors {
         currents: &mut [Complex64],
         omega: Value,
     ) {
+        let voltage = |node: usize| {
+            node.checked_sub(1)
+                .and_then(|slot| solution.get(slot))
+                .copied()
+                .unwrap_or_default()
+        };
+        self.project_complex_ic_branch_currents_with_voltage(
+            solution,
+            currents,
+            omega,
+            |[p, n]| voltage(p) - voltage(n),
+        );
+    }
+
+    pub(crate) fn project_complex_ic_branch_currents_with_voltage(
+        &self,
+        solution: &[Complex64],
+        currents: &mut [Complex64],
+        omega: Value,
+        drop: impl Fn([usize; 2]) -> Complex64 + Copy,
+    ) {
         for (index, branch_ordinal) in self.ic_branch_indices.iter().copied().enumerate() {
             let Some(branch_ordinal) = branch_ordinal else {
                 continue;
@@ -2122,7 +2143,7 @@ impl Capacitors {
                 .checked_sub(1)
                 .and_then(|slot| currents.get_mut(slot))
             {
-                *current = self.ac_lead_current(index, solution, omega);
+                *current = self.ac_lead_current(index, solution, omega, drop);
             }
         }
     }
@@ -2142,34 +2163,31 @@ impl Capacitors {
         index: usize,
         solution: &[Complex64],
         omega: Value,
+        drop: impl Fn([usize; 2]) -> Complex64,
     ) -> Complex64 {
         if let Some((row, _)) = self.ac_current_row(index) {
             return solution[row];
         }
+        let stamp = self.stamps[index];
+        let terminals = [stamp.pp.row, stamp.nn.row];
         let incremental_charge = if self.value_expression(index).is_some() {
-            self.small_signal_charge_partials[index]
-                .iter()
-                .map(|(column, derivative)| {
-                    solution.get(*column).copied().unwrap_or_default() * *derivative
-                })
-                .sum()
+            // The terminal pair contributes C times its voltage drop.
+            // External control derivatives remain independent terms.
+            let mut partials = self.small_signal_charge_partials[index].as_slice();
+            let mut charge = Complex64::default();
+            if let [(p, c), (n, minus_c), other @ ..] = partials
+                && terminals.map(|i| i.checked_sub(1)) == [Some(*p), Some(*n)]
+                && *c == -*minus_c
+            {
+                charge = *c * drop(terminals);
+                partials = other;
+            }
+            for &(column, derivative) in partials {
+                charge += solution.get(column).copied().unwrap_or_default() * derivative;
+            }
+            charge
         } else {
-            let stamp = self.stamps[index];
-            let v_pos = stamp
-                .pp
-                .row
-                .checked_sub(1)
-                .and_then(|slot| solution.get(slot))
-                .copied()
-                .unwrap_or_default();
-            let v_neg = stamp
-                .nn
-                .row
-                .checked_sub(1)
-                .and_then(|slot| solution.get(slot))
-                .copied()
-                .unwrap_or_default();
-            self.effective_capacitances[index] * (v_pos - v_neg)
+            self.effective_capacitances[index] * drop(terminals)
         };
         Complex64::new(0.0, omega) * incremental_charge
     }

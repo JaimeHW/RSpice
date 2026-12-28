@@ -217,33 +217,32 @@ impl CircuitData {
         solution: &[Complex64],
         omega: Value,
     ) -> Vec<Complex64> {
-        let mut currents =
-            solution[self.num_nodes()..self.num_nodes() + self.num_branches()].to_vec();
-        self.capacitors
-            .project_complex_ic_branch_currents(solution, &mut currents, omega);
-        self.project_ac_passive_currents(solution, &mut currents, omega);
-        currents
-    }
-
-    fn project_ac_passive_currents(
-        &self,
-        solution: &[Complex64],
-        currents: &mut Vec<Complex64>,
-        omega: Value,
-    ) {
-        let Some(leads) = &self.passive_leads else {
-            return;
-        };
         let voltage = |node: usize| {
             node.checked_sub(1)
                 .map_or_else(Complex64::default, |i| solution[i])
         };
-        let cap = |i| self.capacitors.ac_lead_current(i, solution, omega);
+        self.ac_branch_currents_with_voltage(solution, omega, |[p, n]| voltage(p) - voltage(n))
+    }
+
+    pub(crate) fn ac_branch_currents_with_voltage(
+        &self,
+        solution: &[Complex64],
+        omega: Value,
+        drop: impl Fn([usize; 2]) -> Complex64 + Copy,
+    ) -> Vec<Complex64> {
+        let mut currents =
+            solution[self.num_nodes()..self.num_nodes() + self.num_branches()].to_vec();
+        self.capacitors
+            .project_complex_ic_branch_currents_with_voltage(solution, &mut currents, omega, drop);
+        let Some(leads) = &self.passive_leads else {
+            return currents;
+        };
+        let cap = |i| self.capacitors.ac_lead_current(i, solution, omega, drop);
         let terminal = |lead: Lead, mut current: Complex64| {
             if let Some(i) = lead.resistance {
                 let stamp = self.resistors.stamps[i];
-                current += self.resistors.small_signal_conductance(i)
-                    * (voltage(stamp.pp.row) - voltage(stamp.nn.row));
+                current +=
+                    self.resistors.small_signal_conductance(i) * drop([stamp.pp.row, stamp.nn.row]);
             }
             if let Some(i) = lead.resistor_branch {
                 current += solution[self.num_nodes() + i];
@@ -262,6 +261,7 @@ impl CircuitData {
                 .iter()
                 .map(|(&i, &lead)| terminal(lead, cap(i))),
         );
+        currents
     }
 
     fn real_lead(

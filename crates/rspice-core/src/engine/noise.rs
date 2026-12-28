@@ -4086,6 +4086,17 @@ impl Engine {
                         .projection
                         .read(ac_matrix, circuit, output, ac_solution, excitation)
                 });
+            let currents = if totals_only {
+                Vec::new()
+            } else {
+                super::transfer::ac_branch_currents(
+                    circuit,
+                    ac_matrix,
+                    ac_solution,
+                    excitation,
+                    point.omega,
+                )
+            };
 
             let mut total_noise_v2_hz = 0.0;
             let mut total_noise_compensation = 0.0;
@@ -4405,13 +4416,10 @@ impl Engine {
                 total_noise_v2_hz
             };
 
-            let (voltages, currents) = if totals_only {
-                (Vec::new(), Vec::new())
+            let voltages = if totals_only {
+                Vec::new()
             } else {
-                (
-                    ac_solution[..num_nodes].to_vec(),
-                    circuit.ac_branch_currents(ac_solution, point.omega),
-                )
+                ac_solution[..num_nodes].to_vec()
             };
 
             Ok(NoiseResult {

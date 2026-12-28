@@ -3605,7 +3605,10 @@ impl Engine {
                 )?
             };
 
-            let mut currents = circuit.ac_branch_currents(&solution, omega);
+            let point_rhs = stimulus.as_deref().unwrap_or(excitation.rhs());
+            let mut currents = super::transfer::ac_branch_currents(
+                circuit, ac_matrix, &solution, point_rhs, omega,
+            );
             for &index in &instance_currents {
                 currents.push(solution.get(index).copied().ok_or_else(|| {
                     SimulationError::Circuit(
@@ -3631,7 +3634,7 @@ impl Engine {
                 circuit,
                 matrix: ac_matrix,
                 solution: &solution,
-                rhs: stimulus.as_deref().unwrap_or(excitation.rhs()),
+                rhs: point_rhs,
                 kept: kept.as_ref(),
             })
         };

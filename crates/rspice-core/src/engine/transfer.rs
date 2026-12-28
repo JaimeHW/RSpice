@@ -148,7 +148,7 @@ impl Engine {
             let (names, drive) = if output_is_current || voltage_input.is_some() {
                 (
                     circuit.ac_branch_names(),
-                    circuit.ac_branch_currents(&solution, 0.),
+                    ac_branch_currents(circuit, &workspace, &solution, excitation.rhs(), 0.),
                 )
             } else {
                 (Vec::new(), Vec::new())
@@ -190,31 +190,33 @@ impl Engine {
                     .read(&workspace, circuit, nodes, &solution, excitation.rhs())
                     .re
             };
-            let output_impedance =
-                if output_is_current && output_node.eq_ignore_ascii_case(input_source) {
-                    // ngspice reuses Zin when the input and current probe are the
-                    // same source, before applying its general branch sentinel.
-                    input_impedance
+            let output_impedance = if output_is_current
+                && output_node.eq_ignore_ascii_case(input_source)
+            {
+                // ngspice reuses Zin when the input and current probe are the
+                // same source, before applying its general branch sentinel.
+                input_impedance
+            } else {
+                let solution = if circuit.matrix_size() == 0 {
+                    Vec::new()
                 } else {
-                    let solution = if circuit.matrix_size() == 0 {
-                        Vec::new()
-                    } else {
-                        linearization.solve(&mut workspace, &output_probe, abort)?
-                    };
-                    if let Some(nodes) = output_nodes {
-                        projection
-                            .read(&workspace, circuit, nodes, &solution, output_probe.rhs())
-                            .re
-                    } else {
-                        let output = circuit.ac_branch_currents(&solution, 0.);
-                        let current = branch_current(&output, output_node).ok_or_else(|| {
-                            SimulationError::Netlist(format!(
-                                ".TF output `{output_node}` has no branch current"
-                            ))
-                        })?;
-                        1.0 / (current + direct).max(1.0 / NGSPICE_INFINITE_IMPEDANCE)
-                    }
+                    linearization.solve(&mut workspace, &output_probe, abort)?
                 };
+                if let Some(nodes) = output_nodes {
+                    projection
+                        .read(&workspace, circuit, nodes, &solution, output_probe.rhs())
+                        .re
+                } else {
+                    let output =
+                        ac_branch_currents(circuit, &workspace, &solution, output_probe.rhs(), 0.);
+                    let current = branch_current(&output, output_node).ok_or_else(|| {
+                        SimulationError::Netlist(format!(
+                            ".TF output `{output_node}` has no branch current"
+                        ))
+                    })?;
+                    1.0 / (current + direct).max(1.0 / NGSPICE_INFINITE_IMPEDANCE)
+                }
+            };
             Ok((gain, input_impedance, output_impedance))
         };
         let (gain, input_impedance, output_impedance) = Self::solve_accepted_frequency_point(
@@ -362,6 +364,40 @@ pub(super) struct DirectTransfer {
 pub(super) fn cancellation(a: Complex64, b: Complex64) -> bool {
     let size = |x: Complex64| x.re.abs().max(x.im.abs());
     size(a - b) < 1e-7 * size(a).max(size(b))
+}
+
+fn terminal_voltages(solution: &[Complex64], nodes: [usize; 2]) -> [Complex64; 2] {
+    nodes.map(|i| {
+        i.checked_sub(1)
+            .map_or(Complex64::default(), |row| solution[row])
+    })
+}
+
+/// Project the public AC currents while the original drive is available.
+/// Adjacent plate and shunt terms can share a recovered voltage. Never
+/// search the circuit for a path per lead or carry a drop between solves.
+pub(super) fn ac_branch_currents(
+    circuit: &CircuitData,
+    matrix: &ComplexMatrix,
+    solution: &[Complex64],
+    rhs: &[Complex64],
+    omega: Value,
+) -> Vec<Complex64> {
+    let previous = std::cell::Cell::new(None);
+    circuit.ac_branch_currents_with_voltage(solution, omega, |nodes| {
+        let [a, b] = terminal_voltages(solution, nodes);
+        if nodes[0] != 0 && nodes[1] != 0 && nodes[0] != nodes[1] && cancellation(a, b) {
+            if let Some((pair, drop)) = previous.get()
+                && nodes == pair
+            {
+                return drop;
+            }
+            let drop = branch_voltage_drop(matrix, circuit, nodes, solution, rhs).unwrap_or(a - b);
+            previous.set(Some((nodes, drop)));
+            return drop;
+        }
+        a - b
+    })
 }
 
 impl DirectTransfer {
@@ -520,10 +556,7 @@ impl OutputProjection {
         solution: &[Complex64],
         rhs: &[Complex64],
     ) -> Complex64 {
-        let [a, b] = output.map(|i| {
-            i.checked_sub(1)
-                .map_or(Complex64::default(), |row| solution[row])
-        });
+        let [a, b] = terminal_voltages(solution, output);
         if output[0] != output[1] && cancellation(a, b) {
             if self.path.as_ref().is_none_or(Vec::is_empty)
                 && let Some(drop) = branch_voltage_drop(matrix, circuit, output, solution, rhs)
@@ -648,8 +681,12 @@ fn branch_voltage_drop(
         if value.im == 0.
             && value.re.abs() == 1.
             && (nodes..nodes + circuit.num_branches()).contains(&row)
-            && let Some(drop) =
-                equation_drop([p, n], solution, matrix.row_entries(row).ok()?, rhs[row])
+            && let Some(drop) = equation_drop(
+                [p, n],
+                solution,
+                matrix.row_entries(row).ok()?,
+                *rhs.get(row)?,
+            )
         {
             return Some(drop);
         }

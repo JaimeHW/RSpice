@@ -114,6 +114,94 @@ fn assert_relative(actual: f64, expected: f64, relative_tolerance: f64, quantity
 }
 
 #[test]
+fn projected_capacitor_currents_use_the_actual_ac_drive() {
+    use rspice_core::analysis::AcSensitivityOutput;
+
+    // V1 fixes one volt across the plates, below one ULP of V2.
+    let deck = Netlist::parse(
+        "Plate and shunt\nV1 c d 0 AC 1\nV2 d 0 0 AC 1e18\nC4 c d 1p Rpar=1e9\n.end\n",
+    )
+    .unwrap();
+    let engine = physical_engine();
+    let frequencies = [1., 1e3];
+    let ac = engine.run_ac(&deck, &frequencies).unwrap();
+    let noise = engine
+        .run_noise_ports_with_abort(
+            &deck,
+            node_id(&engine, &deck, "c"),
+            None,
+            &frequencies,
+            TEMPERATURE_K,
+            &NoAbort,
+        )
+        .unwrap();
+    let sensitivity = engine
+        .run_sensitivity_ac_complete(
+            &deck,
+            AcSensitivityOutput::BranchCurrent("C4".into()),
+            &frequencies,
+            &["V1_AC_MAG".into()],
+        )
+        .unwrap();
+    let index = |names: &[String]| {
+        names
+            .iter()
+            .position(|name| name.eq_ignore_ascii_case("c4"))
+            .unwrap()
+    };
+    for (i, f) in frequencies.into_iter().enumerate() {
+        for current in [
+            ac[i].currents[index(&ac[i].branch_names)],
+            noise[i].currents[index(&noise[i].branch_names)],
+            sensitivity.output_values[i],
+            sensitivity.get("V1_AC_MAG").unwrap().absolute[i],
+        ] {
+            assert_relative(current.re, 1e-9, 1e-8, "shunt");
+            assert_relative(
+                current.im,
+                std::f64::consts::TAU * f * 1e-12,
+                1e-8,
+                "plates",
+            );
+        }
+    }
+}
+
+#[test]
+fn controlled_plate_and_shunt_currents_keep_the_terminal_orientation() {
+    let engine = physical_engine();
+    for (control, gain) in [
+        ("B1 d c V={1e-18*V(x)*V(x)}", -2e-18),
+        ("E1 c d x 0 0.5", 0.5),
+        // No shared equation. Use the representable node difference.
+        ("E1 c 0 x 0 1.000000001", 1.000000001_f64 - 1.),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "Controlled capacitor\nV1 x 0 1 AC 1\nE2 d 0 x 0 1\n{control}\n\
+             C4 c d {{1p*(1+V(x))}} Rpar=1e9\n.end\n"
+        ))
+        .unwrap();
+        let ac = &engine.run_ac(&deck, &[1.]).unwrap()[0];
+        let index = ac
+            .branch_names
+            .iter()
+            .position(|n| n.eq_ignore_ascii_case("C4"))
+            .unwrap();
+        let tf = engine
+            .run_transfer_function_with_abort(&deck, "C4", None, true, "V1", &NoAbort)
+            .unwrap();
+        assert_relative(tf.gain, gain * 1e-9, 1e-9, "DC shunt");
+        assert_relative(ac.currents[index].re, gain * 1e-9, 1e-9, "AC shunt");
+        assert_relative(
+            ac.currents[index].im,
+            gain * std::f64::consts::TAU * 2e-12,
+            1e-9,
+            "AC plates",
+        );
+    }
+}
+
+#[test]
 fn ac_parameter_sensitivity_with_transient_sources_matches_rc_reference() {
     // H = 1/(1+j*w*R*C). A transient waveform must not force this linear
     // derivative onto a finite-difference path that loses its low-frequency
