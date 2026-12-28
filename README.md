@@ -532,9 +532,13 @@ workbench checks in Nightly. Android and iOS ARM64 checks compile the portable
 solver and generated models. Device interaction and mobile browser support
 remain unqualified.
 
+The Linux downloads need glibc 2.28 or newer. RHEL, Rocky and Alma 8,
+Debian 10, Ubuntu 20.04 and later releases have it.
+
 On Linux, the desktop app needs a graphics driver and keyboard support for
-the active display server. On Debian and Ubuntu, install `libxkbcommon-x11-0`
-for X11 sessions, including Xvfb.
+the active display server. For X11 sessions, including Xvfb, install
+`libxkbcommon-x11-0` on Debian and Ubuntu, or `libxkbcommon-x11` on RHEL,
+Rocky and Alma.
 
 ## License
 

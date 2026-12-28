@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import struct
 import subprocess
 import tarfile
@@ -21,6 +22,8 @@ from verify_native import verify_identity
 
 
 PRODUCTS = {"rspice-cli": "cli", "rspice-app": "ui"}
+# The glibc of RHEL, Rocky and Alma 8, which the README states.
+NEWEST_GLIBC = (2, 28)
 # A fresh Windows has none of the libraries that Visual C++ redistributes.
 VISUAL_CPP = ("vcruntime", "msvcp", "msvcr", "concrt", "vcomp")
 # Windows opens a console beside a program of subsystem 3 that has none, and not beside one of 2.
@@ -153,6 +156,42 @@ def windows_program(data: bytes) -> tuple[int, set[str]]:
     return struct.unpack_from("<H", data, optional + 68)[0], libraries
 
 
+def glibc_versions(data: bytes) -> set[str]:
+    """The glibc symbol versions a 64-bit Linux program or library asks for."""
+    if data[4:6] != b"\x02\x01":
+        raise PackageError("not a 64-bit little-endian Linux program")
+    (table,) = struct.unpack_from("<Q", data, 0x28)
+    stride, count = struct.unpack_from("<HH", data, 0x3A)
+    sections = [struct.unpack_from("<4xI16xQ8xII", data, table + stride * index)
+                for index in range(count)]
+    versions = set()
+    for kind, offset, link, libraries in sections:
+        if kind != 0x6FFFFFFE:  # SHT_GNU_verneed, the versions needed of each library
+            continue
+        names = sections[link][1]
+        for _ in range(libraries):
+            needed, first, following = struct.unpack_from("<2xH4xII", data, offset)
+            entry = offset + first
+            for _ in range(needed):
+                name, step = struct.unpack_from("<8xII", data, entry)
+                start = names + name
+                versions.add(data[start:data.index(b"\0", start)].decode("ascii"))
+                entry += step
+            offset += following
+    return {version for version in versions if version.startswith("GLIBC_")}
+
+
+def check_glibc(name: str, versions: set[str]) -> None:
+    # A name without a number, like GLIBC_ABI_DT_RELR, stands for a newer glibc still.
+    numbers = {version: tuple(map(int, version[6:].split("."))) for version in versions
+               if re.fullmatch(r"GLIBC_\d+(\.\d+)+", version)}
+    newer = sorted(version for version in versions if numbers.get(version, (99,)) > NEWEST_GLIBC)
+    if newer or not versions:
+        raise PackageError(f"{name} does not start on glibc {'.'.join(map(str, NEWEST_GLIBC))}: "
+                           f"it asks for {', '.join(newer) or 'no version'}")
+    print(f"{name}: needs {max(numbers, key=numbers.get)}")
+
+
 def check_programs(root: Path) -> None:
     """Refuse a program that a computer it is offered for could not start."""
     for path in sorted(path for path in root.rglob("*") if path.is_file()):
@@ -165,6 +204,8 @@ def check_programs(root: Path) -> None:
             if subsystem != SUBSYSTEMS.get(path.name, subsystem):
                 raise PackageError(f"{path.name} has the wrong Windows subsystem: {subsystem}")
             print(f"{path.name}: subsystem {subsystem}, loads {', '.join(sorted(libraries))}")
+        elif data.startswith(b"\x7fELF"):
+            check_glibc(path.name, glibc_versions(data))
 
 
 def smoke(root: Path, target: str, commit: str) -> dict:

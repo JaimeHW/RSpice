@@ -15,6 +15,9 @@ env:
   CARGO_INCREMENTAL: "0"
   CARGO_DENY_VERSION: "0.19.9"
   CARGO_CYCLONEDX_VERSION: "0.5.9"
+  # AlmaLinux 8 with a current GCC, for x86-64 and AArch64 (2026.12.26-1). A program asks
+  # for the glibc it was linked against: here 2.28, the one of RHEL, Rocky and Alma 8.
+  LINUX_BUILDER: quay.io/pypa/manylinux_2_28@sha256:65a081f07054ea1614ec97c884c6b4f35cdca4d8f60b6c8ef0cad2cbd820acf9
 
 jobs:
   candidate:
@@ -68,14 +71,25 @@ jobs:
         shell: bash
         env:
           RSPICE_BUILD_COMMIT: ${{ inputs.commit }}
+          RELEASE_TARGET: ${{ matrix.target }}
         run: |
-          # Add warning policy to existing target flags, including /DEBUG:NONE.
-          # Windows programs carry the C runtime: a fresh Windows does not have it.
-          for package in rspice-cli rspice-app; do
-            cargo build --locked --release -p "$package" --features generated-veriloga-catalog \
-              --config 'target."cfg(all())".rustflags=["-D","warnings"]' \
-              --config 'target."cfg(windows)".rustflags=["-C","target-feature=+crt-static"]' --target "${{ matrix.target }}"
-          done
+          build() {
+            # Add warning policy to existing target flags, including /DEBUG:NONE.
+            # Windows programs carry the C runtime: a fresh Windows does not have it.
+            for package in rspice-cli rspice-app; do
+              cargo build --locked --release -p "$package" --features generated-veriloga-catalog \
+                --config 'target."cfg(all())".rustflags=["-D","warnings"]' \
+                --config 'target."cfg(windows)".rustflags=["-C","target-feature=+crt-static"]' --target "$RELEASE_TARGET"
+            done
+          }
+          if [[ $RUNNER_OS == Linux ]]; then
+            # The checkout, the toolchain and Cargo's downloads all lie in the home folder.
+            docker run --rm --user "$(id -u):$(id -g)" --volume "$HOME:$HOME" --workdir "$PWD" \
+              --env HOME --env RELEASE_TARGET --env RSPICE_BUILD_COMMIT --env CARGO_INCREMENTAL --env CARGO_TERM_COLOR \
+              "$LINUX_BUILDER" bash -euo pipefail -c "PATH=\$HOME/.cargo/bin:\$PATH; $(declare -f build); build"
+          else
+            build
+          fi
       - name: Create deterministic release archive and checksum
         shell: bash
         env:
@@ -109,6 +123,19 @@ jobs:
           name: release-native-${{ matrix.target }}
           path: ${{ runner.temp }}/dist/*
           if-no-files-found: error
+      - name: Start both packaged programs on AlmaLinux 8
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        env:
+          APP_DIR: ${{ steps.smoke.outputs.root }}
+        run: |
+          # Without a display RSpice ends by saying so, which it can only do once it has started.
+          docker run --rm --volume "$APP_DIR:/rspice:ro" "$LINUX_BUILDER" bash -euo pipefail -c '
+            /rspice/rspice --version
+            said=$(/rspice/rspice-app 2>&1 || true)
+            echo "$said"
+            [[ $said == *"Failed to launch RSpice"* ]]
+          '
       - name: Check the packaged Linux window on a virtual display
         if: runner.os == 'Linux'
         timeout-minutes: 8

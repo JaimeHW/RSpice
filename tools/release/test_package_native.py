@@ -221,6 +221,24 @@ class ProgramRequirementTests(unittest.TestCase):
         header += struct.pack("<8s4I16x", b".rdata", len(section), base, len(section), position)
         return header.ljust(position, b"\0") + section
 
+    @staticmethod
+    def linux(*libraries: list[str]) -> bytes:
+        """The version table of a program that asks each library for these symbol versions."""
+        names, table = b"\0", b""
+        for place, versions in enumerate(libraries, 1):
+            entries = b""
+            for index, version in enumerate(versions, 1):
+                entries += struct.pack("<IHHII", 0, 0, 2, len(names), 16 * (index < len(versions)))
+                names += version.encode() + b"\0"
+            following = (16 + len(entries)) * (place < len(libraries))
+            table += struct.pack("<HHIII", 1, len(versions), 0, 16, following) + entries
+        sections = struct.pack("<IIQQQQIIQQ", 0, 3, 0, 0, 64, len(names), 0, 0, 1, 0)
+        sections += struct.pack("<IIQQQQIIQQ", 0, 0x6FFFFFFE, 0, 0, 64 + len(names), len(table),
+                                0, len(libraries), 4, 0)
+        header = b"\x7fELF\x02\x01\x01".ljust(40, b"\0")
+        header += struct.pack("<Q10xHH2x", 64 + len(names) + len(table), 64, 2)
+        return header + names + table + sections
+
     def check(self, name: str, program: bytes) -> None:
         with tempfile.TemporaryDirectory() as directory:
             (Path(directory) / name).write_bytes(program)
@@ -236,6 +254,15 @@ class ProgramRequirementTests(unittest.TestCase):
         ):
             with self.subTest(missing=missing), self.assertRaisesRegex(PackageError, missing):
                 self.check("rspice.exe", self.windows(started, delayed))
+
+    def test_a_linux_program_that_needs_a_glibc_after_2_28_is_refused(self) -> None:
+        old = ["GLIBC_2.2.5", "GLIBC_2.28", "GLIBC_2.9"]
+        self.check("rspice", self.linux(old, ["GCC_4.2.0"]))
+        for version in ("GLIBC_2.29", "GLIBC_2.38", "GLIBC_3.0", "GLIBC_ABI_DT_RELR"):
+            with self.subTest(version=version), self.assertRaisesRegex(PackageError, version):
+                self.check("rspice-app", self.linux(["GCC_3.0"], [*old, version]))
+        with self.assertRaisesRegex(PackageError, "no version"):
+            self.check("rspice", self.linux(["GCC_3.0"]))
 
     def test_only_the_windows_command_line_is_a_console_program(self) -> None:
         for name, subsystem, other in (("rspice-app.exe", 2, 3), ("rspice.exe", 3, 2)):
