@@ -99,7 +99,8 @@ impl Engine {
         )?;
         let waveforms = nodes.into_iter().chain(branches).collect::<Vec<_>>();
         let mut solution = vec![0.0; circuit.matrix_size()];
-        if waveforms.len() != solution.len() {
+        // A tie to an isolated part carries no current, and no result has it.
+        if waveforms.len() + circuit.part_ties().len() != solution.len() {
             return Err(SimulationError::Circuit(
                 "behavioral integral replay MNA basis is incomplete".to_owned(),
             ));

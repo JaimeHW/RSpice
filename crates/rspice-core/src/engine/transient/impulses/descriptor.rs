@@ -61,7 +61,8 @@ pub(super) fn initialize(
         });
     }
     let mut currents = allocated(result.branch_names.len())?;
-    currents.extend((nodes..circuit.matrix_size()).map(Projection::Coordinate));
+    // What lies behind the branches is private, and no result publishes it.
+    currents.extend((nodes..nodes + circuit.num_branches()).map(Projection::Coordinate));
     for branch in derived {
         if abort.is_aborted() {
             return Err(SimulationError::Aborted);

@@ -470,7 +470,9 @@ fn resolve_sources(
         HbxfSources::All => {
             let mut resolved = Vec::new();
             for (index, name) in circuit.voltage_sources.names.iter().enumerate() {
-                resolved.push(voltage(index, name)?);
+                if !circuit.is_part_tie(index) {
+                    resolved.push(voltage(index, name)?);
+                }
             }
             for (index, name) in circuit.current_sources.names.iter().enumerate() {
                 resolved.push(current(index, name)?);

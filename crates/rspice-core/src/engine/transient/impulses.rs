@@ -25,6 +25,9 @@ fn copied(name: &str) -> Result<String, SimulationError> {
 pub(super) struct Plan {
     num_nodes: usize,
     solved_branches: usize,
+    /// The coordinates of the currents in the ties the build added to
+    /// isolated parts, which no result publishes.
+    tie_currents: Vec<usize>,
     capacitors: Vec<Option<usize>>,
     diodes: Vec<Option<usize>>,
     bjt_terminals: Vec<[usize; 4]>,
@@ -218,6 +221,7 @@ pub(super) fn initialize(
         Plan {
             num_nodes: result.num_nodes,
             solved_branches,
+            tie_currents: circuit.part_tie_rows().collect(),
             capacitors,
             diodes,
             bjt_terminals,
@@ -269,7 +273,10 @@ impl Plan {
                     (capacitors, diodes, bjt_terminals)
                 }
             };
-        let sources = event.impulses().flat_map(|(coordinate, charge)| {
+        let published = event
+            .impulses()
+            .filter(|(coordinate, _)| !self.tie_currents.contains(coordinate));
+        let sources = published.flat_map(|(coordinate, charge)| {
             let source = self.source_index(coordinate);
             let fanout = source
                 .as_ref()
@@ -580,6 +587,7 @@ mod tests {
         let plan = Plan {
             num_nodes: 1,
             solved_branches: 2,
+            tie_currents: Vec::new(),
             capacitors: Vec::new(),
             diodes: Vec::new(),
             bjt_terminals: Vec::new(),

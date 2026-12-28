@@ -64,6 +64,7 @@ impl CircuitData {
             no_dc_path_nodes: Vec::new(),
             fatal_no_dc_path_nodes: Vec::new(),
             ic_solve_unset_components: None,
+            part_ties: Vec::new(),
             global_shunt_conductance: 0.0,
             large_signal_shunt_conductance: 0.0,
             terminal_probe_nodes: HashMap::new(),
@@ -476,6 +477,7 @@ impl CircuitData {
     pub fn allocate_branch(&mut self) -> NodeId {
         self.num_branches += 1;
         self.branch_name_by_ordinal.push(None);
+        self.move_part_ties_behind_new_branch();
         self.num_branches // Return branch ordinal (1, 2, 3...)
     }
 
@@ -859,7 +861,7 @@ impl CircuitData {
     }
 
     #[inline]
-    fn allocate_hidden_state(&mut self) -> usize {
+    pub(super) fn allocate_hidden_state(&mut self) -> usize {
         let slot = self.hidden_state_count;
         self.hidden_state_count += 1;
         slot

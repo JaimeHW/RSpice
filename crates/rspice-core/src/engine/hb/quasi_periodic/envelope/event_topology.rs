@@ -53,7 +53,8 @@ pub(super) fn prepare(
             .ic_branch_indices
             .iter()
             .any(Option::is_some)
-        || unknowns != circuit.matrix_size()
+        // The current of a tie to an isolated part is no unknown here.
+        || unknowns + circuit.part_ties().len() != circuit.matrix_size()
     {
         return Err(invalid(
             "thermal or auxiliary storage requires declared spectral event equations",
@@ -106,6 +107,9 @@ pub(super) fn prepare(
     }
     for index in 0..circuit.voltage_sources.len() {
         check_abort(abort)?;
+        if circuit.is_part_tie(index) {
+            continue;
+        }
         let source = &circuit.voltage_sources;
         connect(source.node_pos[index], source.node_neg[index])?;
         claim(

@@ -281,6 +281,9 @@ pub(super) fn build_with_excluded_sources(
         + circuit.capacitors.periodic_auxiliary_count()
         + Engine::hb_device_auxiliary_count(circuit);
     let mut result = vec![vec![Complex64::ZERO; grid.len()]; unknowns];
+    for (row, current) in Engine::hb_part_tie_currents(circuit) {
+        result[row][grid.dc_index()].re += current;
+    }
     let mut projector = Projector {
         grid,
         dialect: engine.config.spice_dialect,
@@ -312,7 +315,9 @@ pub(super) fn build_with_excluded_sources(
     ] {
         for (index, name) in names.iter().enumerate() {
             check_abort(abort)?;
-            if excluded.contains(&name.to_ascii_lowercase()) {
+            if excluded.contains(&name.to_ascii_lowercase())
+                || is_voltage && circuit.is_part_tie(index)
+            {
                 continue;
             }
             let tones = bindings

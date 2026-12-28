@@ -286,7 +286,24 @@ impl Engine {
                 }
             }
         }
+        for tie in circuit.part_ties() {
+            self.hb_stamp_conductance_pair(
+                solver,
+                tie.node,
+                0,
+                Self::HB_PART_TIE_CONDUCTANCE,
+                Self::HB_PART_TIE_CONDUCTANCE,
+            );
+        }
     }
+
+    /// What holds an isolated part's tied node here, where a branch of its own
+    /// would show up as a current of the result. The part's currents sum to
+    /// zero, so none is left to flow in it and the node stands at the tie's
+    /// level whatever this conductance is. One siemens is far above the
+    /// rounding of that sum: no time step divides a capacitance here, and
+    /// `2*pi*f*C` stays within a few decades of it.
+    const HB_PART_TIE_CONDUCTANCE: Value = 1.0;
 
     fn hb_stamp_conductance_pair(
         &self,
@@ -430,6 +447,9 @@ impl Engine {
         }
 
         for source_index in 0..circuit.voltage_sources.len() {
+            if circuit.is_part_tie(source_index) {
+                continue;
+            }
             let name = circuit
                 .voltage_sources
                 .names
@@ -1682,6 +1702,9 @@ impl Engine {
         drive_tones: &[HbDriveTone],
     ) -> Result<(), SimulationError> {
         for i in 0..circuit.voltage_sources.len() {
+            if circuit.is_part_tie(i) {
+                continue;
+            }
             let np = circuit.voltage_sources.node_pos[i];
             let nn = circuit.voltage_sources.node_neg[i];
             let dc = circuit.voltage_sources.dc_values[i];
@@ -1725,6 +1748,9 @@ impl Engine {
         config: &HbConfig,
         drive_tones: &[HbDriveTone],
     ) -> Result<(), SimulationError> {
+        for (row, current) in Self::hb_part_tie_currents(circuit) {
+            solver.add_dc_source(row, current);
+        }
         for i in 0..circuit.current_sources.len() {
             let np = circuit.current_sources.node_pos[i];
             let nn = circuit.current_sources.node_neg[i];
@@ -1769,6 +1795,19 @@ impl Engine {
             }
         }
         Ok(())
+    }
+
+    /// The constant current that, into each isolated part's tied node, puts it
+    /// at the tie's level across the conductance
+    /// [`Self::hb_stamp_resistors`] gives it, by matrix row.
+    pub(in crate::engine::hb) fn hb_part_tie_currents(
+        circuit: &CircuitData,
+    ) -> impl Iterator<Item = (usize, Value)> + '_ {
+        circuit
+            .part_ties()
+            .iter()
+            .filter(|tie| tie.level != 0.0)
+            .map(|tie| (tie.node - 1, tie.level * Self::HB_PART_TIE_CONDUCTANCE))
     }
 
     /// Stamp a two-terminal admittance (conductance or capacitance) into HB solver

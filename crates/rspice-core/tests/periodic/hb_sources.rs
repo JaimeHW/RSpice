@@ -383,19 +383,44 @@ fn unsupported_time_waveforms_fail_instead_of_becoming_dc() {
     }
 }
 
+/// No element connects f1 and f2 to ground, so f2, the negative node of their
+/// source, is their reference.
 #[test]
-fn floating_linear_hb_component_is_reported_as_singular() {
+fn a_linear_part_nothing_connects_to_ground_is_solved_from_its_own_reference() {
     let deck = "\
-* The driven component is grounded; f1-f2 is a separate floating island.
+* The driven part is grounded; f1-f2 is a part of its own.
 v1 driven 0 ac 1
 r1 driven 0 1k
-rfloat f1 f2 1k
+v2 f1 f2 sin(1 0.5 1meg)
+r2 f1 f2 1k
+.end
+";
+    let netlist = Netlist::parse(deck).expect("deck parses");
+    let result = Engine::new(SimulationConfig::default())
+        .run_hb(&netlist, HbConfig::new(1.0e6).with_harmonics(2))
+        .expect("the part has one of its nodes as reference");
+    assert!((coefficient(&result, "f1", 0) - 1.0).norm() < 1e-12);
+    assert!((coefficient(&result, "f1", 1).norm() - 0.5).abs() < 1e-12);
+    for harmonic in 0..=2 {
+        assert!(coefficient(&result, "f2", harmonic).norm() < 1e-12);
+    }
+}
+
+/// Where `x` is sensed to drive itself, nothing says what it is.
+#[test]
+fn a_linear_hb_system_without_a_unique_solution_is_reported_as_singular() {
+    let deck = "\
+* e1 holds V(x) at V(x).
+v1 driven 0 ac 1
+r1 driven 0 1k
+e1 x 0 x 0 1
+rx x 0 1k
 .end
 ";
     let netlist = Netlist::parse(deck).expect("deck parses");
     let error = Engine::new(SimulationConfig::default())
         .run_hb(&netlist, HbConfig::new(1.0e6).with_harmonics(2))
-        .expect_err("a non-unique floating HB component must fail closed");
+        .expect_err("a system without a unique solution must fail closed");
 
     assert!(
         error.to_string().to_ascii_lowercase().contains("singular"),

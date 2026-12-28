@@ -7,7 +7,7 @@
 //! operating point held every node through the floor instead of that one.
 
 use rspice_veriloga::CompiledModel;
-use rspice_veriloga::codegen::{BytecodeProgram, Instruction, StampIndex};
+use rspice_veriloga::codegen::{BytecodeProgram, CompiledBranchSource, Instruction, StampIndex};
 
 use crate::netlist::{Element, ModuleDcConduction};
 
@@ -39,10 +39,7 @@ pub(super) fn module_dc_conduction(
     has_digital_content: bool,
     node_count: usize,
 ) -> Option<ModuleDcConduction> {
-    if !model.laplace_filters.is_empty()
-        || !model.zi_filters.is_empty()
-        || !model.switch_branch_variables.is_empty()
-    {
+    if keeps_own_equations(model) {
         return None;
     }
     let analog = !model.stamp_programs.is_empty() || !model.branch_sources.is_empty();
@@ -55,34 +52,9 @@ pub(super) fn module_dc_conduction(
     if node_count != terminals {
         return None;
     }
-    let ground = terminals + model.internal_nodes;
-    let index = |node: &StampIndex| match node {
-        StampIndex::Terminal(terminal) => (*terminal < terminals).then_some(*terminal),
-        StampIndex::Internal(internal) => {
-            (*internal < model.internal_nodes).then_some(terminals + internal)
-        }
-        StampIndex::Ground => Some(ground),
-        StampIndex::Branch(_) => None,
-    };
-    let mut parent: Vec<usize> = (0..=ground).collect();
-    fn root(parent: &mut [usize], mut node: usize) -> usize {
-        while parent[node] != node {
-            parent[node] = parent[parent[node]];
-            node = parent[node];
-        }
-        node
-    }
-    let mut tie = |nodes: &[usize]| {
-        if let Some((&first, rest)) = nodes.split_first() {
-            for &node in rest {
-                let (left, right) = (root(&mut parent, first), root(&mut parent, node));
-                parent[right] = left;
-            }
-        }
-    };
+    let mut nodes = ModuleNodes::of(model);
     for source in &model.branch_sources {
-        let ends: Option<Vec<usize>> = [&source.pos, &source.neg].into_iter().map(index).collect();
-        tie(&ends?);
+        nodes.tie_branch(source)?;
     }
     for program in &model.stamp_programs {
         // A location's column is the right-hand side's placeholder; its row
@@ -108,31 +80,131 @@ pub(super) fn module_dc_conduction(
         let named: Vec<usize> = branch
             .iter()
             .chain(&jacobian)
-            .filter_map(|node| index(node))
+            .filter_map(|node| nodes.index(node))
             .collect();
         if program.branch_ordinal.is_some() || program.indirect || reads_branch {
-            tie(&named);
+            nodes.tie(&named);
             continue;
         }
-        let ends: Vec<usize> = branch.iter().filter_map(|node| index(node)).collect();
+        let ends: Vec<usize> = branch.iter().filter_map(|node| nodes.index(node)).collect();
         let conducts = dc_jacobian
             .iter()
-            .filter_map(|entry| index(&entry.col))
+            .filter_map(|entry| nodes.index(&entry.col))
             .any(|column| ends.contains(&column));
         if conducts {
-            tie(&named);
+            nodes.tie(&named);
         }
     }
-    let mut members: Vec<Vec<usize>> = vec![Vec::new(); ground + 1];
-    for terminal in 0..terminals {
-        members[root(&mut parent, terminal)].push(terminal);
+    let mut conduction = nodes.terminal_sets();
+    conduction.tied.retain(|set| set.len() > 1);
+    Some(conduction)
+}
+
+/// The terminals the currents of `model` connect at any time, as sets of
+/// terminal positions, one by itself where none does; `None` when the
+/// compiled module does not say.
+///
+/// A contribution carries its current between the two ends of its branch and
+/// nowhere else, whatever its value reads, so a node it only senses is not
+/// connected by it. A filter and a switch branch keep equations of their own,
+/// which this does not read.
+pub(super) fn module_current_links(model: &CompiledModel) -> Option<ModuleDcConduction> {
+    if keeps_own_equations(model) {
+        return None;
     }
-    let ground_root = root(&mut parent, ground);
-    let grounded = std::mem::take(&mut members[ground_root]);
-    Some(ModuleDcConduction {
-        tied: members.into_iter().filter(|set| set.len() > 1).collect(),
-        grounded,
-    })
+    let mut nodes = ModuleNodes::of(model);
+    for source in &model.branch_sources {
+        nodes.tie_branch(source)?;
+    }
+    for program in &model.stamp_programs {
+        let ends: Vec<usize> = program
+            .stamp_locations
+            .iter()
+            .map(|location| &location.row)
+            .chain(program.jacobian_programs.iter().map(|entry| &entry.row))
+            .filter_map(|row| nodes.index(row))
+            .collect();
+        nodes.tie(&ends);
+    }
+    Some(nodes.terminal_sets())
+}
+
+/// Whether a module has a filter or a switch branch, whose states its
+/// contributions do not show.
+fn keeps_own_equations(model: &CompiledModel) -> bool {
+    !model.laplace_filters.is_empty()
+        || !model.zi_filters.is_empty()
+        || !model.switch_branch_variables.is_empty()
+}
+
+/// A module's nodes, its terminals, then its internal nodes, then ground,
+/// and which of them are tied together.
+struct ModuleNodes {
+    terminals: usize,
+    internal: usize,
+    parent: Vec<usize>,
+}
+
+impl ModuleNodes {
+    fn of(model: &CompiledModel) -> Self {
+        let ground = model.num_terminals + model.internal_nodes;
+        Self {
+            terminals: model.num_terminals,
+            internal: model.internal_nodes,
+            parent: (0..=ground).collect(),
+        }
+    }
+
+    /// `None` for a branch current, which is no node.
+    fn index(&self, node: &StampIndex) -> Option<usize> {
+        match node {
+            StampIndex::Terminal(terminal) => (*terminal < self.terminals).then_some(*terminal),
+            StampIndex::Internal(internal) => {
+                (*internal < self.internal).then_some(self.terminals + internal)
+            }
+            StampIndex::Ground => Some(self.terminals + self.internal),
+            StampIndex::Branch(_) => None,
+        }
+    }
+
+    fn root(&mut self, mut node: usize) -> usize {
+        while self.parent[node] != node {
+            self.parent[node] = self.parent[self.parent[node]];
+            node = self.parent[node];
+        }
+        node
+    }
+
+    fn tie(&mut self, nodes: &[usize]) {
+        if let Some((&first, rest)) = nodes.split_first() {
+            for &node in rest {
+                let (left, right) = (self.root(first), self.root(node));
+                self.parent[right] = left;
+            }
+        }
+    }
+
+    /// Tie the ends of a source branch, or `None` when they are not nodes.
+    fn tie_branch(&mut self, source: &CompiledBranchSource) -> Option<()> {
+        let ends = [self.index(&source.pos)?, self.index(&source.neg)?];
+        self.tie(&ends);
+        Some(())
+    }
+
+    fn terminal_sets(mut self) -> ModuleDcConduction {
+        let ground = self.terminals + self.internal;
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); ground + 1];
+        for terminal in 0..self.terminals {
+            let root = self.root(terminal);
+            members[root].push(terminal);
+        }
+        let ground_root = self.root(ground);
+        let grounded = std::mem::take(&mut members[ground_root]);
+        ModuleDcConduction {
+            tied: members.into_iter().filter(|set| !set.is_empty()).collect(),
+            grounded,
+        }
+    }
 }
 
 /// Whether a derivative program is zero at DC whatever its operands: a

@@ -2585,14 +2585,16 @@ pub(super) fn native_bsim4_model_params_upper_map(
     Ok(resolved)
 }
 
-/// Report topology diagnostics and return their typed DC severity.
+/// Report topology diagnostics and return their typed DC severity, with the
+/// nodes still to warn about.
 ///
 /// Two independent questions are asked here. Xyce's device count supplies
 /// the "connected to only 1 device Terminal" notice, which is a wiring-mistake
 /// heuristic. [`analyze_dc_ground_paths`] answers the separate question of
-/// whether anything determines a node's DC voltage. Every such node is
-/// warned. The typed result separately identifies current-driven floating
-/// components that the operating point must refuse. One walk over the
+/// whether anything determines a node's DC voltage. Every such node is worth
+/// a warning, which waits until the build has tied the isolated parts. The
+/// typed result separately identifies current-driven floating components
+/// that the operating point must refuse. One walk over the
 /// elements answers both; only a deck with a global shunt, which skips the
 /// DC question, asks the Xyce analysis for its count.
 ///
@@ -2608,7 +2610,7 @@ pub(super) fn collect_floating_nodes(
         &crate::netlist::Element,
     ) -> Option<crate::netlist::ModuleDcConduction>,
     code_model_nodes: &CodeModelNodes,
-) -> crate::netlist::DcGroundPathDiagnostics {
+) -> (crate::netlist::DcGroundPathDiagnostics, Vec<String>) {
     let report = !topology_already_reported();
     let warn_one_device_nodes = |nodes: Vec<String>| {
         for node in nodes {
@@ -2624,10 +2626,13 @@ pub(super) fn collect_floating_nodes(
         // RSHUNT is an authored conducting path from every electrical node to
         // ground. Lead-count diagnostics remain useful, but a no-DC-path
         // warning or fatal subset would contradict the installed circuit.
-        return crate::netlist::DcGroundPathDiagnostics {
-            analysis_complete: true,
-            ..Default::default()
-        };
+        return (
+            crate::netlist::DcGroundPathDiagnostics {
+                analysis_complete: true,
+                ..Default::default()
+            },
+            Vec::new(),
+        );
     }
 
     // An unanalyzable topology yields no nodes rather than a guess, leaving
@@ -2640,8 +2645,9 @@ pub(super) fn collect_floating_nodes(
         module_conduction,
         report,
     ) else {
-        return crate::netlist::DcGroundPathDiagnostics::default();
+        return Default::default();
     };
+    let mut unreported = Vec::new();
     if report {
         warn_one_device_nodes(
             diagnostics
@@ -2650,14 +2656,14 @@ pub(super) fn collect_floating_nodes(
                 .unwrap_or_default(),
         );
         let accounted = code_model_nodes.accounted_floating_nodes(&diagnostics);
-        for node in diagnostics
-            .reported_no_dc_path_nodes()
-            .filter(|node| !accounted.contains(*node))
-        {
-            log::warn!("Voltage Node ({node}) does not have a DC path to ground");
-        }
+        unreported.extend(
+            diagnostics
+                .reported_no_dc_path_nodes()
+                .filter(|node| !accounted.contains(*node))
+                .map(str::to_owned),
+        );
     }
-    diagnostics
+    (diagnostics, unreported)
 }
 
 /// The components of nodes the initial-condition solve leaves unset: those

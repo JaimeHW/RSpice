@@ -301,6 +301,9 @@ impl EnergyMeter {
 
         let sources = &circuit.voltage_sources;
         for index in 0..sources.names.len() {
+            if circuit.is_part_tie(index) {
+                continue;
+            }
             let name = &sources.names[index];
             let device = self.device(name, LedgerKind::VoltageSource, repeats(name));
             let tap = Tap::Branch {

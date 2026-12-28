@@ -2887,6 +2887,64 @@ fn a_verilog_a_driven_node_is_not_reported_floating_and_warnings_print_once() {
     let _ = std::fs::remove_file(model);
 }
 
+/// A module's branch between two of its terminals connects those two, and a
+/// terminal it only reads not at all. A pair of nodes that has nothing else
+/// to ground is measured from one of them, and `V(on) <+` beside the pair
+/// holds it from ground.
+#[test]
+fn a_pair_of_nodes_a_module_drives_against_each_other_is_isolated() {
+    for (held, isolated) in [("", true), ("V(on) <+ 1.0;", false)] {
+        let model = write_model(
+            "isolated_pair",
+            &format!(
+                "`include \"disciplines.vams\"\n\
+                 module pair(in, op, on); inout in, op, on; electrical in, op, on;\n\
+                 analog begin V(op, on) <+ 2.0 * V(in); {held} end\n\
+                 endmodule\n"
+            ),
+        );
+        let deck = format!(
+            "* module with a pair of outputs\n\
+             .va \"{}\" pair\n\
+             v1 in 0 sin(0 1 1k)\n\
+             xp in iso_p iso_n pair\n\
+             r1 iso_p iso_n 1k\n\
+             c1 iso_p iso_n 1n\n\
+             .end\n",
+            deck_path(&model)
+        );
+        let netlist = Netlist::parse(&deck).expect("parse");
+        let before = warnings_mentioning("ISO_").len();
+        let result = Engine::default()
+            .run_tran(&netlist, 1e-3, 10e-6)
+            .unwrap_or_else(|error| panic!("{held}: {error}"));
+        let warnings = warnings_mentioning("ISO_").split_off(before);
+        assert_eq!(
+            warnings,
+            if isolated {
+                vec!["Nodes ISO_P, ISO_N have no connection to ground; V(ISO_P) is taken as 0 V."]
+            } else {
+                Vec::new()
+            },
+            "{held}"
+        );
+        let [input, p, n] = ["in", "iso_p", "iso_n"].map(|node| {
+            result
+                .try_voltage_waveform_named(node)
+                .expect("node voltage")
+        });
+        for ((input, p), n) in input.iter().zip(p).zip(n) {
+            assert!(
+                (p - n - 2.0 * input).abs() < 1e-9,
+                "{held}: {p} {n} {input}"
+            );
+            let (level, expected) = if isolated { (*p, 0.0) } else { (*n, 1.0) };
+            assert!((level - expected).abs() < 1e-9, "{held}: {level}");
+        }
+        let _ = std::fs::remove_file(model);
+    }
+}
+
 /// The value at `time` on the run's piecewise-linear trace, as `.meas FIND AT`
 /// reads it.
 fn trace_at(times: &[f64], values: &[f64], time: f64) -> f64 {

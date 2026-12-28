@@ -80,6 +80,9 @@ impl Engine {
                     .voltage_sources
                     .names
                     .iter()
+                    .enumerate()
+                    .filter(|&(index, _)| !circuit.is_part_tie(index))
+                    .map(|(_, name)| name)
                     .chain(&circuit.current_sources.names)
                     .cloned()
                     .collect();

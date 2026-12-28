@@ -1517,6 +1517,22 @@ impl Bjt {
         self.charge_model == BjtChargeModel::LegacyGummelPoon && self.voltage_limiting_enabled
     }
 
+    /// Whether the card gives the substrate a current of its own: a junction
+    /// that conducts or stores, or a VBIC card's parasitic transistor. The
+    /// GMIN every junction gets does not count.
+    #[doc(hidden)]
+    pub fn substrate_carries_current(&self) -> bool {
+        let junction = self
+            .legacy_junction_params
+            .as_deref()
+            .map_or(0.0, |junctions| junctions.substrate_current);
+        [
+            junction, self.cjcp, self.ccso, self.isp, self.ibcip, self.ibcnp,
+        ]
+        .into_iter()
+        .any(|parameter| parameter != 0.0)
+    }
+
     /// Set optional substrate node (0 for ground/unconnected).
     pub fn set_substrate_node(&mut self, substrate: NodeId) {
         self.node_substrate = substrate;

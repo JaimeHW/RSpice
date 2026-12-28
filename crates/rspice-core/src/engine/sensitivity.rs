@@ -345,6 +345,7 @@ impl Engine {
             let branch_ordinal = circuit.voltage_sources.branch_indices[idx];
             if !value.is_finite()
                 || branch_ordinal == 0
+                || circuit.is_part_tie(idx)
                 || circuit.is_translated_code_model_element(&name)
             {
                 continue;

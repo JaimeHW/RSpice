@@ -48,6 +48,7 @@ pub(in crate::engine) mod data_dependencies;
 mod frequency_output;
 mod ground_reference;
 mod igbt;
+mod isolated_parts;
 mod lead_current_meters;
 mod machine;
 #[cfg(test)]
@@ -8107,7 +8108,7 @@ impl Engine {
         };
         #[cfg(not(feature = "veriloga"))]
         let module_conduction = |_: &crate::netlist::Element| None;
-        let floating_nodes = collect_floating_nodes(
+        let (floating_nodes, unreported_nodes) = collect_floating_nodes(
             &flat_elements,
             self.nodal_shunt_conductance() > 0.0,
             capacitor_ic_dc_mode(self.config.spice_dialect),
@@ -8137,11 +8138,16 @@ impl Engine {
             reference,
             &module_conduction,
         );
-        let dc_floating_components = floating_nodes.floating_components;
-        let dc_floating_component_is_certain = floating_nodes.floating_component_is_certain;
-        let dc_floating_component_has_module_terminal =
-            floating_nodes.floating_component_has_module_terminal;
+        let mut dc_components = isolated_parts::DcComponents {
+            components: floating_nodes.floating_components,
+            is_certain: floating_nodes.floating_component_is_certain,
+            has_module_terminal: floating_nodes.floating_component_has_module_terminal,
+            unreported: unreported_nodes,
+        };
         circuit.no_dc_path_nodes = floating_nodes.no_dc_path_nodes;
+        let own_reference = reference;
+        #[cfg_attr(not(feature = "veriloga"), allow(unused_mut))]
+        let mut instance_modules = isolated_parts::InstanceModules::new();
 
         // One answer per boundary net for the whole build, consulted by the
         // mixed instances the element loop creates below and by the XSPICE
@@ -11429,6 +11435,10 @@ impl Engine {
                                 prepared.canonical_ir.as_deref(),
                                 &device,
                             );
+                            instance_modules.insert(
+                                element.name.to_ascii_lowercase(),
+                                std::sync::Arc::clone(&prepared.model),
+                            );
                             if let Some(artifact) = &prepared.canonical_ir {
                                 circuit.veriloga_instance_modules.insert(
                                     element.name.to_ascii_lowercase(),
@@ -12877,13 +12887,26 @@ impl Engine {
         check_build_abort(abort)?;
         check_circuit_resource_limits(self, &circuit)?;
 
+        // A deck about to be built again with a reference of its own gets its
+        // ties then.
+        if reference.is_none() {
+            self.tie_isolated_parts(
+                netlist,
+                &flat_elements,
+                own_reference,
+                &mut circuit,
+                &mut dc_components,
+                &instance_modules,
+            );
+        }
+        dc_components.report();
         let dc_floating_component_is_passive =
-            passive_floating_components(&circuit, &flat_elements, &dc_floating_components);
+            passive_floating_components(&circuit, &flat_elements, &dc_components.components);
         circuit.set_dc_floating_components(
-            dc_floating_components,
-            dc_floating_component_is_certain,
+            dc_components.components,
+            dc_components.is_certain,
             dc_floating_component_is_passive,
-            dc_floating_component_has_module_terminal,
+            dc_components.has_module_terminal,
         );
         circuit.join_conductive_links(conductive_links);
         circuit.fatal_no_dc_path_nodes =

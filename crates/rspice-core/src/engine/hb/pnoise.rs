@@ -849,6 +849,9 @@ impl Engine {
             // constraint/current unknown; the neutral-mode check below rejects
             // an orbit whose phase derivative still depends on a periodic drive.
             for index in 0..circuit.voltage_sources.len() {
+                if circuit.is_part_tie(index) {
+                    continue;
+                }
                 solver
                     .try_add_named_voltage_source_branch_harmonics(
                         circuit.voltage_sources.node_pos[index],

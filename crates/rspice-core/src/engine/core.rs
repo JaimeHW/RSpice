@@ -1852,24 +1852,46 @@ impl Engine {
     }
 
     /// Reduce a consistent difference-constraint graph to a deterministic
-    /// full-rank star forest. Ground is the root when present; otherwise the
-    /// lowest node id owns the component common mode and retains its physical
-    /// KCL equation during constrained startup.
+    /// full-rank star forest. Ground is the root when present, else a node the
+    /// build holds at a fixed voltage; otherwise the lowest node id owns the
+    /// component common mode and retains its physical KCL equation during
+    /// constrained startup.
     fn reduce_startup_constraints(
         constraints: &[StartupVoltageConstraint],
+        circuit: &crate::CircuitData,
     ) -> Vec<StartupVoltageConstraint> {
         let mut reduced = Vec::new();
         Self::visit_startup_components(constraints, |component| {
-            let (root, root_potential) = component[0];
-            for &(node, potential) in &component[1..] {
-                reduced.push(StartupVoltageConstraint {
-                    positive: node,
-                    negative: root,
-                    voltage: potential - root_potential,
-                });
+            let (root, root_potential) = Self::tied_node_of(component, circuit)
+                .map_or(component[0], |(node, potential, _)| (node, potential));
+            for &(node, potential) in component {
+                if node != root {
+                    reduced.push(StartupVoltageConstraint {
+                        positive: node,
+                        negative: root,
+                        voltage: potential - root_potential,
+                    });
+                }
             }
         });
         reduced
+    }
+
+    /// The node of a startup component, not joined to ground, that the build
+    /// holds at a fixed voltage: its potential in the component and the
+    /// voltage it is held at.
+    fn tied_node_of(
+        component: &[(usize, Value)],
+        circuit: &crate::CircuitData,
+    ) -> Option<(usize, Value, Value)> {
+        let ties = circuit.part_ties();
+        if ties.is_empty() || component[0].0 == 0 {
+            return None;
+        }
+        component.iter().find_map(|&(node, potential)| {
+            let tie = ties.iter().find(|tie| tie.node == node)?;
+            Some((node, potential, tie.level))
+        })
     }
 
     /// Compute relative potentials once per connected component. A startup
@@ -1973,7 +1995,7 @@ impl Engine {
             .any(|constraint| constraint.positive != constraint.negative);
         combined.extend(initial_conditions);
         StartupVoltageHints {
-            constraints: Self::reduce_startup_constraints(&combined),
+            constraints: Self::reduce_startup_constraints(&combined, circuit),
             has_nodesets: has_nodesets || model_nodesets,
         }
     }
@@ -1988,11 +2010,14 @@ impl Engine {
         let Some(directives) = entry.hints(netlist) else {
             return Vec::new();
         };
-        Self::reduce_startup_constraints(&Self::initial_condition_constraints(
-            directives.netlist,
+        Self::reduce_startup_constraints(
+            &Self::initial_condition_constraints(
+                directives.netlist,
+                circuit,
+                directives.scoped_initial_conditions,
+            ),
             circuit,
-            directives.scoped_initial_conditions,
-        ))
+        )
     }
 
     /// The node groups `netlist`'s floating `.IC` and `.NODESET` cards hold
@@ -2076,9 +2101,13 @@ impl Engine {
             // Ground owns the common mode when present. For an unanchored
             // stack choose the first node by name, independent of which
             // element caused its matrix row to be allocated first. Retain
-            // the original lowest-row convention for directive-only UIC.
+            // the original lowest-row convention for directive-only UIC. A
+            // part the build ties to a fixed voltage is measured from there.
             let (mut root, mut offset) = component[0];
-            if root != 0 && constraints.len() != node_hints {
+            let tied = Self::tied_node_of(component, circuit);
+            if let Some((node, potential, _)) = tied {
+                (root, offset) = (node, potential);
+            } else if root != 0 && constraints.len() != node_hints {
                 let (names, terminals) = floating_nodes.get_or_insert_with(|| {
                     let terminals = constraints[node_hints..]
                         .iter()
@@ -2098,7 +2127,11 @@ impl Engine {
                     ));
                 }
             }
-            let common = if root == 0 { 0.0 } else { solution[root - 1] };
+            let common = match tied {
+                Some((_, _, level)) => level,
+                None if root == 0 => 0.0,
+                None => solution[root - 1],
+            };
             for &(node, potential) in component {
                 if node != 0 {
                     solution[node - 1] = common + (potential - offset);

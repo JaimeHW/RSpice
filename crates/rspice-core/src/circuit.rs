@@ -121,7 +121,9 @@ impl CircuitData {
     }
 }
 mod net_kind;
+mod part_ties;
 mod passive_leads;
+pub(crate) use part_ties::PartTie;
 mod resistor_conditioning;
 mod scheduler;
 pub(crate) use scheduler::{Activation, ActivationLanes, AnalogEventLanding, ModelDiscontinuity};
@@ -668,6 +670,9 @@ pub struct CircuitData {
     /// leaves to the capacitors on them. `None` when no winding has an IC;
     /// components the walk cannot be sure of are left out.
     pub(crate) ic_solve_unset_components: Option<Vec<Vec<String>>>,
+    /// The one node the build holds at a fixed voltage in each part of the
+    /// circuit that no element connects to ground.
+    part_ties: Vec<PartTie>,
     /// Conductance of the authored `.OPTIONS RSHUNT` resistor from every
     /// electrical node to ground. This is part of the physical circuit and is
     /// kept separate from solver-controlled GMIN/conditioning diagonals.

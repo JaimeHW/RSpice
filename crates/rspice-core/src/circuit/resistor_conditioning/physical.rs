@@ -107,7 +107,8 @@ impl CircuitData {
         if !(self.has_controlled_loads()
             || (self.has_generated_drive() && !self.current_sources.is_empty()))
             || self.resistors.is_empty()
-            || self.hidden_state_count() != 0
+            // A tie to an isolated part is a source like the others below.
+            || self.hidden_state_count() != self.part_ties().len()
         {
             return Ok(None);
         }

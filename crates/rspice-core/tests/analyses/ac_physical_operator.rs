@@ -1062,16 +1062,25 @@ fn exact_and_near_zero_resistors_preserve_their_branch_constitutive_equation() {
     }
 }
 
+/// No element connects left and right to ground, so the source's negative
+/// terminal is their reference.
 #[test]
-fn genuinely_floating_differential_network_is_singular() {
-    assert_solver_singular(
-        "floating differential AC component\n\
+fn a_differential_network_nothing_connects_to_ground_is_solved_from_its_negative_node() {
+    let point = solve_one(
+        "isolated differential AC component\n\
          VREF reference 0 DC 0 AC 0\n\
          RREF reference 0 1k\n\
          VDIFF left right DC 0 AC 1\n\
          RDIFF left right 1k\n\
          .AC LIN 1 1k 1k\n\
          .END\n",
+    );
+    assert_eq!(voltage(&point, "left"), Complex64::new(1.0, 0.0));
+    assert_eq!(voltage(&point, "right"), Complex64::new(0.0, 0.0));
+    let current = branch_current(&point, "VDIFF");
+    assert!(
+        (current - Complex64::new(-1.0e-3, 0.0)).norm() < 1e-15,
+        "{current}"
     );
 }
 

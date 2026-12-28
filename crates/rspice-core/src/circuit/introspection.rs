@@ -1655,6 +1655,9 @@ impl CircuitData {
             .voltage_sources
             .names
             .iter()
+            .enumerate()
+            .filter(|&(index, _)| !self.is_part_tie(index))
+            .map(|(_, name)| name)
             .chain(self.current_sources.names.iter())
             .cloned()
             .collect::<Vec<_>>();
@@ -1668,8 +1671,12 @@ impl CircuitData {
     }
 
     /// A generated lead meter reports its branch under the measured device's
-    /// name. Its internal voltage equation is not an independent drive.
+    /// name. Its internal voltage equation is not an independent drive, and
+    /// neither is that of a tie the build added.
     pub(crate) fn voltage_source_is_meter(&self, index: usize) -> bool {
+        if self.is_part_tie(index) {
+            return true;
+        }
         let branch = self.voltage_sources.branch_indices[index];
         self.branch_name_by_ordinal[branch - 1]
             .as_deref()
@@ -1745,7 +1752,10 @@ impl CircuitData {
             // private state variable, so capacitors count at authored length.
             ("capacitor", self.capacitors.authored_len()),
             ("inductor", self.inductors.len()),
-            ("vsource", self.voltage_sources.len()),
+            (
+                "vsource",
+                self.voltage_sources.len() - self.part_ties().len(),
+            ),
             ("isource", self.current_sources.len()),
             ("vcvs", self.vcvs.len()),
             ("vccs", self.vccs.len()),

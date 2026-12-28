@@ -284,42 +284,100 @@ fn referent(circuit: &CircuitData) -> Option<String> {
     primitive.map(|name| format!("'{name}'"))
 }
 
-/// Whether a code-model port connects node 0 to the circuit: it stamps a
-/// branch with node 0 at one end, as an output or inout port's drive, a
-/// current input's zero-volt probe and a hybrid port do, single-ended or as a
-/// pair with ground at one end. A voltage input only senses its nets and
-/// stamps nothing at them, single-ended or not, so it does not count.
+/// Whether a code-model port connects node 0 to the circuit: one of the
+/// branches it stamps has node 0 at one end.
 pub(super) fn port_connects_ground(
     port: &crate::xspice::PortSpec,
     connection: &crate::xspice::PortConnection,
 ) -> bool {
-    use crate::xspice::{AnalogInputConnection, PortConnection, PortDirection, PortType};
+    let mut connects = false;
+    visit_port_currents(port, connection, &mut |pos, neg| {
+        connects |= pos == 0 || neg == 0;
+    });
+    connects
+}
 
-    let senses = port.direction == PortDirection::In
+/// Whether a code-model port is a voltage input.
+fn port_only_senses(port: &crate::xspice::PortSpec) -> bool {
+    use crate::xspice::{PortDirection, PortType};
+
+    port.direction == PortDirection::In
         && matches!(
             port.default_type,
             PortType::Voltage | PortType::DifferentialVoltage
-        );
-    let grounded = |pos: usize, neg: usize| pos == 0 || neg == 0;
+        )
+}
+
+/// The nodes a code model's voltage input senses.
+pub(super) fn port_sensed_nodes(
+    port: &crate::xspice::PortSpec,
+    connection: &crate::xspice::PortConnection,
+) -> Vec<usize> {
+    use crate::xspice::{AnalogInputConnection, PortConnection};
+
+    if !port_only_senses(port) {
+        return Vec::new();
+    }
     match connection {
-        PortConnection::Analog(_) | PortConnection::AnalogVector(_) => !senses,
-        PortConnection::Differential(pos, neg) => !senses && grounded(*pos, *neg),
-        PortConnection::CurrentProbe { pos, neg, .. }
+        PortConnection::Analog(node) => vec![*node],
+        PortConnection::AnalogVector(nodes) => nodes.clone(),
+        PortConnection::Differential(pos, neg) => vec![*pos, *neg],
+        PortConnection::TypedAnalogVector(elements) => elements
+            .iter()
+            .flat_map(|element| match element {
+                AnalogInputConnection::Node(node) => vec![*node],
+                AnalogInputConnection::Differential(pos, neg) => vec![*pos, *neg],
+                _ => Vec::new(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The two ends of each branch a code-model port stamps, as an output or
+/// inout port's drive, a current input's zero-volt probe and a hybrid port
+/// do; node 0 is the other end of a single-ended one. A voltage input only
+/// senses its nets and stamps nothing at them, single-ended or not.
+pub(super) fn visit_port_currents(
+    port: &crate::xspice::PortSpec,
+    connection: &crate::xspice::PortConnection,
+    visit: &mut dyn FnMut(usize, usize),
+) {
+    use crate::xspice::{AnalogInputConnection, PortConnection};
+
+    let senses = port_only_senses(port);
+    match connection {
+        PortConnection::Analog(_)
+        | PortConnection::AnalogVector(_)
+        | PortConnection::Differential(..)
+            if senses => {}
+        PortConnection::Analog(node) => visit(*node, 0),
+        PortConnection::AnalogVector(nodes) => {
+            for &node in nodes {
+                visit(node, 0);
+            }
+        }
+        PortConnection::Differential(pos, neg)
+        | PortConnection::CurrentProbe { pos, neg, .. }
         | PortConnection::CurrentOutput { pos, neg }
         | PortConnection::VoltageOutput { pos, neg }
-        | PortConnection::Hybrid { pos, neg, .. } => grounded(*pos, *neg),
+        | PortConnection::Hybrid { pos, neg, .. } => visit(*pos, *neg),
         PortConnection::TypedAnalogVector(elements) => {
-            elements.iter().any(|element| match element {
-                AnalogInputConnection::Node(_) => !senses,
-                AnalogInputConnection::Differential(pos, neg) => !senses && grounded(*pos, *neg),
-                AnalogInputConnection::CurrentProbe { pos, neg, .. }
-                | AnalogInputConnection::CurrentOutput { pos, neg }
-                | AnalogInputConnection::VoltageOutput { pos, neg }
-                | AnalogInputConnection::Hybrid { pos, neg, .. } => grounded(*pos, *neg),
-                AnalogInputConnection::BranchCurrent { .. }
-                | AnalogInputConnection::NamedBranchCurrent { .. }
-                | AnalogInputConnection::NamedCurrentSource { .. } => false,
-            })
+            for element in elements {
+                match element {
+                    AnalogInputConnection::Node(_) | AnalogInputConnection::Differential(..)
+                        if senses => {}
+                    AnalogInputConnection::Node(node) => visit(*node, 0),
+                    AnalogInputConnection::Differential(pos, neg)
+                    | AnalogInputConnection::CurrentProbe { pos, neg, .. }
+                    | AnalogInputConnection::CurrentOutput { pos, neg }
+                    | AnalogInputConnection::VoltageOutput { pos, neg }
+                    | AnalogInputConnection::Hybrid { pos, neg, .. } => visit(*pos, *neg),
+                    AnalogInputConnection::BranchCurrent { .. }
+                    | AnalogInputConnection::NamedBranchCurrent { .. }
+                    | AnalogInputConnection::NamedCurrentSource { .. } => {}
+                }
+            }
         }
         PortConnection::Digital(_)
         | PortConnection::DigitalInverted(_)
@@ -330,7 +388,7 @@ pub(super) fn port_connects_ground(
         | PortConnection::BranchCurrent { .. }
         | PortConnection::NamedBranchCurrent { .. }
         | PortConnection::NamedCurrentSource { .. }
-        | PortConnection::Null => false,
+        | PortConnection::Null => {}
     }
 }
 
@@ -359,8 +417,18 @@ pub(super) fn note_module(
     device: &crate::device::veriloga::VerilogADevice,
 ) {
     note_instance(circuit, instance, || {
-        module_references_ground(artifact, &RuntimeInstance(device))
+        device_references_ground(artifact, device)
     });
+}
+
+/// Whether the contributions of `device`'s module connect one of its
+/// electrical ports to node 0.
+#[cfg(feature = "veriloga")]
+pub(super) fn device_references_ground(
+    artifact: Option<&rspice_veriloga::canonical_ir::CanonicalIrArtifact>,
+    device: &crate::device::veriloga::VerilogADevice,
+) -> bool {
+    module_references_ground(artifact, &RuntimeInstance(device))
 }
 
 #[cfg(feature = "veriloga")]

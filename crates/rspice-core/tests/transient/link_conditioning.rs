@@ -354,13 +354,15 @@ fn local_current_laws_supply_a_real_dc_return_even_when_metered() {
 #[test]
 fn self_conductance_joins_floating_nodes_without_grounding_them() {
     let engine = Engine::default();
-    for current in ["I1 x y 1n", "I1 x 0 1n"] {
+    // A pair that nothing connects to ground is measured from a node of its
+    // own, so nothing is missing there.
+    for (current, unset) in [("I1 x y 1n", 0), ("I1 x 0 1n", 2)] {
         let deck = Netlist::parse(&format!(
             "floating pair\nV1 ref 0 1\nG1 x y x y 1\n{current}\n.end"
         ))
         .unwrap();
         let circuit = engine.build_circuit(&deck).unwrap();
-        assert_eq!(circuit.no_dc_path_nodes().len(), 2);
+        assert_eq!(circuit.no_dc_path_nodes().len(), unset);
         if current.contains("x y") {
             let op = engine.run_dc_op(&deck).unwrap();
             let drop = op.try_voltage_named("x").unwrap() - op.try_voltage_named("y").unwrap();
