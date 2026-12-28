@@ -986,6 +986,11 @@ impl Engine {
             )));
         }
         let snapshot = circuit.nonlinear_state_snapshot();
+        // Newton's own matrix holds a transistor's base resistance; the
+        // tangent has to follow it.
+        let held: Vec<bool> = (circuit.bjts.devices.iter_mut())
+            .map(|bjt| bjt.follow_base_resistance(true))
+            .collect();
         let tangents = matrix.with_probe_values(|probe, rhs| {
             let gmin_floor = self.dc_operating_point_nodal_floor(circuit);
             self.stamp_dc_static_probe_system(circuit, probe, rhs, solution, gmin_floor)?;
@@ -1010,6 +1015,9 @@ impl Engine {
                 })
                 .collect::<Result<Vec<_>, SimulationError>>()
         });
+        for (bjt, held) in circuit.bjts.devices.iter_mut().zip(held) {
+            bjt.follow_base_resistance(held);
+        }
         circuit.restore_nonlinear_state(snapshot);
         tangents
     }

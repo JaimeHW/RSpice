@@ -676,6 +676,17 @@ impl Bjt {
         self.mna_rbi_matrix_node = self.mna_rbi_branch_matrix_node(num_nodes).unwrap_or(0);
     }
 
+    /// Whether a Gummel-Poon device's Jacobian follows its base resistance as
+    /// the base current or the base charge moves it (RBM, IRB, IKF).
+    ///
+    /// Newton's method and the frequency-domain analyses hold the resistance
+    /// where the bias put it, as SPICE does. The slope of an operating point
+    /// needs the rest of the derivative. Returns what held before.
+    #[doc(hidden)]
+    pub fn follow_base_resistance(&mut self, follow: bool) -> bool {
+        std::mem::replace(&mut self.base_resistance_follows, follow)
+    }
+
     /// RBI/qb and its partials for the explicit-current constitutive row.
     /// Taking ratios before multiplying keeps very large qb derivatives
     /// from underflowing through an intermediate 1/qb^2.
@@ -2541,7 +2552,8 @@ impl Bjt {
 
         // Vbx - Vbi - (RBI/qb)*I = 0. The temperature and charge-control
         // partials use the solved current, not an unresolvable voltage drop.
-        let resistance = self.mna_rbi_stamp_resistance(linearized, exact);
+        let resistance =
+            self.mna_rbi_stamp_resistance(linearized, exact || self.base_resistance_follows);
         let mut equation = Self::scale_branch(resistance, -current);
         equation.current += self.vbx - self.vbi;
         equation.d_internal[IDX_VBX] += 1.0;

@@ -10,6 +10,7 @@ mod stop_at_completion;
 
 mod ac_quiet_rows;
 mod analysis_numeric_fields;
+mod base_resistance_slopes;
 mod behavioral_integrals;
 mod bjt_excess_phase_transient;
 mod control_complex_scalars;

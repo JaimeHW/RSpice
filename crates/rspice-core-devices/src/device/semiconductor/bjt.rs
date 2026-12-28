@@ -1349,6 +1349,9 @@ pub struct Bjt {
     /// Whether [`Self::load_junctions`] moved the device last. It stands at
     /// an iterate then, though `mna_eval` holds none of its branches.
     mna_loaded: bool,
+    /// Whether the promoted Jacobian follows the base resistance as the bias
+    /// moves it ([`Self::follow_base_resistance`]).
+    base_resistance_follows: bool,
     /// Whether a promoted instance still owes vbicload.c's MODEINITJCT load.
     /// Set until the first limited evaluation, which is the only one with no
     /// previous iterate to limit against.
@@ -2268,6 +2271,7 @@ impl Bjt {
             mna_limited_from: Cell::new(None),
             mna_eval_at_state: false,
             mna_loaded: false,
+            base_resistance_follows: false,
             vbic_startup_load_pending: true,
             mna_dissipation_drops: None,
             mna_delay_branches: [BjtCurrentBranch::default(); VBIC_DELAY_BRANCH_COUNT],
