@@ -19,6 +19,8 @@
 
 use std::collections::HashMap;
 
+use rspice_results::result_presentation::AnalysisPresentationKey;
+
 use crate::product::{DatasetId, RunId, SimulationPlanId};
 use crate::state::{
     RegressionSpecificationPolicy, RegressionTargetKind, RegressionTargetSelector,
@@ -608,11 +610,18 @@ pub(super) fn reference_view(ui: &mut Ui, cx: &mut Cx<'_, SimulateFeature>) {
                     && current_run.dataset_id == compared.current
             })
     {
+        let (of_reference, of_current) = (
+            &reference_run.analyses[reference.analysis],
+            &current_run.analyses[current.analysis],
+        );
         let shown = Shown {
             row: &comparison.keys[index],
-            datasets: (compared.reference, compared.current),
-            reference: &reference_run.analyses[reference.analysis].waveforms[reference.waveform],
-            current: &current_run.analyses[current.analysis].waveforms[current.waveform],
+            results: (
+                AnalysisPresentationKey::new(compared.reference, of_reference),
+                AnalysisPresentationKey::new(compared.current, of_current),
+            ),
+            reference: &of_reference.waveforms[reference.waveform],
+            current: &of_current.waveforms[current.waveform],
             point: row.point_name().filter(|_| points),
             x_unit,
             unit: &row.unit,

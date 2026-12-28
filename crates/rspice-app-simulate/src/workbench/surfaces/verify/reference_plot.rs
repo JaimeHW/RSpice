@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, Stroke, Ui, pos2, vec2};
 use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
+use rspice_results::result_presentation::{AnalysisPresentationKey, ResultIdentity};
 use rspice_results::verification::format_value;
 use rspice_results::waveform::BEING_READ;
 use rspice_results::waveform_comparison::AxisWarp;
@@ -24,7 +25,6 @@ use rspice_ui_kit::widgets::Button;
 use super::reference_rows::{
     HeldWaveform, departure, held_waveform, permitted_delta, validate_held_waveform,
 };
-use crate::product::DatasetId;
 use crate::state::{RegressionToleranceRule, RetainedTrace};
 use crate::ui::theme::{self, FontWeight};
 use crate::ui::tokens::{self, Tokens};
@@ -42,8 +42,8 @@ const CURVE_WIDTH: f32 = 1.5;
 #[derive(Debug, Clone, PartialEq)]
 struct Subject {
     row: RowKey,
-    reference: DatasetId,
-    current: DatasetId,
+    reference: AnalysisPresentationKey,
+    current: AnalysisPresentationKey,
 }
 
 /// One waveform as it is drawn.
@@ -269,10 +269,10 @@ impl PartialEq for ReferencePlot {
 
 /// The waveform a frame shows.
 pub(super) struct Shown<'a> {
-    /// The row it is of, and the runs it is in: the reference and the
-    /// current one.
+    /// The row it is of, and the results it is in: the reference's and the
+    /// current run's.
     pub(super) row: &'a RowKey,
-    pub(super) datasets: (DatasetId, DatasetId),
+    pub(super) results: (AnalysisPresentationKey, AnalysisPresentationKey),
     pub(super) reference: &'a RetainedTrace,
     pub(super) current: &'a RetainedTrace,
     /// The point it was solved at, where the runs solved several.
@@ -290,8 +290,8 @@ impl ReferencePlot {
     fn picture(&mut self, shown: &Shown<'_>) -> Result<Option<Arc<Picture>>, String> {
         let subject = Subject {
             row: shown.row.clone(),
-            reference: shown.datasets.0,
-            current: shown.datasets.1,
+            reference: shown.results.0,
+            current: shown.results.1,
         };
         if self.subject.as_ref() != Some(&subject) {
             *self = Self {
@@ -412,15 +412,16 @@ pub(super) fn show(ui: &mut Ui, state: &mut ReferencePlot, shown: &Shown<'_>) {
         .with_x_bounds(picture.x)
         .with_significant_digits(DIGITS);
     state.cache.ensure_version(state.drawn);
+    let (reference, current) = shown.results;
     let curves = [
-        (&picture.reference, t.color.text_dim),
-        (&picture.current, t.color.traces[0]),
+        (&picture.reference, reference, t.color.text_dim),
+        (&picture.current, current, t.color.traces[0]),
     ];
-    for (slot, (drawn, color)) in (0_u64..).zip(curves) {
+    for (drawn, result, color) in curves {
         spec.traces.push(
             Trace::new(&drawn.held.x, &drawn.held.y, color)
                 .width(CURVE_WIDTH)
-                .cache_key(slot)
+                .cache_key(ResultIdentity::new(result, state.drawn).part("curve"))
                 .show_single_point(),
         );
     }

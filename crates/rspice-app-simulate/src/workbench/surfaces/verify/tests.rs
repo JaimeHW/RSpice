@@ -88,11 +88,7 @@ fn every_page_says_that_its_run_is_out_of_date() {
         )
         .and_then(|setup| setup.kept(None, Vec::new(), Vec::new()))
         .expect("the test is kept");
-        let shown = model
-            .simulation
-            .view
-            .active_run_idx
-            .expect("a run is shown");
+        let shown = model.simulation.active_run_index().expect("a run is shown");
         let number = model.simulation.retained.runs[shown].id;
         model.simulation.retained.runs[shown].setup = Some(kept);
 
