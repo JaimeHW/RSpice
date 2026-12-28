@@ -113,9 +113,9 @@ fn split_range(name: &str) -> (&str, Option<&str>) {
 
 /// How many bits a `[msb:lsb]` or `[bit]` range selects.
 fn range_width(range: &str) -> Option<u64> {
-    let bound = |text: &str| text.trim().parse::<u64>().ok();
+    let bound = |text: &str| text.trim().parse::<i64>().ok();
     match range.split_once(':') {
-        Some((msb, lsb)) => Some(bound(msb)?.abs_diff(bound(lsb)?) + 1),
+        Some((msb, lsb)) => bound(msb)?.abs_diff(bound(lsb)?).checked_add(1),
         None => bound(range).map(|_| 1),
     }
 }
@@ -150,7 +150,15 @@ fn find_signal<'a>(
     };
     let mut found = named(&|name| name == request);
     if found.is_empty() {
-        let (base, _) = split_range(request);
+        // Brackets can be literal in a declared name. When falling back
+        // to the base name, however, they must specify a valid range.
+        let (base, range) = split_range(request);
+        if range.is_some_and(|text| range_width(text).is_none()) {
+            return Err(invalid(
+                SIGNALS_PARAM,
+                format!("'{request}' has an invalid or out-of-range bit selection"),
+            ));
+        }
         found = named(&|name| split_range(name).0 == base);
     }
     match found.as_slice() {
@@ -730,7 +738,32 @@ mod tests {
         assert_eq!(range_width("3:0"), Some(4));
         assert_eq!(range_width("0:7"), Some(8));
         assert_eq!(range_width("5"), Some(1));
+        assert_eq!(range_width("-2:1"), Some(4));
+        assert_eq!(range_width("1:-2"), Some(4));
+        assert_eq!(range_width("-1"), Some(1));
+        assert_eq!(
+            range_width("-9223372036854775808:9223372036854775807"),
+            None
+        );
         assert_eq!(range_width("a:0"), None);
+    }
+
+    #[test]
+    fn only_valid_ranges_can_fall_back_to_a_base_name() {
+        let document = parse_vcd_bytes_with_limits(
+            b"$timescale 1ns $end\n$var wire 4 ! bus [3:0] $end\n\
+              $var wire 1 # \\flag[hi] $end\n$enddefinitions $end\n",
+            Default::default(),
+        )
+        .unwrap();
+        let bind = |request: &str, width| {
+            build_timelines(&document, &[request], "test.vcd", 0.0, width, 0)
+        };
+        assert!(bind("bus[-2:1]", 4).is_ok());
+        assert!(bind("\\flag[hi]", 1).is_ok());
+        for request in ["bus[4:-3]", "bus[hi]", "bus[0:18446744073709551615]"] {
+            assert!(bind(request, 4).is_err(), "{request}");
+        }
     }
 
     #[test]
