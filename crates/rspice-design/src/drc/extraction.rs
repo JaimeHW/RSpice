@@ -1815,9 +1815,11 @@ impl SharedNodes {
             };
             self.drawn.entry((view, key)).or_insert_with(|| {
                 let grounded = net.spice_name() == "0";
-                let marks = grounded
-                    .then(|| ground_marks(schematic, connectivity, components, net.id))
-                    .unwrap_or_default();
+                let marks = if grounded {
+                    ground_marks(schematic, connectivity, components, net.id)
+                } else {
+                    Default::default()
+                };
                 (label.name.clone(), marks)
             });
         }

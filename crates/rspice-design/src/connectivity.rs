@@ -419,6 +419,12 @@ struct BoundTerminal {
     attached: bool,
 }
 
+struct NetAssignments {
+    net_of_name: HashMap<String, usize>,
+    renamed_globals: Vec<(String, usize)>,
+    numbered: Vec<Option<usize>>,
+}
+
 /// The extraction in progress.
 ///
 /// The phases trace the drawn conductors and collect the names written on
@@ -904,13 +910,7 @@ where
 
     /// Give every net its name: the first of the names written on it by right,
     /// or a number no written name uses.
-    fn name_nets(
-        &mut self,
-    ) -> (
-        HashMap<String, usize>,
-        Vec<(String, usize)>,
-        Vec<Option<usize>>,
-    ) {
+    fn name_nets(&mut self) -> NetAssignments {
         let (names, bits) = std::mem::take(&mut self.names).into_nets();
         let mut of_name: HashMap<String, usize> = names
             .iter()
@@ -936,7 +936,11 @@ where
             .collect();
         let numbered = numbers::nets_numbered(self.schematic, &self.terminals, &self.point_to_net);
         self.number_unnamed_nets(&mut of_name, &numbered);
-        (of_name, renamed_globals, numbered)
+        NetAssignments {
+            net_of_name: of_name,
+            renamed_globals,
+            numbered,
+        }
     }
 
     /// Give each net nobody named a number whose name the drawing does not
@@ -1184,7 +1188,11 @@ where
     fn finish(mut self) -> ExtractedConnectivity {
         let schematic = self.schematic;
         let ground_net = self.names.net_of("0");
-        let (net_of_name, renamed_globals, numbered) = self.name_nets();
+        let NetAssignments {
+            net_of_name,
+            renamed_globals,
+            numbered,
+        } = self.name_nets();
 
         // A wire belongs to exactly one net; index it under that net so a
         // conductor-level finding can name the drawn object. The net is found
