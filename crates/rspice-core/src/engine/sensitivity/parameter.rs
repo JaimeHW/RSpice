@@ -3,6 +3,7 @@
 //! eligible primitive-value fields contribute their native unit direction.
 
 use super::*;
+use crate::engine::transfer::{DirectTransfer, cancellation};
 use crate::expr::Derivative;
 use crate::netlist::expr::ComplexDirection;
 use crate::netlist::{Element, ElementParameterDirection, ElementProvenance};
@@ -653,26 +654,7 @@ fn add_element_direction(
             },
         ) => {
             let effect = if frequency.is_some() {
-                let (amplitude, angle) = match spec {
-                    SourceSpec::Ac { magnitude, phase }
-                    | SourceSpec::DcAc {
-                        ac_magnitude: magnitude,
-                        ac_phase: phase,
-                        ..
-                    }
-                    | SourceSpec::AcTransient {
-                        ac_magnitude: magnitude,
-                        ac_phase: phase,
-                        ..
-                    }
-                    | SourceSpec::DcAcTransient {
-                        ac_magnitude: magnitude,
-                        ac_phase: phase,
-                        ..
-                    } => (*magnitude, *phase),
-                    SourceSpec::Dc(_) | SourceSpec::DcTransient { .. } => (0.0, 0.0),
-                    _ => unreachable!("source qualification"),
-                };
+                let (amplitude, angle) = crate::engine::extract_ac_value(spec);
                 let (sin, cos) = angle.sin_cos();
                 ComplexDirection {
                     re: magnitude * cos - phase * amplitude * sin,
@@ -876,7 +858,7 @@ impl Engine {
         )))
     }
 
-    /// Literal passive values on the same deck share their bias, forward
+    /// Passive fields and AC drives on the same deck share their bias, forward
     /// solution and output adjoint. Other rows keep their own replay paths.
     pub(super) fn linear_device_sensitivities<'a>(
         &self,
@@ -892,6 +874,30 @@ impl Engine {
         }
         let directions = targets
             .filter_map(|(row, target)| {
+                let drive = match target.location {
+                    AcSensitivityLocation::SourceAcMagnitude { element_index } => {
+                        Some((element_index, 1., 0.))
+                    }
+                    AcSensitivityLocation::SourceAcPhaseDegrees { element_index } => {
+                        Some((element_index, 0., 1f64.to_radians()))
+                    }
+                    _ => None,
+                };
+                if let (Some(_), Some((element_index, magnitude, phase))) = (frequencies, drive) {
+                    return Some((
+                        row,
+                        Direction::Device {
+                            element: &netlist.elements[element_index],
+                            name: &target.vector_name,
+                            direction: ElementParameterDirection::Source {
+                                dc: 0.0.into(),
+                                magnitude: magnitude.into(),
+                                phase: phase.into(),
+                            },
+                            copies: None,
+                        },
+                    ));
+                }
                 let index = Self::linear_device_index(target)?;
                 let element = &netlist.elements[index];
                 let mut copies = None;
@@ -1051,7 +1057,7 @@ impl Engine {
             ),
         )?;
         let mut observation = vec![Complex64::new(0.0, 0.0); size];
-        match output {
+        let selector = match output {
             AcSensitivityOutput::Voltage { positive, negative } => {
                 for (node, sign) in [(*positive, 1.0), (negative.unwrap_or(0), -1.0)] {
                     Self::validate_sensitivity_node("output", node, circuit.num_nodes())?;
@@ -1059,11 +1065,14 @@ impl Engine {
                         observation[node - 1].re += sign;
                     }
                 }
+                [*positive, negative.unwrap_or(0)]
             }
             AcSensitivityOutput::BranchCurrent(name) => {
-                observation[branch_row(circuit, name)?].re = 1.0
+                let row = branch_row(circuit, name)?;
+                observation[row].re = 1.0;
+                [row + 1, 0]
             }
-        }
+        };
         let mut matrix = Self::try_build_small_signal_ac_matrix(
             circuit,
             &prepared.matrix,
@@ -1081,7 +1090,10 @@ impl Engine {
         let mut adjoint = Vec::with_capacity(size);
         let mut rhs = Vec::new();
         let meters = MeteredRows::new(circuit);
+        let mut direct = DirectTransfer::default();
+        let mut charged = HashSet::new();
         for (point, &frequency) in points.iter().enumerate() {
+            direct.begin_point();
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
@@ -1120,6 +1132,7 @@ impl Engine {
                     return Err(SimulationError::Aborted);
                 }
                 let mut derivative = ComplexDirection::zero();
+                let mut injection = None;
                 let parameter = match direction {
                     Direction::Parameter(capture, name) => {
                         rhs.resize(size, ComplexDirection::zero());
@@ -1136,6 +1149,19 @@ impl Engine {
                         )?;
                         for (&forcing, &weight) in rhs.iter().zip(&adjoint) {
                             derivative = derivative + weighted(forcing, weight);
+                        }
+                        // The capture may combine several owners. Only a whole
+                        // RHS with two opposite nodal terms is a current drive.
+                        let mut active = rhs
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, x)| x.re != 0. || x.im != 0.);
+                        if let (Some((p, &a)), Some((n, &b)), None) =
+                            (active.next(), active.next(), active.next())
+                            && n < prepared.circuit.num_nodes()
+                            && a == -b
+                        {
+                            injection = Some(([p, n], a));
                         }
                         *name
                     }
@@ -1171,8 +1197,14 @@ impl Engine {
                                 }
                                 return Ok(());
                             }
+                            let mut source_row = None;
                             add_element_direction(
                                 |row, forcing| {
+                                    if matches!(element.kind, ElementKind::CurrentSource(_))
+                                        && let Some(other) = source_row.replace(row)
+                                    {
+                                        injection = Some(([row, other], forcing));
+                                    }
                                     derivative = derivative + weighted(forcing, adjoint[row])
                                 },
                                 &prepared.circuit,
@@ -1197,6 +1229,33 @@ impl Engine {
                         *name
                     }
                 };
+                if let Some(([p, n], forcing)) = injection
+                    && p != n
+                    && forcing != ComplexDirection::zero()
+                    && cancellation(adjoint[p], adjoint[n])
+                {
+                    // A unit response serves both magnitude and phase, and
+                    // keeps the forcing exponent until the final product.
+                    let transfer = direct.solve(
+                        &mut matrix,
+                        &prepared.circuit,
+                        [p, n],
+                        selector,
+                        1.,
+                        || {
+                            if charged.insert([p, n]) {
+                                *runs = runs.saturating_add(1);
+                                self.ensure_batch_runs(*runs)?;
+                            }
+                            if let Some(timings) = self.phase_timings() {
+                                timings
+                                    .record(|record| record.linear_sensitivity_forward_solves += 1);
+                            }
+                            Ok(())
+                        },
+                    )?;
+                    derivative = weighted(forcing, transfer);
+                }
                 let result = derivative.binary64();
                 if !result.re.is_finite()
                     || !result.im.is_finite()

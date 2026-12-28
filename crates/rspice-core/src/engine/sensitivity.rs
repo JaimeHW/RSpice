@@ -3568,8 +3568,8 @@ impl Engine {
     /// The variable universe, the `PARAM:` rule, the empty-filter default and
     /// the total-derivative semantics are exactly those of
     /// [`Self::run_sensitivity_dc_complete_with_abort`], and so is the method of record:
-    /// exact for a design parameter or eligible R/L/C value field on a qualified
-    /// linear deck, refined finite
+    /// exact for a design parameter, eligible R/L/C field or AC source drive
+    /// on a qualified linear deck, refined finite
     /// differences otherwise. The returned derivatives are complex and
     /// unnormalized, matching SPICE `.SENS AC` semantics; normalized,
     /// magnitude and phase derivatives are retained alongside them, every row

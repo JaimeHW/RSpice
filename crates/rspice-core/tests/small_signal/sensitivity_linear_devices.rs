@@ -1,4 +1,4 @@
-//! Independent physical oracles for native R, L and C field derivatives.
+//! Independent physical checks of linear device and source derivatives.
 use rspice_core::engine::SensitivityCardResult;
 use rspice_core::resource::ResourceKind;
 use rspice_core::{ComplexValue, Engine, Netlist, NoAbort, SimulationConfig, SimulationError};
@@ -42,6 +42,75 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
             ((actual - expected) / expected).norm() < 2e-9,
             "{actual} != {expected}"
         );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn ac_source_fields_keep_their_direction_beside_a_dominant_drive() {
+    for (source, name, magnitude) in [
+        ("V1 a 0 0 AC 1 30\nR1 a out 1", "V1", 1f64),
+        ("I1 0 out 0 AC 1 30 M=2\nR1 0 out 1", "I1", 2.),
+    ] {
+        let body = format!("Mixed drives\n{source}\nV2 b 0 0 AC 1e15 45\nR2 b out 1\n");
+        let mut config = SimulationConfig::default();
+        config.resource_limits.max_batch_runs = 2;
+        let SensitivityCardResult::Ac(ac) = run_with_config(
+            &body,
+            "V(out)",
+            &format!("{name}_AC_MAG {name}_AC_PHASE"),
+            " AC LIN 1 1 1",
+            config,
+        ) else {
+            unreachable!()
+        };
+        let slope = ComplexValue::new(3f64.sqrt() / 4., 0.25);
+        let mag = ac.get(&format!("{name}_AC_MAG")).unwrap();
+        assert_eq!(mag.nominal_value, magnitude);
+        close(mag.absolute[0], slope);
+        close(
+            ac.get(&format!("{name}_AC_PHASE")).unwrap().absolute[0],
+            slope * ComplexValue::new(0., magnitude.to_radians()),
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn differential_current_source_reuses_one_solve_for_magnitude_and_phase() {
+    let body = "Weak transfer\n.param amp=2 phi=30\nI1 a b 0 AC {amp} {phi}\n\
+                R1 a b 1m\nR2 a 0 1e15\nR3 b x 1e15\nVS x 0 0\n";
+    // The branch receives a fraction 1m / (2e15 + 1m) of the drive.
+    let slope = ComplexValue::new(3f64.sqrt(), 1.) * 2.5e-19;
+    for (magnitude, phase, runs) in [
+        ("I1_AC_MAG", "I1_AC_PHASE", 3),
+        ("PARAM:AMP", "PARAM:PHI", 5),
+    ] {
+        let deck = Netlist::parse(&format!(
+            "{body}.sens I(VS) {magnitude} {phase} AC LIN 2 1 4\n.end\n"
+        ))
+        .unwrap();
+        let run = |budget| {
+            let mut config = SimulationConfig::default();
+            config.resource_limits.max_batch_runs = budget;
+            Engine::try_new(config)
+                .unwrap()
+                .run_sensitivity_from_card_with_abort(&deck, &deck.analyses[0], &NoAbort)
+        };
+        assert!(
+            matches!(run(runs - 1), Err(SimulationError::ResourceLimit(limit))
+            if limit.resource == ResourceKind::BatchRuns && limit.requested == runs)
+        );
+        let SensitivityCardResult::Ac(ac) = run(runs).unwrap() else {
+            unreachable!()
+        };
+        for i in 0..2 {
+            close(ac.get(magnitude).unwrap().absolute[i], slope);
+            close(
+                ac.get(phase).unwrap().absolute[i],
+                slope * ComplexValue::new(0., 2f64.to_radians()),
+            );
+        }
     }
 }
 

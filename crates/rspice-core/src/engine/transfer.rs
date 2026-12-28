@@ -336,31 +336,38 @@ impl SourceRows {
 /// Extra work only for a differential drive whose two adjoint voltages
 /// nearly cancel. Reuse the sweep's factors and buffers.
 #[derive(Default)]
-struct DirectTransfer {
+pub(super) struct DirectTransfer {
     rhs: Vec<Complex64>,
     solution: Vec<Complex64>,
     repeated: std::collections::HashMap<([usize; 2], u64), Complex64>,
     output_path: Option<Vec<(usize, Complex64)>>,
 }
 
-fn cancellation(a: Complex64, b: Complex64) -> bool {
+pub(super) fn cancellation(a: Complex64, b: Complex64) -> bool {
     let size = |x: Complex64| x.re.abs().max(x.im.abs());
     size(a - b) < 1e-7 * size(a).max(size(b))
 }
 
 impl DirectTransfer {
-    fn solve(
+    pub(super) fn begin_point(&mut self) {
+        self.output_path = None;
+        self.repeated.clear();
+    }
+
+    pub(super) fn solve(
         &mut self,
         matrix: &mut ComplexMatrix,
         circuit: &CircuitData,
         input: [usize; 2],
         output: [usize; 2],
         drive: Value,
+        admit: impl FnOnce() -> Result<(), SimulationError>,
     ) -> Result<Complex64, SimulationError> {
         let key = (input, drive.to_bits());
         if let Some(&value) = self.repeated.get(&key) {
             return Ok(value);
         }
+        admit()?;
         let [p, n] = input;
         self.rhs.resize(circuit.matrix_size(), Complex64::default());
         self.rhs[p].re = drive;
@@ -585,8 +592,7 @@ impl Engine {
             if abort.is_aborted() {
                 return Err(SimulationError::Aborted);
             }
-            direct.output_path = None;
-            direct.repeated.clear();
+            direct.begin_point();
             sources
                 .iter()
                 .map(|source| {
@@ -600,6 +606,7 @@ impl Engine {
                             input,
                             [selector_positive, selector_negative],
                             scale,
+                            || Ok(()),
                         )
                     })
                 })
