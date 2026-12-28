@@ -9,6 +9,7 @@
 
 use super::*;
 use rspice_hardcopy::sources::{SemanticCaptionAnchor, SemanticPlot};
+use rspice_results::eye_fold::EyeTimebase;
 
 /// Whether the ordinate states `unit`: on its top value, or alone above it.
 fn ordinate_reads_in(plot: &SemanticPlot, unit: &str) -> bool {
@@ -336,35 +337,39 @@ fn eye_quick_view_reconstructs_the_interactive_source_contract() {
         .eye_diagram_state
         .load_data(stale_eye);
 
-    // This alternating stimulus has successive rising edges two time units apart.
-    let period = 2.0;
-    let expected = rspice_results_ui::eye_diagram::EyeDataBuilder::new()
-        .bit_period(period)
-        .ui_count(2)
-        .skip_initial(2)
-        .build(&time, &selected);
-    let resolved = resolve_quick_view(&state).unwrap();
-    let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
-        panic!("expected eye plot")
-    };
-    assert_eq!(plot.traces.len(), expected.traces.len());
-    for (actual, expected) in plot.traces.iter().zip(expected.traces.iter()) {
-        assert_eq!(
-            actual.source_samples,
-            expected
-                .time
-                .iter()
-                .copied()
-                .zip(expected.amplitude.iter().copied())
-                .map(|(x, y)| (x.to_bits(), y.to_bits()))
-                .collect::<Vec<_>>()
-        );
-        assert!(
-            actual
-                .source_samples
-                .iter()
-                .all(|(_, y)| *y != 9_999.0f64.to_bits())
-        );
+    // The data alternates every time unit. The page holds the eye folded at
+    // what the sheet folds it at: the period recovered from the data, then
+    // the one the reader states.
+    let owner = state
+        .model
+        .active_specialized_viewer_cache_provenance()
+        .unwrap();
+    for (timebase, period) in [
+        (EyeTimebase::Auto, 1.0),
+        (EyeTimebase::Explicit { unit_interval: 4.0 }, 4.0),
+    ] {
+        state.results.results.set_eye_timebase(owner, timebase);
+        let (expected, _) =
+            rspice_results::eye_fold::build_eye_from_waveform(&time, &selected, timebase);
+        let expected = expected.unwrap();
+        assert!((expected.bit_period - period).abs() < 1.0e-3);
+        let resolved = resolve_quick_view(&state).unwrap();
+        let HardcopySemanticDocument::Plot(plot) = resolved.semantic_document() else {
+            panic!("expected eye plot")
+        };
+        assert_eq!(plot.traces.len(), expected.traces.len());
+        for (actual, expected) in plot.traces.iter().zip(expected.traces.iter()) {
+            assert_eq!(
+                actual.source_samples,
+                expected
+                    .time
+                    .iter()
+                    .copied()
+                    .zip(expected.amplitude.iter().copied())
+                    .map(|(x, y)| (x.to_bits(), y.to_bits()))
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }
 

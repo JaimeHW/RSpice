@@ -109,13 +109,27 @@ pub struct RetainedQuickViewOverlay {
 }
 
 /// One captured zoom, in the source space of the axes it was pinned on.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RetainedQuickViewport {
     #[serde(default)]
     pub x: Option<(f64, f64)>,
     #[serde(default)]
     pub y: Option<(f64, f64)>,
+}
+
+impl RetainedQuickViewport {
+    /// Whether each range it pins runs from one finite number up to another.
+    pub fn validate(&self) -> Result<(), HardcopySourceError> {
+        for (low, high) in [self.x, self.y].into_iter().flatten() {
+            if !low.is_finite() || !high.is_finite() || low >= high {
+                return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(format!(
+                    "prepared viewport {low} .. {high} is not an interval"
+                )));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One strip's reading, keyed by the analysis it belongs to.
@@ -256,13 +270,7 @@ impl RetainedQuickViewOverlay {
             }
         }
         if let Some(viewport) = self.viewport {
-            for (low, high) in [viewport.x, viewport.y].into_iter().flatten() {
-                if !low.is_finite() || !high.is_finite() || low >= high {
-                    return invalid(format!(
-                        "prepared overlay viewport bound {low} .. {high} is not an interval"
-                    ));
-                }
-            }
+            viewport.validate()?;
         }
         for marker in &self.markers {
             validate_label("prepared overlay marker", &marker.label, DISPLAY_NAME_LIMIT)?;

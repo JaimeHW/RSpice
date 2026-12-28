@@ -1,6 +1,7 @@
 //! Validated print controls with the existing prepared-worker wire representation.
 
 use super::*;
+use rspice_results::eye_fold::{EyeFold, EyeTimebase};
 use rspice_results::fft::pipeline::{FftInputOptions, FftTimeWindow};
 use rspice_results::fft::{
     InputFidelity,
@@ -167,6 +168,12 @@ pub struct ResultsQuickViewPresentation {
     /// is not the page they reviewed.
     #[serde(default)]
     pub(super) overlay: RetainedQuickViewOverlays,
+    /// What folds the eye, its signal named, as its sheet folds it.
+    #[serde(default)]
+    pub(super) eye: EyeFold,
+    /// The part of the eye the reader had zoomed to.
+    #[serde(default)]
+    pub(super) eye_window: RetainedQuickViewport,
     pub(super) fft_selected_source: Option<String>,
     fft_normalization: PreparedFftNormalization,
     fft_window: PreparedFftWindow,
@@ -219,6 +226,8 @@ impl ResultsQuickViewPresentation {
         let captured = Self {
             viewer,
             overlay,
+            eye: EyeFold::default(),
+            eye_window: RetainedQuickViewport::default(),
             fft_selected_source: fft.selected_source,
             fft_normalization: match fft.normalization {
                 SpectrumNormalization::Peak => PreparedFftNormalization::Peak,
@@ -292,6 +301,8 @@ impl ResultsQuickViewPresentation {
         )?;
         self.smith.validate()?;
         self.sheet.validate()?;
+        validate_eye(&self.eye)?;
+        self.eye_window.validate()?;
         for (field, value) in [
             ("FFT time-window start", self.fft_time_window_start),
             ("FFT time-window end", self.fft_time_window_end),
@@ -344,6 +355,19 @@ impl ResultsQuickViewPresentation {
     pub fn with_bode_signal(mut self, signal: Option<String>) -> Result<Self, HardcopySourceError> {
         validate_optional_label("Bode response", signal.as_deref(), DISPLAY_NAME_LIMIT)?;
         self.bode_signal = signal;
+        Ok(self)
+    }
+
+    /// Print the eye the sheet folds, over the part of it on the sheet.
+    pub fn with_eye(
+        mut self,
+        fold: EyeFold,
+        window: RetainedQuickViewport,
+    ) -> Result<Self, HardcopySourceError> {
+        validate_eye(&fold)?;
+        window.validate()?;
+        self.eye = fold;
+        self.eye_window = window;
         Ok(self)
     }
 
@@ -415,6 +439,31 @@ impl ResultsQuickViewPresentation {
             .with_time_window(time_window)
             .with_target_samples(target_samples)
     }
+}
+
+fn validate_eye(fold: &EyeFold) -> Result<(), HardcopySourceError> {
+    let clock = fold.clock.as_ref();
+    validate_optional_label("eye signal", fold.source.as_deref(), DISPLAY_NAME_LIMIT)?;
+    validate_optional_label(
+        "eye clock",
+        clock.map(|clock| clock.signal.as_str()),
+        DISPLAY_NAME_LIMIT,
+    )?;
+    let period = match fold.timebase {
+        EyeTimebase::Auto => None,
+        EyeTimebase::Explicit { unit_interval } => Some(unit_interval),
+    };
+    if period.is_some_and(|period| !(period.is_finite() && period > 0.0))
+        || [fold.offset, clock.map(|clock| clock.threshold)]
+            .into_iter()
+            .flatten()
+            .any(|value| !value.is_finite())
+    {
+        return Err(HardcopySourceError::InvalidPreparedWorkerSnapshot(
+            "the eye is folded by a number that is not finite".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_optional_label(

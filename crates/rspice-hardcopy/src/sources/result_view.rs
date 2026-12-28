@@ -922,25 +922,38 @@ fn spectrum_settings(
     text
 }
 
+/// A page over the part of the plot the reader had zoomed to, if any.
+fn sheet_window(
+    window: RetainedQuickViewport,
+) -> Result<RetainedQuickViewOverlay, HardcopySourceError> {
+    RetainedQuickViewOverlay::try_new(
+        None,
+        None,
+        None,
+        Vec::new(),
+        RetainedCursorInterpolation::Linear,
+        Some(window),
+    )
+}
+
+/// The eye on the sheet: folded by what the sheet folds it by.
 fn quick_eye_plot<W: AsRef<RetainedWaveform>>(
     presentation: &ResultsQuickViewPresentation,
     active: &RetainedQuickViewSource<'_, W>,
 ) -> Result<SemanticPlot, HardcopySourceError> {
-    let waveform = selected_retained_waveform(
-        active,
-        presentation.fft_selected_source.as_deref(),
-        "eye source waveform",
-    )?;
-    let (time, values) = whole_pair(waveform)?;
-    let bit_period = retained_eye_bit_period(&time, &values)?;
-    let data = rspice_core::analysis::signal_integrity::EyeDataBuilder::new()
-        .bit_period(bit_period)
-        .ui_count(2)
-        .skip_initial(2)
-        .build(&time, &values);
-    if data.traces.is_empty() {
-        return Err(HardcopySourceError::MissingViewerEvidence("eye diagram"));
-    }
+    let fold = &presentation.eye;
+    let waveform =
+        selected_retained_waveform(active, fold.source.as_deref(), "eye source waveform")?;
+    let clock = rspice_results::eye_fold::clock_of(&active.analysis.waveforms, fold);
+    let (data, timebase) =
+        rspice_results::eye_fold::fold_eye(&waveform.x, &waveform.y, clock.as_ref(), fold);
+    let Some(data) = data else {
+        // In the words the sheet says it in.
+        return Err(timebase.rejection_hint(&waveform.name).map_or(
+            HardcopySourceError::MissingViewerEvidence("eye diagram"),
+            HardcopySourceError::InvalidVisualizationSource,
+        ));
+    };
     let series = data
         .traces
         .iter()
@@ -952,7 +965,7 @@ fn quick_eye_plot<W: AsRef<RetainedWaveform>>(
                 active.run_id,
                 active.analysis.id,
                 waveform.name,
-                bit_period.to_bits()
+                data.bit_period.to_bits()
             ),
             label: waveform.name.clone(),
             unit: printed_unit(waveform, active.analysis.analysis_type),
@@ -971,7 +984,7 @@ fn quick_eye_plot<W: AsRef<RetainedWaveform>>(
         "Results",
         0,
         series,
-        None,
+        Some(&sheet_window(presentation.eye_window)?),
         &QuickAbscissa::new("Time", "UI", AxisScale::Linear),
     )?;
     for trace in &mut plot.traces {
@@ -1173,90 +1186,6 @@ fn selected_retained_waveform<'a, W: AsRef<RetainedWaveform>>(
         ));
     }
     Ok(selected)
-}
-
-fn retained_eye_bit_period(time: &[f64], values: &[f64]) -> Result<f64, HardcopySourceError> {
-    let sample_count = time.len().min(values.len());
-    if sample_count < 8 {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ));
-    }
-    let minimum = values
-        .iter()
-        .take(sample_count)
-        .copied()
-        .filter(|value| value.is_finite())
-        .min_by(f64::total_cmp)
-        .ok_or(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ))?;
-    let maximum = values
-        .iter()
-        .take(sample_count)
-        .copied()
-        .filter(|value| value.is_finite())
-        .max_by(f64::total_cmp)
-        .ok_or(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ))?;
-    if !minimum.is_finite() || !maximum.is_finite() || minimum >= maximum {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ));
-    }
-    let threshold = (minimum + maximum) * 0.5;
-    let edges = rspice_core::analysis::signal_integrity::find_edges(
-        &time[..sample_count],
-        &values[..sample_count],
-        threshold,
-    );
-    if edges.len() < 3 {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ));
-    }
-    let mut rising_times = edges
-        .iter()
-        .filter(|edge| edge.rising && edge.time.is_finite())
-        .map(|edge| edge.time)
-        .collect::<Vec<_>>();
-    rising_times.sort_by(f64::total_cmp);
-    let edge_times = if rising_times.len() >= 3 {
-        rising_times
-    } else {
-        let mut all = edges
-            .iter()
-            .map(|edge| edge.time)
-            .filter(|time| time.is_finite())
-            .collect::<Vec<_>>();
-        all.sort_by(f64::total_cmp);
-        all
-    };
-    if edge_times.len() < 3 {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ));
-    }
-    let mut intervals = edge_times
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .filter(|interval| interval.is_finite() && *interval > 0.0)
-        .collect::<Vec<_>>();
-    if intervals.is_empty() {
-        return Err(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ));
-    }
-    intervals.sort_by(f64::total_cmp);
-    let period = intervals[intervals.len() / 2];
-    if period.is_finite() && period > 0.0 {
-        Ok(period)
-    } else {
-        Err(HardcopySourceError::MissingViewerEvidence(
-            "eye transition timing",
-        ))
-    }
 }
 
 pub fn results_quick_view_identity<W: AsRef<RetainedWaveform>, A>(

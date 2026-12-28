@@ -17,26 +17,31 @@ use crate::state::{ActiveViewer, RunEvent, RunEventSink, SpecializedViewerCacheP
 use crate::workbench::app_state::Model;
 use crate::workbench::app_state::viewer_capabilities::AnalysisWorkspaceState;
 use crate::workbench::documents::result_document::{
-    AnalysisPresentationKey, ResultsParts, ResultsReads,
+    AnalysisPresentationKey, ResultsParts, ResultsReads, ResultsState,
 };
 use rspice_results::fft::source::default_signal;
-use rspice_results::result_presentation::SourceWaveformPresentationKey;
 
 impl AnalysisWorkspaceState {
-    /// What the transient viewers hold now.
-    pub(crate) fn viewer_reading(&self) -> ViewerReading {
+    /// What the transient viewers hold now. The spectrum's source is the one
+    /// the reader chose, else the signal plotted now, else the one the last
+    /// spectrum was of.
+    pub(crate) fn viewer_reading(&self, results: &ResultsState, model: &Model) -> ViewerReading {
+        let fft = &self.fft_state;
+        let plotted = fft
+            .source_choice
+            .is_none()
+            .then(|| default_spectrum_signal(results, model))
+            .flatten();
         ViewerReading {
             eye_has_traces: self.eye_diagram_state.trace_count() > 0,
             eye_timebase: self.eye_diagram_state.timebase_provenance().cloned(),
-            fft_has_data: self.fft_state.has_data(),
-            fft_failed: self.fft_state.last_error.is_some(),
-            // The reader's choice, else the signal plotted, else the one the
-            // last spectrum was of.
-            fft_source: self
-                .fft_state
-                .source()
-                .or(self.fft_state.selected_source.as_deref())
-                .map(str::to_owned),
+            fft_has_data: fft.has_data(),
+            fft_failed: fft.last_error.is_some(),
+            fft_source: plotted.or_else(|| {
+                fft.source()
+                    .or(fft.selected_source.as_deref())
+                    .map(str::to_owned)
+            }),
         }
     }
 
@@ -47,33 +52,28 @@ impl AnalysisWorkspaceState {
     }
 }
 
+/// What the spectrum transforms when the reader chose no source: the first
+/// voltage the reader plots from the active analysis, or what
+/// [`default_signal`] says stands in for one.
+fn default_spectrum_signal(results: &ResultsState, model: &Model) -> Option<String> {
+    let run = model.simulation.active_run()?;
+    let analysis = model.simulation.active_analysis()?;
+    let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
+    default_signal(&analysis.waveforms, |waveform| {
+        results.session.is_ticked(key, waveform)
+    })
+    .map(|waveform| waveform.name.clone())
+}
+
 impl ResultsReads<'_> {
-    /// What the transient viewers hold now. The spectrum's source is the one
-    /// the reader chose, else the one the plot gives it now.
+    /// What the transient viewers hold now.
     pub fn viewer_reading(self) -> ViewerReading {
-        let mut reading = self.analysis.viewer_reading();
-        if self.analysis.fft_state.source_choice.is_none()
-            && let Some(plotted) = self.default_spectrum_signal()
-        {
-            reading.fft_source = Some(plotted);
-        }
-        reading
+        self.analysis.viewer_reading(self.results, self.model)
     }
 
-    /// What the spectrum transforms when the reader chose no source: the
-    /// first voltage the reader plots from the active analysis, or what
-    /// [`default_signal`] says stands in for one.
+    /// What the spectrum transforms when the reader chose no source.
     pub(crate) fn default_spectrum_signal(self) -> Option<String> {
-        let run = self.model.simulation.active_run()?;
-        let analysis = self.model.simulation.active_analysis()?;
-        let key = AnalysisPresentationKey::new(run.dataset_id, analysis);
-        default_signal(&analysis.waveforms, |waveform| {
-            self.results.session.waveform_visibility(
-                &SourceWaveformPresentationKey::new(key, &waveform.name),
-                waveform.visible,
-            )
-        })
-        .map(|waveform| waveform.name.clone())
+        default_spectrum_signal(self.results, self.model)
     }
 
     /// How the FFT prepares the input it is given, as the reader

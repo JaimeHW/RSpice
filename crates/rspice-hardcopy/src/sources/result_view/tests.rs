@@ -1,4 +1,5 @@
 use super::*;
+use rspice_results::eye_fold::{EyeClockSignal, EyeFold, EyeTimebase};
 use rspice_results::run::SimulationRunLifecycle;
 
 #[test]
@@ -726,4 +727,109 @@ fn a_cards_figures_print_on_one_line() {
         Some("THD No harmonics")
     );
     assert_eq!(fact_row(&[]), None);
+}
+
+/// Data at 1 ns a bit, ten samples to the bit, each edge halfway 0.05 ns
+/// before a bit ends, and a clock that rises 0.45 ns into every bit.
+fn data_and_clock() -> SimulationRun {
+    let bits = b"1011000111010010111101010011001011011000";
+    let level = |high: bool| if high { 1.0 } else { 0.0 };
+    let time = (0..400)
+        .map(|sample| f64::from(sample) * 0.1e-9)
+        .collect::<Vec<_>>();
+    let data = (0..400).map(|sample| level(bits[sample / 10] == b'1'));
+    let clock = (0..400).map(|sample| level(sample % 10 >= 5));
+    completed(
+        AnalysisResult::new(1, AnalysisType::Transient, "Transient", 0.0).with_waveforms(vec![
+            RetainedWaveform::new("V(other)", time.clone(), vec![0.25; 400]),
+            RetainedWaveform::new("V(clk)", time.clone(), clock.collect::<Vec<_>>()),
+            RetainedWaveform::new("V(data)", time, data.collect::<Vec<_>>()),
+        ]),
+    )
+}
+
+/// The eye of V(data) printed as `fold` folds it.
+fn printed_eye(fold: EyeFold) -> Result<SemanticPlot, HardcopySourceError> {
+    let run = data_and_clock();
+    let presentation: ResultsQuickViewPresentation = serde_json::from_str(
+        r#"{
+        "viewer": "Eye", "fft_selected_source": null,
+        "fft_normalization": "peak", "fft_window": "hanning",
+        "fft_input_fidelity": "reference", "fft_time_window_auto": true,
+        "fft_time_window_start": 0.0, "fft_time_window_end": 1.0,
+        "fft_sample_count_auto": true, "fft_sample_count": 4096,
+        "histogram_selected": 0, "histogram_bin_count": 20,
+        "histogram_custom_range": false, "histogram_custom_min": 0.0,
+        "histogram_custom_max": 1.0, "histogram_mode": "count"
+    }"#,
+    )
+    .unwrap();
+    let presentation = presentation
+        .with_eye(
+            EyeFold {
+                source: Some("V(data)".to_owned()),
+                ..fold
+            },
+            RetainedQuickViewport::default(),
+        )
+        .unwrap();
+    let source = RetainedQuickViewSource::try_new(&run, 1, |_| true).unwrap();
+    quick_eye_plot(&presentation, &source)
+}
+
+/// An eye folded at the data's own period has every edge at one place in the
+/// bit. The page puts it where the sheet's fold does: half a bit in for a
+/// recovered period, 0.95 less 0.25 for a stated one from 0.25 ns on, and
+/// for the clock, whose acquisitions start 0.3 ns after it rises, 0.95 less
+/// 0.75.
+#[test]
+fn a_printed_eye_is_folded_as_its_sheet_folds_it() {
+    let recovered = EyeFold::default();
+    let stated = EyeFold {
+        timebase: EyeTimebase::Explicit {
+            unit_interval: 1.0e-9,
+        },
+        offset: Some(0.25e-9),
+        ..EyeFold::default()
+    };
+    let clocked = EyeFold {
+        offset: Some(0.3e-9),
+        clock: Some(EyeClockSignal {
+            signal: "V(clk)".to_owned(),
+            threshold: 0.5,
+        }),
+        ..EyeFold::default()
+    };
+    for (fold, expected) in [(recovered, 0.5), (stated, 0.7), (clocked, 0.2)] {
+        let plot = printed_eye(fold.clone()).unwrap();
+        assert!(plot.traces.len() > 30, "{fold:?}: {}", plot.traces.len());
+        let mut edges = 0;
+        for (x, y) in plot.traces.iter().flat_map(|trace| &trace.source_samples) {
+            let (x, y) = (f64::from_bits(*x), f64::from_bits(*y));
+            if (0.2..0.8).contains(&y) {
+                edges += 1;
+                let at = x.rem_euclid(1.0);
+                assert!((at - expected).abs() < 0.06, "{fold:?}: an edge at {at}");
+            }
+        }
+        assert!(edges > 30, "{fold:?}: {edges}");
+    }
+}
+
+/// An eye its sheet cannot fold is refused in the sheet's words.
+#[test]
+fn a_printed_eye_that_does_not_fold_says_why() {
+    let missing = EyeFold {
+        clock: Some(EyeClockSignal {
+            signal: "V(strobe)".to_owned(),
+            threshold: 0.5,
+        }),
+        ..EyeFold::default()
+    };
+    let refusal = printed_eye(missing).unwrap_err();
+    assert!(
+        matches!(&refusal, HardcopySourceError::InvalidVisualizationSource(reason)
+            if reason == "The clock signal V(strobe) is not in this result"),
+        "{refusal}"
+    );
 }

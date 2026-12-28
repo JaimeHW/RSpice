@@ -4,6 +4,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use rspice_results::eye_fold::build_eye_from_waveform;
 use rspice_results_ui::eye_diagram::{EyeTimebase, EyeTimebaseProvenance};
 use rspice_results_ui::fft::{
     FftFailure, FftInputError, PreparedFftInput, WindowFunction,
@@ -15,8 +16,7 @@ use rspice_app_runs::simulation::controller::SimulationController;
 use rspice_app_runs::simulation::controller::test_execution::clock;
 use rspice_app_runs::simulation::controller::transient_post::{
     DerivedViewAvailability, DerivedViewKind, DerivedViewResultPayload, DerivedViewTaskResult,
-    DerivedViewerLoadState, LoadedDerivedView, PendingDerivedViewTask, build_eye_from_waveform,
-    eye_matches_timebase,
+    DerivedViewerLoadState, LoadedDerivedView, PendingDerivedViewTask, eye_matches_timebase,
 };
 use rspice_app_services::workbench::results_job::{JobStop, ResultsJob};
 use rspice_app_state::product::{AnalysisInstanceId, DatasetId};

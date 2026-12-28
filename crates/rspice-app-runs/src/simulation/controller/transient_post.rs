@@ -11,12 +11,9 @@ use crate::state::{
 };
 use rspice_app_services::workbench::results_job::{JobOutcome, JobStop, ResultsJob};
 use rspice_results::calculator::retained::operand_unit;
+use rspice_results::eye_fold::{ClockColumns, clock_of, fold_eye};
 use rspice_results::fft::source::named_signal;
-use rspice_results::waveform::HeldColumn;
-use rspice_results_ui::eye_diagram::{
-    EyeData, EyeDataBuilder, EyeFold, EyeTimebase, EyeTimebaseProvenance, centring_delay,
-    clock_trigger, crossing_phase_at, estimate_unit_interval, fold_anchor,
-};
+use rspice_results_ui::eye_diagram::{EyeData, EyeFold, EyeTimebase, EyeTimebaseProvenance};
 use rspice_results_ui::fft::{FftInputError, FftInputOptions, PreparedFftInput};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +60,7 @@ struct DerivedWaveformSource {
     eye_fold: EyeFold,
     /// The time and value columns of the clock signal the eye is triggered
     /// from, when it is; `Err` names a clock the result does not hold.
-    eye_clock: Option<Result<(SharedWaveformValues, SharedWaveformValues), String>>,
+    eye_clock: Option<ClockColumns>,
 }
 
 /// A folded eye and the period it was folded at — including the case where
@@ -497,7 +494,7 @@ impl SimulationController {
             DerivedViewKind::Fft => state.viewer_reading().fft_source,
         };
         let waveform = named_signal(&analysis.waveforms, named.as_deref())?;
-        let eye_clock = eye_clock_of(analysis, &eye_fold);
+        let eye_clock = clock_of(&analysis.waveforms, &eye_fold);
 
         Some(DerivedWaveformSource {
             analysis: analysis_key,
@@ -532,27 +529,11 @@ impl SimulationController {
         let Some(waveform) = named_signal(&analysis.waveforms, named) else {
             return false;
         };
-        let clock = eye_clock_of(analysis, fold);
+        let clock = clock_of(&analysis.waveforms, fold);
         fold_eye(&waveform.x, &waveform.y, clock.as_ref(), fold)
             .0
             .is_some()
     }
-}
-
-/// The time and value columns of the clock signal `fold` triggers from,
-/// when it names one; `Err` names a clock `analysis` does not hold.
-fn eye_clock_of(
-    analysis: &crate::state::AnalysisResult,
-    fold: &EyeFold,
-) -> Option<Result<(SharedWaveformValues, SharedWaveformValues), String>> {
-    fold.clock.as_ref().map(|clock| {
-        analysis
-            .waveforms
-            .iter()
-            .find(|waveform| waveform.name == clock.signal)
-            .map(|waveform| (waveform.x.clone(), waveform.y.clone()))
-            .ok_or_else(|| format!("The clock signal {} is not in this result", clock.signal))
-    })
 }
 
 /// Does the eye currently on screen answer the bit period being asked for?
@@ -614,83 +595,6 @@ pub fn eye_answers_fold(
     eye_matches_timebase(loaded, requested.timebase)
 }
 
-/// Number of unit intervals the folded window spans.
-const EYE_WINDOW_UI: u32 = 2;
-/// Bits skipped at the head of the record while the circuit settles.
-const EYE_SKIP_INITIAL: usize = 2;
-
-/// Fold a transient waveform into an eye, and say what it was folded at.
-///
-/// The one place the eye is built. Both the eager path that seeds the viewer
-/// when a run completes and the lazy path that builds it on first view go
-/// through here, so the two cannot drift into folding the same waveform at
-/// different periods — or, as they did, into two copies of the same estimator
-/// with the same defect.
-pub fn build_eye_from_waveform(
-    time: &[f64],
-    values: &[f64],
-    timebase: EyeTimebase,
-) -> (Option<EyeData>, EyeTimebaseProvenance) {
-    // The anchor puts the crossings at half-integer phases so the opening
-    // lands at the centre of the window, where the height, the noise slice
-    // and every compliance mask are measured.
-    let (unit_interval, anchor, provenance) = match timebase {
-        EyeTimebase::Auto => match estimate_unit_interval(time, values) {
-            Ok(estimate) => (
-                estimate.unit_interval,
-                fold_anchor(estimate.mean_crossing_phase, estimate.unit_interval),
-                EyeTimebaseProvenance::Auto {
-                    unit_interval: estimate.unit_interval,
-                    edge_count: estimate.crossing_count,
-                    rms_residual_ui: estimate.rms_residual_ui,
-                    low_confidence: estimate.low_confidence,
-                },
-            ),
-            // Nothing is drawn: an eye folded at a period the waveform does
-            // not have is a picture of the fold, not of the signal.
-            Err(rejection) => {
-                return (None, EyeTimebaseProvenance::AutoRejected(rejection));
-            }
-        },
-        EyeTimebase::Explicit { unit_interval } => {
-            // The stated rate is folded at either way. Whether the crossings
-            // agree with it is a separate fact and the reader's to keep: an
-            // eye folded at a rate the data does not run at still draws, and
-            // nothing about the picture admits it.
-            let fit = crossing_phase_at(time, values, unit_interval);
-            (
-                unit_interval,
-                fit.and_then(|fit| fold_anchor(fit.phase, unit_interval)),
-                EyeTimebaseProvenance::Explicit {
-                    unit_interval,
-                    incoherent: fit.is_some_and(|fit| !fit.is_coherent()),
-                },
-            )
-        }
-    };
-
-    let eye_data = EyeDataBuilder::new()
-        .bit_period(unit_interval)
-        .ui_count(EYE_WINDOW_UI)
-        .skip_initial(EYE_SKIP_INITIAL)
-        .fold_anchor(anchor)
-        .build(time, values);
-    ((eye_data.trace_count() > 0).then_some(eye_data), provenance)
-}
-
-/// A source's time and value columns, as the reader service holds them.
-type SourceColumns = (HeldColumn, HeldColumn);
-
-/// Both columns of an eye's source. An eye folds every sample of the record, so the job asks the
-/// reader service for them whole and waits, off the frame; a record past the loaded-results
-/// budget is refused.
-fn whole_source(
-    time: &SharedWaveformValues,
-    values: &SharedWaveformValues,
-) -> Result<SourceColumns, String> {
-    Ok((time.fetch_whole_waiting()?, values.fetch_whole_waiting()?))
-}
-
 fn derive(view: DerivedViewKind, source: &DerivedWaveformSource) -> DerivedViewResultPayload {
     match view {
         DerivedViewKind::EyeDiagram => {
@@ -710,123 +614,6 @@ fn build_eye_diagram_data(source: &DerivedWaveformSource) -> EyeBuild {
     EyeBuild { data, provenance }
 }
 
-/// Fold the record `time` and `values` hold at `fold`, on its ideal clock
-/// or on the clock signal `clock` holds.
-fn fold_eye(
-    time: &SharedWaveformValues,
-    values: &SharedWaveformValues,
-    clock: Option<&Result<(SharedWaveformValues, SharedWaveformValues), String>>,
-    fold: &EyeFold,
-) -> (Option<EyeData>, EyeTimebaseProvenance) {
-    match whole_source(time, values) {
-        Ok((time, values)) => match clock {
-            None => build_eye_on_ideal_clock(&time, &values, fold),
-            Some(Err(reason)) => (None, EyeTimebaseProvenance::ClockRejected(reason.clone())),
-            Some(Ok((clock_time, clock_values))) => {
-                match (
-                    clock_time.fetch_whole_waiting(),
-                    clock_values.fetch_whole_waiting(),
-                ) {
-                    (Ok(clock_time), Ok(clock_values)) => build_eye_on_clock_signal(
-                        &time,
-                        &values,
-                        (&*clock_time, &*clock_values),
-                        fold,
-                    ),
-                    (Err(reason), _) | (_, Err(reason)) => {
-                        (None, EyeTimebaseProvenance::Unreadable(reason))
-                    }
-                }
-            }
-        },
-        Err(reason) => (None, EyeTimebaseProvenance::Unreadable(reason)),
-    }
-}
-
-/// Fold on an ideal clock: recovered or stated, from the offset the reader
-/// stated or with the opening centred.
-pub fn build_eye_on_ideal_clock(
-    time: &[f64],
-    values: &[f64],
-    fold: &EyeFold,
-) -> (Option<EyeData>, EyeTimebaseProvenance) {
-    let Some(offset) = fold.offset else {
-        return build_eye_from_waveform(time, values, fold.timebase);
-    };
-    let unit_interval = match fold.timebase {
-        EyeTimebase::Explicit { unit_interval } => unit_interval,
-        EyeTimebase::Auto => return build_eye_from_waveform(time, values, fold.timebase),
-    };
-    let incoherent =
-        crossing_phase_at(time, values, unit_interval).is_some_and(|fit| !fit.is_coherent());
-    let eye_data = EyeDataBuilder::new()
-        .bit_period(unit_interval)
-        .ui_count(EYE_WINDOW_UI)
-        .skip_initial(EYE_SKIP_INITIAL)
-        .fold_anchor(Some(offset))
-        .build(time, values);
-    (
-        (eye_data.trace_count() > 0).then_some(eye_data),
-        EyeTimebaseProvenance::Explicit {
-            unit_interval,
-            incoherent,
-        },
-    )
-}
-
-/// Fold from a clock signal: every acquisition starts at one of its rising
-/// crossings of the threshold, delayed by the offset the reader stated or
-/// by what centres the data's crossings.
-pub fn build_eye_on_clock_signal(
-    time: &[f64],
-    values: &[f64],
-    clock: (&[f64], &[f64]),
-    fold: &EyeFold,
-) -> (Option<EyeData>, EyeTimebaseProvenance) {
-    let Some(signal) = fold.clock.as_ref() else {
-        return build_eye_on_ideal_clock(time, values, fold);
-    };
-    let trigger = match clock_trigger(clock.0, clock.1, signal.threshold) {
-        Ok(trigger) => trigger,
-        Err(rejection) => {
-            return (
-                None,
-                EyeTimebaseProvenance::ClockRejected(format!(
-                    "No eye from the clock {}: {rejection}",
-                    signal.signal
-                )),
-            );
-        }
-    };
-    let (low, high) = values
-        .iter()
-        .copied()
-        .filter(|value| value.is_finite())
-        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-            (low.min(value), high.max(value))
-        });
-    let level = 0.5 * (low + high);
-    let delay = fold
-        .offset
-        .or_else(|| centring_delay(&trigger, time, values, level))
-        .unwrap_or(0.0);
-    let edge_count = trigger.edges.len();
-    let starts: Vec<f64> = trigger.edges.iter().map(|edge| edge + delay).collect();
-    let eye_data = EyeDataBuilder::new()
-        .bit_period(trigger.period)
-        .ui_count(EYE_WINDOW_UI)
-        .skip_initial(EYE_SKIP_INITIAL)
-        .triggers(starts)
-        .build(time, values);
-    (
-        (eye_data.trace_count() > 0).then_some(eye_data),
-        EyeTimebaseProvenance::Triggered {
-            unit_interval: trigger.period,
-            edge_count,
-        },
-    )
-}
-
 /// The spectrum's input: the record validated a block at a time as it is read, and only the rows
 /// of its time window held, so a record kept in a results store is prepared whatever its length.
 fn build_fft_prepared_input(
@@ -844,6 +631,7 @@ fn build_fft_prepared_input(
 mod tests {
     use super::*;
     use crate::simulation::controller::test_execution::clock;
+    use rspice_results::eye_fold::build_eye_from_waveform;
 
     /// A stated rate is the rate. The builder must fold at it rather than at
     /// whatever it would have recovered, or the control is decorative.

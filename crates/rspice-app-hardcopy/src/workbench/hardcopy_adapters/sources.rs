@@ -146,6 +146,10 @@ fn capture_results_quick_view_presentation(
         },
     )?
     .with_bode_signal(bode_signal)?
+    .with_eye(
+        shown_eye_fold(reads.model, reads.results),
+        sheet_window(reads.results, ResultViewer::Eye),
+    )?
     .with_smith(
         reads
             .results
@@ -160,6 +164,33 @@ fn capture_results_quick_view_presentation(
             .unwrap_or_default(),
     )?
     .with_sheet_reading(captured_sheet_reading(reads))
+}
+
+/// What folds the eye the sheet shows, its signal named.
+fn shown_eye_fold(
+    model: &Model,
+    results: &dyn ResultsPort,
+) -> rspice_results_ui::eye_diagram::EyeFold {
+    let fold = model
+        .active_specialized_viewer_cache_provenance()
+        .map(|owner| results.eye_fold_for(owner))
+        .unwrap_or_default();
+    rspice_results_ui::eye_diagram::EyeFold {
+        source: fold
+            .source
+            .clone()
+            .or_else(|| results.viewer_reading(model).fft_source),
+        ..fold
+    }
+}
+
+/// The part of `viewer`'s plot the reader zoomed to.
+fn sheet_window(results: &dyn ResultsPort, viewer: ResultViewer) -> RetainedQuickViewport {
+    let view = results.plot_view(viewer, 0);
+    RetainedQuickViewport {
+        x: view.x,
+        y: view.y,
+    }
 }
 
 /// The sheet's tables and card figures, in the words it shows them in.
@@ -842,21 +873,23 @@ pub fn quick_result_availability(
         ));
     }
     // A spectrum and an eye are made of one record of so many samples.
-    let one_record = |least: usize| {
-        let named = results.fft_settings().selected_source.as_deref();
-        named_signal(&analysis.waveforms, named)
+    let one_record = |least: usize, named: Option<String>| {
+        named_signal(&analysis.waveforms, named.as_deref())
             .is_some_and(|signal| signal.x.len() >= least && signal.x.len() == signal.y.len())
     };
     let drawn_signals = || results.drawn_signals(run.dataset_id, analysis);
     let available = match viewer {
         // Answered above, strip by strip.
         ResultViewer::Waves | ResultViewer::DcSweep | ResultViewer::Bode => false,
-        ResultViewer::Fft => one_record(rspice_results_ui::fft::MIN_FFT_SAMPLES),
+        ResultViewer::Fft => one_record(
+            rspice_results_ui::fft::MIN_FFT_SAMPLES,
+            results.viewer_reading(model).fft_source,
+        ),
         ResultViewer::HarmonicBalance => {
             drawn_signals().next().is_some() && harmonic_spectrum_is_renderable(analysis, |_| {})
         }
         ResultViewer::PhaseNoise => phase_noise_is_renderable(analysis, |_| {}),
-        ResultViewer::Eye => one_record(8),
+        ResultViewer::Eye => one_record(8, shown_eye_fold(model, results).source),
         ResultViewer::Hist => matches!(
             analysis.family_metadata.as_ref(),
             Some(AnalysisResultFamilyMetadata::MonteCarlo { variables, .. })

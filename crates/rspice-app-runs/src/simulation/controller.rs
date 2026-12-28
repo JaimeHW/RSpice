@@ -121,7 +121,7 @@ pub mod test_host;
 mod touchstone;
 mod transient_checkpoint;
 pub mod transient_post;
-pub use transient_post::{DerivedViewerLoadState, build_eye_from_waveform};
+pub use transient_post::DerivedViewerLoadState;
 
 use self::live_transient::LiveTransientAccumulator;
 

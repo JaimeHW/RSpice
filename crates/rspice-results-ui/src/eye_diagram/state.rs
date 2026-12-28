@@ -8,11 +8,10 @@ mod settings;
 mod timebase;
 
 pub use diagram::EyeDiagramState;
+pub use rspice_results::eye_fold::{EyeClockSignal, EyeFold, EyeTimebase, EyeTimebaseProvenance};
 pub use rspice_results::eye_mask::{EyeMask, MaskFrame, MaskShape};
 pub use settings::{EyeSettings, OPENING_RATES};
-pub use timebase::{
-    EyeClockSignal, EyeFold, EyeTimebase, EyeTimebaseKey, EyeTimebaseProvenance, parse_eye_timebase,
-};
+pub use timebase::{EyeTimebaseKey, parse_eye_timebase};
 
 /// A signal an eye is folded from or triggered by, as the run saved it.
 #[derive(Debug, Clone, PartialEq, Eq)]

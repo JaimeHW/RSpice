@@ -1,66 +1,9 @@
-//! What the eye folds at, and where that came from.
-//!
-//! An eye is a picture of one bit period. Which bit period is a question the
-//! waveform can usually but not always answer — a pattern whose shortest run
-//! is two bits is genuinely indistinguishable from one running at half the
-//! rate — so every commercial eye instrument takes the data rate as an input
-//! and shows what it is currently folding at. This module carries both
-//! halves: the reader's choice, and the provenance of whatever is on screen.
+//! Which result the reader set a bit period for, and how one is typed.
 
 use rspice_results::number_format::typed::FieldUnit;
 use serde::{Deserialize, Serialize};
 
-use crate::eye_diagram::UiEstimateRejection;
 use rspice_vocabulary::product::{AnalysisInstanceId, DatasetId};
-
-/// Where the eye's unit interval comes from.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
-pub enum EyeTimebase {
-    /// Recover it from the waveform.
-    #[default]
-    Auto,
-    /// Fold at the unit interval the reader stated, in seconds.
-    Explicit { unit_interval: f64 },
-}
-
-/// A clock signal an eye is triggered from: each acquisition starts at one
-/// of its rising crossings of `threshold`, in volts.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EyeClockSignal {
-    pub signal: String,
-    pub threshold: f64,
-}
-
-/// What folds the eye, as ViVA's eye assistant offers it: a recovered or a
-/// stated ideal clock, with an optional offset, or a clock signal with a
-/// threshold; and the signal folded.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EyeFold {
-    /// The signal folded; `None` folds the signal the spectrum reads.
-    pub source: Option<String>,
-    /// The ideal clock's period, recovered or stated.
-    pub timebase: EyeTimebase,
-    /// When the ideal clock's first edge falls, in seconds: the time every
-    /// acquisition starts at, a period apart. `None` places the data's
-    /// crossings half a unit interval in, so the opening is centred.
-    pub offset: Option<f64>,
-    /// The clock signal the eye is triggered from instead of an ideal
-    /// clock.
-    pub clock: Option<EyeClockSignal>,
-}
-
-impl EyeFold {
-    /// Whether the offset and the clock a loaded eye was folded with are
-    /// the ones asked for, ignoring the period, which the provenance
-    /// answers.
-    pub fn same_trigger(&self, other: &Self) -> bool {
-        self.source == other.source
-            && self.offset.map(f64::to_bits) == other.offset.map(f64::to_bits)
-            && self.clock == other.clock
-    }
-}
 
 /// Which result a timebase choice belongs to.
 ///
@@ -79,78 +22,6 @@ impl EyeTimebaseKey {
     /// run-local id that a later session will not mint again.
     pub fn is_persistable(&self) -> bool {
         matches!(self, Self::Prepared(_))
-    }
-}
-
-/// What the eye on screen was actually folded at.
-#[derive(Debug, Clone, PartialEq)]
-pub enum EyeTimebaseProvenance {
-    /// Recovered from the waveform.
-    Auto {
-        unit_interval: f64,
-        edge_count: usize,
-        rms_residual_ui: f64,
-        low_confidence: bool,
-    },
-    /// Stated by the reader.
-    Explicit {
-        unit_interval: f64,
-        /// The record's crossings do not agree on a phase at this rate.
-        ///
-        /// The eye is folded anyway — the reader asked for this rate, and
-        /// refusing it would make the control decorative — but every figure
-        /// quoted off it is then a property of the fold rather than of the
-        /// signal, so the viewer has to say so.
-        ///
-        /// This is a fact about the data at the requested rate, not a second
-        /// rate: it deliberately takes no part in the staleness comparison
-        /// that decides whether the eye on screen still answers the rate
-        /// being asked for.
-        incoherent: bool,
-    },
-    /// Triggered from a clock signal's rising edges, at their median
-    /// spacing.
-    Triggered {
-        unit_interval: f64,
-        edge_count: usize,
-    },
-    /// Nothing was folded: the waveform does not carry a recoverable bit
-    /// period and the reader has not stated one.
-    AutoRejected(UiEstimateRejection),
-    /// Nothing was folded: the clock signal does not trigger, or is not in
-    /// the result; the reason in the reader's words.
-    ClockRejected(String),
-    /// Nothing was folded: the record could not be read, its store having failed or the record
-    /// being larger than the loaded results may hold.
-    Unreadable(String),
-}
-
-impl EyeTimebaseProvenance {
-    /// Why no eye could be folded, in the reader's terms.
-    ///
-    /// Each says what is missing and what to do about it, because the remedy
-    /// is the same in every case and the reader cannot be expected to infer
-    /// it from a refusal.
-    pub fn rejection_hint(&self, source: &str) -> Option<String> {
-        let rejection = match self {
-            Self::AutoRejected(rejection) => rejection,
-            Self::Unreadable(reason) => {
-                return Some(format!("{source} could not be read: {reason}"));
-            }
-            Self::ClockRejected(reason) => return Some(reason.clone()),
-            Self::Auto { .. } | Self::Explicit { .. } | Self::Triggered { .. } => return None,
-        };
-        Some(match rejection {
-            UiEstimateRejection::NoSignalSwing => {
-                format!("{source} never changes level — an eye needs transitions to fold")
-            }
-            UiEstimateRejection::TooFewTransitions { crossings } => format!(
-                "Only {crossings} transitions in {source} — set the data rate to fold the eye"
-            ),
-            UiEstimateRejection::NoConsistentFundamental { .. } => {
-                format!("No consistent bit period in {source} — set the data rate to fold the eye")
-            }
-        })
     }
 }
 

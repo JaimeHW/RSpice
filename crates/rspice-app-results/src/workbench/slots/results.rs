@@ -353,8 +353,11 @@ impl crate::workbench::framework::ports::ResultsPort for ResultsState {
         &self.analysis.histogram_state
     }
 
-    fn viewer_reading(&self) -> crate::simulation::ViewerReading {
-        self.analysis.viewer_reading()
+    fn viewer_reading(
+        &self,
+        model: &crate::workbench::app_state::Model,
+    ) -> crate::simulation::ViewerReading {
+        self.analysis.viewer_reading(&self.results, model)
     }
 
     fn fft_input_options(&self) -> rspice_results_ui::fft::FftInputOptions {

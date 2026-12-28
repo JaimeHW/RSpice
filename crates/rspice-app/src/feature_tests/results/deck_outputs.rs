@@ -526,7 +526,7 @@ fn a_decks_spectrum_and_eye_are_of_the_voltage_it_plots() {
                 }
                 assert!(
                     Instant::now() < deadline,
-                    "{viewer:?} with {name} plotted: the spectrum is of {of:?}, the eye swings                      {swings}"
+                    "{viewer:?} with {name} plotted: the spectrum is of {of:?}, the eye swings {swings}"
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }

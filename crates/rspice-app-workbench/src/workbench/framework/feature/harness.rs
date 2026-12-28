@@ -244,7 +244,7 @@ impl ResultsPort for NullPorts {
     }
 
     /// The viewers hold nothing.
-    fn viewer_reading(&self) -> crate::simulation::ViewerReading {
+    fn viewer_reading(&self, _model: &Model) -> crate::simulation::ViewerReading {
         crate::simulation::ViewerReading {
             eye_has_traces: false,
             eye_timebase: None,

@@ -32,6 +32,8 @@ pub mod engine_evidence;
 #[cfg(feature = "engine-evidence")]
 pub mod events;
 pub mod executed_deck;
+#[cfg(feature = "engine-evidence")]
+pub mod eye_fold;
 pub mod eye_mask;
 pub mod family_measurements;
 pub mod family_metadata;

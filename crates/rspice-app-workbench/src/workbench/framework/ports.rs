@@ -165,8 +165,9 @@ pub trait ResultsPort {
     }
     /// How the histogram viewer is set up.
     fn histogram_settings(&self) -> &HistogramState;
-    /// What the transient viewers hold now.
-    fn viewer_reading(&self) -> ViewerReading;
+    /// What the transient viewers hold now, and the signal of `model`'s
+    /// active result the spectrum is of.
+    fn viewer_reading(&self, model: &Model) -> ViewerReading;
     /// How the FFT prepares the input it is given, as the reader
     /// set it.
     fn fft_input_options(&self) -> FftInputOptions;

@@ -90,7 +90,7 @@ impl ViewerHost for RunView<'_, '_> {
     }
 
     fn viewer_reading(&self) -> ViewerReading {
-        self.peers.results().viewer_reading()
+        self.peers.results().viewer_reading(self.model)
     }
 
     fn fft_input_options(&self) -> FftInputOptions {
@@ -230,7 +230,7 @@ impl ViewerHost for FrozenRun {
     }
 
     fn viewer_reading(&self) -> ViewerReading {
-        self.results.viewer_reading()
+        self.results.viewer_reading(&self.model)
     }
 
     fn fft_input_options(&self) -> FftInputOptions {
