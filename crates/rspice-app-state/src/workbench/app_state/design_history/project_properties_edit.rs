@@ -169,7 +169,7 @@ fn top_of(properties: &ProjectProperties) -> CellViewRef {
     )
 }
 
-/// A refusal of the descriptor's, as the status bar states it.
+/// A refusal of the descriptor's, as a notice states it.
 fn sentence(text: &str) -> String {
     let mut characters = text.chars();
     characters.next().map_or_else(String::new, |first| {

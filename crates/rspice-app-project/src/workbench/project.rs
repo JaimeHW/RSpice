@@ -184,7 +184,7 @@ const DIALOGS: &[FeatureDialog<ProjectFeature>] = &[
 impl ProjectFeature {
     /// Open the reviewed transaction that renames, copies, moves or deletes
     /// cell `cell` of `library`, wherever the reader asked for it: the same
-    /// dialogs the Library page opens, or the status bar says why not.
+    /// dialogs the Library page opens, or a notice says why not.
     pub fn cell_housekeeping(
         cx: &mut Cx<'_, Self>,
         library: &str,
@@ -201,7 +201,7 @@ impl ProjectFeature {
                 .open_library_cell_deletion_review(cx.model, library, cell),
         };
         if let Err(refusal) = opened {
-            cx.wb.prompt(refusal);
+            cx.wb.prompt_warning(refusal);
         }
     }
 
@@ -329,7 +329,7 @@ fn show_inspector(cx: &mut Cx<'_, ProjectFeature>, ui: &mut egui::Ui) {
         Some(ProjectInspectorAction::Shell(request)) => cx.wb.outbox.push(request),
         Some(ProjectInspectorAction::Properties(edit)) => {
             if let Err(refusal) = properties::apply_project_properties(cx.model, edit) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
             }
         }
         Some(ProjectInspectorAction::OpenDependency(library)) => {
@@ -357,7 +357,7 @@ fn show_inspector(cx: &mut Cx<'_, ProjectFeature>, ui: &mut egui::Ui) {
                 }
             };
             if let Err(refusal) = applied {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
             }
         }
         Some(ProjectInspectorAction::LibraryFile(intent)) => {
@@ -454,7 +454,7 @@ fn open_new_view_dialog(project: &mut ProjectState, model: &Model, wb: &mut Work
     if let Some((library, cell)) = new_view_target(model)
         && let Err(error) = project.open_new_view_dialog(model, &library, &cell)
     {
-        wb.prompt(error);
+        wb.prompt_warning(error);
     }
 }
 
@@ -464,7 +464,7 @@ fn open_new_view_dialog(project: &mut ProjectState, model: &Model, wb: &mut Work
 fn create_symbol(model: &mut Model, wb: &mut WorkbenchSession) {
     let drawing = model.workspace.content.active_schematic_reference();
     if let Err(error) = create_symbol_for_drawing(model, wb, &drawing) {
-        wb.prompt(error);
+        wb.prompt_warning(error);
     }
 }
 

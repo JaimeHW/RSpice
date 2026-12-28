@@ -1845,7 +1845,7 @@ fn an_invalid_identity_creates_nothing_and_names_the_field() {
         state
             .prompt_text()
             .is_some_and(|prompt| prompt.starts_with("New project not created")),
-        "the refusal answers on the status bar"
+        "the refusal is stated"
     );
 }
 

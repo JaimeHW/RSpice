@@ -73,7 +73,7 @@ pub(super) fn apply(cx: &mut Cx<'_, ProjectFeature>, intent: BuiltinModelsIntent
             .state
             .open_copy_builtin_model_dialog(cx.model, registry_name)
         {
-            cx.wb.prompt(error);
+            cx.wb.prompt_warning(error);
         }
     } else {
         browse(&mut cx.state.builtin_models, intent);

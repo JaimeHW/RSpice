@@ -262,7 +262,7 @@ pub fn library_file_intents(model: &Model, library: &str) -> Vec<LibraryFileInte
 /// refusal is stated where the command was taken.
 pub fn run_library_file_intent(cx: &mut Cx<'_, ProjectFeature>, intent: LibraryFileIntent) {
     if let Some(blocker) = library_file_blocker(cx.model, &intent) {
-        cx.wb.prompt(blocker);
+        cx.wb.prompt_warning(blocker);
         return;
     }
     match intent {
@@ -509,7 +509,7 @@ pub fn take_browser_folder(cx: &mut Cx<'_, ProjectFeature>) {
 #[cfg(not(target_arch = "wasm32"))]
 fn show_in_folder(cx: &mut Cx<'_, ProjectFeature>, library: &str) {
     let Some(folder) = cx.model.library_folder(library).map(Path::to_path_buf) else {
-        cx.wb.prompt(format!(
+        cx.wb.prompt_warning(format!(
             "Library '{library}' has no folder on this computer."
         ));
         return;
@@ -521,7 +521,8 @@ fn show_in_folder(cx: &mut Cx<'_, ProjectFeature>, library: &str) {
 
 #[cfg(target_arch = "wasm32")]
 fn show_in_folder(cx: &mut Cx<'_, ProjectFeature>, _: &str) {
-    cx.wb.prompt("A browser cannot reach a folder by path.");
+    cx.wb
+        .prompt_warning("A browser cannot reach a folder by path.");
 }
 
 #[cfg(all(not(any(test, feature = "test-support")), not(target_arch = "wasm32")))]

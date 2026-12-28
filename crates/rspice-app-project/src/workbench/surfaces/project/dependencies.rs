@@ -972,7 +972,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
     match asked {
         Asked::Add(addition) => {
             if let Some(refusal) = addition_refusal(cx, addition) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
                 return;
             }
             match addition {
@@ -997,7 +997,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
                 return;
             };
             if let Some(refusal) = change_refusal(cx, &row) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
                 return;
             }
             change(cx, &row);
@@ -1007,7 +1007,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
                 return;
             };
             if let Some(refusal) = remove_refusal(cx, &row) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
                 return;
             }
             remove(cx, &row);
@@ -1030,7 +1030,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
         }
         Asked::Reload(name) => {
             if let Some(refusal) = reading_refusal(cx) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
                 return;
             }
             #[cfg(not(target_arch = "wasm32"))]
@@ -1040,7 +1040,7 @@ fn run(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, view: &LedgerView, asked:
         }
         Asked::CopyIntoProject(name) => {
             if let Some(refusal) = read_only_refusal(cx).or_else(|| reading_refusal(cx)) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
                 return;
             }
             match cx.model.copy_model_file_into_project(&name) {
@@ -1092,7 +1092,7 @@ fn remove(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
             if cx.model.library_manager.is_referenced(&name) {
                 run_library_file_intent(cx, LibraryFileIntent::Detach(name));
             } else if let Err(refusal) = cx.state.open_delete_library_review(cx.model, &name) {
-                cx.wb.prompt(refusal);
+                cx.wb.prompt_warning(refusal);
             }
         }
         DependencyKind::Model => match cx.model.remove_model_file(&name) {
@@ -1111,7 +1111,7 @@ fn remove(cx: &mut Cx<'_, ProjectFeature>, row: &DependencyRow) {
 }
 
 /// Edit the include search paths as one step of Undo, stating what it did
-/// in the log, or the refusal on the status line. Whether it was done.
+/// in the log, or the refusal in a notice. Whether it was done.
 fn edit_include_path(cx: &mut Cx<'_, ProjectFeature>, edit: IncludePathEdit) -> bool {
     match edit_include_paths(cx.model, edit) {
         Ok(done) => {
@@ -1141,11 +1141,15 @@ fn refresh(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>) {
         .iter()
         .filter(|row| row.status.mark != Tone::Neutral)
         .count();
-    cx.wb.prompt(match problems {
-        0 => "Read every dependency again: all found.".to_owned(),
-        1 => "Read every dependency again: 1 problem.".to_owned(),
-        problems => format!("Read every dependency again: {problems} problems."),
-    });
+    match problems {
+        0 => cx.wb.prompt("Read every dependency again: all found."),
+        1 => cx
+            .wb
+            .prompt_warning("Read every dependency again: 1 problem."),
+        problems => cx
+            .wb
+            .prompt_warning(format!("Read every dependency again: {problems} problems.")),
+    }
 }
 
 /// Show the folder of `row` in the file manager.
@@ -1215,7 +1219,7 @@ fn open_model_library(cx: &mut Cx<'_, ProjectFeature>, name: &str) {
             }),
         None => match cx.model.model_library_manager.select_library(name) {
             Ok(()) => cx.execute(ids::MODELS_WORKSPACE),
-            Err(refusal) => cx.wb.prompt(refusal),
+            Err(refusal) => cx.wb.prompt_warning(refusal),
         },
     }
 }

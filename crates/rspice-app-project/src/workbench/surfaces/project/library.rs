@@ -1484,7 +1484,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                     .push(ProjectRequest::OpenView(reference, view_type)),
                 None => cx
                     .wb
-                    .prompt(format!("Cell '{library}/{cell}' has no view to open.")),
+                    .prompt_warning(format!("Cell '{library}/{cell}' has no view to open.")),
             }
         }
         LibraryIntent::ReportUsage(subject) => {
@@ -1495,11 +1495,11 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
         LibraryIntent::RenameLibrary(library)
             if cx.model.library_manager.is_referenced(&library) =>
         {
-            cx.wb.prompt(KEEPS_ITS_NAME);
+            cx.wb.prompt_warning(KEEPS_ITS_NAME);
         }
         LibraryIntent::RenameLibrary(library) => {
             if let Err(error) = cx.state.open_rename_library_dialog(cx.model, &library) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         // A library kept in a folder of its own is not deleted from here:
@@ -1514,18 +1514,18 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
         }
         LibraryIntent::DeleteLibrary(library) => {
             if let Err(error) = cx.state.open_delete_library_review(cx.model, &library) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::NewCell => cx.execute(ProjectCommand::NewCell.key()),
         LibraryIntent::NewView { library, cell } => {
             if let Err(error) = cx.state.open_new_view_dialog(cx.model, &library, &cell) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::CopyCell { library, cell } => {
             if let Err(error) = cx.state.open_copy_cell_dialog(cx.model, &library, &cell) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::CopyCellInto {
@@ -1572,7 +1572,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
         }
         LibraryIntent::RenameCell { library, cell } => {
             if let Err(error) = cx.state.open_rename_cell_dialog(cx.model, &library, &cell) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::SetProjectTop { library, cell } => {
@@ -1580,7 +1580,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 Ok(()) => cx.wb.prompt(format!(
                     "{library}/{cell} is the project top; runs without a configuration start there."
                 )),
-                Err(error) => cx.wb.prompt(error),
+                Err(error) => cx.wb.prompt_warning(error),
             }
         }
         LibraryIntent::DeleteCell { library, cell } => {
@@ -1588,22 +1588,22 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 .state
                 .open_library_cell_deletion_review(cx.model, &library, &cell)
             {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::MoveCell { library, cell } => {
             if let Err(error) = cx.state.open_move_cell_dialog(cx.model, &library, &cell) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::CopyLibrary(library) => {
             if let Err(error) = cx.state.open_copy_library_dialog(cx.model, &library) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::CopyView(reference) => {
             if let Err(error) = cx.state.open_copy_view_dialog(cx.model, &reference) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::OpenReadOnly(reference) => {
@@ -1622,7 +1622,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 .model
                 .edit_library_properties(&library, &description, read_only)
             {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::EditProperties { library, cell } => {
@@ -1630,7 +1630,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 cx.state
                     .open_library_properties_dialog(cx.model, &library, cell.as_deref())
             {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::RenameView(reference) => {
@@ -1640,7 +1640,7 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 &reference.cell,
                 &reference.view,
             ) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::DeleteView(reference) => {
@@ -1650,12 +1650,12 @@ pub fn apply_library_intent(ctx: &Context, cx: &mut Cx<'_, ProjectFeature>, inte
                 &reference.cell,
                 &reference.view,
             ) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::DeleteSeveral(targets) => {
             if let Err(error) = cx.state.open_library_deletions_review(cx.model, targets) {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
             }
         }
         LibraryIntent::Files(intent) => {
@@ -1872,7 +1872,7 @@ pub fn command_intent(
 }
 
 /// Run a library command: the Library page comes to the front and carries
-/// out what the command asks as it next draws, or the status bar says why
+/// out what the command asks as it next draws, or a notice says why
 /// the command cannot run.
 pub fn run_command(cx: &mut Cx<'_, ProjectFeature>, command: LibraryCommand) {
     let page_in_front = library_page_in_front(cx.wb.workspace, cx.state);
@@ -1883,7 +1883,7 @@ pub fn run_command(cx: &mut Cx<'_, ProjectFeature>, command: LibraryCommand) {
             cx.state.project_page = ProjectPage::Library;
             cx.state.library_browser.queued = Some(intent);
         }
-        Err(reason) => cx.wb.prompt(reason),
+        Err(reason) => cx.wb.prompt_warning(reason),
     }
 }
 

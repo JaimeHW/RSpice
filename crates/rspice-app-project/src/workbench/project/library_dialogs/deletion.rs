@@ -493,7 +493,7 @@ fn delete_staged_view(
 
 /// Delete the staged cells or views as one library change, which one step
 /// of Undo reverses, unless the gate now refuses one of them: then the
-/// status bar says why and none is deleted.
+/// notice says why and none is deleted.
 fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDeletionTarget>) {
     let resolution = cx.state.library_deletion_review.resolution.take();
     let mut catalog = (*cx.model.workspace.content.design_management).clone();
@@ -511,7 +511,7 @@ fn delete_staged_batch(cx: &mut Cx<'_, ProjectFeature>, targets: Vec<LibraryDele
         match checked {
             Ok(changed) => catalog_changed |= changed,
             Err(error) => {
-                cx.wb.prompt(error);
+                cx.wb.prompt_warning(error);
                 return;
             }
         }
@@ -683,7 +683,7 @@ fn staged_resolution(
     match can_delete(cx.model, target, &impact, resolution) {
         Ok(()) => Some(resolution.unwrap_or_default()),
         Err(error) => {
-            cx.wb.prompt(error);
+            cx.wb.prompt_warning(error);
             None
         }
     }

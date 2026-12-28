@@ -277,7 +277,7 @@ pub fn refuse_new_project(
         return Err(ProjectLifecycleError::ActiveRun.to_string());
     }
     if let Err(error) = params.validate() {
-        workbench.prompt(format!("New project not created. {error}"));
+        workbench.prompt_warning(format!("New project not created. {error}"));
         return Err(error);
     }
     Ok(())
@@ -559,7 +559,7 @@ pub fn native_save_destination(
     platform: &PlatformState,
 ) -> Result<(std::path::PathBuf, DestinationAuthority), SaveRequestOutcome> {
     if let Some(message) = live_mirror_save_block(model, false) {
-        workbench.prompt(message);
+        workbench.prompt_warning(message);
         return Err(SaveRequestOutcome::Failed(message.to_owned()));
     }
     if let Some(path) =
@@ -697,7 +697,7 @@ pub fn saved_prompt(name_before: &str, name_after: &str) -> String {
 #[cfg(target_arch = "wasm32")]
 pub fn save_project_in_browser(parts: SaveParts<'_>) -> SaveRequestOutcome {
     if let Some(message) = live_mirror_save_block(parts.lifecycle.model, false) {
-        parts.workbench.prompt(message);
+        parts.workbench.prompt_warning(message);
         return SaveRequestOutcome::Failed(message.to_owned());
     }
     start_browser_project_save(
@@ -2148,7 +2148,7 @@ pub fn report_lifecycle_error(
         | ProjectLifecycleError::LastPresentedDocument
         | ProjectLifecycleError::TransactionInProgress
         | ProjectLifecycleError::BrowserBindingRestorePending => {
-            workbench.prompt(format!("{context}: {error}"));
+            workbench.prompt_warning(format!("{context}: {error}"));
         }
         _ => model.report_failure(context, error.to_string()),
     }
