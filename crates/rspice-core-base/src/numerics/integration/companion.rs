@@ -5,6 +5,11 @@
 
 use crate::Value;
 
+// At r >= 1/sqrt(epsilon) the 1/(1+r) correction in the older Gear
+// weight is below the spacing of r. Preserve constant histories in
+// differences rather than subtracting two rounded absolute weights.
+const CENTER_GEAR_HISTORY: Value = 67_108_864.0;
+
 /// Numerical integration methods for transient analysis
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "veriloga", derive(serde::Serialize, serde::Deserialize))]
@@ -138,13 +143,20 @@ impl CompanionCoefficients {
         }
 
         let ratio = dt / previous_dt;
-        if !ratio.is_finite() || ratio <= 0.0 {
+        // Once the spacing between successive ratios reaches two,
+        // the adjacent history weights can round to equal magnitudes.
+        // Restart at first order as for a missing previous interval.
+        if !ratio.is_finite() || ratio <= 0.0 || ratio >= 2.0 / Value::EPSILON {
             return Self::backward_euler();
         }
         let denominator = 1.0 + ratio;
         let coeff_g = (1.0 + 2.0 * ratio) / denominator;
         let coeff_v_n = 1.0 + ratio;
-        let coeff_v_n_minus_1 = -(ratio * ratio) / denominator;
+        let coeff_v_n_minus_1 = if ratio >= CENTER_GEAR_HISTORY {
+            coeff_g - coeff_v_n
+        } else {
+            -(ratio * ratio) / denominator
+        };
         if !coeff_g.is_finite() || !coeff_v_n.is_finite() || !coeff_v_n_minus_1.is_finite() {
             return Self::backward_euler();
         }
@@ -223,10 +235,10 @@ impl CompanionCoefficients {
     #[doc(hidden)]
     pub fn capacitor_geq(&self, capacitance: Value, dt: Value) -> Value {
         let scaled = self.coeff_g * capacitance;
-        if scaled.is_finite() {
+        if scaled.is_normal() || capacitance == 0.0 {
             scaled / dt
         } else {
-            self.coeff_g * (capacitance / dt)
+            scaled_companion([[self.coeff_g, capacitance, 1.0]], dt, scaled / dt)
         }
     }
 
@@ -242,14 +254,27 @@ impl CompanionCoefficients {
         v_n_minus_1: Value,
         i_n: Value,
     ) -> Value {
-        let recent = self.coeff_v_n * capacitance * v_n;
+        let charge = |weight: Value, voltage: Value| {
+            let factor = weight * capacitance;
+            let product = factor * voltage;
+            // A subnormal factor may be amplified by either the voltage
+            // or the timestep division, even if the final product is normal.
+            let regular = voltage == 0.0
+                || capacitance == 0.0
+                || (factor.abs() >= Value::MIN_POSITIVE && product.abs() >= Value::MIN_POSITIVE);
+            (product, regular)
+        };
+        let (recent, mut in_range) = charge(self.coeff_v_n, v_n);
         let mut ieq = recent / dt;
-        let mut in_range = recent.abs() >= Value::MIN_POSITIVE || v_n == 0.0 || capacitance == 0.0;
         if self.needs_two_history {
-            let older = self.coeff_v_n_minus_1 * capacitance * v_n_minus_1;
+            if self.coeff_v_n > CENTER_GEAR_HISTORY {
+                // At zero applied voltage the lead current is -Ieq. Use
+                // the same centered differences as the accepted derivative.
+                return -self.capacitor_current(capacitance, dt, 0.0, v_n, v_n_minus_1, i_n);
+            }
+            let (older, regular) = charge(self.coeff_v_n_minus_1, v_n_minus_1);
             ieq += older / dt;
-            in_range &=
-                older.abs() >= Value::MIN_POSITIVE || v_n_minus_1 == 0.0 || capacitance == 0.0;
+            in_range &= regular;
         }
         if self.coeff_i_n != 0.0 {
             ieq += self.coeff_i_n * i_n;
@@ -296,12 +321,17 @@ impl CompanionCoefficients {
         } else {
             self.coeff_i_n * current_prev
         };
-        if difference == 0.0 || capacitance == 0.0 {
+        if capacitance == 0.0
+            || (difference == 0.0 && (!self.needs_two_history || voltage_prev == voltage_prev_prev))
+        {
             return 0.0 - prior;
         }
         let scale = capacitance / dt;
         let current = scale * difference - prior;
-        if current.is_finite() && scale.abs() >= Value::MIN_POSITIVE {
+        if current.is_finite()
+            && scale.abs() >= Value::MIN_POSITIVE
+            && difference.abs() >= Value::MIN_POSITIVE
+        {
             return current;
         }
         // Opposite finite endpoints can overflow their difference and
@@ -533,6 +563,29 @@ mod companion_coefficients_tests {
     }
 
     #[test]
+    fn a_small_gear_factor_can_be_amplified_after_multiplication() {
+        let gear = CompanionCoefficients::gear2();
+        let unit = Value::from_bits(1);
+        let gain = 2.0_f64.powi(1023);
+        assert_eq!(gear.capacitor_geq(unit, unit), 1.5);
+        assert_eq!(gear.inductor_req(unit, unit), 1.5);
+        assert_eq!(
+            gear.capacitor_current(gain, 1.0, unit, 0.0, 0.0, 0.0),
+            3.0 * Value::EPSILON
+        );
+        assert_eq!(
+            gear.capacitor_current(gain, 1.0, 0.0, 0.0, unit, 0.0),
+            Value::EPSILON
+        );
+        let small = 3.0 * unit;
+        assert_eq!(
+            gear.capacitor_ieq(small, small, 0.0, gain, 0.0),
+            -0.5 * gain
+        );
+        assert_eq!(gear.inductor_veq(small, small, 0.0, gain, 0.0), -0.5 * gain);
+    }
+
+    #[test]
     fn linear_flux_derivative_retains_one_ulp_current_changes() {
         let previous = 0.5_f64;
         let current = previous.next_up();
@@ -612,6 +665,30 @@ mod companion_coefficients_tests {
         let voltage = coefficients.inductor_req(inductance, dt) * i_curr
             - coefficients.inductor_veq(inductance, dt, i_prev, i_prev_prev, 0.0);
         assert!((voltage - inductance * slope).abs() <= 8.0 * Value::EPSILON);
+    }
+
+    #[test]
+    fn extreme_gear_ratios_preserve_constant_charge_until_history_is_lost() {
+        let limit = 2.0 / Value::EPSILON;
+        for ratio in [
+            CENTER_GEAR_HISTORY,
+            (limit / 2.0).next_down(),
+            limit.next_down(),
+            limit,
+            limit.next_up(),
+            1e200,
+        ] {
+            let step = CompanionCoefficients::gear2_variable_step(ratio, 1.0);
+            assert_eq!(step.needs_two_history, ratio < limit);
+            let v = 1.3;
+            let g = step.capacitor_geq(0.7, 1.0);
+            let i = step.capacitor_ieq(0.7, 1.0, v, v, 0.0);
+            assert!(
+                (i - g * v).abs() <= 2.0 * Value::EPSILON,
+                "r={ratio} i={i} g={g}"
+            );
+            assert_eq!(step.capacitor_current(0.7, 1.0, v, v, v, 0.0), 0.0);
+        }
     }
 
     #[test]
