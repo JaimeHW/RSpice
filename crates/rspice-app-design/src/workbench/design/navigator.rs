@@ -1210,12 +1210,7 @@ pub fn whole_design_sources(model: &Model) -> Vec<crate::simulation::placed_sour
     let plan = model.sim_setup.analysis_plan.as_ref();
     let stimulus_library = &model.workspace.content.stimulus_library;
     let data_root = model.workspace.content.project.data_root();
-    let mut rows = crate::simulation::placed_sources::placed_sources(
-        &model.schematic,
-        stimulus_library,
-        data_root,
-        plan,
-    );
+    let mut rows = model.open_sheet_sources();
     let Some(projection) = design_projection(model) else {
         return rows;
     };
@@ -1237,7 +1232,7 @@ pub fn whole_design_sources(model: &Model) -> Vec<crate::simulation::placed_sour
 /// The same two readings for the RF-port rail.
 fn whole_design_rf_ports(model: &Model) -> Vec<crate::simulation::placed_sources::PlacedRfPort> {
     let plan = model.sim_setup.analysis_plan.as_ref();
-    let mut rows = crate::simulation::placed_sources::placed_rf_ports(&model.schematic, plan);
+    let mut rows = model.open_sheet_rf_ports();
     let Some(projection) = design_projection(model) else {
         return rows;
     };

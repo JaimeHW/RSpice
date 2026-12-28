@@ -27,6 +27,7 @@ mod model_file_status;
 mod model_files_on_disk;
 mod named_sources;
 mod net_change;
+mod open_sheet_excitations;
 mod part_definition;
 mod plan_model_files;
 mod plan_outcome;
@@ -164,6 +165,8 @@ pub struct Model {
     /// The design projection the Design rails last read, which they read
     /// again through a canvas gesture. Runtime only.
     pub held_projection: gesture_hold::HeldProjection,
+    /// The open sheet's sources and RF ports, as last read. Runtime only.
+    pub kept_excitations: open_sheet_excitations::KeptExcitations,
     /// Who uses each stimulus, as last read, and what it was read from.
     /// Runtime only.
     pub stimulus_uses_memo: crate::workbench::app_state::design_history::StimulusUseMemo,

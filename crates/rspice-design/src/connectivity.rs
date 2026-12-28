@@ -73,16 +73,23 @@ pub fn net_at_schematic_point<'a>(
     point: Point,
 ) -> Option<&'a Net> {
     if let Some(&id) = point_to_net.get(&point) {
-        return nets.iter().find(|net| net.id == id);
+        return net_by_id(nets, id);
     }
     for wire in &schematic.wires {
         if wire.contains_point(point) {
             let first = wire.points.first()?;
             let id = *point_to_net.get(first)?;
-            return nets.iter().find(|net| net.id == id);
+            return net_by_id(nets, id);
         }
     }
     None
+}
+
+/// The net called `id`. The extraction numbers nets as it finds them and
+/// keeps them in that order.
+fn net_by_id(nets: &[Net], id: usize) -> Option<&Net> {
+    let at = nets.binary_search_by_key(&id, |net| net.id).ok()?;
+    nets.get(at)
 }
 
 /// One placed terminal, bound to the node the deck emits for it.
@@ -213,9 +220,6 @@ pub struct ExtractedConnectivity {
     /// Every name the drawing writes on a net, folded, to that net's
     /// identity: the names it does not carry as well as the one it does.
     net_of_name: HashMap<String, usize>,
-    /// Reuse the extraction's index for named bit lookups. A bus can have
-    /// thousands of members, each of which may have been merged or renamed.
-    vector_net_positions: FastMap<usize, usize>,
     /// Each global written on a net that carries another name, with that net.
     renamed_globals: Vec<(String, usize)>,
     /// The net each number the drawing keeps leads to, in its table's order.
@@ -232,21 +236,14 @@ impl ExtractedConnectivity {
     /// has that conductor asks [`ExtractedConnectivity::net_of_wire`] instead.
     pub fn net_at(&self, point: Point) -> Option<&Net> {
         let id = *self.point_to_net.get(&point)?;
-        self.net_by_id(id)
+        net_by_id(&self.nets, id)
     }
 
     /// The net the drawing knows by `name`, in any letter case: the name the
     /// netlist gives it, or any other name written on it.
     pub fn net_named(&self, name: &str) -> Option<&Net> {
         let id = *self.net_of_name.get(&name_key(name))?;
-        self.net_by_id(id)
-    }
-
-    fn net_by_id(&self, id: usize) -> Option<&Net> {
-        if let Some(&position) = self.vector_net_positions.get(&id) {
-            return self.nets.get(position);
-        }
-        self.nets.iter().find(|net| net.id == id)
+        net_by_id(&self.nets, id)
     }
 
     /// Resolve each connected bus once in declaration order. Taps, labels
@@ -297,7 +294,7 @@ impl ExtractedConnectivity {
     /// global as written, and that net.
     pub fn renamed_globals(&self) -> impl Iterator<Item = (&str, &Net)> {
         self.renamed_globals.iter().filter_map(|(name, id)| {
-            let net = self.nets.iter().find(|net| net.id == *id)?;
+            let net = net_by_id(&self.nets, *id)?;
             Some((name.as_str(), net))
         })
     }
@@ -1343,11 +1340,6 @@ where
             .collect();
 
         ExtractedConnectivity {
-            vector_net_positions: if self.vector_nets.nets.is_empty() {
-                FastMap::default()
-            } else {
-                net_positions
-            },
             nets: self.nets,
             point_to_net: self.point_to_net.into_iter().collect(),
             terminals,

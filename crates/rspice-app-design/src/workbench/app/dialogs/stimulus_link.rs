@@ -425,12 +425,7 @@ fn instance_nets(model: &Model, component_id: u64) -> [String; 2] {
             stimulus_realize::DETACHED_NETS[1].to_owned(),
         ]
     };
-    let sources = crate::simulation::placed_sources::placed_sources(
-        &model.schematic,
-        &model.workspace.content.stimulus_library,
-        model.workspace.content.project.data_root(),
-        None,
-    );
+    let sources = model.open_sheet_sources();
     let Some(source) = sources
         .iter()
         .find(|source| source.component_id == component_id)

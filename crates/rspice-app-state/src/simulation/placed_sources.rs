@@ -9,9 +9,8 @@
 //! the two match-arm sets it is handed — [`consumers_for`] for sources,
 //! [`port_consumers_for`] for RF ports — are private. Both surfaces that show
 //! these lists — the Simulation Studio page and the Design navigator's rail —
-//! call [`placed_sources`] and [`placed_rf_ports`] and render what they
-//! return; neither re-derives a reference, so neither can disagree with the
-//! other about what an analysis is reading.
+//! render the rows this module returns; neither re-derives a reference, so
+//! neither can disagree with the other about what an analysis is reading.
 //!
 //! A consumer comes in one of two shapes, and the difference is what a reader
 //! needs in order to decide whether a row is a finding:
@@ -57,10 +56,11 @@
 //! Each list is answered from two different questions, and the difference is
 //! which design is being asked about.
 //!
-//! - **One buffer.** [`placed_sources`] and [`placed_rf_ports`] read the
+//! - **One buffer.** [`sheet_excitations`] and [`placed_rf_ports`] read the
 //!   schematic handed to them: the sheet in front of the reader, live, with
 //!   uncommitted edits included. That is what the Design navigator's rails
-//!   list first, because the rail's first duty is the drawing on screen.
+//!   list first, because the rail's first duty is the drawing on screen; the
+//!   model keeps what it read of it between frames.
 //! - **The whole design.** [`design_sources`] and [`design_rf_ports`] read the
 //!   frozen [`DesignProjection`]: every occurrence the execution plan binds,
 //!   each master's own placed excitations tagged with the occurrence path the
@@ -100,7 +100,7 @@ use rspice_vocabulary::natural_order::natural_cmp;
 
 /// Net names keyed by (component id, terminal name), as
 /// [`net_names_by_terminal`] resolves them for one schematic.
-type TerminalNets = HashMap<(u64, String), String>;
+pub(crate) type TerminalNets = HashMap<(u64, String), String>;
 
 /// One analysis that reads a source, and what it reads it as.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,59 +415,53 @@ fn occurrence_label(occurrence: Option<&InstancePath>) -> String {
     occurrence.map_or_else(|| InstancePath::root().to_string(), InstancePath::to_string)
 }
 
-/// Every independent source on this sheet, with what the plan reads it as.
-///
-/// Sources come back in reference order so the list is stable across edits
-/// that do not add or remove one.
-///
-/// Not cached, and not free: the net map below walks the whole design. There
-/// is no schematic revision to key a shared answer on, so what is left is paid
-/// where it is spent rather than hidden behind a cache that could serve a
-/// stale list. The one case it does not pay for is a design that places no
-/// source at all, which is every sheet still being drawn.
-///
-/// `data_root` is the project's data folder, against which a data file the
-/// run could not read is found missing here too.
+/// Every independent source on this sheet, with what the plan reads it as,
+/// in reference order, so the list is stable across edits that do not add or
+/// remove one.
+#[cfg(any(test, feature = "test-support"))]
 pub fn placed_sources(
     schematic: &impl AsRef<SchematicDocument>,
     stimulus_library: &StimulusLibrary,
     data_root: Option<&Path>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedSource> {
-    sheet_sources(schematic, stimulus_library, data_root)
-        .into_iter()
-        .map(|(source, drive)| with_source_consumers(source, drive, plan))
-        .collect()
+    let nets = || net_names_by_terminal(schematic);
+    sheet_excitations(schematic, stimulus_library, data_root, nets).sources(plan)
 }
 
-/// Every independent source on this sheet, in reference order, each with
-/// what its own annotations drive and no reader yet.
-fn sheet_sources(
+/// Every excitation of one drawing, read on its own: no row states an
+/// occurrence. `nets` names the nets on its pins, and is asked only for a
+/// drawing that places an excitation, because it walks the whole drawing.
+///
+/// `data_root` is the project's data folder, against which a data file the
+/// run could not read is found missing here too.
+pub(crate) fn sheet_excitations(
     schematic: &impl AsRef<SchematicDocument>,
     stimulus_library: &StimulusLibrary,
     data_root: Option<&Path>,
-) -> Vec<(PlacedSource, SourceDrive)> {
+    nets: impl FnOnce() -> TerminalNets,
+) -> DesignExcitations {
     #[cfg(any(test, feature = "test-support"))]
     rspice_simulation_contract::cost_probe::record(
         rspice_simulation_contract::cost_probe::Derivation::PlacedSources,
     );
-    if !schematic
-        .as_ref()
-        .components
-        .iter()
-        .any(|component| source_family(component.kind).is_some())
-    {
-        return Vec::new();
+    if !places_excitation(schematic) {
+        return DesignExcitations::default();
     }
-    let nets = net_names_by_terminal(schematic);
-    let mut sources: Vec<(PlacedSource, SourceDrive)> = schematic
-        .as_ref()
-        .components
+    let nets = nets();
+    let components = &schematic.as_ref().components;
+    let mut sources: Vec<(PlacedSource, SourceDrive)> = components
         .iter()
         .filter_map(|component| placed_source(component, &nets, stimulus_library, data_root))
         .collect();
     sources.sort_by(|(a, _), (b, _)| source_order(a, b));
-    sources
+    let mut ports: Vec<PlacedRfPort> = components
+        .iter()
+        .filter(|component| component.kind == ComponentType::RfPort)
+        .map(|component| placed_rf_port(component, &nets))
+        .collect();
+    ports.sort_by(port_order);
+    DesignExcitations { sources, ports }
 }
 
 /// Every independent source the whole design places, with the occurrence each
@@ -489,11 +483,7 @@ pub fn design_sources(
     projection: &Arc<DesignProjection>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedSource> {
-    design_excitations(libraries, stimulus_library, data_root, projection)
-        .sources
-        .iter()
-        .map(|(source, drive)| with_source_consumers(source.clone(), *drive, plan))
-        .collect()
+    design_excitations(libraries, stimulus_library, data_root, projection).sources(plan)
 }
 
 /// Every RF port the whole design places, read exactly as [`design_sources`]
@@ -511,15 +501,7 @@ pub fn design_rf_ports(
     projection: &Arc<DesignProjection>,
     plan: Option<&SimulationPlan>,
 ) -> Vec<PlacedRfPort> {
-    let consumers = plan.map(port_consumers_for).unwrap_or_default();
-    design_excitations(libraries, stimulus_library, data_root, projection)
-        .ports
-        .iter()
-        .map(|port| PlacedRfPort {
-            consumers: consumers.clone(),
-            ..port.clone()
-        })
-        .collect()
+    design_excitations(libraries, stimulus_library, data_root, projection).rf_ports(plan)
 }
 
 /// Every excitation of the design one test runs, each source as that test
@@ -550,7 +532,12 @@ pub fn test_excitations<E>(
         let testbench = stimuli
             .testbench()
             .filter(|testbench| testbench.key().eq_ignore_ascii_case(&buffer.key()));
-        let sources = sheet_sources(active_schematic, stimulus_library, data_root)
+        let sheet = sheet_excitations(active_schematic, stimulus_library, data_root, || {
+            net_names_by_terminal(active_schematic)
+        });
+        let ports = sheet.rf_ports(plan);
+        let sources = sheet
+            .sources
             .into_iter()
             .map(|(mut source, drive)| {
                 source.cell_view = Some(buffer.clone());
@@ -569,7 +556,7 @@ pub fn test_excitations<E>(
                 with_source_consumers(source, drive, plan)
             })
             .collect();
-        return (sources, placed_rf_ports(active_schematic, plan));
+        return (sources, ports);
     };
     let excitations = design_excitations(libraries, stimulus_library, data_root, &projection);
     let root = projection.root();
@@ -639,18 +626,17 @@ fn as_the_test_drives(
     }
 }
 
-/// Every excitation the whole design places, before any plan is read against
-/// it — the half the design projection decides.
+/// Every excitation the whole design places, or one sheet of it, before any
+/// plan is read against it — the half the drawings decide.
 ///
 /// The consumer lists are deliberately not part of it. A consumer is decided
 /// by the simulation plan, which is not an input to the projection and carries
 /// no revision this module may key a memo on: the plan is edited through
 /// several paths, and a memo trusting a counter would serve a role from before
 /// the edit that changed it. The plan-side walk therefore runs per call, which
-/// is a walk of the plan's instances per row over two small collections — what
-/// [`placed_sources`] already paid on every frame, beside the net resolution
-/// that is now paid once.
-struct DesignExcitations {
+/// is a walk of the plan's instances per row over two small collections.
+#[derive(Default)]
+pub(crate) struct DesignExcitations {
     /// Each placed source with an empty consumer list, paired with what its
     /// own annotations drive. The parameter string those answers were read
     /// from is not retained; those bits are all the plan-side walk needs.
@@ -658,6 +644,28 @@ struct DesignExcitations {
     /// Each placed port with an empty consumer list. Nothing about which port
     /// it is decides its readership, so there is no second half to keep.
     ports: Vec<PlacedRfPort>,
+}
+
+impl DesignExcitations {
+    /// The sources, each with what `plan` reads it as.
+    pub(crate) fn sources(&self, plan: Option<&SimulationPlan>) -> Vec<PlacedSource> {
+        self.sources
+            .iter()
+            .map(|(source, drive)| with_source_consumers(source.clone(), *drive, plan))
+            .collect()
+    }
+
+    /// The RF ports, each with what `plan` reads it as.
+    pub(crate) fn rf_ports(&self, plan: Option<&SimulationPlan>) -> Vec<PlacedRfPort> {
+        let consumers = plan.map(port_consumers_for).unwrap_or_default();
+        self.ports
+            .iter()
+            .map(|port| PlacedRfPort {
+                consumers: consumers.clone(),
+                ..port.clone()
+            })
+            .collect()
+    }
 }
 
 thread_local! {
@@ -720,7 +728,7 @@ struct RetainedExcitations {
 /// changed and nothing is compared. A library that changed only where no row
 /// reads — a purpose typed — is compared once and its stamp kept, so the
 /// frames after it answer from the stamp again.
-struct LibraryStamp {
+pub(crate) struct LibraryStamp {
     /// The library's stamp when the rows last matched it.
     checked: u64,
     stimuli: Vec<StampedStimulus>,
@@ -737,7 +745,7 @@ struct StampedStimulus {
 
 impl LibraryStamp {
     /// Stamp what the rows will read.
-    fn of(library: &StimulusLibrary) -> Self {
+    pub(crate) fn of(library: &StimulusLibrary) -> Self {
         Self {
             checked: library.stamp(),
             stimuli: library
@@ -758,7 +766,7 @@ impl LibraryStamp {
     ///
     /// A stimulus that only moved in the list order reads as a miss, which
     /// costs one extra walk and can never answer wrongly.
-    fn still_describes(&mut self, library: &StimulusLibrary) -> bool {
+    pub(crate) fn still_describes(&mut self, library: &StimulusLibrary) -> bool {
         if self.checked == library.stamp() {
             return true;
         }
@@ -1670,7 +1678,7 @@ fn key_figure(component: &Component, params: &HashMap<String, String>) -> KeyFig
 /// does and is itself retained by the projection — so the terminals a source
 /// inside a child master reports are the nets of that master, named as the
 /// deck names them, rather than whatever the editor's own buffer would say.
-fn projection_terminal_nets(
+pub(crate) fn projection_terminal_nets(
     libraries: &LibraryManager,
     projection: &DesignProjection,
     cell_view_key: &str,

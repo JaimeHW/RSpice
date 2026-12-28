@@ -42,6 +42,7 @@ mod inspector_veriloga_modules;
 mod inspector_veriloga_modules_drawn;
 mod instance_follows_cell;
 mod instance_text_drawn;
+mod large_sheet_frames;
 mod library_transactions;
 mod mobile_controls;
 mod mobile_controls_drawn;
