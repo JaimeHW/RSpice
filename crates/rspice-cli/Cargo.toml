@@ -38,7 +38,7 @@ toml.workspace = true
 rustyhdf5 = "1.93"
 # v3 reproduced intermittent access violations during Windows sweep preflight.
 # Keep v2 until a newer backend passes sweep replay and recovery qualification.
-mimalloc = { version = "0.1.52", default-features = false, features = ["v2"] }
+mimalloc = { version = "3.7.3", default-features = false, features = ["v2"] }
 ctrlc = "3.4"
 rayon.workspace = true
 rspice-output.workspace = true
