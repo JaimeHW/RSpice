@@ -1103,6 +1103,7 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
 
     let (seeds, correction_lane) = derivative_seeds(&cfg, &artifact.mir);
     let probe = crate::ir::cut_probe_slot(&model.variable_names);
+    let low = crate::ir::cut_scale_slot(&model.variable_names);
     let probe_input = probe
         .map(|_| {
             u32::try_from(model.event_state_variables.len()).map_err(|_| {
@@ -1113,8 +1114,12 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
             })
         })
         .transpose()?;
-    let mut differentiated = differentiate_with_probe(&cfg.function, &seeds, probe_input)
-        .map_err(|error| refuse(CfgPlanRefusal::Differentiate, format!("{error:?}")))?;
+    let mut differentiated = differentiate_with_probe(
+        &cfg.function,
+        &seeds,
+        probe_input.map(|slot| (slot, low.is_some())),
+    )
+    .map_err(|error| refuse(CfgPlanRefusal::Differentiate, format!("{error:?}")))?;
     // Every read-out before anything lowers: taking one appends an instruction,
     // so a function captured earlier would not contain the later ones.
     let jacobian_rows: Vec<Vec<Option<ValueId>>> = cfg
@@ -1169,8 +1174,8 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
             "canonical candidate slots disagree with the runtime state layout".into(),
         ));
     }
-    // Append one read-only variable binding, not a checkpointed event
-    // state. It must follow all of the real event inputs.
+    // Read-only probe bindings follow all real event inputs. They do
+    // not participate in event history or checkpoints.
     if let Some(index) = probe_input {
         if index as usize != event_state_variables.len() {
             return Err(refuse(
@@ -1179,6 +1184,9 @@ pub(crate) fn build_model_plan_from_canonical_cfg(
             ));
         }
         event_state_variables.push(probe);
+        if low.is_some() {
+            event_state_variables.push(low);
+        }
     }
     let mut bindings = CfgRuntimeBindings::from_mir(
         module.as_str(),

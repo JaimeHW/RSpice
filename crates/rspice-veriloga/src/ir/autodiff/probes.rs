@@ -7,12 +7,16 @@ use super::*;
 struct Paths {
     direct: AxisMask,
     dynamic: AxisMask,
+    // Number of independent gains applied to an uncut solver direction.
+    // Two suffice to distinguish a*(b*V) from (a*b)*V.
+    gains: u8,
 }
 
 impl Paths {
     fn include(&mut self, other: Self) {
         self.direct |= other.direct;
         self.dynamic |= other.dynamic;
+        self.gains = self.gains.max(other.gains);
     }
 }
 
@@ -23,6 +27,7 @@ struct Analysis<'a, const NOISE: bool> {
     paths: HashMap<SmolStr, Paths>,
     mixed: bool,
     dynamic_ddx: bool,
+    scaled_input: bool,
     pending: Vec<(NodeId, Option<Paths>)>,
 }
 
@@ -51,8 +56,14 @@ impl<const NOISE: bool> Analysis<'_, NOISE> {
                     self.dynamic_ddx = true;
                 }
                 if node.is_ac_cut() {
+                    self.scaled_input |= paths.gains >= 2;
                     paths.dynamic |= paths.direct;
                     paths.direct = 0;
+                    paths.gains = 0;
+                } else if paths.direct != 0
+                    && matches!(node, Node::Binary(BinaryOp::Mul | BinaryOp::Div, ..))
+                {
+                    paths.gains = (paths.gains + 1).min(2);
                 }
                 paths.include(outer);
                 continue;
@@ -134,6 +145,8 @@ impl<const NOISE: bool> Analysis<'_, NOISE> {
 /// Isolate only if direct and dynamic terms can add in one column.
 /// The second flag identifies products of tangents from a differentiated
 /// dynamic readback. Those need independent product measurements.
+/// The third identifies a physical slope that may need rescaling before
+/// it enters an operator. A single gain or a pre-rounded scalar cannot.
 pub(super) fn classify<const NOISE: bool>(
     ir: &DeviceIR,
     contributions: &[NodeId],
@@ -141,10 +154,10 @@ pub(super) fn classify<const NOISE: bool>(
     families: &HashMap<SmolStr, SmolStr>,
     num_nodes: usize,
     control: &dyn PipelineControl,
-) -> Result<(bool, bool), PipelineCancelled> {
+) -> Result<(bool, bool, bool), PipelineCancelled> {
     let arena = &ir.exprs;
     if !arena.has_ac_cut() {
-        return Ok((false, false));
+        return Ok((false, false, false));
     }
     let mut analysis = Analysis::<NOISE> {
         arena,
@@ -153,9 +166,11 @@ pub(super) fn classify<const NOISE: bool>(
         paths: HashMap::new(),
         mixed: false,
         dynamic_ddx: false,
+        scaled_input: false,
         pending: Vec::new(),
     };
     analysis.statements(&ir.assignments, &ir.variables, control)?;
+    let scalable = !NOISE && !arena.has_ddx();
     let mut sum = Paths::default();
     for (index, &expr) in contributions.iter().enumerate() {
         code_generation_checkpoint(control)?;
@@ -166,9 +181,15 @@ pub(super) fn classify<const NOISE: bool>(
         }
         sum.include(analysis.expression(expr));
         analysis.mixed |= sum.direct & sum.dynamic != 0;
-        if (!NOISE && analysis.dynamic_ddx) || (analysis.mixed && (NOISE || !arena.has_ddx())) {
+        if (!NOISE && analysis.dynamic_ddx)
+            || (analysis.mixed && (NOISE || (scalable && analysis.scaled_input)))
+        {
             break;
         }
     }
-    Ok((analysis.mixed, analysis.dynamic_ddx))
+    Ok((
+        analysis.mixed,
+        analysis.dynamic_ddx,
+        scalable && analysis.scaled_input,
+    ))
 }

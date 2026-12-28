@@ -4574,21 +4574,42 @@ endmodule
     }
 
     fn check_tangent_products(expr: &str, bias: f64, third: f64) {
-        use super::abi::FRAME_RESULT_OFFSET;
-        use crate::small_signal::{
-            Replay, Run, Seed, SmallSignalDynamics, SmallSignalModel, Transfer,
-        };
-
         let source = &format!(
             "module product(p); inout p; electrical p; real x;
             analog begin x=V(p)+ddt(V(p));
               I(p)<+ (V(p)>-1 ? ddx(ddx({expr},V(p)),V(p)) : 3*V(p));
             end endmodule"
         );
+        // At unit angular frequency the third derivative is multiplied
+        // by (1+j)^3. Recomputing the tanh scale loses one factor.
+        check_wasm_admittance(source, bias, 1., (-2. * third, 2. * third));
+    }
+
+    #[test]
+    fn wasm_scaled_physical_seeds_survive_both_lowerings() {
+        for (gain, omega, expected) in [("1e-250", 1e300, 1e-200), ("1e250", 1e-300, 1e200)] {
+            let source = format!(
+                "module product(p); inout p; electrical p; real x;
+                 analog begin
+                     x=ddt({gain}*({gain}*(V(p)>-1 ? V(p) : 0)));
+                     I(p)<+(V(p)>-1 ? x : 3*V(p));
+                 end endmodule"
+            );
+            check_wasm_admittance(&source, 0., omega, (0., expected));
+        }
+    }
+
+    fn check_wasm_admittance(source: &str, bias: f64, omega: f64, expected: (f64, f64)) {
+        use super::abi::FRAME_RESULT_OFFSET;
+        use crate::small_signal::{
+            Replay, Run, Seed, SmallSignalDynamics, SmallSignalModel, Transfer,
+        };
+
         let model = VerilogACompiler::new(CompilerOptions::default())
             .compile(source)
             .unwrap();
         let probe = crate::ir::cut_probe_slot(&model.variable_names).unwrap();
+        let low = crate::ir::cut_scale_slot(&model.variable_names);
         for postfix in [false, true] {
             let mut h = FusedKernelHarness::for_source_with_plan(source, "product", postfix);
             h.reset();
@@ -4610,6 +4631,13 @@ endmodule
                     FusedKernelHarness::VARIABLES as usize + 8 * probe,
                     f64::from(isolate),
                 );
+                if let Some(slot) = low {
+                    let scale = match &seed {
+                        Seed::Physical(value) => *value,
+                        _ => 0.,
+                    };
+                    h.write_f64(FusedKernelHarness::VARIABLES as usize + 8 * slot, scale);
+                }
                 h.store.data_mut().context_mut().small_signal_tape = Some(replay.begin(seed));
                 h.call_assignments();
                 h.call_prelude();
@@ -4627,6 +4655,7 @@ endmodule
                     tape,
                     entries: vec![h.read_f64(FRAME_RESULT_OFFSET as usize)],
                     probe_origin: Default::default(),
+                    scalable_inputs: low.is_some(),
                 })
             };
             let mut base = run(Seed::Zero).unwrap();
@@ -4636,19 +4665,19 @@ endmodule
                 SmallSignalDynamics::measure(&base, run, |cut| Transfer::freeze(cut, &[], &[]))
                     .unwrap();
             let model = SmallSignalModel::assemble(vec![(0, 0)], base.entries, dynamics).unwrap();
-            // At unit angular frequency the third derivative is multiplied
-            // by (1+j)^3. Recomputing the tanh scale loses one factor.
             let mut y = (0., 0.);
             model
-                .stamp(1. / std::f64::consts::TAU, |_, _, g, b| {
+                .stamp(omega / std::f64::consts::TAU, |_, _, g, b| {
                     y.0 += g;
                     y.1 += b;
                 })
                 .unwrap();
-            assert!(
-                (y.0 + 2. * third).abs() < 1e-12 && (y.1 - 2. * third).abs() < 1e-12,
-                "{expr}, postfix={postfix}: {y:?}"
-            );
+            for (actual, reference) in [(y.0, expected.0), (y.1, expected.1)] {
+                assert!(
+                    (actual - reference).abs() <= 1e-12 * reference.abs(),
+                    "{source}, postfix={postfix}: {y:?} vs {expected:?}"
+                );
+            }
         }
     }
 

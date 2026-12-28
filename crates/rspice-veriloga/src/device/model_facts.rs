@@ -101,6 +101,10 @@ impl ModelFacts {
     pub(super) fn parallel_charges(&self, model: &CompiledModel) -> bool {
         use Instruction::*;
         *self.parallel_charges.get_or_init(|| {
+            // The two private solver seed slots are read-only during a
+            // measurement. They never link one charge to another.
+            let probe = crate::ir::cut_probe_slot(&model.variable_names);
+            let scale = crate::ir::cut_scale_slot(&model.variable_names);
             // Only direct charge aliases may reach a Jacobian through a load.
             let assignments = model.assignment_steps.iter().all(|step| {
                 let AssignmentStep::Assign(a) = step else {
@@ -109,7 +113,7 @@ impl ModelFacts {
                 let ops = &a.program.instructions;
                 match ops.last() {
                     Some(DdtState(_)) => true,
-                    Some(DdtDerivativeState(_)) => Self::plain_charge_sum(ops),
+                    Some(DdtDerivativeState(_)) => Self::plain_charge_sum(ops, probe, scale),
                     _ => false,
                 }
             });
@@ -118,14 +122,18 @@ impl ModelFacts {
                     stamp
                         .jacobian_programs
                         .iter()
-                        .all(|j| Self::plain_charge_sum(&j.program.instructions))
+                        .all(|j| Self::plain_charge_sum(&j.program.instructions, probe, scale))
                 })
         })
     }
 
     /// Only addition may combine slopes. Walk back over each charge's
     /// candidate and tangent by arity, rejecting nested actions and jumps.
-    fn plain_charge_sum(program: &[crate::codegen::Instruction]) -> bool {
+    fn plain_charge_sum(
+        program: &[crate::codegen::Instruction],
+        probe: Option<usize>,
+        scale: Option<usize>,
+    ) -> bool {
         use crate::codegen::Instruction::*;
         let mut operands = 0;
         for op in program.iter().rev() {
@@ -144,6 +152,7 @@ impl ModelFacts {
                     | PushTemperature
                     | PushVt
                     | PushTime => 0,
+                    PushVariable(i) if Some(*i) == probe || Some(*i) == scale => 0,
                     DdtState(_) => 1,
                     TangentProduct(op) => op.operands(),
                     SumProductsDiv(n) if *n <= program.len() / 2 => 2 * n + 1,

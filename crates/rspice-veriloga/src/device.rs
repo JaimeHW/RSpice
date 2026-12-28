@@ -6359,6 +6359,10 @@ impl VerilogADevice {
         use crate::canonical_ir::state::CanonicalStateOperator;
 
         let mut slots = Vec::new();
+        // Direct C must use the same recovered solver slope as AC, even
+        // when the row contains just one unassigned ddt.
+        let scaled = self.model.row_charges.is_none()
+            && crate::ir::cut_scale_slot(&self.model.variable_names).is_some();
         Self::for_each_bytecode_program(&self.model, true, &mut |program, assigned| {
             let mut seen_derivative = false;
             for instruction in &program.instructions {
@@ -6373,7 +6377,7 @@ impl VerilogADevice {
                     instruction,
                     Instruction::DdtDerivativeState(_) | Instruction::RowIntegratedDdtDerivative
                 ) {
-                    self.needs_reactive_replay |= assigned || seen_derivative;
+                    self.needs_reactive_replay |= scaled || assigned || seen_derivative;
                     seen_derivative = true;
                 }
             }
@@ -9381,10 +9385,28 @@ impl VerilogADevice {
         // operating point would: a self-referential or event-state assignment
         // runs once per run, never twice.
         let variable_seed = self.context.variables.clone();
-        self.try_evaluate_with_task_recording(
-            crate::vm::VerilogAEvaluationMode::SmallSignal,
-            false,
-        )?;
+        let probe_slot = crate::ir::cut_probe_slot(&self.model.variable_names);
+        let low_slot = crate::ir::cut_scale_slot(&self.model.variable_names).filter(|_| {
+            !self.model.has_ddx
+                && self.model.row_charges.is_none()
+                && self.context.periodic_frame.is_none()
+        });
+        let mode = crate::vm::VerilogAEvaluationMode::SmallSignal;
+        if let Err(error) = self.try_evaluate_with_task_recording(mode, false) {
+            // A shadow assignment may overflow even though its physical
+            // operand and bias are finite. Retry the bias without solver
+            // directions. Invalid primal operands still fail this pass.
+            let Some(slot) = probe_slot.filter(|_| {
+                low_slot.is_some() && matches!(error, VmError::InvalidNumericResult(_))
+            }) else {
+                return Err(error);
+            };
+            self.context.variables.clone_from(&variable_seed);
+            self.context.variables[slot] = 1.;
+            let bias = self.try_evaluate_with_task_recording(mode, false);
+            self.context.variables[slot] = 0.;
+            bias?;
+        }
         let operating_point = self.context.variables.clone();
 
         let mut structural = Vec::with_capacity(self.model.branch_sources.len().saturating_mul(4));
@@ -9442,12 +9464,14 @@ impl VerilogADevice {
 
         let capture = self.needs_filter_readbacks();
         let mut replay = Replay::default();
-        let probe_slot = crate::ir::cut_probe_slot(&self.model.variable_names);
         let mut run = |device: &mut Self, seed, isolate: bool| -> Result<Run, VmError> {
             device.context.variables.clone_from(&variable_seed);
             device.context.begin_stateful_evaluation_with_tasks(false);
             if let Some(slot) = probe_slot {
                 device.context.variables[slot] = f64::from(isolate);
+            }
+            if let (Some(slot), Seed::Physical(scale)) = (low_slot, &seed) {
+                device.context.variables[slot] = *scale;
             }
             device.context.small_signal_tape = Some(replay.begin(seed));
             let entries = Self::run_small_signal_entries(device, &structural_values);
@@ -9465,6 +9489,7 @@ impl VerilogADevice {
                 entries,
                 tape,
                 probe_origin: Default::default(),
+                scalable_inputs: low_slot.is_some(),
             })
         };
         let measured = (|| {
@@ -13374,6 +13399,7 @@ impl VerilogADevice {
                 entries,
                 tape,
                 probe_origin: Default::default(),
+                scalable_inputs: false,
             })
         };
         let measured = (|| {

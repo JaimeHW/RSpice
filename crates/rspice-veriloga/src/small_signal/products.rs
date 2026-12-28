@@ -138,6 +138,7 @@ impl Calls {
     pub(super) fn product_reactive(
         mut self,
         factors: &[f64],
+        scaled_inputs: &[Scalar],
     ) -> Result<Vec<(usize, f64)>, VmError> {
         let mut outputs = Vec::with_capacity(self.cuts.len());
         for (i, &(cut, _)) in self.cuts.iter().enumerate() {
@@ -145,7 +146,13 @@ impl Calls {
                 Cut::Operand => Phasor::sum(0., self.feeds[i].iter().copied(), &outputs)
                     .map_err(transfer_error)?,
                 Cut::Product(op) => op.change(&self.inputs, &outputs, true)?,
-                Cut::Derivative(_) => Phasor::new(self.inputs[i], 0.),
+                Cut::Derivative(_) => Phasor {
+                    re: scaled_inputs
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| Scalar::new(self.inputs[i])),
+                    im: Scalar::new(0.),
+                },
                 _ => Phasor::new(0., 0.),
             };
             let scale = factors.get(i).copied().unwrap_or(1.);

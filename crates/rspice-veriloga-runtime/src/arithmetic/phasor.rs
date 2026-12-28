@@ -89,9 +89,23 @@ impl Phasor {
         terms: impl ExactSizeIterator<Item = (usize, f64)> + Clone,
         values: &[Self],
     ) -> Result<Self, ArithmeticError> {
+        Self::sum_scaled(Scalar::new(input), terms, values)
+    }
+
+    /// Sum a direct input measured with a non-unit solver seed and the
+    /// incoming feeds, keeping the direct exponent through cancellation.
+    #[inline]
+    pub fn sum_scaled(
+        input: Scalar,
+        terms: impl ExactSizeIterator<Item = (usize, f64)> + Clone,
+        values: &[Self],
+    ) -> Result<Self, ArithmeticError> {
         if terms.len() <= 1 {
             let Some((index, weight)) = terms.into_iter().next() else {
-                return Ok(Self::new(input, 0.));
+                return Ok(Self {
+                    re: input,
+                    im: Scalar::new(0.),
+                });
             };
             let value = values[index];
             if weight == 1. || weight == -1. {
@@ -103,24 +117,19 @@ impl Phasor {
                         im: value.im.negated(),
                     }
                 };
-                if input != 0. {
-                    v.re = v.re.plus(Scalar::new(input));
+                if !input.is_zero() {
+                    v.re = v.re.plus(input);
                 }
                 return Ok(v);
             }
             let mut v = value.scaled(Scalar::new(weight));
-            if input != 0. {
-                v.re = Scalar::product_sum(
-                    value.re,
-                    Scalar::new(weight),
-                    Scalar::new(input),
-                    Scalar::new(1.),
-                );
+            if !input.is_zero() {
+                v.re = Scalar::product_sum(value.re, Scalar::new(weight), input, Scalar::new(1.));
             }
             return Ok(v);
         }
-        let axis = |offset: f64, part: fn(Self) -> Scalar| {
-            let factors = std::iter::once((Scalar::new(offset), 1.))
+        let axis = |offset: Scalar, part: fn(Self) -> Scalar| {
+            let factors = std::iter::once((offset, 1.))
                 .chain(terms.clone().map(|(i, weight)| (part(values[i]), weight)));
             if factors.clone().all(|(v, _)| v.is_regular())
                 && let Ok(value) = sum_products(factors.clone().map(|(v, w)| (v.binary64(), w)))
@@ -139,7 +148,7 @@ impl Phasor {
         };
         Ok(Self {
             re: axis(input, |v| v.re)?,
-            im: axis(0., |v| v.im)?,
+            im: axis(Scalar::new(0.), |v| v.im)?,
         })
     }
 }

@@ -705,6 +705,7 @@ pub(crate) struct NativeLoweringLimits<'a> {
     variable_count: usize,
     variable_names: &'a [SmolStr],
     cut_probe: Option<usize>,
+    cut_scale: Option<usize>,
     dynamic_ddx: bool,
     identifier_index: Option<&'a NativeIdentifierIndex>,
     selections: Option<&'a HashMap<usize, EquationSelection>>,
@@ -758,6 +759,7 @@ impl<'a> NativeLoweringLimits<'a> {
             variable_count,
             variable_names: &[],
             cut_probe: None,
+            cut_scale: None,
             dynamic_ddx: false,
             identifier_index: None,
             selections: None,
@@ -820,6 +822,7 @@ impl<'a> NativeLoweringLimits<'a> {
         limits.lookup_tables = &model.lookup_tables;
         limits.names_derivative_columns = true;
         limits.cut_probe = crate::ir::cut_probe_slot(&model.variable_names);
+        limits.cut_scale = crate::ir::cut_scale_slot(&model.variable_names);
         limits.dynamic_ddx = model.has_dynamic_ddx;
         limits
     }
@@ -4330,6 +4333,10 @@ impl<'a, 'limits> MirEquationLowerer<'a, 'limits> {
         {
             self.push(NativeOp::LoadVariable(slot))?;
             self.append_unary(NativeOp::SubFromConst(1.))?;
+            if let Some(low) = self.limits.cut_scale {
+                self.push(NativeOp::LoadVariable(low))?;
+                self.append_arithmetic("Add")?;
+            }
             if sign < 0. {
                 self.append_unary(NativeOp::Neg)?;
             }

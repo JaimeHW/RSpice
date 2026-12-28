@@ -11,12 +11,23 @@ pub mod arena;
 /// every primal value (and hence every local slope) at the operating point.
 /// The embedded space cannot appear in a Verilog identifier.
 pub(crate) const CUT_PROBE: &str = " $rspice$cut_probe";
+/// Optional low part of an AC solver direction. With the ordinary
+/// direction masked, it can represent even a scale far below one ulp.
+pub(crate) const CUT_SCALE: &str = " $rspice$cut_scale";
+
+pub(crate) fn cut_scale_slot(names: &[SmolStr]) -> Option<usize> {
+    cut_probe_slot(names)?
+        .checked_sub(1)
+        .filter(|&i| names[i] == CUT_SCALE)
+}
+
 /// Mask only a unit noise or AC source. A physical ddx may contribute to
 /// the same injection and must retain its own bias and seed.
 pub(crate) const NOISE_PROBE: &str = " $rspice$noise_probe";
 
 pub(crate) fn noise_probe_slot(names: &[SmolStr]) -> Option<usize> {
-    cut_probe_slot(names)
+    cut_scale_slot(names)
+        .or_else(|| cut_probe_slot(names))
         .unwrap_or(names.len())
         .checked_sub(1)
         .filter(|&i| names[i] == NOISE_PROBE)
@@ -1512,6 +1523,13 @@ impl DeviceIR {
                 evaluation_input: None,
             });
         }
+        if shadows.scaled_input {
+            ir.variables.push(VarDef {
+                name: CUT_SCALE.into(),
+                is_state: false,
+                evaluation_input: None,
+            });
+        }
         // Keep this slot last. No user variable or derivative shadow can
         // alias the switch, and reading the binding is constant-time.
         if shadows.physical_seed.is_some() {
@@ -2481,6 +2499,7 @@ pub mod autodiff {
     #[derive(Debug, Default)]
     pub struct ShadowContext {
         pub(super) physical_seed: Option<NodeId>,
+        pub(super) scaled_input: bool,
         pub(super) noise_seed: Option<NodeId>,
         /// Dependency axes per voltage-dependent variable. For arrays, the
         /// array name and every element name share one mask: a runtime
@@ -3772,7 +3791,7 @@ pub mod autodiff {
                 )
             })
             .collect();
-        let (mixed, dynamic_ddx) = probes::classify::<false>(
+        let (mixed, dynamic_ddx, scaled_input) = probes::classify::<false>(
             ir,
             contributions,
             equation_of,
@@ -3782,7 +3801,8 @@ pub mod autodiff {
         )?;
         ir.has_dynamic_ddx = dynamic_ddx;
         // Only the complete device builder supplies the final probe slot.
-        let isolate = !equation_of.is_empty() && (mixed || dynamic_ddx);
+        let scaled_input = scaled_input && !equation_of.is_empty();
+        let isolate = scaled_input || (!equation_of.is_empty() && (mixed || dynamic_ddx));
         let isolate_noise = !equation_of.is_empty()
             && !ir.noise_sources.is_empty()
             && (dynamic_ddx
@@ -3848,11 +3868,20 @@ pub mod autodiff {
             let one = exprs.push(Node::Const(1.));
             exprs.push(Node::Binary(BinaryOp::Sub, one, probe))
         };
-        let physical_seed = isolate.then(|| seed(super::CUT_PROBE));
         let noise_seed = isolate_noise.then(|| seed(super::NOISE_PROBE));
+        let physical_seed = isolate.then(|| seed(super::CUT_PROBE)).map(|unit| {
+            if scaled_input {
+                let slot = exprs.intern(super::CUT_SCALE);
+                let low = exprs.push(Node::Var(slot));
+                exprs.push(Node::Binary(BinaryOp::Add, unit, low))
+            } else {
+                unit
+            }
+        });
         if orders.is_empty() {
             return Ok(ShadowContext {
                 physical_seed,
+                scaled_input,
                 noise_seed,
                 ..Default::default()
             });
@@ -3876,6 +3905,7 @@ pub mod autodiff {
             .collect();
         let mut ctx = ShadowContext {
             physical_seed,
+            scaled_input,
             noise_seed,
             num_nodes,
             ..ShadowContext::default()

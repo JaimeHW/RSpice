@@ -2727,7 +2727,7 @@ pub fn differentiate(
 pub(crate) fn differentiate_with_probe(
     function: &CfgFunction,
     lanes: &[AdSeed],
-    probe: Option<u32>,
+    probe: Option<(u32, bool)>,
 ) -> Result<AdFunction, CfgValidationError> {
     match differentiate_with_control_for_optional_roots(
         function,
@@ -2794,7 +2794,7 @@ fn differentiate_with_control_for_optional_roots(
     function: &CfgFunction,
     lanes: &[AdSeed],
     roots: Option<&[ValueId]>,
-    probe: Option<u32>,
+    probe: Option<(u32, bool)>,
     control: &dyn PipelineControl,
 ) -> Result<AdFunction, DifferentiationError> {
     // Refuse a discrete-domain value up front rather than letting one fall
@@ -2941,7 +2941,7 @@ impl<'a> AdBuilder<'a> {
         lanes: &[AdSeed],
         live: &LaneLiveness,
         needed: Option<&[bool]>,
-        probe: Option<u32>,
+        probe: Option<(u32, bool)>,
         control: &dyn PipelineControl,
     ) -> Result<Self, PipelineCancelled> {
         let mut values = source.values.clone();
@@ -2994,9 +2994,15 @@ impl<'a> AdBuilder<'a> {
         // value holding 1.0.
         // ddx readbacks were resolved on the physical graph. Scale only
         // the independent solver seeds, sharing one value per lane shape.
-        let scale = probe.map(|slot| {
+        let scale = probe.map(|(slot, scaled)| {
             let flag = builder.new_value(CfgValueType::Real, CfgValueKind::EventState(slot));
-            builder.push_binary(CfgBinaryOp::Sub, builder.one, flag)
+            let unit = builder.push_binary(CfgBinaryOp::Sub, builder.one, flag);
+            if scaled {
+                let low = builder.new_value(CfgValueType::Real, CfgValueKind::EventState(slot + 1));
+                builder.push_binary(CfgBinaryOp::Add, unit, low)
+            } else {
+                unit
+            }
         });
         let mut scaled = HashMap::new();
         for (ordinal, (value, lane)) in seed_lanes(source, lanes).into_iter().enumerate() {

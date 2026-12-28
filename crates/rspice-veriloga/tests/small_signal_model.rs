@@ -622,6 +622,117 @@ fn a_stamp_callback_can_evaluate_another_frequency_without_clobbering_the_outer_
 }
 
 #[test]
+fn stacked_input_gains_keep_their_range_until_after_the_operator() {
+    for (gain, omega, expected) in [
+        ("1e-250", 1e300, 1e-200),
+        ("1e-160", 1e300, 1e-20),
+        ("1e250", 1e-300, 1e200),
+    ] {
+        for (op, frequency, sign) in [("ddt", omega / TAU, 1.), ("idt", (1. / omega) / TAU, -1.)] {
+            let ic = if op == "idt" { ",0" } else { "" };
+            for body in [
+                format!("I(q)<+{op}(a*(b*V(p)){ic});"),
+                format!("x={op}(a*(b*V(p)){ic}); I(q)<+x;"),
+                format!("x=b*V(p); y=a*x; I(q)<+{op}(y{ic});"),
+            ] {
+                let decl = format!("parameter real a={gain}, b={gain}; real x,y;");
+                let fixture = DeviceFixture::compile(&module("p,q", &decl, &body));
+                let mut device = fixture.device("X", &[1, 2]);
+                device.begin_analysis(1);
+                let model = device.try_small_signal_model(&[0., 0.]).unwrap();
+                let mut slope = 0.;
+                model
+                    .stamp(frequency, |r, c, _, im| {
+                        if (r, c) == (1, 0) {
+                            slope += im;
+                        }
+                    })
+                    .unwrap();
+                assert!(
+                    (slope / (sign * expected) - 1.).abs() < 5e-13,
+                    "{gain}, {body}: {slope:e}"
+                );
+                if op == "idt" {
+                    assert!(model.stamp(0., |_, _, _, _| {}).is_err(), "{gain}, {body}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn scaled_input_replay_preserves_authored_rounding_and_independent_feeds() {
+    for (expr, real, imag) in [
+        ("ddt(a*b*V(p))", 0., 0.),
+        ("idt(a*b*V(p),0)", 0., 0.),
+        ("ddt(a*(b*V(p))+1e-300*ddt(V(p)))", -1e300, 1e-200),
+        ("ddt(1e250*(a*(b*V(p))))", 0., 1e50),
+        ("V(p)+ddt(a*(b*V(p)))", 1., 1e-200),
+    ] {
+        let fixture = DeviceFixture::compile(&module(
+            "p,q",
+            "parameter real a=1e-250,b=1e-250;",
+            &format!("I(q)<+{expr};"),
+        ));
+        let mut device = fixture.device("X", &[1, 2]);
+        device.begin_analysis(1);
+        let model = device.try_small_signal_model(&[0., 0.]).unwrap();
+        let mut y = Complex64::default();
+        model
+            .stamp(1e300 / TAU, |r, c, re, im| {
+                if (r, c) == (1, 0) {
+                    y += Complex64::new(re, im);
+                }
+            })
+            .unwrap();
+        for (part, expected) in [(y.re, real), (y.im, imag)] {
+            assert!(
+                (part - expected).abs() <= 5e-13 * expected.abs(),
+                "{expr}: {y}"
+            );
+        }
+        if expr.starts_with("idt") {
+            model
+                .stamp(0., |_, _, _, _| {})
+                .expect("the authored scalar a*b already rounded to zero");
+        }
+    }
+    let fixture = DeviceFixture::compile(&module(
+        "p,q",
+        "parameter real a=1e-160,b=1e-160;",
+        "I(q)<+ddt(1e250*(a*(b*V(p))));",
+    ));
+    let mut device = fixture.device("X", &[1, 2]);
+    device.begin_analysis(1);
+    let model = device.try_small_signal_model(&[0., 0.]).unwrap();
+    let mut slope = 0.;
+    model
+        .stamp(1e70 / TAU, |r, c, _, im| {
+            if (r, c) == (1, 0) {
+                slope += im;
+            }
+        })
+        .unwrap();
+    assert!((slope - 1.).abs() < 5e-13, "{slope}");
+    let mut capacitance = 0.;
+    device
+        .try_stamp_reactive(&[0., 0.], |r, c, value| {
+            if (r, c) == (1, 0) {
+                capacitance += value;
+            }
+        })
+        .unwrap();
+    assert!((capacitance / 1e-70 - 1.).abs() < 5e-13, "{capacitance}");
+    let descriptor = device.try_small_signal_descriptor(&[0., 0.]).unwrap();
+    assert!(
+        descriptor
+            .entries
+            .iter()
+            .any(|e| (e.c / 1e-70 - 1.).abs() < 5e-13)
+    );
+}
+
+#[test]
 fn tiny_nested_feeds_survive_cancellation_of_the_direct_term() {
     let frequencies = [1e9 / TAU, 2e9 / TAU];
     for (gain, coupling) in [

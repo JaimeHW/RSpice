@@ -40,7 +40,7 @@ mod product_chains;
 mod products;
 pub use history::{NoiseHistory, TransientNoiseTransfer};
 pub use products::Product;
-use rspice_veriloga_runtime::arithmetic::{ArithmeticError, Phasor};
+use rspice_veriloga_runtime::arithmetic::{ArithmeticError, Phasor, ScaledValue};
 
 /// A row or column of a [`SmallSignalDescriptor`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -190,6 +190,9 @@ pub(crate) enum Seed {
     Isolated,
     /// Physical slopes with operator outputs held at zero.
     Zero,
+    /// Measure physical directions at a different exponent, with all
+    /// operator outputs still held at zero.
+    Physical(f64),
     /// Scaled zero-run inputs of one transfer class, zero elsewhere.
     Class(Box<[f64]>),
     /// The cut evaluated `index`-th returns `value`; every other returns zero.
@@ -437,7 +440,7 @@ impl SmallSignalTape {
         self.cuts.push((cut, input));
         match self.seed {
             Seed::Readback if matches!(cut, Cut::Delay { .. }) => input,
-            Seed::Readback | Seed::Zero | Seed::Isolated => 0.0,
+            Seed::Readback | Seed::Zero | Seed::Isolated | Seed::Physical(_) => 0.0,
             Seed::Class(ref inputs) => inputs.get(index).copied().unwrap_or_default(),
             Seed::Call {
                 index: seeded,
@@ -574,6 +577,9 @@ enum Dynamics {
         probe_factors: Vec<f64>,
         /// Each call's input with every cut output held at zero.
         inputs: Vec<f64>,
+        /// Empty on the ordinary path. Recover exceptional physical inputs
+        /// once per bias, before adding any frequency-dependent feeds.
+        scaled_inputs: Vec<ScaledValue>,
         /// Each call's dependence on earlier calls' outputs.
         feeds: Vec<Vec<(usize, f64)>>,
         /// Each entry's dependence on calls' outputs: (entry, call, value).
@@ -812,6 +818,7 @@ impl SmallSignalModel {
                     calls,
                     probe_factors,
                     inputs,
+                    scaled_inputs,
                     feeds,
                     entries,
                 } => {
@@ -821,16 +828,15 @@ impl SmallSignalModel {
                     responses.clear();
                     responses.resize(transfers.len(), None);
                     for ((&class, &input), feed) in calls.iter().zip(inputs).zip(feeds) {
-                        let total = Phasor::sum(
-                            if matches!(transfers[class], Transfer::Operand) {
-                                0.
-                            } else {
-                                input
-                            },
-                            feed.iter().copied(),
-                            outputs,
-                        )
-                        .map_err(transfer_error)?;
+                        let direct = if matches!(transfers[class], Transfer::Operand) {
+                            ScaledValue::new(0.)
+                        } else if scaled_inputs.is_empty() {
+                            ScaledValue::new(input)
+                        } else {
+                            scaled_inputs[outputs.len()]
+                        };
+                        let total = Phasor::sum_scaled(direct, feed.iter().copied(), outputs)
+                            .map_err(transfer_error)?;
                         // Evaluate only where a nonzero signal reaches it.
                         let output = if let Transfer::Product(op) = transfers[class] {
                             op.change(inputs, outputs, false)?
@@ -845,7 +851,7 @@ impl SmallSignalModel {
                                     response
                                 }
                             };
-                            if input == 1. && feed.is_empty() {
+                            if input == 1. && feed.is_empty() && scaled_inputs.is_empty() {
                                 response
                             } else {
                                 response.multiply(total)
@@ -1190,6 +1196,9 @@ pub(crate) struct Run {
     /// Baseline with physical directions off, when a direct term could
     /// mask a dynamic one even at the largest finite probe.
     pub(crate) probe_origin: ProbeOrigin,
+    /// All physical tangents are homogeneous and the model has a separate
+    /// seed for operator inputs with multiple independent gains.
+    pub(crate) scalable_inputs: bool,
 }
 
 impl Run {
@@ -1263,10 +1272,11 @@ impl SmallSignalDynamics {
         mut run: impl FnMut(Seed) -> Result<Run, VmError>,
         transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
     ) -> Result<Vec<(usize, f64)>, VmError> {
-        if base.tape.has_products {
+        let inputs = Self::recover_inputs(base, &mut run)?;
+        if base.tape.has_products || !inputs.is_empty() {
             let mut factors = Vec::new();
             return Calls::measure_with_probes(base, run, transfer, Some(&mut factors))?
-                .product_reactive(&factors);
+                .product_reactive(&factors, &inputs);
         }
         Ok(Self::probe_class(&mut run, base, Cut::Derivative(0), false)?.0)
     }
@@ -1405,7 +1415,8 @@ impl SmallSignalDynamics {
         // Flat until a seeded run shows a cut's input moving.
         let mut flat = Vec::with_capacity(classes.len());
         let mut entries = Vec::new();
-        let mut nested = base.tape.has_products;
+        let scaled_inputs = Self::recover_inputs(base, &mut run)?;
+        let mut nested = base.tape.has_products || !scaled_inputs.is_empty();
         for &class in &classes {
             if nested {
                 break;
@@ -1441,11 +1452,12 @@ impl SmallSignalDynamics {
         let mut calls = Calls::measure_with_probes(base, run, transfer, Some(&mut probe_factors))?;
         calls.entries.sort_unstable_by_key(|t| (t.0, t.1));
         Ok(Self(Dynamics::Nested {
-            driven_integral: calls.driven_integral(),
+            driven_integral: calls.driven_integral(&scaled_inputs),
             transfers: calls.transfers,
             calls: calls.cuts.iter().map(|&(_, class)| class).collect(),
             probe_factors,
             inputs: calls.inputs,
+            scaled_inputs,
             feeds: calls.feeds,
             entries: calls.entries,
         }))
@@ -1497,6 +1509,55 @@ impl SmallSignalDynamics {
             }
         }
         Some(finish(entries, Vec::new()))
+    }
+
+    /// A cut consumes a derivative, not its original factors. A chain of
+    /// finite gains can round that derivative to zero or infinity before
+    /// the operator brings it back into range. Replay just the solver
+    /// directions, leaving the bias, authored scalar gains and G unchanged.
+    fn recover_inputs(
+        base: &Run,
+        run: &mut impl FnMut(Seed) -> Result<Run, VmError>,
+    ) -> Result<Vec<ScaledValue>, VmError> {
+        let cuts = &base.tape.cuts;
+        if !base.scalable_inputs || base.tape.has_products || cuts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut scaled: Vec<ScaledValue> = Vec::new();
+        // A later gain can turn a rounded subnormal into an ordinary
+        // number. Compare the whole chain at a second exponent even if
+        // the cut itself looks normal. This path is compiled only for
+        // stacked gains and never runs in the frequency sweep.
+        let overflowed = cuts.iter().any(|(_, x)| !x.is_finite());
+        for scale in [Self::WIDE, 1. / Self::WIDE] {
+            let shrink = scale < 1.;
+            if shrink && !overflowed {
+                break;
+            }
+            let probe = match run(Seed::Physical(scale)) {
+                Err(VmError::InvalidNumericResult(_)) => continue,
+                result => result?,
+            };
+            probe.check_layout(base)?;
+            // Other directions can overflow during this probe. A probe with
+            // a smaller exponent can itself lose bits to underflow, so only
+            // use it to recover an otherwise unrepresentable input.
+            for (i, (&(_, input), &(_, measured))) in cuts.iter().zip(&probe.tape.cuts).enumerate()
+            {
+                if input.is_finite() == shrink
+                    || !measured.is_finite()
+                    || measured == 0.
+                    || measured == input * scale
+                {
+                    continue;
+                }
+                if scaled.is_empty() {
+                    scaled.extend(cuts.iter().map(|&(_, x)| ScaledValue::new(x)));
+                }
+                scaled[i] = ScaledValue::new(measured).multiply(ScaledValue::new(1. / scale));
+            }
+        }
+        Ok(scaled)
     }
 
     /// A call probe drives one output independently of its input. Back off
@@ -1582,7 +1643,7 @@ impl Calls {
     /// Follow direct inputs and measured, nonzero edges before applying
     /// any frequency response. An undriven ddt is different from one whose
     /// input is nonzero and whose response vanishes only at DC.
-    fn driven_integral(&self) -> bool {
+    fn driven_integral(&self, scaled_inputs: &[ScaledValue]) -> bool {
         if !self
             .transfers
             .iter()
@@ -1612,7 +1673,12 @@ impl Calls {
                         _ => pair(0),
                     }
                 }
-                _ => self.inputs[i] != 0. || incoming(),
+                _ => {
+                    scaled_inputs
+                        .get(i)
+                        .map_or(self.inputs[i] != 0., |v| !v.is_zero())
+                        || incoming()
+                }
             };
             if signal && matches!(cut, Cut::Integral(_)) {
                 return true;
@@ -2312,10 +2378,22 @@ impl Calls {
     /// Measure every cut of `base` as its own call: one seeded run per call.
     pub(crate) fn measure(
         base: &Run,
-        run: impl FnMut(Seed) -> Result<Run, VmError>,
+        mut run: impl FnMut(Seed) -> Result<Run, VmError>,
         transfer: impl FnMut(Cut) -> Result<Transfer, VmError>,
     ) -> Result<Self, VmError> {
-        Self::measure_with_probes(base, run, transfer, None)
+        let inputs = SmallSignalDynamics::recover_inputs(base, &mut run)?;
+        let mut calls = Self::measure_with_probes(base, run, transfer, None)?;
+        for (input, scaled) in calls.inputs.iter_mut().zip(inputs) {
+            // Descriptor coefficients have no separate exponent. Never
+            // silently disconnect a nonzero input to a descriptor state.
+            *input = scaled.multiply_binary64(1.);
+            if !input.is_finite() || (*input == 0. && !scaled.is_zero()) {
+                return Err(VmError::InvalidNumericResult(
+                    "operator input outside the descriptor coefficient range".into(),
+                ));
+            }
+        }
+        Ok(calls)
     }
 
     fn measure_with_probes(
