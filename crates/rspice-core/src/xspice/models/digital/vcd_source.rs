@@ -28,8 +28,9 @@
 //! the value an HDL reads as `HiZ`. A change at tick `n` is an event at
 //! `n * timescale + toffset`, with the tick converted by
 //! [`VcdTimescale::seconds_at_tick`]; a tick that conversion cannot place
-//! exactly is refused. Before its first change a logic signal is X, the IEEE
-//! 1364 meaning of a value not yet dumped; a real signal leaves its node at
+//! exactly is refused, as is an offset that merges distinct ticks. Before
+//! its first change a logic signal is X, the IEEE 1364 meaning of a value
+//! not yet dumped; a real signal leaves its node at
 //! its initial value. After its last change a signal holds.
 //!
 //! A `$dumpoff` stretch is refused, naming its ticks: the `x` a dump writes
@@ -252,6 +253,47 @@ fn change_time(
     }
 }
 
+/// Distinct ticks can round to one instant after adding `toffset`, even
+/// across different signals. Merge the selected change lists in tick order
+/// with one cursor each, leaving repeated writes at a single tick alone.
+fn check_shifted_order(
+    timescale: VcdTimescale,
+    offset: Value,
+    signals: &[(&str, &VcdSignal)],
+) -> CmResult<()> {
+    use std::cmp::Reverse;
+    use std::collections::BinaryHeap;
+    let mut pending = BinaryHeap::with_capacity(signals.len());
+    for (index, (_, signal)) in signals.iter().enumerate() {
+        if let Some(first) = signal.changes.first() {
+            pending.push(Reverse((first.tick, index, 0usize)));
+        }
+    }
+    let mut last = None;
+    while let Some(Reverse((tick, index, cursor))) = pending.pop() {
+        let (name, signal) = signals[index];
+        if last.is_none_or(|(previous, _, _)| previous != tick) {
+            let time = change_time(timescale, tick, offset, name)?;
+            if let Some((previous, at, prior)) = last
+                && time == at
+            {
+                return Err(invalid(
+                    TOFFSET_PARAM,
+                    format!(
+                        "toffset={offset} maps tick {previous} of '{prior}' and tick {tick} \
+                         of '{name}' to the same binary64 time"
+                    ),
+                ));
+            }
+            last = Some((tick, time, name));
+        }
+        if let Some(next) = signal.changes.get(cursor + 1) {
+            pending.push(Reverse((next.tick, index, cursor + 1)));
+        }
+    }
+    Ok(())
+}
+
 /// The table the instance replays: one timeline per connected element, `out`
 /// first and then `real_out`.
 fn build_timelines(
@@ -263,8 +305,25 @@ fn build_timelines(
     real: usize,
 ) -> CmResult<Vec<Timeline>> {
     let mut timelines: Vec<Timeline> = Vec::new();
+    let mut shifted = Vec::new();
+    let mut check_order = false;
+    let time_scale = document.timescale;
+    let mut time_at = |tick: u64, name: &str| -> CmResult<Value> {
+        let time = change_time(time_scale, tick, offset, name)?;
+        // If every shifted instant recovers its original tick then the
+        // mapping is one-to-one. Otherwise check the selected ticks, since
+        // a sparse dump may still have no collisions.
+        if offset != 0.0 && !check_order {
+            let recovered = ((time - offset) / time_scale.seconds()).round();
+            check_order = recovered as u128 != u128::from(tick);
+        }
+        Ok(time)
+    };
     for request in requests {
         let signal = find_signal(document, request, path)?;
+        if offset != 0.0 {
+            shifted.push((*request, signal));
+        }
         let next = timelines.len();
         match signal.kind {
             VcdSignalKind::Logic => {
@@ -304,7 +363,7 @@ fn build_timelines(
                 let before_first = i64::from(DigitalValue::unknown().event_code());
                 let mut bits: Vec<Timeline> = (0..width).map(|_| Timeline::default()).collect();
                 for change in &signal.changes {
-                    let time = change_time(document.timescale, change.tick, offset, request)?;
+                    let time = time_at(change.tick, request)?;
                     let VcdValue::Logic(values) = &change.value else {
                         return Err(CmError::Internal(format!(
                             "'{request}' is a logic variable with a real change"
@@ -342,7 +401,7 @@ fn build_timelines(
                 }
                 let mut timeline = Timeline::default();
                 for change in &signal.changes {
-                    let time = change_time(document.timescale, change.tick, offset, request)?;
+                    let time = time_at(change.tick, request)?;
                     let VcdValue::Real(value) = change.value else {
                         return Err(CmError::Internal(format!(
                             "'{request}' is a real variable with a logic change"
@@ -363,6 +422,9 @@ fn build_timelines(
                 timelines.len()
             ),
         ));
+    }
+    if check_order {
+        check_shifted_order(time_scale, offset, &shifted)?;
     }
     Ok(timelines)
 }
@@ -763,6 +825,41 @@ mod tests {
         assert!(bind("\\flag[hi]", 1).is_ok());
         for request in ["bus[4:-3]", "bus[hi]", "bus[0:18446744073709551615]"] {
             assert!(bind(request, 4).is_err(), "{request}");
+        }
+    }
+
+    #[test]
+    fn offsets_keep_same_tick_writes_but_refuse_merged_ticks() {
+        let document = parse_vcd_bytes_with_limits(
+            b"$timescale 1fs $end\n$var wire 1 ! clk $end\n$var real 64 % v $end\n\
+              $enddefinitions $end\n#0\n0!\n1!\n#1\nr1.25 %\n#2\n0!\n",
+            Default::default(),
+        )
+        .unwrap();
+        let bind = |requests: &[&str], offset| {
+            build_timelines(
+                &document,
+                requests,
+                "test.vcd",
+                offset,
+                1,
+                requests.len() - 1,
+            )
+        };
+        let valid = bind(&["clk", "v"], 1.0).unwrap();
+        assert_eq!(valid[0].times, [1.0, 1.0 + 2e-15]);
+        assert_eq!(
+            valid[0].values[0],
+            i64::from(DigitalValue::one().event_code())
+        );
+        assert_eq!(valid[1].times, [1.0 + 1e-15]);
+        assert!(build_timelines(&document, &["v"], "test.vcd", 1000.0, 0, 1).is_ok());
+        for (requests, tick) in [(&["clk"][..], 2), (&["clk", "v"][..], 1)] {
+            let err = bind(requests, 1000.0).err().unwrap().to_string();
+            assert!(
+                err.contains("toffset") && err.contains(&format!("tick {tick}")),
+                "{err}"
+            );
         }
     }
 
