@@ -19,16 +19,17 @@ struct Lead {
 pub(crate) struct DcVoltageDrops(HashMap<(usize, usize), Value>);
 
 impl DcVoltageDrops {
-    pub(crate) fn voltage(&self, solution: &[Value], p: usize, n: usize) -> Value {
-        if p != 0
-            && n != 0
-            && !self.0.is_empty()
-            && let Some(&drop) = self.0.get(&(p.min(n), p.max(n)))
-        {
-            return if p < n { drop } else { -drop };
+    pub(crate) fn get(&self, p: usize, n: usize) -> Option<Value> {
+        if p == 0 || n == 0 || self.0.is_empty() {
+            return None;
         }
+        let &drop = self.0.get(&(p.min(n), p.max(n)))?;
+        Some(if p < n { drop } else { -drop })
+    }
+
+    pub(crate) fn voltage(&self, solution: &[Value], p: usize, n: usize) -> Value {
         let at = |i: usize| i.checked_sub(1).map_or(0., |i| solution[i]);
-        at(p) - at(n)
+        self.get(p, n).unwrap_or_else(|| at(p) - at(n))
     }
 }
 
@@ -205,9 +206,6 @@ impl CircuitData {
     /// can replace them with a small-signal linearization.
     pub(crate) fn dc_voltage_drops(&self, solution: &[Value]) -> DcVoltageDrops {
         let mut drops = DcVoltageDrops::default();
-        if self.resistors.is_empty() && self.resistor_branches.is_empty() {
-            return drops;
-        }
         let mut record = |p: usize, n: usize, value: Value| {
             if p == 0 || n == 0 || p == n || !value.is_finite() {
                 return;
@@ -265,6 +263,36 @@ impl CircuitData {
             }
         }
         drops
+    }
+
+    /// For I = G(x) V with controls outside the terminal pair, the accepted
+    /// stamp's two terminal partials are exactly G and -G. A law that reads
+    /// either terminal must keep its ordinary nonlinear evaluation.
+    pub(crate) fn dc_controlled_resistor_readout(
+        &self,
+        index: usize,
+        drops: &DcVoltageDrops,
+    ) -> Option<(Value, Value)> {
+        let source = &self.behavioral_sources.current_sources[index];
+        let (p, n) = (source.node_pos, source.node_neg);
+        let voltage = drops.get(p, n)?;
+        let law = self.behavioral_resistors.get(&index)?.law();
+        if law
+            .bound_solution_indices()
+            .any(|i| i + 1 == p || i + 1 == n)
+        {
+            return None;
+        }
+        let slope = |node| {
+            source
+                .linearized_partials()
+                .find_map(|(i, g)| (i + 1 == node).then_some(g))
+        };
+        let g = slope(p)?;
+        if g == 0. || g != -slope(n)? {
+            return None;
+        }
+        Some((voltage, g * voltage))
     }
 
     pub(crate) fn project_dc_passive_currents(

@@ -1217,8 +1217,11 @@ impl Engine {
         // exists in the solution vector.
         for index in 0..circuit.current_sources.names.len() {
             let name = &circuit.current_sources.names[index];
-            let voltage = node_voltage(circuit.current_sources.node_pos[index])
-                - node_voltage(circuit.current_sources.node_neg[index]);
+            let voltage = drops.voltage(
+                solution,
+                circuit.current_sources.node_pos[index],
+                circuit.current_sources.node_neg[index],
+            );
             let current = circuit.current_sources.dc_values[index];
             let power = voltage * current;
             result.push_dc_observable(format!("I({name})"), current);
@@ -1230,15 +1233,26 @@ impl Engine {
         // expression so its complete Jacobian participates in Newton solves.
         // Preserve the resistor lead-observable contract at the accepted
         // solution without mutating the circuit's expression state.
-        for source in &circuit.behavioral_sources.current_sources {
+        for (index, source) in circuit
+            .behavioral_sources
+            .current_sources
+            .iter()
+            .enumerate()
+        {
             if !source.has_two_terminal_observables() {
                 continue;
             }
-            let voltage = node_voltage(source.node_pos) - node_voltage(source.node_neg);
-            let mut observable_source = source.clone();
-            let current = observable_source
-                .evaluate(solution, 0.0)
-                .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+            let (voltage, current) = match circuit.dc_controlled_resistor_readout(index, drops) {
+                Some(readout) => readout,
+                None => {
+                    let voltage = node_voltage(source.node_pos) - node_voltage(source.node_neg);
+                    let current = source
+                        .clone()
+                        .evaluate(solution, 0.0)
+                        .map_err(|error| SimulationError::Circuit(error.to_string()))?;
+                    (voltage, current)
+                }
+            };
             let power = voltage * current;
             let lead_current = circuit.dc_resistor_lead_current(&source.name, solution, current);
             result.push_dc_observable(format!("I({})", source.name), lead_current);
@@ -4815,6 +4829,25 @@ R1 in 0 1k
             assert!((current - actual_sweep).abs() < 1.0e-15);
             assert!((power - actual_voltage * actual_sweep).abs() < 1.0e-12);
             assert!((alias_power - power).abs() < 1.0e-15);
+        }
+    }
+
+    #[test]
+    fn dc_power_uses_the_resolved_voltage_with_and_without_a_controlled_resistor() {
+        for load in ["", "Vx x 0 1\nR1 c d {1+V(x)}\n"] {
+            let deck = Netlist::parse(&format!(
+                "Device power\nV1 c d 1\nV2 d 0 1e18\nI1 d c 2\n{load}.end\n"
+            ))
+            .unwrap();
+            let result = Engine::default().run_dc_op(&deck).unwrap();
+            let read = |name| result.try_dc_observable_named(name).unwrap();
+            assert_eq!(read("P(I1)"), -2.);
+            assert_eq!(read("W(I1)"), -2.);
+            if !load.is_empty() {
+                assert!((read("I(R1)") - 0.5).abs() < 1e-12);
+                assert!((read("P(R1)") - 0.5).abs() < 1e-12);
+                assert!((result.branch_current_named("V1").unwrap() - 1.5).abs() < 1e-12);
+            }
         }
     }
 
