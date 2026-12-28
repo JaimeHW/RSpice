@@ -507,7 +507,8 @@ fn apply_resistor_instance_scaling(
         )));
     }
 
-    let resistance = Engine::scaled_resistance(resistance, scale, mult);
+    let resistance =
+        crate::netlist::PassiveScaleDirections::scaled_value(resistance, scale, mult, false);
     if resistance.is_infinite() && resistance.is_sign_positive() {
         return Ok(resistance);
     }

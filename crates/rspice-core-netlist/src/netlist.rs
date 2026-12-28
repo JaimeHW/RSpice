@@ -1316,13 +1316,42 @@ impl PassiveScaleDirections {
             .all(|(name, _)| Self::constant().field(name).is_some())
     }
 
+    /// Validated R, L and C instance scaling. Preserve the exponent of the
+    /// intermediate product until the parallel copy count has been applied.
+    #[inline]
+    pub fn scaled_value(
+        value: Value,
+        scale: Option<Value>,
+        multiplier: Option<Value>,
+        capacitive: bool,
+    ) -> Value {
+        use rspice_veriloga_runtime::arithmetic::ScaledValue;
+        let product = scale.map_or(value, |scale| value * scale);
+        let Some(m) = multiplier else {
+            return product;
+        };
+        if let Some(scale) = scale
+            && !product.is_normal()
+            && value != 0.
+            && value.is_finite()
+        {
+            let wide = ScaledValue::new(value).multiply(scale.into());
+            return if capacitive {
+                wide.multiply_binary64(m)
+            } else {
+                wide.divide(m.into()).binary64()
+            };
+        }
+        if capacitive { product * m } else { product / m }
+    }
+
     /// Use the same order as device construction, including the opposite
     /// effect of parallel copies on capacitance and impedance.
     pub fn apply(
         self,
         params: &[(String, Value)],
         capacitive: bool,
-        mut value: Value,
+        value: Value,
         mut direction: Derivative,
     ) -> Option<ElementParameterDirection> {
         let (mut scale, mut m) = (1.0, 1.0);
@@ -1336,14 +1365,15 @@ impl PassiveScaleDirections {
             }
         }
         direction = direction * scale + self.scale? * value;
-        value *= scale;
+        // The multiplier term also needs the pre-division product,
+        // which may be outside binary64 even for a finite stamped value.
+        let product = Derivative::from(value) * scale;
         if capacitive {
-            direction = direction * m + self.multiplier? * value;
-            value *= m;
+            direction = direction * m + self.multiplier? * product;
         } else {
-            direction = (direction * m - self.multiplier? * value) / m / m;
-            value /= m;
+            direction = (direction * m - self.multiplier? * product) / m / m;
         }
+        let value = Self::scaled_value(value, Some(scale), Some(m), capacitive);
         Some(ElementParameterDirection::Passive { value, direction })
     }
 }

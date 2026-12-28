@@ -165,25 +165,26 @@ pub(in crate::engine::builder) fn resolve_inductor_instance_value(
         }
     }
 
-    if let Some(scale) = instance_param(instance_params, &["SCALE"]) {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "Inductor '{}' has invalid SCALE={} (must be finite and > 0)",
-                element_name, scale
-            )));
-        }
-        resolved *= scale;
+    let scale = instance_param(instance_params, &["SCALE"]);
+    if let Some(scale) = scale
+        && (!scale.is_finite() || scale <= 0.0)
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Inductor '{}' has invalid SCALE={} (must be finite and > 0)",
+            element_name, scale
+        )));
     }
 
-    if let Some(mult) = instance_param(instance_params, &["M", "MULT"]) {
-        if !mult.is_finite() || mult <= 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "Inductor '{}' has invalid multiplicity M={} (must be finite and > 0)",
-                element_name, mult
-            )));
-        }
-        resolved /= mult;
+    let mult = instance_param(instance_params, &["M", "MULT"]);
+    if let Some(mult) = mult
+        && (!mult.is_finite() || mult <= 0.0)
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Inductor '{}' has invalid multiplicity M={} (must be finite and > 0)",
+            element_name, mult
+        )));
     }
+    resolved = crate::netlist::PassiveScaleDirections::scaled_value(resolved, scale, mult, false);
 
     // A zero produced from a nonzero base may be arithmetic underflow. It
     // cannot establish a physical boundary for one-sided sensitivity trials.

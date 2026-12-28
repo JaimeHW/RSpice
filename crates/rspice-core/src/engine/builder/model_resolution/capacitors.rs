@@ -237,25 +237,26 @@ pub(in crate::engine::builder) fn resolve_capacitor_instance_value(
         )));
     }
 
-    if let Some(scale) = instance_param(instance_params, &["SCALE"]) {
-        if !scale.is_finite() || scale <= 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "Capacitor '{}' has invalid SCALE={} (must be finite and > 0)",
-                element_name, scale
-            )));
-        }
-        resolved *= scale;
+    let scale = instance_param(instance_params, &["SCALE"]);
+    if let Some(scale) = scale
+        && (!scale.is_finite() || scale <= 0.0)
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Capacitor '{}' has invalid SCALE={} (must be finite and > 0)",
+            element_name, scale
+        )));
     }
 
-    if let Some(mult) = instance_param(instance_params, &["M", "MULT"]) {
-        if !mult.is_finite() || mult <= 0.0 {
-            return Err(SimulationError::Circuit(format!(
-                "Capacitor '{}' has invalid multiplicity M={} (must be finite and > 0)",
-                element_name, mult
-            )));
-        }
-        resolved *= mult;
+    let mult = instance_param(instance_params, &["M", "MULT"]);
+    if let Some(mult) = mult
+        && (!mult.is_finite() || mult <= 0.0)
+    {
+        return Err(SimulationError::Circuit(format!(
+            "Capacitor '{}' has invalid multiplicity M={} (must be finite and > 0)",
+            element_name, mult
+        )));
     }
+    resolved = crate::netlist::PassiveScaleDirections::scaled_value(resolved, scale, mult, true);
 
     // A negative capacitance is a valid circuit element: ngspice, HSPICE and
     // Spectre all stamp it (capsetup.c/captemp.c check no sign), and fitted

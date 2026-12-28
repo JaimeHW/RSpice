@@ -59,7 +59,12 @@ impl LiteralResistor {
     }
 
     fn resistance(&self, raw: Value) -> Option<Value> {
-        let resistance = Engine::scaled_resistance(raw, self.scale, self.multiplier);
+        let resistance = crate::netlist::PassiveScaleDirections::scaled_value(
+            raw,
+            self.scale,
+            self.multiplier,
+            false,
+        );
         (resistance.is_finite() && (raw == 0. || resistance != 0.)).then_some(resistance)
     }
 

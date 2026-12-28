@@ -38,6 +38,49 @@ fn close(actual: ComplexValue, expected: ComplexValue) {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn passive_sensitivity_preserves_scale_before_the_copy_count() {
+    // A matched divider and two low-pass filters at their corner. The
+    // intermediate raw * scale overflows, underflows or is subnormal.
+    for (raw, scale, m, effective) in [
+        (1e155, 1e155, 1e300, 1e10),
+        (1e-160, 1e-170, 1e-300, 1e-30),
+        (1e-160, 1e-160, 1e-300, 1e-20),
+    ] {
+        let frequency = 1. / (std::f64::consts::TAU * effective);
+        for (part, load, copies, slope) in [
+            ("R1 a out", format!("R2 out 0 {effective:e}"), m, -0.25),
+            ("L1 a out", "R2 out 0 1".into(), m, -0.5),
+            ("C1 out 0", "R2 a out 1".into(), 1. / m, -0.5),
+        ] {
+            let body = format!(
+                "Scaled passive\n.param raw={raw:e} ss={scale:e} mm={copies:e}\nV1 a 0 1 AC 1\n\
+                 {part} {{raw}} SCALE={{ss}} M={{mm}}\n{load}\n"
+            );
+            let sweep = format!(" AC LIN 1 {frequency:e} {frequency:e}");
+            let SensitivityCardResult::Ac(result) = run(&body, "V(out)", "PARAM:*", &sweep) else {
+                unreachable!()
+            };
+            let capacitive = part.starts_with('C');
+            close(
+                result.output_values[0],
+                ComplexValue::new(0.5, if slope == -0.25 { 0. } else { -0.5 }),
+            );
+            for (key, value, expected) in [
+                ("PARAM:RAW", raw, slope),
+                ("PARAM:SS", scale, slope),
+                ("PARAM:MM", copies, if capacitive { slope } else { -slope }),
+            ] {
+                close(
+                    result.get(key).unwrap().absolute[0] * value,
+                    expected.into(),
+                );
+            }
+        }
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn shunted_resistor_differentiates_the_intrinsic_current_not_the_meter() {
     // Vout = (1/R + 1/Rpar) / (1/R + 1/Rpar + 1/Rload).
     // The public current includes Rpar, but only R changes.
