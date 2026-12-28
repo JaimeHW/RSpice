@@ -40,7 +40,7 @@ use crate::ui::tokens::{self, Tokens};
 use crate::ui::widgets::{Button, IconButton, busy_mark, narrow_select, select_value_width};
 
 use solving::Solving;
-pub use subject::{NoBench, RunReads, curve_model_of_part};
+pub use subject::{EditedText, NoBench, RunReads, curve_model_of_part};
 
 /// What the Curves view measures: a model, the model as it was last saved
 /// where it has changed since, and points read off its datasheet to lay over
@@ -292,7 +292,7 @@ impl crate::workbench::slots::ModelsState {
             subject
                 .as_ref()
                 .map(|subject| (*subject.model).clone())
-                .map_err(|NoBench(why)| why.clone())
+                .map_err(|none| none.why.clone())
         })
     }
 }
@@ -337,7 +337,7 @@ fn show_subject(
 ) -> Option<PointPlace> {
     match subject? {
         Ok(subject) => show_model_curves(ui, &subject, state, marked),
-        Err(NoBench(why)) => {
+        Err(NoBench { why, .. }) => {
             rspice_ui_kit::panels::empty_state(
                 ui,
                 rspice_ui_kit::panels::WorkbenchIcon::Results,
@@ -360,16 +360,7 @@ fn part_identity(library: Option<&ModelLibrary>, part_id: &str, kind: LibraryPar
 
 /// A part as the text being edited writes it, with what stands beside it.
 pub struct TextPart<'a> {
-    /// The library the part was read from; none for a model of no file yet.
-    pub library: Option<&'a ModelLibrary>,
-    pub part_id: &'a str,
-    pub kind: LibraryPartKind,
-    /// The device type the card names.
-    pub spice_type: Option<&'a str>,
-    pub text: &'a str,
-    /// The text as it was last saved; empty for a model written from
-    /// nothing.
-    pub saved: &'a str,
+    pub edited: EditedText<'a>,
     /// The points read off the part's datasheet.
     pub datasheet: &'a [DatasheetCurve],
 }
@@ -378,14 +369,13 @@ impl TextPart<'_> {
     /// The model as the text writes it, among what a run of the open test
     /// `reads`: what a fit of its parameters measures.
     pub fn curve_model(&self, reads: &RunReads<'_>) -> Result<CurveModel, NoBench> {
-        subject::curve_model_of_text(
-            reads,
-            self.library,
-            self.part_id,
-            self.kind,
-            self.spice_type,
-            self.text,
-        )
+        subject::curve_model_of_text(reads, self.edited)
+    }
+
+    /// Whether the part's curves are missing because its file no longer
+    /// holds it as it was opened, which the curves' room then says.
+    pub fn is_lost(&self, reads: &RunReads<'_>, state: &mut ModelCurvesState) -> bool {
+        matches!(self.subject(reads, state), Some(Err(none)) if none.lost)
     }
 
     /// Draw the part's curves in all of `ui`'s room, its text read in place
@@ -425,13 +415,21 @@ impl TextPart<'_> {
         reads: &RunReads<'_>,
         state: &mut ModelCurvesState,
     ) -> Option<Result<CurveSubject, NoBench>> {
-        let part = part_identity(self.library, self.part_id, self.kind);
+        let EditedText {
+            library,
+            part_id,
+            kind,
+            site,
+            saved,
+            text,
+        } = self.edited;
+        let part = part_identity(library, part_id, kind);
         let key = {
             let mut hasher = DefaultHasher::new();
             part.hash(&mut hasher);
-            self.spice_type.hash(&mut hasher);
-            self.text.hash(&mut hasher);
-            self.saved.hash(&mut hasher);
+            site.hash(&mut hasher);
+            text.hash(&mut hasher);
+            saved.hash(&mut hasher);
             self.datasheet.hash(&mut hasher);
             reads.hash_into(&mut hasher);
             hasher.finish()
@@ -440,17 +438,16 @@ impl TextPart<'_> {
             let read = |text: &str| {
                 subject::curve_model_of_text(
                     reads,
-                    self.library,
-                    self.part_id,
-                    self.kind,
-                    self.spice_type,
-                    text,
+                    EditedText {
+                        text,
+                        ..self.edited
+                    },
                 )
             };
-            let subject = read(self.text).map(|model| {
+            let subject = read(text).map(|model| {
                 let subject = CurveSubject::new(part, model).with_datasheet(self.datasheet);
-                let changed = !self.saved.is_empty() && self.saved != self.text;
-                match changed.then(|| read(self.saved)) {
+                let changed = !saved.is_empty() && saved != text;
+                match changed.then(|| read(saved)) {
                     Some(Ok(original)) => subject.over(original),
                     _ => subject,
                 }

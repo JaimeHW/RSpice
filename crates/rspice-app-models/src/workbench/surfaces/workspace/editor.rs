@@ -33,7 +33,7 @@ use rspice_app_workbench::workbench::text_editor::virtual_text_editor::{
     SourceMark, VirtualEditorStyle, show_virtual_text_editor,
 };
 
-use super::super::model_curves::{NoBench, RunReads, TextPart};
+use super::super::model_curves::{EditedText, RunReads, TextPart};
 use super::card::{self, ParameterRow};
 use super::catalog::{Catalog, Kept, PartForm, PartRow};
 use super::datasheet::{self, DatasheetView, Sheet};
@@ -639,21 +639,32 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         LibraryPartKind::Model
     };
     let card_name = edit.card.clone();
-    let spice_type = read.spice_type.clone();
-    // A part no bench draws, such as a subcircuit whose pins name no
-    // op-amp, gives its text and parameters the whole page.
-    let part = TextPart {
+    // A copy is drawn where the part it copies stands, until it is saved.
+    let site = edit.site.clone().or_else(|| {
+        catalog
+            .part(&edit.key)
+            .filter(|part| part.text.as_deref() == Some(edit.saved.as_str()))
+            .and_then(|part| part.site.clone())
+    });
+    let saved = edit.saved.clone();
+    let drawn = EditedText {
         library,
         part_id: &card_name,
         kind,
-        spice_type: spice_type.as_deref(),
+        site: site.as_ref(),
+        saved: &saved,
         text: &text,
-        saved: &edit.saved,
+    };
+    // A part no bench draws, such as a subcircuit whose pins name no
+    // op-amp, gives its text and parameters the whole page.
+    let part = TextPart {
+        edited: drawn,
         datasheet: &edit.points,
     };
     let problem = !read.problems.is_empty();
-    let bench = part.bench(&RunReads::of(cx.model), &mut cx.state.model_curves);
-    let curves = problem || bench.is_some();
+    let reads = RunReads::of(cx.model);
+    let bench = part.bench(&reads, &mut cx.state.model_curves);
+    let curves = problem || bench.is_some() || part.is_lost(&reads, &mut cx.state.model_curves);
     let Some(edit) = cx.state.workspace.editing.as_mut() else {
         return;
     };
@@ -757,16 +768,11 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
         let reads = RunReads::of(cx.model);
         let make = |text: &str| {
             TextPart {
-                library,
-                part_id: &card_name,
-                kind,
-                spice_type: spice_type.as_deref(),
-                text,
-                saved: "",
+                edited: EditedText { text, ..drawn },
                 datasheet: &[],
             }
             .curve_model(&reads)
-            .map_err(|NoBench(why)| why)
+            .map_err(|none| none.why)
         };
         datasheet::follow_fit(ui.ctx(), edit, &fit_card, &make)
     };
@@ -792,12 +798,10 @@ pub(super) fn show(ui: &mut Ui, cx: &mut Cx<'_, ModelsFeature>, catalog: &Catalo
             );
         } else {
             let part = TextPart {
-                library,
-                part_id: &card_name,
-                kind,
-                spice_type: spice_type.as_deref(),
-                text: &now,
-                saved: &edit.saved,
+                edited: EditedText {
+                    text: &now,
+                    ..drawn
+                },
                 datasheet: &edit.points,
             };
             let reads = RunReads::of(cx.model);

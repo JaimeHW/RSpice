@@ -14,7 +14,7 @@ use rspice_simulation::model_curves::{
 
 use super::solving::Solving;
 use super::strip::{Drafts, number};
-use super::subject::op_amp_pins;
+use super::subject::{curve_model_of_text, op_amp_pins};
 use super::*;
 use crate::state::model_library::ModelLibraryManager;
 
@@ -217,7 +217,7 @@ fn a_loaded_librarys_part_is_measured_from_the_librarys_own_text() {
 
     let refusal = curve_model_of_part(&reads, library, "NOPART", LibraryPartKind::Model)
         .expect_err("a part the library does not hold has no curves");
-    assert!(refusal.0.contains("NOPART"), "{refusal:?}");
+    assert!(refusal.why.contains("NOPART"), "{refusal:?}");
 }
 
 /// A vendor's power MOSFET written as a subcircuit, its pins numbered with
@@ -324,4 +324,87 @@ fn a_parts_curves_read_what_a_run_of_the_open_test_reads() {
     let alone = curve_model_of_part(&reads, library, "DKIT", LibraryPartKind::Model)
         .expect("the kit's diode has a bench");
     assert_eq!(alone.libraries.len(), 1);
+}
+
+/// One transistor in two corners of a file, each corner setting the
+/// parameter its card reads.
+const CORNERS: &str = ".lib tt\n.param k=1\n.model N1 NMOS(VTO={0.7*k})\n.endl tt\n\
+                       .lib ff\n.param k=2\n.model N1 NMOS(VTO={0.7*k})\n.endl ff\n";
+
+/// A manager holding `text` as the model file `name`, and what it lists it by.
+fn holding(name: &str, text: &str) -> (ModelLibraryManager, String) {
+    let mut manager = ModelLibraryManager::new();
+    let library = manager
+        .load_library_bytes(name, text.as_bytes().to_vec(), None)
+        .expect("the file loads");
+    (manager, library)
+}
+
+#[test]
+fn text_being_edited_is_drawn_in_the_section_it_was_opened_from() {
+    let (manager, name) = holding("corners.lib", CORNERS);
+    let library = manager.get_library(&name).expect("the library is held");
+    let drawn = |section: &str, first_line: usize| {
+        let site = rspice_model_library::ModelEditSite {
+            member: library.source_closure[0].clone(),
+            section: Some(section.to_owned()),
+            first_line,
+        };
+        curve_model_of_text(
+            &RunReads::default(),
+            EditedText {
+                library: Some(library),
+                part_id: "N1",
+                kind: LibraryPartKind::Model,
+                site: Some(&site),
+                saved: ".model N1 NMOS(VTO={0.7*k})",
+                text: "* faster\n.model N1 NMOS(VTO={0.5*k})",
+            },
+        )
+        .expect("the card has a bench")
+    };
+    for (section, first_line, other) in [("tt", 2, "ff"), ("ff", 6, "tt")] {
+        let model = drawn(section, first_line);
+        let own = model.own_library().expect("its own library");
+        assert_eq!(own.sections, [section]);
+        let text = &own.sources[0].text;
+        let corner = |name: &str| {
+            let from = text.find(&format!(".lib {name}\n")).expect("the corner");
+            &text[from..text.find(&format!(".endl {name}")).expect("its end")]
+        };
+        assert!(corner(section).contains("0.5*k"), "{text}");
+        assert!(corner(other).contains("0.7*k"), "{text}");
+    }
+}
+
+#[test]
+fn the_text_being_edited_names_the_device_its_curves_measure() {
+    let (manager, name) = holding("vendor.lib", ".param b=20\n.model OLD NPN(BF={b})\n");
+    let library = manager.get_library(&name).expect("the library is held");
+    let edited = EditedText {
+        library: Some(library),
+        part_id: "OLD",
+        kind: LibraryPartKind::Model,
+        site: None,
+        saved: ".model OLD NPN(BF={b})",
+        text: ".model NEW PNP(BF={b})",
+    };
+    let reads = RunReads::default();
+    let model = curve_model_of_text(&reads, edited).expect("the card has a bench");
+    assert_eq!(model.name, "NEW");
+    assert_eq!(model.device, CurveDevice::Bipolar(Polarity::P));
+    let own = model.own_library().expect("its own library");
+    assert_eq!(own.sources[0].text, ".param b=20\n.model NEW PNP(BF={b})");
+
+    // The file was read again and no longer holds the text it was opened
+    // with: what is drawn is neither, and the page says so.
+    let lost = curve_model_of_text(
+        &reads,
+        EditedText {
+            saved: ".model OLD NPN(BF=1)",
+            ..edited
+        },
+    )
+    .expect_err("the text has no place");
+    assert!(lost.lost, "{lost:?}");
 }
