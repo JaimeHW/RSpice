@@ -60,6 +60,9 @@ pub trait RunHost: ViewerHost {
 
     /// Answer the gesture just made, on the status bar.
     fn prompt(&mut self, text: impl Into<String>);
+    /// Say that what the gesture asked for was refused, and why, as a
+    /// warning notice.
+    fn prompt_warning(&mut self, text: impl Into<String>);
     /// What model operations read of the features' state, as it stands now.
     fn slot_facts(&self) -> SlotFacts;
     /// The receipt of the project's Verilog-A compilation, when one is current.

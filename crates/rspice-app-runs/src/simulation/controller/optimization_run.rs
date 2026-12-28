@@ -438,7 +438,7 @@ impl SimulationController {
                     message.clone(),
                 );
                 model.simulation.execution.status = "Run blocked".to_owned();
-                state.prompt(message);
+                state.prompt_warning(message);
             }
         }
     }

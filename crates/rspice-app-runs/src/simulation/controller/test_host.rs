@@ -132,6 +132,9 @@ impl RunHost for RunTestHost {
     /// The status bar is the workbench's.
     fn prompt(&mut self, _text: impl Into<String>) {}
 
+    /// So are its notices.
+    fn prompt_warning(&mut self, _text: impl Into<String>) {}
+
     fn slot_facts(&self) -> SlotFacts {
         self.runs.slot_facts()
     }

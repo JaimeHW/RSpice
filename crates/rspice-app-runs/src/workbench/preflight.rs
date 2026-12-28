@@ -65,9 +65,11 @@ pub fn check_design(host: &mut impl RunHost) -> Result<rspice_design::drc::DrcRe
 pub fn check_design_and_record(host: &mut impl RunHost) {
     let checked = check_design(host);
     if let Some((line, errors)) = record_design_check(host.model_mut(), "Design checks", checked) {
-        host.prompt(line);
         if errors {
+            host.prompt_warning(line);
             host.show_problem_findings();
+        } else {
+            host.prompt(line);
         }
     }
 }
@@ -157,7 +159,7 @@ pub fn start(state: &mut impl RunHost, controller: &mut SimulationController, qu
                     state
                         .model_mut()
                         .record(LogSeverity::Info, LogSource::Plan, reason.clone());
-                    state.prompt(reason);
+                    state.prompt_warning(reason);
                     return;
                 }
             };

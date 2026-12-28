@@ -124,7 +124,7 @@ impl SimulationController {
             }
         }
         self.forget_released_segments(&*state);
-        state.prompt(prompt);
+        state.prompt_warning(prompt);
     }
 
     /// Forget the stores of runs the history no longer keeps, so the map names only stores a

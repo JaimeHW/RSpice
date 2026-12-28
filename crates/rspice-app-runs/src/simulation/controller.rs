@@ -579,7 +579,9 @@ impl SimulationController {
                     self.run_line(model, LogSeverity::Info, "Cancellation requested");
                 }
             } else {
-                state.prompt("Nothing to cancel: the run this request named is no longer running.");
+                state.prompt_warning(
+                    "Nothing to cancel: the run this request named is no longer running.",
+                );
             }
         }
 
@@ -1194,7 +1196,9 @@ impl SimulationController {
             == rspice_simulation_contract::run_set::RunMode::Optimization
         {
             if self.has_active_batch() || self.active_optimization.is_some() {
-                state.prompt("A run is already in progress. Wait for it to finish, or cancel it.");
+                state.prompt_warning(
+                    "A run is already in progress. Wait for it to finish, or cancel it.",
+                );
                 return;
             }
             self.start_optimization(state);

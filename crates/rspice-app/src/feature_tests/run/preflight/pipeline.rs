@@ -828,9 +828,10 @@ fn removing_or_replacing_the_run_a_checkpoint_resumes_from_refuses_the_dispatch(
         );
         let stated =
             format!("{DESIGN_CHANGED} · the retained runs a checkpoint resumes from changed");
-        assert_eq!(
-            app.state.prompt_text(),
-            Some(stated.as_str()),
+        assert!(
+            app.state
+                .raised_notices()
+                .contains(&("Run did not start".to_owned(), stated)),
             "{edited}: the dispatch names what moved"
         );
     }

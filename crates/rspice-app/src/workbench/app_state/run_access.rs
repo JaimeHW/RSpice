@@ -67,6 +67,10 @@ impl RunHost for AppState {
         AppState::prompt(self, text);
     }
 
+    fn prompt_warning(&mut self, text: impl Into<String>) {
+        AppState::prompt_warning(self, text);
+    }
+
     fn slot_facts(&self) -> SlotFacts {
         AppState::slot_facts(self)
     }
