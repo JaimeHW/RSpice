@@ -424,6 +424,40 @@ fn the_symbol_row_offers_each_drawing_by_name() {
     );
 }
 
+/// No part of the shelf has a row named Value. A value an older drawing left
+/// in a line is shown as unused, and in an RF port as the DC voltage it is
+/// there; the button beside it takes it off as one step of Undo.
+#[test]
+fn a_value_without_a_field_is_named_for_what_it_does_and_can_be_taken_off() {
+    use rspice_design::schematic::component_palette::component_palette;
+    let mut kinds = component_palette()
+        .iter()
+        .flat_map(|section| section.entries)
+        .map(|entry| entry.kind)
+        .collect::<Vec<_>>();
+    kinds.dedup();
+    for kind in kinds {
+        let texts = Panel::with_part(kind).texts();
+        for row in ["Value", "Unused value"] {
+            assert!(!texts.iter().any(|text| text == row), "{kind:?}: {texts:?}");
+        }
+    }
+    for (kind, row) in [
+        (ComponentType::TransmissionLine, "Unused value"),
+        (ComponentType::RfPort, "DC voltage"),
+    ] {
+        let mut panel = Panel::with_part(kind);
+        let schematic = &mut panel.app.state.model.schematic;
+        schematic.document_mut_for_test().components[0].value = "75".to_owned();
+        panel.pass(Vec::new());
+        panel.painted(row);
+        panel.click("Remove");
+        assert_eq!(panel.component().value, "", "{kind:?}");
+        assert!(panel.app.state.model.schematic.undo());
+        assert_eq!(panel.component().value, "75", "{kind:?}");
+    }
+}
+
 /// The part's value is the row of the property it is, under that property's
 /// name: a sine source's offset says so, and the Identity group has no row
 /// named Value to type an offset into by mistake.

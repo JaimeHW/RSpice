@@ -131,8 +131,7 @@ pub(super) fn instance_view(component: &Component) -> Option<&str> {
 }
 
 /// The instance's own rows, under the title band with no heading of their
-/// own: its name, its value where the value is not a parameter, what it is
-/// an instance of, and what it is drawn as.
+/// own: its name, what it is an instance of, and what it is drawn as.
 pub fn identity_section(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Component) {
     let declared = crate::state::parse_params_string(&component.params);
     let contract = inline_parameter_contract(cx.state, cx.model, component, &declared);
@@ -172,22 +171,21 @@ fn identity_section_with(
         .map(|(cell, library, view)| (cell.to_owned(), library.to_owned(), view.to_owned()));
     if !runs_contract
         && module_cell.is_none()
-        && takes_a_value(cx.model, component)
         && !value_is_a_parameter(cx.state, cx.model, component)
+        && !component.value.trim().is_empty()
     {
-        // A follower's value is its stimulus's, a fact here like every
-        // field the stimulus sets.
-        if follower_of(cx.model, component.id).is_some() {
-            property_row(ui, "Value", &component.value);
-        } else {
-            let value_rejection = edit_row(ui, cx, component, InlineEditField::Value, "Value");
+        if component.kind == ComponentType::CellInstance {
+            // What a cell letters in place of its own name.
+            let rejection = edit_row(ui, cx, component, InlineEditField::Value, "Caption");
             field_rejection_slot(
                 ui,
                 cx.wb,
                 component.id,
                 &InlineEditField::Value,
-                value_rejection.as_deref(),
+                rejection.as_deref(),
             );
+        } else {
+            stray_value_row(ui, cx, component);
         }
     }
     if let Some((cell, library, view)) = module_cell {
@@ -253,15 +251,49 @@ pub(super) fn simulation_exclusion_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeatur
     }
 }
 
-/// Whether the instance's card takes a value at all. A ground is node 0, an
-/// electronic load's card is written from its setting alone, and a
-/// schematic block's card names its cell and its parameters; none has a
-/// value to set, unless an older drawing left one to read.
-fn takes_a_value(model: &Model, component: &Component) -> bool {
-    !matches!(
-        component.kind,
-        ComponentType::Ground | ComponentType::ElectronicLoad
-    ) && (!component.value.trim().is_empty() || !model.instantiates_schematic_view(component))
+/// The value an older drawing left in a part whose sheet has no field for
+/// one, with a button that takes it off: the DC voltage of an RF port, and
+/// nothing the netlist writes in any other part. A model's name there is the
+/// Model row's to show, and a ground's is its net.
+fn stray_value_row(ui: &mut Ui, cx: &mut Cx<'_, DesignFeature>, component: &Component) {
+    use rspice_design::schematic::component::explicit_component_model;
+    let value = component.value.trim();
+    let held = crate::state::parse_params_string(&component.params);
+    let states = |key: &str| held.get(key).is_some_and(|value| !value.trim().is_empty());
+    let names_the_model =
+        !states("model") && explicit_component_model(component).as_deref() == Some(value);
+    if component.kind == ComponentType::Ground || names_the_model {
+        return;
+    }
+    let (label, note) = if component.kind == ComponentType::RfPort && !states("dc") {
+        ("DC voltage", "from an older drawing")
+    } else {
+        ("Unused value", "not in the netlist")
+    };
+    if cx.model.schematic_edit_read_only() {
+        property_row(ui, label, &format!("{value} {note}"));
+        return;
+    }
+    if property_row_flagged(ui, label, value, note, Some(Problem::Warning), REMOVE_VALUE)
+        && commit_pending_inspector_edit(cx.model, cx.wb)
+    {
+        let mut without = component.clone();
+        without.value.clear();
+        match cx
+            .model
+            .edit_component_transaction(component, without, "remove an unused value")
+        {
+            Ok(true) => rspice_app_runs::workbench::preflight::invalidate(
+                &mut cx.runs.preflight,
+                &mut *cx.handles.run_controller,
+            ),
+            Ok(false) => {}
+            Err(error) => cx.wb.prompt_warning(format!(
+                "{value} was not removed from {}: {error}",
+                component.name
+            )),
+        }
+    }
 }
 
 /// What the title band's buttons and menu can do for one instance.
@@ -1943,6 +1975,8 @@ pub const UNDECLARED_PARAMETER_NOTE: &str = "not in module";
 pub const MODEL_CARD_PARAMETER_NOTE: &str = "model only";
 /// The action that takes an undeclared parameter's value off the instance.
 pub const REMOVE_UNDECLARED_PARAMETER: &str = "Remove";
+/// The action that takes a value its sheet has no field for off a part.
+pub const REMOVE_VALUE: &str = "Remove";
 
 /// Whether `component` takes the SPICE instance temperature `temp`.
 ///
@@ -2078,7 +2112,7 @@ fn primary_value_definition<'a>(
 }
 
 /// Whether the part's value is edited in the parameter rows, under its
-/// property's name, rather than as a Value row of the Identity group.
+/// property's name.
 pub fn value_is_a_parameter(design: &DesignState, model: &Model, component: &Component) -> bool {
     inspector_property_sheet(design, model, component)
         .is_some_and(|sheet| primary_value_definition(&sheet, component).is_some())
