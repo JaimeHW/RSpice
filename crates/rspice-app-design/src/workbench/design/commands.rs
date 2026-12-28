@@ -65,6 +65,8 @@ pub enum DesignCommand {
     CellParameters,
     /// Open Renumber parts over the drawing in front.
     RenumberParts,
+    /// Preview automatic label repairs and the remaining layout warnings.
+    CleanUpSchematic,
     /// Open Replace instance on the selected instance.
     ReplaceInstance,
     /// Open Create hierarchy over the selection.
@@ -468,7 +470,7 @@ const EXIT_SYMBOL_IN_PLACE: &[ShortcutBinding] = &[primary(
 
 impl DesignCommand {
     /// Every command the registry lists, in the feature's own order.
-    pub const ALL: [Self; 128] = [
+    pub const ALL: [Self; 129] = [
         Self::NewStimulusDefinition,
         Self::DuplicateStimulusDefinition,
         Self::DeleteStimulusDefinition,
@@ -487,6 +489,7 @@ impl DesignCommand {
         Self::RenameSelection,
         Self::CellParameters,
         Self::RenumberParts,
+        Self::CleanUpSchematic,
         Self::ReplaceInstance,
         Self::CreateHierarchy,
         Self::SymbolForSubcircuit,
@@ -620,6 +623,7 @@ impl DesignCommand {
             Self::RenameSelection => CommandKey::new("rename-selection"),
             Self::CellParameters => CommandKey::new("cell-parameters"),
             Self::RenumberParts => CommandKey::new("renumber-parts"),
+            Self::CleanUpSchematic => CommandKey::new("clean-up-schematic"),
             Self::ReplaceInstance => CommandKey::new("replace-instance"),
             Self::CreateHierarchy => CommandKey::new("create-hierarchy"),
             Self::SymbolForSubcircuit => CommandKey::new("symbol-for-subcircuit"),
@@ -909,6 +913,13 @@ impl DesignCommand {
             Self::RenameSelection => ("Rename…", "Edit", edits, edit, RENAME_SELECTION),
             Self::CellParameters => (
                 "Cell parameters\u{2026}",
+                "Design",
+                project_edits,
+                design,
+                NONE,
+            ),
+            Self::CleanUpSchematic => (
+                "Clean up schematic\u{2026}",
                 "Design",
                 project_edits,
                 design,

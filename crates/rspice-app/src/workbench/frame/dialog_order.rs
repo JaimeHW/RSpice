@@ -291,6 +291,12 @@ pub(in crate::workbench) const DIALOG_ORDER: &[DialogSpec<RSpiceApp, AppState>] 
         render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.renumber_parts")),
     },
     DialogSpec {
+        key: DialogKey("design.cleanup"),
+        modality: Modality::Dialog,
+        is_open: Some(|state| features::dialog_open(state, DialogKey("design.cleanup"))),
+        render: |app, ctx| features::render_dialog(app, ctx, DialogKey("design.cleanup")),
+    },
+    DialogSpec {
         key: DialogKey("design.selection_model"),
         modality: Modality::Dialog,
         is_open: Some(|state| features::dialog_open(state, DialogKey("design.selection_model"))),

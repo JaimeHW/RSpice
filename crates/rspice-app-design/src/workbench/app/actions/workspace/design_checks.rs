@@ -6,7 +6,9 @@
 //! sync's prompt is stated here.
 
 use rspice_design::drc::DrcResult;
-use rspice_design::schematic::label_side::{LabelGround, layout_conflicts};
+use rspice_design::schematic::label_side::{LabelGround, LayoutConflict, layout_conflicts};
+use rspice_design::schematic::net_label::NetLabel;
+use rspice_schematic_editor::view::symbol_context::SchematicSymbolContext;
 
 use crate::diagnostics::LogAnchor;
 use crate::state::{CellViewRef, ViewType};
@@ -45,20 +47,19 @@ pub(crate) fn check_cellview(model: &mut Model, wb: &mut WorkbenchSession, facts
     super::symbol_document::check_drawn_symbol_beside_schematic(model, facts);
 }
 
-/// Run on Check cellview only. These warnings are navigable and go stale
-/// with the drawing, without changing the electrical result of a check.
-fn check_layout(model: &mut Model, facts: SlotFacts) -> Result<usize, String> {
-    let subject = model.workspace.content.active_schematic_reference();
-    let sheet = model.active_sheet_id();
-    let inputs = DiagnosticInputs::LayoutCheck {
-        subject: subject.clone(),
-        sheet,
-    };
-    let context = model.frame_symbol_context();
+/// Check the drawing as it stands or with the cleanup preview's labels.
+pub(crate) fn layout_findings(
+    model: &Model,
+    context: &SchematicSymbolContext,
+    labels: &[NetLabel],
+) -> Vec<LayoutConflict> {
     let view = model_design_view(model);
     let visible = view.visibility_test();
-    let findings = layout_conflicts(
-        LabelGround::of(view.document, &|id| !visible(id)),
+    layout_conflicts(
+        LabelGround {
+            net_labels: labels,
+            ..LabelGround::of(view.document, &|id| !visible(id))
+        },
         |part| context.resolved_symbol(part),
         |part| {
             use rspice_design::symbol::generated::{GENERATED_SYMBOL_VIEW, is_generated_symbol};
@@ -73,7 +74,20 @@ fn check_layout(model: &mut Model, facts: SlotFacts) -> Result<usize, String> {
                 .and_then(|cell| cell.get_view(GENERATED_SYMBOL_VIEW))
                 .is_some_and(is_generated_symbol)
         },
-    );
+    )
+}
+
+/// Publish on Check cellview only. These warnings are navigable and go stale
+/// with the drawing, without changing the electrical result of a check.
+fn check_layout(model: &mut Model, facts: SlotFacts) -> Result<usize, String> {
+    let subject = model.workspace.content.active_schematic_reference();
+    let sheet = model.active_sheet_id();
+    let inputs = DiagnosticInputs::LayoutCheck {
+        subject: subject.clone(),
+        sheet,
+    };
+    let context = model.frame_symbol_context();
+    let findings = layout_findings(model, &context, &model.schematic.document().net_labels);
     let count = findings.len();
     if count == 0 {
         model.withdraw_diagnostics(&inputs);

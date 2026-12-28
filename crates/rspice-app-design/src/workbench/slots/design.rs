@@ -123,6 +123,8 @@ pub struct DesignState {
     /// names.
     pub renumber_parts: crate::workbench::app::dialogs::renumber::RenumberDialogState,
 
+    pub cleanup: crate::workbench::app::dialogs::cleanup::CleanupDialogState,
+
     /// Stimuli imported, exported, copied from another project or brought
     /// by a paste, and the clash question they ask.
     pub stimulus_exchange: crate::workbench::app::dialogs::stimulus_exchange::StimulusExchangeState,
@@ -455,6 +457,7 @@ impl DesignState {
     /// project went (every route away commits it), so what is left is
     /// bookkeeping.
     pub fn on_project_changed(&mut self) {
+        self.cleanup = Default::default();
         self.selected_stimulus_definition = None;
         self.stimulus_editor.clear();
         self.stimulus_browser.clear();

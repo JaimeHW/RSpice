@@ -552,6 +552,7 @@ const DESIGN_MENU: &[MenuEntry] = &[
         MenuContext::NotSymbolOrSourceView,
         &[
             design(DesignCommand::RenumberParts).access('N'),
+            design(DesignCommand::CleanUpSchematic).access('C'),
             design(DesignCommand::HighlightNet).access('T'),
         ],
     ),

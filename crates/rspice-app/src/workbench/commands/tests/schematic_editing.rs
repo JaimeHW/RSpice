@@ -1780,6 +1780,64 @@ fn arrange_net_labels_repairs_a_collision_once_and_undo_keeps_the_anchor() {
     assert!(!app.state.model.schematic.can_undo());
 }
 
+#[test]
+fn cleanup_previews_sheet_local_repairs_then_applies_one_undo_step() {
+    use rspice_app_state::state::{Point, Wire};
+    use rspice_design::schematic::net_label::{NetLabel, NetLabelSide};
+
+    let mut app = RSpiceApp::test_instance();
+    app.state.workbench.activate(Workspace::Design);
+    let document = app.state.model.schematic.document_mut_for_test();
+    document.components.clear();
+    document.junctions.clear();
+    document.wires = vec![
+        Wire::segment(1, Point::new(-100, -10), Point::new(100, -10)),
+        Wire::segment(2, Point::new(-100, 0), Point::new(100, 0)),
+    ];
+    document.net_labels = vec![
+        NetLabel::new(3, Point::new(-40, 0), "SCLK"),
+        NetLabel::new(4, Point::new(40, 0), "MOSI"),
+    ];
+    let original = document.net_labels.clone();
+    let wires = document.wires.clone();
+    app.state.model.schematic.init_undo_history();
+    let command = DesignCommand::CleanUpSchematic.key();
+    assert!(app.command_key_enabled(command));
+    app.execute_command_key(command);
+    assert!(app.state.design.cleanup.open);
+    assert_eq!(app.state.design.cleanup.change_count(), 2);
+    assert_eq!(app.state.model.schematic.document().net_labels, original);
+    assert!(!app.state.model.schematic.can_undo());
+    let state = &mut app.state;
+    state
+        .design
+        .cleanup
+        .apply(&mut state.model, &mut state.workbench);
+    assert!(!state.design.cleanup.open);
+    let after = state.model.schematic.document();
+    assert_eq!(after.wires, wires);
+    assert!(
+        after
+            .net_labels
+            .iter()
+            .all(|label| label.side == NetLabelSide::BelowRight)
+    );
+    assert!(state.model.schematic.undo());
+    assert_eq!(state.model.schematic.document().net_labels, original);
+    assert!(!state.model.schematic.can_undo());
+
+    // The sheet can become read-only while a preview is open.
+    app.execute_command_key(command);
+    let state = &mut app.state;
+    state.model.schematic.session.read_only = true;
+    state
+        .design
+        .cleanup
+        .apply(&mut state.model, &mut state.workbench);
+    assert_eq!(state.model.schematic.document().net_labels, original);
+    assert!(!state.model.schematic.can_undo());
+}
+
 /// Two wires drawn end to end on one line stayed two wires, with a vertex
 /// in the middle of a straight run, and there was no command to lay them as
 /// one. Join collinear wires does, as one undo step.

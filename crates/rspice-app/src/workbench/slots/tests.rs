@@ -50,6 +50,7 @@ fn every_retained_dialog_owner_blocks_background_shortcuts() {
     assert_blocks_shortcuts(|dialogs| dialogs.design.rename_selection.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.cell_parameters.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.renumber_parts.open = true);
+    assert_blocks_shortcuts(|dialogs| dialogs.design.cleanup.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.subcircuit_symbol.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.design.symbol_import.open = true);
     assert_blocks_shortcuts(|dialogs| dialogs.settings.preferences_open = true);
@@ -414,6 +415,9 @@ const DIALOG_GATE: &[DialogRow] = &[
     }),
     ("renumber_parts", |dialogs| {
         dialogs.design.renumber_parts.open = true;
+    }),
+    ("cleanup", |dialogs| {
+        dialogs.design.cleanup.open = true;
     }),
     ("stimulus_exchange", |dialogs| {
         dialogs.design.stimulus_exchange.open = true;

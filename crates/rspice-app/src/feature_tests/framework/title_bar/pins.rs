@@ -477,6 +477,7 @@ const PINNED_MENUS: [(ApplicationMenu, &[&str]); 10] = [
             "---",
             "Cell parameters… | cell-parameters |  | off: open the schematic or the symbol of a cell drawn as a schematic",
             "Renumber parts… | renumber-parts |  | on",
+            "Clean up schematic… | clean-up-schematic |  | on",
             "Highlight net | highlight-net | ` | off: select a wire, a net label or a pin",
             "---",
             "Check cellview | check-cellview | Ctrl+E | on",

@@ -131,6 +131,7 @@ const DIALOG_TOPICS: &[(&str, DocsTopic)] = &[
     ("design.rename_selection", DocsTopic::SchematicEntry),
     ("design.cell_parameters", DocsTopic::SchematicEntry),
     ("design.renumber_parts", DocsTopic::SchematicEntry),
+    ("design.cleanup", DocsTopic::SchematicEntry),
     ("design.selection_model", DocsTopic::SchematicEntry),
     ("design.stimulus_link", DocsTopic::StimulusLibrary),
     ("design.stimulus_exchange", DocsTopic::StimulusLibrary),

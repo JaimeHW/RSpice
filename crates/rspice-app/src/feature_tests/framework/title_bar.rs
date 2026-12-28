@@ -1112,6 +1112,10 @@ fn a_symbol_view_shows_no_row_that_cannot_run_on_a_symbol() {
             DesignCommand::SymbolForSubcircuit.key(),
         ),
         (ApplicationMenu::Design, DesignCommand::RenumberParts.key()),
+        (
+            ApplicationMenu::Design,
+            DesignCommand::CleanUpSchematic.key(),
+        ),
         (ApplicationMenu::Design, DesignCommand::HighlightNet.key()),
         (
             ApplicationMenu::Design,

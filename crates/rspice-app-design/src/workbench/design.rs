@@ -479,6 +479,7 @@ impl CommandSet for DesignCommand {
             | Self::ResetLabelPosition
             | Self::JoinCollinearWires
             | Self::ArrangeNetLabels
+            | Self::CleanUpSchematic
                 if !schematic =>
             {
                 Some("open an editable schematic or testbench")
@@ -490,6 +491,7 @@ impl CommandSet for DesignCommand {
             | Self::SnapSelectionToGrid
             | Self::JoinCollinearWires
             | Self::ArrangeNetLabels
+            | Self::CleanUpSchematic
                 if reads.model.schematic_edit_read_only() =>
             {
                 Some("the active schematic is read-only")
@@ -511,9 +513,10 @@ impl CommandSet for DesignCommand {
                 .selection
                 .is_empty()
                 .then_some("select an editable object"),
-            Self::JoinCollinearWires | Self::ArrangeNetLabels | Self::SetStandardValueSeries(_) => {
-                None
-            }
+            Self::JoinCollinearWires
+            | Self::ArrangeNetLabels
+            | Self::CleanUpSchematic
+            | Self::SetStandardValueSeries(_) => None,
             Self::SnapToStandardValue => snap_block_reason(reads.model),
             Self::ResetLabelPosition => reset_block_reason(reads.model),
             Self::AlignSelectionLeft
@@ -881,6 +884,7 @@ impl CommandSet for DesignCommand {
             }
             Self::CellParameters => DesignFeature::edit_cell_parameters(cx),
             Self::RenumberParts => renumber::open_renumber_dialog(&mut cx.state.renumber_parts),
+            Self::CleanUpSchematic => cx.state.cleanup.preview(cx.model),
             // In the library, the open stimulus's name opens in its row.
             Self::RenameSelection if cx.wb.workspace == Workspace::Stimulus => {
                 let library = &cx.model.workspace.content.stimulus_library;
@@ -1727,6 +1731,11 @@ const DIALOGS: &[FeatureDialog<DesignFeature>] = &[
         key: DialogKey("design.renumber_parts"),
         is_open: |design| design.renumber_parts.open,
         render: DesignFeature::render_renumber_dialog,
+    },
+    FeatureDialog {
+        key: DialogKey("design.cleanup"),
+        is_open: |design| design.cleanup.open,
+        render: |cx, ctx| cx.state.cleanup.render(cx.model, cx.wb, ctx),
     },
     FeatureDialog {
         key: DialogKey("design.selection_model"),
