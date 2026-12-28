@@ -1279,7 +1279,7 @@ endmodule
         serde_json::from_slice(&serde_json::to_vec(image).unwrap()).unwrap()
     }
 
-    fn property_host(source: &str) -> DigitalHost {
+    fn sv_host(source: &str) -> DigitalHost {
         let compiler = rspice_veriloga::VerilogACompiler::default();
         let unit = compiler
             .prepare_testbench_roots(
@@ -1289,7 +1289,6 @@ endmodule
             )
             .unwrap();
         let plan = unit.compile(Some("tb")).unwrap().digital;
-        assert!(!plan.properties.is_empty());
         DigitalHost::new(
             &plan,
             TimeResolution::new(-9).unwrap(),
@@ -1299,7 +1298,7 @@ endmodule
 
     #[test]
     fn pending_implications_and_sampled_history_resume_once_after_retry() {
-        let mut accepted = property_host(
+        let mut accepted = sv_host(
             r#"`timescale 1ns/1ns
             module tb;
                 logic clk, req, d;
@@ -1371,7 +1370,7 @@ endmodule
 
     #[test]
     fn physical_clock_crossings_at_the_same_tick_have_distinct_samples() {
-        let mut host = property_host(
+        let mut host = sv_host(
             r#"`timescale 1ns/1ns
             module tb;
                 logic clk, d;
@@ -1397,6 +1396,11 @@ endmodule
             .unwrap();
         };
         crossing(&mut host, 0.55e-9, 1, 1);
+        let failures = host.drain_hdl_output();
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert_eq!(failures[0].tick, 1);
+        assert_eq!(failures[0].seconds, 0.55e-9);
+        assert!(failures[0].text.contains(" d=0"));
         let saved = transport(&image(&host));
         let mut restored = host
             .fresh()
@@ -1405,11 +1409,47 @@ endmodule
         for h in [&mut host, &mut restored] {
             crossing(h, 0.65e-9, 0, 1);
             crossing(h, 0.85e-9, 1, 0);
-            let failures = h.drain_hdl_output();
-            assert_eq!(failures.len(), 1, "{failures:?}");
-            assert_eq!(failures[0].tick, 1);
-            assert_eq!(failures[0].seconds, 0.55e-9);
-            assert!(failures[0].text.contains(" d=0"));
+            assert!(h.drain_hdl_output().is_empty());
+            assert_eq!(h.hdl_severities().errors, 1);
+        }
+    }
+
+    #[test]
+    fn final_deferred_assertion_pending_in_a_held_slot_survives_retry_and_resume_once() {
+        let mut host = sv_host(
+            r#"`timescale 1ns/1ns
+module tb;
+    initial begin
+        assert #0 (0) else $warning("observed");
+        assert final (0) else $error("postponed");
+    end
+endmodule"#,
+        );
+        host.hold_monitor_region();
+        host.start().unwrap();
+        host.advance_to(0).unwrap();
+        assert_eq!(host.hdl_severities().warnings, 1);
+        assert_eq!(host.hdl_severities().errors, 0);
+        let accepted = host.drain_hdl_output();
+        assert_eq!(accepted.len(), 1);
+        assert_eq!(accepted[0].text, "observed");
+        let saved = transport(&image(&host));
+        let mut restored = host
+            .fresh()
+            .restored_checkpoint(&saved, Default::default())
+            .unwrap();
+        let mut retry = host.clone();
+        retry.release_monitor_region().unwrap();
+        assert_eq!(retry.hdl_severities().errors, 1);
+        retry.clone_from(&host);
+        for resumed in [&mut host, &mut retry, &mut restored] {
+            resumed.release_monitor_region().unwrap();
+            resumed.release_monitor_region().unwrap();
+            let reports = resumed.drain_hdl_output();
+            assert_eq!(reports.len(), 1, "{reports:?}");
+            assert_eq!(reports[0].text, "postponed");
+            assert_eq!(resumed.hdl_severities().errors, 1);
+            assert_eq!(resumed.hdl_severities().warnings, 1);
         }
     }
 

@@ -97,8 +97,11 @@ fn labeled_immediate_actions_run_in_the_label_scope() {
 #[test]
 fn unsupported_assertions_are_refused_and_legacy_names_are_preserved() {
     for body in [
-        "initial assert #0 (1);",
-        "initial assume final (1);",
+        "initial assert #1 (1);",
+        "initial assert #0 (1) else $error(\"%b\", 1);",
+        "initial assert final (0) else $fatal(1);",
+        "logic a; initial assume final (0) else a=1;",
+        "initial begin : b assert #0 (1); disable b; end",
         "initial assert property (1);",
         "initial label: assert property (1);",
         "initial label: cover #0 (1);",
@@ -166,4 +169,115 @@ fn cover_counts_evaluations_and_successes_by_site_and_runs_only_the_pass_action(
             (14, "immediate cover evaluations=0 successes=0"),
         ]
     );
+}
+
+#[test]
+fn deferred_actions_flush_on_event_resume_but_plain_assertions_see_the_glitch() {
+    let src = r#"`timescale 1ns/1ns
+module top;
+    logic valid=1;
+    always_comb begin
+        assert (valid) else $error("immediate");
+        assert #0 (valid) else $error("observed");
+        assert final (valid) else $error("final");
+    end
+    initial begin
+        #1 valid=0; valid<=1;
+        #1 valid=0;
+        #1 $finish;
+    end
+endmodule"#;
+    for schedule in [HdlSchedule::Source, HdlSchedule::ReverseActive] {
+        let r = testbench(
+            &[("glitch.sv", src)],
+            &HdlTestbenchOptions {
+                schedule,
+                ..Default::default()
+            },
+        );
+        assert_eq!(r.errors, 4, "{r:?}");
+        let actions: Vec<_> = r
+            .records
+            .iter()
+            .map(|f| (f.tick, f.origin.line, f.text.trim_end()))
+            .collect();
+        assert_eq!(
+            actions,
+            [
+                (1, 5, "immediate"),
+                (2, 5, "immediate"),
+                (2, 6, "observed"),
+                (2, 7, "final")
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_reactive_repair_flushes_only_the_still_pending_final_report() {
+    let r = run(r#"`timescale 1ns/1ns
+module top;
+    logic clk=0, good=0;
+    before_repair: assert #0 (!clk || good) else $warning("seen in observed");
+    after_repair: assert final (!clk || good) else $error("still wrong");
+    fix_value: assert property (@(posedge clk) good) else good=1'b1;
+    initial begin
+        #1 clk=1;
+        $strobe("end %b",good);
+        #1 $finish;
+    end
+endmodule"#);
+    assert_eq!((r.errors, r.warnings), (0, 1), "{r:?}");
+    assert_eq!(r.records[0].tick, 1);
+    assert_eq!(r.records[0].text, "seen in observed");
+    assert_eq!(stdout(&r), "end 1\n");
+}
+
+#[test]
+fn zero_delay_alone_does_not_flush_a_captured_deferred_decision() {
+    let r = run(r#"`timescale 1ns/1ns
+module top;
+    logic ok;
+    initial begin
+        ok=0;
+        assert #0 (ok);
+        assume final (ok) else $warning("before");
+        #0 ok=1;
+        assert #0 (ok) $info("after");
+        #1 $finish;
+    end
+endmodule"#);
+    assert_eq!((r.errors, r.warnings), (1, 1), "{r:?}");
+    let actions: Vec<_> = r
+        .records
+        .iter()
+        .map(|f| (f.tick, f.origin.line, f.text.as_str()))
+        .collect();
+    assert_eq!(
+        actions,
+        [
+            (0, 6, "deferred assert failed"),
+            (0, 9, "after"),
+            (0, 7, "before")
+        ]
+    );
+}
+
+#[test]
+fn different_processes_keep_separate_flushable_reports() {
+    let r = run(r#"`timescale 1ns/1ns
+module top;
+    logic ok=1;
+    initial begin
+        #1 assert final (ok==0) else $error("initial");
+        ok<=0;
+        #1 $finish;
+    end
+    always_comb if (ok) assert final (!ok) else $error("comb");
+endmodule"#);
+    // At time zero the always_comb report is real. At tick 1, waking
+    // the always_comb cannot discard another thread's pending report.
+    assert_eq!(r.errors, 2, "{r:?}");
+    assert_eq!(r.records[0].text, "comb");
+    assert_eq!(r.records[1].text, "initial");
 }
