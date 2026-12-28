@@ -258,7 +258,7 @@ impl super::SimulationOptions {
                          which no .DISTRIBUTION line defines",
                         tolerance.scope.keyword(),
                         tolerance.parameter,
-                        tolerance.card
+                        super::name_without_branches(&tolerance.card)
                     )
                 }),
         }

@@ -2426,7 +2426,14 @@ fn record_draw(
     if width != 0.0 {
         ctx.reach_draw();
     }
-    rspice_core_base::statistical_draws::record_function_draw(distribution, spread, nominal, value);
+    if !ctx.random().is_aside() {
+        rspice_core_base::statistical_draws::record_function_draw(
+            distribution,
+            spread,
+            nominal,
+            value,
+        );
+    }
 }
 
 fn require_arg_count(name: &str, args: &[ComplexValue], expected: usize) -> Result<(), ExprError> {

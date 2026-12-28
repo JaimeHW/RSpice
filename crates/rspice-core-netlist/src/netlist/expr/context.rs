@@ -76,6 +76,9 @@ pub(crate) fn splitmix64(mut z: u64) -> u64 {
 pub struct RandomState {
     seed: u64,
     counter: Arc<AtomicU64>,
+    /// Whether the stream only stands beside the deck's own, for a reading
+    /// that is tried, or thrown away. What it draws is not the deck's.
+    aside: bool,
 }
 
 impl RandomState {
@@ -84,7 +87,13 @@ impl RandomState {
         Self {
             seed,
             counter: Arc::new(AtomicU64::new(0)),
+            aside: false,
         }
+    }
+
+    /// Whether what the stream draws is never the deck's own.
+    pub(crate) fn is_aside(&self) -> bool {
+        self.aside
     }
 
     /// The seed this stream was created with.
@@ -302,6 +311,8 @@ impl CapturedStatisticalParameter {
             random: RandomState {
                 seed: self.random_seed,
                 counter: Arc::new(AtomicU64::new(self.random_counter)),
+                // The parameter itself drew these values once already.
+                aside: true,
             },
             statistical_mode: self.statistical_mode,
             expression_dialect: self.expression_dialect,
@@ -1170,13 +1181,14 @@ impl ParamContext {
         &self.random
     }
 
-    /// Rewind the statistical stream to just after the deck's `.param` draws.
+    /// Rewind the statistical stream to just after the draws of the deck's
+    /// reading, its parameters' and its models'.
     #[doc(hidden)]
     pub fn restart_statistical_stream(&self) {
         self.random.restart_at(self.parse_statistical_draws);
     }
 
-    /// How many draws the deck's `.param` cards made, where
+    /// How many draws the deck's `.param` and `.model` cards made, where
     /// [`Self::restart_statistical_stream`] rewinds to.
     pub(crate) fn draws_of_the_parse(&self) -> u64 {
         self.parse_statistical_draws
@@ -1820,6 +1832,7 @@ impl ParamContext {
         cloned.random = RandomState {
             seed: self.random.seed,
             counter: Arc::new(AtomicU64::new(self.random.counter.load(Ordering::Relaxed))),
+            aside: true,
         };
         cloned
     }

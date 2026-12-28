@@ -1349,6 +1349,9 @@ fn parse_netlist_impl(
                 names: read.names.clone(),
             });
         }
+        // The elements draw after everything the deck drew as it was read, so
+        // none of them repeats a number a parameter or a model has.
+        state.params.mark_parse_statistical_draws();
         Ok(())
     })();
     let completion_error = completion
@@ -5623,6 +5626,11 @@ fn resolve_static_model_expression_params_with_abort(
                             ParseError::InvalidValue(error).into()
                         }
                     })?;
+                let label = rspice_core_base::statistical_draws::label(
+                    rspice_core_base::statistical_draws::DrawOwner::Model(model.name.clone()),
+                    &name,
+                    rspice_core_base::statistical_draws::DrawKind::Process,
+                );
                 if crate::netlist::expr::behavioral_expression_references_runtime_quantity(
                     &expression,
                 ) || temperature_dependent
@@ -5630,7 +5638,28 @@ fn resolve_static_model_expression_params_with_abort(
                         .spectre_statistics
                         .references_parameter(&expression, &context)
                 {
-                    unresolved.push((name, expression));
+                    // The value waits, but what it draws is drawn once.
+                    let drawn = if temperature_dependent {
+                        super::expr::draw_waiting_model_expression(&expression, &context, abort)
+                            .map_err(|error| match error {
+                                super::expr::BehavioralPreparationError::Aborted => {
+                                    ParseWithAbortError::Aborted
+                                }
+                                super::expr::BehavioralPreparationError::Semantic(error) => {
+                                    ParseError::InvalidValue(format!(
+                                        "Model '{}' parameter '{name}': {error}",
+                                        model.name
+                                    ))
+                                    .into()
+                                }
+                            })?
+                    } else {
+                        None
+                    };
+                    if let (Some(_), Some(label)) = (&drawn, label) {
+                        label.commit();
+                    }
+                    unresolved.push((name, drawn.unwrap_or(expression)));
                     continue;
                 }
                 match crate::netlist::expr::eval_expression_complex_with_probe_and_abort(
@@ -5652,6 +5681,9 @@ fn resolve_static_model_expression_params_with_abort(
                         }
                         model.params.push((name, value));
                         progressed = true;
+                        if let Some(label) = label {
+                            label.commit();
+                        }
                     }
                     Err(super::expr::ExpressionEvaluationError::Aborted) => {
                         return Err(ParseWithAbortError::Aborted);

@@ -566,6 +566,105 @@ fn prepare_behavioral_expression_impl(
     }
 }
 
+/// Draw each random call of `prepared` once and put its number in its place.
+///
+/// `prepared` is a value kept as text, because it waits for the temperature
+/// or for the circuit's state and is worked out again whenever they change; a
+/// random value is drawn once, where it is written. A call whose own
+/// arguments wait stays as it is. `None` when nothing was drawn.
+#[doc(hidden)]
+pub fn draw_random_calls(
+    prepared: &str,
+    params: &ParamContext,
+    abort: &dyn AbortSignal,
+) -> Result<Option<String>, BehavioralPreparationError> {
+    let upper = prepared.to_ascii_uppercase();
+    if !["GAUSS", "UNIF", "MC", "FLAT", "RAND", "LIMIT"]
+        .iter()
+        .any(|name| upper.contains(name))
+    {
+        return Ok(None);
+    }
+    let mut probe_protector = ProbeProtector::default();
+    let protected = probe_protector.protect_with_abort(prepared, abort)?;
+    let mut parsed = match params.parse_expression_with_abort(&protected, abort) {
+        Ok(parsed) => parsed,
+        Err(NetExpressionParseWithAbortError::Aborted) => {
+            return Err(BehavioralPreparationError::Aborted);
+        }
+        Err(NetExpressionParseWithAbortError::Parse(_)) => return Ok(None),
+    };
+    if !draw_calls(&mut parsed, params, abort)? {
+        return Ok(None);
+    }
+    probe_protector
+        .restore_with_abort(&serialize_expr(&parsed), abort)
+        .map(Some)
+}
+
+fn draw_calls(
+    expression: &mut NetExpr,
+    params: &ParamContext,
+    abort: &dyn AbortSignal,
+) -> Result<bool, BehavioralPreparationError> {
+    let drawn = match expression {
+        NetExpr::Number(_)
+        | NetExpr::ComplexNumber(_)
+        | NetExpr::StringLiteral(_)
+        | NetExpr::Param(_) => return Ok(false),
+        NetExpr::UnaryOp { operand, .. } => return draw_calls(operand, params, abort),
+        NetExpr::BinOp { left, right, .. } => {
+            let left = draw_calls(left, params, abort)?;
+            return Ok(draw_calls(right, params, abort)? || left);
+        }
+        NetExpr::FnCall { name, args } => {
+            if !super::draws_random_sample(&name.to_ascii_uppercase(), args.len())
+                || args.iter().any(net_expr_references_runtime_quantity)
+            {
+                let mut drew = false;
+                for argument in args {
+                    drew |= draw_calls(argument, params, abort)?;
+                }
+                return Ok(drew);
+            }
+            super::evaluate_complex_with_functions_and_abort(
+                expression,
+                params,
+                &mut |_| Ok(None),
+                &mut |_, _| Ok(None),
+                abort,
+            )
+        }
+    };
+    let value = drawn.map_err(|error| match error {
+        super::ExpressionEvaluationError::Aborted => BehavioralPreparationError::Aborted,
+        super::ExpressionEvaluationError::Expression(error) => error.to_string().into(),
+    })?;
+    *expression = NetExpr::Number(value.re);
+    Ok(true)
+}
+
+/// [`draw_random_calls`] for a model parameter that waits for the
+/// temperature, in the scope of its card.
+pub(crate) fn draw_waiting_model_expression(
+    expression: &str,
+    params: &ParamContext,
+    abort: &dyn AbortSignal,
+) -> Result<Option<String>, BehavioralPreparationError> {
+    if !params.random_values_in(expression, |_| false).contains("") {
+        return Ok(None);
+    }
+    let waiting = super::MODEL_TEMPERATURE_PARAMETERS
+        .into_iter()
+        .filter(|name| params.is_model_temperature(name))
+        .map(str::to_string)
+        .collect();
+    let prepared = prepare_behavioral_expression_preserving_parameters_with_abort(
+        expression, params, &waiting, abort,
+    )?;
+    draw_random_calls(&prepared, params, abort)
+}
+
 /// Return whether a prepared behavioral expression depends on a quantity that
 /// changes with the active analysis point. This shared classifier keeps
 /// flattening and circuit construction from making different static/runtime

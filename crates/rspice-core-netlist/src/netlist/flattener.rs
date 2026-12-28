@@ -2230,6 +2230,9 @@ impl<'a> Flattener<'a> {
                 let readings = local
                     .as_ref()
                     .map_or(param_scope, |(params, _)| params.as_ref());
+                // The instance's statement is open here, and what this one
+                // element draws is not what the whole instance reads.
+                let own = param_scope.random_value_statement_begin();
                 let mut substituted = self.substitute_params(
                     sub_element,
                     readings,
@@ -2237,6 +2240,12 @@ impl<'a> Flattener<'a> {
                     new_prefix,
                     abort,
                 )?;
+                if let Some(read) = own.and_then(|own| own.end_apart()) {
+                    read.record(super::expr::ParameterReachSite::Element {
+                        path: element_path.clone(),
+                        names: read.names.clone(),
+                    });
+                }
                 if deferred {
                     super::source_defaults::bind_local_defaults(
                         &mut substituted.kind,
@@ -2294,13 +2303,21 @@ impl<'a> Flattener<'a> {
         self.expansion_stack.pop();
         self.taken_names.truncate(enclosing_names);
         let branches = selected.taken.iter().map(|branch| branch.scope.as_str());
+        let startup = param_scope.random_value_statement_begin();
         self.collect_scoped_startup_directives(
             std::iter::once(subckt.name.as_str()).chain(branches),
             new_prefix,
             scope.node_map,
             param_scope,
             abort,
-        )
+        )?;
+        if let Some(read) = startup.and_then(|startup| startup.end_apart()) {
+            read.record(super::expr::ParameterReachSite::Element {
+                path: String::new(),
+                names: read.names.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Add the starting voltages the instance `prefix` has: those filed under
@@ -4172,13 +4189,19 @@ impl<'a> Flattener<'a> {
                 })
                 .map(str::to_string),
         );
-        prepare_behavioral_expression_preserving_parameters_with_abort(
+        let prepared = prepare_behavioral_expression_preserving_parameters_with_abort(
             expression,
             scope,
             &preserved_parameters,
             abort,
-        )
-        .map_err(|error| {
+        );
+        prepared
+            // The value waits, but what it draws is drawn once.
+            .and_then(|prepared| {
+                let drawn = super::expr::draw_random_calls(&prepared, scope, abort)?;
+                Ok(drawn.unwrap_or(prepared))
+            })
+            .map_err(|error| {
             map_preparation_error(error, |error| {
                 ParseError::InvalidValue(format!(
                     "model expression for element '{element_path}' could not be prepared: {error}"
@@ -5583,6 +5606,12 @@ impl<'a> Flattener<'a> {
         super::parser::resolve_tolerance_values(&mut scoped_model.tolerances, scope)?;
 
         for (name, expr) in &model_def.expr_params {
+            // The card is one instance's own, and so is what it draws.
+            let drawn = statistical_draws::label(
+                statistical_draws::DrawOwner::Instance(scoped_card_path(element_path, model_name)),
+                name,
+                statistical_draws::DrawKind::Mismatch,
+            );
             if scope.expression_references_spectre_statistics(expr)
                 || scope
                     .model_expression_references_temperature_with_abort(expr, abort)
@@ -5593,6 +5622,9 @@ impl<'a> Flattener<'a> {
                     name.clone(),
                     self.prepare_scoped_model_expression(expr, scope, element_path, kind, abort)?,
                 ));
+                if let Some(drawn) = drawn {
+                    drawn.commit();
+                }
                 continue;
             }
             if let Some((real_expr, imag_expr)) = super::parse_deferred_xspice_complex(expr) {
@@ -5648,6 +5680,9 @@ impl<'a> Flattener<'a> {
                             "model parameter '{name}' for scoped model '{model_name}': {error}"
                         ))
                     })?;
+                    if let Some(drawn) = drawn {
+                        drawn.commit();
+                    }
                     replace_model_param(&mut scoped_model, name);
                     scoped_model.params.push((name.clone(), value));
                 }
@@ -6541,6 +6576,17 @@ fn bin_suffix<'n>(card_name: &'n str, family: &str) -> Option<&'n str> {
     let head = card_name.get(..family.len())?;
     let bin = card_name[family.len()..].strip_prefix('.')?;
     (head.eq_ignore_ascii_case(family) && !bin.is_empty()).then_some(bin)
+}
+
+/// Where the card `model_name` an element at `element_path` reads in its
+/// instance's scope stands: `X1.nfet` for the instance `X1`.
+fn scoped_card_path(element_path: &str, model_name: &str) -> String {
+    let card = super::name_without_branches(model_name);
+    let card = card.rsplit_once("::").map_or(&*card, |(_, own)| own);
+    match element_path.rsplit_once('.') {
+        Some((instance, _)) => format!("{instance}.{card}"),
+        None => card.to_owned(),
+    }
 }
 
 fn scoped_model_name(model_name: &str, element_path: &str) -> String {

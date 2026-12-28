@@ -61,12 +61,13 @@ pub use api::{eval_expression, eval_expression_complex, parse_expression};
 pub use behavioral::finalize_parameter_expressions;
 #[doc(hidden)]
 pub use behavioral::{
-    BehavioralPreparationError, expand_output_user_functions_with_abort,
+    BehavioralPreparationError, draw_random_calls, expand_output_user_functions_with_abort,
     materialize_available_parameter_expressions_with_abort,
     prepare_behavioral_expression_with_abort,
 };
 pub(crate) use behavioral::{
-    FunctionProbeOperands, finalize_parameter_expressions_with_abort,
+    FunctionProbeOperands, draw_waiting_model_expression,
+    finalize_parameter_expressions_with_abort,
     prepare_behavioral_expression_preserving_parameters_with_abort,
     prepare_behavioral_expression_preserving_spelling_with_abort, prepare_output_tree_with_abort,
     validate_prepared_behavioral_runtime_expression,
